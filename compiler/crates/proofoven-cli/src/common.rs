@@ -388,6 +388,7 @@ pub fn check_status_badge(
 /// is reported as `MeetsTarget`, never as `✓ BAKED`.
 pub fn estimate_outcome(
     verdict: OvenVerdict,
+    conditional_on: &[String],
     cfg: &RenderConfig,
 ) -> (CheckStatus, Option<OvenVerdict>, String, (u8, u8, u8)) {
     let problem = problem_verdict(Some(verdict));
@@ -396,7 +397,14 @@ pub fn estimate_outcome(
     } else {
         CheckStatus::MeetsTarget
     };
-    let (badge, border) = check_status_badge(status, problem, 0, 0, cfg);
+    let (badge, border) = if problem.is_none() && !conditional_on.is_empty() {
+        (
+            cfg.amber(&format!("conditional on {}", conditional_on.join(", "))),
+            (245, 194, 66),
+        )
+    } else {
+        check_status_badge(status, problem, 0, 0, cfg)
+    };
     (status, problem, badge, border)
 }
 

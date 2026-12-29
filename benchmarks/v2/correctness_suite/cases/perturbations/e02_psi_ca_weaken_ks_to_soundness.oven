@@ -53,6 +53,9 @@ module E02_PSICA_Weaken_KS_To_Soundness(secparam lambda = 128, delta = 4, m_max 
       L: verify ZKP.verify("e02/psi_ca/s", (r, d_r), pi_S) else abort("bad_zkp_s")
          output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, m_max))
 
+  simulator Sim_L for PSI_CA_WeakSoundness realizing F_PSI_CA:
+    output 0
+
   theorem psi_ca_weak_soundness
     requires ZKP.Soundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)

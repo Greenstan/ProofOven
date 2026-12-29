@@ -1,0 +1,22 @@
+// Wave 5 estimator regression: CodesignAES (real AES-128 wrapper, contains "des")
+level L2
+import std.assump.PRP
+import std.crypto.AES128
+
+module CodesignDemo(secparam lambda = 128):
+  @no_auto_test
+  scheme CodesignAES is BlockCipher:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    encrypt(k: Bits(128), m: Bits(128)) -> Bytes:
+      return AES128.encrypt(m, k)
+    decrypt(k: Bits(128), c: Bytes) -> Bytes:
+      return AES128.decrypt(c, k)
+
+  theorem codesign_aes_prp
+    assuming PRP(CodesignAES)
+    claim: Real_Codesign ~= Ideal_Codesign
+    bound: Adv(PRP(CodesignAES))
+  proof:
+    Real_Codesign ~> Ideal_Codesign by reduce PRP(CodesignAES) using R_Codesign | loss: Adv(PRP(CodesignAES))

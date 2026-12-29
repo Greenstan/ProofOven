@@ -78,14 +78,17 @@ module OTP_Shamir_IT(secparam lambda = 128, threshold = 3, parties = 5):
     bound: 0
   proof:
     Real_OTP_Ciphertext
-      ~> Ideal_Uniform_Ciphertext by stat_tvd (shannon_otp_uniform)
+      ~> Ideal_Uniform_Ciphertext by stat_tvd (shannon_otp_uniform) | loss: 0
 
   lemma shamir_t_minus_1_privacy
     claim: Real_Shamir_SubThreshold ~= Ideal_Uniform_Shares
     bound: 0
   proof:
     Real_Shamir_SubThreshold
-      ~> Ideal_Uniform_Shares by stat_tvd (vandermonde_uniform_poly)
+      ~> Ideal_Uniform_Shares by stat_tvd (vandermonde_uniform_poly) | loss: 0
+
+  simulator Sim_IT for OTPShamirIT realizing F_IT_ThresholdStore:
+    output 0
 
   theorem otp_shamir_it_security
     threat unbounded passive (t_corr < threshold)

@@ -45,6 +45,9 @@ module A09_MLKEM768_FO_QROM(secparam lambda = 128):
         k_session_r = H_fo(ss_r, ct_kem)
         output Key(k_session_r)
 
+  simulator Sim_PQ for MLKEM768_FO realizing F_PQ_KEM:
+    output 0
+
   theorem mlkem768_fo_ind_cca_qrom
     assuming MLWE(768)
     threat   malicious static (QPT) in QROM(H_fo)

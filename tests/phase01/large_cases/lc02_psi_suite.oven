@@ -316,6 +316,12 @@ module PSI_StandardSuite(secparam lambda = 128, delta = 4, m_max = 64):
       ~> H_blind       by egg (group_exp_comm, bijective_reparam)
       ~> Ideal_DummyCt by reduce DDH(G) using Red_ElGamalRerand
 
+  simulator Sim_L for PSI_CA realizing F_PSI_CA:
+    output 0
+
+  simulator Sim_S for PSI_CA realizing F_PSI_CA:
+    output 0
+
   theorem psi_ca_suite_theorem
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)

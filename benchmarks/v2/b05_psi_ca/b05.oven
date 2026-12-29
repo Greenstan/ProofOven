@@ -54,6 +54,12 @@ proof:
     ~> H_blind       by egg (group_exp_comm, bijective_reparam)
     ~> Ideal_DummyCt by reduce DDH(Ristretto255) using Red_ElGamalRerand
 
+simulator Sim_L for PSI_CA realizing F_PSI_CA:
+  output 0
+
+simulator Sim_S for PSI_CA realizing F_PSI_CA:
+  output 0
+
 theorem psi_ca_malicious_security
   requires ZKP.KnowledgeSoundness, ZKP.HVZK
   assuming DDH(Ristretto255), DLOG(Ristretto255)

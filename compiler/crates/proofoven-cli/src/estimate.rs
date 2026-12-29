@@ -45,6 +45,18 @@ fn format_cq_pair(c: f64, q: Option<f64>) -> String {
     }
 }
 
+fn target_status_text(meets: bool, conditional_on: &[String], cfg: &RenderConfig) -> String {
+    if meets {
+        if !conditional_on.is_empty() {
+            cfg.amber(&format!("conditional on {}", conditional_on.join(", ")))
+        } else {
+            cfg.emerald("✓ MEETS TARGET")
+        }
+    } else {
+        cfg.orange("⚠ BELOW TARGET")
+    }
+}
+
 pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -> Vec<String> {
     let regime_label = match est.regime {
         SecurityRegime::PerfectIT => "Perfect-IT",
@@ -53,11 +65,7 @@ pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -
     };
     let meets_overall =
         est.regime == SecurityRegime::PerfectIT || est.overall_provable_bits + 1e-6 >= est.target_bits;
-    let status_badge = if meets_overall {
-        cfg.emerald("✓ MEETS TARGET")
-    } else {
-        cfg.orange("⚠ BELOW TARGET")
-    };
+    let status_badge = target_status_text(meets_overall, &est.conditional_on, cfg);
 
     let mut lines = vec![
         format!(
@@ -89,9 +97,18 @@ pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -
             cfg,
         );
         for c in &est.components {
-            let status_txt = if c.meets_target { "✓ OK" } else { "⚠ WEAK" };
+            let is_cond = c.meets_target && !c.conditional_on.is_empty();
+            let status_txt = if is_cond {
+                "conditional"
+            } else if c.meets_target {
+                "✓ OK"
+            } else {
+                "⚠ WEAK"
+            };
             let status_cell = if cfg.use_color {
-                let rgb = if c.meets_target {
+                let rgb = if is_cond {
+                    Color::Rgb { r: 245, g: 194, b: 66 }
+                } else if c.meets_target {
                     Color::Rgb { r: 52, g: 211, b: 153 }
                 } else {
                     Color::Rgb { r: 249, g: 115, b: 22 }
@@ -440,7 +457,7 @@ pub fn cmd_estimate_family(
     } else {
         OvenVerdict::BurntWeak
     };
-    let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, cfg);
+    let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, &[], cfg);
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
@@ -589,7 +606,7 @@ pub fn cmd_estimate_scheme(
     } else {
         OvenVerdict::BurntWeak
     };
-    let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, cfg);
+    let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, &[], cfg);
     let exit_code = if est.meets_target {
         0
     } else {
@@ -633,11 +650,7 @@ pub fn cmd_estimate_scheme(
         format!(
             "Bottleneck {}  ·  Status: {}",
             cfg.bold(&est.bottleneck),
-            if est.meets_target {
-                cfg.emerald("✓ MEETS TARGET")
-            } else {
-                cfg.orange("⚠ BELOW TARGET")
-            }
+            target_status_text(est.meets_target, &[], cfg)
         ),
     ]];
 
@@ -737,12 +750,24 @@ pub fn cmd_estimate(
     let any_weak = estimates
         .iter()
         .any(|e| e.regime != SecurityRegime::PerfectIT && e.overall_provable_bits + 1e-6 < e.target_bits);
+    let conditional_on: Vec<String> = {
+        let mut out: Vec<String> = Vec::new();
+        for e in &estimates {
+            for c in &e.conditional_on {
+                if !out.iter().any(|x| x == c) {
+                    out.push(c.clone());
+                }
+            }
+        }
+        out
+    };
     let verdict = if any_weak {
         OvenVerdict::BurntWeak
     } else {
         OvenVerdict::Baked
     };
-    let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, cfg);
+    let (est_status, est_problem, est_badge, est_border) =
+        estimate_outcome(verdict, &conditional_on, cfg);
     let exit_code = if any_weak {
         OvenVerdict::BurntWeak.exit_code(false)
     } else {
@@ -791,6 +816,7 @@ pub fn cmd_estimate(
             "metric": metric_label(metric),
             "quantum": quantum,
             "estimates": estimates,
+            "conditional_on": conditional_on,
             "synthesized_params": param_rec,
             "plot": braille_plot,
             "exported_svg": plot_opts.export_svg.map(|p| p.display().to_string()),

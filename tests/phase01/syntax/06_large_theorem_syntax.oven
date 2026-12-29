@@ -43,6 +43,12 @@ module ToyProofSyntax(secparam lambda = 128, delta = 16):
       ~> H_mid      by egg (group_exp_comm)
       ~> Ideal_Step by reduce DDH(G) using Red_ToyDDH
 
+  simulator Sim_L for Pi_Toy realizing F_Toy:
+    output 0
+
+  simulator Sim_S for Pi_Toy realizing F_Toy:
+    output 0
+
   theorem toy_security
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT) in ROM(H)

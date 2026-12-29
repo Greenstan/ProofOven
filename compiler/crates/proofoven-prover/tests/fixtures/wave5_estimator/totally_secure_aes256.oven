@@ -1,0 +1,21 @@
+// Wave 5 estimator regression: Trust-Me name must not become catalogued AES-256
+level L2
+import std.assump.PRP
+
+module TrustMeDemo(secparam lambda = 128):
+  @no_auto_test
+  scheme Totally_Secure_AES256_Trust_Me is BlockCipher:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
+      return m xor k
+    decrypt(k: Bits(128), c: Bits(128)) -> Bits(128):
+      return c xor k
+
+  theorem trust_me_prp
+    assuming PRP(Totally_Secure_AES256_Trust_Me)
+    claim: Real_Trust ~= Ideal_Trust
+    bound: Adv(PRP(Totally_Secure_AES256_Trust_Me))
+  proof:
+    Real_Trust ~> Ideal_Trust by reduce PRP(Totally_Secure_AES256_Trust_Me) using R_Trust | loss: Adv(PRP(Totally_Secure_AES256_Trust_Me))

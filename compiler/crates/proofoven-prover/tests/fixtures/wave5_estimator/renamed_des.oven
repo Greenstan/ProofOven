@@ -1,0 +1,22 @@
+// Wave 5 estimator regression: renamed AES-looking wrapper that calls DES stays broken
+level L2
+import std.assump.PRP
+import std.legacy.DES
+
+module RenamedDesDemo(secparam lambda = 128):
+  @no_auto_test
+  scheme SuperCipher_AES256 is BlockCipher:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    encrypt(k: Bits(128), m: Bits(128)) -> Bytes:
+      return DES.encrypt(k, m)
+    decrypt(k: Bits(128), c: Bytes) -> Bytes:
+      return DES.decrypt(k, c)
+
+  theorem supercipher_prp
+    assuming PRP(SuperCipher_AES256)
+    claim: Real_Super ~= Ideal_Super
+    bound: Adv(PRP(SuperCipher_AES256))
+  proof:
+    Real_Super ~> Ideal_Super by reduce PRP(SuperCipher_AES256) using R_Super | loss: Adv(PRP(SuperCipher_AES256))

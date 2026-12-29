@@ -608,6 +608,13 @@ pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> 
                 if ctx.has_quantum_threat_in_scope(headers) {
                     profile.quantum_target = true;
                 }
+                let resolution = crate::assumption_resolve::resolve_assumptions(
+                    &ir.ast.items,
+                    headers,
+                    &profile,
+                );
+                profile.resolved_assumptions = resolution.resolved;
+                profile.scheme_key_bits = resolution.scheme_key_bits;
                 let has_forking = proof_contains_forking(proof);
                 estimates.push(estimate_theorem(name, &bound, &profile, cfg, has_forking));
             }
@@ -628,6 +635,13 @@ pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> 
                 if ctx.has_quantum_threat_in_scope(headers) {
                     profile.quantum_target = true;
                 }
+                let resolution = crate::assumption_resolve::resolve_assumptions(
+                    &ir.ast.items,
+                    headers,
+                    &profile,
+                );
+                profile.resolved_assumptions = resolution.resolved;
+                profile.scheme_key_bits = resolution.scheme_key_bits;
                 let has_forking = proof_contains_forking(proof);
                 estimates.push(estimate_theorem(name, &bound, &profile, cfg, has_forking));
             }
@@ -1431,6 +1445,37 @@ impl<'a> ProofContext<'a> {
             collect_claim_anchors(&claim.node, &mut claim_anchors);
         }
 
+        // PRF-27: `Pr[...]` / `|...|` are specification/LaTeX notation only and must not
+        // carry proof weight in numeric bound terms. The documented lemma form
+        // `bound: Pr[event] <= RHS` keeps the LHS purely as notation; validate the RHS.
+        if let Some(bound) = &headers.bound {
+            let (weight_expr, weight_span) = match &bound.node {
+                Expr::Binary {
+                    op: BinOp::Le,
+                    rhs,
+                    ..
+                } => (&rhs.node, rhs.span),
+                other => (other, bound.span),
+            };
+            if let Some((what, sp)) = find_prob_card_weight(weight_expr, weight_span) {
+                has_failure = true;
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Burnt,
+                        sp,
+                        format!(
+                            "probability/cardinality expression `{what}` is specification/LaTeX notation only and cannot carry proof weight in `bound:`"
+                        ),
+                    )
+                    .with_cause(BurnCause::BoundFalsified)
+                    .with_repair(
+                        "Replace the `Pr[...]`/`|...|` proof-weight term with an explicit numeric, asymptotic, or statistical bound expression.",
+                    ),
+                );
+            }
+        }
+
         // Spec 15 Slice 1: Recognize `claim: <Scheme> is <Notion>` (`BinOp::IsNotion`)
         // and verify linkage to a declared `TopDecl::Scheme` in scope.
         let is_l3 = self.ir.level == Level::L3 || self.cfg.strict_l3;
@@ -1588,7 +1633,7 @@ impl<'a> ProofContext<'a> {
                             &mut has_failure,
                             &mut diags,
                         );
-                        // If `using SimName` refers to a declared `TopDecl::Simulator`, verify its full body!
+                        // `using Sim` must refer to a declared simulator (PRF-08).
                         let sim_base = sim_txt.split('(').next().unwrap_or(&sim_txt).trim();
                         if let Some((_, sim_body)) = self.simulators.get(sim_base) {
                             checked_simulators.insert(sim_base.to_string());
@@ -1600,6 +1645,22 @@ impl<'a> ProofContext<'a> {
                                 &mut sim_bound,
                                 &mut has_failure,
                                 &mut diags,
+                            );
+                        } else {
+                            has_underbaked = true;
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_NAME_UNDEFINED",
+                                    OvenVerdict::Underbaked,
+                                    sim_expr.span,
+                                    format!(
+                                        "case '{case_label}' uses undeclared simulator '{sim_base}'"
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair(format!(
+                                    "Declare `simulator {sim_base} for ... realizing ...:` in scope, or use a declared simulator."
+                                )),
                             );
                         }
                     }
@@ -1647,7 +1708,7 @@ impl<'a> ProofContext<'a> {
                         checked_simulators,
                         &mut diags,
                     );
-                    case_bound_map.insert(normalize_case_key(kind, parties), case_sum.clone());
+                    case_bound_map.insert(normalize_case_key(kind.as_str(), parties), case_sum.clone());
                     case_bounds.push(case_sum);
                 }
                 _ => {
@@ -1857,28 +1918,55 @@ impl<'a> ProofContext<'a> {
                     BinOp::IndistPerf => {
                         let claimed_nonzero = claimed_expr.as_ref().is_some_and(|b| !b.is_zero());
                         let summed_nonzero = !summed_bound.is_zero();
-                        if claimed_nonzero || summed_nonzero || has_reduce {
+                        let bad_perf_tactics =
+                            collect_non_exact_perfect_tactics(proof, claim.span, is_l3);
+                        if claimed_nonzero || summed_nonzero || has_reduce || !bad_perf_tactics.is_empty() {
                             has_failure = true;
-                            let reason = if has_reduce {
-                                format!(
-                                    "perfect indistinguishability claim (`===`) in '{name}' forbids computational `by reduce` hops"
-                                )
-                            } else {
-                                format!(
-                                    "perfect indistinguishability claim (`===`) in '{name}' requires zero bound (got claimed '{claimed_bound_str}', summed '{}')",
-                                    summed_bound.format_canonical()
-                                )
-                            };
-                            diags.push(
-                                DiagnosticEnvelope::error(
-                                    "E_PROVER_PERF_NONZERO_BOUND",
-                                    OvenVerdict::Burnt,
-                                    claim.span,
-                                    reason,
-                                )
-                                .with_cause(BurnCause::BoundFalsified)
-                                .with_repair("Use `bound: 0` with exact zero-loss rewrites (`by egg` / `by canonicalize`) for `===`, or switch the claim operator to `~=_s` / `~=_c`."),
-                            );
+                            if has_reduce {
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_PERF_NONZERO_BOUND",
+                                        OvenVerdict::Burnt,
+                                        claim.span,
+                                        format!(
+                                            "perfect indistinguishability claim (`===`) in '{name}' forbids computational `by reduce` hops"
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified)
+                                    .with_repair("Use `bound: 0` with exact zero-loss rewrites (`by egg` / `by canonicalize`) for `===`, or switch the claim operator to `~=_s` / `~=_c`."),
+                                );
+                            }
+                            if claimed_nonzero || summed_nonzero {
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_PERF_NONZERO_BOUND",
+                                        OvenVerdict::Burnt,
+                                        claim.span,
+                                        format!(
+                                            "perfect indistinguishability claim (`===`) in '{name}' requires zero bound (got claimed '{claimed_bound_str}', summed '{}')",
+                                            summed_bound.format_canonical()
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified)
+                                    .with_repair("Use `bound: 0` with exact zero-loss rewrites (`by egg` / `by canonicalize`) for `===`, or switch the claim operator to `~=_s` / `~=_c`."),
+                                );
+                            }
+                            for (kind_name, tactic_span) in bad_perf_tactics {
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_PERF_NONZERO_BOUND",
+                                        OvenVerdict::Burnt,
+                                        tactic_span,
+                                        format!(
+                                            "perfect indistinguishability claim (`===`) in '{name}' only accepts AST/rule-replay tactics (`egg` / `canonicalize`); found `{kind_name}`"
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified)
+                                    .with_repair(
+                                        "Replace the statistical/computational tactic with `by egg` or `by canonicalize`, or switch the claim operator to `~=_s` / `~=_c`.",
+                                    ),
+                                );
+                            }
                         }
                     }
                     BinOp::IndistStat => {
@@ -2142,6 +2230,84 @@ impl<'a> ProofContext<'a> {
                 profile.quantum_target = true;
             }
 
+            let resolution = crate::assumption_resolve::resolve_assumptions(
+                &self.ir.ast.items,
+                headers,
+                &profile,
+            );
+            let mut seen_issues: BTreeSet<(String, String, String)> = BTreeSet::new();
+            for issue in &resolution.issues {
+                let kind_key = match issue.kind {
+                    crate::assumption_resolve::ResolutionIssueKind::UnresolvedArg => "unresolved",
+                    crate::assumption_resolve::ResolutionIssueKind::UserDefinedPrimitive => {
+                        "user_defined"
+                    }
+                };
+                if !seen_issues.insert((
+                    issue.assumption.clone(),
+                    kind_key.to_string(),
+                    issue.arg.clone(),
+                )) {
+                    continue;
+                }
+                let issue_span = headers
+                    .assuming
+                    .iter()
+                    .find(|a| {
+                        canonical_assump_name(&format_expr_compact(&a.node))
+                            == issue.assumption
+                    })
+                    .map(|a| a.span)
+                    .unwrap_or(span);
+                match issue.kind {
+                    crate::assumption_resolve::ResolutionIssueKind::UnresolvedArg => {
+                        has_underbaked = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_UNKNOWN_ASSUMPTION_ARG",
+                                OvenVerdict::Underbaked,
+                                issue_span,
+                                format!(
+                                    "{} '{name}' assumes '{}' whose argument '{}' does not resolve to a stdlib primitive, declared algebra/curve, or in-scope scheme/fn/stub/parameter",
+                                    if is_lemma { "lemma" } else { "theorem" },
+                                    issue.assumption,
+                                    issue.arg
+                                ),
+                            )
+                            .with_cause(BurnCause::CapabilityGap)
+                            .with_repair(
+                                "Name a catalogued stdlib primitive (e.g. `AES128`, `Curve.P256`) or declare the primitive/scheme the assumption is about.",
+                            ),
+                        );
+                    }
+                    crate::assumption_resolve::ResolutionIssueKind::UserDefinedPrimitive => {
+                        let deps_note = if issue.deps.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (transitively calls: {})", issue.deps.join(", "))
+                        };
+                        diags.push(
+                            DiagnosticEnvelope::warning(
+                                "W_ASSUMPTION_ON_USER_DEFINED_PRIMITIVE",
+                                issue_span,
+                                format!(
+                                    "{} '{name}' assumes '{}' about user-defined primitive '{}'{}: its bit-security estimate is generic and conditional, not catalogued",
+                                    if is_lemma { "lemma" } else { "theorem" },
+                                    issue.assumption,
+                                    issue.arg,
+                                    deps_note
+                                ),
+                            )
+                            .with_repair(
+                                "Base the assumption on a catalogued stdlib primitive, or prove the user primitive secure by reduction.",
+                            ),
+                        );
+                    }
+                }
+            }
+            profile.resolved_assumptions = resolution.resolved;
+            profile.scheme_key_bits = resolution.scheme_key_bits;
+
             // Step 1 — Warn on ambiguous bare integer `PrimeOrderGroup(N)` parameters.
             for (alg_name, num, alg_span) in &profile.algebra_ambiguous_bare_ints {
                 diags.push(
@@ -2228,13 +2394,40 @@ impl<'a> ProofContext<'a> {
                 }
             }
 
-            Some(estimate_theorem(
+            let mut est = estimate_theorem(
                 name,
                 &effective_bound,
                 &profile,
                 self.cfg,
                 has_forking,
-            ))
+            );
+            for hop in &hops {
+                let label = match hop.status {
+                    HopStatus::Admitted => Some(format!(
+                        "admitted hop {} ~> {}",
+                        hop.from_game, hop.to_game
+                    )),
+                    HopStatus::Inconclusive => Some(format!(
+                        "inconclusive hop {} ~> {}",
+                        hop.from_game, hop.to_game
+                    )),
+                    _ => None,
+                };
+                if let Some(label) = label
+                    && !est.conditional_on.iter().any(|x| x == &label)
+                {
+                    est.conditional_on.push(label);
+                }
+            }
+            for d in &diags {
+                if d.code == "W_PROVER_OPAQUE_REDUCTION" {
+                    let label = format!("opaque hop: {}", d.message);
+                    if !est.conditional_on.iter().any(|x| x == &label) {
+                        est.conditional_on.push(label);
+                    }
+                }
+            }
+            Some(est)
         } else {
             None
         };
@@ -2498,11 +2691,28 @@ impl<'a> ProofContext<'a> {
                     let mut cur_game = format_expr_compact(&start.node);
                     for step in chain {
                         let next_game = format_expr_compact(&step.target.node);
-                        let explicit_loss = step
-                            .loss
-                            .as_ref()
-                            .or(step.strategy.loss.as_deref())
-                            .map(|l| parse_bound_ast(&l.node));
+                        let loss_expr = step.loss.as_ref().or(step.strategy.loss.as_deref());
+                        if let Some(loss_expr) = loss_expr
+                            && let Some((what, sp)) =
+                                find_prob_card_weight(&loss_expr.node, loss_expr.span)
+                        {
+                            *has_failure = true;
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_TYPE_MISMATCH",
+                                    OvenVerdict::Burnt,
+                                    sp,
+                                    format!(
+                                        "probability/cardinality expression `{what}` is specification/LaTeX notation only and cannot carry proof weight in `| loss:`"
+                                    ),
+                                )
+                                .with_cause(BurnCause::BoundFalsified)
+                                .with_repair(
+                                    "Replace the `Pr[...]`/`|...|` proof-weight term with an explicit numeric, asymptotic, or statistical loss bound.",
+                                ),
+                            );
+                        }
+                        let explicit_loss = loss_expr.map(|l| parse_bound_ast(&l.node));
                         let (hop, loss) = self.eval_strategy(
                             case_name,
                             is_corrupt_case,
@@ -2541,6 +2751,26 @@ impl<'a> ProofContext<'a> {
                     }
                 }
                 ProofItem::ByStrategy(strat) => {
+                    if let Some(loss_expr) = strat.loss.as_deref()
+                        && let Some((what, sp)) =
+                            find_prob_card_weight(&loss_expr.node, loss_expr.span)
+                    {
+                        *has_failure = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Burnt,
+                                sp,
+                                format!(
+                                    "probability/cardinality expression `{what}` is specification/LaTeX notation only and cannot carry proof weight in `| loss:`"
+                                ),
+                            )
+                            .with_cause(BurnCause::BoundFalsified)
+                            .with_repair(
+                                "Replace the `Pr[...]`/`|...|` proof-weight term with an explicit numeric, asymptotic, or statistical loss bound.",
+                            ),
+                        );
+                    }
                     let explicit_loss = strat.loss.as_deref().map(|l| parse_bound_ast(&l.node));
                     let (hop, loss) = self.eval_strategy(
                         case_name,
@@ -2578,6 +2808,26 @@ impl<'a> ProofContext<'a> {
                     hops.push(hop);
                 }
                 ProofItem::CheckBound { lhs, rhs } => {
+                    // PRF-27: check_bound expressions are proof-weight positions.
+                    for (side, e) in [("lhs", lhs), ("rhs", rhs)] {
+                        if let Some((what, sp)) = find_prob_card_weight(&e.node, e.span) {
+                            *has_failure = true;
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_TYPE_MISMATCH",
+                                    OvenVerdict::Burnt,
+                                    sp,
+                                    format!(
+                                        "probability/cardinality expression `{what}` is specification/LaTeX notation only and cannot carry proof weight in `check_bound` {side}"
+                                    ),
+                                )
+                                .with_cause(BurnCause::BoundFalsified)
+                                .with_repair(
+                                    "Replace the `Pr[...]`/`|...|` proof-weight term with an explicit numeric, asymptotic, or statistical bound expression.",
+                                ),
+                            );
+                        }
+                    }
                     // Defer evaluation until all cases & summed/claimed bounds are computed (PRF-04).
                     pending_check_bounds.push((item.span, lhs, rhs));
                 }
@@ -2622,6 +2872,28 @@ impl<'a> ProofContext<'a> {
                         *has_corrupt_case_branch = true;
                         for p in parties {
                             covered_corrupt_parties.insert(p.trim().to_string());
+                        }
+                    }
+                    if let Some(sim_expr) = using {
+                        let sim_txt = format_expr_compact(&sim_expr.node);
+                        let sim_base = sim_txt.split('(').next().unwrap_or(&sim_txt).trim();
+                        if !self.defined_simulators.contains(sim_base) {
+                            let nested_label = format!("{}({})", kind, parties.join(", "));
+                            *has_underbaked = true;
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_NAME_UNDEFINED",
+                                    OvenVerdict::Underbaked,
+                                    sim_expr.span,
+                                    format!(
+                                        "case '{nested_label}' uses undeclared simulator '{sim_base}'"
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair(format!(
+                                    "Declare `simulator {sim_base} for ... realizing ...:` in scope, or use a declared simulator."
+                                )),
+                            );
                         }
                     }
                     let nested_in_declared_sim = in_declared_sim_case
@@ -2704,6 +2976,32 @@ impl<'a> ProofContext<'a> {
         diags: &mut Vec<DiagnosticEnvelope>,
     ) -> (HopVerification, BoundExpr) {
         let kind = strategy.kind.as_str();
+        // PRF-23: one canonical tactic name each; keep legacy aliases working with a deprecation warning.
+        if kind == "rewrite" {
+            diags.push(
+                DiagnosticEnvelope::warning(
+                    "W_DEPRECATED_ATTR",
+                    span,
+                    "proof tactic alias `rewrite` is deprecated; use canonical `egg`",
+                )
+                .with_repair("Replace `by rewrite` with `by egg`."),
+            );
+        }
+        for arg in &strategy.args {
+            let raw_arg = expr_string_or_compact(&arg.node);
+            if matches!(raw_arg.as_str(), "auto" | "game_equiv" | "game_lower") {
+                diags.push(
+                    DiagnosticEnvelope::warning(
+                        "W_DEPRECATED_ATTR",
+                        arg.span,
+                        format!(
+                            "proof tactic argument alias `{raw_arg}` is deprecated; use canonical `canonicalize` instead"
+                        ),
+                    )
+                    .with_repair("Use `by canonicalize` instead of passing the legacy alias argument."),
+                );
+            }
+        }
         let mut status = HopStatus::Verified;
         let mut mechanically_verified = false;
         let mut proof_trace = None;
@@ -3744,6 +4042,33 @@ impl<'a> ProofContext<'a> {
                     None
                 };
 
+                let is_euf_cma_with_reduce = proof_has_reduce
+                    && matches!(scheme_notion_ctx, Some((_, "EUF_CMA", true)));
+                let has_claimed_stat_term = headers.bound.as_ref().is_some_and(|b| {
+                    let pb = parse_bound_ast(&b.node);
+                    !pb.exact_stat_terms.is_empty() || pb.exact_constant.is_pos()
+                });
+                let slice2_bad_event_form = is_euf_cma_with_reduce && has_claimed_stat_term;
+                if using_lemma.is_none() && !slice2_bad_event_form {
+                    status = HopStatus::Failed;
+                    *has_failure = true;
+                    detail = format!(
+                        "bad_event hop '{from_game} ~> {to_game}' requires `using <bound_lemma>` justification (or the Slice 2 EUF_CMA guessing-bound form)"
+                    );
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_UNSAT_OBLIGATION",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(
+                            "Attach a declared justification lemma with `by bad_event(flag) using <bound_lemma> | loss: ...`.",
+                        ),
+                    );
+                }
+
                 if let Some(ref lem) = using_lemma {
                     if !self.known_decls.contains(lem) && !assump_in_cone(lem, assumption_cone) {
                         status = HopStatus::Failed;
@@ -3840,13 +4165,7 @@ impl<'a> ProofContext<'a> {
                         hop_loss = parse_bound_str("negl(lambda)");
                     }
                 } else {
-                let is_euf_cma_with_reduce = proof_has_reduce
-                    && matches!(scheme_notion_ctx, Some((_, "EUF_CMA", true)));
-                let has_claimed_stat_term = headers.bound.as_ref().is_some_and(|b| {
-                    let pb = parse_bound_ast(&b.node);
-                    !pb.exact_stat_terms.is_empty() || pb.exact_constant.is_pos()
-                });
-                if is_euf_cma_with_reduce && has_claimed_stat_term {
+                if slice2_bad_event_form {
                     // Spec 15 Slice 2: `by bad_event(...)` without inline `| loss:` on an
                     // `EUF_CMA` theorem with a positive guessing term in `bound:` defers exact
                     // `q_V / 2^tag_bits` verification to Stage 4 `CoreV3Mac`.
@@ -3870,8 +4189,6 @@ impl<'a> ProofContext<'a> {
                 }
 
                 if status == HopStatus::Verified {
-                    let is_euf_cma_with_reduce = proof_has_reduce
-                        && matches!(scheme_notion_ctx, Some((_, "EUF_CMA", true)));
                     if is_euf_cma_with_reduce {
                         mechanically_verified = true;
                         *saw_bad_event_hop = true;
@@ -3963,6 +4280,25 @@ impl<'a> ProofContext<'a> {
                 }
 
                 if explicit_loss.is_none() {
+                    let allow_lossless = is_standalone_by
+                        && (in_declared_sim_case || headers.claim.is_none());
+                    if !allow_lossless {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "`{kind}` hop '{from_game} ~> {to_game}' requires an explicit `| loss: ...` bound (missing loss is not zero)"
+                        );
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_STAT_TVD_INVALID_LOSS",
+                                OvenVerdict::Burnt,
+                                span,
+                                detail.clone(),
+                            )
+                            .with_cause(BurnCause::BoundFalsified)
+                            .with_repair("Add an explicit non-negative `| loss: <bound>` to the statistical hop."),
+                        );
+                    }
                     hop_loss = BoundExpr::zero();
                 }
                 if status == HopStatus::Verified {
@@ -4565,13 +4901,16 @@ impl<'a> ProofContext<'a> {
                     ));
                     detail = "admitted hop rejected under L3".to_string();
                 } else {
-                    diags.push(DiagnosticEnvelope::warning(
-                        "W_ADMIT_HOP",
-                        span,
-                        format!(
-                            "open admitted hop '{from_game} ~> {to_game}' (PAR-BAKED until discharged)"
-                        ),
-                    ));
+                    // PRF-24: typecheck already emits W_ADMIT_HOP at L2; avoid a duplicate warning here.
+                    if self.ir.level != Level::L2 {
+                        diags.push(DiagnosticEnvelope::warning(
+                            "W_ADMIT_HOP",
+                            span,
+                            format!(
+                                "open admitted hop '{from_game} ~> {to_game}' (PAR-BAKED until discharged)"
+                            ),
+                        ));
+                    }
                     detail = "open admitted hop (L2 par-baked)".to_string();
                 }
             }
@@ -5994,6 +6333,99 @@ fn collect_pattern_idents(pat: &Pattern, out: &mut Vec<String>) {
     }
 }
 
+fn find_prob_card_weight(expr: &Expr, span: Span) -> Option<(&'static str, Span)> {
+    match expr {
+        Expr::Prob(inner) => Some(("Pr[...]", inner.span)),
+        Expr::Card(inner) => Some(("|...|", inner.span)),
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) => {
+            find_prob_card_weight(&expr.node, expr.span)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            find_prob_card_weight(&lhs.node, lhs.span)
+                .or_else(|| find_prob_card_weight(&rhs.node, rhs.span))
+        }
+        Expr::Call { callee, using, args } => find_prob_card_weight(&callee.node, callee.span)
+            .or_else(|| {
+                using
+                    .iter()
+                    .find_map(|(_, e)| find_prob_card_weight(&e.node, e.span))
+            })
+            .or_else(|| {
+                args.iter()
+                    .find_map(|a| find_prob_card_weight(&a.value.node, a.value.span))
+            }),
+        Expr::Field { base, .. } => find_prob_card_weight(&base.node, base.span),
+        Expr::Index { base, index } => find_prob_card_weight(&base.node, base.span)
+            .or_else(|| find_prob_card_weight(&index.node, index.span)),
+        Expr::Slice { base, start, end } => find_prob_card_weight(&base.node, base.span)
+            .or_else(|| {
+                start
+                    .as_ref()
+                    .and_then(|e| find_prob_card_weight(&e.node, e.span))
+            })
+            .or_else(|| {
+                end.as_ref()
+                    .and_then(|e| find_prob_card_weight(&e.node, e.span))
+            }),
+        Expr::Range { start, end, .. } => find_prob_card_weight(&start.node, start.span)
+            .or_else(|| find_prob_card_weight(&end.node, end.span)),
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            xs.iter().find_map(|e| find_prob_card_weight(&e.node, e.span))
+        }
+        Expr::Map(xs) => xs.iter().find_map(|(k, v)| {
+            find_prob_card_weight(&k.node, k.span)
+                .or_else(|| find_prob_card_weight(&v.node, v.span))
+        }),
+        Expr::ListComp {
+            elem, iter, filter, ..
+        }
+        | Expr::SetComp {
+            elem, iter, filter, ..
+        } => find_prob_card_weight(&elem.node, elem.span)
+            .or_else(|| find_prob_card_weight(&iter.node, iter.span))
+            .or_else(|| {
+                filter
+                    .as_ref()
+                    .and_then(|f| find_prob_card_weight(&f.node, f.span))
+            }),
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => find_prob_card_weight(&e.node, e.span),
+            LambdaBody::Block(stmts) => stmts.iter().find_map(|st| match &st.node {
+                Stmt::Assign { value, .. } => find_prob_card_weight(&value.node, value.span),
+                Stmt::Sample { dist, .. } => find_prob_card_weight(&dist.node, dist.span),
+                Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Yield(e) | Stmt::Output(e) => {
+                    find_prob_card_weight(&e.node, e.span)
+                }
+                _ => None,
+            }),
+        },
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => find_prob_card_weight(&cond.node, cond.span)
+            .or_else(|| find_prob_card_weight(&then_expr.node, then_expr.span))
+            .or_else(|| find_prob_card_weight(&else_expr.node, else_expr.span)),
+        Expr::Realizes { proto, func } => find_prob_card_weight(&proto.node, proto.span)
+            .or_else(|| find_prob_card_weight(&func.node, func.span)),
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => find_prob_card_weight(&construction.node, construction.span)
+            .or_else(|| find_prob_card_weight(&ideal.node, ideal.span))
+            .or_else(|| {
+                simulator
+                    .as_ref()
+                    .and_then(|s| find_prob_card_weight(&s.node, s.span))
+            }),
+        _ => {
+            let _ = span;
+            None
+        }
+    }
+}
+
 fn collect_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Ident(s) => {
@@ -6659,37 +7091,49 @@ fn looks_like_bound_expr(s: &str) -> bool {
 }
 
 fn is_unchopped_merkle_damgard(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    let is_md = low.contains("merkle_damgard")
-        || low.contains("merkledamgard")
-        || low.contains("plain_md")
-        || low.contains("md_iter")
-        || low == "md"
-        || low.starts_with("md(");
+    let tokens = crate::estimator::assumption_tokens(name);
+    let base_compact = crate::estimator::normalize_ident_key(
+        name.split('(').next().unwrap_or(name).trim(),
+    );
+    let has_tok = |kw: &str| tokens.iter().any(|t| t == kw);
+    let is_md = (has_tok("merkle") && has_tok("damgard"))
+        || base_compact.starts_with("merkledamgard")
+        || base_compact.starts_with("plainmd")
+        || base_compact.starts_with("mditer")
+        || base_compact == "md";
     if !is_md {
         return false;
     }
-    let has_defense = low.contains("chop")
-        || low.contains("prefix_free")
-        || low.contains("prefixfree")
-        || low.contains("wide_pipe")
-        || low.contains("widepipe")
-        || low.contains("hmac")
-        || low.contains("nmac")
-        || low.contains("haifa")
-        || low.contains("sponge")
-        || low.contains("keccak");
+    // Exact token/id checks (never substring): HMAC/NMAC are standard defenses against
+    // Merkle-Damgard length extension, unlike the plain construction.
+    let has_defense = has_tok("chop")
+        || base_compact.starts_with("chop")
+        || (has_tok("prefix") && has_tok("free"))
+        || base_compact.starts_with("prefixfree")
+        || (has_tok("wide") && has_tok("pipe"))
+        || base_compact.starts_with("widepipe")
+        || has_tok("hmac")
+        || base_compact.starts_with("hmac")
+        || has_tok("nmac")
+        || base_compact.starts_with("nmac")
+        || has_tok("haifa")
+        || has_tok("sponge")
+        || has_tok("keccak");
     !has_defense
 }
 
 fn is_ideal_ro_target(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    low.contains("idealro")
-        || low.contains("ideal_ro")
-        || low.contains("randomoracle")
-        || low.contains("random_oracle")
-        || low.contains("xof")
-        || low == "ro"
+    let tokens = crate::estimator::assumption_tokens(name);
+    let base_compact = crate::estimator::normalize_ident_key(
+        name.split('(').next().unwrap_or(name).trim(),
+    );
+    let has_tok = |kw: &str| tokens.iter().any(|t| t == kw);
+    has_tok("idealro")
+        || base_compact.starts_with("idealro")
+        || (has_tok("random") && has_tok("oracle"))
+        || base_compact.starts_with("randomoracle")
+        || has_tok("xof")
+        || base_compact == "ro"
 }
 
 fn extract_indiff_simulator(strategy: &HopStrategy, headers: &TheoremHeaders) -> Option<String> {
@@ -6789,6 +7233,38 @@ fn has_pq_hybrid_guard(theorem_name: &str, headers: &TheoremHeaders) -> bool {
         || hay.contains("lattice_tlp")
         || hay.contains("pq_tlp");
     has_hybrid && has_pq_assump
+}
+
+fn collect_non_exact_perfect_tactics(
+    items: &[Spanned<ProofItem>],
+    default_span: Span,
+    _is_l3: bool,
+) -> Vec<(String, Span)> {
+    fn walk(items: &[Spanned<ProofItem>], _default_span: Span, out: &mut Vec<(String, Span)>) {
+        for item in items {
+            match &item.node {
+                ProofItem::Case { body, .. } => walk(body, item.span, out),
+                ProofItem::HopChain { hops, .. } => {
+                    for step in hops {
+                        let k = step.strategy.kind.as_str();
+                        if !matches!(k, "egg" | "rewrite" | "canonicalize" | "reduce") {
+                            out.push((k.to_string(), step.target.span));
+                        }
+                    }
+                }
+                ProofItem::ByStrategy(strat) => {
+                    let k = strat.kind.as_str();
+                    if !matches!(k, "egg" | "rewrite" | "canonicalize" | "reduce") {
+                        out.push((k.to_string(), item.span));
+                    }
+                }
+                ProofItem::Game { .. } | ProofItem::CheckBound { .. } | ProofItem::Stmt(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(items, default_span, &mut out);
+    out
 }
 
 fn normalize_case_key(kind: &str, parties: &[String]) -> String {
@@ -7024,12 +7500,16 @@ module BadOnly(secparam lambda = 128):
     keygen() -> Bits(128):
       k <-$ Bits(128)
       return k
+  lemma guess_bound
+    bound: Pr[guess] <= q_V / 2^128
+  proof:
+    by stat_tvd (guess_rule)
   theorem no_red
     threat chosen-message adversary (PPT)
     claim: PrfMac is EUF_CMA
     bound: q_V / 2^128
   proof:
-    by bad_event(guess) | loss: q_V / 2^128
+    by bad_event(guess) using guess_bound | loss: q_V / 2^128
 "#;
         let rep_nr = prove_strict(no_reduce);
         assert_eq!(rep_nr.verdict, OvenVerdict::Underbaked);
@@ -7044,11 +7524,15 @@ module FreeBad:
     return 0
   game G1:
     return 1
+  lemma guess_bound
+    bound: Pr[guess] <= q_V / 2^128
+  proof:
+    by stat_tvd (guess_rule)
   theorem free_bad
     claim: G0 ~=_s G1
     bound: q_V / 2^128
   proof:
-    G0 ~> G1 by bad_event(guess) | loss: q_V / 2^128
+    G0 ~> G1 by bad_event(guess) using guess_bound | loss: q_V / 2^128
 "#;
         let rep_fg = prove_strict(free_games);
         assert_eq!(rep_fg.verdict, OvenVerdict::Underbaked);

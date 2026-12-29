@@ -92,6 +92,12 @@ module PSICA_MLKEM768_Suite(secparam lambda = 128):
     (hx, hy, hz) = ch
     return (hx, hy, hz)
 
+  simulator Sim_Server for PSICA_MLKEM768 realizing F_PSICA_PQ:
+    output 0
+
+  simulator Sim_Client for PSICA_MLKEM768 realizing F_PSICA_PQ:
+    output 0
+
   theorem psica_mlkem768_security
     assuming MLWE(768), DDH(G)
     threat   semi-honest PPT in ROM(H_psi)

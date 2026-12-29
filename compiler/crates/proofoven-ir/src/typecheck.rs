@@ -179,6 +179,10 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     //     (E_REFINE_UNKNOWN_TARGET, E_REFINE_INVALID_THRESHOLD)
     check_refine_targets_and_thresholds(&all_decls, &mut diags);
 
+    // 12b. Proof-DSL validation: deprecated tactic aliases (W_DEPRECATED_ATTR)
+    //      and `case ... using Sim` simulator resolution (E_NAME_UNDEFINED).
+    check_proof_aliases_and_simulators(&all_decls, &mut diags);
+
     // 13. Cross-party private variable scoping (E_TYPE_CROSS_PARTY_READ)
     //     and explicit recv wire tuple arity checking (E_TYPE_WIRE_ARITY_MISMATCH)
     check_cross_party_and_wire_arity(&all_decls, &mut diags);
@@ -4832,17 +4836,34 @@ fn check_refine_threshold_stmts(
         };
         match key.as_str() {
             "profile" | "params" => {
-                let text = match &value.node {
-                    Expr::Str(t) => t.clone(),
-                    other => format_expr(other),
-                };
-                let mut local = BTreeMap::new();
-                parse_refine_kv_pairs(&text, &mut local);
-                for (k, v) in local {
-                    kv_spans.insert(k.clone(), s.span);
-                    kv.insert(k, v);
+                if let Expr::Map(entries) = &value.node {
+                    for (ek, ev) in entries {
+                        let k = match &ek.node {
+                            Expr::Str(t) => t.clone(),
+                            other => format_expr(other),
+                        };
+                        let v = match &ev.node {
+                            Expr::Str(t) => t.clone(),
+                            Expr::Int(n) => n.to_string(),
+                            other => format_expr(other),
+                        };
+                        kv_spans.insert(k.clone(), ek.span);
+                        kv.insert(k, v);
+                    }
+                } else {
+                    let text = match &value.node {
+                        Expr::Str(t) => t.clone(),
+                        other => format_expr(other),
+                    };
+                    let mut local = BTreeMap::new();
+                    parse_refine_kv_pairs(&text, &mut local);
+                    for (k, v) in local {
+                        kv_spans.insert(k.clone(), s.span);
+                        kv.insert(k, v);
+                    }
                 }
             }
+            "target" | "estimators" => {}
             other => {
                 let val_str = match &value.node {
                     Expr::Str(t) => t.clone(),
@@ -4917,6 +4938,119 @@ fn check_refine_threshold_stmts(
     }
 }
 
+fn check_proof_aliases_and_simulators(
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut simulators: BTreeSet<String> = BTreeSet::new();
+    for decl in decls {
+        if let TopDecl::Simulator { name, .. } = &decl.node {
+            simulators.insert(name.clone());
+        }
+    }
+    fn check_strategy(
+        strat: &HopStrategy,
+        span: Span,
+        simulators: &BTreeSet<String>,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        if strat.kind == "rewrite" {
+            diags.push(
+                DiagnosticEnvelope::warning(
+                    "W_DEPRECATED_ATTR",
+                    span,
+                    "proof tactic alias `rewrite` is deprecated; use canonical `egg`",
+                )
+                .with_repair("Replace `by rewrite` with `by egg`."),
+            );
+        }
+        for arg in &strat.args {
+            let raw_arg = match &arg.node {
+                Expr::Ident(id) => id.clone(),
+                other => format_expr(other),
+            };
+            if matches!(raw_arg.as_str(), "auto" | "game_equiv" | "game_lower") {
+                diags.push(
+                    DiagnosticEnvelope::warning(
+                        "W_DEPRECATED_ATTR",
+                        arg.span,
+                        format!(
+                            "proof tactic argument alias `{raw_arg}` is deprecated; use canonical `canonicalize` instead"
+                        ),
+                    )
+                    .with_repair(
+                        "Use `by canonicalize` instead of passing the legacy alias argument.",
+                    ),
+                );
+            }
+        }
+        let _ = simulators;
+    }
+    fn walk(
+        items: &[Spanned<ProofItem>],
+        simulators: &BTreeSet<String>,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        for item in items {
+            match &item.node {
+                ProofItem::Case {
+                    kind,
+                    parties,
+                    using,
+                    body,
+                } => {
+                    let label = format!("{}({})", kind, parties.join(", "));
+                    if let Some(sim_expr) = using {
+                        let sim_txt = match &sim_expr.node {
+                            Expr::Ident(id) => id.clone(),
+                            Expr::Call { callee, .. } => match &callee.node {
+                                Expr::Ident(id) => id.clone(),
+                                other => format_expr(other),
+                            },
+                            other => format_expr(other),
+                        };
+                        let sim_base = sim_txt.split('(').next().unwrap_or(&sim_txt).trim();
+                        if !simulators.contains(sim_base) {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_NAME_UNDEFINED",
+                                    OvenVerdict::Underbaked,
+                                    sim_expr.span,
+                                    format!(
+                                        "case '{label}' uses undeclared simulator '{sim_base}'"
+                                    ),
+                                )
+                                .with_cause(BurnCause::CapabilityGap)
+                                .with_repair(format!(
+                                    "Declare `simulator {sim_base} for ... realizing ...:` in scope, or use a declared simulator."
+                                )),
+                            );
+                        }
+                    }
+                    walk(body, simulators, diags);
+                }
+                ProofItem::HopChain { hops, .. } => {
+                    for step in hops {
+                        check_strategy(&step.strategy, step.target.span, simulators, diags);
+                    }
+                }
+                ProofItem::ByStrategy(strat) => {
+                    check_strategy(strat, item.span, simulators, diags);
+                }
+                ProofItem::Game { .. } | ProofItem::CheckBound { .. } | ProofItem::Stmt(_) => {}
+            }
+        }
+    }
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Theorem { proof, .. } | TopDecl::Lemma { proof, .. } => {
+                walk(proof, &simulators, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn check_refine_targets_and_thresholds(
     decls: &[&Spanned<TopDecl>],
     diags: &mut Vec<DiagnosticEnvelope>,
@@ -4964,9 +5098,27 @@ fn check_refine_targets_and_thresholds(
         }
     }
 
+    let mut seen_refine_targets: BTreeMap<String, Span> = BTreeMap::new();
     for decl in decls {
         match &decl.node {
             TopDecl::Refine { target, body } => {
+                if let Some(prev_span) = seen_refine_targets.get(target) {
+                    let mut d = DiagnosticEnvelope::error(
+                        "E_DUPLICATE_DECL",
+                        OvenVerdict::Raw,
+                        decl.span,
+                        format!("duplicate refine block for target '{target}'"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Merge the two `refine {target}:` blocks into one or remove the duplicate."
+                    ));
+                    d.secondary_spans
+                        .push((*prev_span, format!("first refine block for '{target}'")));
+                    diags.push(d);
+                } else {
+                    seen_refine_targets.insert(target.clone(), decl.span);
+                }
                 let resolved = known_targets.contains(target)
                     || target
                         .rsplit_once('.')

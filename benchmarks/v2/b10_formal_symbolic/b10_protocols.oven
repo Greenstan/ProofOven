@@ -53,6 +53,12 @@ module B10_MultiProtocol_Suite(secparam lambda = 128, epochs = 4):
         k_sess = H_ake("KEY" || Alice || Bob || na || nb || dh_a)
       Alice -> Bob: (3, "NSL3", nb, H_ake("ACK" || k_sess))
 
+  simulator Sim_NSL_A for NSL_DS_AKE realizing F_AKE:
+    output 0
+
+  simulator Sim_NSL_B for NSL_DS_AKE realizing F_AKE:
+    output 0
+
   theorem nsl_ds_ake_security
     assuming DDH(G), PRF(SHA256)
     threat   malicious active (PPT) in ROM(H_ake)

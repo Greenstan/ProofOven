@@ -489,10 +489,57 @@ pub enum GamePatch {
     Stmt(Stmt),
 }
 
+/// Closed set of proof-case kinds (Spec 14 PRF-08).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaseKind {
+    Honest,
+    Corrupt,
+    Malicious,
+    Sim,
+}
+
+impl CaseKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "honest" => Some(Self::Honest),
+            "corrupt" => Some(Self::Corrupt),
+            "malicious" => Some(Self::Malicious),
+            "sim" => Some(Self::Sim),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Honest => "honest",
+            Self::Corrupt => "corrupt",
+            Self::Malicious => "malicious",
+            Self::Sim => "sim",
+        }
+    }
+
+    pub const fn is_corrupt_case(self) -> bool {
+        matches!(self, Self::Corrupt | Self::Malicious | Self::Sim)
+    }
+
+    /// Compatibility helper for consumers that compare the case kind as text.
+    #[allow(clippy::wrong_self_convention)]
+    pub fn eq_ignore_ascii_case(&self, other: &str) -> bool {
+        self.as_str().eq_ignore_ascii_case(other)
+    }
+}
+
+impl std::fmt::Display for CaseKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProofItem {
     Case {
-        kind: String,
+        kind: CaseKind,
         parties: Vec<String>,
         using: Option<Spanned<Expr>>,
         body: Vec<Spanned<ProofItem>>,

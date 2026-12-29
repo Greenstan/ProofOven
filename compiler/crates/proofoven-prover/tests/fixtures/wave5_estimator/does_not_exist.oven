@@ -1,0 +1,10 @@
+// Wave 5 estimator regression: unknown assumption argument fails closed
+level L2
+import std.assump.PRP
+
+theorem unknown_arg_prp
+  assuming PRP(DoesNotExist)
+  claim: Real_X ~= Ideal_X
+  bound: Adv(PRP(DoesNotExist))
+proof:
+  Real_X ~> Ideal_X by reduce PRP(DoesNotExist) using R_X | loss: Adv(PRP(DoesNotExist))

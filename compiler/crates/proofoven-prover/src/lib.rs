@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bound_algebra;
+mod assumption_resolve;
 pub mod cegis;
 pub mod estimator;
 pub mod game_lower;

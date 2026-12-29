@@ -124,6 +124,12 @@ module PSI_SUM_Suite(secparam lambda = 128, delta = 4, v_max = 1024):
       ~> H_blind        by egg (group_exp_comm, bijective_reparam)
       ~> Ideal_DummySum by reduce DDH(G) using Red_ElGamalRerand
 
+  simulator Sim_L for PSI_SUM realizing F_PSI_SUM:
+    output 0
+
+  simulator Sim_S for PSI_SUM realizing F_PSI_SUM:
+    output 0
+
   theorem psi_sum_malicious_security
     requires ZKP.KnowledgeSoundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)

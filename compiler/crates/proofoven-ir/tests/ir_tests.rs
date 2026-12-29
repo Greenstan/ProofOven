@@ -814,6 +814,14 @@ fn valid_psi_ca_reactive_protocol_has_no_false_positives() {
                 }),
             ],
         }),
+        sp(TopDecl::Simulator {
+            attrs: Vec::new(),
+            name: "Sim_L".to_string(),
+            for_proto: ident("PSI_CA"),
+            realizing: ident("F_PSI_CA"),
+            synthesize: false,
+            body: Vec::new(),
+        }),
         sp(TopDecl::Lemma {
             attrs: Vec::new(),
             name: "single_round_ddh_rerand".to_string(),
@@ -853,7 +861,7 @@ fn valid_psi_ca_reactive_protocol_has_no_false_positives() {
                 ..Default::default()
             },
             proof: vec![sp(ProofItem::Case {
-                kind: "corrupt".to_string(),
+                kind: proofoven_syntax::CaseKind::Corrupt,
                 parties: vec!["L".to_string()],
                 using: Some(ident("Sim_L")),
                 body: vec![sp(ProofItem::HopChain {

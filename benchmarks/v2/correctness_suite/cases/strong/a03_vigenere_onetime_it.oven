@@ -39,6 +39,9 @@ module A03_Vigenere_OneTime_IT(secparam lambda = 128):
         pt_out = vigenere_onetime_dec(ct, pad)
         output Delivered(pt_out)
 
+  simulator Sim_VigOTP for VigenereOneTimeIT realizing F_OTP_Mod26:
+    output 0
+
   theorem vigenere_onetime_perfect_secrecy
     threat unbounded passive
     claim: VigenereOneTimeIT realizes F_OTP_Mod26

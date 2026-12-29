@@ -2614,12 +2614,14 @@
         "warning_codes": []
       },
       "tests/audit/audit-5/t_refine_bogus.oven": {
-        "error_codes": [],
-        "exit_code": 0,
-        "ok": true,
-        "parse_error_count": 0,
-        "status": "ok",
-        "verdict": null,
+        "error_codes": [
+          "E_SYN_UNEXPECTED_TOKEN"
+        ],
+        "exit_code": 1,
+        "ok": false,
+        "parse_error_count": 3,
+        "status": "fail",
+        "verdict": "Raw",
         "warning_codes": []
       },
       "tests/audit/audit-5/t_refine_orphan.oven": {

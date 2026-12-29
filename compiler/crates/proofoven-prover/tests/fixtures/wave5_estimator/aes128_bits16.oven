@@ -1,0 +1,22 @@
+// Wave 5 estimator regression: AES128 with a 16-bit key is capped at 16b / 8b quantum
+level L2
+import std.assump.PRP
+import std.crypto.AES128
+
+module SmallKeyDemo(secparam lambda = 128):
+  @no_auto_test
+  scheme TinyKeyAES is BlockCipher:
+    keygen() -> Bits(16):
+      k <-$ Bits(16)
+      return k
+    encrypt(k: Bits(16), m: Bits(128)) -> Bytes:
+      return AES128.encrypt(m, k)
+    decrypt(k: Bits(16), c: Bytes) -> Bytes:
+      return AES128.decrypt(c, k)
+
+  theorem tiny_key_aes_prp
+    assuming PRP(AES128)
+    claim: Real_Tiny ~= Ideal_Tiny
+    bound: Adv(PRP(AES128))
+  proof:
+    Real_Tiny ~> Ideal_Tiny by reduce PRP(AES128) using R_Tiny | loss: Adv(PRP(AES128))

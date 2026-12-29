@@ -98,6 +98,12 @@ module ECDH_PSI_Suite(secparam lambda = 128, n_max = 128):
       ~> H_comm          by egg (group_exp_comm, bijective_reparam)
       ~> Ideal_RandGroup by reduce DDH(G) using Red_ECDH_DDH
 
+  simulator Sim_C for ECDH_PSI realizing F_PSI:
+    output 0
+
+  simulator Sim_S for ECDH_PSI realizing F_PSI:
+    output 0
+
   theorem psi_ecdh_security
     assuming DDH(G)
     threat   semi-honest static (1-of-2, PPT) in ROM(H)

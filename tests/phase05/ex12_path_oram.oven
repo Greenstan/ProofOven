@@ -45,6 +45,9 @@ module EX12_Path_ORAM(secparam lambda = 136, num_blocks = 32, bucket_Z = 4):
       Client:
         output AccessResult(out_val)
 
+  simulator Sim_UniformLeafPath for PathORAM_ClientServer realizing F_ORAM:
+    output 0
+
   theorem path_oram_access_pattern_obliviousness
     assuming IND_CPA(AES_GCM)
     threat   honest-but-curious storage server (PPT)

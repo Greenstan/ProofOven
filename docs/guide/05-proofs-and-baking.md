@@ -23,7 +23,7 @@ Five constructs structure multi-hop proofs inside `.oven`:
 
 1. **Reusable `lemma` declarations:** Factor out birthday bounds, single-round DDH re-randomization, or statistical TVD steps once and reuse them across theorems.
 2. **Incremental game diffs (`game H2 = H1 with:`):** Express each hybrid game as a short diff (`replace ... by ...` or `on recv(...)`) instead of duplicating the protocol.
-3. **Multi-case `proof` blocks (`case honest:`, `case corrupt(C):`, `case corrupt(S):`):** Cover completeness and every corruption pattern in one theorem.
+3. **Multi-case `proof` blocks (`case honest:`, `case corrupt(C):`, `case corrupt(S):`):** Case kinds are a closed set (`honest`, `corrupt`, `malicious`, `sim`); any other kind is a parse error. Cover completeness and every corruption pattern in one theorem. A `using Sim_X` clause must name a declared `simulator` block (`E_NAME_UNDEFINED` otherwise).
 4. **Inline `~>` hop chains with `| loss:`:** Chain adjacent games with an explicit proof strategy and an explicit advantage loss per hop.
 5. **Exact rational bound ledger & concrete `refine`:** Bound arithmetic uses exact arbitrary-precision rational polynomials (`PRF-19`), and `check_bound` evaluates the declared inequality against the summed hop losses (`PRF-04`). Then `refine` instantiates concrete groups/lattices and checks provable bit-security against `target:`.
 
@@ -37,14 +37,16 @@ Under fail-closed semantics (Spec 15 F3 and Slices 1-4), tactics backed by a mec
 | hinted **`egg`** | `by egg (rule1, ...)` | Fail-closed (`admit`-equivalent) | Named rule hints without a Core step lemma emit `E_PROVER_UNCHECKED_TACTIC` (`L3`) / `W_PROVER_UNCHECKED_TACTIC` (`L2`) |
 | **`reduce`** | `by reduce Assump(args) using RedName \| loss: Adv(...)` | Checked for declared `reduction` blocks (V3 Slices 1, 2, 4: `CoreV3`, `CoreV3Mac`, `CoreV3Hybrid`); opaque `reduce` fails closed | Computational game hop reduced to a declared assumption; verifiable `reduction` blocks check both endpoints, while opaque `using RedName` fails closed |
 | **`hybrid`** | `by hybrid r in 1..=N using lemma_or_prop \| loss: N * eps` | Fail-closed (`admit`-equivalent); fixed 2-step KEM+DEM composition is certified in Slice 4 (`CoreV3Hybrid`) via two `by reduce` steps | Multi-round or multi-user hybrid argument lifting a single-step lemma across `N` instances |
-| **`bad_event`** | `by bad_event(flag) [using bound_lemma] \| loss: eps` | Checked in V3 Slice 2 (`CoreV3Mac`) for PRF-MAC `EUF_CMA` guessing bounds (`q_V / 2^n` with stateful query log `Q`); other `bad_event` forms fail closed | Identical-until-bad coupling (`prhl_identical_until_bad`) or random-function forgery guessing bound |
+| **`bad_event`** | `by bad_event(flag) using bound_lemma \| loss: eps` | Checked in V3 Slice 2 (`CoreV3Mac`) for PRF-MAC `EUF_CMA` guessing bounds (`q_V / 2^n` with stateful query log `Q`, where `using bound_lemma` is optional); other `bad_event` forms require `using bound_lemma` and fail closed | Identical-until-bad coupling (`prhl_identical_until_bad`) or random-function forgery guessing bound |
 | **`h_coeff`** | `by h_coeff (bad: eps2, ratio: eps1) \| loss: eps1 + eps2` | Fail-closed (`admit`-equivalent) | Patarin's H-Coefficient technique separating bad transcripts (`Pr[Bad] <= eps2`) and good-transcript interpolation ratio (`1 - eps1`) |
 | **`indiff`** | `by indiff (Sim, c = 256, q = 1024) \| loss: q^2 / 2^c` | Fail-closed (`admit`-equivalent) | Maurer-Renner-Holenstein indifferentiability with explicit simulator and length-extension checking |
 | **`agm`** / **`ggm`** | `by agm (Assump, bits = 256, deg = 16) \| loss: ...` | Fail-closed (`admit`-equivalent) | Algebraic/Generic Group Model extraction paired with `in AGM(G)` or `in GGM(G)` threat modifier |
-| **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma)` / `by renyi (alpha = 2)` | `stat_tvd` checked in V3 Slice 3 (`CoreV3Sim`) for isolated-simulator uniform masks (`otp_uniform_mask`, `shamir_linear_mask`) in `P realizes F`; general statistical and lattice `renyi` rules fail closed | Statistical indistinguishability (perfect secrecy, uniform masking, birthday bounds, leftover hash lemma, lattice Renyi divergence) |
+| **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma) \| loss: eps` / `by renyi (alpha = 2) \| loss: eps` | `stat_tvd` checked in V3 Slice 3 (`CoreV3Sim`) for isolated-simulator uniform masks (`otp_uniform_mask`, `shamir_linear_mask`) in `P realizes F`; hop-chain statistical tactics require an explicit `\| loss:` (missing loss is an error); general statistical and lattice `renyi` rules fail closed | Statistical indistinguishability (perfect secrecy, uniform masking, birthday bounds, leftover hash lemma, lattice Renyi divergence) |
 | **`forking`** | `by forking (Assump)` | Fail-closed (`admit`-equivalent) | Rewinding / Forking Lemma extraction for Fiat-Shamir Sigma protocols and multi-signatures |
 | **`sim_synth`** | `by sim_synth` | Fail-closed (`admit`-equivalent) | Delegates simulator construction to the CEGIS synthesizer (`--synthesize-sim`) |
-| **`admit`** | `by admit("TODO: reason")` | Open gap | Temporary L2 placeholder (`◐ PAR-BAKED`; rejected at `L3` via `E_L3_ADMIT_FORBIDDEN`) |
+| **`admit`** | `by admit("TODO: reason")` | Open gap | Temporary L2 placeholder (`◐ PAR-BAKED`; rejected at `L3` via `E_L3_ADMIT_FORBIDDEN`). Emits a single `W_ADMIT_HOP` warning at L2 |
+
+**Canonical tactic names & notation:** `egg` and `canonicalize` are the canonical exact-replay tactics; legacy aliases `rewrite` (for `egg`) and argument values `auto`/`game_equiv`/`game_lower` (for `canonicalize`) still work but emit a deprecation warning (`W_DEPRECATED_ATTR`). Perfect equivalence (`===`) accepts only AST/rule-replay tactics (`egg`/`canonicalize`); any other tactic fails with `E_PROVER_PERF_NONZERO_BOUND`. `Pr[...]` and `|...|` (`Prob`/`Card`) are specification and LaTeX notation only: they may appear as the left side of a documented `bound: Pr[...] <= RHS` lemma statement, but cannot carry proof weight in `bound:`, `| loss:`, or `check_bound` expressions (`E_TYPE_MISMATCH`).
 
 > **Planned Tactics (Not Yet Implemented, `PRF-12`):** `qrom_o2h`, `tree_forking`, `induct`, and `lean` are not implemented in the current prover parser/checker and are deferred to later Spec 15 slices. While supporting Lean modules (`ProofOven.DensitySem`, `ProofOven.Kernel.TreeForking`, `ProofOven.Quantum`) exist in the repository, these four `.oven` tactic keywords cannot be invoked today.
 
@@ -74,6 +76,8 @@ For any indistinguishability claim (`claim: L ~= R`, `~=_c`, `~=_s`, or `===`), 
 | **`target:`** | `classical <N> bits` and/or `quantum <N> bits` | Minimum provable bit-security (`lambda_prov < target` triggers `⚠ BURNT (WEAK)`) |
 | **`params:`** | Concrete group/lattice/field bindings (`G = Curve.P384`, `n = 256, k = 3, q = 3329, eta = 2`) | Instantiates symbolic `secparam` / `algebra` parameters |
 | **`estimators:`** | Assumption-to-estimator mapping (`DDH(G) = PollardRho`, `MLWE(...) = CoreSVP`) | Selects the concrete cost model evaluated by `oven estimate` / `oven bake` |
+
+`refine` blocks are parsed as structured entries with a closed field set (`profile`, `target`, `params`, `estimators`); unknown fields or keys are errors. `profile: metric = ...` accepts only `br-fixed` or `mw-workfactor` (invalid metrics are errors, never coerced), `target:` accepts only `[classical|quantum] <positive-integer> bits` (bare `<N> bits` means classical), and a duplicate `refine <target>:` block emits `E_DUPLICATE_DECL`.
 
 ### `PrimeOrderGroup` Parameter Disambiguation
 
@@ -172,7 +176,7 @@ Running `oven bake` on `Curve.P256` with `U = 2^30` reports **`⚠ BURNT (WEAK)`
 
 #### Identical-Until-Bad (`by bad_event`)
 
-In Spec 15 Slice 2 (`CoreV3Mac`), `by bad_event(forge_guess) | loss: q_V / 2^n` is mechanically certified for PRF-MAC `EUF_CMA` proofs, combining a stateful query log `Q` freshness check (`not (m in Q)`) with an exact uniform random-function guessing bound (`ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3_sound`). For general games outside Slice 2 (such as Random Oracle collision flags patched with `game H2 = H1 with:`), `by bad_event` corresponds to `prhl_identical_until_bad` in Lean 4 and emits a typed `BadEventEvidence` record, but remains fail-closed (`W_PROVER_UNCHECKED_TACTIC` at `L2`, `E_PROVER_UNCHECKED_TACTIC` at `L3`) until its general V3 Core soundness lemma lands.
+In Spec 15 Slice 2 (`CoreV3Mac`), `by bad_event(forge_guess) | loss: q_V / 2^n` is mechanically certified for PRF-MAC `EUF_CMA` proofs, combining a stateful query log `Q` freshness check (`not (m in Q)`) with an exact uniform random-function guessing bound (`ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3_sound`). For general games outside Slice 2 (such as Random Oracle collision flags patched with `game H2 = H1 with:`), `by bad_event(flag) using bound_lemma | loss: eps` corresponds to `prhl_identical_until_bad` in Lean 4 and emits a typed `BadEventEvidence` record, but remains fail-closed (`W_PROVER_UNCHECKED_TACTIC` at `L2`, `E_PROVER_UNCHECKED_TACTIC` at `L3`) until its general V3 Core soundness lemma lands. Omitting `using bound_lemma` on a non-Slice-2 `bad_event` hop is an error (`E_PROVER_UNSAT_OBLIGATION`), even when `| loss:` is supplied.
 
 ---
 
@@ -287,7 +291,7 @@ For interactive multi-party protocols (MPC, ZK, PSI-CA, Path ORAM, threshold sig
 
 In ProofOven, simulation proofs follow three steps:
 1. Declare an ideal **`functionality F`** describing the trusted-party behavior and explicit `leakage:`.
-2. Write the theorem claim as **`claim: MyProtocol realizes F`** with one `case corrupt(P) using Sim_P:` branch per corruption pattern required by `threat:` (plus `case honest(...)` for completeness when needed).
+2. Declare each simulator (`simulator Sim_P for MyProtocol realizing F: ...`) and write the theorem claim as **`claim: MyProtocol realizes F`** with one `case corrupt(P) using Sim_P:` branch per corruption pattern required by `threat:` (plus `case honest(...)` for completeness when needed). Every `using Sim_P` must refer to a declared simulator (`E_NAME_UNDEFINED` otherwise).
 3. Prove real-vs-ideal indistinguishability for every corruption case, then verify the combined bound with `check_bound` (or V3 certification in Slice 3).
 
 **V3 Semantic Certification (`CoreV3Sim`, Slice 3):** Isolated-simulator passive `P realizes F` proofs (such as an OTP channel realizing `F_SMT` and Shamir 2-of-3 secret sharing realizing `F_SecretShare`) are certified end-to-end by both `proofoven-certcheck` and live Lean 4 (`ProofOven.Kernel.CoreV3Sim.checkSimCertV3_sound`, `[propext, Quot.sound]`, zero `sorry`). The V3 kernel checks strict simulator isolation (no access to honest private inputs), declared-leakage discipline, complete `threat`-derived corruption coverage across all parties, and exact finite-sum uniform-mask bijections (`otp_uniform_mask`, `shamir_linear_mask`). Adaptive corruption and concurrent UC proofs remain fail-closed until later Spec 15 slices land. See [Section 6.4](#64-v3-semantic-core-certification-spec-15-slices-1-4) for complete V3-certified examples.
@@ -330,6 +334,12 @@ proof:
   Real_Rerand
     ~> H_blind       by egg (group_exp_comm, bijective_reparam)
     ~> Ideal_DummyCt by reduce DDH(G) using Red_ElGamalRerand
+
+simulator Sim_C for MultiRound_PSICA realizing F_MultiRound_PSI_CA:
+  output 0
+
+simulator Sim_S for MultiRound_PSICA realizing F_MultiRound_PSI_CA:
+  output 0
 
 theorem psica_malicious_security
   requires ZKP.KnowledgeSoundness, ZKP.HVZK
@@ -426,6 +436,9 @@ module OTP_Shamir_IT(secparam lambda = 128, threshold = 3, parties = 5):
     Real_OTP_Ciphertext
       ~> Ideal_Uniform_Ciphertext by stat_tvd (shannon_otp_uniform)
 
+  simulator Sim_IT for OTPShamirIT realizing F_IT_ThresholdStore:
+    output 0
+
   theorem otp_shamir_it_security
     threat unbounded passive (t_corr < threshold)
     claim: OTPShamirIT realizes F_IT_ThresholdStore
@@ -461,6 +474,9 @@ level L3
 import std.assump.MLWE
 
 module MLKEM768_FO_QROM(secparam lambda = 128):
+
+  simulator Sim_PQ for MLKEM768_FO realizing F_PQ_KEM:
+    output 0
 
   theorem mlkem768_fo_ind_cca_qrom
     assuming MLWE(768)

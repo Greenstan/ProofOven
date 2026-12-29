@@ -84,6 +84,10 @@ pub struct AssumptionBitSecurity {
     pub direct_quantum_bits: Option<f64>,
     pub provable_quantum_bits: Option<f64>,
     pub meets_target: bool,
+    /// Unverified dependencies that make this estimate conditional
+    /// (admitted/opaque hops, user-defined primitives, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditional_on: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,6 +103,11 @@ pub struct ComplexityEstimate {
     pub bottleneck: String,
     pub components: Vec<AssumptionBitSecurity>,
     pub param_fix_suggestions: Vec<String>,
+    /// Unverified dependencies that make the overall estimate conditional.
+    /// When non-empty the CLI prints `conditional on <list>` instead of
+    /// `✓ MEETS TARGET`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditional_on: Vec<String>,
 }
 
 /// Metadata for a validated `claim: <Scheme> is <Notion>` theorem proved via

@@ -660,6 +660,8 @@ module M:
       C -> S: y
       S:
         output y
+  simulator Sim_C for P realizing F:
+    output 0
   theorem sec
     threat malicious static (1-of-2, PPT)
     claim: P realizes F

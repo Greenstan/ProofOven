@@ -1,0 +1,22 @@
+// Wave 5 estimator regression: AES128 with Byte[16] (128-bit) key stays 128b
+level L2
+import std.assump.PRP
+import std.crypto.AES128
+
+module FullKeyDemo(secparam lambda = 128):
+  @no_auto_test
+  scheme FullKeyAES is BlockCipher:
+    keygen() -> Byte[16]:
+      k <-$ Bits(128)
+      return k
+    encrypt(k: Byte[16], m: Bytes) -> Bytes:
+      return AES128.encrypt(m, k)
+    decrypt(k: Byte[16], c: Bytes) -> Bytes:
+      return AES128.decrypt(c, k)
+
+  theorem full_key_aes_prp
+    assuming PRP(AES128)
+    claim: Real_Full ~= Ideal_Full
+    bound: Adv(PRP(AES128))
+  proof:
+    Real_Full ~> Ideal_Full by reduce PRP(AES128) using R_Full | loss: Adv(PRP(AES128))

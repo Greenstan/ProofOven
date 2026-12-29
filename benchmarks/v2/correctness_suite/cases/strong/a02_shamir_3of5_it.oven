@@ -40,6 +40,9 @@ module A02_Shamir_3of5_IT(secparam lambda = 128, threshold = 3, parties = 5):
         recovered = Shamir.reconstruct([shares[0], shares[1], shares[2]])
         output SecretOut(recovered)
 
+  simulator Sim_Shamir for Shamir3of5 realizing F_Shamir_Store:
+    output 0
+
   theorem shamir_3of5_perfect_it
     threat unbounded passive (t_corr < threshold)
     claim: Shamir3of5 realizes F_Shamir_Store

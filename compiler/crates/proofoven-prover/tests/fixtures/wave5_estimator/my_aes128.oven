@@ -1,0 +1,21 @@
+// Wave 5 estimator regression: MyAES128 is a user XOR body, not catalogued AES
+level L2
+import std.assump.PRP
+
+module MyAesDemo(secparam lambda = 128):
+  @no_auto_test
+  scheme MyAES128 is BlockCipher:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
+      return m xor k
+    decrypt(k: Bits(128), c: Bits(128)) -> Bits(128):
+      return c xor k
+
+  theorem my_aes128_prp
+    assuming PRP(MyAES128)
+    claim: Real_My ~= Ideal_My
+    bound: Adv(PRP(MyAES128))
+  proof:
+    Real_My ~> Ideal_My by reduce PRP(MyAES128) using R_My | loss: Adv(PRP(MyAES128))

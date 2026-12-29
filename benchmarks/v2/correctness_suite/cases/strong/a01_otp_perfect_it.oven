@@ -33,6 +33,9 @@ module A01_OTP_PerfectIT(secparam lambda = 128):
         pt = xor_bytes(ct, pad)
         output Recv(pt)
 
+  simulator Sim_OTP for OneTimePad realizing F_OTP_Channel:
+    output 0
+
   theorem otp_perfect_secrecy
     threat unbounded passive
     claim: OneTimePad realizes F_OTP_Channel

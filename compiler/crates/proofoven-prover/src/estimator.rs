@@ -1,12 +1,40 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::LN_2;
 
+use proofoven_ir::primitives::{all_primitives, PrimitiveInfo, PrimitiveKind, PrimitiveStatus};
 use proofoven_syntax::{Expr, Span, Stmt, TopDecl};
 
 use crate::bound_algebra::{format_expr_compact, BoundExpr};
 use crate::types::{
     AssumptionBitSecurity, ComplexityEstimate, ProverConfig, SecurityMetric, SecurityRegime,
 };
+
+/// Resolution of an assumption argument `X` in `Family(X)` against the stdlib
+/// primitive registry, declared algebras/curves, and in-scope user declarations.
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedAssumptionArg {
+    /// Canonical assumption family identifier (e.g. `PRP`, `DDH`).
+    pub family_id: String,
+    /// Primary argument text as written (e.g. `AES128`).
+    pub arg_name: Option<String>,
+    /// Catalogued stdlib primitive id when the argument resolves exactly to one.
+    pub primitive_id: Option<&'static str>,
+    /// True when the argument names a user-defined `fn` or `scheme`.
+    pub user_defined: bool,
+    pub user_defined_name: Option<String>,
+    /// Stdlib primitives transitively referenced by a user-defined argument.
+    pub transitive_stdlib_deps: Vec<&'static str>,
+    /// Key-space bit length derived from a scheme key type (if known).
+    pub key_bits: Option<f64>,
+    /// RSA modulus bit length for factoring/RSA assumptions (if known).
+    pub modulus_bits: Option<f64>,
+    /// Canonical curve/group identifier when the argument is a curve/group.
+    pub known_curve: Option<String>,
+    /// False when the argument did not resolve to any catalogued/declared symbol.
+    pub resolved: bool,
+    pub is_group_or_curve: bool,
+    pub is_generic_symbol: bool,
+}
 
 /// Parsed deployment profile and parameters extracted from a `refine` block
 /// or surrounding `algebra` / `module` declarations.
@@ -36,11 +64,25 @@ pub struct RefineProfile {
     pub explicit_params: BTreeMap<String, String>,
     pub estimators: BTreeMap<String, String>,
     pub declared_assumptions: BTreeSet<String>,
+    /// Resolved argument descriptors keyed by canonical assumption name (`PRP(X)`).
+    pub resolved_assumptions: BTreeMap<String, ResolvedAssumptionArg>,
+    /// Effective symmetric/scheme key-space bit length `log2|K|` for the theorem.
+    pub scheme_key_bits: Option<f64>,
+}
+
+fn map_expr_text(expr: &Expr) -> String {
+    match expr {
+        Expr::Str(s) => s.clone(),
+        Expr::Int(n) => n.to_string(),
+        other => format_expr_compact(other),
+    }
 }
 
 impl RefineProfile {
-    /// Parse key-value entries from a `refine` block's `Stmt` list.
-    pub fn from_refine_stmts(stmts: &[proofoven_syntax::Spanned<Stmt>], source: &str) -> Self {
+    /// Parse structured key/value entries from a `refine` block's `Stmt` list.
+    /// The parser emits `Expr::Map` entries for `profile:`, `params:`, `target:`,
+    /// and `estimators:`; no source-text re-reading is performed here.
+    pub fn from_refine_stmts(stmts: &[proofoven_syntax::Spanned<Stmt>], _source: &str) -> Self {
         let mut prof = Self::default();
         for s in stmts {
             let Stmt::Assign { pattern, value, .. } = &s.node else {
@@ -49,39 +91,62 @@ impl RefineProfile {
             let proofoven_syntax::Pattern::Ident(key) = pattern else {
                 continue;
             };
-            let text = match &value.node {
-                Expr::Str(t) => t.clone(),
-                other => format_expr_compact(other),
-            };
             match key.as_str() {
-                "profile" => prof.parse_profile_kv(&text),
-                "target" => prof.parse_target(&text),
-                "params" => prof.parse_params_kv(&text),
-                "estimators" => {
-                    if let Expr::Map(entries) = &value.node {
+                "profile" => match &value.node {
+                    Expr::Map(entries) => {
                         for (k, v) in entries {
-                            let lhs = format_expr_compact(&k.node).trim().trim_matches('"').to_string();
-                            let rhs = format_expr_compact(&v.node).trim().trim_matches('"').to_string();
+                            let key = map_expr_text(&k.node);
+                            let val = map_expr_text(&v.node);
+                            prof.apply_profile_pair(&key, &val);
+                        }
+                    }
+                    other => prof.parse_profile_kv(&map_expr_text(other)),
+                },
+                "target" => match &value.node {
+                    Expr::Map(entries) => {
+                        let mut mode = None;
+                        let mut bits = None;
+                        for (k, v) in entries {
+                            match map_expr_text(&k.node).to_ascii_lowercase().as_str() {
+                                "mode" => mode = Some(map_expr_text(&v.node)),
+                                "bits" => bits = Some(map_expr_text(&v.node)),
+                                _ => {}
+                            }
+                        }
+                        if let Some(m) = mode {
+                            prof.quantum_target = m.eq_ignore_ascii_case("quantum");
+                        }
+                        if let Some(b) = bits
+                            && let Some(v) = eval_numeric_str(&b).or_else(|| b.parse::<f64>().ok())
+                        {
+                            prof.target_bits = Some(v);
+                        }
+                    }
+                    other => prof.parse_target(&map_expr_text(other)),
+                },
+                "params" => match &value.node {
+                    Expr::Map(entries) => {
+                        for (k, v) in entries {
+                            let key = map_expr_text(&k.node);
+                            let val = map_expr_text(&v.node);
+                            prof.apply_param_pair(&key, &val);
+                        }
+                    }
+                    other => prof.parse_params_kv(&map_expr_text(other)),
+                },
+                "estimators" => match &value.node {
+                    Expr::Map(entries) => {
+                        for (k, v) in entries {
+                            let lhs = map_expr_text(&k.node);
+                            let rhs = map_expr_text(&v.node);
                             if !lhs.is_empty() && !rhs.is_empty() {
                                 prof.estimators.insert(lhs, rhs);
                             }
                         }
-                    } else if text.starts_with("estimators:") {
-                        // Parser stores `"estimators:<count>"` for block syntax; recover exact lines from source slice.
-                        if s.span.start < s.span.end && s.span.end <= source.len() {
-                            let slice = &source[s.span.start..s.span.end];
-                            for line in slice.lines().skip(1) {
-                                prof.parse_estimator_entry(line);
-                            }
-                        }
-                    } else {
-                        // Inline form: e.g. `estimators: SIS = CoreSVP(n=256, k=6, q=8380417), NTCF = ML-KEM-768`
-                        prof.parse_estimators_inline(&text);
                     }
-                }
-                other => {
-                    prof.explicit_params.insert(other.to_string(), text);
-                }
+                    other => prof.parse_estimators_inline(&map_expr_text(other)),
+                },
+                _ => {}
             }
         }
         prof
@@ -130,10 +195,7 @@ impl RefineProfile {
             match &decl.node {
                 TopDecl::Stub { ty, as_ideal, .. } => {
                     if let Some(ideal) = as_ideal {
-                        if format_expr_compact(&ideal.node)
-                            .to_ascii_lowercase()
-                            .contains("randomoracle")
-                        {
+                        if mentions_random_oracle(&format_expr_compact(&ideal.node)) {
                             let ret_ty = match ty {
                                 Some(proofoven_syntax::TypeExpr::Fn { ret, .. }) => Some(ret.as_ref()),
                                 other => other.as_ref(),
@@ -237,40 +299,46 @@ impl RefineProfile {
         }
     }
 
+    fn apply_profile_pair(&mut self, key: &str, val: &str) {
+        match key.to_ascii_lowercase().as_str() {
+            "delta" => self.delta = eval_numeric_str(val),
+            "q_h" | "q" => self.q_h = eval_numeric_str(val),
+            "lambda" => {
+                self.lambda = eval_numeric_str(val);
+                self.lambda_explicit_in_refine = true;
+            }
+            "metric" => {
+                // Invalid values are rejected by the parser; never coerce silently.
+                self.metric = match val.to_ascii_lowercase().as_str() {
+                    "br-fixed" | "br" | "brfixed" => Some(SecurityMetric::BrFixed),
+                    "mw-workfactor" | "mw" | "mwworkfactor" => {
+                        Some(SecurityMetric::MwWorkfactor)
+                    }
+                    _ => self.metric,
+                };
+            }
+            _ => {
+                self.explicit_params
+                    .insert(key.to_string(), val.to_string());
+            }
+        }
+    }
+
     fn parse_profile_kv(&mut self, text: &str) {
         for item in text.split(',') {
             let Some((k, v)) = item.split_once('=') else {
                 continue;
             };
-            let key = k.trim();
-            let val = v.trim();
-            match key {
-                "delta" => self.delta = eval_numeric_str(val),
-                "q_H" | "qH" | "q" => self.q_h = eval_numeric_str(val),
-                "lambda" => {
-                    self.lambda = eval_numeric_str(val);
-                    self.lambda_explicit_in_refine = true;
-                }
-                "metric" => {
-                    self.metric = if val.eq_ignore_ascii_case("mw-workfactor")
-                        || val.eq_ignore_ascii_case("mw")
-                    {
-                        Some(SecurityMetric::MwWorkfactor)
-                    } else {
-                        Some(SecurityMetric::BrFixed)
-                    };
-                }
-                _ => {
-                    self.explicit_params
-                        .insert(key.to_string(), val.to_string());
-                }
-            }
+            self.apply_profile_pair(k.trim(), v.trim());
         }
     }
 
     fn parse_target(&mut self, text: &str) {
-        let low = text.to_ascii_lowercase();
-        if low.contains("quantum") || low.contains("pq") || low.contains("qrom") {
+        let words: Vec<String> = assumption_tokens(text);
+        if words
+            .iter()
+            .any(|w| matches!(w.as_str(), "quantum" | "pq" | "qrom" | "postquantum"))
+        {
             self.quantum_target = true;
         }
         // Extract first number (e.g. "classical 128 bits" -> 128.0).
@@ -286,81 +354,84 @@ impl RefineProfile {
         for item in text.split(',') {
             let trimmed = item.trim();
             if let Some((k, v)) = trimmed.split_once('=') {
-                let key = k.trim();
-                let val = v.trim();
-                self.explicit_params.insert(key.to_string(), val.to_string());
-                if let Some(curve) = detect_curve_name(val) {
-                    self.group_param = Some(curve);
-                }
-                if let Some(bits) = detect_rsa_bits(val) {
-                    self.rsa_bits = Some(bits);
-                }
-                if let Some(sym) = detect_sym_name(val) {
-                    self.sym_param = Some(sym);
-                }
-                match key {
-                    "n" => {
-                        if let Some(nv) = eval_numeric_str(val) {
-                            let n_u32 = nv.round().max(1.0) as u32;
-                            self.param_n = Some(n_u32);
-                            self.update_mlwe(Some(n_u32), None, None, None);
-                        }
-                    }
-                    "k" => {
-                        if let Some(kv) = eval_numeric_str(val) {
-                            let k_u32 = kv.round().max(1.0) as u32;
-                            self.param_k = Some(k_u32);
-                            self.update_mlwe(None, Some(k_u32), None, None);
-                        }
-                    }
-                    "q" => {
-                        if let Some(qv) = eval_numeric_str(val) {
-                            let q_u64 = qv.round().max(2.0) as u64;
-                            self.param_q = Some(q_u64);
-                            self.update_mlwe(None, None, Some(q_u64.min(u32::MAX as u64) as u32), None);
-                        }
-                    }
-                    "eta" => {
-                        if let Some(ev) = eval_numeric_str(val) {
-                            self.param_eta = Some(ev);
-                            self.update_mlwe(None, None, None, Some(ev));
-                        }
-                    }
-                    "sigma" => {
-                        if let Some(sv) = eval_numeric_str(val) {
-                            self.param_sigma = Some(sv);
-                        }
-                    }
-                    "beta" | "beta_sis" => {
-                        if let Some(bv) = eval_numeric_str(val) {
-                            self.param_beta_sis = Some(bv);
-                        }
-                    }
-                    "modulus" | "rsa_bits" | "n_bits" => {
-                        if self.rsa_bits.is_none() {
-                            if let Some(bits) = eval_numeric_str(val) {
-                                self.rsa_bits = Some(bits);
-                            }
-                        }
-                    }
-                    "G" => {
-                        if self.group_param.is_none() {
-                            self.group_param = Some(val.to_string());
-                        }
-                    }
-                    _ => {}
-                }
-            } else {
-                if let Some(curve) = detect_curve_name(trimmed) {
-                    self.group_param = Some(curve);
-                }
-                if let Some(bits) = detect_rsa_bits(trimmed) {
-                    self.rsa_bits = Some(bits);
-                }
-                if let Some(sym) = detect_sym_name(trimmed) {
-                    self.sym_param = Some(sym);
+                self.apply_param_pair(k.trim(), v.trim());
+            } else if let Some(curve) = detect_curve_name(trimmed) {
+                self.group_param = Some(curve);
+            } else if let Some(bits) = detect_rsa_bits(trimmed) {
+                self.rsa_bits = Some(bits);
+            } else if let Some(sym) = detect_sym_name(trimmed) {
+                self.sym_param = Some(sym);
+            }
+        }
+    }
+
+    fn apply_param_pair(&mut self, key: &str, val: &str) {
+        self.explicit_params.insert(key.to_string(), val.to_string());
+        if let Some(curve) = detect_curve_name(val) {
+            self.group_param = Some(curve);
+        }
+        if let Some(bits) = detect_rsa_bits(val) {
+            self.rsa_bits = Some(bits);
+        }
+        if let Some(sym) = detect_sym_name(val) {
+            self.sym_param = Some(sym);
+        }
+        match key {
+            "n" => {
+                if let Some(nv) = eval_numeric_str(val) {
+                    let n_u32 = nv.round().max(1.0) as u32;
+                    self.param_n = Some(n_u32);
+                    self.update_mlwe(Some(n_u32), None, None, None);
                 }
             }
+            "k" => {
+                if let Some(kv) = eval_numeric_str(val) {
+                    let k_u32 = kv.round().max(1.0) as u32;
+                    self.param_k = Some(k_u32);
+                    self.update_mlwe(None, Some(k_u32), None, None);
+                }
+            }
+            "q" => {
+                if let Some(qv) = eval_numeric_str(val) {
+                    let q_u64 = qv.round().max(2.0) as u64;
+                    self.param_q = Some(q_u64);
+                    self.update_mlwe(
+                        None,
+                        None,
+                        Some(q_u64.min(u32::MAX as u64) as u32),
+                        None,
+                    );
+                }
+            }
+            "eta" => {
+                if let Some(ev) = eval_numeric_str(val) {
+                    self.param_eta = Some(ev);
+                    self.update_mlwe(None, None, None, Some(ev));
+                }
+            }
+            "sigma" => {
+                if let Some(sv) = eval_numeric_str(val) {
+                    self.param_sigma = Some(sv);
+                }
+            }
+            "beta" | "beta_sis" => {
+                if let Some(bv) = eval_numeric_str(val) {
+                    self.param_beta_sis = Some(bv);
+                }
+            }
+            "modulus" | "rsa_bits" | "n_bits" => {
+                if self.rsa_bits.is_none()
+                    && let Some(bits) = eval_numeric_str(val)
+                {
+                    self.rsa_bits = Some(bits);
+                }
+            }
+            "G" => {
+                if self.group_param.is_none() {
+                    self.group_param = Some(val.to_string());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -376,7 +447,7 @@ impl RefineProfile {
             if let Some(stripped2) = s.strip_suffix('}') {
                 s = stripped2.trim();
             }
-        } else if s.ends_with('}') && !s.contains('{') {
+        } else if s.ends_with('}') && s.find('{').is_none() {
             s = s.trim_end_matches('}').trim();
         }
         let mut depth = 0i32;
@@ -433,13 +504,58 @@ fn split_top_level_kv(s: &str, sep: char) -> Option<(&str, &str)> {
 }
 
 // ---------------------------------------------------------------------------
-// Assumption Tokenization & Shor-Broken Family Classification
+// Assumption Parsing, Exact Registry Lookup & Family Classification
 // ---------------------------------------------------------------------------
+
+/// Split an assumption expression into its base family name and top-level
+/// comma-separated arguments, preserving the original argument spelling.
+pub(crate) fn parse_assumption_parts(raw: &str) -> (String, Vec<String>) {
+    let trimmed = raw.trim();
+    let Some(open) = trimmed.find('(') else {
+        return (trimmed.to_string(), Vec::new());
+    };
+    let Some(close) = trimmed.rfind(')') else {
+        return (trimmed.to_string(), Vec::new());
+    };
+    if close <= open {
+        return (trimmed.to_string(), Vec::new());
+    }
+    let base = trimmed[..open].trim().to_string();
+    let inner = &trimmed[open + 1..close];
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut cur = String::new();
+    for ch in inner.chars() {
+        match ch {
+            '(' | '[' | '{' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                let a = cur.trim();
+                if !a.is_empty() {
+                    args.push(a.to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let last = cur.trim();
+    if !last.is_empty() {
+        args.push(last.to_string());
+    }
+    (base, args)
+}
 
 /// Split an assumption identifier into lowercase alphanumeric tokens, respecting
 /// both punctuation boundaries (`_`, `-`, `(`, `)`, ...) and CamelCase transitions
 /// (e.g. `LatticeTLP` -> `["lattice", "tlp"]`, `SecretPRF` -> `["secret", "prf"]`).
-fn assumption_tokens(name: &str) -> Vec<String> {
+pub(crate) fn assumption_tokens(name: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     for segment in name.split(|c: char| !c.is_ascii_alphanumeric()) {
         if segment.is_empty() {
@@ -479,75 +595,171 @@ fn has_token_or_digits(tokens: &[String], kw: &str) -> bool {
     })
 }
 
-fn has_pq_tlp_qualifier(low: &str, tokens: &[String]) -> bool {
-    has_token(tokens, "pq")
-        || low.starts_with("pq")
-        || low.contains("_pq")
-        || low.contains("-pq")
-        || low.contains("pq_")
-        || low.contains("pq-")
-        || low.contains("pqtlp")
-        || low.contains("pqvdf")
-        || low.contains("lattice")
-        || low.contains("lwe")
-        || low.contains("mlwe")
-        || low.contains("hash")
-        || low.contains("post_quantum")
-        || low.contains("post-quantum")
-        || low.contains("postquantum")
+fn base_compact(base: &str) -> String {
+    base.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
-fn has_pq_vdf_qualifier(low: &str, tokens: &[String]) -> bool {
-    has_pq_tlp_qualifier(low, tokens) || low.contains("stark")
+/// Normalize an identifier for exact alias matching (strip separators, lowercase).
+pub(crate) fn normalize_ident_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Exact stdlib primitive lookup: registered canonical id, registered alias,
+/// qualified `std.<ns>.<id>`, or separator/case-insensitive exact id match.
+/// Never performs substring matching.
+pub(crate) fn lookup_stdlib_primitive(name: &str) -> Option<&'static PrimitiveInfo> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(p) = proofoven_ir::primitives::lookup_primitive_or_alias(trimmed) {
+        return Some(p);
+    }
+    if let Some((_, short)) = trimmed.rsplit_once('.')
+        && let Some(p) = proofoven_ir::primitives::lookup_primitive_or_alias(short)
+    {
+        return Some(p);
+    }
+    let key = normalize_ident_key(trimmed);
+    let alias = match key.as_str() {
+        "aes" | "aes128gcm" => "aes128",
+        "aes256gcm" => "aes256",
+        "aes192gcm" => "aes192",
+        "3des" | "tdes" | "des3" | "tripledes" => "tripledes",
+        "2des" | "des2" | "doubledes" => "doubledes",
+        "salsa20" => "chacha20",
+        _ => key.as_str(),
+    };
+    if let Some(p) = all_primitives()
+        .iter()
+        .find(|p| normalize_ident_key(p.name) == alias)
+    {
+        return Some(p);
+    }
+    if let Some(short) = trimmed.rsplit_once('.').map(|(_, s)| s) {
+        let short_key = normalize_ident_key(short);
+        return all_primitives()
+            .iter()
+            .find(|p| normalize_ident_key(p.name) == short_key);
+    }
+    None
+}
+
+/// Exact catalogue id for symmetric/PRF/PRP estimation, including legacy
+/// aliases that are not separate `PrimitiveInfo` entries (e.g. `AES-192`).
+pub(crate) fn lookup_symmetric_catalog_id(name: &str) -> Option<&'static str> {
+    if let Some(p) = lookup_stdlib_primitive(name) {
+        return Some(p.name);
+    }
+    let key = normalize_ident_key(name);
+    match key.as_str() {
+        "aes192" => Some("AES192"),
+        "aes" => Some("AES128"),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CurveInfo {
+    pub canonical: &'static str,
+    pub order_bits: f64,
+}
+
+/// Exact curve/group lookup by canonical or common alias. Never substring-based.
+pub(crate) fn lookup_curve_exact(name: &str) -> Option<CurveInfo> {
+    let key = normalize_ident_key(name);
+    if key.is_empty() {
+        return None;
+    }
+    let stripped = key.strip_prefix("curve").unwrap_or(&key);
+    let curve = |canonical: &'static str, order_bits: f64| {
+        Some(CurveInfo {
+            canonical,
+            order_bits,
+        })
+    };
+    match stripped {
+        "p192" | "secp192" | "secp192r1" => curve("Curve.P192", 192.0),
+        "ristretto255" | "ristretto" => curve("Ristretto255", 252.8),
+        "curve25519" | "25519" => curve("Curve25519", 252.8),
+        "ed25519" => curve("Ed25519", 252.8),
+        "x25519" => curve("X25519", 252.8),
+        "p256" | "secp256" | "secp256r1" | "secp256k1" => curve("Curve.P256", 256.0),
+        "p384" | "secp384" | "secp384r1" => curve("Curve.P384", 384.0),
+        "p521" | "secp521" | "secp521r1" => curve("Curve.P521", 521.0),
+        "448" | "curve448" => curve("Curve448", 446.0),
+        "bls12381" => curve("BLS12-381", 255.0),
+        "bn254" => curve("BN254", 254.0),
+        _ => None,
+    }
+}
+
+pub(crate) fn mentions_random_oracle(text: &str) -> bool {
+    let tokens = assumption_tokens(text);
+    has_token(&tokens, "randomoracle")
+        || (has_token(&tokens, "random") && has_token(&tokens, "oracle"))
+        || base_compact(text).starts_with("randomoracle")
+}
+
+fn has_pq_tlp_qualifier(base: &str, tokens: &[String]) -> bool {
+    let compact = base_compact(base);
+    has_token(tokens, "pq")
+        || compact.starts_with("pq")
+        || has_token(tokens, "post")
+        || has_token(tokens, "quantum")
+        || has_token(tokens, "lattice")
+        || has_token(tokens, "lwe")
+        || has_token(tokens, "mlwe")
+        || has_token(tokens, "hash")
+        || has_token(tokens, "stark")
 }
 
 /// Returns `true` if `name` belongs to the classical Factoring / RSA / Hidden-Order
 /// family broken in polynomial time by Shor's algorithm (`quantum_bits = 0.0`).
+/// Classification uses exact token/compact equality on the family base only.
 fn is_shor_factoring_family(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    let tokens = assumption_tokens(name);
+    let (base, _) = parse_assumption_parts(name);
+    let tokens = assumption_tokens(&base);
+    let compact = base_compact(&base);
 
-    if low.contains("rsa")
-        || low.contains("factor")
-        || has_token_or_digits(&tokens, "fact")
+    let factoring = has_token(&tokens, "rsa")
+        || has_token(&tokens, "factor")
+        || has_token(&tokens, "factoring")
+        || has_token(&tokens, "fact")
         || has_token_or_digits(&tokens, "rsw")
-        || low.contains("wesolowski")
-        || low.contains("adaptive_root")
-        || low.contains("adaptiveroot")
-        || low.contains("adaptive-root")
-        || low.contains("rabin")
-        || low.contains("paillier")
+        || has_token(&tokens, "wesolowski")
+        || (has_token(&tokens, "adaptive") && has_token(&tokens, "root"))
+        || has_token(&tokens, "rabin")
+        || has_token(&tokens, "paillier")
         || has_token_or_digits(&tokens, "qr")
-        || low.contains("quadratic_residuosity")
-        || low.contains("quadraticresiduosity")
-        || low.contains("quadratic-residuosity")
+        || (has_token(&tokens, "quadratic") && has_token(&tokens, "residuosity"))
         || has_token_or_digits(&tokens, "dcr")
-        || low.contains("composite_residuosity")
-        || low.contains("compositeresiduosity")
-        || low.contains("composite-residuosity")
-        || low.contains("class_group")
-        || low.contains("classgroup")
-        || low.contains("class-group")
-        || low.contains("group_order")
-        || low.contains("grouporder")
-        || low.contains("group-order")
-        || low.contains("hidden_order")
-        || low.contains("hiddenorder")
-        || low.contains("hidden-order")
-    {
+        || (has_token(&tokens, "composite") && has_token(&tokens, "residuosity"))
+        || compact == "classgroup"
+        || (has_token(&tokens, "class") && has_token(&tokens, "group"))
+        || compact == "grouporder"
+        || (has_token(&tokens, "group") && has_token(&tokens, "order"))
+        || compact == "hiddenorder"
+        || (has_token(&tokens, "hidden") && has_token(&tokens, "order"));
+    if factoring {
         return true;
     }
 
-    if (has_token_or_digits(&tokens, "tlp")
-        || low.contains("timelock")
-        || low.contains("time_lock")
-        || low.contains("time-lock"))
-        && !has_pq_tlp_qualifier(&low, &tokens)
-    {
+    let is_tlp = has_token_or_digits(&tokens, "tlp")
+        || compact == "timelockpuzzle"
+        || compact == "timelock"
+        || (has_token(&tokens, "time") && has_token(&tokens, "lock"));
+    if is_tlp && !has_pq_tlp_qualifier(&base, &tokens) {
         return true;
     }
 
-    if has_token_or_digits(&tokens, "vdf") && !has_pq_vdf_qualifier(&low, &tokens) {
+    if has_token_or_digits(&tokens, "vdf") && !has_pq_tlp_qualifier(&base, &tokens) {
         return true;
     }
 
@@ -557,43 +769,42 @@ fn is_shor_factoring_family(name: &str) -> bool {
 /// Returns `true` if `name` belongs to the classical Discrete-Log / ECC / Pairing
 /// family broken in polynomial time by Shor's algorithm (`quantum_bits = 0.0`).
 fn is_shor_dlog_family(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    let tokens = assumption_tokens(name);
+    let (base, _) = parse_assumption_parts(name);
+    let tokens = assumption_tokens(&base);
+    let compact = base_compact(&base);
 
-    low.contains("ddh")
-        || low.contains("dlog")
-        || low.contains("cdh")
-        || low.contains("ecdh")
-        || low.contains("ecdsa")
-        || low.contains("ecdlp")
-        || has_token_or_digits(&tokens, "ecc")
-        || low.contains("elgamal")
-        || low.contains("el_gamal")
-        || low.contains("schnorr")
-        || has_token_or_digits(&tokens, "bls")
-        || low.contains("bls12")
-        || low.contains("sxdh")
-        || low.contains("pairing")
-        || low.contains("bilinear")
-        || low.contains("gap_dh")
-        || low.contains("gapdh")
-        || low.contains("gap-dh")
-        || low.contains("curve")
-        || low.contains("ristretto")
-        || low.contains("ed25519")
-        || low.contains("x25519")
-        || low.contains("secp256")
-        || low.contains("secp384")
-        || low.contains("secp192")
-        || low.contains("p-192")
-        || low.contains("p192")
-        || low.contains("p-256")
-        || low.contains("p256")
-        || low.contains("p-384")
-        || low.contains("p384")
-        || low.contains("p-521")
-        || low.contains("p521")
-        || low.contains("bn254")
+    if [
+        "ddh", "dbdh", "cdh", "bdh", "dlog", "sdh", "qsdh", "ecdh", "ecdsa", "ecdlp", "ecc",
+        "schnorr", "sxdh", "pairing", "bilinear", "omdl", "onemoredl",
+    ]
+    .iter()
+    .any(|kw| has_token(&tokens, kw))
+    {
+        return true;
+    }
+    if has_token_or_digits(&tokens, "bls") {
+        return true;
+    }
+    if (has_token(&tokens, "el") && has_token(&tokens, "gamal")) || compact == "elgamal" {
+        return true;
+    }
+    if (has_token(&tokens, "gap") && has_token(&tokens, "dh")) || compact == "gapdh" {
+        return true;
+    }
+    if has_token(&tokens, "curve") {
+        return true;
+    }
+    if compact.starts_with("secp") {
+        return true;
+    }
+    let stripped = compact.strip_prefix("curve").unwrap_or(&compact);
+    matches!(
+        stripped,
+        "p192" | "p256" | "p384" | "p521" | "448" | "bn254" | "bls12381" | "25519"
+    ) || matches!(
+        compact.as_str(),
+        "ristretto" | "ristretto255" | "ed25519" | "x25519" | "curve25519"
+    )
 }
 
 /// Returns `true` if the named cryptographic assumption is broken in polynomial time
@@ -603,49 +814,61 @@ pub fn is_shor_broken_assumption(name: &str) -> bool {
 }
 
 fn is_lwe_or_ntcf_family(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    let tokens = assumption_tokens(name);
-    low.contains("mlwe")
-        || low.contains("rlwe")
-        || low.contains("lwe")
-        || low.contains("circsmallsecretlwe")
-        || low.contains("smallsecretlwe")
-        || low.contains("ntcf")
+    let (base, _) = parse_assumption_parts(name);
+    let tokens = assumption_tokens(&base);
+    let compact = base_compact(&base);
+    [
+        "mlwe", "rlwe", "lwe", "ntcf", "kyber", "ntru", "clawfree", "smallsecretlwe",
+        "circsmallsecretlwe", "mlkem",
+    ]
+    .iter()
+    .any(|kw| has_token(&tokens, kw) || compact == *kw || compact.starts_with(kw))
         || has_token_or_digits(&tokens, "tcf")
-        || low.contains("clawfree")
-        || low.contains("claw_free")
-        || low.contains("claw-free")
-        || low.contains("kyber")
-        || low.contains("ml-kem")
-        || low.contains("ml_kem")
-        || low.contains("mlkem")
-        || low.contains("ntru")
-        || low.contains("lattice_tlp")
-        || low.contains("latticetlp")
-        || low.contains("lattice-tlp")
-        || low.contains("pq_tlp")
-        || low.contains("pqtlp")
-        || low.contains("pq-tlp")
-        || low.contains("lwe_tlp")
-        || low.contains("lwetlp")
+        || (has_token(&tokens, "ml") && has_token(&tokens, "kem"))
+        || (has_token(&tokens, "claw") && has_token(&tokens, "free"))
+        || (has_token(&tokens, "lattice") && has_token(&tokens, "tlp"))
+        || (has_token(&tokens, "pq") && has_token(&tokens, "tlp"))
+        || (has_token(&tokens, "lwe") && has_token(&tokens, "tlp"))
+        || (has_token(&tokens, "mlwe") && has_token(&tokens, "tlp"))
 }
 
 fn is_sis_family(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    let tokens = assumption_tokens(name);
-    low.contains("msis")
-        || low.contains("ringsis")
-        || low.contains("ring_sis")
-        || low.contains("ring-sis")
-        || has_token_or_digits(&tokens, "sis")
-        || low.contains("ml-dsa")
-        || low.contains("ml_dsa")
-        || low.contains("mldsa")
-        || low.contains("dilithium")
-        || low.contains("falcon")
-        || low.contains("fn-dsa")
-        || low.contains("fn_dsa")
-        || low.contains("fndsa")
+    let (base, _) = parse_assumption_parts(name);
+    let tokens = assumption_tokens(&base);
+    let compact = base_compact(&base);
+    ["msis", "sis", "dilithium", "falcon"]
+        .iter()
+        .any(|kw| has_token_or_digits(&tokens, kw))
+        || compact == "ringsis"
+        || (has_token(&tokens, "ring") && has_token(&tokens, "sis"))
+        || compact.starts_with("mldsa")
+        || (has_token(&tokens, "ml") && has_token(&tokens, "dsa"))
+        || compact.starts_with("fndsa")
+        || (has_token(&tokens, "fn") && has_token(&tokens, "dsa"))
+}
+
+fn is_quantum_physical_assumption(name: &str) -> bool {
+    let (base, _) = parse_assumption_parts(name);
+    let tokens = assumption_tokens(&base);
+    let compact = base_compact(&base);
+    [
+        "nocloning",
+        "tsirelson",
+        "hiddensubspace",
+        "cosetmonogamy",
+        "unclonable",
+        "copyprotection",
+        "entanglement",
+        "chsh",
+        "bell",
+        "monogamy",
+    ]
+    .iter()
+    .any(|kw| has_token_or_digits(&tokens, kw) || compact == *kw)
+        || (has_token(&tokens, "no") && has_token(&tokens, "cloning"))
+        || (has_token(&tokens, "hidden") && has_token(&tokens, "subspace"))
+        || (has_token(&tokens, "coset") && has_token(&tokens, "monogamy"))
+        || (has_token(&tokens, "copy") && has_token(&tokens, "protection"))
 }
 
 // ---------------------------------------------------------------------------
@@ -654,57 +877,29 @@ fn is_sis_family(name: &str) -> bool {
 
 /// Return the prime subgroup order bit-length for a named elliptic curve / group.
 pub fn curve_order_bits(curve: &str) -> Option<f64> {
-    let low = curve.to_ascii_lowercase();
-    if low.contains("p-192") || low.contains("p192") || low.contains("secp192") {
-        Some(192.0)
-    } else if low.contains("ristretto")
-        || low.contains("25519")
-        || low.contains("ed25519")
-        || low.contains("x25519")
-    {
-        Some(252.8)
-    } else if low.contains("p-256") || low.contains("p256") || low.contains("secp256") {
-        Some(256.0)
-    } else if low.contains("p-384") || low.contains("p384") || low.contains("secp384") {
-        Some(384.0)
-    } else if low.contains("p-521") || low.contains("p521") {
-        Some(521.0)
-    } else if low.contains("448") {
-        Some(446.0)
-    } else if low.contains("bls12-381") || low.contains("bls12381") {
-        Some(255.0)
-    } else if low.contains("bn254") {
-        Some(254.0)
-    } else {
-        None
-    }
+    lookup_curve_exact(curve).map(|c| c.order_bits)
 }
 
 /// Pollard-rho bit-security for an elliptic-curve / prime-order group of subgroup order `~2^bits`.
 /// Returns `(classical_bits, quantum_shor_bits, label)` making the generic-group model explicit.
 pub fn estimate_pollard_rho(curve_or_name: &str) -> (f64, f64, &'static str) {
-    let low = curve_or_name.to_ascii_lowercase();
-    let (bits, label) = if low.contains("p-192") || low.contains("p192") || low.contains("192") {
-        (192.0, "PollardRho/GGM(P-192)")
-    } else if low.contains("ristretto") || low.contains("25519") || low.contains("ed25519") || low.contains("x25519") {
-        // Prime subgroup order l = 2^252 + ...; sqrt(pi * l / 2) ≈ 2^126.4 ops.
-        return (126.4, 0.0, "PollardRho/GGM(Ristretto255)");
-    } else if low.contains("p-256") || low.contains("p256") || low.contains("secp256") {
-        (256.0, "PollardRho/GGM(P-256)")
-    } else if low.contains("p-384") || low.contains("p384") || low.contains("secp384") {
-        (384.0, "PollardRho/GGM(P-384)")
-    } else if low.contains("p-521") || low.contains("p521") {
-        (521.0, "PollardRho/GGM(P-521)")
-    } else if low.contains("448") {
-        (446.0, "PollardRho/GGM(Curve448)")
-    } else if low.contains("bls12-381") || low.contains("bls12381") {
-        (255.0, "PollardRho/TNFS(BLS12-381)")
-    } else if low.contains("bn254") {
-        return (100.0, 0.0, "TNFS(BN254)");
-    } else {
-        (256.0, "PollardRho/GGM(256-bit)")
+    let Some(info) = lookup_curve_exact(curve_or_name) else {
+        return (128.0, 0.0, "PollardRho/GGM(256-bit)");
     };
-    (0.5 * bits, 0.0, label)
+    match info.canonical {
+        "Curve.P192" => (96.0, 0.0, "PollardRho/GGM(P-192)"),
+        "Ristretto255" | "Curve25519" | "Ed25519" | "X25519" => {
+            // Prime subgroup order l = 2^252 + ...; sqrt(pi * l / 2) ≈ 2^126.4 ops.
+            (126.4, 0.0, "PollardRho/GGM(Ristretto255)")
+        }
+        "Curve.P256" => (128.0, 0.0, "PollardRho/GGM(P-256)"),
+        "Curve.P384" => (192.0, 0.0, "PollardRho/GGM(P-384)"),
+        "Curve.P521" => (0.5 * 521.0, 0.0, "PollardRho/GGM(P-521)"),
+        "Curve448" => (0.5 * 446.0, 0.0, "PollardRho/GGM(Curve448)"),
+        "BLS12-381" => (0.5 * 255.0, 0.0, "PollardRho/TNFS(BLS12-381)"),
+        "BN254" => (100.0, 0.0, "TNFS(BN254)"),
+        _ => (128.0, 0.0, "PollardRho/GGM(256-bit)"),
+    }
 }
 
 /// GNFS bit-security estimate for RSA / integer factoring using
@@ -723,25 +918,51 @@ pub fn estimate_gnfs(modulus_bits: f64) -> (f64, f64) {
     (classical, 0.0)
 }
 
+fn symmetric_label_for_primitive(p: &PrimitiveInfo) -> &'static str {
+    match p.name {
+        "TripleDES" => "Sweet32-Birthday(3DES; 112b MitM)",
+        "DES" => "ExhaustiveSearch(DES)",
+        "DoubleDES" => "MeetInTheMiddle(DoubleDES)",
+        "AES128" | "AES_GCM" | "AES_CTR" | "AES_CFB" | "AES_OFB" | "AES_CMAC" | "Ascon"
+        | "SPECK" | "PuncturedPRF" | "CBC_MAC" => "Grover/KeySearch(AES-128)",
+        "AES256" | "ChaCha20" | "ChaCha20_Poly1305" => "Grover/KeySearch(256-bit)",
+        "MLKEM" | "MLDSA" => "Catalogued/Grover",
+        "SHA256" | "SHA3_256" | "BLAKE3" | "Poseidon2" => "CollisionSearch(128-bit)",
+        "SHA512" | "SHA3_512" => "CollisionSearch(256-bit)",
+        "MD5" => "CollisionSearch(MD5-BROKEN)",
+        "SHA1" => "CollisionSearch(SHA1-BROKEN)",
+        "RC4" => "Broken(StreamCipher)",
+        "AES_ECB" => "Broken(DeterministicMode)",
+        _ => "CataloguedSymmetric/Grover",
+    }
+}
+
+fn estimate_catalogued_symmetric(p: &PrimitiveInfo) -> (f64, f64, &'static str) {
+    (
+        p.classical_bits_num as f64,
+        p.quantum_bits_num as f64,
+        symmetric_label_for_primitive(p),
+    )
+}
+
 /// Symmetric cipher / hash / PRF estimator covering DES, 3DES (Sweet32), AES, ChaCha20, and RO.
+/// Lookup is exact on the resolved primitive id/alias, never substring-based.
 /// Returns `(classical_bits, quantum_bits, label)`.
 pub fn estimate_symmetric(name: &str, lambda_hint: Option<f64>) -> (f64, f64, &'static str) {
-    let low = name.to_ascii_lowercase();
-    if low.contains("3des") || low.contains("tdes") || low.contains("tripledes") || low.contains("triple_des") {
-        // Sweet32 64-bit block birthday bound dominates 112-bit Meet-in-the-Middle.
-        (32.0, 32.0, "Sweet32-Birthday(3DES; 112b MitM)")
-    } else if low.contains("des") {
-        (56.0, 28.0, "ExhaustiveSearch(DES)")
-    } else if low.contains("aes-256") || low.contains("aes256") || low.contains("chacha") || low.contains("salsa") {
-        (256.0, 128.0, "Grover/KeySearch(256-bit)")
-    } else if low.contains("aes-192") || low.contains("aes192") {
-        (192.0, 96.0, "Grover/KeySearch(AES-192)")
-    } else if low.contains("aes-128") || low.contains("aes128") || low.contains("aes") {
-        (128.0, 64.0, "Grover/KeySearch(AES-128)")
-    } else {
+    let generic = |lambda_hint: Option<f64>| {
         let lam = lambda_hint.unwrap_or(128.0);
         (lam, 0.5 * lam, "GenericSymmetric/Grover")
+    };
+    let Some(canonical) = lookup_symmetric_catalog_id(name) else {
+        return generic(lambda_hint);
+    };
+    if canonical == "AES192" {
+        return (192.0, 96.0, "Grover/KeySearch(AES-192)");
     }
+    let Some(p) = all_primitives().iter().find(|p| p.name == canonical) else {
+        return generic(lambda_hint);
+    };
+    estimate_catalogued_symmetric(p)
 }
 
 /// Preliminary Core-SVP screening estimator for Module-LWE `(n, k, q, eta)`.
@@ -877,6 +1098,7 @@ pub fn estimate_theorem(
 
     let mut components = Vec::new();
     let mut suggestions = Vec::new();
+    let mut overall_conditional: Vec<String> = Vec::new();
 
     // Information-theoretic fast path
     if regime == SecurityRegime::PerfectIT {
@@ -891,6 +1113,7 @@ pub fn estimate_theorem(
             bottleneck: "None (Information-Theoretic Perfect)".to_string(),
             components,
             param_fix_suggestions: suggestions,
+            conditional_on: overall_conditional,
         };
     }
 
@@ -902,16 +1125,48 @@ pub fn estimate_theorem(
     // 1. Evaluate every computational assumption term.
     for (adv_key, coeff) in &bound.adv_terms {
         let name = &adv_key.name;
-        let low = name.to_ascii_lowercase();
-        let is_decision = low.contains("ddh")
-            || low.contains("prf")
-            || low.contains("ind")
-            || low.contains("lwe")
-            || low.contains("mlwe")
-            || low.contains("rlwe")
-            || low.contains("ntcf");
+        let is_decision = is_decision_family(name);
 
-        let (direct_c, direct_q, est_label) = classify_and_estimate_assumption(name, profile, lambda);
+        let fallback = if profile.resolved_assumptions.contains_key(name) {
+            None
+        } else {
+            Some(fallback_resolve_assumption_arg(name))
+        };
+        let desc = profile
+            .resolved_assumptions
+            .get(name)
+            .or(fallback.as_ref());
+
+        let AssumptionEstimate {
+            classical_bits: mut direct_c,
+            quantum_bits: mut direct_q,
+            label: est_label,
+            conditional_on: comp_conditional,
+            keyspace_cappable,
+        } = classify_and_estimate_assumption(name, profile, lambda, desc);
+
+        // Monotonic keyspace cap: symmetric/scheme security is bounded by
+        // log2|K| classically and log2|K|/2 under Grover. The cap may only lower.
+        if keyspace_cappable {
+            let mut cap_candidates: Vec<f64> = Vec::new();
+            if let Some(kb) = profile.scheme_key_bits {
+                cap_candidates.push(kb);
+            }
+            if let Some(kb) = desc.and_then(|d| d.key_bits) {
+                if kb > 0.0 {
+                    cap_candidates.push(kb);
+                }
+            }
+            if let Some(cap) = cap_candidates.into_iter().reduce(f64::min) {
+                direct_c = direct_c.min(cap);
+                direct_q = direct_q.map(|q| q.min(0.5 * cap));
+            }
+        }
+        for c in &comp_conditional {
+            if !overall_conditional.iter().any(|x| x == c) {
+                overall_conditional.push(c.clone());
+            }
+        }
 
         // Evaluate multiplicative tightness factor L(delta, q_H, custom profile params).
         let mult_factor = eval_sym_coeff(coeff, delta, q_h, &profile.explicit_params);
@@ -971,6 +1226,7 @@ pub fn estimate_theorem(
             direct_quantum_bits: direct_q.map(round1),
             provable_quantum_bits: provable_q.map(round1),
             meets_target,
+            conditional_on: comp_conditional,
         });
     }
 
@@ -993,6 +1249,7 @@ pub fn estimate_theorem(
             direct_quantum_bits: Some(round1(bits)),
             provable_quantum_bits: Some(round1(bits)),
             meets_target: meets,
+            conditional_on: Vec::new(),
         });
     }
 
@@ -1030,6 +1287,7 @@ pub fn estimate_theorem(
                     direct_quantum_bits: Some(round1(q_bits)),
                     provable_quantum_bits: Some(round1(q_bits)),
                     meets_target: meets,
+                    conditional_on: Vec::new(),
                 });
             }
             crate::bound_algebra::StatTerm::Negl(_) => {
@@ -1088,6 +1346,7 @@ pub fn estimate_theorem(
         bottleneck,
         components,
         param_fix_suggestions: suggestions,
+        conditional_on: overall_conditional,
     }
 }
 
@@ -1310,7 +1569,7 @@ fn eval_estimator_override(
                 .map(|v| v.round().max(3.0) as u64)
                 .unwrap_or(3329);
             let eta = get_num(&["eta", "noise"], 3).unwrap_or(2.0);
-            if n == 256 && q == 3329 && (2..=4).contains(&k) {
+            if n == 256 && q == 3329 && k >= 2 && k <= 4 {
                 let (c, q_bits, beta) = estimate_mlwe_core_svp(n, k, q as u32, eta);
                 return Some((
                     c,
@@ -1395,24 +1654,6 @@ fn eval_estimator_override(
         }
         _ => None,
     }
-}
-
-fn is_quantum_physical_assumption(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    let tokens = assumption_tokens(name);
-    low.contains("nocloning")
-        || low.contains("no_cloning")
-        || low.contains("tsirelson")
-        || low.contains("hiddensubspace")
-        || low.contains("hidden_subspace")
-        || low.contains("cosetmonogamy")
-        || low.contains("coset_monogamy")
-        || low.contains("unclonable")
-        || low.contains("copy_protection")
-        || low.contains("copyprotection")
-        || low.contains("entanglement")
-        || has_token(&tokens, "chsh")
-        || has_token(&tokens, "bell")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1563,20 +1804,20 @@ pub fn check_estimator_family_mismatch(assump_name: &str, est_spec: &str) -> Opt
 }
 
 fn is_known_symmetric_or_generic_family(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    let base = low.split('(').next().unwrap_or(&low).trim();
-    if base.starts_with("zkp.")
-        || base.starts_with("std.assump.")
-        || base.starts_with("pke.")
-        || base.starts_with("kem.")
-        || base.starts_with("sig.")
-        || base.starts_with("aead.")
-        || base.starts_with("mac.")
+    let (base, _) = parse_assumption_parts(name);
+    let low = base.to_ascii_lowercase();
+    if low.starts_with("zkp.")
+        || low.starts_with("std.assump.")
+        || low.starts_with("pke.")
+        || low.starts_with("kem.")
+        || low.starts_with("sig.")
+        || low.starts_with("aead.")
+        || low.starts_with("mac.")
     {
         return true;
     }
     if matches!(
-        base,
+        low.as_str(),
         "prf"
             | "weakprf"
             | "prp"
@@ -1641,73 +1882,283 @@ fn is_known_symmetric_or_generic_family(name: &str) -> bool {
     ) {
         return true;
     }
-    let tokens = assumption_tokens(name);
-    low.contains("3des")
-        || low.contains("tdes")
-        || low.contains("tripledes")
-        || low.contains("triple_des")
-        || has_token_or_digits(&tokens, "des")
-        || low.contains("aes")
-        || low.contains("chacha")
-        || low.contains("salsa")
-        || low.contains("sha")
-        || low.contains("blake")
-        || low.contains("keccak")
-        || low.contains("poseidon")
-        || low.contains("ascon")
-        || low.contains("sphincs")
-        || has_token_or_digits(&tokens, "prf")
-        || has_token_or_digits(&tokens, "prp")
-        || has_token_or_digits(&tokens, "sprp")
-        || has_token_or_digits(&tokens, "prg")
-        || has_token_or_digits(&tokens, "owf")
-        || has_token_or_digits(&tokens, "crhf")
-        || has_token_or_digits(&tokens, "aead")
-        || has_token_or_digits(&tokens, "mac")
-        || has_token_or_digits(&tokens, "hmac")
+    let tokens = assumption_tokens(&base);
+    let compact = base_compact(&base);
+    let sym_keywords = [
+        "prf", "prp", "sprp", "prg", "owf", "crhf", "aead", "mac", "hmac", "des", "tdes",
+        "3des", "aes", "chacha", "salsa", "sha", "blake", "keccak", "poseidon", "ascon",
+        "sphincs",
+    ];
+    if sym_keywords
+        .iter()
+        .any(|kw| has_token_or_digits(&tokens, kw))
+    {
+        return true;
+    }
+    matches!(compact.as_str(), "tripledes" | "doubledes")
+        || (has_token(&tokens, "triple") && has_token(&tokens, "des"))
+}
+
+fn is_symmetric_notation_family(base: &str) -> bool {
+    let tokens = assumption_tokens(base);
+    let compact = base_compact(base);
+    [
+        "prf", "prp", "sprp", "pprf", "prg", "aead", "mac", "ind", "cpa", "cca", "sym", "otp",
+        "euf", "suf", "hmac",
+    ]
+    .iter()
+    .any(|kw| has_token_or_digits(&tokens, kw))
+        || matches!(
+            compact.as_str(),
+            "prf" | "prp" | "sprp" | "prg" | "aead" | "mac" | "indcpa" | "indcca" | "indcca2"
+        )
+}
+
+fn has_des_family_name(base: &str, tokens: &[String]) -> bool {
+    let compact = base_compact(base);
+    ["des", "tdes", "3des", "tripledes"]
+        .iter()
+        .any(|kw| has_token(tokens, kw))
+        || compact == "tripledes"
+        || compact == "doubledes"
+        || (has_token(tokens, "triple") && has_token(tokens, "des"))
+        || (has_token(tokens, "double") && has_token(tokens, "des"))
+}
+
+pub(crate) fn is_decision_family(name: &str) -> bool {
+    let (base, _) = parse_assumption_parts(name);
+    let tokens = assumption_tokens(&base);
+    ["ddh", "prf", "ind", "lwe", "mlwe", "rlwe", "ntcf"]
+        .iter()
+        .any(|kw| has_token(&tokens, kw))
+}
+
+pub(crate) fn is_generic_metavariable_name(arg: &str) -> bool {
+    let t = arg.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if matches!(
+        t,
+        "n" | "q" | "k" | "N" | "T" | "G" | "F" | "E" | "K" | "D" | "P" | "S" | "Q"
+            | "delay_T" | "rank" | "lambda" | "eta" | "sigma" | "Enc" | "Dec" | "PKE" | "KEM"
+            | "SymEnc" | "MAC" | "Sig" | "Hash" | "BlockCipher" | "Aead" | "AEAD"
+            | "QReg" | "BellPair" | "GGM" | "ROM" | "QROM" | "AGM" | "ICM" | "RO" | "XOF"
+            | "RandomOracle" | "CRS" | "PAIR" | "Pair"
+    ) {
+        return true;
+    }
+    if t.len() <= 2
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return true;
+    }
+    if let Some(rest) = t.strip_prefix("G")
+        && ((!rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+            || (rest.starts_with('_')
+                && rest.len() <= 7
+                && rest[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn symmetric_primitive_key_bits(p: &PrimitiveInfo) -> Option<f64> {
+    let kb = p.signature.key_bits as f64;
+    if kb <= 0.0 {
+        return None;
+    }
+    match p.kind {
+        PrimitiveKind::BlockCipher
+        | PrimitiveKind::StreamCipher
+        | PrimitiveKind::Aead
+        | PrimitiveKind::SymEncMode
+        | PrimitiveKind::Mac
+        | PrimitiveKind::Kdf
+        | PrimitiveKind::PuncturedPrf
+        | PrimitiveKind::ClassicalCipher => Some(kb),
+        _ => None,
+    }
+}
+
+fn primitive_is_symmetric_kind(p: &PrimitiveInfo) -> bool {
+    matches!(
+        p.kind,
+        PrimitiveKind::BlockCipher
+            | PrimitiveKind::StreamCipher
+            | PrimitiveKind::Aead
+            | PrimitiveKind::SymEncMode
+            | PrimitiveKind::Hash
+            | PrimitiveKind::Mac
+            | PrimitiveKind::Kdf
+            | PrimitiveKind::PuncturedPrf
+            | PrimitiveKind::ClassicalCipher
+            | PrimitiveKind::Checksum
+    )
+}
+
+fn primitive_severity(p: &PrimitiveInfo) -> u8 {
+    match p.status {
+        PrimitiveStatus::Broken => 2,
+        PrimitiveStatus::Legacy => 1,
+        PrimitiveStatus::Recommended => 0,
+    }
+}
+
+fn worst_weak_dep(deps: &[&'static str]) -> Option<&'static PrimitiveInfo> {
+    let mut worst: Option<&'static PrimitiveInfo> = None;
+    for dep in deps {
+        let Some(p) = all_primitives().iter().find(|p| p.name == *dep) else {
+            continue;
+        };
+        if p.status == PrimitiveStatus::Recommended {
+            continue;
+        }
+        worst = match worst {
+            None => Some(p),
+            Some(w) => {
+                if primitive_severity(p) > primitive_severity(w)
+                    || (primitive_severity(p) == primitive_severity(w)
+                        && p.classical_bits_num < w.classical_bits_num)
+                {
+                    Some(p)
+                } else {
+                    Some(w)
+                }
+            }
+        };
+    }
+    worst
+}
+
+pub(crate) fn fallback_resolve_assumption_arg(raw: &str) -> ResolvedAssumptionArg {
+    let (base, args) = parse_assumption_parts(raw);
+    let family_id = crate::notions_lib::lookup_std_assumption(&base)
+        .map(|s| s.name.to_ascii_lowercase())
+        .unwrap_or_else(|| base.to_ascii_lowercase());
+    let mut desc = ResolvedAssumptionArg {
+        family_id,
+        resolved: true,
+        ..ResolvedAssumptionArg::default()
+    };
+    for arg in args {
+        desc.arg_name.get_or_insert_with(|| arg.clone());
+        if arg.trim().parse::<f64>().is_ok() || eval_numeric_str(&arg).is_some() {
+            continue;
+        }
+        if let Some(p) = lookup_stdlib_primitive(&arg) {
+            desc.primitive_id = Some(p.name);
+            desc.key_bits = symmetric_primitive_key_bits(p);
+            continue;
+        }
+        if let Some(c) = lookup_curve_exact(&arg) {
+            desc.known_curve = Some(c.canonical.to_string());
+            desc.is_group_or_curve = true;
+            continue;
+        }
+        if let Some(bits) = parse_rsa_modulus_bits(&arg) {
+            desc.modulus_bits = Some(bits);
+            desc.is_group_or_curve = true;
+            continue;
+        }
+        if is_generic_metavariable_name(&arg) {
+            desc.is_generic_symbol = true;
+            continue;
+        }
+        desc.resolved = false;
+    }
+    desc
+}
+
+struct AssumptionEstimate {
+    classical_bits: f64,
+    quantum_bits: Option<f64>,
+    label: String,
+    conditional_on: Vec<String>,
+    keyspace_cappable: bool,
 }
 
 fn classify_and_estimate_assumption(
     name: &str,
     profile: &RefineProfile,
     lambda: f64,
-) -> (f64, Option<f64>, String) {
+    desc: Option<&ResolvedAssumptionArg>,
+) -> AssumptionEstimate {
+    let (base, args) = parse_assumption_parts(name);
+    let base_low = base.to_ascii_lowercase();
+    let tokens = assumption_tokens(&base);
+    let compact = base_compact(&base);
+    let family_id = desc
+        .map(|d| d.family_id.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| base_low.clone());
     let shor_broken = is_shor_broken_assumption(name);
-    let base_low = name
-        .split('(')
-        .next()
-        .unwrap_or(name)
-        .trim()
-        .to_ascii_lowercase();
-    let is_declared = profile.declared_assumptions.contains(&base_low);
-    let is_known_family = is_lwe_or_ntcf_family(name)
+    let is_declared = profile.declared_assumptions.iter().any(|a| a == &base_low || a == &family_id);
+    let is_known_family = desc.is_some_and(|d| d.user_defined)
+        || is_lwe_or_ntcf_family(name)
         || is_sis_family(name)
         || is_shor_factoring_family(name)
         || is_quantum_physical_assumption(name)
         || is_shor_dlog_family(name)
         || is_known_symmetric_or_generic_family(name);
+    let keyspace_for_family = desc.is_some_and(|d| {
+        d.user_defined
+            || d.primitive_id.is_some_and(|pid| {
+                all_primitives()
+                    .iter()
+                    .find(|p| p.name == pid)
+                    .is_some_and(primitive_is_symmetric_kind)
+            })
+    }) || is_symmetric_notation_family(&base)
+        || lookup_symmetric_catalog_id(&base).is_some();
 
     // 0. Check explicit `refine { estimators: ... }` override first — ONLY for known
     //    cryptographic families or explicitly declared `assumption` items. Never let an
     //    undeclared assumption fabricate bit-security via `estimators:`.
     if is_known_family || is_declared {
         if let Some(spec) = lookup_estimator_override(name, &profile.estimators) {
-            if let Some((c, q_bits, mut label)) = eval_estimator_override(spec, name, profile, lambda) {
+            if let Some((c, q_bits, mut label)) =
+                eval_estimator_override(spec, name, profile, lambda)
+            {
                 // CRITICAL SOUNDNESS GUARD: an `estimators:` override MUST NEVER raise
                 // `direct_quantum_bits` above 0.0 for a Shor-broken assumption!
                 if shor_broken {
-                    if q_bits.unwrap_or(0.0) > 0.0 && !label.contains("[Shor-broken]") {
+                    if q_bits.unwrap_or(0.0) > 0.0 && !label.ends_with("[Shor-broken]") {
                         label.push_str(" [Shor-broken]");
                     }
-                    return (c, Some(0.0), label);
+                    return AssumptionEstimate {
+                        classical_bits: c,
+                        quantum_bits: Some(0.0),
+                        label,
+                        conditional_on: Vec::new(),
+                        keyspace_cappable: keyspace_for_family && !shor_broken,
+                    };
                 }
-                return (c, q_bits, label);
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: q_bits,
+                    label,
+                    conditional_on: Vec::new(),
+                    keyspace_cappable: keyspace_for_family,
+                };
             }
         }
     }
 
-    let low = name.to_ascii_lowercase();
-    let tokens = assumption_tokens(name);
+    // Unresolved assumption arguments fail closed instead of fabricating bits.
+    if let Some(d) = desc
+        && !d.resolved
+    {
+        return AssumptionEstimate {
+            classical_bits: 0.0,
+            quantum_bits: Some(0.0),
+            label: "UnknownAssumptionArg(unresolved)".to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+        };
+    }
 
     // 1. LWE / Lattice-Trapdoor / NTCF / PQ-TLP family (Core-SVP) — checked BEFORE `tlp` / `ec`!
     if is_lwe_or_ntcf_family(name) {
@@ -1716,45 +2167,76 @@ fn classify_and_estimate_assumption(
                 let n_dim = profile.param_n.unwrap_or(768) as usize;
                 let q = profile.param_q.unwrap_or(3329);
                 let (c, q_bits, beta) = estimate_lwe_params_core_svp(n_dim, q, sigma);
-                return (
-                    c,
-                    Some(q_bits),
-                    format!("LWE-CoreSVP(n={n_dim},q={q},sigma={sigma:.2},beta={beta})"),
-                );
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q_bits),
+                    label: format!("LWE-CoreSVP(n={n_dim},q={q},sigma={sigma:.2},beta={beta})"),
+                    conditional_on: Vec::new(),
+                    keyspace_cappable: false,
+                };
             }
         }
         let (n, k, q, eta) = profile.mlwe_params.unwrap_or_else(|| {
-            if low.contains("512") || low.contains("k=2") {
+            let has_512 = args.iter().any(|a| a.trim() == "512") || has_token(&tokens, "512");
+            let has_1024 = args.iter().any(|a| a.trim() == "1024") || has_token(&tokens, "1024");
+            let has_k2 = args.iter().any(|a| a.trim() == "k=2");
+            let has_k4 = args.iter().any(|a| a.trim() == "k=4");
+            if has_512 || has_k2 {
                 (256, 2, 3329, 3.0)
-            } else if low.contains("1024") || low.contains("k=4") {
+            } else if has_1024 || has_k4 {
                 (256, 4, 3329, 2.0)
             } else {
                 (256, 3, 3329, 2.0)
             }
         });
         let (c, q_bits, beta) = estimate_mlwe_core_svp(n, k, q, eta);
-        return (c, Some(q_bits), format!("CoreSVP(n={n},k={k},q={q},beta={beta})"));
+        return AssumptionEstimate {
+            classical_bits: c,
+            quantum_bits: Some(q_bits),
+            label: format!("CoreSVP(n={n},k={k},q={q},beta={beta})"),
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+        };
     }
 
     // 2. SIS / MSIS / Ring-SIS / Lattice-Signature family (SIS Core-SVP)
     if is_sis_family(name) {
-        if low.contains("ml-dsa-44") || low.contains("ml_dsa_44") || low.contains("dilithium2") || low.contains("dilithium-2") {
+        let is_44 = compact == "mldsa44"
+            || (has_token(&tokens, "ml") && has_token(&tokens, "dsa") && has_token(&tokens, "44"))
+            || (has_token_or_digits(&tokens, "dilithium") && has_token(&tokens, "2"))
+            || (has_token_or_digits(&tokens, "dilithium") && compact.ends_with('2'));
+        let is_87 = compact == "mldsa87"
+            || (has_token(&tokens, "ml") && has_token(&tokens, "dsa") && has_token(&tokens, "87"))
+            || (has_token_or_digits(&tokens, "dilithium") && has_token(&tokens, "5"));
+        if is_44 {
             if let Some(est) = proofoven_estimators::estimate_by_name(
                 "ml-dsa-44",
                 128.0,
                 proofoven_estimators::SecurityMetric::BrFixed,
                 false,
             ) {
-                return (est.classical_bits, Some(est.quantum_bits), "SIS-CoreSVP(ML-DSA-44)".to_string());
+                return AssumptionEstimate {
+                    classical_bits: est.classical_bits,
+                    quantum_bits: Some(est.quantum_bits),
+                    label: "SIS-CoreSVP(ML-DSA-44)".to_string(),
+                    conditional_on: Vec::new(),
+                    keyspace_cappable: false,
+                };
             }
-        } else if low.contains("ml-dsa-87") || low.contains("ml_dsa_87") || low.contains("dilithium5") || low.contains("dilithium-5") {
+        } else if is_87 {
             if let Some(est) = proofoven_estimators::estimate_by_name(
                 "ml-dsa-87",
                 128.0,
                 proofoven_estimators::SecurityMetric::BrFixed,
                 false,
             ) {
-                return (est.classical_bits, Some(est.quantum_bits), "SIS-CoreSVP(ML-DSA-87)".to_string());
+                return AssumptionEstimate {
+                    classical_bits: est.classical_bits,
+                    quantum_bits: Some(est.quantum_bits),
+                    label: "SIS-CoreSVP(ML-DSA-87)".to_string(),
+                    conditional_on: Vec::new(),
+                    keyspace_cappable: false,
+                };
             }
         }
         let n = profile.param_n.unwrap_or(256);
@@ -1764,85 +2246,194 @@ fn classify_and_estimate_assumption(
         let q = profile.param_q.unwrap_or(8_380_417);
         let beta_sis = profile.param_beta_sis.unwrap_or(262_144.0); // 2^18
         let (c, q_bits, bkz) = estimate_sis_core_svp(n, k, q, beta_sis);
-        return (
-            c,
-            Some(q_bits),
-            format!("SIS-CoreSVP(n={n},k={k},q={q},beta_sis={beta_sis:.0},bkz={bkz})"),
-        );
+        return AssumptionEstimate {
+            classical_bits: c,
+            quantum_bits: Some(q_bits),
+            label: format!("SIS-CoreSVP(n={n},k={k},q={q},beta_sis={beta_sis:.0},bkz={bkz})"),
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+        };
     }
 
     // 3. Shor-broken Factoring / RSA / Hidden-Order family (GNFS, quantum_bits = 0.0)
     if is_shor_factoring_family(name) {
         let default_bits = if lambda >= 128.0 { 3072.0 } else { 2048.0 };
-        let bits = detect_rsa_bits(name)
+        let bits = desc
+            .and_then(|d| d.modulus_bits)
+            .or_else(|| detect_rsa_bits(name))
             .or(profile.rsa_bits)
             .unwrap_or(default_bits);
         let (c, q_bits) = estimate_gnfs(bits);
-        let label = if low.contains("rsa") {
+        let label = if has_token(&tokens, "rsa") || compact == "strongrsa" {
             format!("GNFS(RSA-{bits:.0})")
         } else {
             format!("GNFS(N={bits:.0})")
         };
-        return (c, Some(q_bits), label);
+        return AssumptionEstimate {
+            classical_bits: c,
+            quantum_bits: Some(q_bits),
+            label,
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+        };
     }
 
     // 3b. Quantum-native physical & unclonable assumptions (NoCloning, CHSH, HiddenSubspace, CosetMonogamy).
-    // These are laws of quantum mechanics / quantum-native oracle bounds, NOT classical symmetric ciphers
-    // subject to Grover halving.
     if is_quantum_physical_assumption(name) {
-        return (lambda, Some(lambda), "QuantumPhysical/QPT".to_string());
+        return AssumptionEstimate {
+            classical_bits: lambda,
+            quantum_bits: Some(lambda),
+            label: "QuantumPhysical/QPT".to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+        };
     }
 
-    // 4. Symmetric ciphers / PRF / AEAD
-    if low.contains("3des")
-        || low.contains("tdes")
-        || low.contains("tripledes")
-        || low.contains("triple_des")
-        || has_token_or_digits(&tokens, "des")
-        || low.contains("aes")
-        || low.contains("chacha")
-        || low.contains("salsa")
+    // 4a. User-defined fn/scheme argument: generic/conditional, or inherit worst
+    //     broken/weak stdlib primitive it transitively calls.
+    if let Some(d) = desc
+        && d.user_defined
     {
-        let (c, q_bits, label) = estimate_symmetric(name, Some(lambda));
-        return (c, Some(q_bits), label.to_string());
+        let user_name = d
+            .user_defined_name
+            .clone()
+            .or_else(|| d.arg_name.clone())
+            .unwrap_or_else(|| name.to_string());
+        let conditional = vec![format!("{user_name} (user-defined primitive)")];
+        if let Some(worst) = worst_weak_dep(&d.transitive_stdlib_deps) {
+            let (c, q_bits, lbl) = estimate_catalogued_symmetric(worst);
+            return AssumptionEstimate {
+                classical_bits: c,
+                quantum_bits: Some(q_bits),
+                label: lbl.to_string(),
+                conditional_on: conditional,
+                keyspace_cappable: true,
+            };
+        }
+        let (c, q_bits, lbl) = estimate_symmetric(&base, Some(lambda));
+        return AssumptionEstimate {
+            classical_bits: c,
+            quantum_bits: Some(q_bits),
+            label: lbl.to_string(),
+            conditional_on: conditional,
+            keyspace_cappable: true,
+        };
     }
-    if let Some(sym) = &profile.sym_param {
-        if low.contains("prf") || low.contains("prp") || low.contains("cpa") || low.contains("cca") {
+
+    // 4b. Resolved catalogued stdlib primitive argument (PRP(AES128), PRF(SHA256), IND_CPA(AES_GCM), ...).
+    if !is_shor_dlog_family(name)
+        && let Some(pid) = desc.and_then(|d| d.primitive_id)
+    {
+        if let Some(p) = all_primitives().iter().find(|p| p.name == pid) {
+            let (c, q_bits, lbl) = estimate_catalogued_symmetric(p);
+            return AssumptionEstimate {
+                classical_bits: c,
+                quantum_bits: Some(q_bits),
+                label: lbl.to_string(),
+                conditional_on: Vec::new(),
+                keyspace_cappable: primitive_is_symmetric_kind(p),
+            };
+        }
+    }
+
+    // 4c. Assumption family itself names a catalogued symmetric primitive (e.g. AES-128).
+    if let Some(cid) = lookup_symmetric_catalog_id(&base) {
+        let (c, q_bits, lbl) = if cid == "AES192" {
+            (192.0, 96.0, "Grover/KeySearch(AES-192)")
+        } else if let Some(p) = all_primitives().iter().find(|p| p.name == cid) {
+            estimate_catalogued_symmetric(p)
+        } else {
+            estimate_symmetric(&base, Some(lambda))
+        };
+        return AssumptionEstimate {
+            classical_bits: c,
+            quantum_bits: Some(q_bits),
+            label: lbl.to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: true,
+        };
+    }
+
+    // 4d. Symmetric notation family refined with `params: cipher = ...`.
+    if is_symmetric_notation_family(&base) || is_symmetric_notation_family(name) {
+        if let Some(sym) = &profile.sym_param {
             let (c, q_bits, label) = estimate_symmetric(sym, Some(lambda));
-            return (c, Some(q_bits), label.to_string());
+            return AssumptionEstimate {
+                classical_bits: c,
+                quantum_bits: Some(q_bits),
+                label: label.to_string(),
+                conditional_on: Vec::new(),
+                keyspace_cappable: true,
+            };
         }
     }
 
     // 5. Shor-broken Discrete-Log / ECC / Pairing family (Pollard-rho, quantum_bits = 0.0)
     if is_shor_dlog_family(name) {
-        if let Some(curve) = detect_curve_name(name).or_else(|| profile.group_param.clone()) {
+        if let Some(curve) = desc
+            .and_then(|d| d.known_curve.clone())
+            .or_else(|| detect_curve_name(name))
+            .or_else(|| profile.group_param.clone())
+        {
             let (c, q_bits, label) = estimate_pollard_rho(&curve);
-            return (c, Some(q_bits), label.to_string());
+            return AssumptionEstimate {
+                classical_bits: c,
+                quantum_bits: Some(q_bits),
+                label: label.to_string(),
+                conditional_on: Vec::new(),
+                keyspace_cappable: false,
+            };
         }
         if let Some(order_bits) = profile.algebra_order_bits {
-            return (
-                0.5 * order_bits,
-                Some(0.0),
-                format!("PollardRho/GGM({order_bits:.0}-bit)"),
-            );
+            return AssumptionEstimate {
+                classical_bits: 0.5 * order_bits,
+                quantum_bits: Some(0.0),
+                label: format!("PollardRho/GGM({order_bits:.0}-bit)"),
+                conditional_on: Vec::new(),
+                keyspace_cappable: false,
+            };
         }
         let curve = format!("P-{:.0}", (lambda * 2.0).max(256.0));
         let (c, q_bits, label) = estimate_pollard_rho(&curve);
-        return (c, Some(q_bits), label.to_string());
+        return AssumptionEstimate {
+            classical_bits: c,
+            quantum_bits: Some(q_bits),
+            label: label.to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+        };
     }
 
     // 6. Known symmetric/generic standard assumption or explicitly declared custom assumption
     if is_known_symmetric_or_generic_family(name) {
-        let (c, q_bits, label) = estimate_symmetric(name, Some(lambda));
-        return (c, Some(q_bits), label.to_string());
+        let (c, q_bits, label) = estimate_symmetric(&base, Some(lambda));
+        return AssumptionEstimate {
+            classical_bits: c,
+            quantum_bits: Some(q_bits),
+            label: label.to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: keyspace_for_family,
+        };
     }
     if is_declared {
-        let (c, q_bits, _) = estimate_symmetric(name, Some(lambda));
-        return (c, Some(q_bits), "CustomAssumption/Grover".to_string());
+        let (c, q_bits, _) = estimate_symmetric(&base, Some(lambda));
+        return AssumptionEstimate {
+            classical_bits: c,
+            quantum_bits: Some(q_bits),
+            label: "CustomAssumption/Grover".to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: keyspace_for_family,
+        };
     }
 
     // 7. Unknown, undeclared assumption: fail closed instead of silently fabricating 128b!
-    (0.0, Some(0.0), "UnknownAssumption(unmodeled)".to_string())
+    AssumptionEstimate {
+        classical_bits: 0.0,
+        quantum_bits: Some(0.0),
+        label: "UnknownAssumption(unmodeled)".to_string(),
+        conditional_on: Vec::new(),
+        keyspace_cappable: false,
+    }
 }
 
 fn build_suggestions(
@@ -1855,9 +2446,8 @@ fn build_suggestions(
     profile: &RefineProfile,
 ) -> Vec<String> {
     let mut tips = Vec::new();
-    let low = bottleneck.to_ascii_lowercase();
-    let tokens = assumption_tokens(bottleneck);
-    let group_low = profile.group_param.as_deref().unwrap_or("").to_ascii_lowercase();
+    let (base, _) = parse_assumption_parts(bottleneck);
+    let tokens = assumption_tokens(&base);
 
     if is_quantum && (direct < 1.0 || is_shor_broken_assumption(bottleneck)) {
         tips.push(format!(
@@ -1880,12 +2470,7 @@ fn build_suggestions(
         tips.push(format!(
             "Increase RSA modulus {cur:.0} -> {rec} bits to achieve >= {target:.0}-bit provable security."
         ));
-    } else if low.contains("3des")
-        || low.contains("tdes")
-        || low.contains("tripledes")
-        || low.contains("triple_des")
-        || has_token_or_digits(&tokens, "des")
-    {
+    } else if has_des_family_name(&base, &tokens) {
         tips.push(format!(
             "Replace '{bottleneck}' ({provable:.1} b) with AES-128-GCM / ChaCha20-Poly1305 (or AES-256 for post-quantum)."
         ));
@@ -1901,7 +2486,9 @@ fn build_suggestions(
         } else {
             "P-521"
         };
-        if group_low.contains("192") || cur.contains("192") {
+        let group_bits = profile.group_param.as_deref().and_then(curve_order_bits);
+        let cur_bits = curve_order_bits(&cur);
+        if group_bits.is_some_and(|b| b <= 192.0) || cur_bits.is_some_and(|b| b <= 192.0) {
             tips.push(format!("Upgrade curve P-192 -> {next_curve} to clear {target:.0}-bit target (current provable: {provable:.1} b)."));
         } else if cur.eq_ignore_ascii_case(&format!("Curve.{next_curve}"))
             || cur.eq_ignore_ascii_case(next_curve)
@@ -1926,13 +2513,13 @@ fn build_suggestions(
             "Increase SIS/MSIS module rank k = {k} -> {} (or tighten norm bound beta_sis) to reach >= {target:.0}-bit Core-SVP security.",
             k + 2
         ));
-    } else if low.contains("birthday") || low.contains("2^") {
+    } else if bottleneck.starts_with("Birthday/") || bottleneck.starts_with("2^") {
         let req = (target + 2.0 * profile.q_h.unwrap_or(1.0).max(profile.delta.unwrap_or(1.0)).log2()).ceil() as u32;
         tips.push(format!(
             "Increase hash/security parameter lambda to >= {req} bits to overcome birthday collision loss."
         ));
     } else if direct < 1e-6 && !is_known_symmetric_or_generic_family(bottleneck) {
-        let base = bottleneck.split('(').next().unwrap_or(bottleneck).trim();
+        let base = parse_assumption_parts(bottleneck).0;
         tips.push(format!(
             "Assumption '{bottleneck}' is unmodeled; declare `assumption {base}:` with a concrete estimator or use a standard assumption from `std.assump.*`."
         ));
@@ -2023,54 +2610,68 @@ pub fn eval_numeric_str(s: &str) -> Option<f64> {
 }
 
 fn detect_curve_name(text: &str) -> Option<String> {
-    let low = text.to_ascii_lowercase();
-    for (needle, canon) in [
-        ("p-192", "Curve.P192"),
-        ("p192", "Curve.P192"),
-        ("secp192", "Curve.P192"),
-        ("ristretto255", "Ristretto255"),
-        ("ristretto", "Ristretto255"),
-        ("curve25519", "Curve25519"),
-        ("ed25519", "Ed25519"),
-        ("x25519", "X25519"),
-        ("p-256", "Curve.P256"),
-        ("p256", "Curve.P256"),
-        ("secp256", "Curve.P256"),
-        ("p-384", "Curve.P384"),
-        ("p384", "Curve.P384"),
-        ("secp384", "Curve.P384"),
-        ("p-521", "Curve.P521"),
-        ("p521", "Curve.P521"),
-        ("curve448", "Curve448"),
-        ("bls12-381", "BLS12-381"),
-        ("bls12381", "BLS12-381"),
-        ("bn254", "BN254"),
-    ] {
-        if low.contains(needle) {
-            return Some(canon.to_string());
+    if let Some(c) = lookup_curve_exact(text) {
+        return Some(c.canonical.to_string());
+    }
+    let (base, args) = parse_assumption_parts(text);
+    if let Some(c) = lookup_curve_exact(&base) {
+        return Some(c.canonical.to_string());
+    }
+    for a in args {
+        if let Some(c) = lookup_curve_exact(&a) {
+            return Some(c.canonical.to_string());
+        }
+    }
+    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')) {
+        if let Some(c) = lookup_curve_exact(tok) {
+            return Some(c.canonical.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_rsa_modulus_bits(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    let candidate = trimmed
+        .split_once('=')
+        .map(|(_, v)| v.trim())
+        .unwrap_or(trimmed);
+    let compact: String = candidate
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    for prefix in ["rsa", "rsw", "tlp", "factor", "paillier", "gnfs", "rabin", "vdf"] {
+        if let Some(rest) = compact.strip_prefix(prefix) {
+            let digits = rest.trim_matches(|c| c == '(' || c == ')' || c == '-' || c == '_');
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(v) = digits.parse::<f64>()
+                    && v >= 16.0
+                {
+                    return Some(v);
+                }
+            }
         }
     }
     None
 }
 
 fn detect_rsa_bits(text: &str) -> Option<f64> {
-    let compact: String = text
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    for bits in [15360, 7680, 4096, 3072, 2048, 1024, 512] {
-        for prefix in ["rsa", "rsw", "tlp", "factor", "paillier", "gnfs", "rabin", "vdf"] {
-            let key1 = format!("{prefix}-{bits}");
-            let key2 = format!("{prefix}{bits}");
-            let key3 = format!("{prefix}_{bits}");
-            let key4 = format!("{prefix}({bits})");
-            if compact.contains(&key1)
-                || compact.contains(&key2)
-                || compact.contains(&key3)
-                || compact.contains(&key4)
-            {
-                return Some(bits as f64);
+    let trimmed = text.trim();
+    if let Some(bits) = parse_rsa_modulus_bits(trimmed) {
+        return Some(bits);
+    }
+    let (base, args) = parse_assumption_parts(trimmed);
+    if let Some(bits) = parse_rsa_modulus_bits(&base) {
+        return Some(bits);
+    }
+    for a in args {
+        if let Some(bits) = parse_rsa_modulus_bits(&a) {
+            return Some(bits);
+        }
+        if let Some(v) = eval_numeric_str(&a).or_else(|| a.trim().parse::<f64>().ok()) {
+            if v >= 256.0 {
+                return Some(v);
             }
         }
     }
@@ -2078,25 +2679,12 @@ fn detect_rsa_bits(text: &str) -> Option<f64> {
 }
 
 fn detect_sym_name(text: &str) -> Option<String> {
-    let low = text.to_ascii_lowercase();
-    for (needle, canon) in [
-        ("3des", "3DES"),
-        ("tdes", "3DES"),
-        ("tripledes", "3DES"),
-        ("des", "DES"),
-        ("aes-256", "AES-256"),
-        ("aes256", "AES-256"),
-        ("aes-192", "AES-192"),
-        ("aes192", "AES-192"),
-        ("aes-128", "AES-128"),
-        ("aes128", "AES-128"),
-        ("chacha20", "ChaCha20"),
-    ] {
-        if low.contains(needle) {
-            return Some(canon.to_string());
-        }
-    }
-    None
+    let trimmed = text.trim();
+    let candidate = trimmed
+        .split_once('=')
+        .map(|(_, v)| v.trim())
+        .unwrap_or(trimmed);
+    lookup_symmetric_catalog_id(candidate).map(|s| s.to_string())
 }
 
 fn round1(v: f64) -> f64 {
