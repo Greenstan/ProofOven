@@ -1,0 +1,9 @@
+// Control: reusing a long-term AEAD key with fresh nonces is correct and must stay clean.
+level L2
+fn two(m1, m2):
+  key <-$ Bits(128)
+  iv1 <-$ Bits(96)
+  iv2 <-$ Bits(96)
+  c1 = AES_GCM.encrypt(key, iv1, "aad", m1)
+  c2 = AES_GCM.encrypt(key, iv2, "aad", m2)
+  return (c1, c2)

@@ -1,0 +1,20 @@
+# Key-freshness regression manifest — specs/18-key-freshness.
+# Same format and runner semantics as specs/16-soundness-remediation/manifest.tsv:
+#   finding-id, fixture, oven-args, pattern (grep -E), bug-state (present|absent).
+
+# ---- Missed reuse (bug while E_TYPE_NONCE_REUSE is absent) -------------------------
+kf01	kf01_stdlib_otp_scheme_reuse.oven	check {fixture}	E_TYPE_NONCE_REUSE	absent
+kf02	kf02_user_scheme_key_reuse.oven	check {fixture}	E_TYPE_NONCE_REUSE	absent
+kf03	kf03_helper_fn_reuse.oven	check {fixture}	E_TYPE_NONCE_REUSE	absent
+kf04	kf04_alias_pad_reuse.oven	check {fixture}	E_TYPE_NONCE_REUSE	absent
+kf05	kf05_alias_nonce_reuse.oven	check {fixture}	E_TYPE_NONCE_REUSE	absent
+kf06	kf06_comprehension_reuse.oven	check {fixture}	E_TYPE_NONCE_REUSE	absent
+kf07	kf07_two_time_pad_theorem_via_helper.oven	check {fixture}	E_TYPE_NONCE_REUSE	absent
+
+# ---- Bound reported despite a failed hop ------------------------------------------
+kf07	kf07_two_time_pad_theorem_via_helper.oven	bake --no-lean {fixture}	Provable: ∞	present
+
+# ---- Controls (bug if E_TYPE_NONCE_REUSE appears) ---------------------------------
+ctl	ctl01_aead_key_reuse_fresh_nonces.oven	check {fixture}	E_TYPE_NONCE_REUSE	present
+ctl	ctl02_otp_scheme_roundtrip.oven	check {fixture}	E_TYPE_NONCE_REUSE	present
+ctl	ctl03_disjoint_pad_slices.oven	check {fixture}	E_TYPE_NONCE_REUSE	present

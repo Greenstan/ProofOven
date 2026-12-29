@@ -1,0 +1,15 @@
+level L2
+import std.bytes.xor_bytes
+scheme MyPad is SymEnc:
+  fn keygen() -> Bytes:
+    k <-$ Bytes(32)
+    return k
+  fn encrypt(k: Bytes, m: Bytes) -> Bytes:
+    return xor_bytes(m, k)
+  fn decrypt(k: Bytes, c: Bytes) -> Bytes:
+    return xor_bytes(c, k)
+game G:
+  k <-$ Bytes(32)
+  c1 = MyPad.encrypt(k, m1)
+  c2 = MyPad.encrypt(k, m2)
+  return (c1, c2)

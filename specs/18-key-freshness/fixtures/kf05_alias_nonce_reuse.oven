@@ -1,0 +1,7 @@
+level L2
+fn two(key, m1, m2):
+  iv <-$ Bits(96)
+  n2 = iv
+  c1 = AES_GCM.encrypt(key, iv, "aad", m1)
+  c2 = AES_GCM.encrypt(key, n2, "aad", m2)
+  return (c1, c2)
