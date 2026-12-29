@@ -644,6 +644,62 @@ fn validate_stat_rule_v2(
     limits: &CheckLimits,
 ) -> Result<(), RejectReason> {
     match rule {
+        StatRuleV2::UniformBijection { .. } => {
+            // UniformBijection is the only StatRuleV2 variant with a semantic
+            // pRHL replay against the actual endpoint game ASTs.
+            validate_stat_rule_v2_arithmetic(
+                hop_index,
+                g_from,
+                g_to,
+                rule,
+                distance_bound,
+                limits,
+            )
+        }
+        // PC-03 (S1): all remaining variants are arithmetic-only and never inspect
+        // the games they relate. Preserve precise arithmetic diagnostics, but fail
+        // closed as unsupported once their arithmetic instance is satisfied.
+        _ => {
+            validate_stat_rule_v2_arithmetic(
+                hop_index,
+                g_from,
+                g_to,
+                rule,
+                distance_bound,
+                limits,
+            )?;
+            Err(RejectReason::StatisticalProofFailed {
+                hop_index,
+                detail: format!(
+                    "unsupported StatRuleV2 variant `{}`: arithmetic-only rule is not checked against the hop's game ASTs (fail closed)",
+                    stat_rule_v2_kind(rule)
+                ),
+            })
+        }
+    }
+}
+
+fn stat_rule_v2_kind(rule: &StatRuleV2) -> &'static str {
+    match rule {
+        StatRuleV2::UniformBijection { .. } => "uniform_bijection",
+        StatRuleV2::BirthdayBound { .. } => "birthday_bound",
+        StatRuleV2::FailureUnionBound { .. } => "failure_union_bound",
+        StatRuleV2::LeftoverHash { .. } => "leftover_hash",
+        StatRuleV2::SchwartzZippel { .. } => "schwartz_zippel",
+        StatRuleV2::StatisticalSmearing { .. } => "statistical_smearing",
+        StatRuleV2::LagrangeInterpolation { .. } => "lagrange_interpolation",
+    }
+}
+
+fn validate_stat_rule_v2_arithmetic(
+    hop_index: usize,
+    g_from: &GameIr,
+    g_to: &GameIr,
+    rule: &StatRuleV2,
+    distance_bound: &RatBound,
+    limits: &CheckLimits,
+) -> Result<(), RejectReason> {
+    match rule {
         StatRuleV2::UniformBijection { steps } => {
             replay_prhl_steps(g_from, g_to, steps, limits).map_err(|detail| {
                 RejectReason::StatisticalProofFailed {
@@ -867,9 +923,11 @@ pub fn validate_hop_v2(
                     detail: "BadEventV2 pr_bad_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+            Err(RejectReason::PrBadProofFailed {
+                hop_index,
+                detail: "unsupported BadEventV2 evidence: PrBadProof arithmetic is not bound to the hop's game ASTs (fail closed)".to_string(),
+            })
         }
-
         HopEvidenceV2::ReductionV2 {
             assumption_name,
             reduction_ctx,
@@ -1269,9 +1327,11 @@ pub fn validate_hop_v2(
                         .to_string(),
                 });
             }
-            Ok(())
+            Err(RejectReason::InvalidHCoeff {
+                hop_index,
+                detail: "unsupported HCoeffV2 evidence: arithmetic-only bounds are not bound to the hop's game ASTs (fail closed)".to_string(),
+            })
         }
-
         HopEvidenceV2::IndiffV2 {
             construction,
             ideal_primitive,

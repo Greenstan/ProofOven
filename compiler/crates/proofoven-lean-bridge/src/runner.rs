@@ -20,6 +20,57 @@ pub fn source_blake3(lean_source: &str) -> String {
     blake3::hash(lean_source.as_bytes()).to_hex().to_string()
 }
 
+/// Hash all Lean sources under `ProofOven/` (and the Lake/toolchain config) so the
+/// certificate cache is invalidated whenever an imported kernel/metatheory module changes.
+pub fn lean_sources_fingerprint(lean_root: &Path) -> String {
+    fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "lean") {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    collect(&lean_root.join("ProofOven"), &mut files);
+    for rel in ["lakefile.toml", "lakefile.lean", "lean-toolchain"] {
+        let p = lean_root.join(rel);
+        if p.is_file() {
+            files.push(p);
+        }
+    }
+    files.sort();
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ProofOven.LeanSources.Fingerprint:");
+    for path in files {
+        let rel = path
+            .strip_prefix(lean_root)
+            .unwrap_or(&path)
+            .to_string_lossy();
+        hasher.update(rel.as_bytes());
+        hasher.update(&[0u8]);
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                hasher.update(&(bytes.len() as u64).to_le_bytes());
+                hasher.update(&bytes);
+            }
+            Err(_) => {
+                hasher.update(b"<unreadable>");
+            }
+        }
+        hasher.update(&[0xffu8]);
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 /// Clear the in-memory certificate verification cache.
 pub fn clear_cache() {
     if let Ok(mut guard) = cert_cache().lock() {
@@ -194,7 +245,12 @@ pub fn verify_lean_source(
     lean_source: &str,
     lean_root: &Path,
 ) -> Result<LeanCertResult, String> {
-    let cache_key = format!("{}::{}", lean_root.display(), source_blake3(lean_source));
+    let cache_key = format!(
+        "{}::{}::{}",
+        lean_root.display(),
+        lean_sources_fingerprint(lean_root),
+        source_blake3(lean_source)
+    );
     let start = Instant::now();
     if let Ok(guard) = cert_cache().lock() {
         if let Some(cached) = guard.get(&cache_key) {
@@ -256,4 +312,31 @@ pub fn verify_lean_source(
     }
 
     Ok(result)
+}
+
+
+#[cfg(test)]
+mod runner_cache_tests {
+    use super::*;
+
+    #[test]
+    fn cache_fingerprint_changes_with_kernel_source_edits() {
+        let base = std::env::temp_dir().join(format!(
+            "proofoven_runner_fp_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let kernel = base.join("ProofOven/Kernel");
+        std::fs::create_dir_all(&kernel).unwrap();
+        let f = kernel.join("Kernel.lean");
+        std::fs::write(&f, "theorem a : True := trivial\n").unwrap();
+        let fp1 = lean_sources_fingerprint(&base);
+        std::fs::write(&f, "theorem a : True := trivial\n-- changed\n").unwrap();
+        let fp2 = lean_sources_fingerprint(&base);
+        assert_ne!(fp1, fp2, "fingerprint must change when kernel source changes");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

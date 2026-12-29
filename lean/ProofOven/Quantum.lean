@@ -3,7 +3,7 @@
   Isolated Tier-B module for:
     1. Discrete Quantum Register (`QReg n`), linear no-cloning consumption, and
        projective measurement (`QMeasureProjective`) probability conservation.
-    2. Audited Layer-1 QROM One-Way-to-Hiding (SC-O2H & Unruh O2H) axioms and
+    2. Layer-1 QROM One-Way-to-Hiding (SC-O2H & Unruh O2H) named hypotheses and
        certified Fujisaki–Okamoto (FO) implicit-rejection KEM IND-CCA bounds
        (`fo_qrom_ind_cca_bound`, `mlkem_fo_qrom_depth_monotone`).
     3. Well-Founded Induction for Nova / IVC recursive folding soundness
@@ -11,9 +11,9 @@
        with 0 `sorry` and 0 custom axioms.
 
   Strict Tier-A / Tier-B isolation: `ProofOven.Kernel` NEVER imports `ProofOven.Quantum`.
-  Zero Mathlib imports, zero `sorry`. Only the 2 explicitly documented Layer-1 QROM O2H
-  axioms (`qrom_semiclassical_o2h_axiom`, `qrom_unruh_o2h_axiom`) are declared inside
-  `AuditedQromLayer1`, to be discharged by Layer-2 `DensitySem.lean` in Phase 5.
+  Zero Mathlib imports, zero `sorry`, zero custom axioms. Layer-1 QROM O2H bounds
+  (`QromSemiclassicalO2HBound`, `QromUnruhO2HBound`) are explicit named hypotheses supplied
+  by callers / reductions, never global axioms.
 -/
 
 import ProofOven.Kernel.HopProof
@@ -231,8 +231,9 @@ theorem qmeasure_consumes_register {n : Nat} (m : QMeasureProjective n)
 ## 2. Audited QROM Layer-1 (`namespace AuditedQromLayer1`)
 
 Matches `specs/04-security-prover-and-complexity/lean-kernel-plan.md` Layer-1 QROM
-architecture. Exactly two audited O2H axioms are declared here (`qrom_semiclassical_o2h_axiom`
-and `qrom_unruh_o2h_axiom`), to be discharged by Layer-2 `DensitySem.lean` in Phase 5.
+architecture. The two Layer-1 O2H bounds are explicit named hypotheses
+(`QromSemiclassicalO2HBound`, `QromUnruhO2HBound`), not global axioms; reductions must
+supply them (or use Layer-2 `DensitySem.lean` density-chain theorems).
 -/
 
 namespace AuditedQromLayer1
@@ -253,26 +254,26 @@ structure QromGamePair where
   findProb       : NonNegRat
   deriving DecidableEq, Repr
 
-/-- **Audited Layer-1 QROM Axiom 1 (Semi-Classical O2H):**
+/-- **Layer-1 QROM Semi-Classical O2H named hypothesis:**
     Ambainis–Hamburg–Unruh (CRYPTO 2019) Semi-Classical One-Way-to-Hiding bound in
     exact squared non-negative rational form:
       `distinguishGap² ≤ 4 * (qH + 1) * findProb`
     (algebraically equivalent to `distinguishGap ≤ 2 * sqrt((qH + 1) * findProb)`).
-    To be discharged by Layer-2 `DensitySem.lean` in Phase 5. -/
-axiom qrom_semiclassical_o2h_axiom
-    (params : QromQueryParams) (game : QromGamePair) :
-    game.distinguishGap.mul game.distinguishGap ≤
-      (NonNegRat.ofNat (4 * (params.qH + 1))).mul game.findProb
+    Callers must supply a proof of this proposition explicitly (or discharge it via
+    Layer-2 `ProofOven.DensitySem.sc_o2h_density_sound`); it is never a global axiom. -/
+def QromSemiclassicalO2HBound (params : QromQueryParams) (game : QromGamePair) : Prop :=
+  game.distinguishGap.mul game.distinguishGap ≤
+    (NonNegRat.ofNat (4 * (params.qH + 1))).mul game.findProb
 
-/-- **Audited Layer-1 QROM Axiom 2 (Unruh O2H):**
+/-- **Layer-1 QROM Unruh O2H named hypothesis:**
     Unruh (EUROCRYPT 2015) One-Way-to-Hiding bound in exact squared rational form:
       `distinguishGap² ≤ 4 * qH² * findProb`
     (algebraically equivalent to `distinguishGap ≤ 2 * qH * sqrt(findProb)`).
-    To be discharged by Layer-2 `DensitySem.lean` in Phase 5. -/
-axiom qrom_unruh_o2h_axiom
-    (params : QromQueryParams) (game : QromGamePair) :
-    game.distinguishGap.mul game.distinguishGap ≤
-      (NonNegRat.ofNat (4 * (params.qH * params.qH))).mul game.findProb
+    Callers must supply a proof explicitly (or discharge via Layer-2
+    `ProofOven.DensitySem.unruh_o2h_density_sound`); it is never a global axiom. -/
+def QromUnruhO2HBound (params : QromQueryParams) (game : QromGamePair) : Prop :=
+  game.distinguishGap.mul game.distinguishGap ≤
+    (NonNegRat.ofNat (4 * (params.qH * params.qH))).mul game.findProb
 
 /-- Concrete Fujisaki–Okamoto (FO) implicit-rejection KEM QROM IND-CCA advantage bound
     combining OW-CPA, O2H reprogramming gap, implicit-rejection PRF gap, and
@@ -292,6 +293,7 @@ structure FoQromReduction where
   correctnessErr : NonNegRat
   indCcaAdv      : NonNegRat
   hFindToOwCpa   : o2hGame.findProb ≤ owCpaAdv
+  hScO2h         : QromSemiclassicalO2HBound params o2hGame
   hO2hUpper      : o2hGame.distinguishGap ≤ o2hUpper
   hTriangle      :
     indCcaAdv ≤
@@ -318,7 +320,7 @@ theorem fo_qrom_ind_cca_bound (red : FoQromReduction) :
           (red.prfGap.add ((NonNegRat.ofNat (red.params.qH + red.params.maxDepth)).mul red.correctnessErr)) :=
       NonNegRat.add_le_add hLeft (NonNegRat.le_refl _)
     exact NonNegRat.le_trans red.hTriangle hSum
-  · have hSc := qrom_semiclassical_o2h_axiom red.params red.o2hGame
+  · have hSc := red.hScO2h
     have hMono :=
       rat_mul_le_mul (NonNegRat.le_refl (NonNegRat.ofNat (4 * (red.params.qH + 1)))) red.hFindToOwCpa
     exact NonNegRat.le_trans hSc hMono

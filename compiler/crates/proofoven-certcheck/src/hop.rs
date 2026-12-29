@@ -453,7 +453,11 @@ pub(crate) fn validate_hop_evidence(
                     detail: "BadEvent pr_bad_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+
+            Err(RejectReason::InvalidReductionEvidence {
+                hop_index,
+                detail: "unsupported V1 `bad_event` evidence: identical_outside/pr_bad_bound are self-reported booleans/numbers with no checked game object (fail closed)".to_string(),
+            })
         }
 
         HopEvidence::Statistical(ev) => {
@@ -478,7 +482,11 @@ pub(crate) fn validate_hop_evidence(
                     detail: "Statistical distance_max exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+
+            Err(RejectReason::InvalidStatisticalEvidence {
+                hop_index,
+                detail: "unsupported V1 `statistical` evidence: method/detail/distance_max are self-reported text/numbers with no checked game object (fail closed)".to_string(),
+            })
         }
 
         HopEvidence::Reduction(ev) => {
@@ -512,7 +520,10 @@ pub(crate) fn validate_hop_evidence(
                 });
             }
             match (&ev.real_endpoint_trace, &ev.ideal_endpoint_trace) {
-                (None, None) => Ok(()),
+                (None, None) => Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: "opaque V1 reduction without verified endpoint traces is unsupported: provide both real_endpoint_trace and ideal_endpoint_trace (fail closed)".to_string(),
+                }),
                 (Some(real_tr), Some(ideal_tr)) => {
                     validate_reduction_endpoint_trace(hop_index, "real", real_tr, limits)?;
                     validate_reduction_endpoint_trace(hop_index, "ideal", ideal_tr, limits)?;
@@ -553,7 +564,11 @@ pub(crate) fn validate_hop_evidence(
                     detail: "QROM O2H extract_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+
+            Err(RejectReason::InvalidQromO2h {
+                hop_index,
+                detail: "unsupported V1 `qrom_o2h` evidence: detail/extract_bound are self-reported with no checked game object (fail closed)".to_string(),
+            })
         }
 
         HopEvidence::HCoeff(ev) => {
@@ -577,7 +592,11 @@ pub(crate) fn validate_hop_evidence(
                         .to_string(),
                 });
             }
-            Ok(())
+
+            Err(RejectReason::InvalidHCoeff {
+                hop_index,
+                detail: "unsupported V1 `h_coeff` evidence: arithmetic bounds are self-reported with no checked game object (fail closed)".to_string(),
+            })
         }
 
         HopEvidence::Indiff(ev) => {
@@ -609,7 +628,11 @@ pub(crate) fn validate_hop_evidence(
                     detail: "Indiff dist_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+
+            Err(RejectReason::InvalidIndiff {
+                hop_index,
+                detail: "unsupported V1 `indiff` evidence: sim_isolated/detail/bound are self-reported with no checked simulator game (fail closed)".to_string(),
+            })
         }
 
         HopEvidence::Agm(ev) => {
@@ -644,7 +667,11 @@ pub(crate) fn validate_hop_evidence(
                     detail: "AGM extract_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+
+            Err(RejectReason::InvalidAgm {
+                hop_index,
+                detail: "unsupported V1 `agm` evidence: arithmetic bounds/tags are self-reported with no checked game object (fail closed)".to_string(),
+            })
         }
 
         HopEvidence::LeanWitness(ev) => {
@@ -659,7 +686,13 @@ pub(crate) fn validate_hop_evidence(
                     return Err(RejectReason::ForbiddenAxiom { axiom: ax.clone() });
                 }
             }
-            Ok(())
+            // PC-04/05 (S1): a bare theorem name plus self-reported axiom list is not a
+            // checked object. V1 has no game IR or elaborated-statement binding, so fail
+            // closed as unsupported until a statement-bound witness is carried.
+            Err(RejectReason::InvalidLeanWitness {
+                hop_index,
+                detail: "unsupported V1 `lean_witness` evidence: self-reported theorem name is not checked against this hop's statement (fail closed)".to_string(),
+            })
         }
 
         HopEvidence::LratUnsat { cnf, steps } => {
@@ -684,7 +717,11 @@ pub(crate) fn validate_hop_evidence(
                 declared_assumptions,
                 limits,
                 nesting_depth + 1,
-            )
+            )?;
+            Err(RejectReason::InvalidHybridLift {
+                hop_index,
+                detail: "unsupported V1 `hybrid_lift` evidence: count_expr is self-reported text with no checked hybrid template/games (fail closed)".to_string(),
+            })
         }
 
         HopEvidence::CaseSplit { branches } => {

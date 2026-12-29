@@ -693,7 +693,7 @@ theorem bls_multisig_agm_sound {G F : Type} {K : FinField F} (grp : FieldGroup G
 theorem agm_evidence_bound_sound (ev : AgmEvidence) (hopLoss : RatBound)
     (h : (HopEvidence.agm ev).isValidFor hopLoss = true) :
     ev.groupOrderBits > 0 ∧ ev.polyDegree > 0 ∧ ev.extractionBound ≤ hopLoss := by
-  simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact ⟨h.1.1.1, h.1.1.2, RatBound.leBool_sound _ _ h.2⟩
+  simp only [HopEvidence.isValidFor] at h
+  cases h
 
 end ProofOven.Kernel.Agm

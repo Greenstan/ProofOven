@@ -499,10 +499,13 @@ fn cert_05_hybrid_lift() -> ProofCertificateV2 {
             start_steps: vec![],
             end_steps: vec![],
             step_loss: step_loss.clone(),
-            step_evidence: Box::new(HopEvidenceV2::BadEventV2 {
-                bad_flag: "bad_hyb".into(),
-                pr_bad_proof: PrBadProof::DomainGuess { domain_bits: 128 },
-                pr_bad_bound: step_loss,
+            step_evidence: Box::new(HopEvidenceV2::LratUnsatV2 {
+                cnf: vec![vec![1], vec![-1]],
+                steps: vec![LratStep::Add {
+                    cid: 3,
+                    lits: vec![],
+                    hints: vec![1, 2],
+                }],
             }),
         },
     };
@@ -734,17 +737,22 @@ fn positive_parity_all_12_v2_hop_types_live_lean_and_rust() {
     let batch = verify_cert_v2_batch_differential(&positives, &lean_root())
         .expect("batch Lean differential oracle must succeed");
     for (label, rust_ok, lean_ok) in &batch {
-        if *label == "12_LeanWitnessV2" {
-            // Spec 14 PRF-18: offline pure-Rust `check_certificate_v2` MUST reject self-asserted
-            // `LeanWitnessV2 { live_verified: true }`, while live Lean 4 verifies the real theorem!
-            assert!(
-                !*rust_ok && *lean_ok,
-                "Spec 14 PRF-18 violation for `{label}`: expected rust_ok=false (offline reject), lean_ok=true (live verify), got rust_ok={rust_ok}, lean_ok={lean_ok}"
-            );
-        } else {
+        let should_accept = !matches!(
+            label.as_str(),
+            "02_BadEventV2"
+                | "04_StatisticalV2_4rules"
+                | "07_HCoeffV2"
+                | "12_LeanWitnessV2"
+        );
+        if should_accept {
             assert!(
                 *rust_ok && *lean_ok,
                 "positive V2 parity failure for `{label}`: rust_ok={rust_ok}, lean_ok={lean_ok}"
+            );
+        } else {
+            assert!(
+                !*rust_ok && !*lean_ok,
+                "unsupported/mismatched V2 evidence must fail closed in BOTH kernels for `{label}`: rust_ok={rust_ok}, lean_ok={lean_ok}"
             );
         }
     }
@@ -761,16 +769,22 @@ fn positive_parity_all_12_v2_hop_types_live_lean_and_rust() {
         );
         let diff = verify_cert_v2_differential(cert, &lean_root())
             .unwrap_or_else(|e| panic!("`{label}` differential failed: {e}"));
-        if *label == "12_LeanWitnessV2" {
-            // Spec 14 PRF-18: offline Rust rejects self-asserted LeanWitnessV2; live Lean accepts real theorem.
-            assert!(
-                !diff.rust_ok && diff.lean_ok,
-                "`{label}` expected offline Rust reject & live Lean accept under PRF-18: {diff:?}"
-            );
-        } else {
+        let should_accept = !matches!(
+            *label,
+            "02_BadEventV2"
+                | "04_StatisticalV2_4rules"
+                | "07_HCoeffV2"
+                | "12_LeanWitnessV2"
+        );
+        if should_accept {
             assert!(
                 diff.agreed && diff.rust_ok && diff.lean_ok,
                 "`{label}` failed live `by decide` verification: {diff:?}"
+            );
+        } else {
+            assert!(
+                diff.agreed && !diff.rust_ok && !diff.lean_ok,
+                "`{label}` expected fail-closed in both kernels: {diff:?}"
             );
         }
     }
@@ -2119,7 +2133,8 @@ fn gen_random_v2_cert(rng: &mut XorShift64, idx: usize) -> (ProofCertificateV2, 
     cert.protocol_name = format!("FuzzProto_{idx}");
     cert.theorem_name = format!("fuzz_thm_{idx}");
     cert.seal_pure_digest();
-    (cert, !corrupt)
+    let unsupported_family = matches!(family, 1 | 3 | 6);
+    (cert, !corrupt && !unsupported_family)
 }
 
 #[test]
@@ -2153,7 +2168,7 @@ fn gate3_10000_rust_fuzz_and_120_live_lean_differential_fuzz() {
     }
 
     assert_eq!(valid_accepted + corrupt_rejected, total_rust_fuzz);
-    assert!(valid_accepted > 4_000 && corrupt_rejected > 4_000);
+    assert!(valid_accepted > 2_500 && corrupt_rejected > 4_000);
 
     // Run 120 randomized valid + corrupted V2 certs differentially against live Lean 4!
     let borrowed: Vec<(&str, ProofCertificateV2)> = lean_batch_certs
@@ -2183,129 +2198,74 @@ fn gate3_10000_rust_fuzz_and_120_live_lean_differential_fuzz() {
 // ============================================================================
 
 fn build_10_hop_v2_cert() -> ProofCertificateV2 {
-    let (ddh_real, ddh_ideal) = canonical_assumption_games("DDH").unwrap();
-    let red_ctx = GameIr {
-        name: "R_DDH_10".into(),
-        params: vec![],
-        private_state: vec![],
-        stmts: vec![
-            GameStmt::OracleCall {
-                dst: "t".into(),
-                oracle_name: "O_DDH".into(),
-                args: vec![],
-            },
-            GameStmt::Return { expr: v("t") },
-        ],
-    };
-    let g0 = GameIr {
-        name: "G0".into(),
-        ..inline_all_oracle_calls(&red_ctx, "O_DDH", &ddh_real).unwrap()
-    };
-    let g1 = GameIr {
-        name: "G1".into(),
-        ..inline_all_oracle_calls(&red_ctx, "O_DDH", &ddh_ideal).unwrap()
+    // 10-hop performance certificate alternating two simple game shapes with
+    // forward/backward `rw_xor_zero_right` pRHL rewrites (all supported evidence).
+    let make_game = |name: &str, masked: bool| {
+        let out_expr = if masked {
+            bin(CryptoBinOp::Xor, v("r"), c0())
+        } else {
+            v("r")
+        };
+        simple_game(
+            name,
+            vec![
+                GameStmt::Sample {
+                    var: "r".to_string(),
+                    domain: Domain::Bits { n: 128 },
+                },
+                GameStmt::SetFlag {
+                    bad_flag: "bad".to_string(),
+                },
+                GameStmt::Assign {
+                    var: "out".to_string(),
+                    expr: out_expr,
+                },
+                GameStmt::Return { expr: v("out") },
+            ],
+        )
     };
 
-    let mut games = vec![g0, g1.clone()];
+    let mut games = Vec::with_capacity(11);
+    for i in 0..=10 {
+        games.push(make_game(&format!("G{i}"), i % 2 == 0));
+    }
     let mut hops = Vec::with_capacity(10);
-
-    // Hop 0: DDH ReductionV2
-    let ddh_loss = RatBound::of_term("Adv(DDH)", NonNegRat::one());
-    hops.push(HopProofV2 {
-        from_game: "G0".into(),
-        to_game: "G1".into(),
-        loss: ddh_loss.clone(),
-        evidence: HopEvidenceV2::ReductionV2 {
-            assumption_name: "DDH".into(),
-            reduction_ctx: red_ctx,
-            oracle_name: "O_DDH".into(),
-            real_steps: vec![],
-            ideal_steps: vec![],
-            advantage_factor: NonNegRat::one(),
-            reduction_loss_term: ddh_loss.clone(),
-            custom_assumption_games: None,
-        },
-    });
-
-    // Hops 1..9: mixed ProgramEquiv, StatisticalV2, HCoeffV2, TreeForkingV2, IndiffV2, AgmV2, BadEventV2
-    let mut loss_list = vec![ddh_loss];
-    for i in 1..10usize {
-        let from_name = format!("G{i}");
-        let to_name = format!("G{}", i + 1);
-        let g_next = GameIr {
-            name: to_name.clone(),
-            ..g1.clone()
-        };
-        games.push(g_next);
-
-        let (loss, ev) = match i % 5 {
-            0 => (RatBound::zero(), HopEvidenceV2::ProgramEquiv { steps: vec![] }),
-            1 => {
-                let b = RatBound::of_rat(pow2_rat(10 * 9, 129));
-                (
-                    b.clone(),
-                    HopEvidenceV2::StatisticalV2 {
-                        rule: StatRuleV2::BirthdayBound {
-                            queries: 10,
-                            domain_bits: 128,
-                        },
-                        distance_bound: b,
-                    },
-                )
+    for i in 0..10usize {
+        let from_masked = i % 2 == 0;
+        let ev = if from_masked {
+            HopEvidenceV2::ProgramEquiv {
+                steps: vec![PrhlStep::ExprRewriteAt {
+                    stmt_idx: 2,
+                    expected_rhs: v("r"),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_zero_right".to_string(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::Here,
+                    }],
+                }],
             }
-            2 => {
-                let b = RatBound::of_rat(rat(2, 65537));
-                (
-                    b.clone(),
-                    HopEvidenceV2::StatisticalV2 {
-                        rule: StatRuleV2::SchwartzZippel {
-                            degree: 2,
-                            field_order: 65537,
-                        },
-                        distance_bound: b,
-                    },
-                )
-            }
-            3 => {
-                let b = RatBound::of_rat(pow2_rat(8, 128));
-                (
-                    b.clone(),
-                    HopEvidenceV2::TreeForkingV2 {
-                        arities: vec![2, 2],
-                        query_count: 4,
-                        challenge_bits: 128,
-                        extract_bound: b,
-                    },
-                )
-            }
-            _ => {
-                let b_bad = RatBound::of_rat(pow2_rat(1, 128));
-                let b_rat = RatBound::of_rat(pow2_rat(1, 128));
-                let tot = RatBound::of_rat(pow2_rat(2, 128));
-                (
-                    tot,
-                    HopEvidenceV2::HCoeffV2 {
-                        bad_flag: "bad_hc".into(),
-                        bad_prob_proof: PrBadProof::DomainGuess { domain_bits: 128 },
-                        bad_prob_bound: b_bad,
-                        good_ratio_deficit: b_rat,
-                    },
-                )
+        } else {
+            HopEvidenceV2::ProgramEquiv {
+                steps: vec![PrhlStep::ExprRewriteAt {
+                    stmt_idx: 2,
+                    expected_rhs: bin(CryptoBinOp::Xor, v("r"), c0()),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_zero_right".to_string(),
+                        dir: RewriteDir::Backward,
+                        path: ExprPath::Here,
+                    }],
+                }],
             }
         };
-        loss_list.push(loss.clone());
         hops.push(HopProofV2 {
-            from_game: from_name,
-            to_game: to_name,
-            loss,
+            from_game: format!("G{i}"),
+            to_game: format!("G{}", i + 1),
+            loss: RatBound::zero(),
             evidence: ev,
         });
     }
-
-    let claimed = RatBound::sum_bounds(loss_list.iter(), 4096).unwrap();
-    build_v2_cert("bench_10hop", games, vec!["DDH"], hops, claimed)
+    build_v2_cert("bench_10hop", games, vec![], hops, RatBound::zero())
 }
-
 #[test]
 fn gate5_performance_benchmarks_rust_under_2ms_and_lean_under_5s() {
     // Acquire write lock before timing so neither Rust nor Lean measurements are distorted by sibling parallel tests.
@@ -2423,24 +2383,26 @@ fn build_multi_hop_lean_bench_cert() -> ProofCertificateV2 {
             from_game: "G2".into(),
             to_game: "G3".into(),
             loss: l2.clone(),
-            evidence: HopEvidenceV2::StatisticalV2 {
-                rule: StatRuleV2::BirthdayBound {
-                    queries: 10,
-                    domain_bits: 128,
-                },
-                distance_bound: l2,
+            evidence: HopEvidenceV2::LratUnsatV2 {
+                cnf: vec![vec![1], vec![-1]],
+                steps: vec![LratStep::Add {
+                    cid: 3,
+                    lits: vec![],
+                    hints: vec![1, 2],
+                }],
             },
         },
         HopProofV2 {
             from_game: "G3".into(),
             to_game: "G4".into(),
             loss: l3.clone(),
-            evidence: HopEvidenceV2::StatisticalV2 {
-                rule: StatRuleV2::SchwartzZippel {
-                    degree: 2,
-                    field_order: 65537,
-                },
-                distance_bound: l3,
+            evidence: HopEvidenceV2::LratUnsatV2 {
+                cnf: vec![vec![1], vec![-1]],
+                steps: vec![LratStep::Add {
+                    cid: 3,
+                    lits: vec![],
+                    hints: vec![1, 2],
+                }],
             },
         },
     ];
@@ -2451,4 +2413,52 @@ fn build_multi_hop_lean_bench_cert() -> ProofCertificateV2 {
         hops,
         claimed,
     )
+}
+
+
+#[test]
+fn pc05_live_lean_witness_must_match_hop_statement() {
+    let _guard = lean_bench_rwlock().read().unwrap();
+    let g0 = simple_game("G0", vec![GameStmt::Return { expr: c0() }]);
+    let g1 = simple_game("G1", vec![GameStmt::Return { expr: c0() }]);
+    let mut cert = build_v2_cert(
+        "lean_witness_stmt_binding",
+        vec![g0, g1],
+        vec![],
+        vec![HopProofV2 {
+            from_game: "G0".into(),
+            to_game: "G1".into(),
+            loss: RatBound::zero(),
+            evidence: HopEvidenceV2::LeanWitnessV2 {
+                // Existing, axiom-clean theorem, but NOT this hop's statement.
+                theorem_name: "Nat.add_comm".into(),
+                live_verified: true,
+            },
+        }],
+        RatBound::zero(),
+    );
+    cert.seal_pure_digest();
+    let diff = verify_cert_v2_differential(&cert, &lean_root())
+        .expect("live Lean witness check must run");
+    assert!(!diff.rust_ok, "offline Rust must fail closed on LeanWitnessV2");
+    assert!(
+        !diff.lean_ok,
+        "live Lean must reject unrelated `Nat.add_comm` witness: {diff:?}\nsource:\n{}",
+        emit_lean_from_cert_v2(&cert)
+    );
+    assert!(diff.agreed, "Rust and live Lean must agree on rejection: {diff:?}");
+}
+
+
+#[test]
+fn pc03_forged_v2_statistical_evidence_rejected_by_rust_and_live_lean() {
+    let _guard = lean_bench_rwlock().read().unwrap();
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../specs/16-soundness-remediation/fixtures/pc03_forged_v2.json");
+    let raw = std::fs::read_to_string(&fixture).expect("read pc03 fixture");
+    let cert: ProofCertificateV2 = serde_json::from_str(&raw).expect("parse pc03 cert");
+    let diff = verify_cert_v2_differential(&cert, &lean_root())
+        .expect("live Lean differential check must run");
+    assert!(!diff.rust_ok && !diff.lean_ok && diff.agreed, "PC-03 must fail closed in both kernels: {diff:?}");
+    assert!(diff.rust_reasons.iter().any(|r| r.contains("E_CERT_V2_STATISTICAL_PROOF_FAILED")));
 }

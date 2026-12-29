@@ -933,3 +933,31 @@ fn advantage_curve_honest_shrinks_and_mutants_stay_half() {
     assert_eq!(d1, d2);
     assert_eq!(d1.len(), 64);
 }
+
+
+#[test]
+fn lean_v3_block_comment_metadata_cannot_escape_or_inject_commands() {
+    let mut cert = honest_elgamal_cert();
+    cert.theorem_name = "evil -/ axiom pwned : False /- end".into();
+    cert.cost_summary = "cost -/ #eval 1 /- tail".into();
+    cert.trusted_instance = Some("inst -/ theorem bad : False := by trivial /- x".into());
+    let lean = emit_lean_v3_check_module(&cert);
+    let import_pos = lean.find("import ProofOven.Kernel.CoreV3").expect("import line");
+    let header = &lean[..import_pos];
+    // Exactly one comment opener (line 1) and one closer (the generated final `-/` line).
+    assert_eq!(header.matches("/-").count(), 1, "nested opener injected:\n{header}");
+    assert_eq!(header.matches("-/").count(), 1, "comment closed early:\n{header}");
+    assert!(
+        header.lines().any(|l| l.trim() == "-/"),
+        "generated closing comment line missing"
+    );
+    assert!(
+        !header.lines().take_while(|l| l.trim() != "-/").any(|l| l.contains("-/")),
+        "metadata line contains comment closer:\n{header}"
+    );
+    // The only top-level commands after the comment should be the intended import/open/def/theorem/#print.
+    let body = &lean[import_pos..];
+    assert!(!body.contains("axiom pwned"));
+    assert!(!body.contains("theorem bad"));
+    assert!(!body.contains("#eval 1"));
+}

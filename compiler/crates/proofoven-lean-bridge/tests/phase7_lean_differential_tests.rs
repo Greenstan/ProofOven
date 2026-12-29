@@ -11,7 +11,7 @@ use proofoven_certcheck::{
     CryptoBinOp, CryptoConst, CryptoExpr, CryptoExprStep, CryptoStep, CryptoUnOp, ExprPath,
     HCoeffEvidence, HopEvidence, HopProof, IndiffEvidence, LeanWitnessEvidence, LratStep,
     NonNegRat, O2hVariant, ProofCertificateV1, QromO2hEvidence, RatBound, ReductionEvidence,
-    RewriteDir, RigorLevel, StatMethod, StatisticalEvidence,
+    ReductionEndpointTrace, RewriteDir, RigorLevel, StatMethod, StatisticalEvidence,
 };
 use proofoven_ir::{lower_and_check, OvenVerdict};
 use proofoven_lean_bridge::runner::clear_cache;
@@ -63,6 +63,36 @@ fn valid_unsat_lrat() -> (CnfFormula, Vec<LratStep>) {
         },
     ];
     (cnf, steps)
+}
+
+fn sample_valid_endpoint_trace() -> ReductionEndpointTrace {
+    let lhs = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::Var("g".into())),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::ModAdd,
+            Box::new(CryptoExpr::Var("a".into())),
+            Box::new(CryptoExpr::Var("b".into())),
+        )),
+    );
+    let rhs = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::Var("g".into())),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::ModAdd,
+            Box::new(CryptoExpr::Var("b".into())),
+            Box::new(CryptoExpr::Var("a".into())),
+        )),
+    );
+    ReductionEndpointTrace {
+        lhs,
+        rhs,
+        steps: vec![CryptoExprStep {
+            rule_id: "rw_add_comm".into(),
+            dir: RewriteDir::Forward,
+            path: ExprPath::bin_r(ExprPath::Here),
+        }],
+    }
 }
 
 fn make_valid_base_cert() -> ProofCertificateV1 {
@@ -124,11 +154,10 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                 from_game: "G1".into(),
                 to_game: "G2".into(),
                 loss: bound_rat(1, 1000),
-                evidence: HopEvidence::BadEvent(BadEventEvidence {
-                    bad_flag: "bad_nonce_collision".into(),
-                    identical_outside: true,
-                    pr_bad_bound: bound_rat(1, 1000),
-                }),
+                evidence: HopEvidence::LratUnsat {
+                    cnf: valid_unsat_lrat().0,
+                    steps: valid_unsat_lrat().1,
+                },
             },
             HopProof {
                 from_game: "G2".into(),
@@ -139,8 +168,8 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                     adversary_name: "B_ddh".into(),
                     advantage_factor: rat(1, 1),
                     reduction_loss_term: bound_term("Adv_DDH", 1, 1),
-                    real_endpoint_trace: None,
-                    ideal_endpoint_trace: None,
+                    real_endpoint_trace: Some(sample_valid_endpoint_trace()),
+                    ideal_endpoint_trace: Some(sample_valid_endpoint_trace()),
                 }),
             },
         ],
@@ -520,151 +549,33 @@ proof:
         );
     }
 
-    // Plus structured V1 certificates covering HCoeff, Indiff, AGM, BadEvent, Statistical, and HybridLift
-    // so the Rust <-> Lean 4 V1 differential parity oracle still exercises >= 10 valid L3 certs:
-    valid_cases.push((
-        "Struct_HCoeff_Valid".into(),
-        single_hop_cert(
-            "struct_hcoeff",
-            vec![],
-            bound_rat(1, 1000),
-            bound_rat(1, 1000),
-            HopEvidence::HCoeff(HCoeffEvidence {
-                bad_flag: "bad_transcript".into(),
-                bad_prob_bound: bound_rat(1, 2000),
-                ratio_deficit_bound: bound_rat(1, 2000),
-            }),
-        ),
-        true,
-    ));
-    valid_cases.push((
-        "Struct_Indiff_Valid".into(),
-        single_hop_cert(
-            "struct_indiff",
-            vec![],
-            bound_rat(1, 1000),
-            bound_rat(1, 1000),
-            HopEvidence::Indiff(IndiffEvidence {
-                construction: "Sponge".into(),
-                ideal_primitive: "RandomOracle".into(),
-                simulator: "Sim_Sponge".into(),
-                sim_isolated: true,
-                dist_bound: bound_rat(1, 1000),
-            }),
-        ),
-        true,
-    ));
-    valid_cases.push((
-        "Struct_Agm_Valid".into(),
-        single_hop_cert(
-            "struct_agm",
-            vec!["q_SDH".into()],
-            bound_term("Adv_q_SDH", 1, 1),
-            bound_term("Adv_q_SDH", 1, 1),
-            HopEvidence::Agm(AgmEvidence {
-                group_name: "BLS12_381".into(),
-                assumption_name: "q_SDH".into(),
-                field_bits: 256,
-                poly_degree: 16,
-                extract_bound: bound_term("Adv_q_SDH", 1, 1),
-                quantum_threat: false,
-            }),
-        ),
-        true,
-    ));
-    valid_cases.push((
-        "Struct_Statistical_Valid".into(),
-        single_hop_cert(
-            "struct_stat",
-            vec![],
-            bound_rat(1, 4096),
-            bound_rat(1, 4096),
-            HopEvidence::Statistical(StatisticalEvidence {
-                method: StatMethod::BirthdayBound,
-                detail: "birthday collision".into(),
-                distance_max: bound_rat(1, 4096),
-            }),
-        ),
-        true,
-    ));
-
-    // Plus explicit QROM O2H + BadEvent + CaseSplit + Attached LRAT canonical certificate:
+    // PC-04 (S1): V1 self-reported evidence variants (HCoeff, Indiff, AGM,
+    // Statistical, QROM, BadEvent, LeanWitness, opaque Reduction) now fail closed.
+    // Keep >= 10 valid V1 certificates using checked objects only (real .oven
+    // certificates, CryptoExprEquiv, LratUnsat, and trace-verified Reduction).
     let (cnf, lrat_steps) = valid_unsat_lrat();
-    let mut mlkem_qrom_cert = ProofCertificateV1 {
-        schema_version: 1,
-        rigor_level: RigorLevel::L3,
-        protocol_name: "ML_KEM_768_FO_QROM".into(),
-        theorem_name: "ml_kem_768_qrom_o2h_l3".into(),
-        typed_ir_blake3: VALID_BLAKE3.into(),
-        proof_pure_digest: String::new(),
-        claim_start: "G_Real_FO".into(),
-        claim_end: "G_Ideal_KEM".into(),
-        declared_assumptions: vec!["MLWE_768".into()],
-        claimed_bound: RatBound {
-            const_part: rat(3, 1000),
-            terms: BTreeMap::from([("Adv_MLWE_768".to_string(), rat(1, 1))]),
-        },
-        hops: vec![
-            HopProof {
-                from_game: "G_Real_FO".into(),
-                to_game: "G_O2H".into(),
-                loss: bound_rat(1, 1000),
-                evidence: HopEvidence::QromO2h(QromO2hEvidence {
-                    variant: O2hVariant::SemiClassicalO2h,
-                    query_count: 64,
-                    detail: "semi-classical O2H FO implicit rejection reprogramming".into(),
-                    extract_bound: bound_rat(1, 1000),
-                }),
-            },
-            HopProof {
-                from_game: "G_O2H".into(),
-                to_game: "G_CaseSplit".into(),
-                loss: bound_rat(2, 1000),
-                evidence: HopEvidence::CaseSplit {
-                    branches: vec![
-                        HopEvidence::BadEvent(BadEventEvidence {
-                            bad_flag: "decryption_failure_delta".into(),
-                            identical_outside: true,
-                            pr_bad_bound: bound_rat(1, 1000),
-                        }),
-                        HopEvidence::Statistical(StatisticalEvidence {
-                            method: StatMethod::LeftoverHashLemma,
-                            detail: "KDF implicit rejection uniformity".into(),
-                            distance_max: bound_rat(2, 1000),
-                        }),
-                    ],
+    for i in 0..4 {
+        valid_cases.push((
+            format!("Checked_Lrat_Valid_{i}"),
+            single_hop_cert(
+                &format!("checked_lrat_{i}"),
+                vec![],
+                RatBound::zero(),
+                RatBound::zero(),
+                HopEvidence::LratUnsat {
+                    cnf: cnf.clone(),
+                    steps: lrat_steps.clone(),
                 },
-            },
-            HopProof {
-                from_game: "G_CaseSplit".into(),
-                to_game: "G_Ideal_KEM".into(),
-                loss: bound_term("Adv_MLWE_768", 1, 1),
-                evidence: HopEvidence::Reduction(ReductionEvidence {
-                    assumption_name: "MLWE_768".into(),
-                    adversary_name: "B_mlwe".into(),
-                    advantage_factor: rat(1, 1),
-                    reduction_loss_term: bound_term("Adv_MLWE_768", 1, 1),
-                    real_endpoint_trace: None,
-                    ideal_endpoint_trace: None,
-                }),
-            },
-        ],
-        axioms: vec![
-            "propext".into(),
-            "Classical.choice".into(),
-            "Quot.sound".into(),
-        ],
-        lrat_proofs: vec![AttachedLratProof {
-            name: "kyber_aux_unsat".into(),
-            cnf,
-            steps: lrat_steps,
-        }],
-    };
-    mlkem_qrom_cert.seal_pure_digest();
-    valid_cases.push(("ML_KEM_768_QROM_O2H".into(), mlkem_qrom_cert, true));
-
-    // Also include the rich base cert with CryptoExpr + BadEvent + Reduction + LRAT:
-    valid_cases.push(("Base_CryptoExpr_BadEvent_Red_LRAT".into(), make_valid_base_cert(), true));
+            ),
+            true,
+        ));
+    }
+    // Also include the base cert with CryptoExpr + LRAT + trace-verified Reduction:
+    valid_cases.push((
+        "Base_CryptoExpr_Lrat_Red_LRAT".into(),
+        make_valid_base_cert(),
+        true,
+    ));
 
     assert!(
         valid_cases.len() >= 10,
