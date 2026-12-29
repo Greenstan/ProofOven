@@ -7,6 +7,7 @@ pub mod bigo;
 pub mod diag;
 pub mod diag_registry;
 pub mod invert;
+pub mod limits;
 pub mod lower;
 pub mod names;
 pub mod protocol_check;
