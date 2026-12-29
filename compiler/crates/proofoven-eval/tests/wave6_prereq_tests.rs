@@ -242,3 +242,74 @@ g(5)
     assert!(err.contains("line 4") || err.contains("line 3"), "{err}");
     assert!(err.contains("Z(n)"), "expected hint to type as Z(n): {err}");
 }
+
+#[test]
+fn inverse_value_is_not_spoofable_by_user_map() {
+    let src = r#"
+fn add1(x: Int) -> Int:
+  return x + 1
+
+fake = {"__type": "Inverse", "target": 1, "display": "fake"}
+fake == {"__type": "Inverse", "target": 1, "display": "fake"}
+"#;
+    assert_eq!(assert_both("inverse_map_equality", src), Value::Bool(true));
+
+    let spoof_call = r#"
+fake = {"__type": "Inverse", "target": 1, "display": "fake"}
+fake(1)
+"#;
+    assert_both_err("inverse_spoof_call", spoof_call, "not callable");
+
+    let spoof_inv = r#"
+fake = {"__type": "Inverse", "target": 1, "display": "fake"}
+inv(fake)(1)
+"#;
+    assert_both_err("inverse_spoof_inv", spoof_inv, "");
+
+    // A real inverse is a distinct value kind and round-trips through equality.
+    let real_src = r#"
+fn add1(x: Int) -> Int:
+  return x + 1
+i = inv(add1)
+j = inv(add1)
+(i == j, i(4))
+"#;
+    assert_eq!(
+        assert_both("inverse_real_equality", real_src),
+        Value::Tuple(vec![Value::Bool(true), Value::Int(3)])
+    );
+}
+
+#[test]
+fn dcl14_sbox_where_bindings_table_and_body() {
+    let table_src = r#"
+sbox T(x: Int) -> Int where base = 10, inc = 2 = [base, base + inc, base + 2 * inc]
+
+test "sbox table where":
+  assert(T(0) == 10)
+  assert(T(1) == 12)
+  assert(T(2) == 14)
+"#;
+    let ast = parse_ok(table_src);
+    let outcomes = run_tests(&ast, EvalOptions::default()).expect("test run failed");
+    assert!(outcomes.iter().all(|o| o.passed), "outcomes: {outcomes:?}");
+
+    let body_src = r#"
+sbox Add(x: Int) -> Int where k = 5:
+  return x + k
+
+test "sbox body where":
+  assert(Add(7) == 12)
+"#;
+    let ast = parse_ok(body_src);
+    let outcomes = run_tests(&ast, EvalOptions::default()).expect("test run failed");
+    assert!(outcomes.iter().all(|o| o.passed), "outcomes: {outcomes:?}");
+
+    // Duplicate bindings are rejected at parse time.
+    let dup_src = "sbox D(x: Int) -> Int where a = 1, a = 2 = [a, 2]\n";
+    let errs = proofoven_syntax::parse(dup_src).expect_err("duplicate binding should fail");
+    assert!(
+        format!("{errs:?}").contains("duplicate `where` binding"),
+        "errs: {errs:?}"
+    );
+}

@@ -1,5 +1,4 @@
 use crate::eval::EvalSession;
-use crate::stdlib::math::mod_norm;
 use crate::stdlib::{
     default_field_prime, set_dedup, value_key_string, value_to_bigint, value_to_f64,
 };
@@ -184,11 +183,23 @@ pub fn sample_bigint_below(modulus: &BigInt, session: &mut EvalSession) -> BigIn
     if modulus <= &BigInt::from(1) {
         return BigInt::zero();
     }
+    // Rejection sample over the minimal bit width so the result is exactly uniform
+    // (no modulo bias).
     let bits = modulus.bits() as usize;
-    let nbytes = (bits + 7) / 8 + 8;
-    let mut buf = vec![0u8; nbytes];
-    session.rng.fill_bytes(&mut buf);
-    mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), modulus)
+    let nbytes = (bits + 7) / 8;
+    let rem = bits % 8;
+    let mask: u8 = if rem == 0 { 0xFF } else { (1u8 << rem) - 1 };
+    loop {
+        let mut buf = vec![0u8; nbytes];
+        session.rng.fill_bytes(&mut buf);
+        if rem != 0 && !buf.is_empty() {
+            buf[0] &= mask;
+        }
+        let candidate = BigInt::from_bytes_be(Sign::Plus, &buf);
+        if &candidate < modulus {
+            return candidate;
+        }
+    }
 }
 
 fn sample_cbd(eta: usize, session: &mut EvalSession) -> i128 {

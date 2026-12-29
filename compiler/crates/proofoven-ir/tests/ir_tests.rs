@@ -141,6 +141,7 @@ fn stratified_lowering_and_effects() {
                     name: "AesSBox".to_string(),
                     param: param("x", Some(TypeExpr::Bits(Some(Box::new(sp(Expr::Int(8))))))),
                     ret: None,
+                    where_binds: Vec::new(),
                     table: None,
                     body: vec![],
                 }),

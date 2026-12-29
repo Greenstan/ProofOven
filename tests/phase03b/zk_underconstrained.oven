@@ -7,6 +7,16 @@
 level L1
 import std.hash.Poseidon2
 
+struct MerklePath:
+  siblings: Field[8]
+  indices: Bits(8)
+
+fn commit(a: Field, b: Field) -> Field:
+  return Poseidon2(a, b)
+
+fn merkle_verify(root: Field, leaf: Field, path: MerklePath) -> Bool:
+  return root == leaf
+
 // 1. Intentionally under-constrained zk_tx (flagged by `oven attack --pillar zk`):
 //    - `secret_nonce` never appears in `require:` -> E_ZK_UNCONSTRAINED_WITNESS
 //    - 1 constraint for 3 private witnesses -> E_ZK_UNDERDETERMINED_SYSTEM

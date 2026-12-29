@@ -153,6 +153,7 @@ pub fn build_eval_options(
 ) -> Result<EvalOptions, String> {
     let mut opts = EvalOptions::default();
     if let Some(raw) = seed {
+        opts.seed_explicit = true;
         let trimmed = raw.trim();
         if trimmed.eq_ignore_ascii_case("os") || trimmed.eq_ignore_ascii_case("random") {
             opts = opts.with_os_entropy();

@@ -63,6 +63,19 @@ impl DeviceMode {
             _ => Self::Auto,
         }
     }
+
+    /// Strictly parse a device selector, rejecting unknown typos instead of
+    /// silently falling back to `auto`.
+    pub fn parse(device: &str) -> Result<Self, String> {
+        match device.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "cpu" | "simd" => Ok(Self::Cpu),
+            "gpu" => Ok(Self::Gpu),
+            other => Err(format!(
+                "invalid device `{other}` (expected auto|cpu|gpu)"
+            )),
+        }
+    }
 }
 
 /// Configuration passed to device-aware Tier-A kernels.
@@ -114,6 +127,11 @@ pub struct KernelOutcome<T> {
     pub value: T,
     pub backend: ExecutionBackend,
     pub warning: Option<String>,
+}
+
+/// Whether the optional `gpu-wgpu` compute-shader backend is compiled in.
+pub const fn wgpu_feature_enabled() -> bool {
+    cfg!(feature = "gpu-wgpu")
 }
 
 /// Check `device` hint and return the structured GPU-to-CPU fallback warning if `"gpu"` was requested.
@@ -2054,7 +2072,8 @@ pub fn ntt_3329_with_device(
     coeffs: &[i64],
     device: &str,
 ) -> Result<(Vec<i64>, Option<String>), String> {
-    let outcome = ntt_mod3329(coeffs, KernelConfig::from_device_str(device))?;
+    let mode = DeviceMode::parse(device)?;
+    let outcome = ntt_mod3329(coeffs, KernelConfig { device: mode })?;
     Ok((outcome.value, outcome.warning))
 }
 
@@ -2063,7 +2082,8 @@ pub fn intt_3329_with_device(
     evals: &[i64],
     device: &str,
 ) -> Result<(Vec<i64>, Option<String>), String> {
-    let outcome = intt_mod3329(evals, KernelConfig::from_device_str(device))?;
+    let mode = DeviceMode::parse(device)?;
+    let outcome = intt_mod3329(evals, KernelConfig { device: mode })?;
     Ok((outcome.value, outcome.warning))
 }
 

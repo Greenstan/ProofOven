@@ -201,6 +201,10 @@ pub enum TopDecl {
         name: String,
         param: Param,
         ret: Option<TypeExpr>,
+        /// Optional `where` binding list (DCL-14): local bindings evaluated before
+        /// the sbox table/body.
+        #[serde(default)]
+        where_binds: Vec<(String, Spanned<Expr>)>,
         table: Option<Vec<Spanned<Expr>>>,
         body: Vec<Spanned<Stmt>>,
     },
@@ -774,6 +778,7 @@ pub enum InputBindKind {
     Generator(Spanned<Expr>),
     Coins {
         label: String,
+        round: Option<Spanned<Expr>>,
         value: Spanned<Expr>,
     },
 }

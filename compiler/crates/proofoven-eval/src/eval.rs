@@ -42,6 +42,7 @@ pub struct SchemeInverseRedirect {
 pub struct SBoxDef {
     pub param: Param,
     pub ret: Option<proofoven_syntax::TypeExpr>,
+    pub where_binds: Vec<(String, Spanned<Expr>)>,
     pub table: Option<Vec<i128>>,
     pub body: Vec<Spanned<Stmt>>,
     pub env: Option<BTreeMap<String, Value>>,
@@ -306,60 +307,31 @@ pub(crate) fn make_inverse_value(
     remap: Option<Vec<usize>>,
     display: String,
 ) -> Value {
-    let mut m = BTreeMap::new();
-    m.insert("__type".to_string(), Value::Str("Inverse".to_string()));
-    m.insert("target".to_string(), target);
-    m.insert(
-        "wrt".to_string(),
-        match wrt {
-            Some(s) => Value::Str(s),
-            None => Value::Unit,
-        },
-    );
-    m.insert(
-        "remap".to_string(),
-        match remap {
-            Some(r) => Value::List(r.into_iter().map(|i| Value::Int(i as i128)).collect()),
-            None => Value::Unit,
-        },
-    );
-    m.insert("display".to_string(), Value::Str(display));
-    Value::Map(m)
+    Value::Inverse {
+        target: Box::new(target),
+        wrt,
+        remap,
+        display,
+    }
 }
 
 pub(crate) fn inverse_parts(
     v: &Value,
 ) -> Option<(Value, Option<String>, Option<Vec<usize>>, String)> {
-    let Value::Map(m) = v else {
+    let Value::Inverse {
+        target,
+        wrt,
+        remap,
+        display,
+    } = v
+    else {
         return None;
     };
-    if !matches!(m.get("__type"), Some(Value::Str(t)) if t == "Inverse") {
-        return None;
-    }
-    let target = m.get("target")?.clone();
-    let wrt = match m.get("wrt") {
-        Some(Value::Str(s)) => Some(s.clone()),
-        _ => None,
-    };
-    let remap = match m.get("remap") {
-        Some(Value::List(xs)) => Some(
-            xs.iter()
-                .map(|x| x.as_i128().map(|n| n.max(0) as usize))
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?,
-        ),
-        _ => None,
-    };
-    let display = m
-        .get("display")
-        .and_then(|d| d.as_str().ok())
-        .unwrap_or("<inverse>")
-        .to_string();
-    Some((target, wrt, remap, display))
+    Some(((**target).clone(), wrt.clone(), remap.clone(), display.clone()))
 }
 
 fn is_inverse_value(v: &Value) -> bool {
-    matches!(v, Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Inverse"))
+    matches!(v, Value::Inverse { .. })
 }
 
 pub(crate) enum LazyIter {
@@ -484,6 +456,7 @@ pub struct EvalSession {
     scheme_functor_siblings: BTreeMap<String, BTreeMap<String, String>>,
     next_functor_inst_id: u64,
     pub zk_txs: BTreeMap<String, ZkTxDef>,
+    pub zk_tx_states: BTreeMap<String, BTreeMap<String, Value>>,
     pub scenarios: Vec<ScenarioDef>,
     pub tests: Vec<TestDef>,
     pub benches: Vec<BenchDef>,
@@ -508,6 +481,10 @@ pub struct EvalSession {
     pub warnings: Vec<String>,
     pub current_round: u64,
     pub current_party: Option<String>,
+    /// Pinned `Party.coins("label", round = r) = val` tapes keyed by
+    /// `(party, round)` and `(party:label, round)`.
+    pub coin_pins: BTreeMap<(String, u64), VecDeque<Value>>,
+    pub current_sample_label: Option<String>,
     pub active_yields: Option<Vec<Value>>,
     /// When property testing / shrinking, overrides `<-$` samples in order.
     pub sample_log: Option<Vec<Value>>,
@@ -562,6 +539,7 @@ impl EvalSession {
             scheme_functor_siblings: BTreeMap::new(),
             next_functor_inst_id: 0,
             zk_txs: BTreeMap::new(),
+            zk_tx_states: BTreeMap::new(),
             scenarios: Vec::new(),
             tests: Vec::new(),
             benches: Vec::new(),
@@ -586,6 +564,8 @@ impl EvalSession {
             warnings: Vec::new(),
             current_round: 0,
             current_party: None,
+            coin_pins: BTreeMap::new(),
+            current_sample_label: None,
             active_yields: None,
             sample_log: None,
             sample_replay: None,
@@ -671,6 +651,7 @@ impl EvalSession {
         cloned.scheme_functor_siblings = self.scheme_functor_siblings.clone();
         cloned.next_functor_inst_id = self.next_functor_inst_id;
         cloned.zk_txs = self.zk_txs.clone();
+        cloned.zk_tx_states = self.zk_tx_states.clone();
         cloned.scenarios = self.scenarios.clone();
         cloned.tests = self.tests.clone();
         cloned.benches = self.benches.clone();
@@ -689,6 +670,8 @@ impl EvalSession {
         cloned.vm_chunks = std::sync::Arc::clone(&self.vm_chunks);
         cloned.vm_lut_watched_globals = self.vm_lut_watched_globals.clone();
         cloned.vm_dirty = self.vm_dirty;
+        cloned.coin_pins = self.coin_pins.clone();
+        cloned.current_sample_label = self.current_sample_label.clone();
         cloned
     }
 
@@ -711,6 +694,9 @@ impl EvalSession {
         self.warnings.clear();
         self.current_round = 0;
         self.current_party = None;
+        self.zk_tx_states.clear();
+        self.coin_pins.clear();
+        self.current_sample_label = None;
         self.active_yields = None;
         self.active_func_leakage = None;
         self.active_func_delivered = None;
@@ -1877,6 +1863,7 @@ impl EvalSession {
                     name,
                     param,
                     ret,
+                    where_binds,
                     table,
                     body,
                     ..
@@ -1888,6 +1875,7 @@ impl EvalSession {
                     let mut rw_param = param.clone();
                     let mut rw_ret = ret.clone();
                     let mut rw_body = body.clone();
+                    let mut rw_where = where_binds.clone();
                     if !siblings.is_empty() {
                         let mut shadowed = HashSet::new();
                         rewrite_param(&mut rw_param, siblings, &mut shadowed);
@@ -1895,12 +1883,16 @@ impl EvalSession {
                             rewrite_type_expr(r, siblings);
                         }
                         rewrite_stmts(&mut rw_body, siblings, &mut shadowed);
+                        for (_, expr) in rw_where.iter_mut() {
+                            rewrite_expr(expr, siblings, &HashSet::new());
+                        }
                     }
                     self.sboxes.insert(
                         key.clone(),
                         SBoxDef {
                             param: rw_param,
                             ret: rw_ret,
+                            where_binds: rw_where,
                             table: None,
                             body: rw_body,
                             env: None,
@@ -2271,12 +2263,22 @@ impl EvalSession {
                 }
                 Ok(v)
             }
-            TopDecl::SBox { name, table, .. } => {
-                // DCL-12: evaluate S-box tables in the second pass (after consts are
-                // registered); reject non-integer cells instead of silently dropping them.
+            TopDecl::SBox { name, table, where_binds, .. } => {
+                // DCL-12/DCL-14: evaluate S-box tables (and their `where` bindings)
+                // in the second pass after consts are registered; reject
+                // non-integer cells instead of silently dropping them.
                 if let Some(elems) = table {
                     let key = ctx.key_for(name);
                     let empty = HashSet::new();
+                    self.push_scope();
+                    for (bname, bexpr) in where_binds {
+                        let mut rw = bexpr.clone();
+                        if !siblings.is_empty() {
+                            rewrite_expr(&mut rw, siblings, &empty);
+                        }
+                        let bv = self.eval_expr_cf(&rw)?;
+                        self.define_local(bname.clone(), bv);
+                    }
                     let mut vals = Vec::with_capacity(elems.len());
                     for (idx, e) in elems.iter().enumerate() {
                         let mut rw = e.clone();
@@ -2293,6 +2295,7 @@ impl EvalSession {
                         })?;
                         vals.push(n);
                     }
+                    self.pop_scope();
                     if let Some(sb) = self.sboxes.get_mut(&key) {
                         sb.table = Some(vals);
                     }
@@ -2469,7 +2472,7 @@ impl EvalSession {
                 self.tests.push(TestDef {
                     name: name.clone(),
                     is_property: true,
-                    trials: (*trials).max(1),
+                    trials: *trials,
                     body: rw_body,
                 });
                 Ok(Value::Unit)
@@ -2894,6 +2897,37 @@ impl EvalSession {
         Ok(last)
     }
 
+    fn take_pinned_coin(&mut self) -> Option<Value> {
+        let party = self.current_party.clone()?;
+        let round = self.current_round;
+        let label = self.current_sample_label.clone();
+        if let Some(label) = label {
+            if let Some(q) = self
+                .coin_pins
+                .get_mut(&(format!("{party}:{label}"), round))
+            {
+                if let Some(v) = q.pop_front() {
+                    return Some(v);
+                }
+            }
+        }
+        if let Some(q) = self.coin_pins.get_mut(&(party.clone(), round)) {
+            if let Some(v) = q.pop_front() {
+                return Some(v);
+            }
+        }
+        // Pins with an omitted round default to 0; allow them to match the next draw.
+        if let Some(q) = self.coin_pins.get_mut(&(party, 0)) {
+            if round != 0 {
+                if let Some(v) = q.front().cloned() {
+                    q.pop_front();
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
     #[inline(never)]
     fn eval_sample(&mut self, dist_expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
         // Check replay buffer first (for property counterexample shrinking)
@@ -2901,6 +2935,19 @@ impl EvalSession {
             if let Some(val) = replay.pop_front() {
                 return Ok(val);
             }
+        }
+        if let Some(pinned) = self.take_pinned_coin() {
+            if let Some(log) = self.sample_log.as_mut() {
+                log.push(pinned.clone());
+            }
+            if let Some(party) = self.current_party.clone() {
+                let pv = self
+                    .party_views
+                    .entry(party.clone())
+                    .or_insert_with(|| PartyView::new(party));
+                pv.coins.push((format!("r{}", self.current_round), pinned.to_display_string()));
+            }
+            return Ok(pinned);
         }
         let spec = self.eval_expr_cf(dist_expr)?;
         // EVL-29 + EVL-07: If `dist_expr` is a call expression (like `enc.encrypt_batch(...)`,
@@ -2911,6 +2958,13 @@ impl EvalSession {
         let val = if matches!(&dist_expr.node, Expr::Call { .. }) && !is_sample_descriptor(&spec) {
             spec
         } else {
+            if !is_sample_descriptor(&spec) {
+                return Err(ControlFlow::Error(format!(
+                    "cannot sample from {} value `{}`: expected a distribution or domain descriptor (e.g. `uniform(...)`, `Z(n)`, `Bits(n)`)",
+                    spec.type_name(),
+                    spec.to_display_string()
+                )));
+            }
             dist::sample_from_value(&spec, self).map_err(ControlFlow::Error)?
         };
         if let Some(log) = self.sample_log.as_mut() {
@@ -3045,14 +3099,28 @@ impl EvalSession {
             } => self.eval_stmt_if(cond, then_branch, else_branch.as_deref()),
             Stmt::Match { scrutinee, arms } => self.eval_stmt_match(scrutinee, arms),
             Stmt::StepRound { round } => self.eval_stmt_step_round(round),
-            Stmt::Time { .. } | Stmt::BigO { .. } | Stmt::Plot { .. } => Ok(Value::Unit),
+            Stmt::Time { .. } => Err(ControlFlow::Error(
+                "`time(...)` is only valid inside a `bench` block".to_string(),
+            )),
+            Stmt::BigO { .. } => Err(ControlFlow::Error(
+                "`bigo(...)` is only valid inside a `bench` block".to_string(),
+            )),
+            Stmt::Plot { .. } => Err(ControlFlow::Error(
+                "`plot(...)` is only valid inside a `bench` block".to_string(),
+            )),
             Stmt::Expr(e) => self.eval_expr_cf(e),
         }
     }
 
     #[inline(never)]
     fn eval_stmt_sample(&mut self, pattern: &Pattern, dist_expr: &Spanned<Expr>) -> Result<Value, ControlFlow> {
-        let val = self.eval_sample(dist_expr)?;
+        let prev_label = self.current_sample_label.take();
+        if let Pattern::Ident(name) = pattern {
+            self.current_sample_label = Some(name.clone());
+        }
+        let val = self.eval_sample(dist_expr);
+        self.current_sample_label = prev_label;
+        let val = val?;
         self.bind_pattern_assign(pattern, val.clone())?;
         Ok(val)
     }
@@ -3700,28 +3768,25 @@ impl EvalSession {
     #[inline(never)]
     fn eval_expr_realizes(
         &mut self,
-        proto: &Spanned<Expr>,
-        func: &Spanned<Expr>,
+        _proto: &Spanned<Expr>,
+        _func: &Spanned<Expr>,
     ) -> Result<Value, ControlFlow> {
-        let _p = self.eval_expr_cf(proto)?;
-        let _f = self.eval_expr_cf(func)?;
-        Ok(Value::Bool(true))
+        Err(ControlFlow::Error(
+            "`realizes` is proof-only and has no runtime truth value".to_string(),
+        ))
     }
 
     #[cold]
     #[inline(never)]
     fn eval_expr_indiff(
         &mut self,
-        construction: &Spanned<Expr>,
-        ideal: &Spanned<Expr>,
-        simulator: Option<&Spanned<Expr>>,
+        _construction: &Spanned<Expr>,
+        _ideal: &Spanned<Expr>,
+        _simulator: Option<&Spanned<Expr>>,
     ) -> Result<Value, ControlFlow> {
-        let _c = self.eval_expr_cf(construction)?;
-        let _i = self.eval_expr_cf(ideal)?;
-        if let Some(sim) = simulator {
-            let _s = self.eval_expr_cf(sim)?;
-        }
-        Ok(Value::Bool(true))
+        Err(ControlFlow::Error(
+            "`indiff` is proof-only and has no runtime truth value".to_string(),
+        ))
     }
 
     #[inline(never)]
@@ -3833,7 +3898,18 @@ impl EvalSession {
         let mut m = BTreeMap::new();
         for (k, v) in pairs {
             let kv = match &k.node {
-                Expr::Ident(s) => s.clone(),
+                Expr::Ident(s) => {
+                    // Bare identifier keys are record-style literal names unless a
+                    // variable of that name is in scope, in which case its value is the key.
+                    if let Some(bound) = self.lookup_var(s) {
+                        match bound {
+                            Value::Str(st) => st,
+                            other => other.to_display_string(),
+                        }
+                    } else {
+                        s.clone()
+                    }
+                }
                 _ => match self.eval_expr_cf(k)? {
                     Value::Str(s) => s,
                     other => other.to_display_string(),
@@ -3912,8 +3988,18 @@ impl EvalSession {
         let mut hits = 0usize;
         for _ in 0..trials {
             self.push_scope();
-            let ok = self.eval_expr_cf(event)?.as_bool().unwrap_or(false);
+            let evaluated = self.eval_expr_cf(event);
             self.pop_scope();
+            let ok = match evaluated? {
+                Value::Bool(b) => b,
+                other => {
+                    return Err(ControlFlow::Error(format!(
+                        "Pr[...] event must evaluate to Bool, got {} ({})",
+                        other.to_display_string(),
+                        other.type_name()
+                    )));
+                }
+            };
             if ok {
                 hits += 1;
             }
@@ -3956,6 +4042,25 @@ impl EvalSession {
         lhs: &Spanned<Expr>,
         rhs: &Spanned<Expr>,
     ) -> Result<Value, ControlFlow> {
+        match op {
+            BinOp::Indist
+            | BinOp::IndistComp
+            | BinOp::IndistStat
+            | BinOp::IndistPerf
+            | BinOp::IsNotion => {
+                return Err(ControlFlow::Error(
+                    "indistinguishability operators (`~=`) are proof-only and have no runtime truth value"
+                        .to_string(),
+                ));
+            }
+            BinOp::Tensor | BinOp::After => {
+                return Err(ControlFlow::Error(
+                    "`tensor` / `after` are proof-only operators and have no runtime value"
+                        .to_string(),
+                ));
+            }
+            _ => {}
+        }
         if matches!(op, BinOp::And) {
             let l = self.eval_expr_cf(lhs)?.as_bool().map_err(ControlFlow::Error)?;
             if !l {
@@ -4022,8 +4127,13 @@ impl EvalSession {
             | BinOp::IndistComp
             | BinOp::IndistStat
             | BinOp::IndistPerf
-            | BinOp::IsNotion => Ok(Value::Bool(values_equal(&lv, &rv))),
-            BinOp::Tensor | BinOp::After => Ok(Value::Tuple(vec![lv, rv])),
+            | BinOp::IsNotion => Err(ControlFlow::Error(
+                "indistinguishability operators (`~=`) are proof-only and have no runtime truth value"
+                    .to_string(),
+            )),
+            BinOp::Tensor | BinOp::After => Err(ControlFlow::Error(
+                "`tensor` / `after` are proof-only operators and have no runtime value".to_string(),
+            )),
             BinOp::And | BinOp::Or => unreachable!(),
         }
     }
@@ -4531,20 +4641,6 @@ impl EvalSession {
         named_args: Vec<(String, Value)>,
         using_vals: Vec<(String, Value)>,
     ) -> Result<Value, String> {
-        if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Inverse") {
-            let map_val = Value::Map(m.clone());
-            if let Some((target, wrt, remap, display)) = inverse_parts(&map_val) {
-                return self.invoke_inverse_value(
-                    &target,
-                    &wrt,
-                    &remap,
-                    &display,
-                    pos_args,
-                    named_args,
-                );
-            }
-            return Err("malformed inverse function value".to_string());
-        }
         // CallableNamespace (e.g., Alpha26("HELLO"), Hex("DEADBEEF"), Utf8("abc"), Byte(x))
         if let Some(Value::Str(target)) = m.get("__call") {
             return stdlib::call_builtin(target, &pos_args, &named_args, self);
@@ -4702,6 +4798,12 @@ impl EvalSession {
                 body,
                 captured,
             } => self.invoke_closure(params, body, captured, &pos_args, &named_args),
+            Value::Inverse {
+                target,
+                wrt,
+                remap,
+                display,
+            } => self.invoke_inverse_value(target, wrt, remap, display, pos_args, named_args),
             Value::ProtocolRef(pname) => {
                 self.invoke_protocol_ref(pname, pos_args, named_args, using_vals)
             }
@@ -4973,6 +5075,12 @@ impl EvalSession {
             }
         }
         self.define_local(def.param.name.clone(), x);
+        for (bname, bexpr) in &def.where_binds {
+            let bv = self
+                .eval_expr_cf(bexpr)
+                .map_err(|e| e.into_error_string())?;
+            self.define_local(bname.clone(), bv);
+        }
         let res = self.eval_block_cf(&def.body);
         self.pop_frame();
         self.call_depth -= 1;
@@ -5049,30 +5157,84 @@ impl EvalSession {
             self.pop_frame();
             return Err(e);
         }
-        for (sname, sexpr) in &def.state {
-            if self.lookup_var(sname).is_none() {
-                let v = self
-                    .eval_expr_cf(sexpr)
-                    .map_err(|e| e.into_error_string())?;
-                self.define_local(sname.clone(), v);
-            }
-        }
-        let mut ok = true;
-        for req in &def.requires {
-            match self.eval_stmt_cf(&req.node) {
-                Ok(Value::Bool(false)) => {
-                    ok = false;
-                    break;
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    ok = false;
-                    break;
+        let persisted_state = self.zk_tx_states.get(name).cloned();
+        let eval_res = (|| -> Result<(bool, BTreeMap<String, Value>), String> {
+            let mut advanced_state = persisted_state.unwrap_or_default();
+            for (sname, sexpr) in &def.state {
+                if let Some(v) = advanced_state.get(sname).cloned() {
+                    self.define_local(sname.clone(), v);
+                } else if self.lookup_var(sname).is_none() {
+                    let v = self
+                        .eval_expr_cf(sexpr)
+                        .map_err(|e| e.into_error_string())?;
+                    self.define_local(sname.clone(), v.clone());
+                    advanced_state.insert(sname.clone(), v);
                 }
             }
-        }
+            for req in &def.requires {
+                let Stmt::Expr(expr) = &req.node else {
+                    return Err(format!(
+                        "zk_tx `{name}` require constraint must be a Bool expression, not a statement"
+                    ));
+                };
+                match self
+                    .eval_expr_cf(expr)
+                    .map_err(|e| e.into_error_string())?
+                {
+                    Value::Bool(true) => {}
+                    Value::Bool(false) => return Ok((false, advanced_state)),
+                    other => {
+                        return Err(format!(
+                            "zk_tx `{name}` require constraint must evaluate to Bool, got {} ({})",
+                            other.to_display_string(),
+                            other.type_name()
+                        ));
+                    }
+                }
+                // Persistent-state convention for nullifier-style guards:
+                // `not (<elem> in <state_set>)` consumes `<elem>` into the set on success.
+                if let Expr::Unary {
+                    op: UnaryOp::Not,
+                    expr: inner,
+                } = &expr.node
+                {
+                    if let Expr::Binary {
+                        op: BinOp::In,
+                        lhs,
+                        rhs,
+                    } = &inner.node
+                    {
+                        if let Expr::Ident(set_name) = &rhs.node {
+                            if def.state.iter().any(|(sn, _)| sn == set_name) {
+                                if let Some(Value::Set(mut items)) =
+                                    advanced_state.get(set_name).cloned()
+                                {
+                                    if let Ok(elem) = self.eval_expr_cf(lhs) {
+                                        if !items.iter().any(|x| values_equal(x, &elem)) {
+                                            items.push(elem);
+                                        }
+                                        let new_set = Value::Set(set_dedup(items));
+                                        self.define_local(set_name.clone(), new_set.clone());
+                                        advanced_state.insert(set_name.clone(), new_set);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok((true, advanced_state))
+        })();
         self.pop_frame();
-        Ok(Value::Bool(ok))
+        match eval_res {
+            Ok((ok, state)) => {
+                if ok {
+                    self.zk_tx_states.insert(name.to_string(), state);
+                }
+                Ok(Value::Bool(ok))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     #[inline(never)]
@@ -5080,7 +5242,7 @@ impl EvalSession {
         &mut self,
         name: &str,
         bound_params: &BTreeMap<String, Value>,
-        _pos_args: Vec<Value>,
+        pos_args: Vec<Value>,
         named_args: Vec<(String, Value)>,
         using_vals: Vec<(String, Value)>,
     ) -> Result<Value, ControlFlow> {
@@ -5137,14 +5299,9 @@ impl EvalSession {
         let prev_named_ids = std::mem::take(&mut self.named_channel_queue_ids);
         let prev_consumed = std::mem::take(&mut self.consumed_channel_msgs);
 
-        // Build `using` override map (defaults from protocol's `oracles:` clause + caller overrides)
+        // Build `using` override map from caller overrides first; protocol-declared
+        // oracles are evaluated (with their ROM tag) after parameters are bound.
         let mut umap = BTreeMap::new();
-        for (oname, _oexpr) in &def.oracles {
-            umap.insert(
-                oname.clone(),
-                Value::BuiltinFn(format!("RO:{name}.{oname}")),
-            );
-        }
         for (k, v) in using_vals {
             umap.insert(k, v);
         }
@@ -5156,23 +5313,38 @@ impl EvalSession {
             }
         }
 
-        // Bind protocol parameters
+        // Bind protocol parameters strictly from positional, named, or default values.
+        let mut param_named: Vec<(String, Value)> = Vec::new();
         for (k, v) in bound_params {
-            self.define_local(k.clone(), v.clone());
-            // If param is an EC group (like `G = Ristretto255`), bind `g = G.G` and `Z_q = G.Scalar`
-            if let Some(curve) = crypto::is_curve_namespace(v) {
-                self.define_local("g".to_string(), crypto::curve_generator(curve));
-                self.define_local(
-                    "Z_q".to_string(),
-                    stdlib::make_domain("Z_q", Some(crypto::ec_order_for_curve(curve))),
-                );
+            param_named.push((k.clone(), v.clone()));
+        }
+        for (k, v) in &named_args {
+            if !k.contains('.') && !param_named.iter().any(|(n, _)| n == k) {
+                param_named.push((k.clone(), v.clone()));
             }
         }
+        if let Err(e) = self.bind_params(&def.params, &pos_args, &param_named) {
+            self.pop_frame();
+            self.using_stack.pop();
+            self.party_views = prev_views;
+            self.channel_queues = prev_channel_queues;
+            self.named_channel_queues = prev_named_queues;
+            self.channel_queue_ids = prev_channel_ids;
+            self.named_channel_queue_ids = prev_named_ids;
+            self.consumed_channel_msgs = prev_consumed;
+            self.current_round = prev_round;
+            self.current_party = prev_party;
+            return Err(ControlFlow::Error(e));
+        }
         for p in &def.params {
-            if !bound_params.contains_key(&p.name) {
-                if let Some(d) = &p.default {
-                    let v = self.eval_expr_cf(d)?;
-                    self.define_local(p.name.clone(), v);
+            if let Some(v) = self.lookup_var(&p.name) {
+                // If param is an EC group (like `G = Ristretto255`), bind `g = G.G` and `Z_q = G.Scalar`
+                if let Some(curve) = crypto::is_curve_namespace(&v) {
+                    self.define_local("g".to_string(), crypto::curve_generator(curve));
+                    self.define_local(
+                        "Z_q".to_string(),
+                        stdlib::make_domain("Z_q", Some(crypto::ec_order_for_curve(curve))),
+                    );
                 }
             }
         }
@@ -5197,43 +5369,60 @@ impl EvalSession {
                         round_arrays.insert("msg_r".to_string(), xs.clone());
                     }
                 }
-            } else {
+            } else if !def.params.iter().any(|p| p.name == *k) {
                 self.define_local(k.clone(), v.clone());
             }
         }
 
-        // Default keys for threshold ElGamal protocols if not explicitly supplied as protocol inputs:
-        // check the protocol's own local frame (not outer global variables like a prior Schnorr `pk`)
-        // so `sk_s`, `sk_l`, and `pk = (sk_s + sk_l) * g` are always cryptographically consistent.
-        let local_has = |scopes: &[BTreeMap<String, Value>], name: &str| {
-            scopes.last().is_some_and(|frame| frame.contains_key(name))
-        };
-        if !local_has(&self.scopes, "sk_s") {
-            self.define_local("sk_s".to_string(), Value::Int(1));
-        }
-        if !local_has(&self.scopes, "sk_l") {
-            self.define_local("sk_l".to_string(), Value::Int(1));
-        }
-        if !local_has(&self.scopes, "pk") {
-            let g = self
-                .lookup_var("g")
-                .unwrap_or_else(|| crypto::curve_generator("Ristretto255"));
-            let sk_sum = match (self.lookup_var("sk_s"), self.lookup_var("sk_l")) {
-                (Some(a), Some(b)) => {
-                    let va = crate::stdlib::value_to_bigint(&a).unwrap_or_else(|_| 1.into());
-                    let vb = crate::stdlib::value_to_bigint(&b).unwrap_or_else(|_| 1.into());
-                    va + vb
-                }
-                _ => 2.into(),
+        // Evaluate protocol-declared oracles with their declared ROM/QROM tags.
+        for (oname, oexpr) in &def.oracles {
+            let already_overridden = self
+                .using_stack
+                .last()
+                .is_some_and(|u| u.contains_key(oname));
+            if already_overridden {
+                continue;
+            }
+            let ov = self.eval_expr_cf(oexpr)?;
+            let ov = match ov {
+                Value::BuiltinFn(tag) if tag.starts_with("RO:") => Value::BuiltinFn(tag),
+                Value::Str(tag) => Value::BuiltinFn(format!("RO:{tag}")),
+                other => other,
             };
-            let pk = crypto::ec_scalar_mul(&g, &sk_sum).unwrap_or(g);
-            self.define_local("pk".to_string(), pk);
+            if let Some(u) = self.using_stack.last_mut() {
+                u.insert(oname.clone(), ov);
+            }
         }
-        if self.lookup_var("ZKP").is_none() {
-            self.define_local(
-                "ZKP".to_string(),
-                crate::stdlib::self_hosted::zkp_namespace(),
-            );
+
+        // Legacy threshold-ElGamal fixtures declare `enc = ElGamal.ThresholdExp(...)`
+        // but omit explicit `pk`/`sk_s`/`sk_l` party inputs; derive a consistent
+        // shared key only for protocols that actually construct ThresholdExp.
+        let uses_threshold_elgamal = format!("{:?}", def.body).contains("ThresholdExp");
+        if uses_threshold_elgamal {
+            let local_has = |scopes: &[BTreeMap<String, Value>], name: &str| {
+                scopes.last().is_some_and(|frame| frame.contains_key(name))
+            };
+            if !local_has(&self.scopes, "sk_s") {
+                self.define_local("sk_s".to_string(), Value::Int(1));
+            }
+            if !local_has(&self.scopes, "sk_l") {
+                self.define_local("sk_l".to_string(), Value::Int(1));
+            }
+            if !local_has(&self.scopes, "pk") {
+                let g = self
+                    .lookup_var("g")
+                    .unwrap_or_else(|| crypto::curve_generator("Ristretto255"));
+                let sk_sum = match (self.lookup_var("sk_s"), self.lookup_var("sk_l")) {
+                    (Some(a), Some(b)) => {
+                        let va = crate::stdlib::value_to_bigint(&a).unwrap_or_else(|_| 1.into());
+                        let vb = crate::stdlib::value_to_bigint(&b).unwrap_or_else(|_| 1.into());
+                        va + vb
+                    }
+                    _ => 2.into(),
+                };
+                let pk = crypto::ec_scalar_mul(&g, &sk_sum).unwrap_or(g);
+                self.define_local("pk".to_string(), pk);
+            }
         }
 
         let mut party_outputs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -5287,6 +5476,18 @@ impl EvalSession {
             views_map.insert(party, Value::PartyViewVal(pv));
         }
         res.insert("views".to_string(), Value::Map(views_map));
+        for (party, outs) in &party_outputs {
+            if !res.contains_key(party) {
+                let mut pmap = BTreeMap::new();
+                let out_val = match outs.len() {
+                    0 => Value::Unit,
+                    1 => outs[0].clone(),
+                    _ => Value::List(outs.clone()),
+                };
+                pmap.insert("output".to_string(), out_val);
+                res.insert(party.clone(), Value::Map(pmap));
+            }
+        }
         Ok(Value::Map(res))
     }
 
@@ -5393,7 +5594,25 @@ impl EvalSession {
                 }
                 ProtoStmt::OnHandler { .. } => {}
                 ProtoStmt::Stmt(st) => {
-                    self.eval_stmt_cf(st)?;
+                    if let Stmt::Output(e) = st {
+                        let v = self.eval_expr_cf(e)?;
+                        if let Some(party) = self.current_party.clone() {
+                            if let Some(pv) = self.party_views.get_mut(&party) {
+                                pv.outputs.push(v.to_display_string());
+                            }
+                        }
+                        party_outputs
+                            .entry(
+                                self.current_party
+                                    .clone()
+                                    .unwrap_or_else(|| "_protocol".to_string()),
+                            )
+                            .or_default()
+                            .push(v.clone());
+                        self.record_trace("output", v.to_display_string());
+                    } else {
+                        self.eval_stmt_cf(st)?;
+                    }
                 }
             }
         }
@@ -5511,15 +5730,19 @@ impl EvalSession {
     }
 
     pub fn run_scenario(&mut self, sc: &ScenarioDef) -> Result<Value, String> {
+        let explicit_seed = self.opts.seed_explicit || self.opts.seed != EvalOptions::default().seed;
         let seed = if self.opts.random_inputs {
             match sc.seed {
                 Some(sc_s) => sc_s ^ self.opts.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15),
                 None => self.opts.seed,
             }
+        } else if explicit_seed {
+            self.opts.seed
         } else {
             sc.seed.unwrap_or(self.opts.seed)
         };
         let mut s = self.fork_with_seed(seed);
+        s.coin_pins.clear();
         let raw_overrides = std::mem::take(&mut s.opts.input_overrides);
         let gen_override = s.opts.gen_override.take();
         let random_inputs = s.opts.random_inputs;
@@ -5538,59 +5761,285 @@ impl EvalSession {
             None => None,
         };
 
-        // Bind exact / random / generator inputs with CLI overrides applied
-        let mut party_inputs = Vec::new();
+        // Bind exact / random / generator inputs with CLI overrides applied.
+        let mut party_inputs: Vec<(String, Value)> = Vec::new();
+        let mut grouped: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+        let mut party_env: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
         for (bind_idx, bind) in sc.inputs.iter().enumerate() {
             let key = bind.node.target.join(".");
-            let val = if let Some(ov) = override_vals.remove(&key) {
-                ov
-            } else if let Some(ref gfn) = gen_callee {
-                s.eval_gen_override_for_bind(gfn, bind.node.index.as_ref(), bind_idx as i128 + 1)?
+            if let InputBindKind::Coins { label, round, value } = &bind.node.kind {
+                let val = s.eval_expr(value)?;
+                let party = bind.node.target.first().cloned().unwrap_or_default();
+                let rd = match round {
+                    Some(r) => s
+                        .eval_expr(r)?
+                        .as_i128()
+                        .map_err(|e| format!("invalid coins round for {key}: {e}"))?
+                        .max(0) as u64,
+                    None => s.current_round,
+                };
+                s.coin_pins
+                    .entry((party.clone(), rd))
+                    .or_default()
+                    .push_back(val.clone());
+                s.coin_pins
+                    .entry((format!("{party}:{label}"), rd))
+                    .or_default()
+                    .push_back(val);
+                continue;
+            }
+            let leaf = bind.node.target.last().cloned().unwrap_or_default();
+            let party = bind.node.target.first().cloned();
+            if let Some(ov) = override_vals.remove(&key) {
+                if bind.node.target.len() >= 2 {
+                    party_env
+                        .entry(bind.node.target[0].clone())
+                        .or_default()
+                        .insert(leaf, ov.clone());
+                }
+                party_inputs.push((key, ov));
+                continue;
+            }
+
+            let is_range = matches!(
+                bind.node.index.as_ref().map(|i| &i.node),
+                Some(Expr::Range { .. })
+            );
+            let indices: Option<Vec<Value>> = match &bind.node.index {
+                Some(idx_expr) => {
+                    let iv = s.eval_expr(idx_expr)?;
+                    if dist::is_range_value(&iv) {
+                        let mut it = s
+                            .eval_iterable_lazy(idx_expr)
+                            .map_err(|e| e.into_error_string())?;
+                        let mut out = Vec::new();
+                        while let Some(v) = it.next_value() {
+                            s.tick().map_err(|e| e.into_error_string())?;
+                            out.push(v);
+                        }
+                        Some(out)
+                    } else {
+                        Some(vec![iv])
+                    }
+                }
+                None => None,
+            };
+
+            let mut values: Vec<Value> = Vec::new();
+            if let Some(ref gfn) = gen_callee {
+                let gv =
+                    s.eval_gen_override_for_bind(gfn, bind.node.index.as_ref(), bind_idx as i128 + 1)?;
+                if is_range {
+                    match gv {
+                        Value::List(xs) => values = xs,
+                        other => {
+                            let n = indices.as_ref().map(|v| v.len()).unwrap_or(1);
+                            values = vec![other; n];
+                        }
+                    }
+                } else {
+                    values.push(gv);
+                }
             } else {
                 match &bind.node.kind {
                     InputBindKind::Exact(e) => {
-                        let exact_val = s.eval_expr(e)?;
-                        if random_inputs {
-                            s.randomize_like(&exact_val)
+                        if is_range {
+                            for idxv in indices.as_ref().unwrap() {
+                                s.push_scope();
+                                s.define_local("r".to_string(), idxv.clone());
+                                let ev = s.eval_expr(e);
+                                s.pop_scope();
+                                values.push(ev?);
+                            }
                         } else {
-                            exact_val
+                            let exact_val = if let Some(idxv) = indices.as_ref().and_then(|v| v.first()) {
+                                s.push_scope();
+                                s.define_local("r".to_string(), idxv.clone());
+                                let ev = s.eval_expr(e);
+                                s.pop_scope();
+                                ev?
+                            } else {
+                                s.eval_expr(e)?
+                            };
+                            values.push(if random_inputs {
+                                s.randomize_like(&exact_val)
+                            } else {
+                                exact_val
+                            });
                         }
                     }
                     InputBindKind::Random { dist: d, constraint } => {
-                        let mut attempts = 0usize;
-                        loop {
-                            attempts += 1;
-                            if attempts > 10_000 {
-                                return Err(format!(
-                                    "scenario '{}': rejection sampling timed out for {key}",
-                                    sc.name
-                                ));
-                            }
-                            let cand = s.eval_sample(d).map_err(|e| e.into_error_string())?;
-                            let ok = match constraint {
-                                Some(c) => {
-                                    s.push_scope();
-                                    s.define_local(
-                                        bind.node.target.last().cloned().unwrap_or_default(),
-                                        cand.clone(),
-                                    );
-                                    let r = s.eval_expr(c).and_then(|v| v.as_bool()).unwrap_or(false);
-                                    s.pop_scope();
-                                    r
+                        let count = if is_range {
+                            indices.as_ref().map(|v| v.len()).unwrap_or(1)
+                        } else {
+                            1
+                        };
+                        for idx_i in 0..count {
+                            let idxv = indices.as_ref().and_then(|v| v.get(idx_i)).cloned();
+                            let mut attempts = 0usize;
+                            loop {
+                                attempts += 1;
+                                if attempts > 10_000 {
+                                    return Err(format!(
+                                        "scenario '{}': rejection sampling timed out for {key}",
+                                        sc.name
+                                    ));
                                 }
-                                None => true,
-                            };
-                            if ok {
-                                break cand;
+                                let cand =
+                                    s.eval_sample(d).map_err(|e| e.into_error_string())?;
+                                let ok = match constraint {
+                                    Some(c) => {
+                                        s.push_scope();
+                                        let mut pv_maps = party_env.clone();
+                                        if let Some(ref p) = party {
+                                            if bind.node.target.len() >= 2 {
+                                                pv_maps
+                                                    .entry(p.clone())
+                                                    .or_default()
+                                                    .insert(leaf.clone(), cand.clone());
+                                            }
+                                        }
+                                        for (p, map) in &pv_maps {
+                                            s.define_local(p.clone(), Value::Map(map.clone()));
+                                        }
+                                        s.define_local(leaf.clone(), cand.clone());
+                                        if let Some(ref idxv) = idxv {
+                                            s.define_local("r".to_string(), idxv.clone());
+                                        }
+                                        let res = s.eval_expr(c);
+                                        s.pop_scope();
+                                        let cv = res.map_err(|e| {
+                                            format!(
+                                                "scenario '{}' `where` constraint for {key} failed: {e}",
+                                                sc.name
+                                            )
+                                        })?;
+                                        cv.as_bool().map_err(|_| {
+                                            format!(
+                                                "scenario '{}' `where` constraint for {key} must evaluate to Bool",
+                                                sc.name
+                                            )
+                                        })?
+                                    }
+                                    None => true,
+                                };
+                                if ok {
+                                    values.push(cand);
+                                    break;
+                                }
                             }
                         }
                     }
                     InputBindKind::Generator(g) => {
-                        s.eval_generator_for_bind(bind.node.index.as_ref(), g)?
+                        if is_range {
+                            let gv = s.eval_generator_for_bind(bind.node.index.as_ref(), g)?;
+                            match gv {
+                                Value::List(xs) => values = xs,
+                                other => values.push(other),
+                            }
+                        } else if bind.node.index.is_some() {
+                            values.push(s.eval_generator_for_bind(bind.node.index.as_ref(), g)?);
+                        } else {
+                            values.push(s.eval_generator_for_bind(None, g)?);
+                        }
                     }
-                    InputBindKind::Coins { value, .. } => s.eval_expr(value)?,
+                    InputBindKind::Coins { .. } => unreachable!(),
                 }
+            }
+
+            if let Some(_idx_expr) = &bind.node.index {
+                if is_range {
+                    if leaf == "RoundUpdate" || leaf == "msg" {
+                        let val = Value::List(values);
+                        if let Some(ref p) = party {
+                            if bind.node.target.len() >= 2 {
+                                party_env
+                                    .entry(p.clone())
+                                    .or_default()
+                                    .insert(leaf.clone(), val.clone());
+                            }
+                        }
+                        party_inputs.push((key, val));
+                    } else {
+                        let map = grouped.entry(key.clone()).or_default();
+                        let idxs = indices.unwrap_or_default();
+                        for (i, idxv) in idxs.into_iter().enumerate() {
+                            if let Some(v) = values.get(i) {
+                                let ik = match &idxv {
+                                    Value::Int(n) => n.to_string(),
+                                    Value::Str(st) => st.clone(),
+                                    other => other.to_display_string(),
+                                };
+                                map.insert(ik, v.clone());
+                            }
+                        }
+                        if let (Some(p), Some(v)) = (&party, values.last()) {
+                            if bind.node.target.len() >= 2 {
+                                // Keep the individual candidate available to later constraints.
+                                let mut pv_maps = party_env.clone();
+                                pv_maps.entry(p.clone()).or_default().insert(leaf.clone(), v.clone());
+                                party_env = pv_maps;
+                            }
+                        }
+                    }
+                } else {
+                    let idxv = indices.and_then(|v| v.into_iter().next());
+                    let val = values.into_iter().next().unwrap_or(Value::Unit);
+                    let ik = idxv
+                        .map(|v| match v {
+                            Value::Int(n) => n.to_string(),
+                            Value::Str(st) => st,
+                            other => other.to_display_string(),
+                        })
+                        .unwrap_or_else(|| "0".to_string());
+                    grouped.entry(key.clone()).or_default().insert(ik, val.clone());
+                    if let (Some(p), true) = (&party, bind.node.target.len() >= 2) {
+                        party_env
+                            .entry(p.clone())
+                            .or_default()
+                            .insert(leaf.clone(), val);
+                    }
+                }
+            } else {
+                let val = values.into_iter().next().unwrap_or(Value::Unit);
+                if let (Some(p), true) = (&party, bind.node.target.len() >= 2) {
+                    party_env
+                        .entry(p.clone())
+                        .or_default()
+                        .insert(leaf.clone(), val.clone());
+                }
+                party_inputs.push((key, val));
+            }
+        }
+        for (key, map) in grouped {
+            let leaf = key.rsplit('.').next().unwrap_or("");
+            let val = if leaf == "RoundUpdate" || leaf == "msg" {
+                let mut numeric: Option<Vec<(i128, Value)>> = Some(Vec::new());
+                for (k, v) in &map {
+                    if let Ok(n) = k.parse::<i128>() {
+                        if let Some(vec) = numeric.as_mut() {
+                            vec.push((n, v.clone()));
+                        }
+                    } else {
+                        numeric = None;
+                        break;
+                    }
+                }
+                if let Some(mut vec) = numeric {
+                    vec.sort_by_key(|(n, _)| *n);
+                    Value::List(vec.into_iter().map(|(_, v)| v).collect())
+                } else {
+                    Value::Map(map)
+                }
+            } else {
+                Value::Map(map)
             };
+            if let Some((party, leaf)) = key.split_once('.') {
+                party_env
+                    .entry(party.to_string())
+                    .or_default()
+                    .insert(leaf.to_string(), val.clone());
+            }
             party_inputs.push((key, val));
         }
         for (k, ov) in override_vals {
@@ -5612,12 +6061,114 @@ impl EvalSession {
             _ => s.eval_expr(&sc.target)?,
         };
         let res = s.invoke_value(&target_val, Vec::new(), party_inputs, Vec::new())?;
+        for st in &sc.steps {
+            s.eval_stmt_cf(&st.node)
+                .map_err(|e| format!("scenario '{}' step failed: {}", sc.name, e.into_error_string()))?;
+        }
         for exp in &sc.expects {
-            if let Expr::Ident(name) = &exp.node {
-                if name == "no_abort" {
+            match &exp.node {
+                Expr::Ident(name) if name == "no_abort" => {
                     if let Value::Map(m) = &res {
                         if let Some(Value::Str(msg)) = m.get("aborted") {
-                            return Err(format!("scenario '{}' aborted unexpectedly: {msg}", sc.name));
+                            return Err(format!(
+                                "scenario '{}' expect `no_abort` failed: aborted with `{msg}`",
+                                sc.name
+                            ));
+                        }
+                    }
+                }
+                Expr::Ident(name) if name == "no_nonce_reuse" => {
+                    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+                    for (party, pv) in &s.party_views {
+                        for (_label, coin) in &pv.coins {
+                            if coin.is_empty() {
+                                continue;
+                            }
+                            if let Some(prev_party) = seen.insert(coin.clone(), party.clone()) {
+                                return Err(format!(
+                                    "scenario '{}' expect `no_nonce_reuse` failed: coin `{coin}` reused by {prev_party} and {party}",
+                                    sc.name
+                                ));
+                            }
+                        }
+                    }
+                }
+                Expr::Call { callee, args, .. }
+                    if matches!(&callee.node, Expr::Ident(n) if n == "abort_on_replay") =>
+                {
+                    let party = args
+                        .iter()
+                        .find(|a| a.name.is_none())
+                        .and_then(|a| match &a.value.node {
+                            Expr::Ident(p) => Some(p.clone()),
+                            Expr::Str(p) => Some(p.clone()),
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            args.iter().find_map(|a| match (&a.name, &a.value.node) {
+                                (Some(n), Expr::Ident(p)) if n == "party" => Some(p.clone()),
+                                _ => None,
+                            })
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "scenario '{}': abort_on_replay expects a party name",
+                                sc.name
+                            )
+                        })?;
+                    let round = args
+                        .iter()
+                        .find(|a| a.name.as_deref() == Some("round"))
+                        .map(|a| s.eval_expr(&a.value))
+                        .transpose()?
+                        .and_then(|v| v.as_i128().ok())
+                        .map(|r| r as u64);
+                    let aborted_party = s
+                        .party_views
+                        .get(&party)
+                        .and_then(|pv| pv.aborted.clone());
+                    let aborted_round = s.trace.iter().rev().find_map(|ev| {
+                        if ev.kind == "abort"
+                            && ev.party.as_deref() == Some(party.as_str())
+                            && round.is_none_or(|r| ev.round == r)
+                        {
+                            Some(ev.round)
+                        } else {
+                            None
+                        }
+                    });
+                    let matched = if round.is_some() {
+                        aborted_round.is_some()
+                    } else {
+                        aborted_party.is_some() || aborted_round.is_some()
+                    };
+                    if !matched {
+                        let want = round.map(|r| format!(" at round {r}")).unwrap_or_default();
+                        return Err(format!(
+                            "scenario '{}' expect `abort_on_replay({party}{want})` failed: no abort recorded",
+                            sc.name
+                        ));
+                    }
+                }
+                _ => {
+                    let value = s
+                        .eval_expr(exp)
+                        .map_err(|e| format!("scenario '{}' expect failed: {e}", sc.name))?;
+                    match value {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => {
+                            return Err(format!(
+                                "scenario '{}' expect predicate evaluated to false",
+                                sc.name
+                            ));
+                        }
+                        other => {
+                            return Err(format!(
+                                "scenario '{}' expect predicate must evaluate to Bool, got {} ({})",
+                                sc.name,
+                                other.to_display_string(),
+                                other.type_name()
+                            ));
                         }
                     }
                 }
@@ -7167,10 +7718,14 @@ fn rewrite_input_binds(
             rewrite_expr(idx, siblings, shadowed);
         }
         match &mut bind.node.kind {
-            InputBindKind::Exact(e)
-            | InputBindKind::Generator(e)
-            | InputBindKind::Coins { value: e, .. } => {
+            InputBindKind::Exact(e) | InputBindKind::Generator(e) => {
                 rewrite_expr(e, siblings, shadowed);
+            }
+            InputBindKind::Coins { value: e, round, .. } => {
+                rewrite_expr(e, siblings, shadowed);
+                if let Some(r) = round {
+                    rewrite_expr(r, siblings, shadowed);
+                }
             }
             InputBindKind::Random { dist, constraint } => {
                 rewrite_expr(dist, siblings, shadowed);
@@ -7421,6 +7976,18 @@ fn rewrite_def_refs(
                 if let Some(new_n) = stub_map.get(n) {
                     *tag = format!("RO:{new_n}");
                 }
+            }
+        }
+        Value::Inverse { target, display, .. } => {
+            rewrite_def_refs(
+                target, fn_map, sbox_map, proto_map, zktx_map, struct_map, stub_map,
+            );
+            if let Value::BuiltinFn(tag) = target.as_ref() {
+                let raw = tag
+                    .strip_prefix("fn:")
+                    .or_else(|| tag.strip_prefix("sbox:"))
+                    .unwrap_or(tag.as_str());
+                *display = format!("{}^-1", display_from_any_internal(raw));
             }
         }
         Value::ProtocolRef(name) => {
@@ -7680,6 +8247,19 @@ pub(crate) fn is_scalar_byte_type_with_aliases(
     }
 }
 
+pub(crate) fn is_bits8_type_with_aliases(
+    ty: Option<&proofoven_syntax::TypeExpr>,
+    type_aliases: &BTreeMap<String, proofoven_syntax::TypeExpr>,
+) -> bool {
+    let Some(t) = ty else {
+        return false;
+    };
+    matches!(
+        resolve_type_alias(t, type_aliases, 0),
+        proofoven_syntax::TypeExpr::Bits(Some(width_expr)) if matches!(width_expr.node, Expr::Int(8))
+    )
+}
+
 pub(crate) fn type_needs_non_byte_coercion(
     ty: Option<&proofoven_syntax::TypeExpr>,
     type_aliases: &BTreeMap<String, proofoven_syntax::TypeExpr>,
@@ -7765,7 +8345,7 @@ pub(crate) fn coerce_for_type_expr(
                 .eval_expr_cf(width_expr)
                 .map_err(|e| e.into_error_string())?;
             if wv.as_i128().ok() == Some(8) {
-                return Ok(Value::Byte(val.as_u8()?));
+                return Ok(Value::Byte(val.as_u8_wrapping()?));
             }
             Ok(val)
         }
@@ -9608,6 +10188,7 @@ pub(crate) fn eval_bin_inter(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
     let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) = (lv, rv) else {
         return Err(ControlFlow::Error("inter expects sets/lists".to_string()));
     };
+    let both_lists = matches!(lv, Value::List(_)) && matches!(rv, Value::List(_));
     let b_keys: HashSet<String> = b.iter().map(value_key_string).collect();
     let mut seen = HashSet::with_capacity(a.len().min(b_keys.len()));
     let mut out = Vec::with_capacity(a.len().min(b_keys.len()));
@@ -9617,7 +10198,7 @@ pub(crate) fn eval_bin_inter(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
             out.push(x.clone());
         }
     }
-    Ok(Value::Set(out))
+    Ok(if both_lists { Value::List(out) } else { Value::Set(out) })
 }
 
 #[inline(never)]
@@ -9625,6 +10206,7 @@ pub(crate) fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
     let (Value::Set(a) | Value::List(a), Value::Set(b) | Value::List(b)) = (lv, rv) else {
         return Err(ControlFlow::Error("union expects sets/lists".to_string()));
     };
+    let both_lists = matches!(lv, Value::List(_)) && matches!(rv, Value::List(_));
     let mut seen = HashSet::with_capacity(a.len() + b.len());
     let mut out = Vec::with_capacity(a.len() + b.len());
     for x in a.iter().chain(b.iter()) {
@@ -9632,7 +10214,7 @@ pub(crate) fn eval_bin_union(lv: &Value, rv: &Value) -> Result<Value, ControlFlo
             out.push(x.clone());
         }
     }
-    Ok(Value::Set(out))
+    Ok(if both_lists { Value::List(out) } else { Value::Set(out) })
 }
 
 #[inline(never)]

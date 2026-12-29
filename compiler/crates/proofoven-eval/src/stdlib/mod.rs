@@ -352,8 +352,21 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
                 .all(|(k, v)| y.get(k).is_some_and(|w| values_equal(v, w)))
         }
         (Value::BuiltinFn(x), Value::BuiltinFn(y)) => x == y,
+        (
+            Value::Inverse {
+                target: t1,
+                wrt: w1,
+                remap: r1,
+                display: d1,
+            },
+            Value::Inverse {
+                target: t2,
+                wrt: w2,
+                remap: r2,
+                display: d2,
+            },
+        ) => t1 == t2 && w1 == w2 && r1 == r2 && d1 == d2,
         (Value::ProtocolRef(x), Value::ProtocolRef(y)) => x == y,
-        (Value::ModuleRef(x), Value::ModuleRef(y)) => x == y,
         (Value::PartyViewVal(x), Value::PartyViewVal(y)) => x == y,
         _ => false,
     }
@@ -452,8 +465,21 @@ pub fn values_strict_equal(a: &Value, b: &Value) -> bool {
                 .all(|(k, v)| y.get(k).is_some_and(|w| values_strict_equal(v, w)))
         }
         (Value::BuiltinFn(x), Value::BuiltinFn(y)) => x == y,
+        (
+            Value::Inverse {
+                target: t1,
+                wrt: w1,
+                remap: r1,
+                display: d1,
+            },
+            Value::Inverse {
+                target: t2,
+                wrt: w2,
+                remap: r2,
+                display: d2,
+            },
+        ) => t1 == t2 && w1 == w2 && r1 == r2 && d1 == d2,
         (Value::ProtocolRef(x), Value::ProtocolRef(y)) => x == y,
-        (Value::ModuleRef(x), Value::ModuleRef(y)) => x == y,
         (Value::PartyViewVal(x), Value::PartyViewVal(y)) => x == y,
         _ => false,
     }
@@ -608,8 +634,21 @@ fn format_key_string(v: &Value, strict_byte: bool) -> String {
             out
         }
         Value::BuiltinFn(name) => format!("fn:{}:{name}", name.len()),
+        Value::Inverse {
+            target,
+            wrt,
+            remap,
+            display,
+        } => {
+            let tk = format_key_string(target, strict_byte);
+            let wk = wrt.clone().unwrap_or_default();
+            let rk = remap
+                .as_ref()
+                .map(|r| r.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","))
+                .unwrap_or_default();
+            format!("inv:{}:{tk}:{}:{wk}:{}:{rk}:{}:{display}", tk.len(), wk.len(), rk.len(), display.len())
+        }
         Value::ProtocolRef(name) => format!("proto:{}:{name}", name.len()),
-        Value::ModuleRef(name) => format!("mod:{}:{name}", name.len()),
         Value::PartyViewVal(pv) => {
             let dbg = format!("{pv:?}");
             format!("pv:{}:{dbg}", dbg.len())

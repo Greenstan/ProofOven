@@ -1,5 +1,4 @@
 use num_bigint::BigInt;
-use num_traits::{Signed, ToPrimitive};
 use proofoven_syntax::{LambdaBody, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -71,6 +70,10 @@ pub struct BenchOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvalOptions {
     pub seed: u64,
+    /// True when the seed was supplied explicitly (e.g. CLI `--seed`), so it
+    /// overrides a scenario header seed.
+    #[serde(default)]
+    pub seed_explicit: bool,
     pub seed_bytes: Option<[u8; 32]>,
     pub max_steps: usize,
     pub device: String,
@@ -106,6 +109,7 @@ impl Default for EvalOptions {
     fn default() -> Self {
         Self {
             seed: 0x5052_4F4F_4630_3031,
+            seed_explicit: false,
             seed_bytes: None,
             max_steps: 0,
             device: "cpu".to_string(),
@@ -211,8 +215,13 @@ pub enum Value {
         captured: BTreeMap<String, Value>,
     },
     BuiltinFn(String),
+    Inverse {
+        target: Box<Value>,
+        wrt: Option<String>,
+        remap: Option<Vec<usize>>,
+        display: String,
+    },
     ProtocolRef(String),
-    ModuleRef(String),
     PartyViewVal(PartyView),
 }
 
@@ -232,22 +241,52 @@ impl Value {
         }
     }
 
-    pub fn as_u8(&self) -> Result<u8, String> {
+    /// Lossy low-byte conversion preserved for `Bits(8)` width coercion.
+    pub fn as_u8_wrapping(&self) -> Result<u8, String> {
         match self {
             Value::Byte(b) => Ok(*b),
             Value::Int(n) => Ok((*n & 0xFF) as u8),
             Value::GfElem { val, .. } => Ok((*val & 0xFF) as u8),
             Value::BigInt(b) => {
+                use num_traits::ToPrimitive;
                 let m = BigInt::from(256);
                 let r = b % &m;
-                let norm = if r.is_negative() { r + m } else { r };
+                let norm = if num_traits::Signed::is_negative(&r) { r + m } else { r };
                 Ok(norm.to_u8().unwrap_or(0))
             }
             Value::ModInt { val, .. } => {
+                use num_traits::ToPrimitive;
                 let m = BigInt::from(256);
                 let r = val % &m;
-                let norm = if r.is_negative() { r + m } else { r };
+                let norm = if num_traits::Signed::is_negative(&r) { r + m } else { r };
                 Ok(norm.to_u8().unwrap_or(0))
+            }
+            other => Err(format!("expected Byte/Int, got {}", other.type_name())),
+        }
+    }
+
+    pub fn as_u8(&self) -> Result<u8, String> {
+        match self {
+            Value::Byte(b) => Ok(*b),
+            Value::Int(n) if (0..=255).contains(n) => Ok(*n as u8),
+            Value::Int(n) => Err(format!(
+                "Byte value out of range: {n} is not in 0..=255"
+            )),
+            Value::GfElem { val, .. } if (0..=255).contains(val) => Ok(*val as u8),
+            Value::GfElem { val, .. } => Err(format!(
+                "Byte value out of range: field element {val} is not in 0..=255"
+            )),
+            Value::BigInt(b) => {
+                use num_traits::ToPrimitive;
+                b.to_u8().ok_or_else(|| {
+                    format!("Byte value out of range: {b} is not in 0..=255")
+                })
+            }
+            Value::ModInt { val, .. } => {
+                use num_traits::ToPrimitive;
+                val.to_u8().ok_or_else(|| {
+                    format!("Byte value out of range: {val} is not in 0..=255")
+                })
             }
             other => Err(format!("expected Byte/Int, got {}", other.type_name())),
         }
@@ -296,8 +335,8 @@ impl Value {
             Value::Set(_) => "Set",
             Value::Map(_) => "Map",
             Value::Closure { .. } | Value::BuiltinFn(_) => "Fn",
+            Value::Inverse { .. } => "Inverse",
             Value::ProtocolRef(_) => "Protocol",
-            Value::ModuleRef(_) => "Module",
             Value::PartyViewVal(_) => "PartyView",
         }
     }
@@ -406,8 +445,8 @@ impl fmt::Display for Value {
             }
             Value::Closure { .. } => write!(f, "<closure>"),
             Value::BuiltinFn(n) => write!(f, "<fn {n}>"),
+            Value::Inverse { display, .. } => write!(f, "<inverse {display}>"),
             Value::ProtocolRef(n) => write!(f, "<protocol {n}>"),
-            Value::ModuleRef(n) => write!(f, "<module {n}>"),
             Value::PartyViewVal(v) => write!(
                 f,
                 "PartyView({}, outputs={}, sent={}, recv={})",
