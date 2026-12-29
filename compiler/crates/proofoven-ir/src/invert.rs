@@ -51,9 +51,44 @@ pub struct DeriveContext {
     pub functions: BTreeMap<String, FnDecl>,
     pub sboxes: BTreeSet<String>,
     pub consts: BTreeMap<String, Spanned<Expr>>,
+    pub sbox_tables: BTreeMap<String, Vec<u64>>,
     pub type_aliases: BTreeMap<String, TypeExpr>,
     /// Field aliases (`field F = GF(2^8, ...)`) mapped to `(degree, low poly)`.
     pub gf_fields: BTreeMap<String, (u8, u64)>,
+}
+
+/// Per-step inverse derivation trace (Spec 13 §7.3 → Step 7 Tier D).
+///
+/// Rules are recorded in inverse-application order (outermost forward operation
+/// first), exactly as the inverse statements are emitted. `derive_inverse` keeps
+/// its existing signature; `derive_inverse_with_trace` returns this trace alongside
+/// the derived declaration so Step 7 can discharge `<Scheme>_correct` from the
+/// deriver's actual output only.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TraceRule {
+    XorScalar { other: Spanned<Expr> },
+    XorList { other: Spanned<Expr> },
+    AddMod { q: u64, other: Spanned<Expr>, lhs_data: bool },
+    SubMod { q: u64, other: Spanned<Expr>, lhs_data: bool },
+    MapList { inner: Vec<TraceRule> },
+    MapIndex { var: String, inner: Vec<TraceRule> },
+    RotList { left: bool, amount: Spanned<Expr> },
+    RotBits { width: u32, left: bool, amount: Spanned<Expr> },
+    ReverseList,
+    Permute { perm: Vec<u64>, inv: Vec<u64> },
+    Sbox { table: Vec<u64> },
+    Feistel { f: Spanned<Expr>, right_var: String },
+    SwapPair,
+    Loop { values: Vec<u64>, var: String, body: Vec<TraceRule> },
+    Unsupported(String),
+}
+
+/// Result of `derive_inverse_with_trace`.
+#[derive(Debug, Clone)]
+pub struct DerivedInverse {
+    pub decl: FnDecl,
+    pub steps: Vec<TraceRule>,
+    pub context_stmts: Vec<Spanned<Stmt>>,
 }
 
 /// Error returned when a function/statement cannot be inverted by Tier C.
@@ -112,8 +147,18 @@ pub fn derive_inverse(
     wrt: &str,
     ctx: &DeriveContext,
 ) -> Result<FnDecl, NotInvertible> {
+    derive_inverse_with_trace(f, wrt, ctx).map(|d| d.decl)
+}
+
+/// Additive Step 7 entry point: derive the inverse and return the per-rule
+/// trace recorded by the deriver (never synthesized independently).
+pub fn derive_inverse_with_trace(
+    f: &FnDecl,
+    wrt: &str,
+    ctx: &DeriveContext,
+) -> Result<DerivedInverse, NotInvertible> {
     let mut stack = BTreeSet::new();
-    derive_inverse_inner(f, wrt, ctx, &mut stack)
+    derive_inverse_traced_inner(f, wrt, ctx, &mut stack)
 }
 
 fn derive_inverse_inner(
@@ -122,13 +167,29 @@ fn derive_inverse_inner(
     ctx: &DeriveContext,
     stack: &mut BTreeSet<String>,
 ) -> Result<FnDecl, NotInvertible> {
+    derive_inverse_traced_inner(f, wrt, ctx, stack).map(|d| d.decl)
+}
+
+fn derive_inverse_traced_inner(
+    f: &FnDecl,
+    wrt: &str,
+    ctx: &DeriveContext,
+    stack: &mut BTreeSet<String>,
+) -> Result<DerivedInverse, NotInvertible> {
     if !stack.insert(f.name.clone()) {
         return Err(NotInvertible::new(
             format!("recursive inversion cycle involving `{}`", f.name),
             span_of_fn(f),
         ));
     }
-    let res = Deriver::new(ctx, stack).and_then(|mut d| d.derive(f, wrt));
+    let res = Deriver::new(ctx, stack).and_then(|mut d| {
+        let decl = d.derive(f, wrt)?;
+        Ok(DerivedInverse {
+            decl,
+            steps: d.trace.clone(),
+            context_stmts: d.context_stmts.clone(),
+        })
+    });
     stack.remove(&f.name);
     res
 }
@@ -207,6 +268,8 @@ struct Deriver<'a> {
     stack: &'a mut BTreeSet<String>,
     var_types: BTreeMap<String, TyKind>,
     var_shapes: BTreeMap<String, Shape>,
+    trace: Vec<TraceRule>,
+    context_stmts: Vec<Spanned<Stmt>>,
 }
 
 impl<'a> Deriver<'a> {
@@ -216,6 +279,8 @@ impl<'a> Deriver<'a> {
             stack,
             var_types: BTreeMap::new(),
             var_shapes: BTreeMap::new(),
+            trace: Vec::new(),
+            context_stmts: Vec::new(),
         })
     }
 
@@ -365,6 +430,7 @@ impl<'a> Deriver<'a> {
             )?;
         }
 
+        self.context_stmts = context_stmts.clone();
         let mut body: Vec<Spanned<Stmt>> = Vec::new();
         for st in context_stmts {
             body.push(st);
@@ -1353,6 +1419,45 @@ impl<'a> Deriver<'a> {
         }
     }
 
+    fn target_is_list(&self, target: &Target) -> bool {
+        match target {
+            Target::Var(v) => matches!(
+                self.var_shapes.get(v),
+                Some(Shape::List(_, _) | Shape::Bytes(_))
+            ),
+            Target::Index { base, .. } => match self.var_shapes.get(base) {
+                Some(Shape::List(inner, _)) => matches!(
+                    inner.as_ref(),
+                    Shape::List(_, _) | Shape::Bytes(_)
+                ),
+                _ => false,
+            },
+        }
+    }
+
+    fn target_modulus(&self, target: &Target) -> Option<u64> {
+        match self.target_type(target) {
+            TyKind::Ring(n) => n.to_u64(),
+            TyKind::Word(w) if w < 64 => Some(1u64 << w),
+            TyKind::Byte => Some(256),
+            TyKind::Bits(w) if w == 8 => Some(256),
+            TyKind::Bits(w) if w < 64 => Some(1u64 << w),
+            _ => None,
+        }
+    }
+
+    fn target_bit_width(&self, target: &Target) -> Option<u32> {
+        match self.target_type(target) {
+            TyKind::Byte => Some(8),
+            TyKind::Bits(w) | TyKind::Word(w) if w > 0 => Some(w),
+            _ => None,
+        }
+    }
+
+    fn trace_unsupported(&mut self, reason: impl Into<String>) {
+        self.trace.push(TraceRule::Unsupported(reason.into()));
+    }
+
     // ------------------------------------------------------------------
     // Expression inversion
     // ------------------------------------------------------------------
@@ -1393,14 +1498,31 @@ impl<'a> Deriver<'a> {
                 } else {
                     (rhs.as_ref(), lhs.as_ref())
                 };
+                let mut rule: Option<TraceRule> = None;
                 let next_val = match op {
-                    BinOp::Xor => sp(Expr::Binary {
-                        op: BinOp::Xor,
-                        lhs: Box::new(value_expr.clone()),
-                        rhs: Box::new(other.clone()),
-                    }),
+                    BinOp::Xor => {
+                        if self.target_is_list(target) {
+                            rule = Some(TraceRule::XorList { other: other.clone() });
+                        } else {
+                            rule = Some(TraceRule::XorScalar { other: other.clone() });
+                        }
+                        sp(Expr::Binary {
+                            op: BinOp::Xor,
+                            lhs: Box::new(value_expr.clone()),
+                            rhs: Box::new(other.clone()),
+                        })
+                    }
                     BinOp::Add => {
                         self.require_ring_arith(target, "+", span)?;
+                        if let Some(q) = self.target_modulus(target) {
+                            rule = Some(TraceRule::AddMod {
+                                q,
+                                other: other.clone(),
+                                lhs_data: ld,
+                            });
+                        } else {
+                            self.trace_unsupported("add without typed modular ring");
+                        }
                         sp(Expr::Binary {
                             op: BinOp::Sub,
                             lhs: Box::new(value_expr.clone()),
@@ -1409,6 +1531,15 @@ impl<'a> Deriver<'a> {
                     }
                     BinOp::Sub => {
                         self.require_ring_arith(target, "-", span)?;
+                        if let Some(q) = self.target_modulus(target) {
+                            rule = Some(TraceRule::SubMod {
+                                q,
+                                other: other.clone(),
+                                lhs_data: ld,
+                            });
+                        } else {
+                            self.trace_unsupported("sub without typed modular ring");
+                        }
                         if ld {
                             sp(Expr::Binary {
                                 op: BinOp::Add,
@@ -1424,6 +1555,7 @@ impl<'a> Deriver<'a> {
                         }
                     }
                     BinOp::Mul => {
+                        self.trace_unsupported("multiplication inverse rule not in derived kernel lemma set");
                         if self.is_matrix_expr(other) {
                             sp(Expr::Binary {
                                 op: BinOp::Mul,
@@ -1470,16 +1602,27 @@ impl<'a> Deriver<'a> {
                             }
                         }
                     }
-                    BinOp::RotL => sp(Expr::Binary {
-                        op: BinOp::RotR,
-                        lhs: Box::new(value_expr.clone()),
-                        rhs: Box::new(other.clone()),
-                    }),
-                    BinOp::RotR => sp(Expr::Binary {
-                        op: BinOp::RotL,
-                        lhs: Box::new(value_expr.clone()),
-                        rhs: Box::new(other.clone()),
-                    }),
+                    BinOp::RotL | BinOp::RotR => {
+                        if self.target_is_list(target) {
+                            rule = Some(TraceRule::RotList {
+                                left: matches!(op, BinOp::RotL),
+                                amount: other.clone(),
+                            });
+                        } else if let Some(width) = self.target_bit_width(target) {
+                            rule = Some(TraceRule::RotBits {
+                                width,
+                                left: matches!(op, BinOp::RotL),
+                                amount: other.clone(),
+                            });
+                        } else {
+                            self.trace_unsupported("rotate without known width/list shape");
+                        }
+                        sp(Expr::Binary {
+                            op: if matches!(op, BinOp::RotL) { BinOp::RotR } else { BinOp::RotL },
+                            lhs: Box::new(value_expr.clone()),
+                            rhs: Box::new(other.clone()),
+                        })
+                    }
                     BinOp::Pow => {
                         if !ld {
                             return Err(NotInvertible::new(
@@ -1487,6 +1630,7 @@ impl<'a> Deriver<'a> {
                                 span,
                             ));
                         }
+                        self.trace_unsupported("power-map inverse rule not in derived kernel lemma set");
                         let inv_exp = self.invert_power_exponent(other, target, span)?;
                         sp(Expr::Binary {
                             op: BinOp::Pow,
@@ -1495,6 +1639,7 @@ impl<'a> Deriver<'a> {
                         })
                     }
                     BinOp::Concat => {
+                        self.trace_unsupported("concatenation inverse rule not in derived kernel lemma set");
                         self.invert_concat_slice(other, ld, target, &value_expr, span)?
                     }
                     BinOp::Shl | BinOp::Shr => {
@@ -1510,10 +1655,14 @@ impl<'a> Deriver<'a> {
                         ));
                     }
                 };
+                if let Some(r) = rule {
+                    self.trace.push(r);
+                }
                 self.invert_transform(inner, target, next_val, span)
             }
             Expr::Unary { op, expr: inner } => match op {
                 UnaryOp::Neg => {
+                    self.trace_unsupported("unary negate inverse rule not in derived kernel lemma set");
                     let next = sp(Expr::Unary {
                         op: UnaryOp::Neg,
                         expr: Box::new(value_expr.clone()),
@@ -1521,6 +1670,7 @@ impl<'a> Deriver<'a> {
                     self.invert_transform(inner, target, next, span)
                 }
                 UnaryOp::BitNot => {
+                    self.trace_unsupported("bitnot inverse rule not in derived kernel lemma set");
                     let next = sp(Expr::Unary {
                         op: UnaryOp::BitNot,
                         expr: Box::new(value_expr.clone()),
@@ -1544,31 +1694,49 @@ impl<'a> Deriver<'a> {
                 value_expr,
                 span,
             ),
-            Expr::SetComp { .. } => Err(NotInvertible::new(
-                "set comprehensions are not invertible (set semantics deduplicate/drop order)",
-                span,
-            )),
-            Expr::IfExpr { .. } => Err(NotInvertible::new(
-                "data-dependent conditional expressions are not invertible",
-                span,
-            )),
-            Expr::Field { .. } => Err(NotInvertible::new(
-                "field projection in data path is not invertible",
-                span,
-            )),
-            Expr::Index { .. } => Err(NotInvertible::new(
-                "indexing in data path is not invertible without a known index-permutation comprehension",
-                span,
-            )),
-            Expr::Slice { .. } => Err(NotInvertible::new(
-                "truncating slice in data path is not invertible",
-                span,
-            )),
+            Expr::SetComp { .. } => {
+                self.trace_unsupported("set comprehension");
+                Err(NotInvertible::new(
+                    "set comprehensions are not invertible (set semantics deduplicate/drop order)",
+                    span,
+                ))
+            }
+            Expr::IfExpr { .. } => {
+                self.trace_unsupported("data-dependent conditional");
+                Err(NotInvertible::new(
+                    "data-dependent conditional expressions are not invertible",
+                    span,
+                ))
+            }
+            Expr::Field { .. } => {
+                self.trace_unsupported("field projection");
+                Err(NotInvertible::new(
+                    "field projection in data path is not invertible",
+                    span,
+                ))
+            }
+            Expr::Index { .. } => {
+                self.trace_unsupported("bare index in data path");
+                Err(NotInvertible::new(
+                    "indexing in data path is not invertible without a known index-permutation comprehension",
+                    span,
+                ))
+            }
+            Expr::Slice { .. } => {
+                self.trace_unsupported("slice in data path");
+                Err(NotInvertible::new(
+                    "truncating slice in data path is not invertible",
+                    span,
+                ))
+            }
             Expr::Ident(_) => Ok(value_expr),
-            _ => Err(NotInvertible::new(
-                "expression construct is outside the Tier C reversible subset",
-                span,
-            )),
+            _ => {
+                self.trace_unsupported("unknown expression construct");
+                Err(NotInvertible::new(
+                    "expression construct is outside the Tier C reversible subset",
+                    span,
+                ))
+            }
         }
     }
 
@@ -1813,6 +1981,19 @@ impl<'a> Deriver<'a> {
         ))
     }
 
+    fn trace_callable_rule(&self, expr: &Spanned<Expr>) -> TraceRule {
+        match &expr.node {
+            Expr::Ident(name) if self.ctx.sboxes.contains(name) => {
+                if let Some(tbl) = self.ctx.sbox_tables.get(name) {
+                    TraceRule::Sbox { table: tbl.clone() }
+                } else {
+                    TraceRule::Unsupported(format!("sbox `{name}` has no table for kernel inverse"))
+                }
+            }
+            _ => TraceRule::Unsupported("callable map inverse not supported by derived kernel".to_string()),
+        }
+    }
+
     fn invert_call(
         &mut self,
         callee: &Spanned<Expr>,
@@ -1836,6 +2017,8 @@ impl<'a> Deriver<'a> {
                     ));
                 }
                 let f_inv = self.invert_callable_expr(&args[0].value, span)?;
+                let inner_rule = self.trace_callable_rule(&args[0].value);
+                self.trace.push(TraceRule::MapList { inner: vec![inner_rule] });
                 let new_map = sp(Expr::Call {
                     callee: Box::new(sp(Expr::Field {
                         base: Box::new(value_expr.clone()),
@@ -1876,6 +2059,15 @@ impl<'a> Deriver<'a> {
                     ));
                 }
                 let (dep_idx, other_idx) = if ad { (0, 1) } else { (1, 0) };
+                if self.target_is_list(target) {
+                    self.trace.push(TraceRule::XorList {
+                        other: args[other_idx].value.clone(),
+                    });
+                } else {
+                    self.trace.push(TraceRule::XorScalar {
+                        other: args[other_idx].value.clone(),
+                    });
+                }
                 let next_val = sp(Expr::Call {
                     callee: Box::new(sp(Expr::Ident("xor".to_string()))),
                     using: Vec::new(),
@@ -1912,6 +2104,20 @@ impl<'a> Deriver<'a> {
                     ));
                 }
                 let opposite = if name == "rotl" { "rotr" } else { "rotl" };
+                if self.target_is_list(target) {
+                    self.trace.push(TraceRule::RotList {
+                        left: name == "rotl",
+                        amount: args[1].value.clone(),
+                    });
+                } else if let Some(width) = self.target_bit_width(target) {
+                    self.trace.push(TraceRule::RotBits {
+                        width,
+                        left: name == "rotl",
+                        amount: args[1].value.clone(),
+                    });
+                } else {
+                    self.trace_unsupported("rotate call without known list shape/width");
+                }
                 let next_val = sp(Expr::Call {
                     callee: Box::new(sp(Expr::Ident(opposite.to_string()))),
                     using: Vec::new(),
@@ -1947,6 +2153,7 @@ impl<'a> Deriver<'a> {
                         span,
                     ));
                 }
+                self.trace_unsupported("chunks inverse rule not in derived kernel lemma set");
                 let next_val = sp(Expr::Call {
                     callee: Box::new(sp(Expr::Ident("flatten".to_string()))),
                     using: Vec::new(),
@@ -1982,6 +2189,7 @@ impl<'a> Deriver<'a> {
                         span,
                     ));
                 };
+                self.trace_unsupported("flatten inverse rule not in derived kernel lemma set");
                 let next_val = sp(Expr::Call {
                     callee: Box::new(sp(Expr::Ident("chunks".to_string()))),
                     using: Vec::new(),
@@ -2014,6 +2222,7 @@ impl<'a> Deriver<'a> {
                     ));
                 }
                 let f_inv = self.invert_callable_expr(&args[1].value, span)?;
+                self.trace_unsupported("functional map inverse rule not in derived kernel lemma set");
                 let next_val = sp(Expr::Call {
                     callee: Box::new(sp(Expr::Ident(name.clone()))),
                     using: Vec::new(),
@@ -2054,6 +2263,7 @@ impl<'a> Deriver<'a> {
                         value: sp(Expr::Int(d as i128)),
                     });
                 }
+                self.trace_unsupported("reshape inverse rule not in derived kernel lemma set");
                 let next_val = sp(Expr::Call {
                     callee: Box::new(sp(Expr::Ident("reshape".to_string()))),
                     using: Vec::new(),
@@ -2074,6 +2284,7 @@ impl<'a> Deriver<'a> {
                         span,
                     ));
                 }
+                self.trace.push(TraceRule::ReverseList);
                 let next_val = sp(Expr::Call {
                     callee: Box::new(sp(Expr::Ident(name.clone()))),
                     using: Vec::new(),
@@ -2113,6 +2324,11 @@ impl<'a> Deriver<'a> {
                     "sbox argument does not depend on data path",
                     span,
                 ));
+            }
+            if let Some(tbl) = self.ctx.sbox_tables.get(&name) {
+                self.trace.push(TraceRule::Sbox { table: tbl.clone() });
+            } else {
+                self.trace_unsupported(format!("sbox `{name}` table unavailable"));
             }
             let inv_callee = sp(Expr::Unary {
                 op: UnaryOp::Inv,
@@ -2171,6 +2387,7 @@ impl<'a> Deriver<'a> {
         if !self.param_has_small_tab_domain(param) {
             self.ensure_fn_invertible(&fn_decl, &param.name, span)?;
         }
+        self.trace_unsupported(format!("helper call `{name}` inverse rule not in derived kernel lemma set"));
         let inv_callee = sp(Expr::Unary {
             op: UnaryOp::Inv,
             expr: Box::new(callee.clone()),
@@ -2282,7 +2499,7 @@ impl<'a> Deriver<'a> {
             ));
         }
         if let Target::Var(base_var) = target {
-            if let Some(inv) = self.try_invert_index_permutation(
+            if let Some((inv, perm_info)) = self.try_invert_index_permutation(
                 elem,
                 var,
                 iter,
@@ -2290,6 +2507,14 @@ impl<'a> Deriver<'a> {
                 &value_expr,
                 span,
             )? {
+                if let Some((perm, inv_arr)) = perm_info {
+                    self.trace.push(TraceRule::Permute {
+                        perm,
+                        inv: inv_arr,
+                    });
+                } else {
+                    self.trace_unsupported("nested index permutation rule not in derived kernel lemma set");
+                }
                 return Ok(inv);
             }
         }
@@ -2317,11 +2542,17 @@ impl<'a> Deriver<'a> {
                 base: target_var.to_string(),
                 index: loop_var.clone(),
             };
+            let mark = self.trace.len();
             let leaf_value = sp(Expr::Index {
                 base: Box::new(value_expr.clone()),
                 index: Box::new(sp(Expr::Ident(loop_var.clone()))),
             });
             let pre_elem = self.invert_transform(elem, &idx_target, leaf_value, span)?;
+            let inner = self.trace.split_off(mark);
+            self.trace.push(TraceRule::MapIndex {
+                var: loop_var.clone(),
+                inner,
+            });
             return Ok(sp(Expr::ListComp {
                 elem: Box::new(pre_elem),
                 var: var.clone(),
@@ -2331,12 +2562,15 @@ impl<'a> Deriver<'a> {
         }
 
         if !self.expr_uses_vars(&elem.node, &set_of(target_var)) {
+            let mark = self.trace.len();
             let pre_elem = self.invert_transform(
                 elem,
                 &Target::Var(loop_var.clone()),
                 sp(Expr::Ident(loop_var.clone())),
                 span,
             )?;
+            let inner = self.trace.split_off(mark);
+            self.trace.push(TraceRule::MapList { inner });
             let new_comp = sp(Expr::ListComp {
                 elem: Box::new(pre_elem),
                 var: var.clone(),
@@ -2360,7 +2594,7 @@ impl<'a> Deriver<'a> {
         base_var: &str,
         value_expr: &Spanned<Expr>,
         span: Span,
-    ) -> Result<Option<Spanned<Expr>>, NotInvertible> {
+    ) -> Result<Option<(Spanned<Expr>, Option<(Vec<u64>, Vec<u64>)>)>, NotInvertible> {
         if let Pattern::Ident(i_var) = var {
             if let Some((start, end, inclusive)) = const_range(iter, self) {
                 if start == 0 && !inclusive && end > 0 && end <= 4096 {
@@ -2368,6 +2602,7 @@ impl<'a> Deriver<'a> {
                         if matches!(&base.node, Expr::Ident(b) if b == base_var) {
                             let n = end as usize;
                             let mut mapping: Vec<Option<usize>> = vec![None; n];
+                            let mut perm_vec: Vec<u64> = vec![0; n];
                             let mut ok = true;
                             for i in 0..n {
                                 let mut env = BTreeMap::new();
@@ -2380,9 +2615,14 @@ impl<'a> Deriver<'a> {
                                     ok = false;
                                     break;
                                 }
+                                perm_vec[i] = j as u64;
                                 mapping[j as usize] = Some(i);
                             }
                             if ok && mapping.iter().all(|m| m.is_some()) {
+                                let inv_arr: Vec<u64> = mapping
+                                    .iter()
+                                    .map(|m| m.unwrap() as u64)
+                                    .collect();
                                 let mut out = Vec::with_capacity(n);
                                 for inv_i in mapping.into_iter().map(|m| m.unwrap()) {
                                     out.push(sp(Expr::Index {
@@ -2390,7 +2630,10 @@ impl<'a> Deriver<'a> {
                                         index: Box::new(sp(Expr::Int(inv_i as i128))),
                                     }));
                                 }
-                                return Ok(Some(sp(Expr::List(out))));
+                                return Ok(Some((
+                                    sp(Expr::List(out)),
+                                    Some((perm_vec, inv_arr)),
+                                )));
                             }
                         }
                     }
@@ -2480,7 +2723,7 @@ impl<'a> Deriver<'a> {
             }
             rows.push(sp(Expr::List(row)));
         }
-        Ok(Some(sp(Expr::List(rows))))
+        Ok(Some((sp(Expr::List(rows)), None)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2581,9 +2824,10 @@ impl<'a> Deriver<'a> {
                                 &rhs_elems[0],
                                 &rhs_elems[1],
                             ) {
-                                let inv_expr = self.feistel_inverse_tuple(
+                                let (inv_expr, rule) = self.feistel_inverse_tuple(
                                     &names, &p_expr, &q_expr, span,
                                 )?;
+                                self.trace.push(rule);
                                 out.push(sp_stmt(Stmt::Assign {
                                     pattern: Pattern::Tuple(
                                         names
@@ -2600,12 +2844,13 @@ impl<'a> Deriver<'a> {
                                 *active = names;
                                 return Ok(());
                             }
-                            let inv_expr = self.feistel_inverse_tuple(
+                            let (inv_expr, rule) = self.feistel_inverse_tuple(
                                 &names,
                                 &rhs_elems[0],
                                 &rhs_elems[1],
                                 span,
                             )?;
+                            self.trace.push(rule);
                             out.push(sp_stmt(Stmt::Assign {
                                 pattern: Pattern::Tuple(
                                     names.iter().map(|n| Pattern::Ident(n.clone())).collect(),
@@ -2645,12 +2890,37 @@ impl<'a> Deriver<'a> {
                         ))
                     }
                 };
+                let values = const_range(iter, self).and_then(|(start, end, inclusive)| {
+                    if start < 0 || end < 0 {
+                        return None;
+                    }
+                    let stop = if inclusive { end + 1 } else { end };
+                    if stop < start || stop - start > 4096 {
+                        return None;
+                    }
+                    Some((start as u64..stop as u64).collect::<Vec<u64>>())
+                });
+                let mark = self.trace.len();
                 let mut body_vars = data_vars.clone();
                 for a in active.iter() {
                     body_vars.insert(a.clone());
                 }
                 let (ctx_body, inv_body) =
                     self.invert_loop_body(body, active, &body_vars, &loop_var)?;
+                let body_rules = self.trace.split_off(mark);
+                if let Some(values) = values {
+                    if ctx_body.is_empty() {
+                        self.trace.push(TraceRule::Loop {
+                            values,
+                            var: loop_var.clone(),
+                            body: body_rules,
+                        });
+                    } else {
+                        self.trace_unsupported("loop-body context statements not in derived kernel lemma set");
+                    }
+                } else {
+                    self.trace_unsupported("non-constant or oversized loop range");
+                }
                 if inv_body.is_empty() && ctx_body.is_empty() {
                     return Ok(());
                 }
@@ -2783,15 +3053,18 @@ impl<'a> Deriver<'a> {
         p_expr: &Spanned<Expr>,
         q_expr: &Spanned<Expr>,
         span: Span,
-    ) -> Result<Spanned<Expr>, NotInvertible> {
+    ) -> Result<(Spanned<Expr>, TraceRule), NotInvertible> {
         let (a, b) = (names[0].clone(), names[1].clone());
         if matches!(&p_expr.node, Expr::Ident(x) if x == &b)
             && matches!(&q_expr.node, Expr::Ident(x) if x == &a)
         {
-            return Ok(sp(Expr::Tuple(vec![
-                sp(Expr::Ident(a)),
-                sp(Expr::Ident(b)),
-            ])));
+            return Ok((
+                sp(Expr::Tuple(vec![
+                    sp(Expr::Ident(a)),
+                    sp(Expr::Ident(b)),
+                ])),
+                TraceRule::SwapPair,
+            ));
         }
         if matches!(&p_expr.node, Expr::Ident(x) if x == &b) {
             let Expr::Binary { op: BinOp::Xor, lhs, rhs } = &q_expr.node else {
@@ -2825,7 +3098,13 @@ impl<'a> Deriver<'a> {
                 rhs: Box::new(swapped_f),
             });
             let old_r = sp(Expr::Ident(a.clone()));
-            return Ok(sp(Expr::Tuple(vec![old_l, old_r])));
+            return Ok((
+                sp(Expr::Tuple(vec![old_l, old_r])),
+                TraceRule::Feistel {
+                    f: f_expr,
+                    right_var: b,
+                },
+            ));
         }
         Err(NotInvertible::new(
             "tuple assignment is not a recognized Feistel round or coordinate permutation",
@@ -3631,10 +3910,36 @@ fn collect_ctx_decls(items: &[Spanned<TopDecl>], prefix: &mut Vec<String>, ctx: 
                 ctx.functions.insert(q.clone(), decl.clone());
                 ctx.functions.entry(name.clone()).or_insert(decl);
             }
-            TopDecl::SBox { name, .. } => {
+            TopDecl::SBox { name, table, .. } => {
                 ctx.sboxes.insert(name.clone());
+                let q = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", prefix.join("."))
+                };
                 if !prefix.is_empty() {
-                    ctx.sboxes.insert(format!("{}.{name}", prefix.join(".")));
+                    ctx.sboxes.insert(q.clone());
+                }
+                if let Some(tbl) = table {
+                    let mut vals = Vec::with_capacity(tbl.len());
+                    let mut ok = true;
+                    for e in tbl {
+                        if let Some(v) = ctx_eval_i128(e, ctx, 0) {
+                            if v >= 0 && v <= u64::MAX as i128 {
+                                vals.push(v as u64);
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        ctx.sbox_tables.insert(name.clone(), vals.clone());
+                        ctx.sbox_tables.insert(q, vals);
+                    }
                 }
             }
             TopDecl::Const { name, value, .. } => {

@@ -1,5 +1,4 @@
 level L1
-import std.ec.Ristretto255
 
 protocol P(G: PrimeOrderGroup(lambda))
   assuming DLOG

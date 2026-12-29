@@ -12,4 +12,4 @@ module M(secparam lambda = 128):
   refine t:
     target: classical 128 bits
     profile: lambda = 128, delta = 1
-    params: G = Curve.P256
+    params: G = P256

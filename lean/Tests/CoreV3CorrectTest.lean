@@ -212,6 +212,180 @@ theorem addModZip_wrong_modulus_rejected :
     checkProof addModZipScheme (.addModZipKey 7) = false := by
   decide
 
+/-! ## 4. Derived inverse rule certificates (Tier C trace lowering) -/
+
+def mkDerivedScheme (name : String) (kd md : CDomain) (rules : List DerivedRule) : CCScheme :=
+  { schemeName := name
+    kind := .symEnc
+    keyDomain := kd
+    msgDomain := md
+    encrypt := { params := ["m", "k"]
+                 body := composeDerivedFwd rules (.var "m")
+                 precondition := none }
+    decrypt := { params := ["c", "k"]
+                 body := composeDerivedInv rules (.var "c")
+                 precondition := none } }
+
+def derivedCaesarRules : List DerivedRule :=
+  [.mapList (.addMod 26 (.var "k") true)]
+
+def derivedCaesarScheme : CCScheme :=
+  mkDerivedScheme "DerivedCaesar" (.nat 26) (.listOf (.nat 26) none) derivedCaesarRules
+
+theorem derivedCaesar_valid :
+    checkProof derivedCaesarScheme (.derived derivedCaesarRules) = true := by
+  decide
+
+theorem derivedCaesar_correct : CorrectObligation derivedCaesarScheme :=
+  checkProof_sound derivedCaesarScheme (.derived derivedCaesarRules) derivedCaesar_valid
+
+def derivedCaesarBadRules : List DerivedRule :=
+  [.mapList (.addMod 25 (.var "k") true)]
+
+theorem derivedCaesar_mutant_rejected :
+    checkProof derivedCaesarScheme (.derived derivedCaesarBadRules) = false := by
+  decide
+
+def derivedXorRules : List DerivedRule :=
+  [.xorScalar (.var "k")]
+
+def derivedXorScheme : CCScheme :=
+  mkDerivedScheme "DerivedXor" (.nat 256) (.nat 256) derivedXorRules
+
+theorem derivedXor_valid :
+    checkProof derivedXorScheme (.derived derivedXorRules) = true := by
+  decide
+
+theorem derivedXor_correct : CorrectObligation derivedXorScheme :=
+  checkProof_sound derivedXorScheme (.derived derivedXorRules) derivedXor_valid
+
+def derivedXorListRules : List DerivedRule :=
+  [.xorList (.var "k")]
+
+def derivedXorListScheme : CCScheme :=
+  mkDerivedScheme "DerivedXorList" (.listOf (.nat 256) (some 2))
+    (.listOf (.nat 256) (some 2)) derivedXorListRules
+
+theorem derivedXorList_valid :
+    checkProof derivedXorListScheme (.derived derivedXorListRules) = true := by
+  decide
+
+theorem derivedXorList_correct : CorrectObligation derivedXorListScheme :=
+  checkProof_sound derivedXorListScheme (.derived derivedXorListRules) derivedXorList_valid
+
+def derivedSubModRules : List DerivedRule :=
+  [.subMod 26 (.var "k") false]
+
+def derivedSubModScheme : CCScheme :=
+  mkDerivedScheme "DerivedSubMod" (.nat 26) (.nat 26) derivedSubModRules
+
+theorem derivedSubMod_valid :
+    checkProof derivedSubModScheme (.derived derivedSubModRules) = true := by
+  decide
+
+theorem derivedSubMod_correct : CorrectObligation derivedSubModScheme :=
+  checkProof_sound derivedSubModScheme (.derived derivedSubModRules) derivedSubMod_valid
+
+def derivedRotRules : List DerivedRule :=
+  [.rotList true (.natLit 1)]
+
+def derivedRotScheme : CCScheme :=
+  mkDerivedScheme "DerivedRot" (.nat 1) (.listOf (.nat 256) none) derivedRotRules
+
+theorem derivedRot_valid :
+    checkProof derivedRotScheme (.derived derivedRotRules) = true := by
+  decide
+
+theorem derivedRot_correct : CorrectObligation derivedRotScheme :=
+  checkProof_sound derivedRotScheme (.derived derivedRotRules) derivedRot_valid
+
+theorem derivedRot_mutant_rejected :
+    checkProof derivedRotScheme (.derived [.rotList false (.natLit 1)]) = false := by
+  decide
+
+def derivedPermuteRules : List DerivedRule :=
+  [.permute [1, 2, 0, 3] [2, 0, 1, 3]]
+
+def derivedPermuteScheme : CCScheme :=
+  mkDerivedScheme "DerivedPermute" (.nat 1) (.listOf (.nat 4) (some 4))
+    derivedPermuteRules
+
+theorem derivedPermute_valid :
+    checkProof derivedPermuteScheme (.derived derivedPermuteRules) = true := by
+  decide
+
+theorem derivedPermute_correct : CorrectObligation derivedPermuteScheme :=
+  checkProof_sound derivedPermuteScheme (.derived derivedPermuteRules) derivedPermute_valid
+
+def derivedSboxRules : List DerivedRule :=
+  [.sbox [1, 0] [1, 0]]
+
+def derivedSboxScheme : CCScheme :=
+  mkDerivedScheme "DerivedSbox" (.nat 2) (.nat 2) derivedSboxRules
+
+theorem derivedSbox_valid :
+    checkProof derivedSboxScheme (.derived derivedSboxRules) = true := by
+  decide
+
+theorem derivedSbox_correct : CorrectObligation derivedSboxScheme :=
+  checkProof_sound derivedSboxScheme (.derived derivedSboxRules) derivedSbox_valid
+
+theorem derivedSbox_mutant_rejected :
+    checkProof derivedSboxScheme (.derived [.sbox [1, 0] [0, 1]]) = false := by
+  decide
+
+def derivedFeistelRules : List DerivedRule :=
+  [.feistel (.xor (.var "__x") (.var "k")),
+   .feistel (.xor (.var "__x") (.var "k"))]
+
+def derivedFeistelScheme : CCScheme :=
+  mkDerivedScheme "DerivedFeistel" (.nat 8) (.pair (.anyNat) (.anyNat))
+    derivedFeistelRules
+
+theorem derivedFeistel_valid :
+    checkProof derivedFeistelScheme (.derived derivedFeistelRules) = true := by
+  decide
+
+theorem derivedFeistel_correct : CorrectObligation derivedFeistelScheme :=
+  checkProof_sound derivedFeistelScheme (.derived derivedFeistelRules) derivedFeistel_valid
+
+def derivedSwapRules : List DerivedRule :=
+  [.swapPair]
+
+def derivedSwapScheme : CCScheme :=
+  mkDerivedScheme "DerivedSwap" (.nat 1) (.pair (.nat 2) (.nat 4)) derivedSwapRules
+
+theorem derivedSwap_valid :
+    checkProof derivedSwapScheme (.derived derivedSwapRules) = true := by
+  decide
+
+theorem derivedSwap_correct : CorrectObligation derivedSwapScheme :=
+  checkProof_sound derivedSwapScheme (.derived derivedSwapRules) derivedSwap_valid
+
+def derivedComposedRules : List DerivedRule :=
+  [.rotList true (.natLit 1), .mapList (.addMod 4 (.var "k") true)]
+
+def derivedComposedScheme : CCScheme :=
+  mkDerivedScheme "DerivedComposed" (.nat 4) (.listOf (.nat 4) none)
+    derivedComposedRules
+
+theorem derivedComposed_valid :
+    checkProof derivedComposedScheme (.derived derivedComposedRules) = true := by
+  decide
+
+theorem derivedComposed_correct : CorrectObligation derivedComposedScheme :=
+  checkProof_sound derivedComposedScheme (.derived derivedComposedRules) derivedComposed_valid
+
+/-! Reversed loop composition over a flat rule trace (loop order reversed). -/
+theorem derivedReversedLoop_composed :
+    checkProof derivedComposedScheme
+      (.derived [.mapList (.addMod 4 (.var "k") true), .rotList true (.natLit 1)]) = false := by
+  decide
+
+theorem derivedUnsupported_rejected :
+    checkProof derivedCaesarScheme (.derived [.unsupported]) = false := by
+  decide
+
 /-! ## 4. Axiom Audit (MUST be ONLY `[propext, Quot.sound]`, ZERO `sorry`) -/
 
 #print axioms ProofOven.Kernel.CoreV3Correct.checkProof_sound
@@ -222,5 +396,15 @@ theorem addModZip_wrong_modulus_rejected :
 #print axioms Tests.CoreV3CorrectTest.addModScalar_correct
 #print axioms Tests.CoreV3CorrectTest.addModListScalar_correct
 #print axioms Tests.CoreV3CorrectTest.addModZip_correct
+#print axioms Tests.CoreV3CorrectTest.derivedCaesar_correct
+#print axioms Tests.CoreV3CorrectTest.derivedXor_correct
+#print axioms Tests.CoreV3CorrectTest.derivedXorList_correct
+#print axioms Tests.CoreV3CorrectTest.derivedSubMod_correct
+#print axioms Tests.CoreV3CorrectTest.derivedRot_correct
+#print axioms Tests.CoreV3CorrectTest.derivedPermute_correct
+#print axioms Tests.CoreV3CorrectTest.derivedSbox_correct
+#print axioms Tests.CoreV3CorrectTest.derivedFeistel_correct
+#print axioms Tests.CoreV3CorrectTest.derivedSwap_correct
+#print axioms Tests.CoreV3CorrectTest.derivedComposed_correct
 
 end Tests.CoreV3CorrectTest

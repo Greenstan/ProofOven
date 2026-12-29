@@ -1,0 +1,9 @@
+level L2
+import std.bytes.xor_bytes
+fn mask(m: Bytes, pad: Bytes) -> Bytes:
+  return xor_bytes(m, pad)
+fn two(m1: Bytes, m2: Bytes):
+  k <-$ Bytes(32)
+  c1 = mask(m1, k)
+  c2 = mask(m2, k)
+  return (c1, c2)

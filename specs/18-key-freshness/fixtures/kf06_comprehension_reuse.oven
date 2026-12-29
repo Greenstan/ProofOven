@@ -1,0 +1,6 @@
+level L2
+import std.bytes.xor_bytes
+fn two(msgs):
+  k <-$ Bytes(32)
+  cs = [ xor_bytes(m, k) | m in msgs ]
+  return cs

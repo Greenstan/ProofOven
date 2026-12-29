@@ -379,3 +379,323 @@ fn l2_scheme_correctness_gate_is_unchanged() {
         j["diagnostics"]
     );
 }
+
+
+#[test]
+fn l3_derived_encrypt_inverse_fixtures_certify_and_verify_both() {
+    for rel in [
+        "derived/derived_caesar.oven",
+        "derived/derived_toy_spn.oven",
+        "derived/derived_feistel.oven",
+    ] {
+        let dir = make_temp_dir("derived");
+        let _guard = DirGuard(dir.clone());
+        let src = fixture(rel);
+        let cert_path = dir.join("derived.correctness.cert.json");
+
+        let bake = run_oven(&[
+            "bake",
+            src.to_str().unwrap(),
+            "--emit-cert",
+            cert_path.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            bake.status.code(),
+            Some(0),
+            "{rel}: derived bake failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&bake.stdout),
+            String::from_utf8_lossy(&bake.stderr)
+        );
+        let bj = parse_json(&bake);
+        assert_eq!(bj["ok"], true, "{rel}");
+        assert_eq!(bj["level"], "L3", "{rel}");
+        let entries = bj["scheme_correctness"]
+            .as_array()
+            .expect("scheme_correctness array");
+        assert_eq!(entries.len(), 1, "{rel}");
+        assert_eq!(entries[0]["accepted"], true, "{rel}: {entries:?}");
+        assert_eq!(entries[0]["proof_kind"], "derived_steps", "{rel}");
+        assert!(
+            !diag_codes(&bj).iter().any(|c| c == "E_L3_ADMIT_FORBIDDEN"),
+            "{rel}: honest derived scheme must not emit E_L3_ADMIT_FORBIDDEN"
+        );
+
+        let cert: Value =
+            serde_json::from_str(&fs::read_to_string(&cert_path).unwrap()).expect("cert JSON");
+        assert_eq!(cert["schema_version"], 3, "{rel}");
+        assert_eq!(cert["kind"], "correctness", "{rel}");
+        assert!(cert["proof"]["Derived"]["rules"].as_array().is_some(), "{rel}");
+
+        let vc = run_oven(&[
+            "verify-cert",
+            cert_path.to_str().unwrap(),
+            "--source",
+            src.to_str().unwrap(),
+            "--both",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            vc.status.code(),
+            Some(0),
+            "{rel}: derived verify-cert --both failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&vc.stdout),
+            String::from_utf8_lossy(&vc.stderr)
+        );
+        let vcj = parse_json(&vc);
+        assert_eq!(vcj["ok"], true, "{rel}");
+        assert_eq!(vcj["accepted"], true, "{rel}");
+        assert_eq!(vcj["kind"], "correctness", "{rel}");
+        assert_eq!(vcj["source_matched"], true, "{rel}");
+        assert_eq!(vcj["rust_ok"], true, "{rel}");
+        assert_eq!(vcj["lean_ok"], true, "{rel}");
+        assert_eq!(vcj["agreed"], true, "{rel}");
+        assert_eq!(
+            vcj["forbidden_axioms"].as_array().map(|a| a.len()),
+            Some(0),
+            "{rel}"
+        );
+        for ax in vcj["axioms"].as_array().expect("axioms array") {
+            let s = ax.as_str().unwrap();
+            assert!(
+                matches!(s, "propext" | "Quot.sound"),
+                "{rel}: unexpected axiom `{s}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn l3_derived_unsupported_rules_fail_closed_with_e_l3_admit_forbidden() {
+    for rel in [
+        "derived/derived_mul_unsupported.oven",
+        "derived/derived_rotbits_unsupported.oven",
+    ] {
+        let src = fixture(rel);
+        let out = run_oven(&["bake", src.to_str().unwrap(), "--format", "json"]);
+        assert_ne!(out.status.code(), Some(0), "{rel}: must fail closed");
+        let j = parse_json(&out);
+        assert_eq!(j["ok"], false, "{rel}");
+        assert_ne!(j["verdict"], "Baked", "{rel}");
+        assert_ne!(j["verdict"], "Proofed", "{rel}");
+        let codes = diag_codes(&j);
+        assert!(
+            codes.iter().any(|c| c == "E_L3_ADMIT_FORBIDDEN"),
+            "{rel}: expected E_L3_ADMIT_FORBIDDEN, got {codes:?}"
+        );
+        let entries = j["scheme_correctness"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{rel}");
+        assert_eq!(entries[0]["accepted"], false, "{rel}");
+    }
+}
+
+#[test]
+fn l3_derived_mutated_step_rejected_by_both_rust_and_lean_verifiers() {
+    use proofoven_certcheck::core_v3_correct::{
+        CExpr, CorrectProof, DerivedRule, ProofCertificateV3Correct,
+    };
+    let dir = make_temp_dir("derived_mut");
+    let _guard = DirGuard(dir.clone());
+    let src = fixture("derived/derived_caesar.oven");
+    let cert_path = dir.join("caesar.cert.json");
+    let bake = run_oven(&[
+        "bake",
+        src.to_str().unwrap(),
+        "--emit-cert",
+        cert_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        bake.status.code(),
+        Some(0),
+        "bake failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&bake.stdout),
+        String::from_utf8_lossy(&bake.stderr)
+    );
+
+    let text = fs::read_to_string(&cert_path).unwrap();
+    let mut cert: ProofCertificateV3Correct = serde_json::from_str(&text).expect("parse cert");
+    let CorrectProof::Derived { rules } = &mut cert.proof else {
+        panic!("expected derived proof");
+    };
+    let mut changed = false;
+    for rule in rules.iter_mut() {
+        if let DerivedRule::MapList { inner } = rule {
+            if let DerivedRule::AddMod { other, .. } = inner.as_mut() {
+                *other = CExpr::Xor(
+                    Box::new(CExpr::Var("k".into())),
+                    Box::new(CExpr::NatLit(1)),
+                );
+                changed = true;
+            }
+        }
+    }
+    assert!(changed, "expected AddMod rule in Caesar derived certificate");
+    cert.seal_core_blake3();
+    let mut_path = dir.join("caesar_mutated.cert.json");
+    fs::write(&mut_path, serde_json::to_string_pretty(&cert).unwrap()).unwrap();
+
+    for flag in ["--rust", "--lean"] {
+        let out = run_oven(&[
+            "verify-cert",
+            mut_path.to_str().unwrap(),
+            flag,
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "{flag}: mutated derived step must be rejected:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let j = parse_json(&out);
+        assert_eq!(j["ok"], false, "{flag}");
+        assert_eq!(j["accepted"], false, "{flag}");
+        assert!(j["error"].as_str().is_some_and(|e| !e.is_empty()), "{flag}: {j}");
+    }
+}
+
+
+#[test]
+fn l3_derived_forged_dropped_rule_is_rejected_by_source_binding() {
+    use proofoven_certcheck::core_v3_correct::{
+        compose_derived_fwd, compose_derived_inv, CExpr, CorrectProof,
+        ProofCertificateV3Correct,
+    };
+    let dir = make_temp_dir("derived_forged_source");
+    let _guard = DirGuard(dir.clone());
+    let src = fixture("derived/derived_feistel.oven");
+    let cert_path = dir.join("honest.cert.json");
+    let bake = run_oven(&[
+        "bake",
+        src.to_str().unwrap(),
+        "--emit-cert",
+        cert_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        bake.status.code(),
+        Some(0),
+        "bake failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&bake.stdout),
+        String::from_utf8_lossy(&bake.stderr)
+    );
+    let text = fs::read_to_string(&cert_path).unwrap();
+    let mut cert: ProofCertificateV3Correct = serde_json::from_str(&text).expect("parse cert");
+    let mut forged_rules = match &cert.proof {
+        CorrectProof::Derived { rules } => rules.clone(),
+        _ => panic!("expected derived proof"),
+    };
+    assert!(forged_rules.len() > 1, "need multi-rule trace for drop test");
+    forged_rules.pop();
+    cert.core.encrypt.body = compose_derived_fwd(&forged_rules, CExpr::Var("m".into()));
+    cert.core.decrypt.body = compose_derived_inv(&forged_rules, CExpr::Var("c".into()));
+    cert.proof = CorrectProof::Derived { rules: forged_rules };
+    cert.seal_core_blake3();
+    let forged_path = dir.join("forged.cert.json");
+    fs::write(&forged_path, serde_json::to_string_pretty(&cert).unwrap()).unwrap();
+
+    // Internally consistent forged certificate: proof/core cancel under the dropped
+    // rule, so a source-less certificate check accepts it.
+    let internal = run_oven(&[
+        "verify-cert",
+        forged_path.to_str().unwrap(),
+        "--rust",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        internal.status.code(),
+        Some(0),
+        "forged cert should be internally consistent:\n{}",
+        String::from_utf8_lossy(&internal.stdout)
+    );
+    assert_eq!(parse_json(&internal)["accepted"], true);
+
+    // Source-bound verification must re-lower the real source bodies and reject.
+    let out = run_oven(&[
+        "verify-cert",
+        forged_path.to_str().unwrap(),
+        "--source",
+        src.to_str().unwrap(),
+        "--rust",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "forged dropped-rule cert must fail source binding:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let j = parse_json(&out);
+    assert_eq!(j["accepted"], false);
+    assert_eq!(j["ok"], false);
+    assert_eq!(j["source_matched"], false);
+    assert_eq!(j["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+    assert!(
+        j["source_mismatch_reasons"]
+            .as_array()
+            .is_some_and(|rs| !rs.is_empty()),
+        "expected source mismatch reasons: {j}"
+    );
+}
+
+#[test]
+fn l3_derived_decrypt_body_mutant_rejected_by_rust_and_lean() {
+    use proofoven_certcheck::core_v3_correct::{
+        CExpr, ProofCertificateV3Correct,
+    };
+    let dir = make_temp_dir("derived_dec_body_mut");
+    let _guard = DirGuard(dir.clone());
+    let src = fixture("derived/derived_caesar.oven");
+    let cert_path = dir.join("caesar.cert.json");
+    let bake = run_oven(&[
+        "bake",
+        src.to_str().unwrap(),
+        "--emit-cert",
+        cert_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        bake.status.code(),
+        Some(0),
+        "bake failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&bake.stdout),
+        String::from_utf8_lossy(&bake.stderr)
+    );
+    let text = fs::read_to_string(&cert_path).unwrap();
+    let mut cert: ProofCertificateV3Correct = serde_json::from_str(&text).expect("parse cert");
+    cert.core.decrypt.body = CExpr::Var("c".into());
+    cert.seal_core_blake3();
+    let bad_path = dir.join("decrypt_mutated.cert.json");
+    fs::write(&bad_path, serde_json::to_string_pretty(&cert).unwrap()).unwrap();
+    for flag in ["--rust", "--lean"] {
+        let out = run_oven(&[
+            "verify-cert",
+            bad_path.to_str().unwrap(),
+            flag,
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "{flag}: decrypt body mutant must be rejected:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let j = parse_json(&out);
+        assert_eq!(j["ok"], false, "{flag}");
+        assert_eq!(j["accepted"], false, "{flag}");
+        assert!(j["error"].as_str().is_some_and(|e| !e.is_empty()), "{flag}: {j}");
+    }
+}

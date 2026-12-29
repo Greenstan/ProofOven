@@ -8,6 +8,7 @@ ProofOven lets you start with a fast whiteboard sketch (`L0`) and refine the sam
 > - **Bit-security estimates:** a tiny proven bound, an `estimators:` override, missing parameters or an admitted proof can produce an estimate that's too high (ES-01–10). Estimates resting on admitted hops are labelled *conditional*.
 > - **Attack findings:** protocol detectors (replay, ZKP, Frozen Heart, nonce reuse) are static heuristics, labelled `⚠ HEURISTIC`, and can be evaded by renaming (AT-01–06).
 > - **Static checks:** broken primitives reached through index syntax or helpers, and dead identifiers, can change the reported criticality (SC-01–05).
+> - **Key and nonce reuse:** `E_TYPE_NONCE_REUSE` only sees a reused `<-$` value used directly in `xor`/`xor_bytes` or in a recognised nonce argument in the same body. A two-time pad through a helper `fn`, a scheme method (including `std.classical.OTP`), an alias (`k2 = k`) or a comprehension isn't detected yet ([spec 18](../../specs/18-key-freshness/plan.md)).
 >
 > `python3 specs/16-soundness-remediation/tools/run_fixtures.py <oven>` lists the cases that still reproduce.
 

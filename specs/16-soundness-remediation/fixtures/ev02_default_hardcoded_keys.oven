@@ -1,5 +1,4 @@
 level L1
-import std.ec.Ristretto255
 protocol K(G: PrimeOrderGroup(lambda)):
   round 1:
     A: pk2 = pk

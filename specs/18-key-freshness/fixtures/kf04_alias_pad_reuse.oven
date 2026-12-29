@@ -1,0 +1,8 @@
+level L2
+import std.bytes.xor_bytes
+fn two(m1: Bytes, m2: Bytes):
+  k <-$ Bytes(32)
+  k2 = k
+  c1 = xor_bytes(m1, k)
+  c2 = xor_bytes(m2, k2)
+  return (c1, c2)

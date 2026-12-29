@@ -1,5 +1,4 @@
 level L1
-import std.ec.Ristretto255
 import std.assump.DLOG
 
 // No freshness check at all; `verify r > 0 else abort("replay")` is trivially

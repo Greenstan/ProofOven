@@ -1,0 +1,7 @@
+level L2
+import std.classical.OTP
+fn two(m1: Bytes, m2: Bytes):
+  k <-$ Bytes(32)
+  c1 = OTP.encrypt(m1, k)
+  c2 = OTP.encrypt(m2, k)
+  return (c1, c2)

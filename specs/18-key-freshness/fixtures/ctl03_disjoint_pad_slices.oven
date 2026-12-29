@@ -1,0 +1,8 @@
+// Control: two disjoint halves of one pad are two independent pads.
+level L2
+import std.bytes.xor_bytes
+fn two(m1: Bytes, m2: Bytes):
+  k <-$ Bytes(32)
+  c1 = xor_bytes(m1, k[0..16])
+  c2 = xor_bytes(m2, k[16..32])
+  return (c1, c2)

@@ -1,0 +1,20 @@
+level L3
+import std.bytes.xor_bytes
+module M(secparam lambda = 128):
+  fn mask(m: Bits(lambda), pad: Bits(lambda)) -> Bits(lambda):
+    return m xor pad
+  game Real_Two:
+    k <-$ Bits(lambda)
+    c1 = mask(m1, k)
+    c2 = mask(m2, k)
+    return (c1, c2)
+  game Ideal_Two:
+    c1 <-$ Bits(lambda)
+    c2 <-$ Bits(lambda)
+    return (c1, c2)
+  theorem two_time
+    threat unbounded passive
+    claim: Real_Two === Ideal_Two
+    bound: 0
+  proof:
+    Real_Two ~> Ideal_Two by egg | loss: 0
