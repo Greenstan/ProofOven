@@ -6567,12 +6567,21 @@ pub(crate) fn coerce_for_type_expr(
             Ok(bigint_to_value(math::mod_norm(&b, &modulus)))
         }
         proofoven_syntax::TypeExpr::Array { elem, .. } => {
-            if !is_scalar_byte_type_with_aliases(Some(elem), &session.type_aliases)
+            let byte_elem = is_scalar_byte_type_with_aliases(Some(elem), &session.type_aliases);
+            if !byte_elem
                 && !type_needs_non_byte_coercion(Some(elem), &session.type_aliases)
             {
                 return Ok(val);
             }
             match val {
+                Value::List(xs) if byte_elem => {
+                    // Normalize Byte[n] values to the canonical Value::Bytes representation.
+                    let mut out = Vec::with_capacity(xs.len());
+                    for x in xs {
+                        out.push(x.as_u8()?);
+                    }
+                    Ok(Value::Bytes(out))
+                }
                 Value::List(xs) => {
                     let mut out = Vec::with_capacity(xs.len());
                     for x in xs {
