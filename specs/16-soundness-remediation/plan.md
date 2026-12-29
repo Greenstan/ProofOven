@@ -462,6 +462,13 @@ Where spec 14 already lists a P0 item, it stays in spec 14's wave plan with **th
 5. The full examples/benchmarks corpus is re-baked; every verdict change is reviewed and recorded in this folder (an appendix listing old → new verdict per file).
 6. Docs updated: guide 05 §5.2 (kinds vs notions), limitations box, and the estimator/attack chapters describe only what is implemented.
 
+## J.1 Known issues at v0.5.1 (open, found in the v0.5.1 final checks)
+
+All 62 manifest rows are `ok` at v0.5.1. The final checks found two problems outside the manifest:
+
+- **KI-01 `HIGH` — false 🔥 BURNT on alpha-equivalent games (`E_PROVER_REDUCTION_ENDPOINT_MISMATCH`).** `alpha_rename_stmts` (`proofoven-prover/src/game_lower.rs`) numbers every binder, pure `Assign`s included, before `lower_canon_stmts_rec` inlines the pure assignments. Two equal programs with different numbers of inlined assignments therefore keep different binder names, for example an `effect_bind` variable `_v9` against `_v8`, and egg compares them as different symbols. Seen in `stdlib/frontier_advanced.oven` (`Red_FROST_Forking`: the two sides differ only in that name) and likely in correctness case A11. It is fail-closed (it can only reject a correct proof, never accept a wrong one), but the verdict is wrong. *Fix:* renumber binders (`sample`, `LetBind`, `effect_bind`) canonically in pre-order after inlining, keeping the `$t$…` type tag, with a regression test on that pair. Then re-check whether A11's and `Red_BSW07_Pairing`'s mismatches are real. A mismatch where the e-graph saturates without proving equivalence is also not a refutation, so whether it should be BURNT is worth reconsidering.
+- **KI-02 `MED` — CI timing gate `gate6_performance_budgets` fails** (`verify_artifact_soundness_tests.rs`): `verify-artifact` on the stdlib directory takes about 2.6 s against a 1 s budget (7.9 s before `ba03a26`). Nearly all of the remainder is Stage 2 in `frontier_advanced.oven` and `frontier_modes.oven`, where one target exhausts `CA_EVAL_MAX_STEPS` (200,000) and is correctly reported INCONCLUSIVE. *Fix:* find which target exhausts the budget and why (a probe that cannot terminate on that target, or a step budget that is too high for `verify-artifact`). Do not just raise the gate's budget.
+
 ## K. What this spec does not cover
 
 - Full semantic soundness of certificates (spec 15) beyond the specific false steps here.
