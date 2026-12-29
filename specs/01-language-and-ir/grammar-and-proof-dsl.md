@@ -31,7 +31,7 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 `import`, `module`, `fn`, `if`, `then`, `else`, `match`, `for`, `while`, `loop`, `break`, `continue`, `in`, `return`, `verify`, `abort`, `send`, `recv`, `and`, `or`, `not`, `xor`, `true`, `false`, `forall`, `exists`.
 
 **Contextual Declaration & Clause Keywords** *(recognized only at declaration heads or specific clauses; freely usable as identifiers everywhere else)*:
-`level`, `secparam`, `const`, `field`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `oracle_model`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `time`, `bigo`, `plot`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
+`level`, `secparam`, `const`, `field`, `type`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `public`, `private`, `require`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `time`, `bigo`, `plot`, `lemma`, `theorem`, `proof`, `refine`, `realizes`, `requires`, `assuming`, `threat`, `oracles`, `channels`, `parties`, `party`, `cohort`, `state`, `leakage`, `round`, `phase`, `on`, `input`, `inputs`, `step`, `corrupt`, `heal`, `sim`, `with`, `replace`, `case`, `using`, `by`, `loss`, `bound`, `claim`, `check_bound`, `admit`, `sketch`, `declassify`, `erase`, `discard`, `apply`, `ctrl`, `adjoint`, `measure`, `measure_proj`, `interactive`, `session_state`, `where`, `decreases`, `expected_iters`, `tensor`, `after`, `inter`, `union`, `sum`, `prod`, `expect`, `attack`, `output`, `leak`, `deliver`, `print`, `log`, `assert`, `yield`.
 
 ### 2.2 Literals & Bidirectional Type Inference
 
@@ -48,7 +48,7 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 ### 2.3 Resolving the Classic Crypto `^` Ambiguity (Precedence Table)
 
 - **`^` is ALWAYS Exponentiation** (right-associative, highest binary precedence): `g^a`, `2^lambda`, `X^256 + 1`, `a * g^x` parses unambiguously as `a * (g^x)`.
-- **`xor` (canonical ASCII) / `^^` / optional `⊕` is ALWAYS Bitwise XOR / Direct Sum** (bitwise precedence): `a xor b` (rendered visually as `a ⊕ b` by `oven lsp` and exported as `\oplus` by `oven latex`).
+- **`xor` (canonical ASCII) / optional `⊕` is ALWAYS Bitwise XOR / Direct Sum** (bitwise precedence): `a xor b` (rendered visually as `a ⊕ b` by `oven lsp` and exported as `\oplus` by `oven latex`).
 - **`||` is Concatenation (`Bits`) or Parallel Composition (`Package`)**, cleanly separated from logical `or` and assumption disjunction `|`.
 
 | Prec | Canonical ASCII *(Optional Unicode / LSP Display)* | Assoc | Meaning |
@@ -60,9 +60,10 @@ To prevent collisions with common cryptographic variable names (`round`, `state`
 | **10** | `*`, `/`, `%`, `clmul` | Left | Multiplication, division, modulo, carry-less mul |
 | **9** | `+`, `-` | Left | Addition, subtraction (field, ring, modular word, `SymNat`) |
 | **8** | `<<<` *(⋘)*, `>>>` *(⋙)*, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
-| **7** | `\|\|` *(‖)*, `inter` *(∩)*, `union` *(∪)* | Left | Bitvector concat; parallel package comp; set intersection/union |
+| **7** | `inter` *(∩)* | Left | Set intersection (binds tighter than `union`/`||`) |
+| **6.5** | `\|\|` *(‖)*, `union` *(∪)* | Left | Bitvector concat; parallel package comp; set union |
 | **6** | `&` | Left | Bitwise AND |
-| **5** | `xor` / `^^` *(⊕)* | Left | Bitwise XOR / direct sum (elementwise on matching-shape arrays/matrices) |
+| **5** | `xor` *(⊕)* | Left | Bitwise XOR / direct sum (elementwise on matching-shape arrays/matrices) |
 | **4** | `\|` | Left | Bitwise OR (bit exprs) / Assumption disjunction (`assuming DDH \| MLWE`) |
 | **3.5** | `\|>` | Left | Pipeline application (`x \|> f` → `f(x)`, `x \|> f(a)` → `f(x, a)`, `x \|> xor(k)` → `x xor k`) |
 | **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` *(∈)*, `~=` *(≈)* | None | Comparisons, set membership, indistinguishability relation |
@@ -141,7 +142,6 @@ BenchDecl       ::= Attr* 'bench' StringLit? Block                       (* loca
 (* 3. ORACLES & FIRST-CLASS HARDNESS ASSUMPTIONS                          *)
 (* ====================================================================== *)
 OracleDecl      ::= Attr* 'oracle' Ident ParamDeclList? ':' Type (Block | NL)
-OracleModelDecl ::= Attr* 'oracle_model' Ident Block
 
 AssumptionDecl  ::= Attr* 'assumption' Ident ParamDeclList? Block
 AssumpClause    ::= 'assuming' AssumpConj NL?

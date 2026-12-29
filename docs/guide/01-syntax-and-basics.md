@@ -52,7 +52,7 @@ verify   abort    send     recv     and      or       not
 xor      true     false    forall   exists
 ```
 
-All other declaration and clause words — including `level`, `secparam`, `const`, `type`, `field`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield`, `is` — are **contextual**. They are recognized only in declaration heads or clause positions (for example `field F = GF(2^8, 0x11B)`), so you can still use them freely as ordinary variable names:
+All other declaration and clause words — including `level`, `secparam`, `const`, `type`, `field`, `struct`, `enum`, `algebra`, `sbox`, `scheme`, `impl`, `stub`, `oracle`, `assumption`, `functionality`, `protocol`, `zk_tx`, `contract`, `game`, `simulator`, `scenario`, `detector`, `attack_model`, `test`, `property`, `bench`, `lemma`, `theorem`, `proof`, `refine`, `round`, `state`, `party`, `key`, `nonce`, `share`, `cost`, `bound`, `print`, `log`, `assert`, `yield`, `is` — are **contextual**. They are recognized only in declaration heads or clause positions (for example `const F = GF(2^8, 0x11B)`; the legacy `field F = ...` declaration is parsed as the same constant and is deprecated in favor of `const`), so you can still use them freely as ordinary variable names:
 
 ```oven
 fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) -> Bits(128):
@@ -69,7 +69,7 @@ fn make_header(round: Nat, key: Bits(128), state: Bits(128), nonce: Bits(96)) ->
 
 | Concept | Canonical Keyboard ASCII | LSP Visual Prettification | LaTeX Export (`oven cook --to latex`) |
 | :--- | :--- | :---: | :--- |
-| Bitwise XOR / symmetric set diff | `xor` (or `^^`) | `⊕` | `\oplus` |
+| Bitwise XOR / symmetric set diff | `xor` | `⊕` | `\oplus` |
 | Random sampling | `<-$` | `←$` | `\sample` |
 | Return type / party send | `->` | `→` | `\rightarrow` |
 | Dataflow pipe | `\|>` | `▷` | `\triangleright` |
@@ -105,9 +105,10 @@ In cryptographic notation, `g^a` and `2^lambda` mean exponentiation — never bi
 | **10** | `*`, `/`, `%`, `clmul` | Left | Multiply, divide, modulo, carry-less multiply |
 | **9** | `+`, `-` | Left | Add, subtract (integer, field, ring, modular word, set difference `A - B`) |
 | **8** | `<<<`, `>>>`, `<<`, `>>` | Left | Cyclic rotate left/right, logical shift left/right |
-| **7** | `\|\|`, `inter`, `union` | Left | Concatenation / parallel comp; set intersection & union |
+| **7** | `inter` | Left | Set intersection (binds tighter than `union`/`||`) |
+| **6.5** | `\|\|`, `union` | Left | Concatenation / parallel comp; set union |
 | **6** | `&` | Left | Bitwise AND |
-| **5** | `xor`, `^^` | Left | Bitwise XOR / symmetric set difference (`A xor B`) |
+| **5** | `xor` | Left | Bitwise XOR / symmetric set difference (`A xor B`) |
 | **4** | `\|` | Left | Bitwise OR (bit exprs) / hybrid assumption OR (`assuming DDH \| MLWE`) |
 | **3** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `~=` | None | Comparisons (including basis-independent `L1 == L2` on `Lattice`), set subset (`<=`), set/lattice membership (`x in S`, `v in L`), indistinguishability |
 | **2** | `and`, `&&` | Left | Logical AND |
@@ -239,6 +240,9 @@ evens = [ x * 2 | x in 0..8 if x % 2 == 0 ]
 // 2D matrix comprehension (AES ShiftRows in a single line)
 fn shift_rows(s: Byte[4][4]) -> Byte[4][4]:
   [ [ s[(c + r) % 4][r] | r in 0..4 ] | c in 0..4 ]
+
+// Comprehensions accept exactly one generator; multi-generator syntax is a parse error.
+// Use `if cond` for filtering (`[x | x in xs if x > 0]`; the comma filter form is legacy).
 
 // Set comprehension & native set algebra (`inter`, `union`, `-`, `xor`, `<=`)
 hashed = { SHA256(x) | x in inputs }

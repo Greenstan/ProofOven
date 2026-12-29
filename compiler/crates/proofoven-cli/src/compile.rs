@@ -13,6 +13,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn cmd_init(name: &str, template: &str, cfg: &RenderConfig) -> i32 {
+    let template_norm = template.trim().to_ascii_lowercase();
+    if !matches!(template_norm.as_str(), "protocol" | "cipher" | "pqc" | "zkp") {
+        emit_io_error(
+            "init",
+            &format!(
+                "unknown --template `{template}` (expected protocol|cipher|pqc|zkp)"
+            ),
+            cfg,
+        );
+        return 1;
+    }
     let dir = PathBuf::from(name);
     if let Err(e) = fs::create_dir_all(&dir) {
         emit_io_error(name, &format!("failed to create directory `{name}`: {e}"), cfg);
@@ -87,7 +98,23 @@ falsify_budget_secs = 120
 "#
     );
 
-    let oven_content = match template.to_ascii_lowercase().as_str() {
+    let oven_content = match template_norm.as_str() {
+        "pqc" => format!(
+            r#"// {name} — ProofOven post-quantum ML-KEM starter
+level L1
+import std.crypto.MLKEM
+
+test "{name} ML-KEM-768 round-trip":
+  kp = MLKEM.keygen(768)
+  pk = kp[0]
+  sk = kp[1]
+  enc = MLKEM.encaps(pk)
+  ct = enc[0]
+  ss_enc = enc[1]
+  ss_dec = MLKEM.decaps(sk, ct)
+  assert(ss_enc == ss_dec, "ML-KEM shared secret mismatch")
+"#
+        ),
         "cipher" => format!(
             r#"// {name} — ProofOven symmetric cipher starter
 level L1
@@ -875,7 +902,22 @@ pub fn cmd_check_watch(file: &Path, watch_cycles: Option<usize>, cfg: &RenderCon
     }
 }
 
-pub fn cmd_fmt(file: &Path, check: bool, write: bool, cfg: &RenderConfig) -> i32 {
+pub fn cmd_fmt(files: &[PathBuf], check: bool, write: bool, cfg: &RenderConfig) -> i32 {
+    if files.is_empty() {
+        emit_io_error("fmt", "no `.oven` files specified", cfg);
+        return 1;
+    }
+    let mut worst = 0;
+    for file in files {
+        let code = cmd_fmt_one(file, check, write, cfg);
+        if code != 0 {
+            worst = code;
+        }
+    }
+    worst
+}
+
+fn cmd_fmt_one(file: &Path, check: bool, write: bool, cfg: &RenderConfig) -> i32 {
     let (display, source, _ast) = match parse_file_only(file, cfg) {
         Ok(x) => x,
         Err(code) => return code,
@@ -941,7 +983,6 @@ pub fn cmd_fmt(file: &Path, check: bool, write: bool, cfg: &RenderConfig) -> i32
     }
     0
 }
-
 pub fn cmd_lint(file: &Path, deny_warnings: bool, cfg: &RenderConfig) -> i32 {
     let loaded = match parse_and_lower_file(file, cfg) {
         Ok(l) => l,

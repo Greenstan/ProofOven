@@ -1,6 +1,6 @@
 # CLI Commands Reference (`oven`)
 
-The `oven` binary (installed alongside identical alias `proofoven`) is the unified command-line workbench for compiling, running, debugging, testing, benchmarking, attacking, proving, and exporting `.oven` projects.
+The `oven` binary (optionally invoked through a `proofoven` symlink alias) is the unified command-line workbench for compiling, running, debugging, testing, benchmarking, attacking, proving, and exporting `.oven` projects.
 
 ---
 
@@ -27,7 +27,6 @@ oven roast <file.oven> \
   [--gen <fn>] \
   [--using <name=impl>] \
   [--auto-resolve] \
-  [--inputs <file.json>] \
   [--random-inputs] \
   [--seed <hex|os>] \
   [--device auto|cpu|gpu] \
@@ -47,7 +46,7 @@ Executes standalone scripts, functions, functor scheme instantiations (such as `
 | `--seed <hex\|os>` | `--seed 0xC0FFEE` or `--seed os` | Fixes deterministic `ChaCha20Rng` seed for replay, or draws 256 bits of live OS entropy (`OsRng`) |
 | `--max-steps <N>` | `--max-steps 20000000` | Opt-in VM/evaluator step cap (`0` = unlimited, the default on native CLI; browser `/playground` WASM enforces `5_000_000`) |
 | `--redact-secrets` | `--redact-secrets` | Masks `Secret`-labeled values when printing `PartyView` logs in CI or shared terminals |
-| `--save-trace <path>` | `--save-trace run.oventrace.jsonl` | Saves a replayable time-travel trace for `oven trace --tui` or `oven cook --overlay-trace` |
+| `--save-trace <path>` | `--save-trace run.oventrace.jsonl` | Saves a replayable time-travel trace for `oven trace --tui` or `oven trace <trace.oventrace.jsonl>` |
 
 ```bash
 # Reproducible seeded run with concrete SHA256 swapped in for ideal RO H
@@ -64,8 +63,8 @@ oven resolve [<file.oven>] \
   [--emit-using] \
   [--write] \
   [--allow-legacy] \
-  [--json] \
-  [--quantum]
+  [--quantum] \
+  [--format json]
 ```
 
 Queries the stdlib capability catalog and curated combinator recipes against every constrained `stub` declaration in `<file.oven>`, runs seeded behavioral `law` checks in `proofoven-eval`, and returns deterministic ranked candidates. When no primitive satisfies all constraints, `oven resolve` distinguishes theoretical impossibilities (`E_RESOLVE_IMPOSSIBLE_SPEC`), legacy-only matches (`E_RESOLVE_LEGACY_ONLY`), and catalog gaps (`E_RESOLVE_NO_MATCH`) with an exact Minimal Unsatisfiable Subset (MUS) and near-miss breakdown.
@@ -75,7 +74,7 @@ Queries the stdlib capability catalog and curated combinator recipes against eve
 | `--emit-using` | `oven resolve app.oven --emit-using` | Prints ready-to-paste `--using Stub=Primitive` flags for top-ranked matches |
 | `--write` | `oven resolve app.oven --write` | Materializes rank-1 concrete `import ... as <Stub>` bindings directly into `<file.oven>` |
 | `--allow-legacy` | `oven resolve app.oven --allow-legacy` | Includes deprecated/legacy primitives in the search pool (educational/cryptanalysis use only) |
-| `--json` | `oven resolve app.oven --json` | Emits deterministic JSON byte-identical to `proofoven-wasm::resolve` |
+| `--format json` | `oven resolve app.oven --format json` | Emits deterministic JSON byte-identical to `proofoven-wasm::resolve` |
 | `--quantum` | `oven resolve app.oven --quantum` | Enforces post-quantum (`QPT`) security across all stub queries in the file |
 
 ```bash
@@ -111,24 +110,22 @@ Interactive session supporting bindings, arrow functions (`=>`), random draws (`
 
 ```bash
 oven sweep <file.oven> --runs <N> \
-  [--grid <param=a..b>] [--input <Party.port=val>] [--gen <fn>] \
-  [--random-inputs] [--seed <hex|os>] [--threads <N>] [--device auto|cpu|gpu] \
-  [--out <file.parquet>]
+  [--expr <Bool predicate>] [--input <Party.port=val>] [--gen <fn>] \
+  [--random-inputs] [--seed <hex|os>] [--device auto|cpu|gpu]
 ```
 
-Runs parallel `rayon` sweeps (or sequential fallback), reporting passed/failed runs, mean operation count, duration, and throughput (`trials/s`). Provide a Bool predicate via `--expr` or target a declared `scenario` block (`--scenario`); a sweep with no target errors, and a non-Bool `--expr` is rejected. Use `--seed os` to draw a fresh 256-bit `OsRng` base seed.
+Runs parallel `rayon` sweeps (or sequential fallback), reporting passed/failed runs, mean operation count, duration, and throughput (`trials/s`). Provide a Bool predicate via `--expr`; otherwise the file's first declared `scenario` block is used. A sweep with neither target errors, and a non-Bool `--expr` is rejected. Use `--seed os` to draw a fresh 256-bit `OsRng` base seed.
 
 ### `oven trace` — Time-Travel Subcomponent Debugger
 
 ```bash
 oven trace <file.oven | trace.oventrace.jsonl> \
-  [--tui] [--dap-stdio] \
+  [--tui] [--using <name=impl>] [--save-trace <path>] \
   [--into-primitives] \
-  [--breakpoint <spec>] \
   [--break-on abort|oracle:<H>|nonce_reuse|round:<r>]
 ```
 
-Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`), backward (`step_back`), jump, or fork execution with side-by-side `PartyView` panes. `--break-on` halts automatically on protocol aborts (`abort`), random-oracle queries (`oracle:<H>`), repeated nonces (`nonce_reuse`), or specific protocol rounds (`round:<r>`).
+Step forward (`step_into` down to S-box/NTT/gate level, `step_over`, `step_out`), backward (`step_back`), jump, or fork execution with side-by-side `PartyView` panes. Saved `.oventrace.jsonl` traces (v1 event lines or v2 meta/event/party_view records) can be replayed directly as the input file. `--break-on` reports matching protocol aborts (`abort`), random-oracle queries (`oracle:<H>`), repeated nonces (`nonce_reuse`), or protocol rounds (`round:<r>`); the evaluator completes the run and the matching events are highlighted/filtered in the report. The interactive `--tui` trace debugger is the only debugger transport (no DAP server).
 
 Pass **`--into-primitives`** to enable opt-in step-by-step tracing of built-in stdlib primitive internals — including SHA-256 padded blocks, message schedule `W[0..64]`, and per-round `(a..h)` compression state, as well as AES-128 `SubBytes` / `ShiftRows` / `MixColumns` / `AddRoundKey` rounds — with **zero overhead** when omitted (standard `roast`/`sweep`/`bench` runs stay on the uninstrumented fast path).
 
@@ -140,12 +137,11 @@ Pass **`--into-primitives`** to enable opt-in step-by-step tracing of built-in s
 
 ```bash
 oven bake <file.oven> \
-  [--level L1|L2|L3] [--scenario <id|all>] \
+  [--level L1|L2|L3] [--strict] \
   [--target-bits <N>] [--metric br-fixed|mw-workfactor] [--quantum] \
-  [--cert-v2] [--certify-rust | --certify-lean | --certify-both] [--emit-cert <path.json>] \
+  [--cert-v2] [--certify-rust | --certify-lean | --certify-both] [--no-lean] [--emit-cert <path.json>] \
   [--synthesize-sim] [--auto-resolve] [--suggest-primitives] \
-  [--maxdepth <exp>] [--falsify-budget <sec>] [--no-falsify] \
-  [--hints <file.pohint>] [--export-lean <dir>] [--strict] [--watch] [--tui]
+  [--export-lean <dir>]
 ```
 
 Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequacy Gates 1-6, optional CEGIS simulator synthesis (`--synthesize-sim`), bounded falsification, and Stage 4 L3 certification. For V3 semantic Core proofs (Spec 15 Slices 1-4: `CoreV3` ElGamal/DDH `IND_CPA`, `CoreV3Mac` PRF-MAC `EUF_CMA`, `CoreV3Sim` isolated-simulator `realizes` for OTP and Shamir 2-of-3, and `CoreV3Hybrid` functor `HybridPKE(K: KEM, D: SymEnc)` `IND_CPA`), Stage 4 lowers the `.oven` AST directly into V3 semantic certificates (`schema_version: 3`) verified by default via pure-Rust **`proofoven-certcheck`** (`Rust-Checked (proofoven-certcheck)`, no Lean install required). Pass **`--certify-lean`** to verify through the live Lean 4 kernel (`lake env lean`, `[propext, Quot.sound]` only, zero `sorry`, zero Mathlib, labeled `Lean-Certified (Lean 4)`), or **`--certify-both`** to run both and assert 100% differential agreement (`Dual-Certified (Rust + Lean 4)`). Emits deterministic verdicts (`✓ BAKED` exit `0` for V3-certified L3 proofs, `◌ PROOFED` exit `0`/`2` for structurally clean runs outside Slices 1-4, `◐ PAR-BAKED` exit `0`/`2`, `◔ UNDERBAKED` exit `3`, `⚠ BURNT (WEAK)` exit `4`, `🔥 BURNT` exit `5`, `✗ RAW` exit `1`).
@@ -164,6 +160,7 @@ Runs the `Owl`-style fast info-flow pre-pass (`E_INFOFLOW_SECRET_LEAK`), Adequac
 | `--auto-resolve` | `--auto-resolve` | Auto-resolves constrained `stub` declarations at L0/L1/L2; rejected under `L3 --strict` with `E_L3_UNPINNED_AUTO_RESOLVE` so certified proofs always pin concrete primitives |
 | `--suggest-primitives` | `--suggest-primitives` | Prints ranked stdlib primitive recommendations for constrained `stub` declarations alongside the bake report |
 | `--strict` | `--strict` | Upgrades `◌ PROOFED` (uncertified), `◐ PAR-BAKED` (open `admit`s) and `W_BROKEN_PRIMITIVE` warnings to non-zero CI failures |
+| `--no-lean` | `--no-lean` | Disables all Stage 4 certification unless an explicit certification flag (`--certify-rust`, `--certify-lean`, or `--certify-both`) is given (fast uncertified mode, `◌ PROOFED`); conflicts with `--certify-lean`/`--certify-both`. Unlike `verify-artifact --no-lean`, this also skips pure-Rust `proofoven-certcheck` |
 | `--export-lean <dir>` | `--export-lean out_lean/` | Writes generated Lean 4 proof modules & `#print axioms` checks to disk for independent review |
 
 ```bash
@@ -182,7 +179,7 @@ oven bake hybrid_kem.oven --level L3 --cert-v2 --certify-both --emit-cert hybrid
 ### `oven verify-cert`: Standalone Certificate Verifier
 
 ```bash
-oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--rust | --lean | --both] [--json]
+oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--rust | --lean | --both] [--format json]
 ```
 
 Independently checks a canonical `ProofCertificateV3` (`schema_version: 3`), `ProofCertificateV2` (`schema_version: 2`), or `ProofCertificateV1` (`schema_version: 1`) JSON file with automatic schema-version and V3 `kind` detection. All schemas enforce strict RFC 8259 duplicate-key rejection and `deny_unknown_fields`.
@@ -203,7 +200,7 @@ For `schema_version: 3` certificates, `oven verify-cert` supports all four Spec 
 | `--both` | `--both` | Cross-check via both `proofoven-certcheck` and live Lean 4, asserting 1-to-1 agreement (`E_CERTCHECK_LEAN_DIVERGENCE` on mismatch) |
 | `--source <file.oven>` | `--source file.oven` | Re-parse and lower `<file.oven>` to verify `core_blake3` / `sim_blake3` (for V3) or `typed_ir_blake3` (for V1/V2), theorem/scheme name, assumptions, and claimed bound against the certificate (`E_CERT_SOURCE_MISMATCH`) |
 | `--lean-root <dir>` | `--lean-root lean/` | Override path to the `lean/` Lake workspace used by `--lean` or `--both` |
-| `--json` | `--json` | Emit deterministic machine-readable JSON verdict output |
+| `--format json` | `--format json` | Emit deterministic machine-readable JSON verdict output |
 
 ```bash
 # Dual-verify V3 certificates against their .oven sources across Slices 1-4
@@ -281,13 +278,10 @@ Compares two `.oven` specifications semantically, highlighting changed threat mo
 ### `oven bigo` (alias `oven complexity`) — Multi-Axis Big-$O$ Analyzer
 
 ```bash
-oven bigo <file.oven> \
-  [--target <fn|protocol>] \
-  [--axes all|time|depth|comm|rounds|queries|space|qubits] \
-  [--empirical] [--sweep <n=8..256>] [--latex]
+oven bigo <file.oven> [--empirical]
 ```
 
-Statically infers Big-$O$ / $\Theta$ bounds from `TypedIR`, optionally validates against empirical op-count sweeps (flagging `W_BIGO_MISMATCH`), and emits LaTeX complexity tables.
+Statically infers Big-$O$ / $\Theta$ bounds from `TypedIR` and, with `--empirical`, runs declared `bench` blocks to validate empirical op-count curves (flagging `W_BIGO_MISMATCH`).
 
 ---
 
@@ -296,17 +290,19 @@ Statically infers Big-$O$ / $\Theta$ bounds from `TypedIR`, optionally validates
 ```bash
 oven cook <file.oven> --to <latex|bin|lean|rust|ir> \
   [--entry <fn|protocol>] [--out <path>] \
-  [--style cryptocode|algorithm2e|algpseudocode|tikz] \
-  [--bib] [--overlay-trace <trace>] [--check] [--strict-camera-ready] \
-  [--verify] [--certify] [--verify-aeneas] [--release]
+  [--style cryptocode|algorithm2e|alg2e|algpseudocode|tikz] \
+  [--bib] [--check] [--strict-camera-ready] \
+  [--verify] [--certify] [--verify-aeneas]
 ```
 
 | Target | Deliverable Produced | Key Flags |
 | :--- | :--- | :--- |
-| **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (emits companion BibTeX `oven_refs.bib`), `--overlay-trace`, `--check` (CI drift gate), `--strict-camera-ready` |
-| **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout). Defaults to 256-bit `OsRng` OS entropy when `--seed` is omitted | `--entry <name>`, `--out <binary>`, `--release` |
+| **`--to latex`** *(alias: `oven latex`)* | Zero-drift Overleaf `.tex` fragments (`cryptocode`, `algorithm2e`, TikZ sequence/dataflow diagrams, PGFPlots/SVG charts, Lean-verified bound tables) stamped with `% proofoven-ir-blake3:` | `--style`, `--bib` (emits companion BibTeX `oven_refs.bib`), `--check` (CI drift gate), `--strict-camera-ready` |
+| **`--to bin`** | Standalone native CLI executable wrapping any `fn`, cipher, `zk_tx`, or `protocol` (reads inputs via CLI flags, stdin, or JSON; writes outputs/`PartyView` to stdout). Defaults to 256-bit `OsRng` OS entropy when `--seed` is omitted | `--entry <name>`, `--out <binary>` |
 | **`--to lean`** | Standalone Lean 4 `StatePkg` / `BitWordSem` / `VCVio` module | `--out <dir>`, `--verify` |
 | **`--to rust`** | **Tier-0 Certified Codegen (`--certify`):** emits safe `#![forbid(unsafe_code)]` (`no_std`-friendly) Rust plus a companion Lean 4 translation-validation certificate (`<stem>.cert.lean`) binding `.oven`, `TypedIR`, and generated Rust via BLAKE3 provenance and verified live with `lake env lean` (strict failure if `--verify` is set and Lean is unavailable). **Tier-2 External Audit (`--verify-aeneas`):** invokes `@pack/verify-rust` (`charon` -> `aeneas` -> Lean 4) to audit generated or external Rust crates | `--certify`, `--verify`, `--verify-aeneas`, `--out <path>` |
+
+Flags that do not apply to the selected `--to` target are rejected (for example `--style`/`--bib` require `latex`, `--entry` requires `bin`, `--certify`/`--verify-aeneas` require `rust`, and `--verify` requires `lean` or `rust --certify`).
 
 ```bash
 # Tier-0 Lean 4 certified Rust codegen (<stem>.rs + <stem>.cert.lean)
@@ -386,24 +382,24 @@ oven verify-artifact paper_artifact/ --strict --no-lean
 
 | Command | Synopsis | Purpose |
 | :--- | :--- | :--- |
-| **`oven test`** | `oven test [<file.oven>] [--tier pr\|nightly\|weekly] [--filter <glob>] [--seed <hex\|os>] [--junit <path>]` | Runs inline `test` & `property` blocks (with shrinking), NIST/RFC/Wycheproof KATs, differential checks, CST/LaTeX round-trips, and Tri-Spectrum suites |
-| **`oven bench`** | `oven bench [<file.oven>] [--workloads <list\|all>] [--compare <tools>] [--device auto\|cpu\|gpu] [--out <json>]` | Runs in-code `bench` blocks (`time`/`bigo`/`plot`) or cross-tool reproducible benchmark workloads |
+| **`oven test`** | `oven test [<file.oven>...] [--seed <hex\|os>]` | Runs inline `test` & `property` blocks (with shrinking) across the given files (defaults to `project.entry` in `ProofOven.kitchen`) |
+| **`oven bench`** | `oven bench [<file.oven>] [--device auto\|cpu\|gpu]` | Runs in-code `bench` blocks (`time`/`bigo`/`plot`) and reports ns/op plus empirical Big-O |
 | **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.kitchen` project |
 | **`oven lock`** | `oven lock [--out <path>] [--manifest <path>] [--profile <name>]` | Generates a deterministic `proofoven.lock` file with BLAKE3 workspace and `.oven` source digests (defaults to `<manifest_dir>/proofoven.lock`) |
-| **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card (`--emit lean` emits real `ProofOven.Kernel` Lean 4 modules via `proofoven-lean-bridge` with zero `by trivial` stubs) |
-| **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Syntax, type, linearity, constant-time, and adequacy check (full-file re-check on each run) |
-| **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |
-| **`oven resolve`** | `oven resolve [<file.oven>] [--emit-using] [--write] [--allow-legacy] [--json] [--quantum]` | Resolves property-directed L0 `stub` constraints to ranked concrete primitives or exact MUS diagnostics |
+| **`oven compile`** | `oven compile <file.oven> [--emit ir\|lean\|all] [--out <dir>] [--show-derived]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card (`--emit lean` emits real `ProofOven.Kernel` Lean 4 modules via `proofoven-lean-bridge` with zero `by trivial` stubs) |
+| **`oven check`** | `oven check <file.oven> [--watch] [--watch-cycles <N>]` | Syntax, type, linearity, constant-time, and adequacy check (full-file re-check on each run) |
+| **`oven fmt`** / **`lint`** | `oven fmt <file.oven...> [--check] [--write]` · `oven lint <file.oven> [--deny-warnings]` | Lossless whitespace/source formatter and crypto-specific static linter |
+| **`oven resolve`** | `oven resolve [<file.oven>] [--emit-using] [--write] [--allow-legacy] [--quantum] [--format json]` | Resolves property-directed L0 `stub` constraints to ranked concrete primitives or exact MUS diagnostics |
 | **`oven mutate`** | `oven mutate --suite soundness\|v2-soundness\|all [--require-kill-rate 100]` · `oven mutate --source <file.oven> [--require-kill-rate 100]` | Runs soundness mutation operators: built-in suites (`soundness`, `v2-soundness`, `all`) or `--source <file.oven>` source-level semantic mutation testing across all four V3 slices (Slice 1 ElGamal/DDH encryption and reduction mutations, Slice 2 PRF-MAC tag/verify/freshness-log/guessing-bound mutations, Slice 3 OTP and Shamir simulator isolation/leakage/corruption-coverage/mask mutations, and Slice 4 HybridPKE KEM/DEM functor and 2-step reduction mutations) against a V3 `✓ BAKED` specification |
-| **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 152/152 Rust <-> Lean rewrite soundness bijection |
+| **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/]` | Verifies Lean `#print axioms` hygiene and 152/152 Rust <-> Lean rewrite soundness bijection |
 | **`oven lsp`** | `oven lsp [--stdio]` | Built-in JSON-RPC 2.0 Language Server over stdio with full-document diagnostics, hover, dynamic `documentSymbol`, text-pattern `inlayHint`, `Bake Theorem` CodeLens, and code actions (see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven kernel`** | `oven kernel [<notebook.oven.md>] [--out <path>] [--install-jupyter [--kernelspec-dir <dir>]] [--stdio]` | Runs literate `.oven.md` notebooks (emitting executed Markdown with rendered cell outputs), installs the ProofOven Jupyter kernelspec (`--install-jupyter`), or serves a line-delimited JSON-RPC Jupyter bridge over `--stdio` |
 | **`oven studio`** | `oven studio [<file.oven>] [--check] [--port <port>]` | Launches the ProofOven Tauri 2 Studio desktop workbench (`--check` probes Studio workspace, `oven` binary, `bun`/`npm`, and Lean 4 readiness; see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven exotic-scorecard`** | `oven exotic-scorecard [--dir <path>]` | Evaluates the 24-protocol Exotic Completeness Matrix (`EX-01`..`EX-24`) on the 5-Axis 0–20 rubric |
-| **`oven verify-artifact`** | `oven verify-artifact <path> [--strict] [--certify-lean\|--certify-both\|--no-lean] [--emit-certs <dir>] [--out-badge <svg>] [--lean-root <dir>] [--seed <hex\|int>]` | Kernel-certified conference artifact verifier running inline tests/properties, shared Stage 4 certification, and strict soundness/axiom audits, emitting `ArtifactBadgeV1` receipts and SVG badges |
-| **`oven doctor`** | `oven doctor [--json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters, bundled permissive solvers, pure-Rust engines, optional `@pack/*` IPC packs, and disk cache health |
+| **`oven verify-artifact`** | `oven verify-artifact <path> [--strict] [--certify-lean\|--certify-both\|--no-lean] [--emit-certs <dir>] [--out-badge <svg>] [--lean-root <dir>] [--seed <hex\|int\|os>]` | Kernel-certified conference artifact verifier running inline tests/properties, shared Stage 4 certification, and strict soundness/axiom audits, emitting `ArtifactBadgeV1` receipts and SVG badges |
+| **`oven doctor`** | `oven doctor [--format json]` | Probes Rust/Lean 4 toolchains, prebuilt `.olean` cache, GPU adapters, bundled permissive solvers, pure-Rust engines, optional `@pack/*` IPC packs, and disk cache health |
 | **`oven pantry`** | `oven pantry install\|remove\|list\|update\|search\|audit\|vendor\|publish` | Unified package, dependency & optional Tier-2 pack manager; supports `oven pantry install @pack/* --mirror <PATH\|file://>` for offline/local mirrors (see [Pantry & Kitchen](pantry-and-kitchen.md)) |
-| **`oven workers`** | `oven workers status\|warmup\|recycle\|clean-cache` | Inspects and manages persistent warm Lean/SMT/solver pools and the content-addressed BLAKE3 disk cache |
+| **`oven workers`** | `oven workers [status\|list]` | Inspects in-process pure-Rust engines, external toolchains, and Tier 2 `@pack/*` workers |
 | **`oven completions`** | `oven completions bash\|zsh\|fish\|powershell` | Generates shell tab-completion scripts |
 
 ---
@@ -425,10 +421,804 @@ Exit codes are unchanged. The JSON `"verdict"` field on these commands is **depr
 
 - `--format rich|plain|json|sarif` — Output format (`rich` on interactive TTY, `plain` when piped)
 - `--color auto|always|never` — Respects `NO_COLOR` and `CLICOLOR_FORCE`
-- `-q` / `--quiet` and `-v` / `--verbose` (`-vv` for structured `tracing` telemetry)
-- `--cache-dir <path>` / `--no-cache` — Control L2 BLAKE3 disk cache
-- `--threads <N>` / `--timeout <secs>` — Hard thread and wall-clock caps
-- `--device auto|cpu|gpu` — Execution backend selection (`roast`/`sweep`/`bench`/`attack`/`cook`)
+- `-q` / `--quiet` and `-v` / `--verbose` — Reduce or expand diagnostic output
+- `--seed <hex|os>`, `--device auto|cpu|gpu`, `--manifest <path>`, and `--profile <name>` — Shared runtime/manifest overrides
+
+<!-- BEGIN GENERATED CLI REFERENCE (do not edit by hand; regenerate with PROOFOVEN_REGEN_CLI_DOCS=1 cargo test -p proofoven-cli --test cli_docs_parity_tests) -->
+## 8. Generated CLI Reference
+
+This section is generated directly from the clap command tree so command names, arguments, defaults, and flags cannot drift from the binary. Global flags are listed on every command for convenience.
+
+### Global Flags
+
+| Option | Description |
+| :--- | :--- |
+| `--color <COLOR>` | Color mode (strictly honors NO_COLOR environment variable) · default: `auto` · possible values: `auto`, `always`, `never` |
+| `--device <DEVICE>` | Execution backend hint (auto|cpu|gpu) |
+| `--format <FORMAT>` | Output format (defaults to rich) · default: `rich` · possible values: `rich`, `plain`, `json`, `sarif` |
+| `--manifest <MANIFEST>` | Override path to `ProofOven.kitchen` manifest |
+| `--profile <PROFILE>` | Apply `[profile.<name>]` overrides from `ProofOven.kitchen` |
+| `-q, --quiet` | Reduce non-essential output · possible values: `true`, `false` |
+| `--seed <SEED>` | RNG seed (decimal u64, 0x-prefixed hex, or `os`/`random` for 256-bit OS entropy) |
+| `-v, --verbose` | Print extra diagnostic/log details · possible values: `true`, `false` |
+
+### `oven attack`
+
+Run the L1 cryptanalysis & falsifier engine directly
+
+Aliases: `burn`
+
+```text
+Usage: attack [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file or `target.json` (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--certify-lrat` | Certify AES 4-round Wide Trail active S-box lower bound with LRAT UNSAT proof · possible values: `true`, `false` |
+| `--from-trace <FROM_TRACE>` | Extract concrete targets from a saved `.oventrace.jsonl` trace (v1/v2) |
+| `--param <KEY=VALUE>` | Override a Mode-B target parameter (`KEY=VALUE`), repeatable |
+| `--pillar <PILLAR>` | Cryptanalysis pillar (all|sym|nt|proto|equiv|reduction|zk|ros|bv) |
+| `--plugin <PLUGIN>` | Execute specific built-in or `.oven` `detector`/`attack_model` plugin(s) by ID (repeatable) |
+| `--select-key` | Deterministically select an eligible key from target candidates using policy + CRT/attack checks · possible values: `true`, `false` |
+| `--sym-mode <SYM_MODE>` | Pillar 6.4c symmetric engine mode (impossible|boomerang|rot-xor|division|all) |
+| `--target <TARGET>` | Mode-B concrete target: path to target JSON / `.oven` file, or a `.oven` symbol/scenario/S-box selector |
+| `--tui` | Launch interactive Ratatui attack heatmap & witness explorer · possible values: `true`, `false` |
+
+### `oven audit-axioms`
+
+Audit live Lean 4 `#print axioms` hygiene and 1-to-1 Rust <-> Lean rewrite rule bijection
+
+```text
+Usage: audit-axioms [OPTIONS]
+```
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--lean-root <LEAN_ROOT>` | Override path to `lean/` Lake workspace directory |
+
+### `oven bake`
+
+Run the flagship 5-stage security prover, falsifier & Lean 4 certifier pipeline
+
+```text
+Usage: bake [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--auto-resolve` | Auto-resolve constrained `stub` declarations at L0/L1/L2 (rejected at L3 --strict with E_L3_UNPINNED_AUTO_RESOLVE) · possible values: `true`, `false` |
+| `--cert-v2` | Use Phase 10 `ProofCertificateV2` (`schema_version = 2`, GameIr + pRHL kernel) for L3 certification and `--emit-cert` · possible values: `true`, `false` |
+| `--certify-both` | Run BOTH `proofoven-certcheck` AND live `lake env lean`, asserting 100% differential agreement; conflicts with --no-lean · possible values: `true`, `false` |
+| `--certify-lean` | Verify L3 certificates using live Lean 4 kernel (`lake env lean`); conflicts with --no-lean · possible values: `true`, `false` |
+| `--certify-rust` | Verify L3 certificates using pure-Rust `proofoven-certcheck` (default; sub-millisecond, no Lean required) · possible values: `true`, `false` |
+| `--emit-cert <EMIT_CERT>` | Emit canonical `ProofCertificateV1` (or `ProofCertificateV2` with `--cert-v2`) JSON certificate to this path |
+| `--export-lean <EXPORT_LEAN>` | Export emitted Lean 4 ProofCertificateV1 into this directory |
+| `--level <LEVEL>` | Target rigor level override (L0|L1|L2|L3) |
+| `--metric <METRIC>` | Concrete security metric (br-fixed|mw-workfactor) |
+| `--no-lean` | Skip all Stage 4 certification unless an explicit certification flag is given (fast uncertified mode; reports ◌ PROOFED). Unlike `verify-artifact --no-lean`, this disables pure-Rust certcheck too · possible values: `true`, `false` |
+| `--quantum` | Evaluate quantum / post-quantum bit security · possible values: `true`, `false` |
+| `--strict` | Exit with code 2 on PAR-BAKED (open admits) · possible values: `true`, `false` |
+| `--suggest-primitives` | Display ranked primitive suggestions for constrained `stub` declarations · possible values: `true`, `false` |
+| `--synthesize-sim` | Synthesize candidate UC/ideal-world simulator skeletons via CEGIS · possible values: `true`, `false` |
+| `--target-bits <TARGET_BITS>` | Target bit-security level (defaults to `security.target_bits` or 128) |
+
+### `oven bench`
+
+Run declared inline `bench` blocks
+
+```text
+Usage: bench [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+### `oven bigo`
+
+Analyze static (and optional empirical) asymptotic Big-O complexity
+
+Aliases: `complexity`
+
+```text
+Usage: bigo [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--empirical` | Also execute declared `bench` blocks for empirical data · possible values: `true`, `false` |
+
+### `oven check`
+
+Fast static syntax, type/effect, and Model Adequacy Gate check
+
+```text
+Usage: check [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--watch` | Watch file for modifications and re-check automatically · possible values: `true`, `false` |
+| `--watch-cycles <WATCH_CYCLES>` | Stop watching cleanly after N poll cycles |
+
+### `oven compile`
+
+Parse, lower, typecheck, and summarize a `.oven` file's TypedIR
+
+```text
+Usage: compile [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--emit <EMIT>` | Optional artifact emission (ir|lean|all) |
+| `--out <OUT>` | Output directory for emitted artifacts |
+| `--show-derived` | Print Tier C statically derived inverse function source · possible values: `true`, `false` |
+
+### `oven completions`
+
+Generate shell completions (bash, zsh, fish, powershell)
+
+```text
+Usage: completions <SHELL>
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<SHELL>` | Target shell · possible values: `bash`, `elvish`, `fish`, `powershell`, `zsh` |
+
+### `oven cook`
+
+Export synchronized publication artifacts (LaTeX, Lean, IR, native binary)
+
+```text
+Usage: cook [OPTIONS] --to <TO> [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--bib` | Include BibTeX references (`oven_refs.bib`) · possible values: `true`, `false` |
+| `--certify` | Emit Tier 0 translation-validation `<stem>.cert.lean` alongside `--to rust` · possible values: `true`, `false` |
+| `--check` | Verify provenance hash against existing generated `.tex` file · possible values: `true`, `false` |
+| `--entry <ENTRY>` | Entry function or protocol for `--to bin` |
+| `--out <OUT>` | Output directory (or executable file path for `--to bin`) |
+| `--strict-camera-ready` | Reject L0 drafts and open admits · possible values: `true`, `false` |
+| `--style <STYLE>` | LaTeX style (cryptocode|algorithm2e|alg2e|algpseudocode|tikz) |
+| `--to <TO>` | Export target (latex|lean|ir|rust|bin) |
+| `--verify` | Verify emitted Lean 4 certificate live with `lake env lean` · possible values: `true`, `false` |
+| `--verify-aeneas` | Verify generated Rust via Tier 2 `@pack/verify-rust` (`charon` + `aeneas`) · possible values: `true`, `false` |
+
+### `oven diff`
+
+Compute semantic cryptographic diff between two `.oven` specifications
+
+```text
+Usage: diff <V1> <V2>
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<V1>` | Baseline `.oven` file (v1) |
+| `<V2>` | Updated `.oven` file (v2) |
+
+### `oven doctor`
+
+Inspect ProofOven environment, project config, Lean kernel, CPU, GPU, and solvers
+
+```text
+Usage: doctor
+```
+
+### `oven estimate`
+
+Estimate concrete classical/quantum bit-security & tightness loss
+
+```text
+Usage: estimate [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--export-pgfplots <EXPORT_PGFPLOTS>` | Export the security curve plot as a publication-ready LaTeX PGFPlots `.tex` file |
+| `--export-svg <EXPORT_SVG>` | Export the security curve plot as a self-contained SVG file |
+| `--family <FAMILY>` | Estimate and plot a cryptographic family security curve directly (e.g. ml-kem, ml-dsa, slh-dsa, mceliece, mq, lpn) |
+| `--metric <METRIC>` | Concrete security metric (br-fixed|mw-workfactor) |
+| `--plot` | Render a terminal Unicode Braille bit-security curve plot · possible values: `true`, `false` |
+| `--quantum` | Evaluate quantum / post-quantum bit security · possible values: `true`, `false` |
+| `--scheme <SCHEME>` | Estimate a named PQC or classical scheme directly (e.g. ml-kem-768, ml-dsa-65, rsa-2048, p256) |
+| `--synthesize-params` | Synthesize recommended MLWE parameters for the target bit-security level · possible values: `true`, `false` |
+| `--target-bits <TARGET_BITS>` | Target bit-security level (defaults to `security.target_bits` or 128) |
+
+### `oven eval`
+
+Evaluate a single `.oven` expression (with optional loaded `.oven` file)
+
+```text
+Usage: eval [OPTIONS] <ARGS>...
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<ARGS>` | Either `<expr>` or `<file.oven> <expr>` |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--using <USING_OVERRIDES>` | Override concrete/stub binding (`NAME=IMPL`) |
+
+### `oven exotic-scorecard`
+
+Evaluate the 24-protocol Exotic Completeness Matrix (EX-01..EX-24) against the 5-Axis Rubric
+
+```text
+Usage: exotic-scorecard [OPTIONS]
+```
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--dir <DIR>` | Directory containing exotic `.oven` protocols (defaults to `tests/phase05`) |
+
+### `oven fmt`
+
+Losslessly format one or more `.oven` source files
+
+```text
+Usage: fmt [OPTIONS] <FILES>...
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<FILES>` | Paths to `.oven` source files |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--check` | Check formatting without modifying the file · possible values: `true`, `false` |
+| `--write` | Write formatted output back in place · possible values: `true`, `false` |
+
+### `oven init`
+
+Scaffold a new ProofOven project
+
+```text
+Usage: init [OPTIONS] <NAME>
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<NAME>` | Project name and directory |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--template <TEMPLATE>` | Starter template (protocol|cipher|pqc|zkp) · default: `protocol` |
+
+### `oven kernel`
+
+Run a literate `.oven.md` notebook, install a Jupyter kernelspec, or serve stdio JSON-RPC
+
+```text
+Usage: kernel [OPTIONS] [NOTEBOOK]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[NOTEBOOK]` | Path to literate `.oven.md` notebook |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--install-jupyter` | Install ProofOven Jupyter kernelspec (`kernel.json`) · possible values: `true`, `false` |
+| `--kernelspec-dir <KERNELSPEC_DIR>` | Target directory for `--install-jupyter` (defaults to `~/.local/share/jupyter/kernels/proofoven`) |
+| `--out <OUT>` | Write executed Markdown with rendered cell outputs to this path |
+| `--stdio` | Run line-delimited JSON-RPC Jupyter-bridge over stdio · possible values: `true`, `false` |
+
+### `oven latex`
+
+Shortcut for `oven cook <file> --to latex`
+
+```text
+Usage: latex [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--bib` | Include BibTeX references (`oven_refs.bib`) · possible values: `true`, `false` |
+| `--check` | Verify provenance hash against existing generated `.tex` file · possible values: `true`, `false` |
+| `--out <OUT>` | Output directory for exported files |
+| `--strict-camera-ready` | Reject L0 drafts and open admits · possible values: `true`, `false` |
+| `--style <STYLE>` | LaTeX style (cryptocode|algorithm2e|alg2e|algpseudocode|tikz) |
+
+### `oven lint`
+
+Run static type, adequacy, and Big-O lints
+
+```text
+Usage: lint [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--deny-warnings` | Treat warnings as errors · possible values: `true`, `false` |
+
+### `oven lock`
+
+Generate deterministic `proofoven.lock` with BLAKE3 workspace digests
+
+```text
+Usage: lock [OPTIONS]
+```
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--out <OUT>` | Override lockfile output path (defaults to `<manifest_dir>/proofoven.lock`) |
+
+### `oven lsp`
+
+Run the lightweight JSON-RPC 2.0 stdio LSP server
+
+```text
+Usage: lsp [OPTIONS]
+```
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--stdio <STDIO>` | Communicate over stdio (default; pass `--stdio=false` to request disabling, which is rejected because stdio is the only transport) · default: `true` · possible values: `true`, `false` |
+
+### `oven mutate`
+
+Run mandatory soundness mutation operators and verify kill rate
+
+```text
+Usage: mutate [OPTIONS]
+```
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--lean-root <LEAN_ROOT>` | Override path to `lean/` Lake workspace directory |
+| `--require-kill-rate <REQUIRE_KILL_RATE>` | Minimum required kill rate percentage (0.0–100.0) · default: `100` |
+| `--source <SOURCE>` | Run source-level cryptographic mutation operators against a `.oven` file (Spec 15 §2) |
+| `--suite <SUITE>` | Mutation suite name (soundness|v2-soundness|all) · default: `soundness` |
+
+### `oven pantry`
+
+Unified `.oven` package & Tier 2 `@pack/*` solver pack manager
+
+```text
+Usage: pantry <COMMAND>
+```
+
+#### `oven pantry audit`
+
+Verify `proofoven.lock` BLAKE3 digests, check for revoked/broken entries, and inspect license hygiene
+
+```text
+Usage: audit
+```
+
+#### `oven pantry install`
+
+Install a `.oven` package or Tier 2 `@pack/*` solver pack
+
+Aliases: `i`
+
+```text
+Usage: install [OPTIONS] <TARGET>
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<TARGET>` | Package name (e.g. `oven-aead`) or Tier 2 pack (e.g. `@pack/smt`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--mirror <MIRROR>` | Local mirror directory or file:// URL for offline `@pack/*` download & SHA-256 verification |
+| `--path <PATH>` | Local directory path containing `.oven` package sources |
+| `--version <VERSION>` | SecSemVer version constraint (e.g. `^0.2.0` or `0.1.0`) |
+
+#### `oven pantry list`
+
+List installed `.oven` dependencies, bundled Tier 1 engines, and Tier 2 `@pack/*` packs
+
+Aliases: `ls`
+
+```text
+Usage: list
+```
+
+#### `oven pantry publish`
+
+Validate `ProofOven.kitchen`, hash `.oven` sources with BLAKE3, and emit a signed-ready release receipt
+
+```text
+Usage: publish [OPTIONS]
+```
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--dry-run` | Validate and emit receipt without writing release files to disk · possible values: `true`, `false` |
+
+#### `oven pantry remove`
+
+Remove a `.oven` package or `@pack/*` from `ProofOven.kitchen` and `proofoven.lock`
+
+Aliases: `rm`
+
+```text
+Usage: remove <TARGET>
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<TARGET>` | Package name or `@pack/*` identifier to remove |
+
+#### `oven pantry search`
+
+Search built-in catalog of `.oven` packages, stdlib modules, assumptions, detectors, and packs
+
+```text
+Usage: search <QUERY>
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<QUERY>` | Case-insensitive search query |
+
+#### `oven pantry update`
+
+Refresh `proofoven.lock` hashes and versions within SecSemVer bounds
+
+Aliases: `up`
+
+```text
+Usage: update [TARGET]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[TARGET]` | Optional specific package or `@pack/*` to update (updates all if omitted) |
+
+#### `oven pantry vendor`
+
+Vendor local/path `.oven` dependencies and `proofoven.lock` snapshot for air-gapped builds
+
+```text
+Usage: vendor [OPTIONS]
+```
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--out <OUT>` | Output directory (defaults to `<manifest_dir>/.proofoven/pantry`) |
+
+### `oven repl`
+
+Launch interactive stateful ProofOven REPL
+
+```text
+Usage: repl [FILES]...
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILES]` | Optional initial `.oven` files to load |
+
+### `oven resolve`
+
+Resolve property-directed L0 `stub` declarations to ranked concrete primitives
+
+```text
+Usage: resolve [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--allow-legacy` | Include legacy/broken primitives in candidate pool (educational/cryptanalysis only) · possible values: `true`, `false` |
+| `--emit-using` | Emit ready-to-paste `--using Stub=Primitive` flags only · possible values: `true`, `false` |
+| `--quantum` | Enforce post-quantum (`QPT`) security across all stub queries · possible values: `true`, `false` |
+| `--write` | Materialize rank-#1 concrete primitive imports/bindings cleanly into the `.oven` file · possible values: `true`, `false` |
+
+### `oven roast`
+
+Execute a `.oven` file and display prints, logs, and PartyViews
+
+```text
+Usage: roast [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--auto-resolve` | Auto-resolve constrained `stub` declarations to top-ranked concrete primitives · possible values: `true`, `false` |
+| `--gen <GEN_OVERRIDE>` | Override input generator function |
+| `--input <INPUT_OVERRIDES>` | Override a party input (`Party.port=val`, repeatable) |
+| `--max-steps <MAX_STEPS>` | Optional VM/evaluator execution step cap (`0` = unlimited, default) |
+| `--random-inputs` | Randomize protocol inputs using seed · possible values: `true`, `false` |
+| `--redact-secrets` | Redact secret values in displayed output/traces · possible values: `true`, `false` |
+| `--save-trace <SAVE_TRACE>` | Save execution trace as JSONL |
+| `--scenario <SCENARIO>` | Filter execution to a named scenario |
+| `--using <USING_OVERRIDES>` | Override concrete/stub binding (`NAME=IMPL`) |
+
+### `oven studio`
+
+Launch or inspect the ProofOven Tauri 2 Studio desktop workbench
+
+```text
+Usage: studio [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Optional `.oven` file to open in Studio |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--check` | Probe Studio workspace, oven binary, bun/npm, and Lean 4 readiness · possible values: `true`, `false` |
+| `--port <PORT>` | Dev server port when launching Studio · default: `4173` |
+
+### `oven sweep`
+
+Run a parallel Rayon Monte Carlo sweep
+
+```text
+Usage: sweep [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--expr <EXPR>` | Optional expression to evaluate on each trial |
+| `--gen <GEN_OVERRIDE>` | Override input generator function |
+| `--input <INPUT_OVERRIDES>` | Override a party input (`Party.port=val`, repeatable) |
+| `--random-inputs` | Randomize protocol inputs using seed · possible values: `true`, `false` |
+| `--runs <RUNS>` | Number of seeded trials · default: `100` |
+
+### `oven test`
+
+Run inline `test` and `property` blocks across `.oven` files
+
+```text
+Usage: test [FILES]...
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILES]` | One or more `.oven` source files (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+### `oven trace`
+
+Execute a `.oven` file and display the chronological trace and PartyViews
+
+```text
+Usage: trace [OPTIONS] [FILE]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[FILE]` | Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`) |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--break-on <BREAK_ON>` | Highlight/filter trace events matching breakpoint (abort | oracle:<name> | nonce_reuse | round:<r>) |
+| `--into-primitives` | Emit step-by-step subcomponent traces for built-in SHA256 and AES128 calls · possible values: `true`, `false` |
+| `--save-trace <SAVE_TRACE>` | Save execution trace as JSONL |
+| `--tui` | Launch interactive ratatui Time-Travel Trace Debugger · possible values: `true`, `false` |
+| `--using <USING_OVERRIDES>` | Override concrete/stub binding (`NAME=IMPL`) |
+
+### `oven verify-artifact`
+
+Verify a `.oven` conference artifact end-to-end and emit an `ArtifactBadgeV1` receipt & SVG badge
+
+```text
+Usage: verify-artifact [OPTIONS] <PATH>
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<PATH>` | Path to a `.oven` file or project directory |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--cert-v2` | Use Phase 10 `ProofCertificateV2` (`schema_version = 2`, GameIr + pRHL kernel) for L3 certification · possible values: `true`, `false` |
+| `--certify-both` | Certify L3 theorems via BOTH `proofoven-certcheck` and live Lean 4 (differential parity); conflicts with --no-lean · possible values: `true`, `false` |
+| `--certify-lean` | Certify L3 theorems via live Lean 4 kernel (`lake env lean`); conflicts with --no-lean · possible values: `true`, `false` |
+| `--emit-certs <EMIT_CERTS>` | Emit canonical `ProofCertificateV1` (or `ProofCertificateV2` with `--cert-v2`) JSON certificates into this directory |
+| `--lean-root <LEAN_ROOT>` | Override path to `lean/` Lake workspace directory for `--strict`, `--certify-lean`, or `--certify-both` |
+| `--no-lean` | Skip Lean 4 invocation (uses pure-Rust `proofoven-certcheck` and pure-Rust mutant suite) · possible values: `true`, `false` |
+| `--out-badge <OUT_BADGE>` | Output path for an editorial SVG verification badge |
+| `--strict` | Enforce soundness mutation suite, Lean 4 axiom hygiene audit, and dual Rust+Lean certification · possible values: `true`, `false` |
+
+### `oven verify-cert`
+
+Verify a standalone canonical `ProofCertificateV1` or `ProofCertificateV2` JSON file (auto-detected; pure-Rust + optional live Lean 4 parity)
+
+```text
+Usage: verify-cert [OPTIONS] <CERT>
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `<CERT>` | Path to canonical `ProofCertificateV1` / `ProofCertificateV2` JSON file |
+
+**Options**
+
+| Option | Description |
+| :--- | :--- |
+| `--both` | Cross-check with BOTH `proofoven-certcheck` AND live `lake env lean` · possible values: `true`, `false` |
+| `--lean` | Verify using live Lean 4 kernel (`lake env lean`) · possible values: `true`, `false` |
+| `--lean-root <LEAN_ROOT>` | Override path to `lean/` Lake workspace directory |
+| `--rust` | Verify using pure-Rust `proofoven-certcheck` (default; sub-millisecond, no Lean required) · possible values: `true`, `false` |
+| `--source <SOURCE>` | Independently parse & lower `<FILE>` and enforce pre-checker header binding (`E_CERT_SOURCE_MISMATCH`) |
+
+### `oven workers`
+
+Inspect in-process pure-Rust engines, external toolchains, and Tier 2 `@pack/*` workers
+
+```text
+Usage: workers [ACTION]
+```
+
+**Arguments**
+
+| Argument | Description |
+| :--- | :--- |
+| `[ACTION]` | Action (default: status) · default: `status` |
+
+<!-- END GENERATED CLI REFERENCE -->
+---
 
 ## Further Reading
 

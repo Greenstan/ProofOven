@@ -8,10 +8,6 @@ license.workspace = true
 name = "oven"
 path = "src/main.rs"
 
-[[bin]]
-name = "proofoven"
-path = "src/bin/proofoven.rs"
-
 [dependencies]
 proofoven-syntax = { path = "../proofoven-syntax" }
 proofoven-ir = { path = "../proofoven-ir" }

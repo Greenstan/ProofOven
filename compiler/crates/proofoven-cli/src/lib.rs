@@ -4,6 +4,7 @@ pub mod artifact;
 pub mod audit;
 pub mod bake;
 pub mod bigo;
+pub mod cli_docs;
 pub mod common;
 pub mod compile;
 pub mod cook;
@@ -89,7 +90,7 @@ fn cli_styles() -> Styles {
     about = "ProofOven — Executable Cryptographic Specification, Falsification & Proof Workbench",
     long_about = None
 )]
-struct Cli {
+pub(crate) struct Cli {
     /// Output format (defaults to rich)
     #[arg(long, value_enum, default_value_t = FormatArg::Rich, global = true)]
     format: FormatArg,
@@ -132,7 +133,7 @@ enum Commands {
     Init {
         /// Project name and directory
         name: String,
-        /// Starter template (protocol|cipher|zkp)
+        /// Starter template (protocol|cipher|pqc|zkp)
         #[arg(long, default_value = "protocol")]
         template: String,
     },
@@ -172,10 +173,11 @@ enum Commands {
         #[arg(long)]
         watch_cycles: Option<usize>,
     },
-    /// Losslessly format a `.oven` source file
+    /// Losslessly format one or more `.oven` source files
     Fmt {
-        /// Path to `.oven` source file
-        file: PathBuf,
+        /// Paths to `.oven` source files
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
         /// Check formatting without modifying the file
         #[arg(long)]
         check: bool,
@@ -236,9 +238,6 @@ enum Commands {
         /// Include legacy/broken primitives in candidate pool (educational/cryptanalysis only)
         #[arg(long = "allow-legacy")]
         allow_legacy: bool,
-        /// Emit deterministic machine-readable JSON (byte-identical to `proofoven-wasm::resolve`)
-        #[arg(long)]
-        json: bool,
         /// Enforce post-quantum (`QPT`) security across all stub queries
         #[arg(long)]
         quantum: bool,
@@ -326,7 +325,7 @@ enum Commands {
         /// Export emitted Lean 4 ProofCertificateV1 into this directory
         #[arg(long)]
         export_lean: Option<PathBuf>,
-        /// Skip Stage 4 certificate verification (fast uncertified mode; reports ◌ PROOFED)
+        /// Skip all Stage 4 certification unless an explicit certification flag is given (fast uncertified mode; reports ◌ PROOFED). Unlike `verify-artifact --no-lean`, this disables pure-Rust certcheck too.
         #[arg(long)]
         no_lean: bool,
         /// Synthesize candidate UC/ideal-world simulator skeletons via CEGIS
@@ -341,11 +340,11 @@ enum Commands {
         /// Verify L3 certificates using pure-Rust `proofoven-certcheck` (default; sub-millisecond, no Lean required)
         #[arg(long = "certify-rust")]
         certify_rust: bool,
-        /// Verify L3 certificates using live Lean 4 kernel (`lake env lean`)
-        #[arg(long = "certify-lean")]
+        /// Verify L3 certificates using live Lean 4 kernel (`lake env lean`); conflicts with --no-lean
+        #[arg(long = "certify-lean", conflicts_with = "no_lean")]
         certify_lean: bool,
-        /// Run BOTH `proofoven-certcheck` AND live `lake env lean`, asserting 100% differential agreement
-        #[arg(long = "certify-both")]
+        /// Run BOTH `proofoven-certcheck` AND live `lake env lean`, asserting 100% differential agreement; conflicts with --no-lean
+        #[arg(long = "certify-both", conflicts_with = "no_lean")]
         certify_both: bool,
         /// Emit canonical `ProofCertificateV1` (or `ProofCertificateV2` with `--cert-v2`) JSON certificate to this path
         #[arg(long = "emit-cert")]
@@ -373,9 +372,6 @@ enum Commands {
         /// Cross-check with BOTH `proofoven-certcheck` AND live `lake env lean`
         #[arg(long)]
         both: bool,
-        /// Emit deterministic machine-readable JSON output
-        #[arg(long)]
-        json: bool,
     },
     /// Estimate concrete classical/quantum bit-security & tightness loss
     Estimate {
@@ -420,9 +416,9 @@ enum Commands {
         /// Pillar 6.4c symmetric engine mode (impossible|boomerang|rot-xor|division|all)
         #[arg(long = "sym-mode")]
         sym_mode: Option<String>,
-        /// Execute a specific built-in or `.oven` `detector`/`attack_model` plugin by ID
-        #[arg(long)]
-        plugin: Option<String>,
+        /// Execute specific built-in or `.oven` `detector`/`attack_model` plugin(s) by ID (repeatable)
+        #[arg(long = "plugin")]
+        plugin: Vec<String>,
         /// Certify AES 4-round Wide Trail active S-box lower bound with LRAT UNSAT proof
         #[arg(long = "certify-lrat")]
         certify_lrat: bool,
@@ -482,7 +478,7 @@ enum Commands {
         /// Verify generated Rust via Tier 2 `@pack/verify-rust` (`charon` + `aeneas`)
         #[arg(long = "verify-aeneas")]
         verify_aeneas: bool,
-        /// LaTeX style (cryptocode|algorithm2e|tikz)
+        /// LaTeX style (cryptocode|algorithm2e|alg2e|algpseudocode|tikz)
         #[arg(long)]
         style: Option<String>,
         /// Include BibTeX references (`oven_refs.bib`)
@@ -502,7 +498,7 @@ enum Commands {
     Latex {
         /// Path to `.oven` source file (defaults to `project.entry` in `ProofOven.kitchen`)
         file: Option<PathBuf>,
-        /// LaTeX style (cryptocode|algorithm2e|tikz)
+        /// LaTeX style (cryptocode|algorithm2e|alg2e|algpseudocode|tikz)
         #[arg(long)]
         style: Option<String>,
         /// Include BibTeX references (`oven_refs.bib`)
@@ -534,8 +530,7 @@ enum Commands {
     },
     /// Run inline `test` and `property` blocks across `.oven` files
     Test {
-        /// One or more `.oven` source files
-        #[arg(required = true)]
+        /// One or more `.oven` source files (defaults to `project.entry` in `ProofOven.kitchen`)
         files: Vec<PathBuf>,
     },
     /// Inspect ProofOven environment, project config, Lean kernel, CPU, GPU, and solvers
@@ -553,8 +548,14 @@ enum Commands {
     },
     /// Run the lightweight JSON-RPC 2.0 stdio LSP server
     Lsp {
-        /// Communicate over stdio (default)
-        #[arg(long, default_value_t = true)]
+        /// Communicate over stdio (default; pass `--stdio=false` to request disabling, which is rejected because stdio is the only transport)
+        #[arg(
+            long,
+            default_value_t = true,
+            action = clap::ArgAction::Set,
+            num_args = 0..=1,
+            default_missing_value = "true"
+        )]
         stdio: bool,
     },
     /// Run a literate `.oven.md` notebook, install a Jupyter kernelspec, or serve stdio JSON-RPC
@@ -604,11 +605,11 @@ enum Commands {
         /// Override path to `lean/` Lake workspace directory for `--strict`, `--certify-lean`, or `--certify-both`
         #[arg(long)]
         lean_root: Option<PathBuf>,
-        /// Certify L3 theorems via live Lean 4 kernel (`lake env lean`)
-        #[arg(long = "certify-lean")]
+        /// Certify L3 theorems via live Lean 4 kernel (`lake env lean`); conflicts with --no-lean
+        #[arg(long = "certify-lean", conflicts_with = "no_lean")]
         certify_lean: bool,
-        /// Certify L3 theorems via BOTH `proofoven-certcheck` and live Lean 4 (differential parity)
-        #[arg(long = "certify-both")]
+        /// Certify L3 theorems via BOTH `proofoven-certcheck` and live Lean 4 (differential parity); conflicts with --no-lean
+        #[arg(long = "certify-both", conflicts_with = "no_lean")]
         certify_both: bool,
         /// Skip Lean 4 invocation (uses pure-Rust `proofoven-certcheck` and pure-Rust mutant suite)
         #[arg(long = "no-lean")]
@@ -729,7 +730,7 @@ where
                 compile::cmd_check(&path, &cfg)
             }
         }
-        Commands::Fmt { file, check, write } => compile::cmd_fmt(&file, check, write, &cfg),
+        Commands::Fmt { files, check, write } => compile::cmd_fmt(&files, check, write, &cfg),
         Commands::Lint {
             file,
             deny_warnings,
@@ -782,7 +783,6 @@ where
             emit_using,
             write,
             allow_legacy,
-            json,
             quantum,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
@@ -794,7 +794,6 @@ where
                 emit_using,
                 write,
                 allow_legacy,
-                json,
                 quantum || resolved.quantum,
                 &cfg,
             )
@@ -923,7 +922,6 @@ where
             rust,
             lean,
             both,
-            json,
         } => bake::cmd_verify_cert(
             &cert,
             source.as_deref(),
@@ -931,7 +929,6 @@ where
             rust,
             lean,
             both,
-            json,
             &cfg,
         ),
         Commands::Estimate {
@@ -1024,6 +1021,7 @@ where
                 || target.is_some()
                 || from_trace.is_some()
                 || select_key
+                || !plugin.is_empty()
                 || positional_is_concrete_file
                 || pillar.as_deref().is_some_and(|p| {
                     matches!(
@@ -1043,7 +1041,7 @@ where
                 resolved_path.as_deref(),
                 pillar.as_deref(),
                 sym_mode.as_deref(),
-                plugin.as_deref(),
+                &plugin,
                 certify_lrat,
                 tui,
                 target.as_deref(),
@@ -1087,6 +1085,20 @@ where
             check,
             strict_camera_ready,
         } => {
+            if let Err(msg) = cook::validate_cook_options(
+                &to,
+                entry.is_some(),
+                verify,
+                certify,
+                verify_aeneas,
+                style.is_some(),
+                bib,
+                check,
+                strict_camera_ready,
+            ) {
+                common::emit_io_error("cook", &msg, &cfg);
+                return 1;
+            }
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
                 Err(code) => return code,
@@ -1159,7 +1171,17 @@ where
             };
             roast::cmd_bench(&path, device, seed, resolved, manifest_dir, &cfg)
         }
-        Commands::Test { files } => roast::cmd_test(&files, seed, device, resolved, manifest_dir, &cfg),
+        Commands::Test { files } => {
+            let files = if files.is_empty() {
+                match resolve_file_or_err(None, loaded_kitchen.as_ref(), &cfg) {
+                    Ok(p) => vec![p],
+                    Err(code) => return code,
+                }
+            } else {
+                files
+            };
+            roast::cmd_test(&files, seed, device, resolved, manifest_dir, &cfg)
+        }
         Commands::Doctor => doctor::cmd_doctor(&cfg),
         Commands::Workers { action } => workers::cmd_workers(&action, &cfg),
         Commands::Completions { shell } => {
@@ -1215,6 +1237,11 @@ where
             artifact::cmd_verify_artifact(&path, &verify_opts, &cfg)
         }
     }
+}
+
+/// Render the clap-generated CLI reference section embedded in `docs/cli/commands.md`.
+pub fn cli_reference_markdown() -> String {
+    cli_docs::render_cli_reference_markdown(&Cli::command())
 }
 
 pub fn run_cli() {

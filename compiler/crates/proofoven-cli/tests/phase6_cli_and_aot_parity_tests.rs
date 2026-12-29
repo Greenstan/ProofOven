@@ -343,7 +343,7 @@ stub PqKem : KEM:
     let pos_path = dir.join("positive.oven");
     fs::write(&pos_path, pos_src).expect("write positive.oven");
 
-    let res_out = run_oven(&["resolve", pos_path.to_str().unwrap(), "--json"]);
+    let res_out = run_oven(&["resolve", pos_path.to_str().unwrap(), "--format", "json"]);
     assert_eq!(
         res_out.status.code(),
         Some(0),
@@ -422,7 +422,7 @@ stub BadDetEnc:
 "#;
     let imp_path = dir.join("impossible.oven");
     fs::write(&imp_path, imp_src).expect("write impossible.oven");
-    let imp_out = run_oven(&["resolve", imp_path.to_str().unwrap(), "--json"]);
+    let imp_out = run_oven(&["resolve", imp_path.to_str().unwrap(), "--format", "json"]);
     assert_ne!(imp_out.status.code(), Some(0));
     let imp_json: serde_json::Value = serde_json::from_slice(&imp_out.stdout).expect("parse json");
     assert_eq!(imp_json["ok"], false);
@@ -440,7 +440,7 @@ stub PqHomEnc:
 "#;
     let mus_path = dir.join("mus.oven");
     fs::write(&mus_path, mus_src).expect("write mus.oven");
-    let mus_out = run_oven(&["resolve", mus_path.to_str().unwrap(), "--json"]);
+    let mus_out = run_oven(&["resolve", mus_path.to_str().unwrap(), "--format", "json"]);
     assert_ne!(mus_out.status.code(), Some(0));
     let mus_json: serde_json::Value = serde_json::from_slice(&mus_out.stdout).expect("parse json");
     assert_eq!(mus_json["ok"], false);
@@ -471,7 +471,7 @@ stub PqHomEnc:
     ] {
         let fpath = dir.join(format!("parity_{label}.oven"));
         fs::write(&fpath, src).expect("write parity .oven");
-        let mut args = vec!["resolve", fpath.to_str().unwrap(), "--json"];
+        let mut args = vec!["resolve", fpath.to_str().unwrap(), "--format", "json"];
         if allow_legacy {
             args.push("--allow-legacy");
         }
@@ -483,7 +483,7 @@ stub PqHomEnc:
         let wasm_json_str = proofoven_wasm::resolve(src, allow_legacy, quantum);
         assert_eq!(
             cli_json_str, wasm_json_str,
-            "CLI `oven resolve --json` vs `proofoven_wasm::resolve` mismatch on `{label}`"
+            "CLI `oven resolve --format json` vs `proofoven_wasm::resolve` mismatch on `{label}`"
         );
     }
 
@@ -507,7 +507,7 @@ stub Channel : AEAD:
 "#;
     let pos_path = dir.join("law_pos.oven");
     fs::write(&pos_path, pos_law_src).expect("write law_pos.oven");
-    let pos_out = run_oven(&["resolve", pos_path.to_str().unwrap(), "--json"]);
+    let pos_out = run_oven(&["resolve", pos_path.to_str().unwrap(), "--format", "json"]);
     assert_eq!(
         pos_out.status.code(),
         Some(0),
@@ -549,7 +549,7 @@ stub BadHash : Hash:
 "#;
     let neg_path = dir.join("law_neg.oven");
     fs::write(&neg_path, neg_law_src).expect("write law_neg.oven");
-    let neg_out = run_oven(&["resolve", neg_path.to_str().unwrap(), "--json"]);
+    let neg_out = run_oven(&["resolve", neg_path.to_str().unwrap(), "--format", "json"]);
     assert_ne!(neg_out.status.code(), Some(0));
     let neg_json: serde_json::Value = serde_json::from_slice(&neg_out.stdout).expect("parse json");
     assert_eq!(neg_json["ok"], false);

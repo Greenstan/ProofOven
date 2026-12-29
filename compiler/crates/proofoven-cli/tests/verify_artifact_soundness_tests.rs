@@ -715,7 +715,7 @@ fn gate2_adversarial_anti_forgery_and_tier_inflation() {
             tampered_file.to_str().unwrap(),
             "--source",
             clean_path.to_str().unwrap(),
-            "--json",
+            "--format", "json",
         ],
     );
     assert_ne!(vc_code, 0, "tampered cert MUST be rejected: {vc_json}");
@@ -765,7 +765,7 @@ fn gate3_offline_reverification_roundtrip() {
             "--source",
             single_path.to_str().unwrap(),
             "--both",
-            "--json",
+            "--format", "json",
         ],
     );
     assert_eq!(vc_code, 0, "verify-cert --both failed: {vc_json}");
@@ -803,7 +803,7 @@ fn gate3_offline_reverification_roundtrip() {
             "--source",
             multi_path.to_str().unwrap(),
             "--both",
-            "--json",
+            "--format", "json",
         ],
     );
     assert_eq!(mvc_code, 0, "multi verify-cert --both failed: {mvc_json}");
@@ -823,7 +823,7 @@ fn gate3_offline_reverification_roundtrip() {
             single_cert.to_str().unwrap(),
             "--source",
             flipped_path.to_str().unwrap(),
-            "--json",
+            "--format", "json",
         ],
     );
     assert_ne!(flip_vc_code, 0, "flipped source MUST trigger mismatch");

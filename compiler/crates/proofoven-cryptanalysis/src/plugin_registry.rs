@@ -194,7 +194,7 @@ impl DetectorRegistry {
         self.load_oven_plugins_checked(source).0
     }
 
-    /// Execute registered strategies filtered optionally by `pillar` and/or `plugin_id`,
+    /// Execute registered strategies filtered optionally by `pillar` and/or a single `plugin_id`,
     /// returning all findings, executed strategy IDs, and an `EpistemicHorizonReceipt`.
     pub fn run_filtered(
         &self,
@@ -202,6 +202,20 @@ impl DetectorRegistry {
         ir: &TypedIr,
         pillar: Option<&str>,
         plugin_id: Option<&str>,
+    ) -> PluginAuditReport {
+        let ids: Vec<String> = plugin_id.map(|s| vec![s.to_string()]).unwrap_or_default();
+        self.run_filtered_many(source, ir, pillar, &ids)
+    }
+
+    /// Execute registered strategies filtered optionally by `pillar` and/or a repeatable list
+    /// of `plugin_ids`, returning all findings, executed strategy IDs, and an
+    /// `EpistemicHorizonReceipt`.
+    pub fn run_filtered_many(
+        &self,
+        source: &SourceFile,
+        ir: &TypedIr,
+        pillar: Option<&str>,
+        plugin_ids: &[String],
     ) -> PluginAuditReport {
         let mut findings = Vec::new();
         let mut executed_strategies = Vec::new();
@@ -217,10 +231,12 @@ impl DetectorRegistry {
                     continue;
                 }
             }
-            if let Some(id) = plugin_id {
-                if !strategy.id().eq_ignore_ascii_case(id) {
-                    continue;
-                }
+            if !plugin_ids.is_empty()
+                && !plugin_ids
+                    .iter()
+                    .any(|id| strategy.id().eq_ignore_ascii_case(id))
+            {
+                continue;
             }
             executed_strategies.push(strategy.id().to_string());
             searched_attacks.push(format!(
@@ -242,10 +258,15 @@ impl DetectorRegistry {
             NO_ATTACK_VERDICT_LABEL.to_string()
         };
 
+        let plugin_desc = if plugin_ids.is_empty() {
+            "*".to_string()
+        } else {
+            plugin_ids.join(",")
+        };
         let filter_desc = format!(
             "pillar={}, plugin_id={}",
             pillar.unwrap_or("*"),
-            plugin_id.unwrap_or("*")
+            plugin_desc
         );
         let cipher_count = ir.bitword_items.len() + ir.alglatq_items.len();
         let horizon_bounds = format!(

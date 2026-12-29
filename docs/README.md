@@ -74,7 +74,7 @@ cd ProofOven
 cargo install --path compiler/crates/proofoven-cli --locked
 ```
 
-This installs both the `oven` and `proofoven` binaries into `~/.cargo/bin`. Verify your installation:
+This installs the canonical `oven` binary into `~/.cargo/bin`. If you want the historical `proofoven` command name, add a symlink alias (`ln -s "$(command -v oven)" ~/.cargo/bin/proofoven`). Verify your installation:
 
 ```bash
 oven --help

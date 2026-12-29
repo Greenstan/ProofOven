@@ -290,14 +290,12 @@
         "warning_codes": []
       },
       "tests/audit/audit-1/nested_tup.oven": {
-        "error_codes": [
-          "E_SYN_UNEXPECTED_TOKEN"
-        ],
-        "exit_code": 1,
-        "ok": false,
-        "parse_error_count": 1,
-        "status": "fail",
-        "verdict": "Raw",
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
         "warning_codes": []
       },
       "tests/audit/audit-1/no_by.oven": {

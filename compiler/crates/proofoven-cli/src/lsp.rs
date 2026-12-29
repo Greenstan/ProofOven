@@ -2434,7 +2434,11 @@ impl LspState {
     }
 }
 
-pub fn cmd_lsp(_stdio: bool) -> i32 {
+pub fn cmd_lsp(stdio: bool) -> i32 {
+    if !stdio {
+        eprintln!("oven lsp: only stdio transport is supported (`--stdio=false` / `--no-stdio` is unavailable)");
+        return 1;
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = io::BufReader::new(stdin.lock());

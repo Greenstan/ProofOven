@@ -67,7 +67,6 @@ pub enum TokenKind {
     NotEq,       // != or ≠
     DotDotEq,    // ..=
     DotDot,      // ..
-    CaretCaret,  // ^^
     SeqComp,     // @> or ∘
     PipeGt,      // |>
     PlusEq,      // +=
@@ -169,7 +168,6 @@ impl TokenKind {
             TokenKind::NotEq => "'!='",
             TokenKind::DotDotEq => "'..='",
             TokenKind::DotDot => "'..'",
-            TokenKind::CaretCaret => "'^^'",
             TokenKind::SeqComp => "'@>'",
             TokenKind::PipeGt => "'|>'",
             TokenKind::PlusEq => "'+='",
@@ -543,6 +541,7 @@ impl<'a> Lexer<'a> {
         self.col += 1;
         let mut value = String::new();
         let mut closed = false;
+        let mut raw_newline_reported = false;
 
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
@@ -640,19 +639,24 @@ impl<'a> Lexer<'a> {
                         }
                     }
                 }
-                b'\r' => {
-                    value.push('\r');
-                    self.pos += 1;
-                    if self.bytes.get(self.pos) == Some(&b'\n') {
-                        value.push('\n');
+                b'\r' | b'\n' => {
+                    if !raw_newline_reported {
+                        self.errors.push(ParseError {
+                            code: "E_SYN_INVALID_LITERAL".to_string(),
+                            message: "raw newline is not allowed in string literals".to_string(),
+                            span: Span::new(start, self.pos, start_line, start_col),
+                            hint: Some("use the escape sequence '\\n' instead".to_string()),
+                        });
+                        raw_newline_reported = true;
+                    }
+                    if b == b'\r' {
+                        self.pos += 1;
+                        if self.bytes.get(self.pos) == Some(&b'\n') {
+                            self.pos += 1;
+                        }
+                    } else {
                         self.pos += 1;
                     }
-                    self.line += 1;
-                    self.col = 1;
-                }
-                b'\n' => {
-                    value.push('\n');
-                    self.pos += 1;
                     self.line += 1;
                     self.col = 1;
                 }
@@ -897,25 +901,31 @@ impl<'a> Lexer<'a> {
         let int_end = self.pos;
         let mut has_trailing_underscore = self.src[start..int_end].ends_with('_');
 
+        let prev_is_dot = matches!(
+            self.tokens.last().map(|t| &t.kind),
+            Some(TokenKind::Dot)
+        );
         let mut is_float = false;
-        if self.bytes.get(self.pos) == Some(&b'.')
-            && self
-                .peek_byte(1)
-                .map(|b| b.is_ascii_digit())
-                .unwrap_or(false)
-        {
-            is_float = true;
-            self.pos += 1;
-            self.col += 1;
-            let fstart = self.pos;
-            while self.pos < self.bytes.len()
-                && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'_')
-            {
+        if !prev_is_dot && self.bytes.get(self.pos) == Some(&b'.') {
+            let next1 = self.peek_byte(1);
+            let is_decimal_digits = next1.is_some_and(|b| b.is_ascii_digit());
+            let is_bare_dot_float = next1
+                .map(|b| b != b'.' && !b.is_ascii_alphabetic() && b != b'_')
+                .unwrap_or(true);
+            if is_decimal_digits || is_bare_dot_float {
+                is_float = true;
                 self.pos += 1;
                 self.col += 1;
-            }
-            if self.src[fstart..self.pos].ends_with('_') {
-                has_trailing_underscore = true;
+                let fstart = self.pos;
+                while self.pos < self.bytes.len()
+                    && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'_')
+                {
+                    self.pos += 1;
+                    self.col += 1;
+                }
+                if self.src[fstart..self.pos].ends_with('_') {
+                    has_trailing_underscore = true;
+                }
             }
         }
 
@@ -964,9 +974,15 @@ impl<'a> Lexer<'a> {
             .collect();
         if is_float {
             match cleaned.parse::<f64>() {
-                Ok(value) => self
+                Ok(value) if value.is_finite() => self
                     .tokens
                     .push(Token::new(TokenKind::Float { raw: cleaned, value }, span)),
+                Ok(_) => self.errors.push(ParseError {
+                    code: "E_SYN_INVALID_LITERAL".to_string(),
+                    message: format!("float literal '{cleaned}' is out of range"),
+                    span,
+                    hint: Some("use a finite float literal".to_string()),
+                }),
                 Err(_) => self.errors.push(ParseError {
                     code: "E_SYN_INVALID_LITERAL".to_string(),
                     message: format!("invalid float literal '{cleaned}'"),
@@ -1576,6 +1592,87 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let line = self.line;
         let col = self.col;
+        let prev_ends_expr = matches!(
+            self.tokens.last().map(|t| &t.kind),
+            Some(
+                TokenKind::Ident(_)
+                    | TokenKind::Int { .. }
+                    | TokenKind::Float { .. }
+                    | TokenKind::Str(_)
+                    | TokenKind::HexBytes(_)
+                    | TokenKind::True
+                    | TokenKind::False
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::RBrace
+                    | TokenKind::Forall
+                    | TokenKind::Exists
+            )
+        );
+        if !prev_ends_expr && self.peek_byte(1).is_some_and(|b| b.is_ascii_digit()) {
+            self.advance_n(1); // leading '.'
+            let fstart = self.pos;
+            while self.pos < self.bytes.len()
+                && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'_')
+            {
+                self.pos += 1;
+                self.col += 1;
+            }
+            let frac = &self.src[fstart..self.pos];
+            if frac.ends_with('_') {
+                self.errors.push(ParseError {
+                    code: "E_SYN_INVALID_LITERAL".to_string(),
+                    message: format!("trailing '_' is not allowed in numeric literal '.{frac}'"),
+                    span: Span::new(start, self.pos, line, col),
+                    hint: Some("remove the trailing underscore".to_string()),
+                });
+                return;
+            }
+            if matches!(self.bytes.get(self.pos), Some(b'e') | Some(b'E')) {
+                let next1 = self.peek_byte(1);
+                let next2 = self.peek_byte(2);
+                let has_exp = next1.is_some_and(|b| b.is_ascii_digit())
+                    || (matches!(next1, Some(b'+') | Some(b'-'))
+                        && next2.is_some_and(|b| b.is_ascii_digit()));
+                if has_exp {
+                    self.pos += 1;
+                    self.col += 1;
+                    if matches!(self.bytes.get(self.pos), Some(b'+') | Some(b'-')) {
+                        self.pos += 1;
+                        self.col += 1;
+                    }
+                    while self.pos < self.bytes.len()
+                        && (self.bytes[self.pos].is_ascii_digit()
+                            || self.bytes[self.pos] == b'_')
+                    {
+                        self.pos += 1;
+                        self.col += 1;
+                    }
+                }
+            }
+            let raw = &self.src[start..self.pos];
+            let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
+            let normalized = format!("0{cleaned}");
+            let span = Span::new(start, self.pos, line, col);
+            match normalized.parse::<f64>() {
+                Ok(value) if value.is_finite() => self
+                    .tokens
+                    .push(Token::new(TokenKind::Float { raw: cleaned, value }, span)),
+                Ok(_) => self.errors.push(ParseError {
+                    code: "E_SYN_INVALID_LITERAL".to_string(),
+                    message: format!("float literal '{raw}' is out of range"),
+                    span,
+                    hint: Some("use a finite float literal".to_string()),
+                }),
+                Err(_) => self.errors.push(ParseError {
+                    code: "E_SYN_INVALID_LITERAL".to_string(),
+                    message: format!("invalid float literal '{raw}'"),
+                    span,
+                    hint: None,
+                }),
+            }
+            return;
+        }
         match (self.peek_byte(1), self.peek_byte(2)) {
             (Some(b'.'), Some(b'=')) => {
                 self.advance_n(3);
@@ -1601,17 +1698,9 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let line = self.line;
         let col = self.col;
-        if self.peek_byte(1) == Some(b'^') {
-            self.advance_n(2);
-            self.tokens.push(Token::new(
-                TokenKind::CaretCaret,
-                Span::new(start, self.pos, line, col),
-            ));
-        } else {
-            self.advance_n(1);
-            self.tokens
-                .push(Token::new(TokenKind::Caret, Span::new(start, self.pos, line, col)));
-        }
+        self.advance_n(1);
+        self.tokens
+            .push(Token::new(TokenKind::Caret, Span::new(start, self.pos, line, col)));
     }
 
     fn lex_at(&mut self) {

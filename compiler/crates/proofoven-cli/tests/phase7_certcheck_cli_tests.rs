@@ -2,7 +2,7 @@
 //! - `oven bake --certify-rust` (sub-millisecond, zero Lean required)
 //! - `oven bake --certify-both` (1-to-1 differential parity between Rust and live Lean 4)
 //! - `oven bake --emit-cert <path.json>`
-//! - `oven verify-cert <cert.json> [--both] [--json]` (positive, tampered, and malformed JSON)
+//! - `oven verify-cert <cert.json> [--both] [--format json]` (positive, tampered, and malformed JSON)
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -161,8 +161,8 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     assert_eq!(diffs[0]["agreed"], true);
     assert!(cert_path.is_file(), "emitted cert JSON must exist on disk");
 
-    // 2) `oven verify-cert <cert.json> --json` (pure-Rust)
-    let v_rust = run_oven(&["verify-cert", cert_str, "--json"]);
+    // 2) `oven verify-cert <cert.json> --format json` (pure-Rust)
+    let v_rust = run_oven(&["verify-cert", cert_str, "--format", "json"]);
     assert_eq!(
         v_rust.status.code(),
         Some(0),
@@ -175,8 +175,8 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     assert_eq!(vj["both"], false);
     assert!(vj["cert_blake3"].as_str().unwrap().len() == 64);
 
-    // 3) `oven verify-cert <cert.json> --both --json` (pure-Rust + live Lean 4 parity)
-    let v_both = run_oven(&["verify-cert", cert_str, "--both", "--json"]);
+    // 3) `oven verify-cert <cert.json> --both --format json` (pure-Rust + live Lean 4 parity)
+    let v_both = run_oven(&["verify-cert", cert_str, "--both", "--format", "json"]);
     assert_eq!(
         v_both.status.code(),
         Some(0),
@@ -203,16 +203,16 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     std::fs::write(&tampered_path, serde_json::to_string_pretty(&cert).unwrap()).unwrap();
     let tampered_str = tampered_path.to_str().unwrap();
 
-    // 4a) `oven verify-cert <tampered.json> --json` MUST reject with exit code 1
-    let t_rust = run_oven(&["verify-cert", tampered_str, "--json"]);
+    // 4a) `oven verify-cert <tampered.json> --format json` MUST reject with exit code 1
+    let t_rust = run_oven(&["verify-cert", tampered_str, "--format", "json"]);
     assert_ne!(t_rust.status.code(), Some(0));
     let trj = parse_json(&t_rust);
     assert_eq!(trj["ok"], false);
     assert_eq!(trj["accepted"], false);
     assert_eq!(trj["diagnostic_code"], "E_CERT_FORBIDDEN_AXIOM");
 
-    // 4b) `oven verify-cert <tampered.json> --both --json` MUST reject in BOTH with 100% parity!
-    let t_both = run_oven(&["verify-cert", tampered_str, "--both", "--json"]);
+    // 4b) `oven verify-cert <tampered.json> --both --format json` MUST reject in BOTH with 100% parity!
+    let t_both = run_oven(&["verify-cert", tampered_str, "--both", "--format", "json"]);
     assert_ne!(t_both.status.code(), Some(0));
     let tbj = parse_json(&t_both);
     assert_eq!(tbj["ok"], false);
@@ -225,7 +225,7 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     // 5) Malformed JSON MUST be rejected cleanly with `E_CERT_MALFORMED_JSON`
     let malformed_path = dir.join("malformed.cert.json");
     std::fs::write(&malformed_path, "{broken json").unwrap();
-    let mal = run_oven(&["verify-cert", malformed_path.to_str().unwrap(), "--json"]);
+    let mal = run_oven(&["verify-cert", malformed_path.to_str().unwrap(), "--format", "json"]);
     assert_ne!(mal.status.code(), Some(0));
     let mj = parse_json(&mal);
     assert_eq!(mj["ok"], false);
@@ -260,7 +260,7 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
     );
 
     // 2) Matching `.oven` + `.json` MUST PASS (both pure-Rust and `--both`)
-    let ok_rust = run_oven(&["verify-cert", cert_str, "--source", src_rel, "--json"]);
+    let ok_rust = run_oven(&["verify-cert", cert_str, "--source", src_rel, "--format", "json"]);
     assert_eq!(
         ok_rust.status.code(),
         Some(0),
@@ -280,7 +280,7 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
         "--source",
         src_rel,
         "--both",
-        "--json",
+        "--format", "json",
     ]);
     assert_eq!(
         ok_both.status.code(),
@@ -306,7 +306,7 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
         cert_str,
         "--source",
         modified_oven_path.to_str().unwrap(),
-        "--json",
+        "--format", "json",
     ]);
     assert_ne!(mod_out.status.code(), Some(0));
     let mod_j = parse_json(&mod_out);
@@ -336,7 +336,7 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
     let standalone = run_oven(&[
         "verify-cert",
         weakened_bound_path.to_str().unwrap(),
-        "--json",
+        "--format", "json",
     ]);
     assert_eq!(standalone.status.code(), Some(0));
     // With `--source`, pre-checker boundary lock catches the weakened bound!
@@ -345,7 +345,7 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
         weakened_bound_path.to_str().unwrap(),
         "--source",
         src_rel,
-        "--json",
+        "--format", "json",
     ]);
     assert_ne!(weak_bound_out.status.code(), Some(0));
     let wb_j = parse_json(&weak_bound_out);
@@ -370,7 +370,7 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
         weakened_assump_path.to_str().unwrap(),
         "--source",
         src_rel,
-        "--json",
+        "--format", "json",
     ]);
     assert_ne!(weak_assump_out.status.code(), Some(0));
     let wa_j = parse_json(&weak_assump_out);
@@ -393,7 +393,7 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
         wrong_thm_path.to_str().unwrap(),
         "--source",
         src_rel,
-        "--json",
+        "--format", "json",
     ]);
     assert_ne!(wrong_thm_out.status.code(), Some(0));
     let wt_j = parse_json(&wrong_thm_out);

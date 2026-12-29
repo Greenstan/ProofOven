@@ -932,6 +932,14 @@ impl<'a> Parser<'a> {
                         self.eat_stmt_end();
                     }
                     if self.pos == before && !self.check(&TokenKind::Dedent) {
+                        if self.errors.len() == errs_before {
+                            let tok = self.peek().clone();
+                            self.error_at(
+                                tok.span,
+                                format!("unexpected token {}", tok.kind.describe()),
+                                Some("Expected a statement; remove this token or fix the syntax.".to_string()),
+                            );
+                        }
                         self.advance();
                     }
                 }
@@ -5889,6 +5897,14 @@ impl<'a> Parser<'a> {
                 while self.eat(&TokenKind::Semicolon).is_some() {}
             }
             if self.pos == before && !self.check(&TokenKind::RBrace) {
+                if self.errors.len() == errs_before {
+                    let tok = self.peek().clone();
+                    self.error_at(
+                        tok.span,
+                        format!("unexpected token {}", tok.kind.describe()),
+                        Some("Expected a statement; remove this token or fix the syntax.".to_string()),
+                    );
+                }
                 self.advance();
             }
         }
@@ -6308,7 +6324,9 @@ impl<'a> Parser<'a> {
             }
             let pattern = expr_to_pattern(lhs);
             let from_recv = self.eat(&TokenKind::Recv).is_some();
-            let source = self.parse_expr();
+            let source = self
+                .reject_unsupported_quantum_binding()
+                .unwrap_or_else(|| self.parse_expr());
             Spanned::new(
                 Stmt::Recv {
                     pattern,
@@ -6395,7 +6413,9 @@ impl<'a> Parser<'a> {
         }
         if self.eat(&TokenKind::LeftArrow).is_some() {
             let from_recv = self.eat(&TokenKind::Recv).is_some();
-            let source = self.parse_expr();
+            let source = self
+                .reject_unsupported_quantum_binding()
+                .unwrap_or_else(|| self.parse_expr());
             return Spanned::new(
                 Stmt::Recv {
                     pattern,
@@ -6887,7 +6907,7 @@ impl<'a> Parser<'a> {
             TokenKind::IndistStat => Some((BinOp::IndistStat, 6, 7)),
             TokenKind::IndistPerf => Some((BinOp::IndistPerf, 6, 7)),
             TokenKind::Pipe => Some((BinOp::BitOr, 10, 11)),
-            TokenKind::Xor | TokenKind::CaretCaret => Some((BinOp::Xor, 12, 13)),
+            TokenKind::Xor => Some((BinOp::Xor, 12, 13)),
             TokenKind::Amp => Some((BinOp::BitAnd, 14, 15)),
             TokenKind::PipePipe => Some((BinOp::Concat, 16, 17)),
             TokenKind::RotL => Some((BinOp::RotL, 18, 19)),
@@ -6907,7 +6927,7 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 match s.as_str() {
-                    "inter" => Some((BinOp::Inter, 16, 17)),
+                    "inter" => Some((BinOp::Inter, 17, 18)),
                     "union" => Some((BinOp::Union, 16, 17)),
                     "clmul" => Some((BinOp::ClMul, 22, 23)),
                     "tensor" => Some((BinOp::Tensor, 24, 25)),
@@ -7589,6 +7609,104 @@ impl<'a> Parser<'a> {
 
     /// Scans forward from a `|` token inside `[...]` or `{...}` to see whether
     /// it separates a comprehension element from `<pattern> in <iter>`.
+    /// Detect a second `| pattern in ...` generator in a comprehension and return its span.
+    fn extra_comprehension_generator_span(&self, close_kind: &TokenKind) -> Option<Span> {
+        let close_disc = std::mem::discriminant(close_kind);
+        let mut depth = 0usize;
+        let mut i = 0usize;
+        while self.pos + i < self.tokens.len() {
+            let k = &self.peek_at(i).kind;
+            match k {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::Eof => return None,
+                TokenKind::Pipe if depth == 0 => {
+                    let pipe_span = self.peek_at(i).span;
+                    let mut j = i + 1;
+                    let mut inner_depth = 0usize;
+                    while self.pos + j < self.tokens.len() {
+                        match &self.peek_at(j).kind {
+                            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                                inner_depth += 1;
+                            }
+                            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                                if inner_depth == 0 {
+                                    break;
+                                }
+                                inner_depth -= 1;
+                            }
+                            TokenKind::In if inner_depth == 0 => return Some(pipe_span),
+                            TokenKind::Eof => break,
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                }
+                _ => {}
+            }
+            if depth == 0 && std::mem::discriminant(k) == close_disc {
+                return None;
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Reject the parsed-but-semantically-unimplemented quantum binding forms
+    /// `<- query`, `<- measure`, and `<- measure_proj` with an explicit diagnostic.
+    fn reject_unsupported_quantum_binding(&mut self) -> Option<Spanned<Expr>> {
+        let tok = self.peek().clone();
+        let kw = match &tok.kind {
+            TokenKind::Ident(s)
+                if matches!(s.as_str(), "query" | "measure" | "measure_proj") =>
+            {
+                s.clone()
+            }
+            _ => return None,
+        };
+        self.error_at(
+            tok.span,
+            format!(
+                "unsupported quantum binding `<- {kw}`: `{kw}` has no runtime/evaluator semantics"
+            ),
+            Some(
+                "Use the implemented `q_measure(...)` / measurement functions, or remove this unsupported form."
+                    .to_string(),
+            ),
+        );
+        let mut depth = 0i32;
+        while !self.is_eof() {
+            match &self.peek().kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                    depth += 1;
+                    self.advance();
+                }
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    self.advance();
+                }
+                TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent if depth == 0 => {
+                    break;
+                }
+                _ => {
+                    self.advance();
+                }
+            }
+        }
+        Some(Spanned::new(
+            Expr::Ident("<unsupported-quantum>".to_string()),
+            tok.span,
+        ))
+    }
+
     fn is_comprehension_bar(&self, close_kind: &TokenKind) -> bool {
         if !matches!(self.peek().kind, TokenKind::Pipe) {
             return false;
@@ -7639,6 +7757,13 @@ impl<'a> Parser<'a> {
             self.advance(); // '|'
             let var = self.parse_pattern();
             self.expect(TokenKind::In, "'in'");
+            if let Some(span) = self.extra_comprehension_generator_span(&TokenKind::RBracket) {
+                self.error_at(
+                    span,
+                    "multiple generators in a comprehension are not supported".to_string(),
+                    Some("Use nested comprehensions or an explicit loop.".to_string()),
+                );
+            }
             let iter = self.parse_expr();
             let filter = if self.eat(&TokenKind::Comma).is_some()
                 || self.eat(&TokenKind::If).is_some()
@@ -7695,6 +7820,13 @@ impl<'a> Parser<'a> {
             self.advance(); // '|'
             let var = self.parse_pattern();
             self.expect(TokenKind::In, "'in'");
+            if let Some(span) = self.extra_comprehension_generator_span(&TokenKind::RBrace) {
+                self.error_at(
+                    span,
+                    "multiple generators in a comprehension are not supported".to_string(),
+                    Some("Use nested comprehensions or an explicit loop.".to_string()),
+                );
+            }
             let iter = self.parse_expr();
             let filter = if self.eat(&TokenKind::Comma).is_some()
                 || self.eat(&TokenKind::If).is_some()
@@ -7765,8 +7897,18 @@ impl<'a> Parser<'a> {
 
         if self.check_kw("using") && self.is_ident_at(1) && matches!(self.peek_at(2).kind, TokenKind::Eq) {
             self.advance(); // 'using'
+            let mut seen_using: Vec<String> = Vec::new();
             loop {
                 if let Some(id) = self.expect_ident("override name") {
+                    if seen_using.iter().any(|n| n == &id.node) {
+                        self.error_at(
+                            id.span,
+                            format!("duplicate `using` override `{}`", id.node),
+                            Some("Specify each `using` override at most once.".to_string()),
+                        );
+                    } else {
+                        seen_using.push(id.node.clone());
+                    }
                     self.expect(TokenKind::Eq, "'='");
                     let val = self.parse_expr();
                     using.push((id.node, val));
@@ -7783,10 +7925,36 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
+            if !self.check(&TokenKind::RParen) {
+                let tok = self.peek().clone();
+                self.error_at(
+                    tok.span,
+                    "`using` overrides cannot be combined with arguments in the same call parentheses"
+                        .to_string(),
+                    Some(
+                        "Put `using` in its own call group, e.g. `f(using H = SHA256)(x = 1)`."
+                            .to_string(),
+                    ),
+                );
+            }
         }
 
+        let mut seen_named: Vec<String> = Vec::new();
         while !self.check(&TokenKind::RParen) && !self.is_eof() {
-            args.push(self.parse_single_call_arg());
+            let arg_start = self.peek().span;
+            let arg = self.parse_single_call_arg();
+            if let Some(ref name) = arg.name {
+                if seen_named.iter().any(|n| n == name) {
+                    self.error_at(
+                        arg_start,
+                        format!("duplicate named argument `{name}` in call"),
+                        Some("Provide each named argument at most once.".to_string()),
+                    );
+                } else {
+                    seen_named.push(name.clone());
+                }
+            }
+            args.push(arg);
             if self.eat(&TokenKind::Comma).is_none() {
                 break;
             }
@@ -7796,6 +7964,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_single_call_arg(&mut self) -> CallArg {
+        if self.check_kw("using") {
+            let tok = self.peek().clone();
+            self.error_at(
+                tok.span,
+                "`using` overrides must appear at the start of a call argument list".to_string(),
+                Some("Write `f(using H = SHA256)` or `f(using H = SHA256)(args...)`.".to_string()),
+            );
+            self.advance();
+        }
         // Support dotted named call args like `S.InitSet = {1, 2}` and normal `key = val`.
         if let Some((name, consumed)) = self.looks_like_named_call_arg() {
             for _ in 0..consumed {

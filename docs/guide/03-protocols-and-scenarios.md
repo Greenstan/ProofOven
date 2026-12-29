@@ -189,7 +189,7 @@ protocol MultiRound_PSICA(ZKP: SigmaBullets, delta: Nat, m_max: Nat)
        output RoundCard(r, enc.combine_dlog_small(sk_c, d_r, m_max))
 ```
 
-You can also define event-driven reactive protocol handlers directly using `on recv(chan, pat)`, `on input(party, pat)`, `on query(...)`, `on corrupt(party)`, `on heal(party)`, and `on_heal(...)`. Handler triggers are a closed set (`input`, `recv`, `query`, `corrupt`, `heal`, `corrupt_msg`, `leakage`); unknown triggers are parse errors. `party P(params)` parameter lists are not supported (rejected at parse time), and `abort(...)` messages must be string literals or omitted. Functionality bodies accept only `parties:`, `state:`, `leakage:`, `cohort`, and `on ...` handlers, so misspelled clauses cannot silently become party blocks or statements.
+You can also define event-driven reactive protocol handlers directly using `on recv(chan, pat)`, `on input(party, pat)`, `on query(...)`, `on corrupt(party)`, and the canonical `on_heal(...)` hook (`on heal(...)` is accepted as a legacy spelling and normalized by `oven fmt`). Handler triggers are a closed set (`input`, `recv`, `query`, `corrupt`, `heal`, `corrupt_msg`, `leakage`); unknown triggers are parse errors. `party P(params)` parameter lists are not supported (rejected at parse time), and `abort(...)` messages must be string literals or omitted. Functionality bodies accept only `parties:`, `state:`, `leakage:`, `cohort`, and `on ...` handlers, so misspelled clauses cannot silently become party blocks or statements.
 
 ### Inline Message Arrows (`A -> B: expr`)
 

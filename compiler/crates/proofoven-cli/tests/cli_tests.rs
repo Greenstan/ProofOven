@@ -170,14 +170,20 @@ fn init_check_fmt_lint_attack_sweep_trace_test_repl_and_cook_check() {
     assert!(repl_stdout.contains("\"KHOOR\""), "repl stdout: {repl_stdout}");
     assert!(repl_stdout.contains("caesar_enc"), "repl stdout: {repl_stdout}");
 
-    // proofoven alias binary
-    let alias_out = Command::new(env!("CARGO_BIN_EXE_proofoven"))
-        .current_dir(repo_root())
-        .args(["eval", "1 + 2 * 3"])
-        .output()
-        .expect("failed to execute proofoven alias");
-    assert!(alias_out.status.success());
-    assert_eq!(String::from_utf8_lossy(&alias_out.stdout).trim(), "7");
+    // proofoven alias: one `oven` binary invoked through a symlink (TOOL-10)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let alias_path = tmp.join("proofoven");
+        symlink(env!("CARGO_BIN_EXE_oven"), &alias_path).expect("create proofoven symlink");
+        let alias_out = Command::new(&alias_path)
+            .current_dir(repo_root())
+            .args(["eval", "1 + 2 * 3"])
+            .output()
+            .expect("failed to execute proofoven symlink alias");
+        assert!(alias_out.status.success());
+        assert_eq!(String::from_utf8_lossy(&alias_out.stdout).trim(), "7");
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
