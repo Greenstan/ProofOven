@@ -60,33 +60,33 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 
 ## A. Proof DSL, prover, certificates (PRF)
 
-- [ ] **PRF-01** `HIGH` ✅ — **An unproved L3 theorem is BAKED when its games are declared.** `game Real_Secure(): b <-$ uniform(0..2); return b` / `game Ideal_Secure(): return 1` / `theorem … assuming DDH(G) claim: Real_Secure ~=_c Ideal_Secure bound: Adv(DDH(G))` with no `proof:` gives `✓ BAKED summed=0`. The empty proof passes `verify_decl` (`prover.rs:1234-1406`), and the certificate uses `G0 ~ G0` with zero hops (`certcheck_bridge.rs:1067-1072`), which `check_certificate` and `verify-cert --source` both accept. *Fix:* at L3, require a hop chain from the claim's LHS to its RHS whose endpoints match the claim. Reject zero-hop chains unless LHS≡RHS syntactically. Never emit a synthesized `G0==G0` certificate.
-- [ ] **PRF-02** `HIGH` ⚠️ — **Claim-endpoint resolution is bypassed** when the games aren't declared and `--strict` isn't set (`prover.rs:1350-1366`). `t_sloppy.oven` with `claim: TotallyFakeGame(1) ~=_c OtherFakeGame(2)` was BAKED. The 11:20 build now emits `E_PROVER_UNBOUND_GAME`. *Fix:* make endpoint resolution strict by default at L3, and add a regression test.
-- [ ] **PRF-03** `HIGH` ⚠️ — **`requires` bypasses the `~=_s` ban on computational assumptions.** The semantic check reads only `assuming` (`prover.rs:1279-1286`), so `requires DDH(G)` with `~=_s` was BAKED, while `assuming DDH(G)` correctly raises `E_PROVER_STAT_COMPUTATIONAL_ASSUMP`. *Fix:* check `requires ∪ assuming`.
-- [ ] **PRF-04** `HIGH` ⚠️ — **`check_bound` is silently skipped** when the RHS is `claimed_bound` or the LHS starts with `max(` (`prover.rs:1722-1741`). The parser also rewrites `case corrupt(C)` to `case_corrupt(C)` (`parser.rs:3687-3742`). Both `check_bound max(1, 2) <= 0` and `check_bound case corrupt(C) <= claimed_bound` were BAKED. *Fix:* evaluate every `check_bound` and implement per-case bounds, or remove the syntax.
-- [ ] **PRF-05** `MED` — **Proof-body statements are never checked.** `ProofItem::Stmt` only gets the secret-escape scan (`prover.rs:1742-1766`). `x = totally_undefined_function(...)` and `y = 1/0` inside a proof were accepted. *Fix:* typecheck and name-resolve proof statements, or forbid them.
-- [ ] **PRF-06** `MED` — **Assumption names aren't resolved.** `assuming TotallyMadeUpAssumption(42)` only warns "unused". The estimator's fallback treats any unknown name as a generic symmetric cipher with λ bits (`estimator.rs:1406-1553`, final fallback at `1550-1553`). `asp_matches` ignores parameters, so `DDH(G)` matches a declared `DDH` (`prover.rs:4519-4531`). *Fix:* resolve against declared `assumption`s and the stdlib; unknown names are errors; match parameters too.
-- [ ] **PRF-07** `MED` — **`refine` is raw text.** The parser stores each line as `Stmt::Assign` with an `Expr::Str` value (`parser.rs:3918-3958`) and a synthetic `"estimators:<count>"`. The estimator re-reads the source slice (`estimator.rs:68-70`). Unknown keys go to `explicit_params`, an invalid `metric=` is coerced to `BrFixed`, and `parse_target` takes the first numeric token it finds (`estimator.rs:220-276`). Orphan or duplicate `refine nonexistent_theorem:` is ignored (`prover.rs:662-667`). *Fix:* a structured `refine` AST with key validation, a closed enum of metrics, and target-existence checks.
-- [ ] **PRF-08** `MED` — **`case` kinds are free strings.** Only `corrupt`, `malicious` and `sim` count as corrupted, so `case typo:` is silently treated as honest. The `using Sim` simulator is checked only if it was declared. *Fix:* a closed enum for case kinds, and require the simulator to be declared.
-- [ ] **PRF-09** `MED` — **Theorem `threat` is free text.** `threat banana elephant` was BAKED, and only the substrings QPT/ROM/AGM are inspected. *Fix:* share the structured threat grammar from PRO-01.
-- [ ] **PRF-10** `LOW` ⚠️ — **`===` accepts tactics other than egg when the loss defaults to zero.** `by stat_tvd` with the loss omitted defaults to 0 and was accepted for perfect equivalence (`prover.rs:1252-1277`, `2876-2878`). *Fix:* `===` should only accept AST/rule replay, and a missing loss is an error.
-- [ ] **PRF-11** `HIGH` — **Most tactics are label-only.** Each sub-item must check its precondition against the endpoint game IR, or be downgraded to `admit`:
-  - [ ] **PRF-11a** ✅ `bad_event`: doesn't compare the games, ignores the flag, doesn't check "identical outside the bad event", and the lemma is optional once `| loss:` is given. `t_badevent.oven` (`by bad_event(bogus_flag)`) gives `✓ BAKED`. The docs require `using bound_lemma`.
-  - [ ] **PRF-11b** ✅ `h_coeff`: only does argument and loss arithmetic, and accepts arbitrary unrelated games (`t_hcoeff.oven` gives `✓ BAKED`).
-  - [ ] **PRF-11c** ✅ `indiff`: only checks the loss, the MD-name, and the simulator *string*. An undeclared simulator is accepted (`t_indiff_fakesim.oven` gives `✓ BAKED`).
-  - [ ] **PRF-11d** ✅ `agm` / `ggm` and the undocumented `agm_extract` / `ggm_extract`: only check that a model is present somewhere, that the assumption name is in a hardcoded list, and that loss > 0. No extraction and no group consistency (`t_agm.oven` gives `✓ BAKED`; `prover.rs:1830, 3350`).
-  - [ ] **PRF-11e** `stat_tvd` / `renyi`: share one match arm (`prover.rs:2799`). The Rényi `alpha` is ignored and any string argument is accepted.
-  - [ ] **PRF-11f** `forking`: only checks for a ROM substring, a declared assumption, and a nonzero loss.
-  - [ ] **PRF-11g** `hybrid`: only multiplies the lemma bound. `using` is optional. There is no hybrid game construction and no verification of the `1..=N` range (`prover.rs:2505-2615`).
-  - [ ] **PRF-11h** `sim_synth`: only does the secret-escape scan (`prover.rs:2953-2987`) and neither synthesizes nor requires a simulator. A standalone `ProofItem::ByStrategy` creates a fake `Start ~> Goal` hop (`prover.rs:1693-1721`), which leads to `E_CERT_HOP_DISCONTINUITY`.
-  - [ ] **PRF-11i** `egg` / `rewrite` / `canonicalize`: the direct game-AST comparison is real only when there are no arguments. With any rule or lemma hint, the games aren't compared at all.
-  - [ ] **PRF-11j** `reduce`: endpoint verification is real only when a declared `reduction` exists and both endpoint bodies are present. Otherwise it only checks the label, the assumption cone, and the bound.
-  - [ ] **PRF-11k** `admit`: correct (L3 → Underbaked, L2 → ParBaked). Keep it, but de-duplicate the warning (see PRF-24).
-- [ ] **PRF-12** `HIGH` — **The guide documents tactics that don't exist.** It lists `qrom_o2h`, `tree_forking`, `induct` and `lean` (`docs/guide/05-proofs-and-baking.md:42-47, 277, 428`). The parser accepts any identifier (`parser.rs:3744-3862`), and all four fail with `E_PROVER_UNKNOWN_STRATEGY` (`prover.rs:3475-3484`). There is dead encoding code for them in `lower.rs:905` and `certcheck_bridge.rs:818, 970`. *Fix:* implement them or remove them from the docs and the dead code.
-- [ ] **PRF-13** `HIGH` — **`game H2 = H1 with:` patches are never applied.** `base` and `patches` are parsed (`parser.rs:2509-2544`, `ast.rs:466-479`), but the prover only secret-checks the patches (`prover.rs:1625-1654`) and V2's `collect_ast_games` reads only the body (`certcheck_v2_bridge.rs:362-390`). LaTeX renders them as a game diff (`cryptocode.rs:979-1020`). `game G1 = G0 with: replace a by 0` is therefore treated as unrelated to G0, and `by egg` fails. The patch parser only accepts expressions, so `replace return a by …` is rejected (`parser.rs:2683-2700`). *Fix:* apply patches before lowering, in both the prover and V2, and allow statement-level patches.
-- [ ] **PRF-14** `HIGH` ✅ — **`realizes` and `indiff` claims carry no proof obligation.** `theorem realizes_cheat claim: P realizes F` and `theorem indiff_cheat claim: AnyConstruction(P) indiff IdealRO using NoSim`, both without a proof, give `✓ BAKED` (`t_realizes_indiff.oven`). `verify_decl` only special-cases the fields of `Expr::Indiff` (`prover.rs:1028-1117`). *Fix:* require a simulator-based proof chain, validate that the functionality and simulator exist, or reject the claim at L3.
-- [ ] **PRF-15** `HIGH` — **The parameters and body of an `assumption` are never used.** `extract_assumption_games` reads only the nested `TopDecl::Game` bodies (`game_lower.rs:2584-2606`). The assumption body is only typechecked for purity, linearity and secrets. `reduction … for Assump` is optional, and an empty reduction is accepted. *Fix:* give assumptions semantics and require `for` on reductions.
-- [ ] **PRF-16** `HIGH` — **The V1 certificate accepts vacuous evidence.**
+- [x] **PRF-01** `HIGH` ✅ — **An unproved L3 theorem is BAKED when its games are declared.** `game Real_Secure(): b <-$ uniform(0..2); return b` / `game Ideal_Secure(): return 1` / `theorem … assuming DDH(G) claim: Real_Secure ~=_c Ideal_Secure bound: Adv(DDH(G))` with no `proof:` gives `✓ BAKED summed=0`. The empty proof passes `verify_decl` (`prover.rs:1234-1406`), and the certificate uses `G0 ~ G0` with zero hops (`certcheck_bridge.rs:1067-1072`), which `check_certificate` and `verify-cert --source` both accept. *Fix:* at L3, require a hop chain from the claim's LHS to its RHS whose endpoints match the claim. Reject zero-hop chains unless LHS≡RHS syntactically. Never emit a synthesized `G0==G0` certificate.
+- [x] **PRF-02** `HIGH` ⚠️ — **Claim-endpoint resolution is bypassed** when the games aren't declared and `--strict` isn't set (`prover.rs:1350-1366`). `t_sloppy.oven` with `claim: TotallyFakeGame(1) ~=_c OtherFakeGame(2)` was BAKED. The 11:20 build now emits `E_PROVER_UNBOUND_GAME`. *Fix:* make endpoint resolution strict by default at L3, and add a regression test.
+- [x] **PRF-03** `HIGH` ⚠️ — **`requires` bypasses the `~=_s` ban on computational assumptions.** The semantic check reads only `assuming` (`prover.rs:1279-1286`), so `requires DDH(G)` with `~=_s` was BAKED, while `assuming DDH(G)` correctly raises `E_PROVER_STAT_COMPUTATIONAL_ASSUMP`. *Fix:* check `requires ∪ assuming`.
+- [x] **PRF-04** `HIGH` ⚠️ — **`check_bound` is silently skipped** when the RHS is `claimed_bound` or the LHS starts with `max(` (`prover.rs:1722-1741`). The parser also rewrites `case corrupt(C)` to `case_corrupt(C)` (`parser.rs:3687-3742`). Both `check_bound max(1, 2) <= 0` and `check_bound case corrupt(C) <= claimed_bound` were BAKED. *Fix:* evaluate every `check_bound` and implement per-case bounds, or remove the syntax.
+- [x] **PRF-05** `MED` — **Proof-body statements are never checked.** `ProofItem::Stmt` only gets the secret-escape scan (`prover.rs:1742-1766`). `x = totally_undefined_function(...)` and `y = 1/0` inside a proof were accepted. *Fix:* typecheck and name-resolve proof statements, or forbid them.
+- [x] **PRF-06** `MED` — **Assumption names aren't resolved.** `assuming TotallyMadeUpAssumption(42)` only warns "unused". The estimator's fallback treats any unknown name as a generic symmetric cipher with λ bits (`estimator.rs:1406-1553`, final fallback at `1550-1553`). `asp_matches` ignores parameters, so `DDH(G)` matches a declared `DDH` (`prover.rs:4519-4531`). *Fix:* resolve against declared `assumption`s and the stdlib; unknown names are errors; match parameters too.
+- [x] **PRF-07** `MED` — **`refine` is raw text.** The parser stores each line as `Stmt::Assign` with an `Expr::Str` value (`parser.rs:3918-3958`) and a synthetic `"estimators:<count>"`. The estimator re-reads the source slice (`estimator.rs:68-70`). Unknown keys go to `explicit_params`, an invalid `metric=` is coerced to `BrFixed`, and `parse_target` takes the first numeric token it finds (`estimator.rs:220-276`). Orphan or duplicate `refine nonexistent_theorem:` is ignored (`prover.rs:662-667`). *Fix:* a structured `refine` AST with key validation, a closed enum of metrics, and target-existence checks.
+- [x] **PRF-08** `MED` — **`case` kinds are free strings.** Only `corrupt`, `malicious` and `sim` count as corrupted, so `case typo:` is silently treated as honest. The `using Sim` simulator is checked only if it was declared. *Fix:* a closed enum for case kinds, and require the simulator to be declared.
+- [x] **PRF-09** `MED` — **Theorem `threat` is free text.** `threat banana elephant` was BAKED, and only the substrings QPT/ROM/AGM are inspected. *Fix:* share the structured threat grammar from PRO-01.
+- [x] **PRF-10** `LOW` ⚠️ — **`===` accepts tactics other than egg when the loss defaults to zero.** `by stat_tvd` with the loss omitted defaults to 0 and was accepted for perfect equivalence (`prover.rs:1252-1277`, `2876-2878`). *Fix:* `===` should only accept AST/rule replay, and a missing loss is an error.
+- [x] **PRF-11** `HIGH` — **Most tactics are label-only.** Each sub-item must check its precondition against the endpoint game IR, or be downgraded to `admit`:
+  - [x] **PRF-11a** ✅ `bad_event`: doesn't compare the games, ignores the flag, doesn't check "identical outside the bad event", and the lemma is optional once `| loss:` is given. `t_badevent.oven` (`by bad_event(bogus_flag)`) gives `✓ BAKED`. The docs require `using bound_lemma`.
+  - [x] **PRF-11b** ✅ `h_coeff`: only does argument and loss arithmetic, and accepts arbitrary unrelated games (`t_hcoeff.oven` gives `✓ BAKED`).
+  - [x] **PRF-11c** ✅ `indiff`: only checks the loss, the MD-name, and the simulator *string*. An undeclared simulator is accepted (`t_indiff_fakesim.oven` gives `✓ BAKED`).
+  - [x] **PRF-11d** ✅ `agm` / `ggm` and the undocumented `agm_extract` / `ggm_extract`: only check that a model is present somewhere, that the assumption name is in a hardcoded list, and that loss > 0. No extraction and no group consistency (`t_agm.oven` gives `✓ BAKED`; `prover.rs:1830, 3350`).
+  - [x] **PRF-11e** `stat_tvd` / `renyi`: share one match arm (`prover.rs:2799`). The Rényi `alpha` is ignored and any string argument is accepted.
+  - [x] **PRF-11f** `forking`: only checks for a ROM substring, a declared assumption, and a nonzero loss.
+  - [x] **PRF-11g** `hybrid`: only multiplies the lemma bound. `using` is optional. There is no hybrid game construction and no verification of the `1..=N` range (`prover.rs:2505-2615`).
+  - [x] **PRF-11h** `sim_synth`: only does the secret-escape scan (`prover.rs:2953-2987`) and neither synthesizes nor requires a simulator. A standalone `ProofItem::ByStrategy` creates a fake `Start ~> Goal` hop (`prover.rs:1693-1721`), which leads to `E_CERT_HOP_DISCONTINUITY`.
+  - [x] **PRF-11i** `egg` / `rewrite` / `canonicalize`: the direct game-AST comparison is real only when there are no arguments. With any rule or lemma hint, the games aren't compared at all.
+  - [x] **PRF-11j** `reduce`: endpoint verification is real only when a declared `reduction` exists and both endpoint bodies are present. Otherwise it only checks the label, the assumption cone, and the bound.
+  - [x] **PRF-11k** `admit`: correct (L3 → Underbaked, L2 → ParBaked). Keep it, but de-duplicate the warning (see PRF-24).
+- [x] **PRF-12** `HIGH` — **The guide documents tactics that don't exist.** It lists `qrom_o2h`, `tree_forking`, `induct` and `lean` (`docs/guide/05-proofs-and-baking.md:42-47, 277, 428`). The parser accepts any identifier (`parser.rs:3744-3862`), and all four fail with `E_PROVER_UNKNOWN_STRATEGY` (`prover.rs:3475-3484`). There is dead encoding code for them in `lower.rs:905` and `certcheck_bridge.rs:818, 970`. *Fix:* implement them or remove them from the docs and the dead code.
+- [x] **PRF-13** `HIGH` — **`game H2 = H1 with:` patches are never applied.** `base` and `patches` are parsed (`parser.rs:2509-2544`, `ast.rs:466-479`), but the prover only secret-checks the patches (`prover.rs:1625-1654`) and V2's `collect_ast_games` reads only the body (`certcheck_v2_bridge.rs:362-390`). LaTeX renders them as a game diff (`cryptocode.rs:979-1020`). `game G1 = G0 with: replace a by 0` is therefore treated as unrelated to G0, and `by egg` fails. The patch parser only accepts expressions, so `replace return a by …` is rejected (`parser.rs:2683-2700`). *Fix:* apply patches before lowering, in both the prover and V2, and allow statement-level patches.
+- [x] **PRF-14** `HIGH` ✅ — **`realizes` and `indiff` claims carry no proof obligation.** `theorem realizes_cheat claim: P realizes F` and `theorem indiff_cheat claim: AnyConstruction(P) indiff IdealRO using NoSim`, both without a proof, give `✓ BAKED` (`t_realizes_indiff.oven`). `verify_decl` only special-cases the fields of `Expr::Indiff` (`prover.rs:1028-1117`). *Fix:* require a simulator-based proof chain, validate that the functionality and simulator exist, or reject the claim at L3.
+- [x] **PRF-15** `HIGH` — **The parameters and body of an `assumption` are never used.** `extract_assumption_games` reads only the nested `TopDecl::Game` bodies (`game_lower.rs:2584-2606`). The assumption body is only typechecked for purity, linearity and secrets. `reduction … for Assump` is optional, and an empty reduction is accepted. *Fix:* give assumptions semantics and require `for` on reductions.
+- [x] **PRF-16** `HIGH` — **The V1 certificate accepts vacuous evidence.**
   - `equivStrategy labels => !labels.isEmpty` (`lean/…/HopProof.lean:479`).
   - `leanWitness label => !label.isEmpty` (`:509`).
   - `badEvent` trusts an `identicalOutside` boolean (`:481`), and `hop.rs` mirrors all three.
@@ -94,18 +94,18 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - V1 `--source` binds only the TypedIR digest, theorem name, assumptions and bound, never the claim text or the proof (`bake.rs:3505-3584`).
 
   *Fix:* evidence must carry checkable content, and the source binding must include digests of the claim and the proof.
-- [ ] **PRF-17** `HIGH` — **The V2 bridge fabricates certificates.**
+- [x] **PRF-17** `HIGH` — **The V2 bridge fabricates certificates.**
   - It substitutes `default_canonical_game` (`certcheck_v2_bridge.rs:391`).
   - It synthesizes a hybrid template and a `PrBadProof::FailureEvent` from a hop label (`725-760`).
   - It synthesizes a simulator game or `min_dist`, and **raises** `hop_loss` and `claimed_bound` (`894-903`, `978-980`, `1035-1037`).
   - It replaces user games with canonical assumption games (`1306`), and builds a custom assumption's Real/Ideal pair from a single endpoint.
 
   Every bogus proof tried (badevent, stat_tvd, indiff with a fake sim, an opaque reduction, egg plus a rule) passed `--cert-v2`. V2 `--source` checks only the digest, rigor and theorem name (`bake.rs:3586-3631`), and a cert with an inflated `claimed_bound` was still `✓ ACCEPTED`. *Fix:* derive `GameIr` strictly from the source, never synthesize games or evidence or mutate bounds, and bind the claim, assumptions, bound and proof digest.
-- [ ] **PRF-18** `MED` — **The "Lean-verified" impression is stronger than reality.** The bridge does run `lake env lean --stdin` (`lean-bridge/src/runner.rs:90`) and `#print axioms`. But the emitted V1 Lean only validates `HopEvidence.isValidFor` booleans and labels (`HopProof.lean:476-513, 744`). The pure-Rust `LeanWitnessEvidence` check only requires a non-empty name and allowed axioms (`hop.rs:650-660`). `LeanWitnessV2 { live_verified: true }` is accepted offline, with no live check (`hop_v2.rs:1536-1551`). *Fix:* fail closed unless a live Lean audit artifact is attached.
+- [x] **PRF-18** `MED` — **The "Lean-verified" impression is stronger than reality.** The bridge does run `lake env lean --stdin` (`lean-bridge/src/runner.rs:90`) and `#print axioms`. But the emitted V1 Lean only validates `HopEvidence.isValidFor` booleans and labels (`HopProof.lean:476-513, 744`). The pure-Rust `LeanWitnessEvidence` check only requires a non-empty name and allowed axioms (`hop.rs:650-660`). `LeanWitnessV2 { live_verified: true }` is accepted offline, with no live check (`hop_v2.rs:1536-1551`). *Fix:* fail closed unless a live Lean audit artifact is attached.
   - **[Spec 15] That fix is necessary but not sufficient.** "A game returning 1 ≈ₛ a game returning 0" passes `--certify-lean` *live*, and `verify-artifact` labels it "L3 Certified" (spec 15 `fixtures/must_fail/mf01`). Running Lean proves nothing when the emitted theorem is about labels and loss sums. The real fix is spec 15's V3 certificate, whose Lean *statement* is the security claim about the compiled programs. Until then, a live Lean run must not raise a verdict (spec 15 F1).
-- [ ] **PRF-19** `HIGH` — **Bound algebra uses `f64` with a 1e-12 epsilon** (`bound_algebra.rs:70-170, 310-400, 453-461`). That can treat tiny real losses as zero, and it diverges from certcheck's exact `RatBound`. *Fix:* exact rational or symbolic algebra, shared with certcheck.
+- [x] **PRF-19** `HIGH` — **Bound algebra uses `f64` with a 1e-12 epsilon** (`bound_algebra.rs:70-170, 310-400, 453-461`). That can treat tiny real losses as zero, and it diverges from certcheck's exact `RatBound`. *Fix:* exact rational or symbolic algebra, shared with certcheck.
 - [ ] **PRF-20** `MED` — **Evidence variants are classified by substring**, with `contains("bad"|"stat"|"fork"|"lean"|"reduce"|"ddh")` in two divergent copies: `certcheck_bridge.rs:658-900` and `lean-bridge/src/emit.rs:1433-1540`. For example, `forking` becomes `treeForking` in `emit.rs:1469` but `Statistical`/`Custom("tree_forking")` in `certcheck_bridge.rs:818`. *Fix:* one structured mapping from strategy enum to evidence.
-- [ ] **PRF-21** `MED` — **The four indistinguishability operators have only partial semantics.**
+- [x] **PRF-21** `MED` — **The four indistinguishability operators have only partial semantics.**
   - `~=` has no rule at all.
   - `~=_c` only warns under an unbounded threat.
   - `~=_s` only checks `assuming` (PRF-03).
@@ -114,16 +114,16 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - At runtime all four are plain equality (`eval.rs:2029`, `vm.rs:1545`).
 
   *Fix:* give each operator a full regime rule, define `~=` as "infer the regime, then record it", and treat them as proof-only (EVL-26).
-- [ ] **PRF-22** `MED` — **Lemma and theorem are almost identical, and unproved lemmas are trusted as zero-loss hints.** Lemmas skip complexity estimation unless refined. *Fix:* an unproved lemma used by a theorem must make that theorem Underbaked, or the user must mark the lemma explicitly as `admit`. Then merge lemma and theorem, or give them a real distinction.
-- [ ] **PRF-23** `LOW` — **Undocumented aliases**: `rewrite`=`egg`, plus `auto`/`game_equiv`/`game_lower` as argument values (`prover.rs:1830, 3350`). *Fix:* keep one canonical name each.
-- [ ] **PRF-24** `LOW` — **`admit` warns twice**: `W_ADMIT_HOP` from typecheck and a second warning from the prover.
-- [ ] **PRF-25** `MED` — **`bad_event` doesn't match its docs.** The docs require `using bound_lemma`, but the implementation accepts `| loss: x` on its own. *Fix:* enforce the lemma.
+- [x] **PRF-22** `MED` — **Lemma and theorem are almost identical, and unproved lemmas are trusted as zero-loss hints.** Lemmas skip complexity estimation unless refined. *Fix:* an unproved lemma used by a theorem must make that theorem Underbaked, or the user must mark the lemma explicitly as `admit`. Then merge lemma and theorem, or give them a real distinction.
+- [x] **PRF-23** `LOW` — **Undocumented aliases**: `rewrite`=`egg`, plus `auto`/`game_equiv`/`game_lower` as argument values (`prover.rs:1830, 3350`). *Fix:* keep one canonical name each.
+- [x] **PRF-24** `LOW` — **`admit` warns twice**: `W_ADMIT_HOP` from typecheck and a second warning from the prover.
+- [x] **PRF-25** `MED` — **`bad_event` doesn't match its docs.** The docs require `using bound_lemma`, but the implementation accepts `| loss: x` on its own. *Fix:* enforce the lemma.
 - [ ] **PRF-26** `MED` — **`by sim_synth` duplicates the `--synthesize-sim` CLI flag** and isn't a real tactic. *Fix:* demote it to tooling only (see PRO-12).
-- [ ] **PRF-27** `LOW` — **`Prob`/`Card` in proofs are only string-normalized.** The VM can't compile `Prob` (`vm.rs:1703`). Keep them as specification and LaTeX notation, but they must not bear any proof weight.
+- [x] **PRF-27** `LOW` — **`Prob`/`Card` in proofs are only string-normalized.** The VM can't compile `Prob` (`vm.rs:1703`). Keep them as specification and LaTeX notation, but they must not bear any proof weight.
 
 ## B. Protocol / functionality / simulator / scenario / ZK DSL (PRO)
 
-- [ ] **PRO-01** `HIGH` — **The threat model is free text.**
+- [x] **PRO-01** `HIGH` — **The threat model is free text.**
   - `parse_corruption_mode` matches substrings and falls back to `CorruptionMode::Custom(trimmed)`, which nothing consumes (`proofoven-ir/src/lower.rs:1243-1272`). `parse_threat_models` ignores unknown words and malformed models (`ast.rs:391-455`).
   - `threat ptt (1-of-2, malicous)` and `PTT … in ROMM(H)` both pass `check`, and `bake` reports PROOFED.
   - Mode precedence loses information: `"malicious adaptive"` becomes `Adaptive`, and `"malicious semi-honest"` becomes `SemiHonest`.
@@ -131,11 +131,11 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 
   *Fix:* a closed grammar covering mode, adaptivity, t-of-n, the adversary class, and idealized models (ROM/QROM/AGM/GGM with a required argument). Unknown tokens are errors with did-you-mean suggestions.
 - [ ] **PRO-02** `HIGH` — **`zk_tx` `require` accepts non-Bool values and arbitrary statements.** `exec_zk_tx` treats only `Ok(Bool(false))` as failure (`eval.rs:2687-2704`). `require: x + 1; print("ok?")` with `x=-1` returns true. `require: nonexistent_fn(sk)` passes `check`, and runtime errors are swallowed as `false` (`eval.rs:2695-2708`). *Fix:* `require` must be a predicate-only Bool expression, errors must propagate, and names must be resolved.
-- [ ] **PRO-03** `HIGH` — **Protocol header clauses aren't validated.** `requires TotallyMadeUpCapability`, `assuming FAKE_ASSUMPTION(G)`, `oracles H: NOTAMODEL("x")` and the duplicate `parties: [A, A]` are all accepted (`misc.oven`). *Fix:* resolve capabilities and assumptions, use a closed enum of oracle models, and reject duplicate parties.
-- [ ] **PRO-04** `HIGH` — **Party labels in functionality handlers and `deliver` are unchecked.** Gate 7 validates only protocol bodies (`adequacy.rs:1445`). `collect_used_parties` (`lower.rs:1488-1545`) only checks the first argument when `trigger=="input"` (`lower.rs:1528`) and misses the `on corrupt`/`on heal` labels (`1527-1537`). A functionality with `parties: A, B` and `on input(Z, …)`/`deliver(Q, …)` passes, and so does `on corrupt(ZZ):` in a protocol. *Fix:* run Gate 7 over every handler, `deliver` and arrow in both functionalities and protocols.
-- [ ] **PRO-05** `HIGH` — **The `realizes` target isn't validated.** Gate 2 only checks theorem, scenario and simulator targets (`adequacy.rs:171-330`). `realizes F_DoesNotExist` passes. If a protocol omits `parties:` and names a missing functionality, Gate 7 emits nothing. *Fix:* the target must be a declared `functionality`, and the protocol's parties must be compatible with it.
-- [ ] **PRO-06** `HIGH` — **The new `declared_parties` fields from commit a0b1d68 are never used.** `ProtocolIr.declared_parties` and `ProtoItem.declared_parties` are only read by AST tests and LaTeX fixtures. Inheritance is resolved inside Gate 7's local AST scan and never propagated into the IR `parties`. *Fix:* propagate the resolved party set into the IR and consume it downstream.
-- [ ] **PRO-07** `HIGH` — **Protocol execution doesn't isolate parties.** A `PartyBlock` sets `current_party` but shares the single variable scope (`eval.rs:2949-2979`). In `iso.oven` B outputs A's local `secret=42`, and in `iso2.oven` B reads A's variable without any message. Dotted inputs are flattened to their leaf name (`eval.rs:2806-2819`), so `A.x` and `B.x` collide, and an unknown `A.nonexistent = 5` is accepted. *Fix:* one environment per party, with values crossing parties only via messages.
+- [x] **PRO-03** `HIGH` — **Protocol header clauses aren't validated.** `requires TotallyMadeUpCapability`, `assuming FAKE_ASSUMPTION(G)`, `oracles H: NOTAMODEL("x")` and the duplicate `parties: [A, A]` are all accepted (`misc.oven`). *Fix:* resolve capabilities and assumptions, use a closed enum of oracle models, and reject duplicate parties.
+- [x] **PRO-04** `HIGH` — **Party labels in functionality handlers and `deliver` are unchecked.** Gate 7 validates only protocol bodies (`adequacy.rs:1445`). `collect_used_parties` (`lower.rs:1488-1545`) only checks the first argument when `trigger=="input"` (`lower.rs:1528`) and misses the `on corrupt`/`on heal` labels (`1527-1537`). A functionality with `parties: A, B` and `on input(Z, …)`/`deliver(Q, …)` passes, and so does `on corrupt(ZZ):` in a protocol. *Fix:* run Gate 7 over every handler, `deliver` and arrow in both functionalities and protocols.
+- [x] **PRO-05** `HIGH` — **The `realizes` target isn't validated.** Gate 2 only checks theorem, scenario and simulator targets (`adequacy.rs:171-330`). `realizes F_DoesNotExist` passes. If a protocol omits `parties:` and names a missing functionality, Gate 7 emits nothing. *Fix:* the target must be a declared `functionality`, and the protocol's parties must be compatible with it.
+- [x] **PRO-06** `HIGH` — **The new `declared_parties` fields from commit a0b1d68 are never used.** `ProtocolIr.declared_parties` and `ProtoItem.declared_parties` are only read by AST tests and LaTeX fixtures. Inheritance is resolved inside Gate 7's local AST scan and never propagated into the IR `parties`. *Fix:* propagate the resolved party set into the IR and consume it downstream.
+- [x] **PRO-07** `HIGH` — **Protocol execution doesn't isolate parties.** A `PartyBlock` sets `current_party` but shares the single variable scope (`eval.rs:2949-2979`). In `iso.oven` B outputs A's local `secret=42`, and in `iso2.oven` B reads A's variable without any message. Dotted inputs are flattened to their leaf name (`eval.rs:2806-2819`), so `A.x` and `B.x` collide, and an unknown `A.nonexistent = 5` is accepted. *Fix:* one environment per party, with values crossing parties only via messages.
 - [ ] **PRO-08** `HIGH` ✅ — **Scenario `expect` only understands the identifier `no_abort`** (`eval.rs:3218-3227`). `no_nonce_reuse`, `abort_on_replay(...)`, `false` and `1 == 2` are all ignored, and the run passes. *Fix:* evaluate every expect as a Bool predicate, make a false one fail the run, and implement the documented named predicates.
 - [ ] **PRO-09** `HIGH` — **Scenario `parties`, `steps`, `attack` and `network` do nothing.**
   - `ScenarioDef` has no `attacks` field (`eval.rs:70-79`), and `run_scenario` never reads `parties` or `steps` (a `print` in `steps` never runs).
@@ -152,8 +152,8 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - Unknown inline keys such as `[seed=…, zorp=2]` are ignored (`parser.rs:2786-2804`).
 
   *Fix:* honour indexes, bind qualified names, propagate errors, implement the coin tape, and reject unknown keys.
-- [ ] **PRO-11** `HIGH` — **`output (a, b)` parses as a call to a function named `output`**, because `starts_expr_after_kw` excludes `LParen` (`parser.rs:4347-4375`). It passes `check` and then fails at runtime with `undefined identifier: output`. Guide 03 (line 155) and `benchmarks/v2/correctness_suite/cases/strong/a11_traitor_tracing_broadcast.oven:37` both use this form. *Fix:* treat `output` as a statement head regardless of a following `(`.
-- [ ] **PRO-12** `HIGH` — **Simulators are mostly cosmetic.**
+- [x] **PRO-11** `HIGH` — **`output (a, b)` parses as a call to a function named `output`**, because `starts_expr_after_kw` excludes `LParen` (`parser.rs:4347-4375`). It passes `check` and then fails at runtime with `undefined identifier: output`. Guide 03 (line 155) and `benchmarks/v2/correctness_suite/cases/strong/a11_traitor_tracing_broadcast.oven:37` both use this form. *Fix:* treat `output` as a statement head regardless of a following `(`.
+- [x] **PRO-12** `HIGH` — **Simulators are mostly cosmetic.**
   - The `simulator` body is never executed; it is only scanned by Gate 4 (`adequacy.rs:750-900`) and the prover's secret-escape check (`prover.rs:1164`).
   - The `realizing` and `synthesize` fields are never read.
   - `--synthesize-sim` only prints report lines (`bake.rs:1347-1352, 1846-1877`), and the CEGIS "templates" are hardcoded strings (`cegis.rs:397-440`).
@@ -161,33 +161,33 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - A theorem using `by sim_synth` with no simulator reports verified (`syn.oven`).
 
   *Fix:* execute the simulator and compare its transcript distribution with the ideal one, wire CEGIS output into the proof, or remove the feature.
-- [ ] **PRO-13** `HIGH` — **A `functionality` is never executable.** `register_decls` only registers message-tag constructors (`eval.rs:618-647`). `leakage` (`ast.rs:228`) has no consumer, and `state` is only scanned for effects. A scenario that targets a functionality passes Gate 2 (`adequacy.rs:203-209`) and then fails with `undefined identifier: F`. *Fix:* a reactive ideal-machine runtime, plus a leakage-compatibility check against `realizes`.
+- [x] **PRO-13** `HIGH` — **A `functionality` is never executable.** `register_decls` only registers message-tag constructors (`eval.rs:618-647`). `leakage` (`ast.rs:228`) has no consumer, and `state` is only scanned for effects. A scenario that targets a functionality passes Gate 2 (`adequacy.rs:203-209`) and then fails with `undefined identifier: F`. *Fix:* a reactive ideal-machine runtime, plus a leakage-compatibility check against `realizes`.
 - [ ] **PRO-14** `MED` — **`on input`/`on recv`/`on corrupt`/`on heal`/`on query` handlers never run** (`eval.rs:2999`, `{}`).
-- [ ] **PRO-15** `MED` — **`send`/`recv` have no semantics.** `recv` just evaluates its operand (`eval.rs:1167-1170`), so `let y <- recv 999` gives 999. The arrow form only records views (`eval.rs:2981-2998`). Nothing checks queues, ordering, types, or that sender and recipient match. Gate 7 only runs when a party set is declared, and eval creates a `PartyView` for any recipient name. *Fix:* typed message queues with ordering checks.
+- [x] **PRO-15** `MED` — **`send`/`recv` have no semantics.** `recv` just evaluates its operand (`eval.rs:1167-1170`), so `let y <- recv 999` gives 999. The arrow form only records views (`eval.rs:2981-2998`). Nothing checks queues, ordering, types, or that sender and recipient match. Gate 7 only runs when a party set is declared, and eval creates a `PartyView` for any recipient name. *Fix:* typed message queues with ordering checks.
 - [ ] **PRO-16** `MED` — **`exec_protocol` has magic defaults.** It defines `pk = g`, `sk_s = 1`, `sk_l = 1` and `ZKP` when they are absent (`eval.rs:2819-2853`), leaking threshold-ElGamal names into the core evaluator. It drops positional protocol arguments (`_pos_args`), and a missing parameter only surfaces later as `undefined identifier: n`. *Fix:* remove the defaults and check parameter binding.
 - [ ] **PRO-17** `MED` — **`zk_tx` doesn't match its docs.** `state` is re-created on every call (`eval.rs:2687-2692`), so the same nullifier passes twice. The docs claim R1CS/PLONKish lowering and a standalone prover/verifier binary (`docs/guide/04-zkp-and-contracts.md:83-87`); neither exists. `constraint_count` just counts statements. `check` doesn't run the ZK detectors, and `exec_zk_tx` returns only a Bool. *Fix:* implement persistent state and lowering, or demote `zk_tx` to an `@circuit fn` with corrected docs.
 - [ ] **PRO-18** `MED` — **Protocol `oracles` ignore the declared tag at runtime.** Eval binds `BuiltinFn("RO:<proto>.<oracle>")` and ignores the `ROM("tag")` argument (`eval.rs:2772-2778`). The tag is used only in Gate 3's collision scan (`adequacy.rs:364-382`).
-- [ ] **PRO-19** `MED` — **Protocol clauses are parsed and discarded**: a non-string `abort(expr)` message, the parameters in `party P(params)` (`parser.rs:2033`), and `channels` (`parser.rs:1745-1747`). Misspelled functionality clauses can silently become a `PartyBlock` or a statement.
-- [ ] **PRO-20** `LOW` — **Duplicate protocol names or header clauses aren't rejected**; `push_unique` hides them, and which clause wins (first or last) varies.
-- [ ] **PRO-21** `LOW` — **`cohort` docs and code disagree, and the encoding is a hack.** The docs say "ignore threshold > size", but the code rejects threshold ≥ size (`typecheck.rs:2248-2266`). `cohort` is encoded as `OnHandler{trigger:"cohort"}` (`parser.rs:2228-2315`, `lower.rs:1415`). *Fix:* give it a dedicated AST node and align the docs.
+- [x] **PRO-19** `MED` — **Protocol clauses are parsed and discarded**: a non-string `abort(expr)` message, the parameters in `party P(params)` (`parser.rs:2033`), and `channels` (`parser.rs:1745-1747`). Misspelled functionality clauses can silently become a `PartyBlock` or a statement.
+- [x] **PRO-20** `LOW` — **Duplicate protocol names or header clauses aren't rejected**; `push_unique` hides them, and which clause wins (first or last) varies.
+- [x] **PRO-21** `LOW` — **`cohort` docs and code disagree, and the encoding is a hack.** The docs say "ignore threshold > size", but the code rejects threshold ≥ size (`typecheck.rs:2248-2266`). `cohort` is encoded as `OnHandler{trigger:"cohort"}` (`parser.rs:2228-2315`, `lower.rs:1415`). *Fix:* give it a dedicated AST node and align the docs.
 - [ ] **PRO-22** `LOW` — **`E_PROOF_SIM_FAIL` is reused for a missing ZKP witness** (`proto_falsify.rs:584`), while the docs describe it as transcript divergence (`docs/reference/diagnostics.md:117`).
 - [ ] **PRO-23** `MED` — **Functionality and protocol duplicate a state/party/handler language.** A functionality has a `state:` header list; a protocol has `ProtoStmt::State`. Neither side's `state` or `leakage` is compared under `realizes`. *Fix:* share one reactive-machine model.
 - [ ] **PRO-24** `LOW` — **`output` outside a `PartyBlock` doesn't consistently populate `party_outputs`.**
 - [ ] **PRO-25** `MED` — **`deliver` and `leak` are unconstrained.** `deliver` is allowed anywhere, and `leak` only records a trace (`eval.rs:1349-1362`). No leakage policy is checked against the declared `leakage`.
-- [ ] **PRO-26** `MED` — **`on <anything>(…)` accepts any trigger name** (`parser.rs:2170-2225`). *Fix:* a closed set of triggers.
+- [x] **PRO-26** `MED` — **`on <anything>(…)` accepts any trigger name** (`parser.rs:2170-2225`). *Fix:* a closed set of triggers.
 
 ## C. Top-level declarations & type-level constructs (DCL)
 
-- [ ] **DCL-01** `HIGH` — **Top-level declarations get no static type or name checking.** `check_types` (`typecheck.rs:14-162`) contains only lint passes. `const C: Bits(8) = "not a bits value"` and `const Y = Z` (undefined) give 0 errors. Calling a `sketch` passes `check` and fails at runtime, and so do missing imports. See CHK-01.
-- [ ] **DCL-02** `HIGH` — **Attributes are never validated.**
+- [x] **DCL-01** `HIGH` — **Top-level declarations get no static type or name checking.** `check_types` (`typecheck.rs:14-162`) contains only lint passes. `const C: Bits(8) = "not a bits value"` and `const Y = Z` (undefined) give 0 errors. Calling a `sketch` passes `check` and fails at runtime, and so do missing imports. See CHK-01.
+- [x] **DCL-02** `HIGH` — **Attributes are never validated.**
   - `parse_leading_attrs` accepts any name and arguments (`parser.rs:545-603`). Only a handful are read: `allow`, `device`, `constant_time`/`ct`, `secret`, `latex` (in `proofoven-cli/src/cook.rs`), `circuit`, `max_concurrency` and `concurrent` (`zk_detectors.rs`/`bake.rs`), and `expected_iters` (by the parser). `ddt`, `lat`, `one_way`, `inverse` and `whatever_tag` have no consumers. *(Correction from the §K scan: `latex` is consumed.)*
   - `@allow(does_not_exist)` is accepted, and `is_file_allow_attr` accepts any `@allow(...)` before `import`/`level` (`parser.rs:6196-6209`).
   - `@allow(...)` before a `const` is a parse error, because the declaration guards require `attrs.is_empty()` (`parser.rs:317-330`).
   - `has_ct_attr` treats *any* positional argument named `constant_time` as CT, so `@foo(constant_time)` turns on CT analysis (`typecheck.rs:836-848`).
 
   *Fix:* a central attribute registry (valid targets, arity, argument enum), errors on unknown attributes, consistent placement, and a closed set of `@allow` tags. **Phase 11:** the registry must ship with the Phase 11 attributes and their typed argument schemas from day one: `@one_way`, `@roles(...)`, `@correctness(delta = <exact rational>)`, `@auto_test(trials = Int>0)`, `@no_auto_test`, `@inverse(<fn ident>)`, and the `@allow` tag `scheme_missing_inverse`. Until each Phase 11 step lands, an attribute it introduces is *registered but reserved*: it raises `E_UNIMPLEMENTED_ATTR` and is never silently ignored (see §J.4 G11).
-- [ ] **DCL-03** `HIGH` — **The bracket form `[constant_time]` is silently ignored by lowering.** The parser stores bracket attributes with `name: ""` (`parser.rs:575-579`), and `lower.rs:604-609` matches only the `@` form. Typecheck, the VM and `rust_codegen.rs:4178` do read the arguments. `@ct` produces bitword CT=1, but `[ct]` produces CT=0. `tests/phase01/algorithms/aes128.oven:11` uses the bracket form, so its `BitWordItem.constant_time` is false. *Fix:* normalize both forms in the parser and share one helper.
-- [ ] **DCL-04** `HIGH` — **Duplicate declarations are accepted.** A duplicate `const X`, `fn f`, struct field or enum variant all pass `check`, and the last one wins at runtime (`X==2`, `f()==2`). The same goes for sbox/oracle/stub names colliding with fns or consts (`define_local` overwrites).
+- [x] **DCL-03** `HIGH` — **The bracket form `[constant_time]` is silently ignored by lowering.** The parser stores bracket attributes with `name: ""` (`parser.rs:575-579`), and `lower.rs:604-609` matches only the `@` form. Typecheck, the VM and `rust_codegen.rs:4178` do read the arguments. `@ct` produces bitword CT=1, but `[ct]` produces CT=0. `tests/phase01/algorithms/aes128.oven:11` uses the bracket form, so its `BitWordItem.constant_time` is false. *Fix:* normalize both forms in the parser and share one helper.
+- [x] **DCL-04** `HIGH` — **Duplicate declarations are accepted.** A duplicate `const X`, `fn f`, struct field or enum variant all pass `check`, and the last one wins at runtime (`X==2`, `f()==2`). The same goes for sbox/oracle/stub names colliding with fns or consts (`define_local` overwrites).
 - [ ] **DCL-05** `MED` — **Struct and enum constructors aren't checked** (`exec_struct_ctor`, `eval.rs:2628-2664`):
   - Missing fields are omitted: `Point(1)` has no `y`, and `s.b` errors later.
   - Unknown fields are accepted (`S(qqq=7)`), and extra positional arguments are dropped (`Point(1,2,3,4)`).
@@ -201,49 +201,49 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - The VM doesn't compile `Match` (`vm.rs:1313-1322`) or a `Constructor` assignment (`vm.rs:1367`).
 
   *Fix:* resolve variants statically, add exhaustiveness checks, support recursive patterns, and implement or reject `Index`.
-- [ ] **DCL-07** `HIGH` — **Modules and schemes share one flat global namespace.** `register_decls` registers module bodies (`eval.rs:686-701`) and scheme bodies (`702-713`) globally, and lowering does the same (`lower.rs:562-584`). With two modules, `M1.helper(1)` returned M2's result (101). *Fix:* consistent name mangling across eval, the VM and lowering. **→ Absorbed by Phase 11 Step 0** for schemes. This plan extends it to `module`s, using the **shared qualified-name mangler** in §J.7 (one mangler for modules, schemes and import prefixes, never three).
-- [ ] **DCL-08** `MED` — **Module namespace maps include only `Fn` and `Protocol`** (`eval.rs:692-698`). `Outer.Inner.get()` fails, and consts, structs, enums, sboxes and stubs are missing from the map while consts still leak globally (`eval.rs:736-738`). **Phase 11:** the scheme `Map` from Step 0 has the same gap; build both maps with one helper that exports every member kind (fn, const, type, sbox, stub, nested module/scheme).
-- [ ] **DCL-09** `HIGH` — **Scheme parameters are never bound** (`eval.rs:756-762`), so `P.foo()` fails with `undefined identifier: n`. Module parameters are only bound to their defaults, with no instantiation path (`eval.rs:741-749`): `M(128)` fails with `map value is not callable`. *Fix:* bind scheme defaults per Phase 11 Step 0.5, and apply the same mechanism to module params. Instantiation with arguments is rejected for both, as `E_SCHEME_INSTANTIATION_UNSUPPORTED` (Phase 11) and `E_MODULE_INSTANTIATION_UNSUPPORTED` (new, same machinery).
-- [ ] **DCL-10** `HIGH` — **`impl` does nothing in eval but is still lowered.** `register_decls` and `eval_top_decl` have no `Impl` arm, but `lower.rs:585-587` visits the body. `Bad.bar()` returns the scheme's 1 and the impl's 42 is unreachable, and the bigo target `encrypt` is lowered three times. `Impl.path`/`for_ty` are read only by the LaTeX bib scanner (`latex/tables.rs:353`), and there's no interface-conformance check. **Decision (2026-12-28):** keep parsing `impl`, but **stop lowering and typechecking its body** and emit `W_IMPL_IGNORED` ("`impl` has no effect; declare the contract with `scheme … is Kind`"). This lands as part of Phase 11 Step 0, because lowered `impl` bodies reintroduce the bare names that Step 0 removes. Spec 13's non-goal is amended to match. Full removal is revisited after Phase 11.
-- [ ] **DCL-11** `HIGH` — **Scheme bounds are raw strings** (`parser.rs:1041-1053`), consumed only by an estimator substring search (`estimator.rs:160-228`). `scheme Bad : PrimeOrderGroup(lambda)` enforces nothing. Spec 13 features are missing: `is Kind`, `decrypt = encrypt^-1`, shorthand methods. **→ Absorbed by Phase 11 Steps 1–2.** Addition from this audit: an unknown kind name, whether in `is Foo` or the legacy `: Foo`, is `E_SCHEME_UNKNOWN_KIND` with did-you-mean suggestions (§J.4 G02). The legacy bound form never silently drops a kind.
-- [ ] **DCL-12** `HIGH` — **SBox table entries silently vanish.** `register_decls` evaluates table cells with `.ok()` + `filter_map(as_i128)` during the first pass (`eval.rs:554-558`). `[0,"oops",3]` becomes `[0,3]`, so `Tbl(1)==3`. A const reference is undefined at registration time and is also dropped: with `const V=7; sbox S=[V,2,3]`, `S(0)==2`. *Fix:* evaluate tables in a second pass and error on non-integer cells.
-- [ ] **DCL-13** `LOW` — **SBox arity is loose.** Extra parameters are dropped (`parser.rs:972-979`), and extra call arguments are ignored because `exec_sbox` uses `pos_args.first()` (`eval.rs:2595-2606`). An sbox without parentheses errors. The expression-body form `sbox Body2(x: Int) -> Int = x * 3` is surprising.
+- [x] **DCL-07** `HIGH` — **Modules and schemes share one flat global namespace.** `register_decls` registers module bodies (`eval.rs:686-701`) and scheme bodies (`702-713`) globally, and lowering does the same (`lower.rs:562-584`). With two modules, `M1.helper(1)` returned M2's result (101). *Fix:* consistent name mangling across eval, the VM and lowering. **→ Absorbed by Phase 11 Step 0** for schemes. This plan extends it to `module`s, using the **shared qualified-name mangler** in §J.7 (one mangler for modules, schemes and import prefixes, never three).
+- [x] **DCL-08** `MED` — **Module namespace maps include only `Fn` and `Protocol`** (`eval.rs:692-698`). `Outer.Inner.get()` fails, and consts, structs, enums, sboxes and stubs are missing from the map while consts still leak globally (`eval.rs:736-738`). **Phase 11:** the scheme `Map` from Step 0 has the same gap; build both maps with one helper that exports every member kind (fn, const, type, sbox, stub, nested module/scheme).
+- [x] **DCL-09** `HIGH` — **Scheme parameters are never bound** (`eval.rs:756-762`), so `P.foo()` fails with `undefined identifier: n`. Module parameters are only bound to their defaults, with no instantiation path (`eval.rs:741-749`): `M(128)` fails with `map value is not callable`. *Fix:* bind scheme defaults per Phase 11 Step 0.5, and apply the same mechanism to module params. Instantiation with arguments is rejected for both, as `E_SCHEME_INSTANTIATION_UNSUPPORTED` (Phase 11) and `E_MODULE_INSTANTIATION_UNSUPPORTED` (new, same machinery).
+- [x] **DCL-10** `HIGH` — **`impl` does nothing in eval but is still lowered.** `register_decls` and `eval_top_decl` have no `Impl` arm, but `lower.rs:585-587` visits the body. `Bad.bar()` returns the scheme's 1 and the impl's 42 is unreachable, and the bigo target `encrypt` is lowered three times. `Impl.path`/`for_ty` are read only by the LaTeX bib scanner (`latex/tables.rs:353`), and there's no interface-conformance check. **Decision (2026-12-28):** keep parsing `impl`, but **stop lowering and typechecking its body** and emit `W_IMPL_IGNORED` ("`impl` has no effect; declare the contract with `scheme … is Kind`"). This lands as part of Phase 11 Step 0, because lowered `impl` bodies reintroduce the bare names that Step 0 removes. Spec 13's non-goal is amended to match. Full removal is revisited after Phase 11.
+- [x] **DCL-11** `HIGH` — **Scheme bounds are raw strings** (`parser.rs:1041-1053`), consumed only by an estimator substring search (`estimator.rs:160-228`). `scheme Bad : PrimeOrderGroup(lambda)` enforces nothing. Spec 13 features are missing: `is Kind`, `decrypt = encrypt^-1`, shorthand methods. **→ Absorbed by Phase 11 Steps 1–2.** Addition from this audit: an unknown kind name, whether in `is Foo` or the legacy `: Foo`, is `E_SCHEME_UNKNOWN_KIND` with did-you-mean suggestions (§J.4 G02). The legacy bound form never silently drops a kind.
+- [x] **DCL-12** `HIGH` — **SBox table entries silently vanish.** `register_decls` evaluates table cells with `.ok()` + `filter_map(as_i128)` during the first pass (`eval.rs:554-558`). `[0,"oops",3]` becomes `[0,3]`, so `Tbl(1)==3`. A const reference is undefined at registration time and is also dropped: with `const V=7; sbox S=[V,2,3]`, `S(0)==2`. *Fix:* evaluate tables in a second pass and error on non-integer cells.
+- [x] **DCL-13** `LOW` — **SBox arity is loose.** Extra parameters are dropped (`parser.rs:972-979`), and extra call arguments are ignored because `exec_sbox` uses `pos_args.first()` (`eval.rs:2595-2606`). An sbox without parentheses errors. The expression-body form `sbox Body2(x: Int) -> Int = x * 3` is surprising.
 - [ ] **DCL-14** `MED` — **`where` clauses are discarded.** The sbox `where` clause is consumed and dropped (`parser.rs:989-997`), and it breaks on a `=` binding. The impl `where` is skipped (`parser.rs:1090-1097`).
 - [ ] **DCL-15** `MED` — **An unknown algebra alias silently becomes Ristretto255** (`eval.rs:763-779`, default at `772-775`), so `algebra G = UnknownCurve` passes `check`. Bounds are raw strings (`parser.rs:936-945`), and the body and params aren't evaluated.
-- [ ] **DCL-16** `MED` — **Import handling has several flaws.**
+- [x] **DCL-16** `MED` — **Import handling has several flaws.**
   - Missing members of a std group are ignored (`eval.rs:950-980`), so `import std.math.{does_not_exist}` passes `check`.
   - `import does.not.exist` passes `check` and errors only at eval, without a span (`eval.rs:912-916, 1061-1066`). `import std.assump.DDH` likewise passes `check` and fails in `test`.
   - A group import overwrites existing locals (`eval.rs:1066`): a local `const K=100` becomes the imported 7.
   - The entire root scope except `__` names is exported, with no visibility control (`eval.rs:1031-1039`).
   - Importing a file runs its tests and prints (`eval.rs:1044-1047`).
   - An alias isn't allowed with a group import (`parser.rs:661`).
-- [ ] **DCL-17** `MED` — **`level` handling is inconsistent.**
+- [x] **DCL-17** `MED` — **`level` handling is inconsistent.**
   - Duplicates are allowed, with three different policies: lowering keeps the last (`lower.rs:559-561`), the resolver keeps the first (`resolve.rs:1296-1301`), and roast keeps the first (`roast.rs:111-116`). Modules can mutate the file level.
   - `level L4` parses as two expression statements, because `looks_like_level_decl` only matches L0–L3 (`parser.rs:439-444`), which makes the invalid-level error at `parser.rs:613-620` unreachable.
 
   *Fix:* allow exactly one file-level `level`, and validate its value.
-- [ ] **DCL-18** `MED` — **Stub constraint tags are free-form.** `from_stub` classifies tags as `Unknown(...)` (`resolve.rs:580-632`), which fails only under `oven resolve` (`E_RESOLVE_NO_MATCH`). `properties: [totally_made_up_tag]` passes `check`.
-- [ ] **DCL-19** `MED` — **A stub's `as_ideal` is stored as debug-formatted text**, `format!("{:?}", e.node)` (`eval.rs:675-680`). The prover only looks for the substring `"randomoracle"` (`estimator.rs:119-129`, `prover.rs:613-620`), so the argument is meaningless, and a stub body is never executed. *Fix:* a structured `IdealModel`.
+- [x] **DCL-18** `MED` — **Stub constraint tags are free-form.** `from_stub` classifies tags as `Unknown(...)` (`resolve.rs:580-632`), which fails only under `oven resolve` (`E_RESOLVE_NO_MATCH`). `properties: [totally_made_up_tag]` passes `check`.
+- [x] **DCL-19** `MED` — **A stub's `as_ideal` is stored as debug-formatted text**, `format!("{:?}", e.node)` (`eval.rs:675-680`). The prover only looks for the substring `"randomoracle"` (`estimator.rs:119-129`, `prover.rs:613-620`), so the argument is meaningless, and a stub body is never executed. *Fix:* a structured `IdealModel`.
 - [ ] **DCL-20** `MED` — **`oracle` isn't callable and its syntax is inconsistent.** Eval never registers it (default arm `eval.rs:830`), so calling it fails with `undefined identifier: H`. It is lowered only for effects and Big-O (`lower.rs:643-654`, `bigo.rs:24-27`). `oracle H(x) -> T` is a parse error; it requires `:`, unlike every other callable.
-- [ ] **DCL-21** `MED` — **The `fn` cost annotation is raw text** (`parser.rs:3289-3309`), extracted by `parse_declared_cost` (`bigo.rs:568-623`). `@ Cost blah` only triggers a `W_BIGO_MISMATCH` warning (`bigo.rs:67-82`). *Fix:* a structured cost AST, with a parse error when malformed.
-- [ ] **DCL-22** `HIGH` ✅ — **`decreases` and effect rows are discarded.** `decreases Expr` is parsed and dropped (`let _ = self.parse_expr()`, `parser.rs:3310-3313`), and effect rows are dropped too (`parser.rs:3277-3289`). The L3 termination gate only checks that the header text contains `"decreases"` (`prover.rs:711-720`), so a comment satisfies it. A non-terminating `fn fact(n) decreases bogus: return fact(n)` at L3 passes `check`. The docs claim "decreases-checked recursion" (guide 01:193-194, 220). *Fix:* store the measure in the AST and actually check it, or remove the claim.
-- [ ] **DCL-23** `MED` — **A `sketch` can't be called at any level**, and its params and ret are unused. Only the L3 gate exists (`typecheck.rs:76-105`). *Fix:* document that calling one is always an error, or bind a symbolic placeholder.
-- [ ] **DCL-24** `LOW` — **`refine` targets aren't validated**; an orphan `refine` is silently ignored. Duplicates PRF-07.
-- [ ] **DCL-25** `HIGH` — **`type` aliases are essentially unimplemented.** The target is consulted only by `is_composite_type_expr` in `stdlib/math.rs:726`. There is no substitution anywhere: `type MyByte = Byte` doesn't coerce. `TypeAlias.params` are unused, and an opaque `type Opaque` is accepted at every level. *Fix:* **implement substitution; don't remove it.** Phase 11 §3.1 allows `TypeDecl` as a scheme member, and the Step 2 contract checks compare parameter types, which needs alias expansion. This lands with the TypeExpr canonicalizer in §J.7 (Wave 2).
+- [x] **DCL-21** `MED` — **The `fn` cost annotation is raw text** (`parser.rs:3289-3309`), extracted by `parse_declared_cost` (`bigo.rs:568-623`). `@ Cost blah` only triggers a `W_BIGO_MISMATCH` warning (`bigo.rs:67-82`). *Fix:* a structured cost AST, with a parse error when malformed.
+- [x] **DCL-22** `HIGH` ✅ — **`decreases` and effect rows are discarded.** `decreases Expr` is parsed and dropped (`let _ = self.parse_expr()`, `parser.rs:3310-3313`), and effect rows are dropped too (`parser.rs:3277-3289`). The L3 termination gate only checks that the header text contains `"decreases"` (`prover.rs:711-720`), so a comment satisfies it. A non-terminating `fn fact(n) decreases bogus: return fact(n)` at L3 passes `check`. The docs claim "decreases-checked recursion" (guide 01:193-194, 220). *Fix:* store the measure in the AST and actually check it, or remove the claim.
+- [x] **DCL-23** `MED` — **A `sketch` can't be called at any level**, and its params and ret are unused. Only the L3 gate exists (`typecheck.rs:76-105`). *Fix:* document that calling one is always an error, or bind a symbolic placeholder.
+- [x] **DCL-24** `LOW` — **`refine` targets aren't validated**; an orphan `refine` is silently ignored. Duplicates PRF-07.
+- [x] **DCL-25** `HIGH` — **`type` aliases are essentially unimplemented.** The target is consulted only by `is_composite_type_expr` in `stdlib/math.rs:726`. There is no substitution anywhere: `type MyByte = Byte` doesn't coerce. `TypeAlias.params` are unused, and an opaque `type Opaque` is accepted at every level. *Fix:* **implement substitution; don't remove it.** Phase 11 §3.1 allows `TypeDecl` as a scheme member, and the Step 2 contract checks compare parameter types, which needs alias expansion. This lands with the TypeExpr canonicalizer in §J.7 (Wave 2).
 - [ ] **DCL-26** `LOW` — **`Param.is_secparam` and `Param.is_const` are dead fields**: they are set (`parser.rs:4043-4064`) and never read.
-- [ ] **DCL-27** `LOW` — **`secparam` duplicates are allowed**, and it silently defaults to 128.
-- [ ] **DCL-28** `MED` — **Const type annotations are ignored.** `const K: Bits(8) = 0x1FF` stays 511, and `const C: Int = "hi"` gives 0 errors.
+- [x] **DCL-27** `LOW` — **`secparam` duplicates are allowed**, and it silently defaults to 128.
+- [x] **DCL-28** `MED` — **Const type annotations are ignored.** `const K: Bits(8) = 0x1FF` stays 511, and `const C: Int = "hi"` gives 0 errors.
 
 ## D. Grammar & surface syntax (SYN)
 
-- [ ] **SYN-01** `HIGH` ✅ — **Statement separators aren't enforced.** `parse_stmt_block` (`parser.rs:4253-4290`) and `parse_source_file` (`266-289`) never require a newline or `;`, and `parse_top_decl` falls back to `parse_stmt` (`430-432`). `fn f(): a = 1 b = 2; return b` is accepted and prints 2. `fnn foo(x) = x` parses as a constructor assignment. `retur 42` parses as two expression statements and passes `check`, as does `g() h()`. *Fix:* require terminators, and make an unknown declaration head an error rather than a fallback.
-- [ ] **SYN-02** `HIGH` — **Invalid assignment targets are accepted.** `finish_expr_stmt` turns any LHS into a pattern via `expr_to_pattern` (`parser.rs:4628-4673, 6159-6185`), so `1 = 2` and `g(x) = 1` pass `check` and fail at runtime with "unsupported assignment pattern". The pattern also gets a fabricated `Span::default()` (`6183`).
-- [ ] **SYN-03** `HIGH` ✅ — **Malformed literals are split silently.** `0b12` gives 1, as the tokens `0b1` and `2` (`lexer.rs:704-805`). `0x1ff:8` is silently truncated to 255. `Hex"ff"` parses as `Hex` plus a string and evaluates to the Hex namespace. A trailing `_` is accepted. Bits widths are inconsistent: width 8 gives an `Int`, width ≥16 gives `Bytes`, other widths give a masked Int, and `0x1234:12` truncates to 564 (`eval.rs:1787-1795`). *Fix:* reject an invalid digit right after a base prefix, an overflowing width suffix, and any prefix other than exactly `hex` or `HEX`.
-- [ ] **SYN-04** `HIGH` — **The type-attribute bracket heuristic is whitespace-sensitive** (`looks_like_type_attr_bracket`, `parser.rs:481-507`; `parse_type`, `4151-4167`). `fn f(x: Byte [constant_time, ddt])` is a parse error, while `fn g(y: Byte [constant_time])` parses as an *array type* of length `constant_time`. *Fix:* a real attribute grammar.
+- [x] **SYN-01** `HIGH` ✅ — **Statement separators aren't enforced.** `parse_stmt_block` (`parser.rs:4253-4290`) and `parse_source_file` (`266-289`) never require a newline or `;`, and `parse_top_decl` falls back to `parse_stmt` (`430-432`). `fn f(): a = 1 b = 2; return b` is accepted and prints 2. `fnn foo(x) = x` parses as a constructor assignment. `retur 42` parses as two expression statements and passes `check`, as does `g() h()`. *Fix:* require terminators, and make an unknown declaration head an error rather than a fallback.
+- [x] **SYN-02** `HIGH` — **Invalid assignment targets are accepted.** `finish_expr_stmt` turns any LHS into a pattern via `expr_to_pattern` (`parser.rs:4628-4673, 6159-6185`), so `1 = 2` and `g(x) = 1` pass `check` and fail at runtime with "unsupported assignment pattern". The pattern also gets a fabricated `Span::default()` (`6183`).
+- [x] **SYN-03** `HIGH` ✅ — **Malformed literals are split silently.** `0b12` gives 1, as the tokens `0b1` and `2` (`lexer.rs:704-805`). `0x1ff:8` is silently truncated to 255. `Hex"ff"` parses as `Hex` plus a string and evaluates to the Hex namespace. A trailing `_` is accepted. Bits widths are inconsistent: width 8 gives an `Int`, width ≥16 gives `Bytes`, other widths give a masked Int, and `0x1234:12` truncates to 564 (`eval.rs:1787-1795`). *Fix:* reject an invalid digit right after a base prefix, an overflowing width suffix, and any prefix other than exactly `hex` or `HEX`.
+- [x] **SYN-04** `HIGH` — **The type-attribute bracket heuristic is whitespace-sensitive** (`looks_like_type_attr_bracket`, `parser.rs:481-507`; `parse_type`, `4151-4167`). `fn f(x: Byte [constant_time, ddt])` is a parse error, while `fn g(y: Byte [constant_time])` parses as an *array type* of length `constant_time`. *Fix:* a real attribute grammar.
 - [ ] **SYN-05** `MED` — **`Pr` and `GF` hijack ordinary identifiers.** `Ident("Pr")` followed by `[` always becomes `Expr::Prob` (`parser.rs:5440-5449`), so in `fn f(Pr): return Pr[0]` the parameter is ignored. `fold_gf2_poly` rewrites the second argument of *any* `GF(...)` call at parse time (`parser.rs:5556-5564`). *Fix:* reserve these names or use dedicated syntax, and move the rewrite into typecheck or lowering.
 - [ ] **SYN-06** `MED` — **Non-string messages to `assert`, `abort` and `verify` are discarded** (`parser.rs:4528-4541, 4768-4786`): `assert(x==0, some_expr)` aborts with the default `"abort"`. *Fix:* require a string literal, or evaluate the message expression.
 - [ ] **SYN-07** `MED` — **Unknown named arguments are ignored**: for `time`/`bigo`/`plot` (`parser.rs:4728-4760, 4945, 4988`, `_ => {}`), and for `property` (`parser.rs:3214-3247`, where `trials="abc"`, negative trials and `bogus=9` are all ignored).
-- [ ] **SYN-08** `HIGH` ✅ — **Precedence tables disagree with the parser** (`docs/guide/01-syntax-and-basics.md:99-116`, `specs/01-language-and-ir/grammar-and-proof-dsl.md:54-71`):
+- [x] **SYN-08** `HIGH` ✅ — **Precedence tables disagree with the parser** (`docs/guide/01-syntax-and-basics.md:99-116`, `specs/01-language-and-ir/grammar-and-proof-dsl.md:54-71`):
   - Unary binds looser than `^` (unary bp 25 < pow bp 26), so `-2^2 = -4` and `~1^2 = -2`.
   - `not` has bp 5, looser than comparison, so `not 1 == 1` means `not (1 == 1)`.
   - Pipe has bp 8, tighter than comparison (bp 6), so `1 |> len == 2` feeds 1 into `len`. The guide says pipe is prec 0.5; only the spec's 3.5 matches.
@@ -251,7 +251,7 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - Chained ranges like `0..1..2` are accepted (`parser.rs:5113-5119, 5246, 5327-5362`).
 
   **Decision (2026-12-28): the parser is right; fix the docs.** Keep `-2^2 = -4` (math convention), `not` looser than comparison, and pipe tighter than comparison, and document comparisons as left-associative (or make chained comparisons an error, which is a separate decision). Add precedence golden tests, including `x^-1`, `-x^-1`, `encrypt^-1`, and `f^-1(x)` (see SYN-23).
-- [ ] **SYN-09** `LOW` — **`inter`/`union` share a precedence level with `||` concat** (`parser.rs:5253-5254`), so `{1} union {2} inter {2}` evaluates to `{2}`.
+- [x] **SYN-09** `LOW` — **`inter`/`union` share a precedence level with `||` concat** (`parser.rs:5253-5254`), so `{1} union {2} inter {2}` evaluates to `{2}`.
 - [ ] **SYN-10** `HIGH` — **Documented syntax that doesn't exist**, each to be implemented or removed from the docs and spec:
   - [ ] `a[i : w]` bit-range indexing: the index parser only knows `..` (`parser.rs:5576-5641`).
   - [ ] `0^lambda` width suffix: parses as `Pow` (`parser.rs:5397-5418`), so `0^8` is Int 0. **Remove it from the docs and don't implement it.** With Phase 11, `^` means exponentiation or `^-1` inversion only. Use `zeros(n)` or `0:n` for zero strings.
@@ -268,8 +268,8 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 
   *Fix:* a smaller set of truly reserved keywords, with everything else validated by grammar.
 - [ ] **SYN-12** `LOW` — **`oven fmt` is a whitespace normalizer, not an AST formatter** (`fmt.rs:23-29, 235-286`). It rewrites `on heal`/`cohort` by string heuristics and leaves accepted garbage untouched, yet its help says "Losslessly format". *Fix:* build an AST pretty-printer with a round-trip test for every construct, or rename it. **Phase 11:** Step 1 asks fmt to rewrite the legacy `scheme X: Bound` to `is Bound` and to "keep whichever method style the user wrote". Implement the rewrite as a **span/token-based edit** on the lexer stream, not a string heuristic, so it survives the later move to a real CST formatter (§J.4 G07).
-- [ ] **SYN-13** `MED` — **Block error recovery silently swallows tokens**: block loops `advance()` without recording an error when they make no progress (`parser.rs:4269-4271, 4303-4305`).
-- [ ] **SYN-14** `MED` — **Lexer edge cases**:
+- [x] **SYN-13** `MED` — **Block error recovery silently swallows tokens**: block loops `advance()` without recording an error when they make no progress (`parser.rs:4269-4271, 4303-4305`).
+- [x] **SYN-14** `MED` — **Lexer edge cases**:
   - `t.0.1` lexes `0.1` as a float, giving a parse error.
   - Raw newlines are allowed inside strings.
   - `.5` and `1.` aren't supported.
@@ -278,43 +278,43 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 - [ ] **SYN-16** `MED` — **`forall`/`exists`/`∀`/`∃` are hard keywords with no grammar rule** (`lexer.rs:43-44, 1449-1450, 1566-1567`); the parser only allows them as field names (`parser.rs:190-191`). *Fix:* remove them or implement them.
 - [ ] **SYN-17** `LOW` — **Attributes after a type in the `sbox` signature are handled only by `parse_inline_bracket_attr`** (`parser.rs:985`), which is inconsistent with SYN-04.
 - [ ] **SYN-18** `MED` — **The third argument of `Share(T, t, mode)` is discarded** (`parser.rs:4122-4125`).
-- [ ] **SYN-19** `LOW` — **Comprehension limits.** Only one generator is allowed, and there are two equivalent filter syntaxes, `…, cond` and `… if cond` (`parser.rs:5855-5857, 5911-5913`).
-- [ ] **SYN-20** `LOW` — **Call validation gaps.** Duplicate named arguments aren't rejected, and combining `using` with arguments isn't validated.
+- [x] **SYN-19** `LOW` — **Comprehension limits.** Only one generator is allowed, and there are two equivalent filter syntaxes, `…, cond` and `… if cond` (`parser.rs:5855-5857, 5911-5913`).
+- [x] **SYN-20** `LOW` — **Call validation gaps.** Duplicate named arguments aren't rejected, and combining `using` with arguments isn't validated.
 - [ ] **SYN-21** `LOW` — **Two `while` annotation syntaxes**: `while c @ expected_iters(e)` and `while c (@ expected_iters(e))` (`parser.rs:4853-4868`).
-- [ ] **SYN-22** `MED` — **The `<- query`, `<- measure` and `<- measure_proj` forms parse** but have no semantics (see SYN-10).
-- [ ] **SYN-23** `HIGH` ✅ — **`f^-1(x)` parses as `f ^ -(1(x))`**, a call on the integer literal `1`, and `check` reports 0 errors (`fn f(x): return x; y = f^-1(3)`, confirmed in the IR JSON). Phase 11 makes `f^-1` a first-class inverse, so users will naturally write `encrypt^-1(ct, k)`. *Fix:* recognise `^ -1` (the exact token sequence `^`, `-`, `1`, not followed by a digit) as a **postfix inverse operator** at postfix precedence, producing `Expr::Inverse(f)` (or `Binary(Pow, f, -1)` with postfix binding), so `f^-1(x)` = `(f^-1)(x)` and `x^-1 * y` = `(x^-1) * y`. Also add a static error for calling a literal (`E_CALL_NON_CALLABLE`). Lands with Phase 11 Step 1.
+- [x] **SYN-22** `MED` — **The `<- query`, `<- measure` and `<- measure_proj` forms parse** but have no semantics (see SYN-10).
+- [x] **SYN-23** `HIGH` ✅ — **`f^-1(x)` parses as `f ^ -(1(x))`**, a call on the integer literal `1`, and `check` reports 0 errors (`fn f(x): return x; y = f^-1(3)`, confirmed in the IR JSON). Phase 11 makes `f^-1` a first-class inverse, so users will naturally write `encrypt^-1(ct, k)`. *Fix:* recognise `^ -1` (the exact token sequence `^`, `-`, `1`, not followed by a digit) as a **postfix inverse operator** at postfix precedence, producing `Expr::Inverse(f)` (or `Binary(Pow, f, -1)` with postfix binding), so `f^-1(x)` = `(f^-1)(x)` and `x^-1 * y` = `(x^-1) * y`. Also add a static error for calling a literal (`E_CALL_NON_CALLABLE`). Lands with Phase 11 Step 1.
 
 ## E. Static checking & type system (CHK)
 
-- [ ] **CHK-01** `HIGH` ✅ — **There is no expression typechecker.** `typecheck.rs:14-161` is a set of security lints: XOR ambiguity, IO, CT, L3, GPU, ZKP-verify, legacy, cohorts, Abadi–Needham, and linearity. `fn bad(x: Int) -> Int: return "not an int"`, `const C: Int = "hi"`, `y: Bool = 7`, `x: Int = "hello"`, `1 + true`, `"a" < 3`, `if x:` on an Int, and a struct field of the wrong type all give `0 error(s)`. *Fix:* bidirectional inference and checking over `Expr`/`Stmt`/`Pattern`, using parameter, return, field and builtin signatures. `check` must fail on these programs.
-- [ ] **CHK-02** `HIGH` — **Function-call binding accepts anything.** In `bind_params` (`eval.rs:2512-2533`; the VM mirrors it at `vm.rs:4470-4487`), a missing argument becomes `Value::Unit`, while extra positional arguments and unknown named arguments are ignored. `f(1)` errors only when the missing argument is used; `f(1,2,3)` and `f(a=5, b=6, c=99)` are accepted.
-- [ ] **CHK-03** `HIGH` — **Type annotations are ignored except for `Byte`** (`coerce_if_byte`/`is_scalar_byte_type`, `eval.rs:3571-3588`). An alias such as `MyByte` isn't resolved, and a `Bits(8)` parameter isn't coerced. Guide 01 §5 promises context inference for `Nat`, `Z_26`, `Z_q`, `F_p` and `Bits`. ✅ `fn e(c: Z_26, k: Z_26) -> Z_26: return c + k` gives `e(20,10) = 30`, and `uniform(Z_26)` yields a plain `Int`, while `Z(26)` values do wrap (`4 (mod 26)`). **Phase 11 blocker:** the headline example `encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]: [ c + k | c in pt ]` only behaves as a cipher if `Z_n`-annotated parameters, returns and `uniform(Z_n)` produce ring elements (§J.4 G03).
-- [ ] **CHK-04** `MED` — **`check` resolves neither names nor imports**: undefined identifiers, sketch calls, missing imports and `import std.assump.DDH` all pass. Its report header says "type/effect check".
+- [x] **CHK-01** `HIGH` ✅ — **There is no expression typechecker.** `typecheck.rs:14-161` is a set of security lints: XOR ambiguity, IO, CT, L3, GPU, ZKP-verify, legacy, cohorts, Abadi–Needham, and linearity. `fn bad(x: Int) -> Int: return "not an int"`, `const C: Int = "hi"`, `y: Bool = 7`, `x: Int = "hello"`, `1 + true`, `"a" < 3`, `if x:` on an Int, and a struct field of the wrong type all give `0 error(s)`. *Fix:* bidirectional inference and checking over `Expr`/`Stmt`/`Pattern`, using parameter, return, field and builtin signatures. `check` must fail on these programs.
+- [x] **CHK-02** `HIGH` — **Function-call binding accepts anything.** In `bind_params` (`eval.rs:2512-2533`; the VM mirrors it at `vm.rs:4470-4487`), a missing argument becomes `Value::Unit`, while extra positional arguments and unknown named arguments are ignored. `f(1)` errors only when the missing argument is used; `f(1,2,3)` and `f(a=5, b=6, c=99)` are accepted.
+- [x] **CHK-03** `HIGH` — **Type annotations are ignored except for `Byte`** (`coerce_if_byte`/`is_scalar_byte_type`, `eval.rs:3571-3588`). An alias such as `MyByte` isn't resolved, and a `Bits(8)` parameter isn't coerced. Guide 01 §5 promises context inference for `Nat`, `Z_26`, `Z_q`, `F_p` and `Bits`. ✅ `fn e(c: Z_26, k: Z_26) -> Z_26: return c + k` gives `e(20,10) = 30`, and `uniform(Z_26)` yields a plain `Int`, while `Z(26)` values do wrap (`4 (mod 26)`). **Phase 11 blocker:** the headline example `encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]: [ c + k | c in pt ]` only behaves as a cipher if `Z_n`-annotated parameters, returns and `uniform(Z_n)` produce ring elements (§J.4 G03).
+- [x] **CHK-04** `MED` — **`check` resolves neither names nor imports**: undefined identifiers, sketch calls, missing imports and `import std.assump.DDH` all pass. Its report header says "type/effect check".
 - [ ] **CHK-05** `HIGH` — **`TypedIr` contains no types.** It wraps the raw `SourceFile` plus string metadata (`types.rs:134-148`). The docs claim "strictly typed" and a "dependent-lite + linear quantum + cost typechecker" (guide 01, SPEC). *Fix:* rename it, or populate the types, and correct the docs.
-- [ ] **CHK-06** `MED` — **`test`, `bench`, `roast` and `eval` skip lowering, typecheck and adequacy entirely** (`parse_file_only` in `roast.rs:101, 1238, 1315` and `compile.rs:218`), so a file with type or linearity errors still passes `oven test`. *Fix:* typecheck before executing, or document an explicit "script mode". **Phase 11 blocker:** Step 3's runner needs `SchemeInfo`, which lives on `TypedIr`. Either `oven test` lowers first (preferred), or `analyze_scheme` is a pure function over the AST that the runner calls directly. Do both: keep the analysis AST-pure and make `oven test` lower (§J.4 G01).
+- [x] **CHK-06** `MED` — **`test`, `bench`, `roast` and `eval` skip lowering, typecheck and adequacy entirely** (`parse_file_only` in `roast.rs:101, 1238, 1315` and `compile.rs:218`), so a file with type or linearity errors still passes `oven test`. *Fix:* typecheck before executing, or document an explicit "script mode". **Phase 11 blocker:** Step 3's runner needs `SchemeInfo`, which lives on `TypedIr`. Either `oven test` lowers first (preferred), or `analyze_scheme` is a pure function over the AST that the runner calls directly. Do both: keep the analysis AST-pure and make `oven test` lower (§J.4 G01).
 
 ## F. Evaluator / VM semantics (EVL)
 
-- [ ] **EVL-01** `HIGH` — **The tree-walker has no recursion limit.** `exec_user_fn`/`invoke_value` recurse without a depth guard (`eval.rs:2359-2377, 2536-2593`); only the VM enforces `MAX_CALL_DEPTH = 16_384` (`vm.rs:19, 4490`). A recursive function that uses `match` (which isn't VM-compilable) aborts with `fatal runtime error: stack overflow` (exit 134), whereas the same recursion without `match` gets a clean error.
-- [ ] **EVL-02** `HIGH` ✅ — **`i128::MIN / -1` and `i128::MIN % -1` panic** (`eval_bin_div`, `eval.rs:4611`; `eval_bin_mod`, `eval.rs:4631`): "attempt to divide with overflow", exit 101. *Fix:* use `checked_div`/`checked_rem`, or promote to BigInt.
-- [ ] **EVL-03** `HIGH` — **Map string indexing only works inside VM-compiled functions.** `eval_index` converts the index with `as_i128()?` before matching `Value::Map`, which makes the Str branch at `2088-2095` unreachable (`eval.rs:2038`). The VM special-cases maps (`vm.rs:3957-3978`, `2309-2319`). So `m["a"]` at the top level errors with "expected Int, got Str" but works inside a `fn`. `m["a"] = 2` fails everywhere, while `m.a = 2` works.
-- [ ] **EVL-04** `HIGH` — **Set equality disagrees with set hashing.** `values_equal` says `GfElem(1) == Int(1)` and lets `Bytes` equal `Int`/`List` (`stdlib/mod.rs:243-248, 259-270, 274-295`), but `value_key_string` produces `gf:..` vs `i:1` and falls back to the display string for lists, tuples and closures (`mod.rs:440-468`). `Set ==` switches algorithm at length 8: pairwise below, hash keys above (`mod.rs:357-362`). Result: `small1 == small2` is true but `big1 == big2` is false. Every closure hashes to `"<closure>"`, so `inter`/`union` can collapse distinct closures or maps. *Fix:* a single structural canonical key, used everywhere.
-- [ ] **EVL-05** `MED` — **Cross-type comparison and arithmetic are permissive and asymmetric.** `1 == "1"` is false with no error, while `hex"01" == 1` is true. `true + 1 == 2`, `true * 5 == 5`, `true & 1 == 1`, `true ^ 2 == 1` (via `value_to_bigint`, `mod.rs:70-81`). But `true < 1` and `hex"01" < 2` raise errors (`compare_values`, `eval.rs:3838-3869`).
+- [x] **EVL-01** `HIGH` — **The tree-walker has no recursion limit.** `exec_user_fn`/`invoke_value` recurse without a depth guard (`eval.rs:2359-2377, 2536-2593`); only the VM enforces `MAX_CALL_DEPTH = 16_384` (`vm.rs:19, 4490`). A recursive function that uses `match` (which isn't VM-compilable) aborts with `fatal runtime error: stack overflow` (exit 134), whereas the same recursion without `match` gets a clean error.
+- [x] **EVL-02** `HIGH` ✅ — **`i128::MIN / -1` and `i128::MIN % -1` panic** (`eval_bin_div`, `eval.rs:4611`; `eval_bin_mod`, `eval.rs:4631`): "attempt to divide with overflow", exit 101. *Fix:* use `checked_div`/`checked_rem`, or promote to BigInt.
+- [x] **EVL-03** `HIGH` — **Map string indexing only works inside VM-compiled functions.** `eval_index` converts the index with `as_i128()?` before matching `Value::Map`, which makes the Str branch at `2088-2095` unreachable (`eval.rs:2038`). The VM special-cases maps (`vm.rs:3957-3978`, `2309-2319`). So `m["a"]` at the top level errors with "expected Int, got Str" but works inside a `fn`. `m["a"] = 2` fails everywhere, while `m.a = 2` works.
+- [x] **EVL-04** `HIGH` — **Set equality disagrees with set hashing.** `values_equal` says `GfElem(1) == Int(1)` and lets `Bytes` equal `Int`/`List` (`stdlib/mod.rs:243-248, 259-270, 274-295`), but `value_key_string` produces `gf:..` vs `i:1` and falls back to the display string for lists, tuples and closures (`mod.rs:440-468`). `Set ==` switches algorithm at length 8: pairwise below, hash keys above (`mod.rs:357-362`). Result: `small1 == small2` is true but `big1 == big2` is false. Every closure hashes to `"<closure>"`, so `inter`/`union` can collapse distinct closures or maps. *Fix:* a single structural canonical key, used everywhere.
+- [x] **EVL-05** `MED` — **Cross-type comparison and arithmetic are permissive and asymmetric.** `1 == "1"` is false with no error, while `hex"01" == 1` is true. `true + 1 == 2`, `true * 5 == 5`, `true & 1 == 1`, `true ^ 2 == 1` (via `value_to_bigint`, `mod.rs:70-81`). But `true < 1` and `hex"01" < 2` raise errors (`compare_values`, `eval.rs:3838-3869`).
 - [ ] **EVL-06** `MED` — **`Byte` coercion masks silently** (`as_u8`, `value.rs:231-250`): `Byte(300)` is `0x2c` and `Byte(-1)` is `0xff`, and `x: Byte = 300` passes `check`.
-- [ ] **EVL-07** `HIGH` — **The sampling contract for `<-$` is broken.** `bernoulli`, `cbd`, `discrete_gauss` and `laplace` sample immediately when called (`dist.rs:274-301`), while `uniform` returns a `Dist` descriptor. `eval_stmt_sample` then samples *from the result* (`eval.rs:1214-1226`). So `x <-$ bernoulli(0.5)` fails with "cannot sample uniformly from Bool", `<-$ cbd(2)` fails, and the docs example `[ <-$ cbd(2) | _ in 0..16 ]` (`docs/stdlib/distributions-and-rng.md:40`) fails. *Fix:* every sampler returns a descriptor.
+- [x] **EVL-07** `HIGH` — **The sampling contract for `<-$` is broken.** `bernoulli`, `cbd`, `discrete_gauss` and `laplace` sample immediately when called (`dist.rs:274-301`), while `uniform` returns a `Dist` descriptor. `eval_stmt_sample` then samples *from the result* (`eval.rs:1214-1226`). So `x <-$ bernoulli(0.5)` fails with "cannot sample uniformly from Bool", `<-$ cbd(2)` fails, and the docs example `[ <-$ cbd(2) | _ in 0..16 ]` (`docs/stdlib/distributions-and-rng.md:40`) fails. *Fix:* every sampler returns a descriptor.
 - [ ] **EVL-08** `MED` — **Distribution parameters aren't validated.**
   - `bernoulli(2.0)` is accepted.
   - `cbd(-3)` casts the negative value to a huge `usize`, an effectively infinite loop (`dist.rs:190-197, 290-292`).
   - `discrete_gauss(-1)` and `laplace(0)` are accepted.
   - `sample_bigint_below` uses a biased modulo reduction (`dist.rs:168-177`).
   - `<-$` on an Int, Bool or Float silently falls back to uniform sampling.
-- [ ] **EVL-09** `MED` — **Division and modulo don't pair up.** `-7 / 2 == -3` truncates toward zero, but `-7 % 2 == 1` is Euclidean, so `(a/b)*b + a%b ≠ a`; also `-3 % -5 == 2`. *Fix:* pick floor or truncation for both, and document it.
-- [ ] **EVL-10** `MED` — **Slicing chooses between bits and bytes by a length heuristic** (`eval_slice`, `eval.rs:2126-2150`). On `hex"0102"`, both `[0..2]` and `[0..16]` give `0x0102`, while `[0..8]` gives `0x01`. *Fix:* explicit or type-directed bit vs byte slicing.
+- [x] **EVL-09** `MED` — **Division and modulo don't pair up.** `-7 / 2 == -3` truncates toward zero, but `-7 % 2 == 1` is Euclidean, so `(a/b)*b + a%b ≠ a`; also `-3 % -5 == 2`. *Fix:* pick floor or truncation for both, and document it.
+- [x] **EVL-10** `MED` — **Slicing chooses between bits and bytes by a length heuristic** (`eval_slice`, `eval.rs:2126-2150`). On `hex"0102"`, both `[0..2]` and `[0..16]` give `0x0102`, while `[0..8]` gives `0x01`. *Fix:* explicit or type-directed bit vs byte slicing.
 - [ ] **EVL-11** `MED` — **Map literal keys are stringified.** Bare identifier keys are literal names, not variable values, so `{x: 1}` keys on "x" even when `x = 7`. Keys sort lexicographically, so `"10" < "2"` (`eval.rs:1858-1872`).
 - [ ] **EVL-12** `HIGH` — **`Pr[...]` turns errors into `false`** via `.as_bool().unwrap_or(false)` (`eval.rs:1941`). It is also a fixed, undocumented 1000-trial Monte Carlo run that consumes the PRNG (`eval.rs:1936-1947`).
 - [ ] **EVL-13** `HIGH` ✅ — **`realizes` and `indiff` evaluate to `true` unconditionally** (`eval.rs:1770-1782`): `(1 realizes 2)` gives `true`. *Fix:* make them proof-only, and a runtime error otherwise.
 - [ ] **EVL-14** `HIGH` — **`time`, `bigo` and `plot` silently do nothing outside a `bench`** (`eval.rs:1207`, `vm.rs:1305-1311`). *Fix:* make them an error or a lint outside `bench`.
-- [ ] **EVL-15** `MED` — **Shift and rotate semantics are inconsistent** (`eval.rs:4887-4964`):
+- [x] **EVL-15** `MED` — **Shift and rotate semantics are inconsistent** (`eval.rs:4887-4964`):
   - An `Int` shift clamps the count to 127 and wraps: `1 << 127 == 1 << 128 == -2^127`, and `1 << -1 == -2^127`.
   - `BigInt << -1` casts the count to a huge `usize`, a possible OOM.
   - On a Byte, `<< -1` gives 0 but `>>> -1` gives `0x02`.
@@ -322,11 +322,11 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - Rotating an Int truncates it to u64.
 
   *Fix:* require non-negative, width-bounded counts and apply the same width rules everywhere.
-- [ ] **EVL-16** `MED` — **The tree-walker materializes ranges eagerly** (`range_to_vec`, `dist.rs:210-228`, via `eval.rs:1487-1489`), so `for i in 0..10^9` runs out of memory, while the VM has a lazy `RangeI64`. `--max-steps` doesn't bound memory.
-- [ ] **EVL-17** `MED` — **A failing `assert` re-evaluates its operands** to format the failure detail (`eval.rs:1267-1273`), repeating side effects such as RNG draws and calls.
+- [x] **EVL-16** `MED` — **The tree-walker materializes ranges eagerly** (`range_to_vec`, `dist.rs:210-228`, via `eval.rs:1487-1489`), so `for i in 0..10^9` runs out of memory, while the VM has a lazy `RangeI64`. `--max-steps` doesn't bound memory.
+- [x] **EVL-17** `MED` — **A failing `assert` re-evaluates its operands** to format the failure detail (`eval.rs:1267-1273`), repeating side effects such as RNG draws and calls.
 - [ ] **EVL-18** `MED` — **The VM silently falls back to the tree-walker.** It can't compile `SetComp`, `Lambda`, `InlineSample`, `Prob`, `Realizes`, `Indiff` (`vm.rs:1700-1705`) or `Sample`, `Recv`, `Verify`, `Output`, `Deliver`, `Leak`, `Send`, `Yield`, `Abort`, `Match`, `StepRound` (`vm.rs:1312-1328`). `try_compile_fn` returns `None` and the whole function runs on the tree-walker, with no diagnostic and no recursion guard.
-- [ ] **EVL-19** `MED` — **Differential tests miss every divergence found here.** `vm_differential_tests.rs` and `stage_a_safety_tests.rs` don't cover map indexing, recursion, set equality, `<-$` samplers, or top-level vs in-function behavior. Two more suspected divergences, both unverified: `JumpIfLocalZero` with a Float local, and closures or builtins bypassing `MAX_CALL_DEPTH`.
-- [ ] **EVL-20** `LOW` — **`property` with `trials=0` silently runs 1 trial** (`eval.rs:795-796`).
+- [x] **EVL-19** `MED` — **Differential tests miss every divergence found here.** `vm_differential_tests.rs` and `stage_a_safety_tests.rs` don't cover map indexing, recursion, set equality, `<-$` samplers, or top-level vs in-function behavior. Two more suspected divergences, both unverified: `JumpIfLocalZero` with a Float local, and closures or builtins bypassing `MAX_CALL_DEPTH`.
+- [x] **EVL-20** `LOW` — **`property` with `trials=0` silently runs 1 trial** (`eval.rs:795-796`).
 - [ ] **EVL-21** `MED` — **A typo in `--device` silently becomes `Auto`** (`DeviceMode::from_str_lossy`, `gpu_kernels.rs:59-69`): `--device gu` runs on the CPU.
 - [ ] **EVL-22** `MED` — **The GPU path isn't in the release build.** The real wgpu shaders sit behind the `gpu-wgpu` feature, which isn't a default (`proofoven-eval/Cargo.toml:10`, where default is `["parallel"]`), so the release build is CPU-only. `Stmt::Time` with `device=gpu` always forces the CPU (`runner.rs:210-215`). `merkle_root` and `batch_ec_mul` are CPU-only (`gpu_kernels.rs:2140-2165`). `assert_eq!` on lengths could panic (`gpu_kernels.rs:485, 1749`). *Fix:* be honest about capability in `doctor` and the docs.
 - [ ] **EVL-23** `LOW` — **`Value::ModuleRef` is never constructed**, though it is listed in `type_name`.
@@ -334,46 +334,46 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 - [ ] **EVL-25** `MED` — **`tensor` and `after` both evaluate to a 2-tuple at runtime** (`eval.rs:2032`; the VM maps `After` to `Op::Tensor`, `vm.rs:1548`). *Fix:* make them proof-only.
 - [ ] **EVL-26** `MED` — **All four `~=` operators are runtime equality** (`eval.rs:2029-2031`, `vm.rs:1545-1546`). *Fix:* make them proof-only (see PRF-21).
 - [ ] **EVL-27** `LOW` — **`verify`, `assert` and `abort` fail through different channels**: `verify` and `abort` produce `ControlFlow::Abort`, `assert` produces `ControlFlow::Error`, and outside protocols they become errors with different prefixes. *Fix:* document the roles (`assert` for tests and checks, `verify` for protocol guards).
-- [ ] **EVL-28** `HIGH` ✅ — **`Z_q` and `Z_p` are fixed global domains, not "integers mod the variable `q`/`p`".**
+- [x] **EVL-28** `HIGH` ✅ — **`Z_q` and `Z_p` are fixed global domains, not "integers mod the variable `q`/`p`".**
   - `stdlib/mod.rs:696-697` binds `Z_q` to the Ristretto255 order (~2^252) and `Z_p` to the default field prime. A curve scope rebinds `Z_q` to that curve's order (`eval.rs:2796-2797`).
   - So `q = 11; e <-$ Z_q` samples a 76-digit number, and `p = 23; a <-$ Z_p` samples a 75-digit one. In textbook Diffie-Hellman the next line, `g^a mod p`, then fails with `exponent too large for non-modular pow` (spec 15 `fixtures/beginner/f4.oven`).
   - `x = 5; f <-$ Z_x` is `undefined identifier: Z_x` at runtime, while `check` reports 0 errors.
 
   *Fix:* `Z_<ident>` resolves `<ident>` in scope, so `Z_q` ≡ `Z(q)`. The global defaults become named constants (`Ristretto.Z_q`). A use of the default next to a user binding of `q` or `p` is an error with a fix-it. Do this together with G03/CHK-03.
-- [ ] **EVL-29** `HIGH` ✅ — **`x <-$ Z(n)` doesn't sample.** `b <-$ Z(23)` binds the descriptor `{__type: "ModRing", modulus: 23}`; only `uniform(Z(p))` samples (`20 (mod 23)`). *Fix:* part of the EVL-07 sampler contract: a ring or type used as a distribution means uniform over it, in every sampling position.
+- [x] **EVL-29** `HIGH` ✅ — **`x <-$ Z(n)` doesn't sample.** `b <-$ Z(23)` binds the descriptor `{__type: "ModRing", modulus: 23}`; only `uniform(Z(p))` samples (`20 (mod 23)`). *Fix:* part of the EVL-07 sampler contract: a ring or type used as a distribution means uniform over it, in every sampling position.
 
 ## G. Standard library (STD)
 
-- [ ] **STD-01** `HIGH` ✅ — **`Curve.P384` is wired to P-256**: `("P384", crypto::p256_namespace())` at `stdlib/mod.rs:689`, so `Curve.P384.order() == P256.order()` is true. `primitives.rs:1186-1213` advertises 384/192-bit security with `runtime_backed:false`. Guide 05:166, 169 tells users to switch to `Curve.P384` to get 192 bits. *Fix:* implement P-384, or make it an error.
-- [ ] **STD-02** `HIGH` ✅ — **`is_prime` is Miller–Rabin with the fixed bases 2..37** (`math.rs:100-150`), so the composites `318665857834031151167461` and `3317044064679887385961981` return true. It feeds `find_generator`, `is_primitive_root` and `TLP.setup`, and the docs claim "deterministic / Baillie-PSW" (`docs/stdlib/math-and-algebra.md:26`). *Fix:* BPSW, plus pseudoprime regression tests.
-- [ ] **STD-03** `HIGH` ✅ — **`min`/`max` compare through f64** (`math.rs:1687-1737`): `min([9007199254740993, 9007199254740992])` returns the larger value. *Fix:* exact comparison.
-- [ ] **STD-04** `HIGH` — **The iO public key contains the secret key.** `iO.sw_pke_keygen` puts `__obf_prf_key: k` into `pk` (`stdlib/frontier_advanced.oven:813-817`; Rust copy at `frontier.rs:1767-1775`), and `pk.__obf_prf_key == sk.prf_key`. The docs call it a concrete Sahai–Waters PKE (`docs/stdlib/advanced-encryption-and-obfuscation.md:203-209`).
-- [ ] **STD-05** `HIGH` ✅ — **`ZKP.extract` is the identity function** (`crypto.rs:5729`): `ZKP.extract(42)` gives 42. `ZKP.sim_prove` routes to `sigma_prove`, which needs a witness, instead of simulating (`self_hosted.rs:2705-2725`). The docs describe it as extraction (`zkp-and-commitments.md:31`). *Fix:* implement it, or raise an error.
-- [ ] **STD-06** `HIGH` — **`ElGamal.ThresholdExp.*` are mocks that depend on ambient variable names** (`crypto.rs:5591-5695`):
+- [x] **STD-01** `HIGH` ✅ — **`Curve.P384` is wired to P-256**: `("P384", crypto::p256_namespace())` at `stdlib/mod.rs:689`, so `Curve.P384.order() == P256.order()` is true. `primitives.rs:1186-1213` advertises 384/192-bit security with `runtime_backed:false`. Guide 05:166, 169 tells users to switch to `Curve.P384` to get 192 bits. *Fix:* implement P-384, or make it an error.
+- [x] **STD-02** `HIGH` ✅ — **`is_prime` is Miller–Rabin with the fixed bases 2..37** (`math.rs:100-150`), so the composites `318665857834031151167461` and `3317044064679887385961981` return true. It feeds `find_generator`, `is_primitive_root` and `TLP.setup`, and the docs claim "deterministic / Baillie-PSW" (`docs/stdlib/math-and-algebra.md:26`). *Fix:* BPSW, plus pseudoprime regression tests.
+- [x] **STD-03** `HIGH` ✅ — **`min`/`max` compare through f64** (`math.rs:1687-1737`): `min([9007199254740993, 9007199254740992])` returns the larger value. *Fix:* exact comparison.
+- [x] **STD-04** `HIGH` — **The iO public key contains the secret key.** `iO.sw_pke_keygen` puts `__obf_prf_key: k` into `pk` (`stdlib/frontier_advanced.oven:813-817`; Rust copy at `frontier.rs:1767-1775`), and `pk.__obf_prf_key == sk.prf_key`. The docs call it a concrete Sahai–Waters PKE (`docs/stdlib/advanced-encryption-and-obfuscation.md:203-209`).
+- [x] **STD-05** `HIGH` ✅ — **`ZKP.extract` is the identity function** (`crypto.rs:5729`): `ZKP.extract(42)` gives 42. `ZKP.sim_prove` routes to `sigma_prove`, which needs a witness, instead of simulating (`self_hosted.rs:2705-2725`). The docs describe it as extraction (`zkp-and-commitments.md:31`). *Fix:* implement it, or raise an error.
+- [x] **STD-06** `HIGH` — **`ElGamal.ThresholdExp.*` are mocks that depend on ambient variable names** (`crypto.rs:5591-5695`):
   - `encrypt_batch` returns `hash_set_elem` strings as both the ciphertext and the witness.
   - `rerand_mul` reads the session variables `InitSet` and `Y` (`5640-5641`), and `partial_dec_with_proof` reads `r` (`5669`).
   - `combine_dlog_small` returns `card` instead of computing a discrete log.
 
   They are presented as threshold ElGamal (`public-key-and-ec.md:236`, guide 03).
-- [ ] **STD-07** `HIGH` ✅ — **A modulus of 0 panics** in `poly_eval([1,2],3,0)`, `det(M,0)`, `rref(M,0)`, `inv(M,0)`, `mat_mul(A,B,0)` and `lagrange_interp([(0,1),(1,2)],5,0)` (`math.rs:1764-1770, 1915-1932`, plus the matrix paths).
-- [ ] **STD-08** `HIGH` ✅ — **`to_bytes_be`/`to_bytes_le` don't validate.** `to_bytes_be(1,-1)` panics with "capacity overflow". `to_bytes_be(-5,1)` gives `0x05`, discarding the sign. `to_bytes_be(0x1234,1)` gives `0x34`, silently truncating, and `to_bytes_be(1,0)` gives `0x` (`text_bytes.rs:288, 293`; `mod.rs:91-113`).
-- [ ] **STD-09** `HIGH` ✅ — **`xor_bytes` zero-pads the shorter operand**: `xor_bytes(hex"0102", hex"01")` gives `0x0103` (`text_bytes.rs:237-247`), which hides length bugs in OTP and MAC code. *Fix:* require equal lengths.
-- [ ] **STD-10** `MED` — **Byte and bit helpers accept bad sizes.** `from_bits([2, …])` masks with `&1` (`text_bytes.rs:323`). `chunks(xs, -1)` gives `[[1,2]]` (`:336`). `pad_10star(bs, -1)` casts to `usize::MAX` and nearly runs out of memory (`:378-385`).
-- [ ] **STD-11** `MED` — **`GF` masks wrong-degree polynomials and doesn't check irreducibility** (`math.rs:1314-1325`): `GF(8, 0x11b)` silently becomes `{deg:3, poly:11}`.
+- [x] **STD-07** `HIGH` ✅ — **A modulus of 0 panics** in `poly_eval([1,2],3,0)`, `det(M,0)`, `rref(M,0)`, `inv(M,0)`, `mat_mul(A,B,0)` and `lagrange_interp([(0,1),(1,2)],5,0)` (`math.rs:1764-1770, 1915-1932`, plus the matrix paths).
+- [x] **STD-08** `HIGH` ✅ — **`to_bytes_be`/`to_bytes_le` don't validate.** `to_bytes_be(1,-1)` panics with "capacity overflow". `to_bytes_be(-5,1)` gives `0x05`, discarding the sign. `to_bytes_be(0x1234,1)` gives `0x34`, silently truncating, and `to_bytes_be(1,0)` gives `0x` (`text_bytes.rs:288, 293`; `mod.rs:91-113`).
+- [x] **STD-09** `HIGH` ✅ — **`xor_bytes` zero-pads the shorter operand**: `xor_bytes(hex"0102", hex"01")` gives `0x0103` (`text_bytes.rs:237-247`), which hides length bugs in OTP and MAC code. *Fix:* require equal lengths.
+- [x] **STD-10** `MED` — **Byte and bit helpers accept bad sizes.** `from_bits([2, …])` masks with `&1` (`text_bytes.rs:323`). `chunks(xs, -1)` gives `[[1,2]]` (`:336`). `pad_10star(bs, -1)` casts to `usize::MAX` and nearly runs out of memory (`:378-385`).
+- [x] **STD-11** `MED` — **`GF` masks wrong-degree polynomials and doesn't check irreducibility** (`math.rs:1314-1325`): `GF(8, 0x11b)` silently becomes `{deg:3, poly:11}`.
 - [ ] **STD-12** `MED` — **`gf_mul` takes 2 arguments and reduces mod 256** (`math.rs:1739-1745`); the docs say 3 arguments with a field polynomial (`math-and-algebra.md:85`). `gf_mul(256,1)` gives 0.
-- [ ] **STD-13** `MED` — **RSA defaults are weak**: `RSA_DEFAULT_BITS=1024`, `RSA_MIN_BITS=512`, max 3072 (`pk_sym_extra.rs:110-112`), and `RSA_OAEP.keygen(512)` succeeds. The README labels it "SECURE (>=3072b)" (`docs/stdlib/README.md:73-74`).
+- [x] **STD-13** `MED` — **RSA defaults are weak**: `RSA_DEFAULT_BITS=1024`, `RSA_MIN_BITS=512`, max 3072 (`pk_sym_extra.rs:110-112`), and `RSA_OAEP.keygen(512)` succeeds. The README labels it "SECURE (>=3072b)" (`docs/stdlib/README.md:73-74`).
 - [ ] **STD-14** `MED` — **`Lattice.bkz` clamps silently.** The block size is clamped to 2–40 and tours to 64 (`proofoven-lattice/src/bkz.rs:187, 192`), but the result is still labelled `BKZ(64)`.
-- [ ] **STD-15** `MED` — **`ElGamal.keygen` with an unknown curve silently uses Ristretto255** (`elgamal.oven:7-19`, `self_hosted.rs:1363`); both `"foo"` and `"P384"` do.
+- [x] **STD-15** `MED` — **`ElGamal.keygen` with an unknown curve silently uses Ristretto255** (`elgamal.oven:7-19`, `self_hosted.rs:1363`); both `"foo"` and `"P384"` do.
 - [ ] **STD-16** `LOW` — **`hist(samples, bins)` ignores `bins`** (`dist.rs:354-370`), although the docs promise binning (`distributions-and-rng.md:31`).
 - [ ] **STD-17** `LOW` — **`sort` and `zip` don't validate.** `sort` of mixed types treats non-numerics as 0.0 (`math.rs:2119-2135`): `sort([1,"a"])` gives `["a",1]`. `zip` silently truncates.
-- [ ] **STD-18** `MED` — **`TLP.lock`/`TLP.trapdoor_unlock` accept any `phi_n`** (`frontier_modes.oven:111-169`): `phi + 2` round-trips through the "trapdoor".
-- [ ] **STD-19** `LOW` — **`Shamir.reconstruct([])` silently returns 0** (`self_hosted.rs:1479-1495`).
-- [ ] **STD-20** `MED` — **`BLS12_381.hash_to_g1` isn't RFC 9380** (`G1Affine::from_random_bytes(SHA256(msg))` plus cofactor clearing, `crypto.rs:1982-2018`), but the docs cite IETF BLS / RFC 9380 (`public-key-and-ec.md:110, 129-131`). *Fix:* implement RFC 9380, or relabel it as non-interoperable.
-- [ ] **STD-21** `MED` — **11 primitive metadata entries have `runtime_backed:false`**: AES256, SHA512, SHA3_512, MLDSA, P384, Ed25519, X25519, HKDF, Argon2id, Schnorr, ChaCha20Poly1305. None of them exists as a builtin, yet the README says "zero symbolic mocks remaining". *Fix:* implement them, or move them out of the registry into roadmap metadata.
+- [x] **STD-18** `MED` — **`TLP.lock`/`TLP.trapdoor_unlock` accept any `phi_n`** (`frontier_modes.oven:111-169`): `phi + 2` round-trips through the "trapdoor".
+- [x] **STD-19** `LOW` — **`Shamir.reconstruct([])` silently returns 0** (`self_hosted.rs:1479-1495`).
+- [x] **STD-20** `MED` — **`BLS12_381.hash_to_g1` isn't RFC 9380** (`G1Affine::from_random_bytes(SHA256(msg))` plus cofactor clearing, `crypto.rs:1982-2018`), but the docs cite IETF BLS / RFC 9380 (`public-key-and-ec.md:110, 129-131`). *Fix:* implement RFC 9380, or relabel it as non-interoperable.
+- [x] **STD-21** `MED` — **11 primitive metadata entries have `runtime_backed:false`**: AES256, SHA512, SHA3_512, MLDSA, P384, Ed25519, X25519, HKDF, Argon2id, Schnorr, ChaCha20Poly1305. None of them exists as a builtin, yet the README says "zero symbolic mocks remaining". *Fix:* implement them, or move them out of the registry into roadmap metadata.
 - [ ] **STD-22** `MED` — **Documented namespaces are missing**: `std.sym.OTP` (`field 'sym' not found`), `std.oracle.ROM`, `std.pq.LWE`, `std.mpc.*`, `std.assump.*`, `std.pk.ElGamal`, `std.pk.Rabin` (README:68 and the import map at :139). See also STD-34.
 - [ ] **STD-23** `MED` — **More docs/signature drift.** `classical-and-legacy.md:313` mentions CBC-PKCS7 and RSA-PKCS1v15, but only `AES_CBC_NoMAC`/`TextbookRSA` exist. The Rabin/GM/Paillier `keygen()` default is 64-bit, and the security matrix should say so.
-- [ ] **STD-24** `LOW` — **`ElGamal.ThresholdExp(curve, threshold)` ignores the threshold**: `(Curve.P256, "2-of-2")` gives the same result as `(Curve.P256, 2, 2)`.
-- [ ] **STD-25** `HIGH` — **Argument order differs across symmetric APIs** (`symmetric-encryption.md:298` even calls this out). *Fix:* one convention, with key first. **Decision (2026-12-28): this lands in the new Phase 11 Step 8b**, *after* the bit-exact Step 8 migration. Step 8b changes the order behind deprecated compatibility shims (`W_DEPRECATED_ARG_ORDER` for one release) and updates the parity baseline intentionally, with each changed signature listed in the commit.
+- [x] **STD-24** `LOW` — **`ElGamal.ThresholdExp(curve, threshold)` ignores the threshold**: `(Curve.P256, "2-of-2")` gives the same result as `(Curve.P256, 2, 2)`.
+- [x] **STD-25** `HIGH` — **Argument order differs across symmetric APIs** (`symmetric-encryption.md:298` even calls this out). *Fix:* one convention, with key first. **Decision (2026-12-28): this lands in the new Phase 11 Step 8b**, *after* the bit-exact Step 8 migration. Step 8b changes the order behind deprecated compatibility shims (`W_DEPRECATED_ARG_ORDER` for one release) and updates the parity baseline intentionally, with each changed signature listed in the commit.
   - **[Spec 15 review] A runtime shim can't detect the old order** when the swapped parameters have the same type. `AES128.encrypt(pt, key)` takes two `Byte[16]` values, so `(pt, key)` and `(key, pt)` look identical. The repo already has both: `parser_tests.rs:518` calls `AES128.encrypt(Hex(v.pt), Hex(v.k))`, and `phase4a_cli_tests.rs:350` calls `AES128.encrypt(k, pt)`, which today silently computes the wrong thing. Flipping the order in place would silently flip every existing caller.
   - **Required instead:** for every API whose reordered parameters share a type (AES128/256, SPECK, AES_CMAC, the CTR/CFB/OFB `data`/`key`/`iv` triple), the deprecation release makes **positional** calls an error (`E_AMBIGUOUS_ARG_ORDER`, with a fix-it to named arguments `key=`, `pt=`). The codemod rewrites each in-repo call site to named arguments, based on its *current* meaning. Key-first positional calls are allowed only in the release after that. `W_DEPRECATED_ARG_ORDER` remains only for APIs whose parameter types differ. Phase 11 role inference (§6.2) still handles user schemes in any order.
 
@@ -387,9 +387,9 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   | `Ascon.encrypt` | `(key, nonce, aad, pt)` | |
   | `SPECK.encrypt` | `(key, pt)` | |
   | `AES_CMAC.mac` | `(key, msg)` | |
-- [ ] **STD-26** `MED` — **`ElGamal.keygen` returns `(sk, pk)`** (`elgamal.oven:7-18`); every other keygen (RSA, MLKEM, Rabin, GM, Paillier, ABE, FROST, iO) returns `(pk, sk)`. *Fix:* standardize on `(pk, sk)`. **Decision: in Phase 11 Step 8b.** Because the PKE contract (§4.1) expects `keygen -> (pk, sk)`, **ElGamal migrates to `scheme ElGamal` in Step 8b, not Step 8**, together with this fix and STD-15 (unknown curve). This avoids a stdlib scheme that fails its own inferred contract.
-- [ ] **STD-27** `HIGH` — **Every Layer-1 primitive exists twice**: as a Rust reference and as embedded `.oven`, for example `frontier.rs` vs `frontier_modes.oven`/`frontier_advanced.oven`. The namespace constructors are duplicated too (`crypto.rs:2351-2620` vs `self_hosted.rs:593-902`). `call_rust_reference` (`self_hosted.rs:1238`) has no CLI switch. *Fix:* pick one canonical implementation, or keep the other test-only with generated parity tests. **→ Vehicle: Phase 11 Step 8.** The `.oven` scheme declarations become canonical, the namespace tables are generated from them, and the Rust reference is `#[cfg(test)]` parity-only. Behavioural fixes to Layer-1 functions (STD-08, -09, -10, -13, -15, -18, -19, -24) land **after** Step 8, on the single implementation, so nothing is fixed twice.
-- [ ] **STD-28** `MED` — **Aliases with no distinction**:
+- [x] **STD-26** `MED` — **`ElGamal.keygen` returns `(sk, pk)`** (`elgamal.oven:7-18`); every other keygen (RSA, MLKEM, Rabin, GM, Paillier, ABE, FROST, iO) returns `(pk, sk)`. *Fix:* standardize on `(pk, sk)`. **Decision: in Phase 11 Step 8b.** Because the PKE contract (§4.1) expects `keygen -> (pk, sk)`, **ElGamal migrates to `scheme ElGamal` in Step 8b, not Step 8**, together with this fix and STD-15 (unknown curve). This avoids a stdlib scheme that fails its own inferred contract.
+- [x] **STD-27** `HIGH` — **Every Layer-1 primitive exists twice**: as a Rust reference and as embedded `.oven`, for example `frontier.rs` vs `frontier_modes.oven`/`frontier_advanced.oven`. The namespace constructors are duplicated too (`crypto.rs:2351-2620` vs `self_hosted.rs:593-902`). `call_rust_reference` (`self_hosted.rs:1238`) has no CLI switch. *Fix:* pick one canonical implementation, or keep the other test-only with generated parity tests. **→ Vehicle: Phase 11 Step 8.** The `.oven` scheme declarations become canonical, the namespace tables are generated from them, and the Rust reference is `#[cfg(test)]` parity-only. Behavioural fixes to Layer-1 functions (STD-08, -09, -10, -13, -15, -18, -19, -24) land **after** Step 8, on the single implementation, so nothing is fixed twice.
+- [x] **STD-28** `MED` — **Aliases with no distinction**:
   - `push`≡`append` (`math.rs:2092`), `diff`≡`set_diff`, `entropy`≡`shannon_entropy`.
   - `ROM`≡`RandomOracle` (`mod.rs:606-607`), `PrimeOrderGroup`≡`p256_namespace`.
   - `Ascon.seal/open`≡`encrypt/decrypt` (`pk_sym_extra.rs:1373, 1393`).
@@ -397,7 +397,7 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - `ZKP.pedersen_commit/prove_ipa/verify_ipa`≡`SigmaBullets.*` (`self_hosted.rs:876-881`).
 
   **Phase 11:** during Step 8, aliases become `Ident = Expr` scheme members (`seal = encrypt`), recorded in one generated alias table. Removing an alias is a Step 8b breaking change with a deprecation warning.
-- [ ] **STD-29** `MED` — **There are two primitive registries**, `stdlib/meta.rs` (`PrimitiveMeta`) and `proofoven-ir/src/primitives.rs` (`PrimitiveInfo`), and both `ChaCha20Poly1305` and `ChaCha20_Poly1305` exist in `primitives.rs`. *Fix:* a single source of truth. **Phase 11:** Step 0.6 (`W_SCHEME_SHADOWS_STDLIB`) must query this single registry. Unify the registries in Wave 0, or at least make Step 0.6 depend only on `proofoven-ir/src/primitives.rs`.
+- [x] **STD-29** `MED` — **There are two primitive registries**, `stdlib/meta.rs` (`PrimitiveMeta`) and `proofoven-ir/src/primitives.rs` (`PrimitiveInfo`), and both `ChaCha20Poly1305` and `ChaCha20_Poly1305` exist in `primitives.rs`. *Fix:* a single source of truth. **Phase 11:** Step 0.6 (`W_SCHEME_SHADOWS_STDLIB`) must query this single registry. Unify the registries in Wave 0, or at least make Step 0.6 depend only on `proofoven-ir/src/primitives.rs`.
 - [ ] **STD-30** `LOW` — **Global and namespace copies duplicate each other**: `SHA256` vs `std.crypto.SHA256` vs `std.hash.SHA256`; `P256` vs `std.ec.P256` vs `Curve.P256`; and the static `Lattice` aliases (`lattice.rs:17-58`).
 - [ ] **STD-31** `MED` — **The default prelude is bloated**: 11 frontier namespaces with 49 methods (iO, PathORAM, TraitorTracing, BroadcastEnc, IPFE, ABE, PuncturedPRF, …), plus classical and legacy primitives and about 60 `__l0_*` helpers. *Fix:* move them into opt-in packs such as `std.adv`, `std.educational` and `std.legacy`.
 - [ ] **STD-32** `LOW` — **Set operations are duplicated**: `diff`/`set_diff`, `sym_diff`, and `is_subset` vs `<=`, as asserted equivalent in `set_ops_and_legacy_tests.rs`.
@@ -414,7 +414,7 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - [ ] `cook.bin.opt_level`, `cook.bin.target`, `cook.bin.constant_time`
   - [ ] `cook.lean.kernel_version`
   - [ ] `security.falsify_budget_secs` (it is resolved, but has no consumer and no CLI flag)
-- [ ] **TOOL-02** `HIGH` — **The `detector`/`attack_model` schema is unvalidated** (`plugin_registry.rs:440-560`).
+- [x] **TOOL-02** `HIGH` — **The `detector`/`attack_model` schema is unvalidated** (`plugin_registry.rs:440-560`).
   - `unknown_key=42`, `severity=123` and `require_verify="yes"` are accepted.
   - `severity="warning"` still exits with code 5 (`has_plugin_findings` ignores severity, `bake.rs:4635-4650`), contradicting the docs.
   - `ir_layer` passes through unvalidated (`layer_to_pillar`, `plugin_registry.rs:562-573`): `on totally_bogus_layer` reports the pillar `totally_bogus_layer`, and omitting `on` gives an empty pillar.
@@ -422,7 +422,7 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - The DSL has only 5 rules: `require_verify`, `require_replay_guard`, `min_secparam`, `forbid_admit`, `forbid` (`plugin_registry.rs:424-436`).
 
   *Fix:* validate keys, types, a severity enum and a layer enum. Honor warning severity, and label static findings honestly.
-- [ ] **TOOL-03** `HIGH` — **`--pillar sym|nt|bv` and `--sym-mode` ignore the user's file.**
+- [x] **TOOL-03** `HIGH` — **`--pillar sym|nt|bv` and `--sym-mode` ignore the user's file.**
   - `run_nt_audit_probe` uses a fixed N=90581, m=42, p=1019 (`bake.rs:3105-3240`).
   - `run_bv_audit_probe` checks a fixed `(x xor y) xor y != x` and `x+y==42` (`3249-3310`).
   - `run_sym_engines` runs fixed AES/Feistel/PRESENT/SPECK/ChaCha cases (`3851-3930`), always followed by `analyze_sbox("AES")` and `certify_aes_4round_active_sboxes` (`4603-4635`).
@@ -430,61 +430,61 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
   - `--certify-lrat` always certifies AES, whatever the file.
 
   *Fix:* lower the user's IR into these engines, or move the probes to `oven doctor` and fix the docs.
-- [ ] **TOOL-04** `MED` — **Invalid `property` trial counts silently default**: `trials=0` runs 1, while `trials="abc"`, a negative count, or an unknown argument runs 1000 (`parser.rs:3214-3247`). *Fix:* a parse error.
-- [ ] **TOOL-05** `MED` — **`oven sweep` treats failing conditions as passes.** `ok = eval_expr(...).is_ok()` (`runner.rs:446-520`), so `--expr '1 == 2' --runs 5` reports passed 5, failed 0. With no scenario and no `--expr`, every run passes (`runner.rs:488-494`). *Fix:* require Bool true, and error when there's no target.
-- [ ] **TOOL-06** `MED` — **`--plugin` is a single `Option<String>`** (`lib.rs:421`), so repeating it errors, although guide 06 says to repeat it. An unknown plugin ID exits 0 with `executed_strategies: []`. *Fix:* make it a `Vec<String>`, and error on unknown IDs.
-- [ ] **TOOL-07** `MED` — **`oven init --template nonsense` silently uses the protocol starter** (`compile.rs:90`), and the documented `pqc` template isn't implemented.
-- [ ] **TOOL-08** `MED` — **`cook` ignores flags that don't apply to the target**: `--to latex --certify --verify --verify-aeneas --entry Nope` exits 0 (`cook.rs:828-1030`). *Fix:* reject incompatible flag and target combinations.
-- [ ] **TOOL-09** `LOW` — **`trace` doesn't do what the docs promise.** `--break-on` runs the whole program and filters hits afterwards (`roast.rs:1029-1160, 1090-1115`); the docs say it "halts automatically". JSONL replay parses the file as `.oven` and fails with "undefined identifier: null".
-- [ ] **TOOL-10** `HIGH` — **The `oven` and `proofoven` binaries are identical** (`src/main.rs:1-3` and `src/bin/proofoven.rs:1-3` both call `run_cli()`, with two `[[bin]]` entries). *Fix:* keep one binary plus a symlink or alias.
-- [ ] **TOOL-11** `MED` — **Local `--json` flags duplicate the global `--format json`** on `resolve` and `verify-cert` (`lib.rs:236-237, 372-374` vs `lib.rs:93`).
-- [ ] **TOOL-12** `LOW` — **The certification flags combine confusingly.** In `bake`, `--no-lean` disables *all* certification unless a `--certify-*` flag is given; in `verify-artifact`, it only skips Lean (`bake.rs:787-796`).
-- [ ] **TOOL-13** `HIGH` — **Flags documented in `docs/cli/commands.md` and guide 06 don't exist in clap.** *Fix:* generate the docs from clap, and implement or remove each item below.
-  - [ ] `oven roast --inputs`
-  - [ ] `oven test --tier`, `--filter`, `--junit`
-  - [ ] `oven sweep --grid`, `--out`, `--threads`
-  - [ ] `oven bigo --target`, `--axes`, `--sweep`, `--latex` (only `--empirical` exists)
-  - [ ] `oven trace --dap-stdio`, `--scenario`, `--breakpoint`
-  - [ ] `oven bake --scenario`, `--falsify-budget`, `--maxdepth`, `--no-falsify`, `--hints`, `--watch`, `--tui`
-  - [ ] `oven bench --workloads`, `--compare`, `--out`
-  - [ ] `oven cook --overlay-trace`, `--release`
-  - [ ] `oven check --level`, `oven compile --level`
-  - [ ] `oven compile --emit rust` (only `ir|lean|all`, `compile.rs:270`)
-  - [ ] `oven doctor --json`
-  - [ ] Global `--cache-dir`, `--no-cache`, `--threads`, `--timeout`
-  - [ ] `oven fmt <paths...>`: the docs say plural, the code takes a single `<FILE>` (`lib.rs:172-181`)
-  - [ ] `oven workers warmup | recycle | clean-cache`: only `status|list` are accepted (`workers.rs:81-90`)
-  - [ ] `oven init --template pqc`
-  - [ ] `oven test`: the docs say `[<file.oven>]` is optional, but the code has `required=true` (`lib.rs:531`)
-  - [ ] Undocumented flags that do exist: `sweep --expr`, `trace --using`, `trace --save-trace`, `bake --no-lean`
+- [x] **TOOL-04** `MED` — **Invalid `property` trial counts silently default**: `trials=0` runs 1, while `trials="abc"`, a negative count, or an unknown argument runs 1000 (`parser.rs:3214-3247`). *Fix:* a parse error.
+- [x] **TOOL-05** `MED` — **`oven sweep` treats failing conditions as passes.** `ok = eval_expr(...).is_ok()` (`runner.rs:446-520`), so `--expr '1 == 2' --runs 5` reports passed 5, failed 0. With no scenario and no `--expr`, every run passes (`runner.rs:488-494`). *Fix:* require Bool true, and error when there's no target.
+- [x] **TOOL-06** `MED` — **`--plugin` is a single `Option<String>`** (`lib.rs:421`), so repeating it errors, although guide 06 says to repeat it. An unknown plugin ID exits 0 with `executed_strategies: []`. *Fix:* make it a `Vec<String>`, and error on unknown IDs.
+- [x] **TOOL-07** `MED` — **`oven init --template nonsense` silently uses the protocol starter** (`compile.rs:90`), and the documented `pqc` template isn't implemented.
+- [x] **TOOL-08** `MED` — **`cook` ignores flags that don't apply to the target**: `--to latex --certify --verify --verify-aeneas --entry Nope` exits 0 (`cook.rs:828-1030`). *Fix:* reject incompatible flag and target combinations.
+- [x] **TOOL-09** `LOW` — **`trace` doesn't do what the docs promise.** `--break-on` runs the whole program and filters hits afterwards (`roast.rs:1029-1160, 1090-1115`); the docs say it "halts automatically". JSONL replay parses the file as `.oven` and fails with "undefined identifier: null".
+- [x] **TOOL-10** `HIGH` — **The `oven` and `proofoven` binaries are identical** (`src/main.rs:1-3` and `src/bin/proofoven.rs:1-3` both call `run_cli()`, with two `[[bin]]` entries). *Fix:* keep one binary plus a symlink or alias.
+- [x] **TOOL-11** `MED` — **Local `--json` flags duplicate the global `--format json`** on `resolve` and `verify-cert` (`lib.rs:236-237, 372-374` vs `lib.rs:93`).
+- [x] **TOOL-12** `LOW` — **The certification flags combine confusingly.** In `bake`, `--no-lean` disables *all* certification unless a `--certify-*` flag is given; in `verify-artifact`, it only skips Lean (`bake.rs:787-796`).
+- [x] **TOOL-13** `HIGH` — **Flags documented in `docs/cli/commands.md` and guide 06 don't exist in clap.** *Fix:* generate the docs from clap, and implement or remove each item below.
+  - [x] `oven roast --inputs`
+  - [x] `oven test --tier`, `--filter`, `--junit`
+  - [x] `oven sweep --grid`, `--out`, `--threads`
+  - [x] `oven bigo --target`, `--axes`, `--sweep`, `--latex` (only `--empirical` exists)
+  - [x] `oven trace --dap-stdio`, `--scenario`, `--breakpoint`
+  - [x] `oven bake --scenario`, `--falsify-budget`, `--maxdepth`, `--no-falsify`, `--hints`, `--watch`, `--tui`
+  - [x] `oven bench --workloads`, `--compare`, `--out`
+  - [x] `oven cook --overlay-trace`, `--release`
+  - [x] `oven check --level`, `oven compile --level`
+  - [x] `oven compile --emit rust` (only `ir|lean|all`, `compile.rs:270`)
+  - [x] `oven doctor --json`
+  - [x] Global `--cache-dir`, `--no-cache`, `--threads`, `--timeout`
+  - [x] `oven fmt <paths...>`: the docs say plural, the code takes a single `<FILE>` (`lib.rs:172-181`)
+  - [x] `oven workers warmup | recycle | clean-cache`: only `status|list` are accepted (`workers.rs:81-90`)
+  - [x] `oven init --template pqc`
+  - [x] `oven test`: the docs say `[<file.oven>]` is optional, but the code has `required=true` (`lib.rs:531`)
+  - [x] Undocumented flags that do exist: `sweep --expr`, `trace --using`, `trace --save-trace`, `bake --no-lean`
 - [ ] **TOOL-14** `HIGH` — **`trace --into-primitives` doesn't trace execution.** It scans the source text for `SHA256(`/`AES128(` and builds synthetic events from literal arguments only, falling back to a zero key and plaintext (`roast.rs:964-1024`, `1016-1022`). The events are appended after the runtime trace (`1090-1105`), calls with computed arguments or inside helpers are missed, and it splits lines on `//` even inside strings. *Fix:* instrument the evaluator, or drop the claim.
-- [ ] **TOOL-15** `HIGH` — **`oven estimate <file> --export-svg/--plot` always plots MLWE**: `build_plot_bundle("mlwe", None, …)` (`estimate.rs:719-724`), which produced `MLWE Classical Bit-Security Curve` for a DDH file.
-- [ ] **TOOL-16** `MED` — **`bench` output doesn't match the docs.**
+- [x] **TOOL-15** `HIGH` — **`oven estimate <file> --export-svg/--plot` always plots MLWE**: `build_plot_bundle("mlwe", None, …)` (`estimate.rs:719-724`), which produced `MLWE Classical Bit-Security Curve` for a DDH file.
+- [x] **TOOL-16** `MED` — **`bench` output doesn't match the docs.**
   - The docs promise `p50`, `p95` and throughput, but `BenchOutcome` has only `ns_per_op` (`value.rs:62-69`, `render.rs:851-870`).
   - `plot()` ignores `title` and only renders an ASCII sparkline, with no SVG or PGFPlots (`runner.rs:403-444`), and it silently filters non-numeric values (`runner.rs:410`).
   - `time` silently stops after 500 ms once 10 or more iterations have run (`runner.rs:215-245`).
-- [ ] **TOOL-17** `HIGH` — **`bigo()` fabricates data when the target can't be measured.** `measure_target_ops` returns `size as u64` when the call fails (`runner.rs:337-395`), so `bigo(nonexistent_fn, vary=(n:1..16))` reports `O(n)` and exits 0. It only probes the hardcoded helpers `caesar_enc`, `vigenere_enc`, `feistel_enc` and `shamir_reconstruct`. Only `vary.first()` is read, and the variable's name is ignored (`runner.rs:284-290`). *Fix:* return an error and measure real calls.
-- [ ] **TOOL-18** `MED` — **`cook --style algpseudocode` is rejected**, although the docs and config list it; only `cryptocode|algorithm2e|alg2e|tikz` are accepted (`cook.rs:855-864`), and the `alg2e` alias is missing from `--help`.
-- [ ] **TOOL-19** `MED` — **The LSP docs overclaim** (`docs/cli/editors-and-lsp.md`). They claim tower-lsp, salsa, <50 ms incremental analysis, quick-fixes, code actions and DAP pairing.
+- [x] **TOOL-17** `HIGH` — **`bigo()` fabricates data when the target can't be measured.** `measure_target_ops` returns `size as u64` when the call fails (`runner.rs:337-395`), so `bigo(nonexistent_fn, vary=(n:1..16))` reports `O(n)` and exits 0. It only probes the hardcoded helpers `caesar_enc`, `vigenere_enc`, `feistel_enc` and `shamir_reconstruct`. Only `vary.first()` is read, and the variable's name is ignored (`runner.rs:284-290`). *Fix:* return an error and measure real calls.
+- [x] **TOOL-18** `MED` — **`cook --style algpseudocode` is rejected**, although the docs and config list it; only `cryptocode|algorithm2e|alg2e|tikz` are accepted (`cook.rs:855-864`), and the `alg2e` alias is missing from `--help`.
+- [x] **TOOL-19** `MED` — **The LSP docs overclaim** (`docs/cli/editors-and-lsp.md`). They claim tower-lsp, salsa, <50 ms incremental analysis, quick-fixes, code actions and DAP pairing.
   - The server is a 691-line hand-rolled JSON-RPC loop with neither dependency.
   - Its capabilities are only sync, hover, inlay hints and code lens (`lsp.rs:478-495`), with no `codeAction` handler.
   - Inlay hints come from text scanning (`lsp.rs:308-401`), and the VS Code setting `proofoven.lsp.inlayMath` is never read.
   - The `--stdio` flag is dead (`lib.rs:548-552`, `cmd_lsp(_stdio)` at `lsp.rs:664`).
   - **Phase 11 blocker:** Step 1 needs `textDocument/documentSymbol` (methods nested under their scheme), and Step 2 needs `textDocument/codeAction` ("Group into `scheme X`"). The server provides neither, so add both capabilities first (§J.4 G06).
-- [ ] **TOOL-20** `MED` — **The editor highlighters don't match the parser.** This affects `editors/vscode/syntaxes/oven.tmLanguage.json:325, 361`, `editors/neovim/syntax/oven.vim:14, 53`, `editors/git/ProofOven.sublime-syntax:315, 337` and `website/src/lib/oven-highlight.ts:52, 241`.
+- [x] **TOOL-20** `MED` — **The editor highlighters don't match the parser.** This affects `editors/vscode/syntaxes/oven.tmLanguage.json:325, 361`, `editors/neovim/syntax/oven.vim:14, 53`, `editors/git/ProofOven.sublime-syntax:315, 337` and `website/src/lib/oven-highlight.ts:52, 241`.
   - Missing from all four: `cohort`, `on_heal`, `law`, `properties`, `view`, `forbid`, `min_bits`, `synthesize`, `realizing`, `network`, `forward`, `inject`, `when`, `vary`, `size`, `into`, `as`, `max`. Vim is also missing `threshold`.
   - Highlighted but not real: `oracle_model` as a declaration, and `proof` as a top-level declaration.
 
   *Fix:* generate the keyword lists from the lexer and parser, with a parity test. **Phase 11:** add `is` (scheme heads only), the kind names, and shorthand method heads **to the generated keyword/context table** (§J.7), not by hand to four files. The Step 1 editor checks then run against the generated output.
-- [ ] **TOOL-21** `MED` — **The diagnostics reference has drifted from the code.**
+- [x] **TOOL-21** `MED` — **The diagnostics reference has drifted from the code.**
   - Documented but never emitted: `E_ADEQ_QROM_CLASSICAL_INSPECT`, `E_LEAN_TERMINATION_UNPROVED`.
   - Only static baseline rows in `tui_attack.rs:212-225`, never emitted by a detector: `E_ZK_MISSING_RANGE_CHECK`, `E_ZK_WEAK_NULLIFIER`, `E_ZK_MERKLE_UNCHECKED`.
   - Emitted but undocumented: `E_LEAN_LRAT_NO_CNF` (`lean-bridge/src/emit.rs:2081`).
 
   *Fix:* a central code registry, plus a parity test against the docs. **Phase 11** adds about 25 codes (`E_SCHEME_*`, `W_SCHEME_*`, `E_NOT_INVERTIBLE`, `E_INVERSE_NOT_FOUND`, `E_SCHEME_ROUNDTRIP_FAILED`, `W_SCHEME_ROUNDTRIP_UNTESTABLE`). Register them in the Wave 0 registry, which also generates `docs/reference/diagnostics.md`.
-- [ ] **TOOL-22** `MED` — **Smaller CLI/docs drift**: the plural `fmt` paths, the `workers` actions, the `init` templates, and whether `test` requires a file (all listed under TOOL-13). `oven lsp --stdio` has no negation.
+- [x] **TOOL-22** `MED` — **Smaller CLI/docs drift**: the plural `fmt` paths, the `workers` actions, the `init` templates, and whether `test` requires a file (all listed under TOOL-13). `oven lsp --stdio` has no negation.
 - [ ] **TOOL-23** `MED` — **`oven test` doesn't run the documented suites.** The docs describe NIST/RFC/Wycheproof KATs, differential checks, CST and LaTeX round-trips, Tri-Spectrum suites, and `--tier`/`--filter`/`--junit`. `cmd_test` just runs `parse_file_only` and then `run_tests` (`roast.rs:1308-1437`).
-- [ ] **TOOL-24** `LOW` — **The shipped binaries are stale.** At audit time, `release/oven` and `debug/oven` were older than the working tree's `bake.rs` (which has claim-gating at `bake.rs:2577-2680`). Rebuild before re-verifying any finding.
+- [x] **TOOL-24** `LOW` — **The shipped binaries are stale.** At audit time, `release/oven` and `debug/oven` were older than the working tree's `bake.rs` (which has claim-gating at `bake.rs:2577-2680`). Rebuild before re-verifying any finding.
 
 ---
 
@@ -493,33 +493,33 @@ RED-*, REM-*, DEM-*, SYN-08, SYN-09, SYN-11..17, SYN-19..22, STD-22, STD-23, STD
 ### RED — merge redundant forms (one canonical form; others removed, or turned into a warning with a fix-it)
 - [ ] **RED-01** `field F = e` → `const` (identical AST, `parser.rs:779-792`); the `field x =` statement form → plain assignment (`parser.rs:4486-4501`)
 - [ ] **RED-02** `contract` → `zk_tx` (`parser.rs:369`)
-- [ ] **RED-03** `on heal(...)` → `on_heal(...)` (`fmt.rs:246-265`)
+- [x] **RED-03** `on heal(...)` → `on_heal(...)` (`fmt.rs:246-265`)
 - [ ] **RED-04** `let x` ≡ `let mut x` ≡ `x =`: pick one, or implement real mutability
 - [ ] **RED-05** `T[]` ≡ `T[*]` (both `len: None`)
-- [ ] **RED-06** `xor` ≡ `^^` ≡ `⊕`: drop `^^`
+- [x] **RED-06** `xor` ≡ `^^` ≡ `⊕`: drop `^^`
 - [ ] **RED-07** `<- recv ch` ≡ `<- ch` (`parser.rs:4679-4686`): drop `recv`, or give it real receive semantics (PRO-15)
 - [ ] **RED-08** `send expr to P` ≡ `A -> B: expr` (`eval.rs:1364-1381, 2981-2998`)
-- [ ] **RED-09** `print` vs `log`: merge, or make the trace/suppression difference explicit
+- [x] **RED-09** `print` vs `log`: merge, or make the trace/suppression difference explicit
 - [ ] **RED-10** Two comprehension filter syntaxes (SYN-19) and two `while @` syntaxes (SYN-21)
 - [ ] **RED-11** `detector` ≡ `attack_model` (same parser, `parser.rs:3154-3194`; same executor; they differ only in code prefix and default severity): merge into one, with an explicit `kind`
-- [ ] **RED-12** `lemma` vs `theorem` (PRF-22). **Resolved: keep both** with distinct semantics. A `lemma` is an auxiliary obligation (no `claim:`/`bound:` required) that must be proved at L3, or it makes every dependent theorem Underbaked. Phase 11 Step 7 emits `lemma <Scheme>_correct`.
-- [ ] **RED-13** `stat_tvd` ≡ `renyi`; `rewrite` ≡ `egg`; `agm_extract` ≡ `agm`; `ggm_extract` ≡ `ggm`
+- [x] **RED-12** `lemma` vs `theorem` (PRF-22). **Resolved: keep both** with distinct semantics. A `lemma` is an auxiliary obligation (no `claim:`/`bound:` required) that must be proved at L3, or it makes every dependent theorem Underbaked. Phase 11 Step 7 emits `lemma <Scheme>_correct`.
+- [x] **RED-13** `stat_tvd` ≡ `renyi`; `rewrite` ≡ `egg`; `agm_extract` ≡ `agm`; `ggm_extract` ≡ `ggm`
 - [ ] **RED-14** Stdlib aliases (STD-28), duplicate implementations (STD-27), duplicate registries (STD-29), global and namespace copies (STD-30)
-- [ ] **RED-15** `oven` and `proofoven` binaries (TOOL-10); `--json` vs `--format json` (TOOL-11)
+- [x] **RED-15** `oven` and `proofoven` binaries (TOOL-10); `--json` vs `--format json` (TOOL-11)
 - [ ] **RED-16** `oracle` vs `stub`: they differ only in resolver metadata. Fold `oracle` into `stub`, or make it callable (DCL-20)
 - [ ] **RED-17** `sbox`. **Resolved: keep it and fix DCL-12/13/14.** Phase 11 Tier B (§7.2) and Tier C (`y = sbox(x)` rows) key off `sbox` domains, and the cryptanalysis hooks use it. Folding it into `fn` would break both.
 
 ### REM — remove (or reject with `E_UNIMPLEMENTED` until implemented)
 - [ ] **REM-01** The `forall`/`exists`/`∀`/`∃` reservations (SYN-16)
-- [ ] **REM-02** `impl` (DCL-10). **Changed by decision:** not removed. It parses, its body is no longer lowered, and it emits `W_IMPL_IGNORED` (Phase 11 Step 0). Removal is revisited after Phase 11.
+- [x] **REM-02** `impl` (DCL-10). **Changed by decision:** not removed. It parses, its body is no longer lowered, and it emits `W_IMPL_IGNORED` (Phase 11 Step 0). Removal is revisited after Phase 11.
 - [ ] **REM-03** Protocol `channels`, scenario `network:` (PRO-09/19)
 - [ ] **REM-04** Scenario `attack`/`steps`/`parties`, until they execute (PRO-09)
 - [ ] **REM-05** `simulator … by synthesize`, unless it's wired in (PRO-12)
-- [ ] **REM-06** The tactics `qrom_o2h`, `tree_forking`, `induct`, `lean`, from the docs and the dead code (PRF-12)
-- [ ] **REM-07** `oracle_model` from the spec and highlighters (SYN-10, TOOL-20)
+- [x] **REM-06** The tactics `qrom_o2h`, `tree_forking`, `induct`, `lean`, from the docs and the dead code (PRF-12)
+- [x] **REM-07** `oracle_model` from the spec and highlighters (SYN-10, TOOL-20)
 - [ ] **REM-08** The dead fields `Param.is_secparam`/`is_const` (DCL-26), `TypeAlias.params` (DCL-25), `Value::ModuleRef` (EVL-23)
 - [ ] **REM-09** `--pillar sym|nt|bv` and `--sym-mode` as file analyses; move the probes to `doctor` (TOOL-03)
-- [ ] **REM-10** The fabricated fallback in `bigo` (TOOL-17) and the `estimate` placeholder plot (TOOL-15)
+- [x] **REM-10** The fabricated fallback in `bigo` (TOOL-17) and the `estimate` placeholder plot (TOOL-15)
 
 ### DEM — demote to library or proof-only
 - [ ] **DEM-01** `Pr[...]`: proof and specification notation only, not a runtime Monte Carlo (EVL-12)
@@ -651,66 +651,68 @@ Track A is the critical path; Track B runs in parallel from Wave 2 onward.
 >   - PRO-12 and PRO-14 are absorbed into slice 3. PRO-07, PRO-13 and PRO-15 move off Track B as slice 3 prerequisites.
 
 **Wave 0 — Foundations (no user-visible syntax change)**
-- [ ] J.7-5 diagnostic registry, plus the generated `docs/reference/diagnostics.md` (TOOL-21)
-- [ ] J.7-4 attribute registry and attribute grammar (DCL-02, DCL-03, SYN-04), with the Phase 11 attributes reserved (G11)
-- [ ] J.7-6 keyword/context table and generated highlighters (TOOL-20, SYN-16), with `is` reserved for scheme heads
-- [ ] J.7-1 qualified-name mangler and J.7-2 namespace-map builder
-- [ ] A single primitive registry (STD-29)
-- [ ] Rebuild the binaries, and copy the `/tmp/opencode/audit-*` and `/tmp/opencode/verify` repros into `tests/audit/` as fixtures (TOOL-24)
+- [x] J.7-5 diagnostic registry, plus the generated `docs/reference/diagnostics.md` (TOOL-21)
+- [x] J.7-4 attribute registry and attribute grammar (DCL-02, DCL-03, SYN-04), with the Phase 11 attributes reserved (G11)
+- [x] J.7-6 keyword/context table and generated highlighters (TOOL-20, SYN-16), with `is` reserved for scheme heads
+- [x] J.7-1 qualified-name mangler and J.7-2 namespace-map builder
+- [x] A single primitive registry (STD-29)
+- [x] Rebuild the binaries, and copy the `/tmp/opencode/audit-*` and `/tmp/opencode/verify` repros into `tests/audit/` as fixtures (TOOL-24)
 - [ ] **§K sweep tooling** (K.3): corpus harness and committed baseline, snippet tags, `@expect` manifests, codemod framework, `ci.yml`, and inline Rust programs moved into fixtures
 
 **Wave 1' — Fail closed (spec 15 §6), P0 items that need no name resolution, stdlib security** (independent of syntax; may overlap Waves 0 and 2)
-- [ ] Spec 15 F1–F6:
+- [x] Spec 15 F1–F6:
   - F1: `BAKED` is reserved for V3 certificates; the interim best L3 verdict is PROOFED.
   - F2: adversary and oracle calls are effects in `game_lower`.
   - F3: tactics and claims without a checked precondition are `admit`. This covers PRF-11a–k, and PRF-14/PRO-12 for now.
   - F4: the linkage label.
   - F5: corruption coverage is derived from `threat`.
   - F6: `--level` applies the full rule set.
-- [ ] PRF-03, PRF-04, PRF-12, PRF-13, PRF-15, PRF-19, PRO-01 + PRF-09 (the structured threat grammar, needed by F5 and F6), DCL-22, TOOL-02, TOOL-03
-- [ ] Interim fail-closed for PRF-01, PRF-02, PRF-16, PRF-17, PRF-18 and PRF-22: no zero-hop or synthesized certificates, no fabricated V2 evidence, no offline `LeanWitnessV2`, and an unproved lemma makes its theorem Underbaked. Their full fix is spec 15 V3.
-- [ ] Rust-core stdlib items: STD-01, -02, -03, -04, -05, -06, -07, -13, -20, -21. *Layer-1 `.oven` behaviour fixes wait until after Step 8.*
+- [x] PRF-03, PRF-04, PRF-12, PRF-13, PRF-15, PRF-19, PRO-01 + PRF-09 (the structured threat grammar, needed by F5 and F6), DCL-22, TOOL-02, TOOL-03
+- [x] Interim fail-closed for PRF-01, PRF-02, PRF-16, PRF-17, PRF-18 and PRF-22: no zero-hop or synthesized certificates, no fabricated V2 evidence, no offline `LeanWitnessV2`, and an unproved lemma makes its theorem Underbaked. Their full fix is spec 15 V3.
+- [x] Rust-core stdlib items: STD-01, -02, -03, -04, -05, -06, -07, -13, -20, -21. *Layer-1 `.oven` behaviour fixes wait until after Step 8.*
 - [ ] **§K:** a verdict re-baseline after F1–F6 (K.4-1; every BAKED → PROOFED change gets a reason), correctness-suite Category F green, the threat-v2 grammar designed from the corpus and codemodded (K.2), and `specs/15-…/tools/run_must_fail.sh` in CI.
 
 **Wave 2 — Static-check core**
-- [ ] J.7-3 signature table and TypeExpr canonicalizer: CHK-01 core, CHK-03 (including `Z_n` coercion, G03), DCL-25, DCL-28, G12
-- [ ] CHK-02 strict binding · CHK-04 name and import resolution (static part of DCL-16) · DCL-04 duplicates · DCL-17 `level`
-- [ ] SYN-01/02/03 (terminators, declaration heads, assignment targets, literals)
-- [ ] CHK-06 `oven test`/`roast` lower and typecheck (G01)
-- [ ] EVL-04 canonical set keys · EVL-05 strict `==` / J.7-7 · EVL-01 · EVL-02 · EVL-03 · EVL-17 · EVL-28, EVL-29 (`Z_q`, `<-$ Z(n)`)
-- [ ] **After CHK-04:** PRF-05 (name-resolve and typecheck proof-body statements), PRF-06 (resolve assumptions, including parameters), PRO-05 (the `realizes` target must be a declared functionality)
-- [ ] **§K:** the `std.assump`/`std.pk`/`std.oracle` namespaces *before* CHK-04; the strictness checkpoint sweep across all corpora (K.6)
+- [x] J.7-3 signature table and TypeExpr canonicalizer: CHK-01 core, CHK-03 (including `Z_n` coercion, G03), DCL-25, DCL-28, G12
+- [x] CHK-02 strict binding · CHK-04 name and import resolution (static part of DCL-16) · DCL-04 duplicates · DCL-17 `level`
+- [x] SYN-01/02/03 (terminators, declaration heads, assignment targets, literals)
+- [x] CHK-06 `oven test`/`roast` lower and typecheck (G01)
+- [x] EVL-04 canonical set keys · EVL-05 strict `==` / J.7-7 · EVL-01 · EVL-02 · EVL-03 · EVL-17 · EVL-28, EVL-29 (`Z_q`, `<-$ Z(n)`)
+- [x] **After CHK-04:** PRF-05 (name-resolve and typecheck proof-body statements), PRF-06 (resolve assumptions, including parameters), PRO-05 (the `realizes` target must be a declared functionality)
+- [x] **§K:** the `std.assump`/`std.pk`/`std.oracle` namespaces *before* CHK-04; the strictness checkpoint sweep across all corpora (K.6)
 
 **Spec 15 slice 1** (after Wave 2 and Phase 11 Steps 0–1, gated by G-S1): Core IR, lowering and executor; fixed Lean semantics; ElGamal IND-CPA end to end. This is the go/no-go point for L3 certification (spec 15 §4.1, D13).
 
 **Wave 3 — Phase 11 Steps 0 and 1**
-- [ ] Step 0, plus DCL-07/08/09 for modules, D1 (`impl`), and Step 0.6 against the unified registry
-- [ ] Step 1, plus SYN-23 postfix `^-1`, `E_SCHEME_INVALID_MEMBER`, `E_SCHEME_UNKNOWN_KIND` (parse side), the token-based fmt rewrite, and LSP `documentSymbol`
+- [x] Step 0, plus DCL-07/08/09 for modules, D1 (`impl`), and Step 0.6 against the unified registry
+- [x] Step 1, plus SYN-23 postfix `^-1`, `E_SCHEME_INVALID_MEMBER`, `E_SCHEME_UNKNOWN_KIND` (parse side), the token-based fmt rewrite, and LSP `documentSymbol`
 
 **Wave 4 — Phase 11 Steps 2 and 3**
-- [ ] Step 2 on the Wave 2 signature table, plus LSP `codeAction` and J.7-8. Each kind also lists its applicable notions (spec 15 §3.3).
-- [ ] Step 3 with the amended property shape (G04, G05), the trials precedence (TOOL-01), and the EVL-07 sampler contract
-- [ ] Spec 15: the `std.notions`/`std.assump` v1 library, and `claim: S is N` (D12, extending the `is` position rule)
+- [x] Step 2 on the Wave 2 signature table, plus LSP `codeAction` and J.7-8. Each kind also lists its applicable notions (spec 15 §3.3).
+- [x] Step 3 with the amended property shape (G04, G05), the trials precedence (TOOL-01), and the EVL-07 sampler contract
+- [x] Spec 15: the `std.notions`/`std.assump` v1 library, and `claim: S is N` (D12, extending the `is` position rule)
 
 **Spec 15 slices 2 → 3 → 4** (after Wave 4), with the tactic ports in spec 15 §5. **PRO-07** (party isolation), **PRO-13** (executable functionalities) and **PRO-15** (`send`/`recv` semantics) move off Track B and must land before slice 3. Slice 4 brings forward generic scheme instantiation (`HybridPKE(K: KEM, D: SymEnc)`), which ends `E_SCHEME_INSTANTIATION_UNSUPPORTED` for scheme-typed parameters.
 
 **Wave 5 — Phase 11 Steps 4 and 5**
-- [ ] Step 4
-- [ ] Step 5, plus DCL-12/13 (sbox).
+- [x] Step 4
+- [x] Step 5, plus DCL-12/13 (sbox).
 
 **Wave 6 — Tier C prerequisites, then Step 6**
-- [ ] EVL-09, EVL-10, EVL-15, EVL-16, STD-10, STD-11, the `reversed` builtin (G08)
-- [ ] Step 6
+- [x] EVL-09, EVL-10, EVL-15, EVL-16, STD-10, STD-11, the `reversed` builtin (G08)
+- [x] Step 6
 
 **Wave 7 — Phase 11 Step 7** (gated on Wave 1' PRF items, G15, **and on spec 15 G-S1**). Step 7's inverse lemmas are emitted as Core steps with Lean soundness lemmas (uniform translation / bijection) in the V3 certificate, not as V2 `BijectiveSample` chains.
 
+> **Status (2026-12-29):** supported hand-written `SymEnc`/`BlockCipher`/`Codec` correctness obligations are discharged by `CoreV3Correct` certificates (`tests/phase11_wave7`, `verify-cert --both`); PKE/KEM/MAC/Sig lowering and per-step derived-inverse L3 lemmas remain explicit extension points (G15 stays open).
+
 **Wave 8 — Stdlib**
-- [ ] Step 8 (bit-exact, no behaviour change)
-- [ ] Layer-1 behaviour fixes on the single implementation: STD-08, -09, -15, -18, -19, -24
-- [ ] Step 8b (D2): STD-25, STD-26, ElGamal migration, alias deprecations, plus the **8b codemods over every corpus** (K.6)
+- [x] Step 8 (bit-exact, no behaviour change)
+- [x] Layer-1 behaviour fixes on the single implementation: STD-08, -09, -15, -18, -19, -24
+- [x] Step 8b (D2): STD-25, STD-26, ElGamal migration, alias deprecations, plus the **8b codemods over every corpus** (K.6)
 
 **Wave 9 — Docs and pruning**
-- [ ] Step 9 (docs generated from the registries; precedence docs per D3)
+- [x] Step 9 (docs generated from the registries; precedence docs per D3)
 - [ ] **§K final content sweep:** the K.5 docs and website checklists to 100%; all generated artifacts on; published results regenerated
 - [ ] The rest of P3: RED-*, REM-*, DEM-*, SYN-09/11/13–15/19–22, STD-22/23/30–34, TOOL-06–13/18/22
 
@@ -726,6 +728,35 @@ Track A is the critical path; Track B runs in parallel from Wave 2 onward.
 6. **Keyword/context table.** Hard keywords, plus contextual keywords with their position rules (e.g. `is` → after a scheme head). It drives the lexer and parser helpers, all four highlighters, and guide 01 §2.
 7. **Strict equality primitive** (type and value). Generated properties use it now; `==` becomes this after EVL-05.
 8. **Randomness detector.** It is registry-driven: every builtin that consumes the RNG is tagged. Phase 11's probabilistic detection, the Hash-kind check, and info-flow all share it.
+
+### J.8 Open decisions (2026-12-29)
+
+The following items remain uncheckmarked in §A–I pending a user/product decision; none is silently accepted as done.
+
+- **SYN-11** — Contextual-keyword leakage into ordinary positions: adopt a smaller reserved-keyword set and grammar-validated contextual heads, or keep the current lenient contextual parsing.
+- **SYN-15** — `{}` and lambda-body ambiguity (`{}` is always an empty Set; lambda block-vs-map heuristic): keep the heuristic, introduce an explicit empty-map literal, or restrict empty `{}` contexts.
+- **SYN-21** — Two accepted `while` annotation spellings (`while c @ expected_iters(e)` vs `while c (@ expected_iters(e))`): pick one canonical spelling and migrate or reject the other.
+- **RED-01** — `field F = e` vs `const`, and statement-level `field x =` vs assignment: deprecate/remove one form (codemod) or keep both.
+- **RED-02** — `contract` vs `zk_tx`: merge to one keyword or keep `contract` as a deprecated alias.
+- **RED-04** — `let x`, `let mut x`, and bare `x =` bindings: choose one canonical binding form and decide whether `mut` has real mutability semantics.
+- **RED-05** — `T[]` vs `T[*]`: keep one array-star spelling or retain both as synonyms.
+- **RED-07** — `<- recv ch` vs `<- ch`: drop `recv` or give receive explicit distinct semantics (ties into PRO-15).
+- **RED-08** — `send expr to P` vs `A -> B: expr`: merge syntaxes or define distinct semantics.
+- **RED-10** — Duplicate comprehension filters (`…, cond` vs `… if cond`) and duplicate `while @` syntaxes (SYN-21): pick canonical forms and codemod.
+- **RED-11** — `detector` vs `attack_model`: merge into one declaration with an explicit `kind`, or define distinct execution roles.
+- **RED-16** — `oracle` vs `stub`: fold `oracle` into `stub`, or make `oracle` callable and semantically distinct (ties into DCL-20).
+- **REM-01** — Hard-keyword reservations `forall`/`exists`/`∀`/`∃` (SYN-16): remove the reservations or implement quantifiers.
+- **REM-03** — Protocol `channels` and scenario `network:` (PRO-09/19): remove/reject or implement channel/network semantics.
+- **REM-04** — Scenario `attack`/`steps`/`parties` until they execute (PRO-09): remove or implement scenario attack/step execution.
+- **REM-05** — `simulator … by synthesize` unless wired in (PRO-12): remove the surface clause or wire CEGIS synthesis into proofs.
+- **REM-09** — `--pillar sym|nt|bv` and `--sym-mode` as file analyses (TOOL-03): keep file-driven analyses or move the probes to `oven doctor`.
+- **DEM-01** — `Pr[...]`: demote to proof/specification notation only rather than runtime Monte Carlo (EVL-12).
+- **DEM-02** — `realizes`, `indiff`, `tensor`, `after`, and the four `~=` operators: make proof-layer only and a runtime error in executable code (EVL-13/25/26).
+- **DEM-03** — `time`/`bigo`/`plot`: bench-only intrinsics (error elsewhere) or library calls (EVL-14).
+- **DEM-04** — Frontier, classical, and legacy primitives: move to opt-in packs (STD-31).
+- **DEM-05** — `zk_tx`: keep first-class only if circuit lowering ships; otherwise demote to `@circuit fn` plus predicates (PRO-17).
+- **DEM-06** — `by sim_synth`: demote to CLI tooling only (PRF-26).
+- **DEM-07** — `struct`/`enum`: finish typed constructors and patterns (DCL-05/06), or document them honestly as dynamic records.
 
 ## K. Sync sweeps: docs, website, test suite, benchmarks
 

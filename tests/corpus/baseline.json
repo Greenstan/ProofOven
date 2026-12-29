@@ -4073,18 +4073,38 @@
         "warning_codes": []
       },
       "docs/guide/02-functions-and-pipelines.md#block05": {
-        "error_codes": [
-          "E_SCHEME_DUPLICATE_METHOD"
-        ],
-        "exit_code": 1,
-        "ok": false,
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
         "parse_error_count": 0,
-        "status": "fail",
+        "status": "ok",
         "tag": "oven",
-        "verdict": "Raw",
+        "verdict": null,
         "warning_codes": [
           "W_SCHEME_DETERMINISTIC_ENCRYPT"
         ]
+      },
+      "docs/guide/02-functions-and-pipelines.md#block06": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "docs/guide/02-functions-and-pipelines.md#block07": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": []
       },
       "docs/guide/03-protocols-and-scenarios.md#block01": {
         "error_codes": [],
@@ -8413,8 +8433,7 @@
         "tag": "fragment",
         "verdict": null,
         "warning_codes": [
-          "W_SCHEME_DETERMINISTIC_ENCRYPT",
-          "W_SCHEME_NO_KEYGEN"
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
         ]
       },
       "website/src/lib/keyword-reference.ts#secparam": {
@@ -8823,6 +8842,18 @@
         "verdict": null,
         "warning_codes": []
       },
+      "website/src/lib/playground-presets.ts#scheme-contract": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
       "website/src/lib/playground-presets.ts#schnorr-protocol": {
         "error_codes": [],
         "exit_code": 0,
@@ -8850,8 +8881,8 @@
     "by_corpus": {
       "audit_repros": {
         "checked": 320,
-        "failed": 125,
-        "ok": 195,
+        "failed": 124,
+        "ok": 196,
         "planned": 0,
         "total": 320
       },
@@ -8863,11 +8894,11 @@
         "total": 79
       },
       "docs": {
-        "checked": 134,
-        "failed": 9,
-        "ok": 125,
+        "checked": 136,
+        "failed": 8,
+        "ok": 128,
         "planned": 0,
-        "total": 134
+        "total": 136
       },
       "editors": {
         "checked": 1,
@@ -8898,17 +8929,17 @@
         "total": 172
       },
       "website": {
-        "checked": 160,
+        "checked": 161,
         "failed": 21,
-        "ok": 139,
+        "ok": 140,
         "planned": 0,
-        "total": 160
+        "total": 161
       }
     },
-    "checked": 879,
-    "failed": 169,
-    "ok": 710,
+    "checked": 882,
+    "failed": 167,
+    "ok": 715,
     "planned": 19,
-    "total": 898
+    "total": 901
   }
 }

@@ -135,6 +135,28 @@ zk_tx BadWithdraw(old_comm: Field, new_comm: Field, recipient: Field)
 `,
   },
   {
+    id: 'scheme-contract',
+    name: 'Scheme Contract & Auto Round-Trip',
+    tagline: 'Declare a first-class `scheme ... is SymEnc` with key-first methods and automatic correctness testing',
+    defaultCmd: 'roast',
+    code: `scheme ShiftCipher is SymEnc:
+  keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+  encrypt(k: Z_26, pt: Z_26) -> Z_26:
+    return (pt + k) % 26
+  decrypt(k: Z_26, ct: Z_26) -> Z_26:
+    return (ct + 26 - k) % 26
+
+test "ShiftCipher contract and round-trip":
+  k <-$ Z_26
+  pt = Z_26(7)
+  ct = ShiftCipher.encrypt(k, pt)
+  assert(ShiftCipher.decrypt(k, ct) == pt)
+  print("ShiftCipher ok: ct =", ct)
+`,
+  },
+  {
     id: 'elgamal-proof',
     name: 'ElGamal DDH Proof (Bake L2 + Lean)',
     tagline: 'Run Bake (L0–L2) to verify hops & emit a Lean 4 certificate, or Estimate bits',
