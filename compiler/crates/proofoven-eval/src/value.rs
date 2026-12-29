@@ -92,6 +92,10 @@ pub struct EvalOptions {
     /// Default property trial count (wired from `ProofOven.kitchen` `exec.property_trials`, TOOL-01).
     #[serde(default)]
     pub default_property_trials: Option<usize>,
+    /// Fail closed instead of silently falling back from a failed VM bytecode
+    /// compilation to the tree-walker (EVL-18).
+    #[serde(default)]
+    pub vm_strict: bool,
 }
 
 impl EvalOptions {
@@ -125,6 +129,7 @@ impl Default for EvalOptions {
             redact_secrets: false,
             trace_into_primitives: false,
             default_property_trials: None,
+            vm_strict: false,
         }
     }
 }

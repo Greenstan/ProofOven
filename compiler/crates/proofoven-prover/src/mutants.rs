@@ -19,7 +19,7 @@ pub fn soundness_mutant_suite() -> Vec<MutantSpec> {
             id: "MUT-ZKP-DROP",
             target: "PSI-CA",
             description: "Delete zkpVfy check on server message handler allowing forged proofs.",
-            expected_codes: &["E_PROOF_SIM_FAIL", "W_MISSING_ZKP_VFY"],
+            expected_codes: &["E_ZK_WITNESS_MISSING", "W_MISSING_ZKP_VFY"],
             expected_verdict: OvenVerdict::Burnt,
             mutated_source: r#"level L2
 protocol PSI_CA_ZkpDrop:

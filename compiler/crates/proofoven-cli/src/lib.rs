@@ -115,6 +115,10 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     device: Option<String>,
 
+    /// Fail instead of falling back from VM bytecode compilation to the tree-walker
+    #[arg(long = "vm-strict", global = true)]
+    vm_strict: bool,
+
     /// Override path to `ProofOven.kitchen` manifest
     #[arg(long, global = true)]
     manifest: Option<PathBuf>,
@@ -657,6 +661,7 @@ where
         );
     }
     let cli = Cli::parse_from(raw_args);
+    common::set_vm_strict_override(cli.vm_strict);
     let cfg = RenderConfig::new(cli.format.into(), cli.color.into(), cli.quiet, cli.verbose);
 
     let skip_manifest = matches!(

@@ -793,7 +793,28 @@ pub struct InputBind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttackBlock {
     pub name: String,
+    #[serde(default)]
     pub body: Vec<Spanned<Stmt>>,
+    #[serde(default)]
+    pub handlers: Vec<AttackHandler>,
+}
+
+/// Structured scenario attack handler (`on msg(from = A, round = 2) as cap:`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttackHandler {
+    pub trigger: String,
+    pub args: Vec<CallArg>,
+    pub capture: Option<String>,
+    pub body: Vec<AttackAction>,
+}
+
+/// Interception / corruption action inside an attack handler.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AttackAction {
+    Forward { value: Spanned<Expr> },
+    Drop { value: Spanned<Expr> },
+    Inject { value: Spanned<Expr>, args: Vec<CallArg> },
+    Stmt(Spanned<Stmt>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

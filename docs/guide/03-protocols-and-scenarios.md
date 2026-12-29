@@ -324,7 +324,7 @@ A `scenario` defines a deterministic, reproducible execution setup for `oven roa
 | **`[seed = 0x...]`** | Optional header attribute | Deterministic `ChaCha20Rng` seed (overridable via `--seed <hex\|os>`) |
 | **`inputs:`** | `Party.Port = val`, `<-$ dist [where pred]`, `<- gen(r)`, `Party.coins(lbl, round = r) = val` | Supplies party inputs, constrained random draws, generators, or pinned coins |
 | **`parties:`** | `C malicious(attack_name), S semi-honest` | Assigns corruption role (`honest`, `semi-honest`, `malicious(hook)`) per party |
-| **`attack <name>:`** | `on msg(from = A, round = r) as cap: forward / drop / inject` | Intercepts, modifies, replays, or drops in-flight protocol messages |
+| **`attack <name>:`** | `on msg(from = A, round = r) as cap: forward / drop / inject` | Intercepts, modifies, replays, or drops in-flight protocol messages: `forward cap` delivers the captured payload (use `forward (cap + 1)` or another expression to modify it), `drop cap` suppresses delivery, and `inject cap into (to = B, round = r)` schedules a duplicate delivery at a later round |
 | **`step`** | `step round 1` or `for r in 2..=4: step round r` | Drives manual or looped protocol execution order |
 | **`expect:`** | `no_nonce_reuse`, `abort_on_replay(Party, round = r)`, assertions | Post-conditions checked by `oven roast`, `oven sweep`, and `oven test` |
 

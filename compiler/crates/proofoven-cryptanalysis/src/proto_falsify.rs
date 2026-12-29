@@ -517,7 +517,7 @@ fn mentions_replay_guard(s: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Missing zkpVfy Detector (E_PROOF_SIM_FAIL / W_MISSING_ZKP_VFY)
+// 2. Missing zkpVfy / missing ZKP witness detector (E_ZK_WITNESS_MISSING / W_MISSING_ZKP_VFY)
 // ---------------------------------------------------------------------------
 
 fn is_proof_var(name: &str) -> bool {
@@ -794,7 +794,7 @@ fn build_missing_zkp_witness(
         "Ensure every untrusted proof and group element is validated before mutating state or releasing outputs.".to_string(),
     ];
     let diag = make_witness_diagnostic(
-        "E_PROOF_SIM_FAIL",
+        "E_ZK_WITNESS_MISSING",
         OvenVerdict::Burnt,
         span,
         summary.clone(),

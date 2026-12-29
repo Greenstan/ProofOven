@@ -839,6 +839,16 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         recommended_fix: "Fix the party typo or add the participant to `parties:`",
     },
     DiagnosticSpec {
+        code: "E_ADEQ_STATE_MISMATCH",
+        severity: Severity::Error,
+        verdict_hint: "`◔ UNDERBAKED`",
+        category: DiagnosticCategory::AdequacyAndInfoFlow,
+        emitter_crate: "proofoven-ir",
+        status: DiagnosticStatus::Active,
+        meaning: "A reactive functionality has read-after-write state across handler activations, but the protocol realizing it declares no persistent state (or leaks outside the functionality leakage policy)",
+        recommended_fix: "Add persistent `state:` to the protocol (or maintain equivalent session state across activations), and keep protocol leakage within the functionality's declared `leakage:` policy",
+    },
+    DiagnosticSpec {
         code: "E_ADEQ_PARTY_MISMATCH",
         severity: Severity::Error,
         verdict_hint: "Gate 7",

@@ -441,6 +441,7 @@ This section is generated directly from the clap command tree so command names, 
 | `-q, --quiet` | Reduce non-essential output · possible values: `true`, `false` |
 | `--seed <SEED>` | RNG seed (decimal u64, 0x-prefixed hex, or `os`/`random` for 256-bit OS entropy) |
 | `-v, --verbose` | Print extra diagnostic/log details · possible values: `true`, `false` |
+| `--vm-strict` | Fail instead of falling back from VM bytecode compilation to the tree-walker · possible values: `true`, `false` |
 
 ### `oven attack`
 

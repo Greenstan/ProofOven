@@ -3880,11 +3880,12 @@ impl<'a> Parser<'a> {
             } else if p.check_kw("attack") && p.is_ident_at(1) {
                 let astart = p.advance().span;
                 if let Some(aname) = p.expect_ident("attack name") {
-                    let abody = p.parse_attack_block();
+                    let (handlers, abody) = p.parse_attack_block_structured(&aname.node);
                     attacks.push(Spanned::new(
                         AttackBlock {
                             name: aname.node,
                             body: abody,
+                            handlers,
                         },
                         astart.merge(p.prev_span()),
                     ));
@@ -4067,17 +4068,67 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn parse_attack_block(&mut self) -> Vec<Spanned<Stmt>> {
-        let mut stmts = Vec::new();
-        if self.check(&TokenKind::LBrace) {
-            self.advance();
+    fn parse_attack_block_structured(
+        &mut self,
+        attack_name: &str,
+    ) -> (Vec<AttackHandler>, Vec<Spanned<Stmt>>) {
+        let mut handlers = Vec::new();
+        let mut body = Vec::new();
+        let parse_one = |p: &mut Parser<'_>,
+                             handlers: &mut Vec<AttackHandler>,
+                             body: &mut Vec<Spanned<Stmt>>| {
+            if p.check_kw("on") && p.is_ident_at(1) {
+                let hstart = p.peek().span;
+                p.advance(); // 'on'
+                let trigger_tok = p.advance();
+                let trigger = match trigger_tok.kind {
+                    TokenKind::Ident(s) => s,
+                    TokenKind::Recv => "recv".to_string(),
+                    _ => String::new(),
+                };
+                let args = if p.eat(&TokenKind::LParen).is_some() {
+                    let (_, a) = p.parse_call_args_inner();
+                    p.expect(TokenKind::RParen, "')'");
+                    a
+                } else {
+                    Vec::new()
+                };
+                let capture = if p.eat_kw("as").is_some() {
+                    p.expect_ident("capture name").map(|s| s.node)
+                } else {
+                    None
+                };
+                let hbody = p.parse_attack_action_block();
+                if trigger != "msg" && trigger != "deliver" {
+                    p.error_at(
+                        trigger_tok.span,
+                        format!(
+                            "unsupported attack handler trigger `{trigger}` in attack `{attack_name}` (expected `msg` or `deliver`)"
+                        ),
+                        Some("Use `on msg(from = A, round = r) as cap:` or `on deliver as cap:`.".to_string()),
+                    );
+                }
+                handlers.push(AttackHandler {
+                    trigger,
+                    args,
+                    capture,
+                    body: hbody,
+                });
+                let _ = hstart;
+            } else if p.check_kw("forward") || p.check_kw("drop") || p.check_kw("inject") {
+                if let Some(stmt) = p.parse_attack_stmt_compat() {
+                    body.push(stmt);
+                }
+            } else if let Some(stmt) = p.parse_stmt() {
+                body.push(stmt);
+            }
+        };
+        if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
             while !self.check(&TokenKind::RBrace) && !self.is_eof() {
                 let before = self.pos;
-                if let Some(s) = self.parse_attack_stmt() {
-                    stmts.push(s);
-                }
+                parse_one(self, &mut handlers, &mut body);
                 while self.eat(&TokenKind::Semicolon).is_some() {}
                 if self.pos == before && !self.check(&TokenKind::RBrace) {
                     self.advance();
@@ -4085,61 +4136,109 @@ impl<'a> Parser<'a> {
             }
             self.in_braced_block = prev;
             self.expect(TokenKind::RBrace, "'}'");
-            return stmts;
+            return (handlers, body);
         }
         if self.expect(TokenKind::Colon, "':' or '{'").is_none() {
-            return stmts;
+            return (handlers, body);
         }
         if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
             while !self.check(&TokenKind::Dedent) && !self.is_eof() {
                 let before = self.pos;
-                if let Some(s) = self.parse_attack_stmt() {
-                    stmts.push(s);
-                }
+                parse_one(self, &mut handlers, &mut body);
                 self.eat_stmt_end();
                 if self.pos == before && !self.check(&TokenKind::Dedent) {
                     self.advance();
                 }
             }
             self.eat(&TokenKind::Dedent);
+        } else {
+            while !self.at_line_end() {
+                let before = self.pos;
+                parse_one(self, &mut handlers, &mut body);
+                if self.eat(&TokenKind::Semicolon).is_none() {
+                    break;
+                }
+                if self.pos == before {
+                    break;
+                }
+            }
         }
-        stmts
+        (handlers, body)
     }
 
-    fn parse_attack_stmt(&mut self) -> Option<Spanned<Stmt>> {
-        let start = self.peek().span;
-        if self.check_kw("on") && self.is_ident_at(1) {
-            self.advance(); // 'on'
-            let trigger = self.advance();
-            let trig_name = match trigger.kind {
-                TokenKind::Ident(s) => s,
-                _ => String::new(),
-            };
-            let args = if self.eat(&TokenKind::LParen).is_some() {
-                let (_, a) = self.parse_call_args_inner();
-                self.expect(TokenKind::RParen, "')'");
-                a
-            } else {
-                Vec::new()
-            };
-            let _cap = if self.eat_kw("as").is_some() {
-                self.expect_ident("capture name").map(|s| s.node)
-            } else {
-                None
-            };
-            let _body = self.parse_attack_block();
-            return Some(Spanned::new(
-                Stmt::Expr(Spanned::new(
-                    Expr::Call {
-                        callee: Box::new(Spanned::new(Expr::Ident(format!("on_{trig_name}")), trigger.span)),
-                        using: Vec::new(),
-                        args,
-                    },
-                    start.merge(self.prev_span()),
-                )),
-                start.merge(self.prev_span()),
-            ));
+    fn parse_attack_action_block(&mut self) -> Vec<AttackAction> {
+        let mut actions = Vec::new();
+        let parse_one = |p: &mut Parser<'_>, actions: &mut Vec<AttackAction>| {
+            if p.check_kw("forward") {
+                p.advance();
+                let value = p.parse_expr();
+                actions.push(AttackAction::Forward { value });
+            } else if p.check_kw("drop") {
+                p.advance();
+                let value = p.parse_expr();
+                actions.push(AttackAction::Drop { value });
+            } else if p.check_kw("inject") {
+                p.advance();
+                let value = p.parse_expr();
+                let mut args = Vec::new();
+                if p.eat_kw("into").is_some() {
+                    if p.eat(&TokenKind::LParen).is_some() {
+                        let (_, extra) = p.parse_call_args_inner();
+                        p.expect(TokenKind::RParen, "')'");
+                        args.extend(extra);
+                    } else {
+                        args.push(CallArg {
+                            name: Some("to".to_string()),
+                            value: p.parse_expr(),
+                        });
+                    }
+                }
+                actions.push(AttackAction::Inject { value, args });
+            } else if let Some(stmt) = p.parse_stmt() {
+                actions.push(AttackAction::Stmt(stmt));
+            }
+        };
+        if self.eat(&TokenKind::LBrace).is_some() {
+            let prev = self.in_braced_block;
+            self.in_braced_block = true;
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+                let before = self.pos;
+                parse_one(self, &mut actions);
+                while self.eat(&TokenKind::Semicolon).is_some() {}
+                if self.pos == before && !self.check(&TokenKind::RBrace) {
+                    self.advance();
+                }
+            }
+            self.in_braced_block = prev;
+            self.expect(TokenKind::RBrace, "'}'");
+            return actions;
         }
+        if self.eat(&TokenKind::Colon).is_some() {
+            if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                    let before = self.pos;
+                    parse_one(self, &mut actions);
+                    self.eat_stmt_end();
+                    if self.pos == before && !self.check(&TokenKind::Dedent) {
+                        self.advance();
+                    }
+                }
+                self.eat(&TokenKind::Dedent);
+                return actions;
+            }
+            let before = self.pos;
+            parse_one(self, &mut actions);
+            if self.pos == before {
+                self.advance();
+            }
+            return actions;
+        }
+        actions
+    }
+
+    /// Backwards-compatible encoding of top-level attack actions into generic call statements.
+    fn parse_attack_stmt_compat(&mut self) -> Option<Spanned<Stmt>> {
+        let start = self.peek().span;
         if self.check_kw("forward") {
             let ftok = self.advance();
             let val = self.parse_expr();
@@ -4148,6 +4247,22 @@ impl<'a> Parser<'a> {
                 Stmt::Expr(Spanned::new(
                     Expr::Call {
                         callee: Box::new(Spanned::new(Expr::Ident("forward".to_string()), ftok.span)),
+                        using: Vec::new(),
+                        args: vec![CallArg { name: None, value: val }],
+                    },
+                    sp,
+                )),
+                sp,
+            ));
+        }
+        if self.check_kw("drop") {
+            let dtok = self.advance();
+            let val = self.parse_expr();
+            let sp = dtok.span.merge(val.span);
+            return Some(Spanned::new(
+                Stmt::Expr(Spanned::new(
+                    Expr::Call {
+                        callee: Box::new(Spanned::new(Expr::Ident("drop".to_string()), dtok.span)),
                         using: Vec::new(),
                         args: vec![CallArg { name: None, value: val }],
                     },
@@ -4185,6 +4300,7 @@ impl<'a> Parser<'a> {
                 sp,
             ));
         }
+        let _ = start;
         self.parse_stmt()
     }
 
