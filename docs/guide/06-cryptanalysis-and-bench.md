@@ -254,6 +254,8 @@ property "Caesar decrypt inverts encrypt" (trials = 10_000):
 oven test caesar.oven --seed 0x50524F4F46
 ```
 
+`property` declarations accept only the named argument `trials = <positive integer>` (default `1000` when omitted). A zero, negative, non-integer, overflowing, duplicate, or unknown argument is a parse error instead of silently falling back to a default count.
+
 ---
 
 ## 4. In-Code `bench` (`time`, `bigo`, `plot`), `oven bigo` & Sweeps
@@ -262,19 +264,19 @@ Measure both **concrete wall-clock latency** on your local device and **asymptot
 
 | Helper | Arguments | Notes |
 | :--- | :--- | :--- |
-| **`time(expr, iters = N, device = ...)`** | `expr`: expression to benchmark; `iters`: iteration count; `device` *(optional)*: `cpu` \| `gpu` \| `auto` | Reports `ns/op`, `p50`, `p95`, and throughput (`ops/s` or `MB/s`) |
-| **`bigo(target, vary = (...))`** | `target`: `fn` or `protocol` name; `vary`: parameter ranges `(n: 16..256, delta: 1..16)` | Combines static IR recurrence inference with empirical curve fitting |
-| **`plot(xs = ..., ys = ..., title = ...)`** | `xs`, `ys`: numeric lists of equal length; `title`: chart label | Renders Braille terminal curves and optional PGFPlots / SVG output |
+| **`time(expr, iters = N, device = ...)`** | `expr`: expression to benchmark; `iters`: iteration count; `device` *(optional)*: `cpu` \| `gpu` \| `auto` | Reports `ns/op` plus the executed/total iteration count; stops early after at least 10 iterations once 500 ms have elapsed. Does not report `p50`, `p95`, or throughput |
+| **`bigo(target, vary = (...))`** | `target`: `fn` or `protocol` name; `vary`: parameter ranges `(n: 16..256, delta: 1..16)` | Measures real calls across the first `vary` range and fits an empirical Big-O class; returns an error if the target cannot be called/measured |
+| **`plot(xs = ..., ys = ..., title = ...)`** | `xs`, `ys`: numeric lists; `title`: accepted label (currently not rendered by `bench`) | Renders an ASCII sparkline summary from numeric `ys`; non-numeric entries are skipped. In-code `plot(...)` does not write SVG/PGFPlots (`--export-svg`/`--export-pgfplots` are `oven estimate` flags) |
 
 ```oven
 bench "Cipher & Protocol Scaling":
-  // Local device timing: reports ns/op, p50, p95, throughput (MB/s or ops/s)
+  // Local device timing: reports ns/op plus executed/total iterations
   time(caesar_enc(Alpha26("THEQUICKBROWNFOX"), 7), iters = 10_000)
 
-  // Static IR recurrence inference + empirical op-count curve fit
-  bigo(MultiRound_PSICA, vary = (delta: 1..16, n: 16..256))
+  // Empirical operation-count sweep over the vary range
+  bigo(caesar_enc, vary = (n: 16..2048))
 
-  // Terminal Braille curve + optional PGFPlots / SVG export
+  // Terminal ASCII sparkline summary
   plot(xs = [16, 32, 64, 128, 256], ys = sweep_times, title = "PSI-CA ms vs |X|")
 ```
 

@@ -379,7 +379,9 @@ fn gate3_primitives_and_oracles(
                 }
             }
             TopDecl::Stub { name, as_ideal: Some(ideal), .. } => {
-                record_rom_tag(name, &ideal.node, ideal.span, &mut dom_tags, diags);
+                if let Some(tag) = ideal.node.random_oracle_tag() {
+                    record_rom_tag_value(name, tag, ideal.span, &mut dom_tags, diags);
+                }
             }
             _ => {}
         }
@@ -578,27 +580,38 @@ fn record_rom_tag(
         if matches!(callee_base_name(&callee.node), Some("ROM" | "QROM")) {
             if let Some(arg) = args.first() {
                 if let Expr::Str(tag) = &arg.value.node {
-                    if let Some((prev_name, prev_span)) = seen.get(tag) {
-                        let mut d = DiagnosticEnvelope::error(
-                            "E_ADEQ_DOMAIN_SEP_COLLISION",
-                            OvenVerdict::Underbaked,
-                            span,
-                            format!(
-                                "oracle '{oracle_name}' reuses domain-separation tag \"{tag}\" already used by '{prev_name}'"
-                            ),
-                        )
-                        .with_cause(BurnCause::AdequacyCollapse)
-                        .with_repair(format!(
-                            "Assign a distinct domain tag to '{oracle_name}' (e.g., \"{tag}/{oracle_name}\")."
-                        ));
-                        d.secondary_spans.push((*prev_span, format!("previous oracle '{prev_name}' with same tag")));
-                        diags.push(d);
-                    } else {
-                        seen.insert(tag.clone(), (oracle_name.to_string(), span));
-                    }
+                    record_rom_tag_value(oracle_name, tag, span, seen, diags);
                 }
             }
         }
+    }
+}
+
+fn record_rom_tag_value(
+    oracle_name: &str,
+    tag: &str,
+    span: Span,
+    seen: &mut BTreeMap<String, (String, Span)>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    if let Some((prev_name, prev_span)) = seen.get(tag) {
+        let mut d = DiagnosticEnvelope::error(
+            "E_ADEQ_DOMAIN_SEP_COLLISION",
+            OvenVerdict::Underbaked,
+            span,
+            format!(
+                "oracle '{oracle_name}' reuses domain-separation tag \"{tag}\" already used by '{prev_name}'"
+            ),
+        )
+        .with_cause(BurnCause::AdequacyCollapse)
+        .with_repair(format!(
+            "Assign a distinct domain tag to '{oracle_name}' (e.g., \"{tag}/{oracle_name}\" )."
+        ));
+        d.secondary_spans
+            .push((*prev_span, format!("previous oracle '{prev_name}' with same tag")));
+        diags.push(d);
+    } else {
+        seen.insert(tag.to_string(), (oracle_name.to_string(), span));
     }
 }
 

@@ -292,6 +292,8 @@ Supported constraint clauses inside a `stub` block:
 | **`min_bits:`** | Minimum concrete bit-security margins (`classical <N>, quantum <M>`) |
 | **`law <name>(args): <expr>`** | Executable behavioral laws evaluated across seeded `proofoven-eval` trials to filter candidates with concrete counterexamples |
 
+The `as <IdealModel>` annotation on a `stub` is parsed and stored as a structured ideal-model descriptor (kind, name, and arguments, e.g. `RandomOracle("domain")`, `IdealPRF`, `F_OT(args)`), and the prover/estimator key off that structured descriptor rather than debug text or substring matching.
+
 Use `oven resolve` to inspect ranked matches, emit `--using` flags, or materialize concrete imports into source:
 
 ```bash

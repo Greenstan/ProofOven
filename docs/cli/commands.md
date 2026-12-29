@@ -116,7 +116,7 @@ oven sweep <file.oven> --runs <N> \
   [--out <file.parquet>]
 ```
 
-Runs multi-threaded `rayon` + `pulp` SIMD (or optional GPU) sweeps with live progress bars, throughput (`trials/s`), Welford mean/variance, Wilson confidence intervals, and sparklines. Use `--seed os` to draw a fresh 256-bit `OsRng` base seed.
+Runs parallel `rayon` sweeps (or sequential fallback), reporting passed/failed runs, mean operation count, duration, and throughput (`trials/s`). Provide a Bool predicate via `--expr` or target a declared `scenario` block (`--scenario`); a sweep with no target errors, and a non-Bool `--expr` is rejected. Use `--seed os` to draw a fresh 256-bit `OsRng` base seed.
 
 ### `oven trace` — Time-Travel Subcomponent Debugger
 
@@ -268,7 +268,7 @@ oven estimate <file.oven> \
   [--export-svg <path>] [--export-pgfplots <path>]
 ```
 
-Computes classical/quantum bit-security, highlights bottleneck assumptions and tightness gaps, renders ASCII/Braille security curves (`--plot`), exports publication-ready charts (`--export-svg` and `--export-pgfplots`), and synthesizes minimum parameter sets (`--synthesize-params`) across classical and post-quantum families including `ml-kem`, `ml-dsa`, `slh-dsa`, `mceliece`, `mq`, and `lpn`.
+Computes classical/quantum bit-security, highlights bottleneck assumptions and tightness gaps, renders ASCII/Braille security curves (`--plot`), exports publication-ready charts (`--export-svg` and `--export-pgfplots`), and synthesizes minimum parameter sets (`--synthesize-params`) across classical and post-quantum families including `ml-kem`, `ml-dsa`, `slh-dsa`, `mceliece`, `mq`, and `lpn`. Plot titles and curves follow the bottleneck assumption's resolved family (for example DDH/group discrete-log, RSA/GNFS, symmetric, or lattice) instead of always defaulting to MLWE.
 
 ### `oven diff` — Semantic Cryptographic Diff
 
@@ -391,12 +391,12 @@ oven verify-artifact paper_artifact/ --strict --no-lean
 | **`oven init`** | `oven init <name> [--template protocol\|cipher\|pqc\|zkp]` | Scaffolds a new `ProofOven.kitchen` project |
 | **`oven lock`** | `oven lock [--out <path>] [--manifest <path>] [--profile <name>]` | Generates a deterministic `proofoven.lock` file with BLAKE3 workspace and `.oven` source digests (defaults to `<manifest_dir>/proofoven.lock`) |
 | **`oven compile`** | `oven compile <file.oven> [--level L0..L3] [--emit ir\|rust\|lean\|all] [--out <dir>]` | Compiles `.oven` to BLAKE3-hashed `TypedIR` and prints the IR summary card (`--emit lean` emits real `ProofOven.Kernel` Lean 4 modules via `proofoven-lean-bridge` with zero `by trivial` stubs) |
-| **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Fast incremental (`salsa`, `< 50 ms`) syntax, type, linearity, constant-time, and adequacy check |
+| **`oven check`** | `oven check <file.oven> [--level L0..L3] [--watch]` | Syntax, type, linearity, constant-time, and adequacy check (full-file re-check on each run) |
 | **`oven fmt`** / **`lint`** | `oven fmt [<paths...>] [--check]` · `oven lint <file.oven> [--deny-warnings]` | Lossless CST formatter and crypto-specific static linter |
 | **`oven resolve`** | `oven resolve [<file.oven>] [--emit-using] [--write] [--allow-legacy] [--json] [--quantum]` | Resolves property-directed L0 `stub` constraints to ranked concrete primitives or exact MUS diagnostics |
 | **`oven mutate`** | `oven mutate --suite soundness\|v2-soundness\|all [--require-kill-rate 100]` · `oven mutate --source <file.oven> [--require-kill-rate 100]` | Runs soundness mutation operators: built-in suites (`soundness`, `v2-soundness`, `all`) or `--source <file.oven>` source-level semantic mutation testing across all four V3 slices (Slice 1 ElGamal/DDH encryption and reduction mutations, Slice 2 PRF-MAC tag/verify/freshness-log/guessing-bound mutations, Slice 3 OTP and Shamir simulator isolation/leakage/corruption-coverage/mask mutations, and Slice 4 HybridPKE KEM/DEM functor and 2-step reduction mutations) against a V3 `✓ BAKED` specification |
 | **`oven audit-axioms`** | `oven audit-axioms [--lean-root lean/] [--strict]` | Verifies Lean `#print axioms` hygiene and 152/152 Rust <-> Lean rewrite soundness bijection |
-| **`oven lsp`** | `oven lsp [--stdio]` | Language Server Protocol (`tower-lsp` + `salsa`) with diagnostics, hover, `Bake Theorem` CodeLens, and math prettification (see [Editors & LSP](editors-and-lsp.md)) |
+| **`oven lsp`** | `oven lsp [--stdio]` | Built-in JSON-RPC 2.0 Language Server over stdio with full-document diagnostics, hover, dynamic `documentSymbol`, text-pattern `inlayHint`, `Bake Theorem` CodeLens, and code actions (see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven kernel`** | `oven kernel [<notebook.oven.md>] [--out <path>] [--install-jupyter [--kernelspec-dir <dir>]] [--stdio]` | Runs literate `.oven.md` notebooks (emitting executed Markdown with rendered cell outputs), installs the ProofOven Jupyter kernelspec (`--install-jupyter`), or serves a line-delimited JSON-RPC Jupyter bridge over `--stdio` |
 | **`oven studio`** | `oven studio [<file.oven>] [--check] [--port <port>]` | Launches the ProofOven Tauri 2 Studio desktop workbench (`--check` probes Studio workspace, `oven` binary, `bun`/`npm`, and Lean 4 readiness; see [Editors & LSP](editors-and-lsp.md)) |
 | **`oven exotic-scorecard`** | `oven exotic-scorecard [--dir <path>]` | Evaluates the 24-protocol Exotic Completeness Matrix (`EX-01`..`EX-24`) on the 5-Axis 0–20 rubric |

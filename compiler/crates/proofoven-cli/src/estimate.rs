@@ -11,8 +11,8 @@ use proofoven_estimators::{
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
 use proofoven_latex::{render_plot_pgfplots, render_plot_svg, PlotSeries, PlotSpec};
 use proofoven_prover::{
-    estimate_gnfs, estimate_ir, estimate_pollard_rho, estimate_symmetric, ComplexityEstimate,
-    ProverConfig, SecurityMetric, SecurityRegime,
+    estimate_gnfs, estimate_ir, estimate_pollard_rho, estimate_symmetric, AssumptionBitSecurity,
+    ComplexityEstimate, ProverConfig, SecurityMetric, SecurityRegime,
 };
 use proofoven_syntax::Span;
 use std::fs;
@@ -280,13 +280,196 @@ fn family_x_label(family_key: &str) -> &'static str {
         .replace(['_', ' '], "-");
     match norm.as_str() {
         "lwe" | "mlwe" | "rlwe" | "ml-kem" | "kyber" | "lattice" | "ml-dsa" | "dilithium"
-        | "sis" => "Lattice Dimension n",
-        "slh-dsa" | "sphincs" | "hash" => "NIST Security Parameter",
+        | "sis" | "msis" => "Lattice Dimension n",
+        "slh-dsa" | "sphincs" | "hash" | "crhf" | "cr" => "NIST Security Parameter",
         "sd" | "mceliece" | "code" | "isd" => "Code Length n",
         "mq" | "multivariate" => "Variables n",
         "lpn" => "Secret Dimension k",
+        "ddh" | "cdh" | "dlog" | "ecdlp" | "group" | "elliptic" | "ellipticcurve/dlog"
+        | "ristretto255" | "curve25519" | "ed25519" | "p256" | "curve.p256" | "p-256" => {
+            "Group Order Bits (log2 p)"
+        }
+        "rsa" | "gnfs" | "factoring" | "strongrsa" | "rsa/gnfs" => "RSA Modulus Bits",
+        "symmetric" | "prf" | "prp" | "sprp" | "aead" | "mac" | "ind_cpa" | "ind_cca"
+        | "ind_cca2" | "euf_cma" | "suf_cma" => "Key Size (bits)",
         _ => "Parameter",
     }
+}
+
+/// Security curve for the family actually reported by an estimate component.
+///
+/// PQC families delegate to `proofoven-estimators::security_curve_for_family`; classical
+/// families use the same resolved-assumption family ids (`ddh`/`group`, `rsa`, `prf`/
+/// symmetric) that the prover/estimator report in `AssumptionBitSecurity.family_id`.
+fn security_curve_for_plot_family(family: &str, quantum: bool) -> Vec<(f64, f64)> {
+    let direct = security_curve_for_family(family, quantum);
+    if !direct.is_empty() {
+        return direct;
+    }
+    let norm = family
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', ' '], "-");
+    let compact: String = norm.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '/').collect();
+    if compact == "mlwe"
+        || compact == "lwe"
+        || compact == "rlwe"
+        || compact == "lwe/mlwe"
+        || compact == "ml-kem"
+        || compact == "kyber"
+        || compact == "lattice"
+        || compact.contains("mlwe")
+        || compact.contains("lwe")
+        || compact.contains("ml-kem")
+        || compact.contains("lattice")
+    {
+        return security_curve_for_family("mlwe", quantum);
+    }
+    if compact == "ml-dsa"
+        || compact == "dilithium"
+        || compact == "sis"
+        || compact == "msis"
+        || compact.contains("ml-dsa")
+        || compact.contains("sis")
+    {
+        return security_curve_for_family("ml-dsa", quantum);
+    }
+    if compact == "hash"
+        || compact == "crhf"
+        || compact == "cr"
+        || compact == "slh-dsa"
+        || compact == "sphincs"
+        || compact.contains("slh-dsa")
+        || compact.contains("sphincs")
+    {
+        return security_curve_for_family("slh-dsa", quantum);
+    }
+    if compact == "sd"
+        || compact == "mceliece"
+        || compact == "code"
+        || compact == "isd"
+        || compact.contains("mceliece")
+    {
+        return security_curve_for_family("sd", quantum);
+    }
+    if compact == "mq" || compact == "multivariate" || compact.contains("multivariate") {
+        return security_curve_for_family("mq", quantum);
+    }
+    if compact == "lpn" {
+        return security_curve_for_family("lpn", quantum);
+    }
+    if compact.contains("ddh")
+        || compact.contains("cdh")
+        || compact.contains("dlog")
+        || compact.contains("ecdlp")
+        || compact == "group"
+        || compact == "elliptic"
+        || compact.contains("elliptic")
+        || compact == "ristretto255"
+        || compact == "curve25519"
+        || compact == "ed25519"
+        || compact == "p256"
+        || compact == "curve.p256"
+        || compact == "p-256"
+    {
+        let xs = [128.0, 160.0, 192.0, 224.0, 256.0, 320.0, 384.0, 448.0, 521.0];
+        return xs
+            .into_iter()
+            .map(|bits| {
+                let classical = 0.5 * bits;
+                let q = 0.0; // Shor breaks generic discrete log in polynomial time.
+                (bits, if quantum { q } else { classical })
+            })
+            .collect();
+    }
+    if compact.contains("rsa")
+        || compact.contains("gnfs")
+        || compact.contains("factor")
+        || compact == "strongrsa"
+    {
+        let xs = [1024.0, 1536.0, 2048.0, 3072.0, 4096.0];
+        return xs
+            .into_iter()
+            .map(|bits| {
+                let (classical, q) = estimate_gnfs(bits);
+                (bits, if quantum { q } else { classical })
+            })
+            .collect();
+    }
+    if compact.contains("symmetric")
+        || compact.contains("prf")
+        || compact.contains("prp")
+        || compact.contains("aead")
+        || compact.contains("mac")
+        || compact.contains("ind")
+        || compact.contains("euf")
+        || compact.contains("suf")
+        || compact.contains("grover")
+    {
+        let xs = [64.0, 96.0, 104.0, 112.0, 128.0, 160.0, 192.0, 224.0, 256.0];
+        return xs
+            .into_iter()
+            .map(|bits| (bits, if quantum { 0.5 * bits } else { bits }))
+            .collect();
+    }
+    Vec::new()
+}
+
+fn component_plot_family(component: &AssumptionBitSecurity) -> String {
+    let fam = component
+        .family_id
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', ' '], "-");
+    if !fam.is_empty() && fam != "unknown" {
+        return fam;
+    }
+    let est = component.estimator.to_ascii_lowercase();
+    if est.contains("pollardrho")
+        || est.contains("ggm")
+        || est.contains("ecdlp")
+        || est.contains("tnfs")
+    {
+        return "group".to_string();
+    }
+    if est.contains("gnfs") {
+        return "rsa".to_string();
+    }
+    if est.contains("coresvp") || est.contains("bkz") || est.contains("sis") {
+        if component.assumption.to_ascii_lowercase().contains("sis") {
+            return "sis".to_string();
+        }
+        return "mlwe".to_string();
+    }
+    if est.contains("grover")
+        || est.contains("symmetric")
+        || est.contains("keysearch")
+        || est.contains("collisionsearch")
+        || est.contains("birthday")
+    {
+        return "symmetric".to_string();
+    }
+    "mlwe".to_string()
+}
+
+fn plot_family_for_estimates(estimates: &[ComplexityEstimate]) -> Option<String> {
+    for est in estimates {
+        if let Some(c) = est
+            .components
+            .iter()
+            .find(|c| c.assumption == est.bottleneck && !c.family_id.trim().is_empty())
+        {
+            return Some(component_plot_family(c));
+        }
+        if let Some(c) = est
+            .components
+            .iter()
+            .find(|c| !c.family_id.trim().is_empty() || !c.estimator.trim().is_empty())
+        {
+            return Some(component_plot_family(c));
+        }
+    }
+    None
 }
 
 fn build_plot_bundle(
@@ -297,14 +480,14 @@ fn build_plot_bundle(
     allow_mlwe_fallback: bool,
 ) -> Option<(String, Vec<(f64, f64)>, PlotSpec)> {
     let mut key = family.to_string();
-    let mut classical_pts = security_curve_for_family(family, false);
-    let mut quantum_pts = security_curve_for_family(family, true);
+    let mut classical_pts = security_curve_for_plot_family(family, false);
+    let mut quantum_pts = security_curve_for_plot_family(family, true);
 
     if classical_pts.is_empty()
         && let Some(sh) = scheme_hint
     {
-        classical_pts = security_curve_for_family(sh, false);
-        quantum_pts = security_curve_for_family(sh, true);
+        classical_pts = security_curve_for_plot_family(sh, false);
+        quantum_pts = security_curve_for_plot_family(sh, true);
         if !classical_pts.is_empty() {
             key = sh.to_string();
         }
@@ -730,9 +913,14 @@ pub fn cmd_estimate(
     };
 
     let (braille_plot, export_notes) = if plot_opts.wants_plot_data() {
-        let (title, pts, spec) =
-            build_plot_bundle("mlwe", None, target_bits, quantum, true)
-                .expect("mlwe fallback always yields points");
+        let plot_family = plot_family_for_estimates(&estimates);
+        let (title, pts, spec) = match plot_family {
+            Some(key) => build_plot_bundle(&key, None, target_bits, quantum, false)
+                .or_else(|| build_plot_bundle("mlwe", None, target_bits, quantum, true))
+                .expect("plot bundle construction"),
+            None => build_plot_bundle("mlwe", None, target_bits, quantum, true)
+                .expect("mlwe fallback always yields points"),
+        };
         let notes = match export_plot_files(&spec, plot_opts, cfg) {
             Ok(n) => n,
             Err(code) => return code,

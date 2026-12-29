@@ -846,7 +846,7 @@ impl<'a> ProofContext<'a> {
                     known_decls.insert(name.clone());
                     defined_stubs.insert(name.clone());
                     if let Some(ideal) = as_ideal {
-                        if mentions_rom_or_fs(&format_expr_compact(&ideal.node)) {
+                        if ideal.node.is_rom_or_fs() {
                             has_file_rom_or_fs = true;
                         }
                     }

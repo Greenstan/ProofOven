@@ -78,6 +78,9 @@ pub enum HopStatus {
 pub struct AssumptionBitSecurity {
     pub assumption: String,
     pub estimator: String,
+    /// Canonical resolved assumption-family id (e.g. `ddh`, `mlwe`, `prf`, `rsa`).
+    #[serde(default)]
+    pub family_id: String,
     pub direct_classical_bits: f64,
     pub tightness_loss_bits: f64,
     pub provable_classical_bits: f64,

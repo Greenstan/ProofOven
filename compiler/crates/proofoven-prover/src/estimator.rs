@@ -195,7 +195,7 @@ impl RefineProfile {
             match &decl.node {
                 TopDecl::Stub { ty, as_ideal, .. } => {
                     if let Some(ideal) = as_ideal {
-                        if mentions_random_oracle(&format_expr_compact(&ideal.node)) {
+                        if ideal.node.is_random_oracle() {
                             let ret_ty = match ty {
                                 Some(proofoven_syntax::TypeExpr::Fn { ret, .. }) => Some(ret.as_ref()),
                                 other => other.as_ref(),
@@ -698,13 +698,6 @@ pub(crate) fn lookup_curve_exact(name: &str) -> Option<CurveInfo> {
         "bn254" => curve("BN254", 254.0),
         _ => None,
     }
-}
-
-pub(crate) fn mentions_random_oracle(text: &str) -> bool {
-    let tokens = assumption_tokens(text);
-    has_token(&tokens, "randomoracle")
-        || (has_token(&tokens, "random") && has_token(&tokens, "oracle"))
-        || base_compact(text).starts_with("randomoracle")
 }
 
 fn has_pq_tlp_qualifier(base: &str, tokens: &[String]) -> bool {
@@ -1217,9 +1210,19 @@ pub fn estimate_theorem(
             bottleneck = name.clone();
         }
 
+        let family_id = desc
+            .map(|d| d.family_id.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let (base, _) = parse_assumption_parts(name);
+                crate::notions_lib::lookup_std_assumption(&base)
+                    .map(|s| s.name.to_ascii_lowercase())
+                    .unwrap_or_else(|| base.to_ascii_lowercase())
+            });
         components.push(AssumptionBitSecurity {
             assumption: name.clone(),
             estimator: est_label,
+            family_id,
             direct_classical_bits: round1(direct_c),
             tightness_loss_bits: round1(eff_loss_c),
             provable_classical_bits: round1(provable_c),
@@ -1243,6 +1246,7 @@ pub fn estimate_theorem(
         components.push(AssumptionBitSecurity {
             assumption: "StatisticalConstant".to_string(),
             estimator: "ExactProbability".to_string(),
+            family_id: "statistical".to_string(),
             direct_classical_bits: round1(bits),
             tightness_loss_bits: 0.0,
             provable_classical_bits: round1(bits),
@@ -1281,6 +1285,7 @@ pub fn estimate_theorem(
                 components.push(AssumptionBitSecurity {
                     assumption: st.format_atom(),
                     estimator: "BirthdayBound".to_string(),
+                    family_id: "statistical".to_string(),
                     direct_classical_bits: round1(bits),
                     tightness_loss_bits: 0.0,
                     provable_classical_bits: round1(bits),

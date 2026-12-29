@@ -1845,7 +1845,11 @@ impl<'a> Parser<'a> {
             None
         };
         let as_ideal = if self.eat_kw("as").is_some() {
-            Some(self.parse_expr())
+            let expr = self.parse_expr();
+            Some(Spanned::new(
+                StubIdealModel::from_expr(&expr.node),
+                expr.span,
+            ))
         } else {
             None
         };
@@ -4203,12 +4207,59 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LParen).is_some() {
             let (_, args) = self.parse_call_args_inner();
             self.expect(TokenKind::RParen, "')'");
+            let mut seen_trials = false;
             for arg in args {
-                if arg.name.as_deref() == Some("trials") {
-                    if let Expr::Int(v) = arg.value.node {
-                        if v >= 0 {
-                            trials = v as usize;
+                match arg.name.as_deref() {
+                    Some("trials") => {
+                        if seen_trials {
+                            self.error_at(
+                                arg.value.span,
+                                "duplicate `trials` argument in property declaration".to_string(),
+                                Some("Specify `trials = <positive integer>` once.".to_string()),
+                            );
+                            continue;
                         }
+                        seen_trials = true;
+                        match &arg.value.node {
+                            Expr::Int(v) if *v > 0 => {
+                                match usize::try_from(*v) {
+                                    Ok(n) => trials = n,
+                                    Err(_) => self.error_at(
+                                        arg.value.span,
+                                        format!("property `trials` value {v} is too large"),
+                                        Some("Use a positive integer trial count that fits in usize.".to_string()),
+                                    ),
+                                }
+                            }
+                            Expr::Int(v) => {
+                                self.error_at(
+                                    arg.value.span,
+                                    format!("property `trials` must be a positive integer, got {v}"),
+                                    Some("Use `trials = <positive integer>` (e.g. `trials = 1000`).".to_string()),
+                                );
+                            }
+                            _ => {
+                                self.error_at(
+                                    arg.value.span,
+                                    "property `trials` must be a positive integer literal".to_string(),
+                                    Some("Use `trials = <positive integer>` (e.g. `trials = 1000`).".to_string()),
+                                );
+                            }
+                        }
+                    }
+                    Some(other) => {
+                        self.error_at(
+                            arg.value.span,
+                            format!("unknown property argument `{other}`"),
+                            Some("The only supported `property` argument is `trials = <positive integer>`.".to_string()),
+                        );
+                    }
+                    None => {
+                        self.error_at(
+                            arg.value.span,
+                            "unexpected positional argument in property declaration".to_string(),
+                            Some("Use named argument `trials = <positive integer>`.".to_string()),
+                        );
                     }
                 }
             }

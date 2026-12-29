@@ -1302,7 +1302,7 @@ fn run_bigo_sweep(
     }
     let mut points: Vec<(f64, f64)> = Vec::new();
     for sz in &sizes {
-        let ops = measure_target_ops(s, &target_name, var_name, *sz);
+        let ops = measure_target_ops(s, &target_name, var_name, *sz)?;
         points.push((*sz as f64, ops as f64));
     }
     let bigo = fit_bigo(&points);
@@ -1324,7 +1324,12 @@ fn run_bigo_sweep(
     })
 }
 
-fn measure_target_ops(s: &mut EvalSession, target: &str, _var: &str, size: usize) -> u64 {
+fn measure_target_ops(
+    s: &mut EvalSession,
+    target: &str,
+    var: &str,
+    size: usize,
+) -> Result<u64, String> {
     let mut trial = s.fork_with_seed(s.opts.seed);
     trial.reset_step_budget();
     let before = trial.op_count;
@@ -1356,16 +1361,37 @@ fn measure_target_ops(s: &mut EvalSession, target: &str, _var: &str, size: usize
             trial.call_fn("shamir_reconstruct", vec![shares])
         }
         _ => {
-            // Generic single-list-arg probe
+            // Generic probe for user-defined targets: measure a real call at this `size`,
+            // trying a scalar argument and then a list argument so both arithmetic-style
+            // (`fn f(n: Int)`) and collection-style (`fn f(xs: List)`) targets work.
             let xs = Value::List((0..size).map(|i| Value::Int(i as i128)).collect());
-            trial.call_fn(target, vec![xs])
+            let candidates = [Value::Int(size as i128), xs];
+            let mut last_err = None;
+            let mut out = None;
+            for arg in candidates {
+                let mut probe = s.fork_with_seed(s.opts.seed);
+                probe.reset_step_budget();
+                let p_before = probe.op_count;
+                match probe.call_fn(target, vec![arg]) {
+                    Ok(_) => {
+                        let ops = (probe.op_count - p_before).max(1);
+                        out = Some(ops);
+                        break;
+                    }
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            match out {
+                Some(ops) => return Ok(ops),
+                None => Err(last_err.unwrap_or_else(|| format!("undefined function: {target}"))),
+            }
         }
     };
-    if res.is_ok() {
-        (trial.op_count - before).max(1)
-    } else {
-        // Fallback linear op estimate if signature requires custom args
-        size as u64
+    match res {
+        Ok(_) => Ok((trial.op_count - before).max(1)),
+        Err(err) => Err(format!(
+            "bigo: failed to measure `{target}` with `{var} = {size}`: {err}"
+        )),
     }
 }
 
@@ -1463,6 +1489,28 @@ pub fn execute_sweep(
     } else {
         None
     };
+    if expr.is_none() && selected_scenario.is_none() {
+        return Err(
+            "sweep requires a target: provide `--expr <Bool predicate>` or declare/select a `scenario` block"
+                .to_string(),
+        );
+    }
+    if let Some(e) = expr {
+        let mut probe = template.fork_with_seed(opts.seed);
+        probe.reset_step_budget();
+        match probe.eval_expr(e) {
+            Ok(Value::Bool(_)) => {}
+            Ok(other) => {
+                return Err(format!(
+                    "sweep `--expr` must evaluate to Bool, got {}",
+                    other.type_name()
+                ));
+            }
+            Err(err) => {
+                return Err(format!("sweep `--expr` evaluation failed: {err}"));
+            }
+        }
+    }
     let t0 = Instant::now();
     #[cfg(feature = "parallel")]
     let results: Vec<(bool, u64)> = (0..runs)
@@ -1476,11 +1524,11 @@ pub fn execute_sweep(
                 s.reset_for_trial(seed);
                 let before = s.op_count;
                 let ok = if let Some(e) = expr {
-                    s.eval_expr(e).is_ok()
+                    matches!(s.eval_expr(e), Ok(Value::Bool(true)))
                 } else if let Some(ref sc) = selected_scenario {
                     s.run_scenario(sc).is_ok()
                 } else {
-                    true
+                    false
                 };
                 (ok, s.op_count - before)
             },
@@ -1497,11 +1545,11 @@ pub fn execute_sweep(
                 s.reset_for_trial(seed);
                 let before = s.op_count;
                 let ok = if let Some(e) = expr {
-                    s.eval_expr(e).is_ok()
+                    matches!(s.eval_expr(e), Ok(Value::Bool(true)))
                 } else if let Some(ref sc) = selected_scenario {
                     s.run_scenario(sc).is_ok()
                 } else {
-                    true
+                    false
                 };
                 (ok, s.op_count - before)
             })
