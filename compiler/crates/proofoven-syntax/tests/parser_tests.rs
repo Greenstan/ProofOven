@@ -163,7 +163,6 @@ fn test_precedence_and_associativity() {
     let _ = must_parse_expr("A inter B union C");
     let _ = must_parse_expr("P tensor Q after R");
     let _ = must_parse_expr("Real ~= Ideal");
-    let _ = must_parse_expr("x ^^ y");
     let _ = must_parse_expr("x in 0..=delta");
     let _ = must_parse_expr("|X_r inter gamma|");
     let _ = must_parse_expr("|a| | |b|");

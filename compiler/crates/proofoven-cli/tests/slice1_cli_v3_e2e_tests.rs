@@ -224,7 +224,7 @@ fn slice1_verify_cert_v3_source_both_accepts_and_catches_tampering() {
         "--source",
         fixture.to_str().unwrap(),
         "--both",
-        "--json",
+        "--format", "json",
     ]);
     assert_eq!(
         vc_out.status.code(),
@@ -268,7 +268,7 @@ fn slice1_verify_cert_v3_source_both_accepts_and_catches_tampering() {
         cert_path.to_str().unwrap(),
         "--source",
         tampered_file.to_str().unwrap(),
-        "--json",
+        "--format", "json",
     ]);
     assert_ne!(
         bad_src_out.status.code(),
@@ -290,7 +290,7 @@ fn slice1_verify_cert_v3_source_both_accepts_and_catches_tampering() {
         "tampered_cert.json",
         &serde_json::to_string_pretty(&cert_val).unwrap(),
     );
-    let bad_cert_out = run_oven(&["verify-cert", tampered_cert.to_str().unwrap(), "--json"]);
+    let bad_cert_out = run_oven(&["verify-cert", tampered_cert.to_str().unwrap(), "--format", "json"]);
     assert_ne!(bad_cert_out.status.code(), Some(0));
     let bad_cert_j = parse_json(&bad_cert_out);
     assert_eq!(bad_cert_j["ok"], false);
@@ -347,7 +347,7 @@ fn slice1_verify_artifact_v3_awards_gold_certified_and_emit_certs_roundtrip() {
         emitted.to_str().unwrap(),
         "--source",
         fixture.to_str().unwrap(),
-        "--json",
+        "--format", "json",
     ]);
     assert_eq!(vc_out.status.code(), Some(0));
     let vc_j = parse_json(&vc_out);

@@ -133,7 +133,7 @@ fn elgamal_ddh_verified_reduction_dual_certifies_and_verify_cert_both_passes() {
             "--source",
             "tests/phase09/elgamal_ddh_verified_reduction.oven",
             "--both",
-            "--json",
+            "--format", "json",
         ],
     );
     assert_eq!(

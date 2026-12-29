@@ -6,7 +6,7 @@
 //!    under `oven bake <module> --level L3 --certify-both` with 0 open admits, 0 `sorry`,
 //!    0 custom axioms, and 100% agreement between `proofoven-certcheck` and live Lean 4.
 //! 2. All 6 paired broken mutants in `tests/phase08/mutants/*.oven` are 6/6 (100%) KILLED.
-//! 3. `oven resolve --json` (and WASM parity) reports exact `self_hosted_module` provenance for
+//! 3. `oven resolve --format json` (and WASM parity) reports exact `self_hosted_module` provenance for
 //!    all 39 migrated Layer-1 primitives (17 Phase 8 + 22 Phase 8b), while Layer-0 kernels
 //!    report `self_hosted_module == None`.
 
@@ -511,7 +511,7 @@ fn phase8_resolver_indexes_all_39_self_hosted_certified_primitives() {
         );
     }
 
-    // 2) Resolve stubs via `oven resolve --allow-legacy --json` covering all registered
+    // 2) Resolve stubs via `oven resolve --allow-legacy --format json` covering all registered
     //    Layer-1 primitives (35 of 39; 4 helpers/unregistered: iO, merkle_root,
     //    goldreich_levin_bit, OTP) plus all 14 Layer-0 kernels to verify negative provenance.
     let probe_src = r#"
@@ -601,7 +601,7 @@ stub S_Layer0_AEAD : AEAD:
         "resolve",
         probe_path.to_str().unwrap(),
         "--allow-legacy",
-        "--json",
+        "--format", "json",
     ]);
     assert_eq!(
         out.status.code(),
@@ -616,7 +616,7 @@ stub S_Layer0_AEAD : AEAD:
     let wasm_json_str = proofoven_wasm::resolve(probe_src, true, false);
     assert_eq!(
         cli_json_str, wasm_json_str,
-        "CLI `oven resolve --allow-legacy --json` must remain byte-identical with `proofoven_wasm::resolve`"
+        "CLI `oven resolve --allow-legacy --format json` must remain byte-identical with `proofoven_wasm::resolve`"
     );
 
     let j = parse_json(&out);

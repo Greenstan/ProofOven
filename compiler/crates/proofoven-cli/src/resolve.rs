@@ -25,7 +25,7 @@ pub struct LawRejection {
     pub reason: String,
 }
 
-/// Deterministic per-stub resolution record shared identically by `oven resolve --json` and WASM.
+/// Deterministic per-stub resolution record shared identically by `oven resolve --format json` and WASM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedStubJson {
     pub stub_name: String,
@@ -944,13 +944,13 @@ pub fn format_resolve_sections(
     sections
 }
 
-/// CLI entrypoint for `oven resolve <file.oven> [--emit-using] [--write] [--allow-legacy] [--json] [--quantum]`.
+/// CLI entrypoint for `oven resolve <file.oven> [--emit-using] [--write] [--allow-legacy] [--quantum]`.
+/// JSON output is selected with the global `--format json` flag.
 pub fn cmd_resolve(
     file: &Path,
     emit_using_only: bool,
     write_in_place: bool,
     allow_legacy: bool,
-    json_flag: bool,
     quantum: bool,
     cfg: &RenderConfig,
 ) -> i32 {
@@ -964,7 +964,7 @@ pub fn cmd_resolve(
 
     let full = resolve_source_full(&source, allow_legacy, quantum, false, false, false);
     if let Some(ref err) = full.json.error {
-        if json_flag || cfg.is_json() {
+        if cfg.is_json() {
             let text = serde_json::to_string(&full.json)
                 .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"{e}"}}"#));
             println!("{text}");
@@ -976,7 +976,7 @@ pub fn cmd_resolve(
 
     if write_in_place {
         if !full.json.ok {
-            if json_flag || cfg.is_json() {
+            if cfg.is_json() {
                 let text = serde_json::to_string(&full.json)
                     .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"{e}"}}"#));
                 println!("{text}");
@@ -995,7 +995,7 @@ pub fn cmd_resolve(
                     emit_io_error(&display, &format!("failed writing `{display}`: {e}"), cfg);
                     return 1;
                 }
-                if !json_flag && !cfg.is_json() && !emit_using_only && !cfg.quiet {
+                if !cfg.is_json() && !emit_using_only && !cfg.quiet {
                     for (stub_name, cand_name) in &bindings {
                         eprintln!(
                             "[resolve --write] Materialized stub `{stub_name}` -> `{cand_name}` in `{display}`"
@@ -1013,7 +1013,7 @@ pub fn cmd_resolve(
     let exit_code = if full.json.ok { 0 } else { 1 };
 
     // Byte-identical JSON parity with `proofoven_wasm::resolve`!
-    if json_flag || cfg.is_json() {
+    if cfg.is_json() {
         let text = serde_json::to_string(&full.json)
             .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"{e}"}}"#));
         println!("{text}");

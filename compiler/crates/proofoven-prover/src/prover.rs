@@ -2987,6 +2987,27 @@ impl<'a> ProofContext<'a> {
                 .with_repair("Replace `by rewrite` with `by egg`."),
             );
         }
+        if matches!(kind, "agm_extract" | "ggm_extract") {
+            let canonical = if kind == "agm_extract" { "agm" } else { "ggm" };
+            diags.push(
+                DiagnosticEnvelope::warning(
+                    "W_DEPRECATED_ATTR",
+                    span,
+                    format!("proof tactic alias `{kind}` is deprecated; use canonical `{canonical}`"),
+                )
+                .with_repair(format!("Replace `by {kind}` with `by {canonical}`.")),
+            );
+        }
+        if kind == "sim_synth" {
+            diags.push(
+                DiagnosticEnvelope::warning(
+                    "W_DEPRECATED_ATTR",
+                    span,
+                    "proof tactic `sim_synth` is deprecated; use the `oven bake --synthesize-sim` CLI flag instead",
+                )
+                .with_repair("Remove `by sim_synth` and pass `--synthesize-sim` when invoking `oven bake`."),
+            );
+        }
         for arg in &strategy.args {
             let raw_arg = expr_string_or_compact(&arg.node);
             if matches!(raw_arg.as_str(), "auto" | "game_equiv" | "game_lower") {

@@ -8,7 +8,7 @@ use crate::render::{
 };
 use crate::tui::{run_trace_tui, TraceTuiApp};
 use proofoven_eval::{
-    eval_expr, roast_file, run_benches, run_sweep, run_tests, TraceEvent, Value,
+    eval_expr, roast_file, run_benches, run_sweep, run_tests, EvalReport, TraceEvent, Value,
 };
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict, Severity};
 use std::fs;
@@ -1134,38 +1134,94 @@ pub fn cmd_trace(
         None => None,
     };
 
-    let (display, source, ast) = match parse_file_only(file, cfg) {
-        Ok(x) => x,
-        Err(code) => return code,
-    };
-    let mut opts = match build_eval_options(seed, device, using) {
-        Ok(o) => o,
-        Err(e) => {
+    // TOOL-09: replay saved `.oventrace.jsonl` (v1/v2) directly instead of parsing it as `.oven`.
+    let is_trace_jsonl = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
+        || fs::read_to_string(file)
+            .ok()
+            .is_some_and(|s| s.trim_start().starts_with('{'));
+    let (display, source, mut report, used_seed) = if is_trace_jsonl {
+        if into_primitives {
+            emit_io_error(
+                &file.display().to_string(),
+                "--into-primitives cannot be combined with replaying a saved .oventrace.jsonl trace",
+                cfg,
+            );
+            return 1;
+        }
+        let raw = match fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(e) => {
+                emit_io_error(&file.display().to_string(), &e.to_string(), cfg);
+                return 1;
+            }
+        };
+        let (meta, events, views) =
+            match proofoven_cryptanalysis::targeted_oven::parse_trace_jsonl(&raw) {
+                Ok(x) => x,
+                Err(e) => {
+                    emit_io_error(&file.display().to_string(), &e, cfg);
+                    return 1;
+                }
+            };
+        let display = meta
+            .as_ref()
+            .and_then(|m| m.file.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| file.display().to_string());
+        let seed_hint = meta
+            .as_ref()
+            .and_then(|m| m.seed.as_deref())
+            .and_then(|s| s.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok()));
+        let report = EvalReport {
+            last_value: Value::Unit,
+            prints: Vec::new(),
+            logs: Vec::new(),
+            party_views: views,
+            trace: events,
+            test_outcomes: Vec::new(),
+            bench_outcomes: Vec::new(),
+            op_count: 0,
+            warnings: Vec::new(),
+        };
+        (display, String::new(), report, seed_hint)
+    } else {
+        let (display, source, ast) = match parse_file_only(file, cfg) {
+            Ok(x) => x,
+            Err(code) => return code,
+        };
+        let mut opts = match build_eval_options(seed, device, using) {
+            Ok(o) => o,
+            Err(e) => {
+                emit_io_error(&display, &e, cfg);
+                return 1;
+            }
+        };
+        if let Err(e) = apply_eval_overrides(
+            &mut opts,
+            Some(file),
+            resolved,
+            manifest_dir,
+            None,
+            &[],
+            None,
+            false,
+            false,
+        ) {
             emit_io_error(&display, &e, cfg);
             return 1;
         }
-    };
-    if let Err(e) = apply_eval_overrides(
-        &mut opts,
-        Some(file),
-        resolved,
-        manifest_dir,
-        None,
-        &[],
-        None,
-        false,
-        false,
-    ) {
-        emit_io_error(&display, &e, cfg);
-        return 1;
-    }
-    let used_seed = opts.seed;
-    let mut report = match roast_file(&ast, opts) {
-        Ok(r) => r,
-        Err(e) => {
-            emit_io_error(&display, &e, cfg);
-            return 1;
-        }
+        let used_seed = Some(opts.seed);
+        let report = match roast_file(&ast, opts) {
+            Ok(r) => r,
+            Err(e) => {
+                emit_io_error(&display, &e, cfg);
+                return 1;
+            }
+        };
+        (display, source, report, used_seed)
     };
 
     // Zero overhead when `--into-primitives` is false.
@@ -1183,7 +1239,7 @@ pub fn cmd_trace(
             &report.trace,
             &report.party_views,
             Some(&display),
-            Some(used_seed),
+            used_seed,
         )
     {
         emit_io_error(&tp.display().to_string(), &e, cfg);
@@ -1214,6 +1270,7 @@ pub fn cmd_trace(
             "primitive_trace_count": primitive_trace.len(),
             "primitive_trace": primitive_trace,
             "break_on": break_on,
+            "replay": is_trace_jsonl,
             "breakpoint_hit_count": breakpoint_hits.len(),
             "breakpoint_hits": breakpoint_hits,
             "trace": report.trace,

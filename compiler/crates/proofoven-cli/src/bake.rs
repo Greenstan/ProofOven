@@ -5047,7 +5047,7 @@ fn emit_concrete_attack(
     req: ConcreteRequest,
     select_key_requested: bool,
     pillar_norm: &str,
-    plugin: Option<&str>,
+    plugins: &[String],
     certify_lrat: bool,
     cfg: &RenderConfig,
 ) -> i32 {
@@ -5098,7 +5098,8 @@ fn emit_concrete_attack(
             "target_source_kind": req.source_kind,
             "trace_meta": req.trace_meta,
             "pillar": pillar_norm,
-            "plugin": plugin,
+            "plugin": plugins.first(),
+            "plugins": plugins,
             "certify_lrat": certify_lrat,
             "elapsed_ms": elapsed_ms,
             "exit_code": exit_code,
@@ -5712,7 +5713,7 @@ pub fn cmd_attack(
     file: Option<&Path>,
     pillar: Option<&str>,
     sym_mode: Option<&str>,
-    plugin: Option<&str>,
+    plugins: &[String],
     certify_lrat: bool,
     tui: bool,
     target: Option<&str>,
@@ -5798,7 +5799,7 @@ pub fn cmd_attack(
             req,
             select_key_requested,
             &pillar_norm,
-            plugin,
+            plugins,
             certify_lrat,
             cfg,
         );
@@ -5806,13 +5807,13 @@ pub fn cmd_attack(
 
     let run_sym = certify_lrat
         || sym_mode_norm.is_some()
-        || (plugin.is_none() && matches!(pillar_norm.as_str(), "sym" | "symmetric" | "all"));
-    let run_nt = plugin.is_none() && matches!(pillar_norm.as_str(), "nt" | "number-theory" | "all");
+        || (plugins.is_empty() && matches!(pillar_norm.as_str(), "sym" | "symmetric" | "all"));
+    let run_nt = plugins.is_empty() && matches!(pillar_norm.as_str(), "nt" | "number-theory" | "all");
     let run_bv = matches!(pillar_norm.as_str(), "bv" | "bitvector");
     let run_equiv = matches!(pillar_norm.as_str(), "equiv" | "equivalence" | "trace-equiv");
-    let run_l1_proto = plugin.is_none()
+    let run_l1_proto = plugins.is_empty()
         && matches!(pillar_norm.as_str(), "all" | "proto" | "protocol" | "reduction");
-    let run_plugins = plugin.is_some() || matches!(pillar_norm.as_str(), "zk" | "ros" | "all");
+    let run_plugins = !plugins.is_empty() || matches!(pillar_norm.as_str(), "zk" | "ros" | "all");
     let run_ac4 = matches!(pillar_norm.as_str(), "zk" | "all");
 
     let loaded = match file {
@@ -5839,7 +5840,8 @@ pub fn cmd_attack(
                     "verdict": OvenVerdict::Raw,
                     "file": l.path,
                     "pillar": pillar_norm,
-                    "plugin": plugin,
+                    "plugin": plugins.first(),
+                    "plugins": plugins,
                     "elapsed_ms": elapsed_ms,
                     "exit_code": exit_code,
                     "diagnostics": schema_diags,
@@ -6006,7 +6008,7 @@ pub fn cmd_attack(
     // TOOL-03: Also run classical/Feistel/ECB evaluator probing on `--pillar sym` so
     // `caesar.oven --pillar sym` finds BRK-19 instead of returning `report: None`.
     let run_sym_l1 = loaded.is_some()
-        && plugin.is_none()
+        && plugins.is_empty()
         && matches!(pillar_norm.as_str(), "sym" | "symmetric");
     let report = if run_l1_proto {
         loaded.as_ref().map(|l| run_l1_falsifier(&l.ir))
@@ -6018,11 +6020,37 @@ pub fn cmd_attack(
         None
     };
 
+    // TOOL-06: reject unknown `--plugin` IDs instead of silently executing zero strategies.
+    if !plugins.is_empty() {
+        let mut registry = DetectorRegistry::with_builtins();
+        if let Some(ref l) = loaded {
+            let _ = registry.load_oven_plugins(&l.ast);
+        }
+        let known = registry.registered_ids();
+        let unknown: Vec<&str> = plugins
+            .iter()
+            .filter(|p| !known.iter().any(|k| k.eq_ignore_ascii_case(p)))
+            .map(String::as_str)
+            .collect();
+        if !unknown.is_empty() {
+            emit_io_error(
+                "--plugin",
+                &format!(
+                    "unknown plugin ID(s): {} (available: {})",
+                    unknown.join(", "),
+                    known.join(", ")
+                ),
+                cfg,
+            );
+            return 1;
+        }
+    }
+
     let plugin_report: Option<PluginAuditReport> = if run_plugins {
         loaded.as_ref().map(|l| {
             let mut registry = DetectorRegistry::with_builtins();
             let _ = registry.load_oven_plugins(&l.ast);
-            let (pillar_filter, plugin_filter) = if plugin.is_some() {
+            let (pillar_filter, effective_plugins) = if !plugins.is_empty() {
                 let pf = if pillar.is_none() {
                     None
                 } else {
@@ -6037,16 +6065,16 @@ pub fn cmd_attack(
                         _ => None,
                     }
                 };
-                (pf, plugin)
+                (pf, plugins.to_vec())
             } else {
                 match pillar_norm.as_str() {
-                    "zk" => (Some("zk"), None),
-                    "ros" => (None, Some("concurrent_ros")),
-                    "proto" | "protocol" => (Some("protocol"), None),
-                    _ => (None, None),
+                    "zk" => (Some("zk"), Vec::new()),
+                    "ros" => (None, vec!["concurrent_ros".to_string()]),
+                    "proto" | "protocol" => (Some("protocol"), Vec::new()),
+                    _ => (None, Vec::new()),
                 }
             };
-            registry.run_filtered(&l.ast, &l.ir, pillar_filter, plugin_filter)
+            registry.run_filtered_many(&l.ast, &l.ir, pillar_filter, &effective_plugins)
         })
     } else {
         None
@@ -6259,7 +6287,8 @@ pub fn cmd_attack(
             "file": loaded.as_ref().map(|l| l.path.as_str()),
             "pillar": pillar_norm,
             "sym_mode": sym_mode_norm,
-            "plugin": plugin,
+            "plugin": plugins.first(),
+            "plugins": plugins,
             "certify_lrat": certify_lrat,
             "elapsed_ms": elapsed_ms,
             "exit_code": exit_code,
@@ -6345,9 +6374,11 @@ pub fn cmd_attack(
                 "Target  {}  (pillar: {}{})",
                 cfg.bold(&l.path),
                 pillar_norm,
-                plugin
-                    .map(|p| format!(", plugin: {p}"))
-                    .unwrap_or_default()
+                if plugins.is_empty() {
+                    String::new()
+                } else {
+                    format!(", plugin: {}", plugins.join(", "))
+                }
             ),
             format!("Digest  {}", cfg.cyan(short_digest(&l.ir.blake3_digest))),
             format!("Result  {result_label}"),
@@ -7787,11 +7818,11 @@ fn cmd_verify_cert_v2(
     if all_accepted { 0 } else { 3 }
 }
 
-/// Standalone `oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--rust|--lean|--both] [--json]`:
+/// Standalone `oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--rust|--lean|--both]`:
 /// auto-detects `schema_version == 1` (`ProofCertificateV1`) or `schema_version == 2`
 /// (`ProofCertificateV2`), verifies using pure-Rust `proofoven-certcheck`, optionally
 /// enforces pre-checker header binding against `<file.oven>`, and optionally cross-checks
-/// 1-to-1 against live `lake env lean`.
+/// 1-to-1 against live `lake env lean`. JSON output is selected with global `--format json`.
 pub fn cmd_verify_cert(
     cert_path: &Path,
     source_path: Option<&Path>,
@@ -7799,10 +7830,9 @@ pub fn cmd_verify_cert(
     rust_flag: bool,
     lean_flag: bool,
     both: bool,
-    json_flag: bool,
     cfg: &RenderConfig,
 ) -> i32 {
-    let as_json = json_flag || cfg.is_json();
+    let as_json = cfg.is_json();
     let raw = match fs::read_to_string(cert_path) {
         Ok(s) => s,
         Err(e) => {

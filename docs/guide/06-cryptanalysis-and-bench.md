@@ -284,11 +284,11 @@ Run benchmarks, complexity analysis, or parallel Monte Carlo parameter sweeps fr
 
 ```bash
 oven bench aes128.oven
-oven bigo  psi_ca.oven --target MultiRound_PSICA --axes all --empirical --latex
-oven sweep aes128.oven --runs 100000 --grid rounds=1..10 --device auto
+oven bigo  psi_ca.oven --empirical
+oven sweep aes128.oven --runs 100000 --expr '1 == 1' --device auto
 ```
 
-- **`oven bigo`** analyzes multi-axis complexity: `time`, `depth` (sequential depth for VDFs/TLPs), `comm` (communication bits), `rounds`, `queries` (per-oracle), `space`, and `qubits`.
+- **`oven bigo`** statically infers Big-$O$ bounds from `TypedIR`; `--empirical` also runs declared `bench` blocks to compare static and measured complexity.
 - **`W_BIGO_MISMATCH`:** If a function or protocol declares `@ Cost { time: O(n) }` but static recurrence analysis or `--empirical` sweeps observe `O(n^2)`, ProofOven emits `W_BIGO_MISMATCH` with the fitted exponent.
 
 ---

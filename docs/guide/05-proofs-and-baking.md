@@ -43,12 +43,10 @@ Under fail-closed semantics (Spec 15 F3 and Slices 1-4), tactics backed by a mec
 | **`agm`** / **`ggm`** | `by agm (Assump, bits = 256, deg = 16) \| loss: ...` | Fail-closed (`admit`-equivalent) | Algebraic/Generic Group Model extraction paired with `in AGM(G)` or `in GGM(G)` threat modifier |
 | **`stat_tvd`** / **`renyi`** | `by stat_tvd (lemma) \| loss: eps` / `by renyi (alpha = 2) \| loss: eps` | `stat_tvd` checked in V3 Slice 3 (`CoreV3Sim`) for isolated-simulator uniform masks (`otp_uniform_mask`, `shamir_linear_mask`) in `P realizes F`; hop-chain statistical tactics require an explicit `\| loss:` (missing loss is an error); general statistical and lattice `renyi` rules fail closed | Statistical indistinguishability (perfect secrecy, uniform masking, birthday bounds, leftover hash lemma, lattice Renyi divergence) |
 | **`forking`** | `by forking (Assump)` | Fail-closed (`admit`-equivalent) | Rewinding / Forking Lemma extraction for Fiat-Shamir Sigma protocols and multi-signatures |
-| **`sim_synth`** | `by sim_synth` | Fail-closed (`admit`-equivalent) | Delegates simulator construction to the CEGIS synthesizer (`--synthesize-sim`) |
+| **`sim_synth`** | `by sim_synth` *(deprecated)* | Fail-closed (`admit`-equivalent) | Legacy tactic alias; emits `W_DEPRECATED_ATTR` and delegates simulator synthesis to the `oven bake --synthesize-sim` CLI flag |
 | **`admit`** | `by admit("TODO: reason")` | Open gap | Temporary L2 placeholder (`◐ PAR-BAKED`; rejected at `L3` via `E_L3_ADMIT_FORBIDDEN`). Emits a single `W_ADMIT_HOP` warning at L2 |
 
-**Canonical tactic names & notation:** `egg` and `canonicalize` are the canonical exact-replay tactics; legacy aliases `rewrite` (for `egg`) and argument values `auto`/`game_equiv`/`game_lower` (for `canonicalize`) still work but emit a deprecation warning (`W_DEPRECATED_ATTR`). Perfect equivalence (`===`) accepts only AST/rule-replay tactics (`egg`/`canonicalize`); any other tactic fails with `E_PROVER_PERF_NONZERO_BOUND`. `Pr[...]` and `|...|` (`Prob`/`Card`) are specification and LaTeX notation only: they may appear as the left side of a documented `bound: Pr[...] <= RHS` lemma statement, but cannot carry proof weight in `bound:`, `| loss:`, or `check_bound` expressions (`E_TYPE_MISMATCH`).
-
-> **Planned Tactics (Not Yet Implemented, `PRF-12`):** `qrom_o2h`, `tree_forking`, `induct`, and `lean` are not implemented in the current prover parser/checker and are deferred to later Spec 15 slices. While supporting Lean modules (`ProofOven.DensitySem`, `ProofOven.Kernel.TreeForking`, `ProofOven.Quantum`) exist in the repository, these four `.oven` tactic keywords cannot be invoked today.
+**Canonical tactic names & notation:** `egg` and `canonicalize` are the canonical exact-replay tactics; legacy aliases `rewrite` (for `egg`), `agm_extract`/`ggm_extract` (for `agm`/`ggm`), `sim_synth` (superseded by `--synthesize-sim`), and argument values `auto`/`game_equiv`/`game_lower` (for `canonicalize`) still work but emit a deprecation warning (`W_DEPRECATED_ATTR`). Perfect equivalence (`===`) accepts only AST/rule-replay tactics (`egg`/`canonicalize`); any other tactic fails with `E_PROVER_PERF_NONZERO_BOUND`. `Pr[...]` and `|...|` (`Prob`/`Card`) are specification and LaTeX notation only: they may appear as the left side of a documented `bound: Pr[...] <= RHS` lemma statement, but cannot carry proof weight in `bound:`, `| loss:`, or `check_bound` expressions (`E_TYPE_MISMATCH`).
 
 ### Typed Indistinguishability Operators (`~=`, `~=_c`, `~=_s`, `===`)
 
@@ -280,7 +278,7 @@ How `oven bake` checks a verifiable `reduction` hop:
 
 **Built-in checks on reductions:**
 - **Declaration & cone hygiene (Gate 4):** Every assumption referenced in `by reduce` or `by forking` must appear in the theorem's `assuming ...` or `requires ...` header (`E_ADEQ_UNDECLARED_ASSUMPTION`).
-- **ROM requirement for forking:** `by forking` requires a declared `ROM` (`E_PROVER_FORKING_REQUIRES_ROM`) and is paired with `ProofOven.Kernel.TreeForking` (AFK21 / BN06); under Wave 1' fail-closed rules, `by forking` behaves as `admit`-equivalent until its Core extraction lemma is wired into V3 certificates. (`by tree_forking` is planned and not yet implemented in the prover.)
+- **ROM requirement for forking:** `by forking` requires a declared `ROM` (`E_PROVER_FORKING_REQUIRES_ROM`) and is paired with `ProofOven.Kernel.TreeForking` (AFK21 / BN06); under Wave 1' fail-closed rules, `by forking` behaves as `admit`-equivalent until its Core extraction lemma is wired into V3 certificates.
 - **Automated `ReductionFalsifier`:** Before certifying, `oven bake` checks for broken guessing reductions (such as claiming `Adv(B) = (1/4) * Adv(A)` when wrong-guess branches do not cancel) and halts with **`🔥 BURNT`** (`E_REDUCTION_FALSIFIED`). See [Case Study: Multi-Round PSI-CA](../reference/case-study-psi-ca.md).
 
 ---
@@ -464,7 +462,7 @@ Pass `--quantum` (or declare `threat ... (QPT) in QROM(H)`) to enable post-quant
 
 1. **Quantum-broken assumption rejection (Gate 4):** Standalone `DDH`, `DLOG`, `RSA`, or `Factoring` under `--quantum` fails immediately with **`E_ADEQ_QUANTUM_BROKEN_ASSUMP`**. Migrate to lattice/hash assumptions (`MLWE`, `MSIS`, `LWE`, `CRHF`) or combine classical + PQ assumptions with the **`|`** disjunction combiner (`assuming DDH(G) | MLWE(3, 256, 3329, 2)`).
 2. **QROM oracle hygiene (Gate 3):** Classical `ROM` under `QPT` fails with `E_ADEQ_QUANTUM_RO_MISMATCH`, and inspecting `RO.query_list` in `QROM` fails with `E_ADEQ_QROM_CLASSICAL_INSPECT` (since quantum superposition queries cannot be classically recorded).
-3. **One-Way-to-Hiding (planned tactic):** Layer-2 `ProofOven.DensitySem` mechanizes Semi-Classical O2H and Unruh O2H in Lean 4, while the `.oven` `by qrom_o2h` tactic itself is planned and not yet implemented in the prover (`PRF-12`).
+3. **One-Way-to-Hiding:** Layer-2 `ProofOven.DensitySem` mechanizes Semi-Classical O2H and Unruh O2H in Lean 4; the `.oven` proof layer has no standalone `qrom_o2h` tactic (QROM reductions use `stat_tvd`/`reduce` strategies backed by V3 certificates).
 4. **Linear quantum no-cloning:** `Qubit` and `QReg` variables are linearly typed; cloning or double-measuring a quantum register is rejected at compile time with `E_TYPE_LINEAR_USE_AFTER_MOVE`.
 
 #### Example: NIST FIPS 203 ML-KEM-768 in QROM
