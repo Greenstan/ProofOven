@@ -770,6 +770,9 @@ pub fn estimate_symmetric(name: &str, lambda_hint: Option<f64>) -> (f64, f64, &'
 /// parameter tuple (including noise `eta`), using CBD standard deviation
 /// `sigma = sqrt(eta / 2)`. Returns `(classical_bits, quantum_bits, bkz_beta)`.
 pub fn estimate_mlwe_core_svp(n: u32, k: u32, q: u32, eta: f64) -> (f64, f64, u32) {
+    if proofoven_estimators::lwe::validate_mlwe_cbd_params(n, k, q as u64, eta).is_err() {
+        return (0.0, 0.0, 0);
+    }
     let d_lat = (n as usize).saturating_mul(k as usize).max(16);
     let sigma = (eta.max(0.5) / 2.0).sqrt();
     let params = proofoven_estimators::lwe::LweParams {
@@ -2425,7 +2428,7 @@ fn native_assumption_estimate(
     desc: Option<&ResolvedAssumptionArg>,
     profile: &RefineProfile,
     lambda: f64,
-    issues: &mut Vec<EstimatorIssue>,
+    mut issues: &mut Vec<EstimatorIssue>,
 ) -> AssumptionEstimate {
     let (base, args) = parse_assumption_parts(name);
     let base_key = normalize_ident_key(&base);
@@ -2620,6 +2623,25 @@ fn native_assumption_estimate(
                 ));
             }
             if let Some((n, k, q, eta)) = params {
+                if let Err(reason) =
+                    proofoven_estimators::lwe::validate_mlwe_cbd_params(n, k, q as u64, eta)
+                {
+                    push_issue(
+                        &mut issues,
+                        "E_REFINE_PARAM_MISMATCH",
+                        format!("{reason} (assumption '{name}')"),
+                        "Use parameters in the decryption-correctness/core-SVP calibrated range: positive n,k,q with 3*sqrt(n*k)*eta <= q and eta < q/2 (e.g. ML-KEM-768: n=256,k=3,q=3329,eta=2).".to_string(),
+                    );
+                    conditional.push(reason);
+                    return AssumptionEstimate {
+                        classical_bits: 0.0,
+                        quantum_bits: Some(0.0),
+                        label: "Unverified(invalid-lattice-params)".to_string(),
+                        conditional_on: conditional,
+                        keyspace_cappable: false,
+                        unverified: true,
+                    };
+                }
                 let (c, q_bits, beta) = estimate_mlwe_core_svp(n, k, q, eta);
                 return AssumptionEstimate {
                     classical_bits: c,
@@ -2636,6 +2658,33 @@ fn native_assumption_estimate(
                 if profile.param_k.is_none() {
                     let n_dim = profile.param_n.unwrap_or(768) as usize;
                     let q = profile.param_q.unwrap_or(3329);
+                    let check_params = proofoven_estimators::lwe::LweParams {
+                        n: n_dim.max(16),
+                        q: q.max(3),
+                        sigma,
+                        m: n_dim.max(16),
+                        secret_sigma: sigma,
+                        name: name.to_string(),
+                    };
+                    if let Err(reason) =
+                        proofoven_estimators::lwe::validate_lwe_params(&check_params)
+                    {
+                        push_issue(
+                            &mut issues,
+                            "E_REFINE_PARAM_MISMATCH",
+                            format!("{reason} (assumption '{name}')"),
+                            "Use parameters in the decryption-correctness/core-SVP calibrated range: sigma > 0, sigma <= q/4, and 6*sqrt(n)*sigma^2 <= q.".to_string(),
+                        );
+                        conditional.push(reason);
+                        return AssumptionEstimate {
+                            classical_bits: 0.0,
+                            quantum_bits: Some(0.0),
+                            label: "Unverified(invalid-lattice-params)".to_string(),
+                            conditional_on: conditional,
+                            keyspace_cappable: false,
+                            unverified: true,
+                        };
+                    }
                     let (c, q_bits, beta) = estimate_lwe_params_core_svp(n_dim, q, sigma);
                     return AssumptionEstimate {
                         classical_bits: c,

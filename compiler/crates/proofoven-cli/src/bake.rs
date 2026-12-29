@@ -1663,46 +1663,89 @@ pub(crate) struct ClaimSet {
 }
 
 fn parse_concrete_numeric_bound(raw: &str) -> Option<f64> {
-    let mut s = raw.trim();
-    while s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
-        let inner = &s[1..s.len() - 1];
-        let mut depth = 0i32;
-        let mut balanced = true;
-        for ch in inner.chars() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth < 0 {
-                        balanced = false;
-                        break;
+    // Parse numeric bounds including exact-looking powers/fractions such as
+    // `2^-128`, `1 / 2^128`, `q`-free `(1/4)`, and scientific notation.
+    fn strip_outer(s: &mut &str) {
+        while s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
+            let inner = &s[1..s.len() - 1];
+            let mut depth = 0i32;
+            let mut balanced = true;
+            for ch in inner.chars() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth < 0 {
+                            balanced = false;
+                            break;
+                        }
                     }
+                    _ => {}
                 }
+            }
+            if balanced && depth == 0 {
+                *s = inner;
+            } else {
+                break;
+            }
+        }
+    }
+    fn top_level_op(s: &str, wanted: char) -> Option<usize> {
+        let mut depth = 0i32;
+        for (i, ch) in s.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                c if c == wanted && depth == 0 => return Some(i),
                 _ => {}
             }
         }
-        if balanced && depth == 0 {
-            s = inner.trim();
-        } else {
-            break;
+        None
+    }
+    fn parse_expr(s: &str) -> Option<f64> {
+        let mut s = s.trim();
+        strip_outer(&mut s);
+        if s.is_empty() {
+            return None;
         }
+        if let Ok(v) = s.parse::<f64>()
+            && v.is_finite()
+            && v >= 0.0
+        {
+            return Some(v);
+        }
+        if let Some(i) = top_level_op(s, '/') {
+            let num = parse_expr(&s[..i])?;
+            let den = parse_expr(&s[i + 1..])?;
+            if den > 0.0 {
+                return Some(num / den);
+            }
+            return None;
+        }
+        if let Some(i) = top_level_op(s, '*') {
+            let a = parse_expr(&s[..i])?;
+            let b = parse_expr(&s[i + 1..])?;
+            return Some(a * b);
+        }
+        if let Some(i) = top_level_op(s, '^') {
+            let base = parse_expr(&s[..i])?;
+            // Exponent may be negative and possibly parenthesized; parse numeric exponent separately.
+            let mut exp_s = s[i + 1..].trim();
+            strip_outer(&mut exp_s);
+            let exp = exp_s.parse::<f64>().ok()?;
+            if !exp.is_finite() {
+                return None;
+            }
+            let v = base.powf(exp);
+            if v.is_finite() && v >= 0.0 {
+                return Some(v);
+            }
+            return None;
+        }
+        None
     }
-    if let Ok(v) = s.parse::<f64>()
-        && v.is_finite()
-        && v >= 0.0
-    {
-        return Some(v);
-    }
-    if let Some((num_s, den_s)) = s.split_once('/')
-        && let (Ok(num), Ok(den)) = (num_s.trim().parse::<f64>(), den_s.trim().parse::<f64>())
-        && num.is_finite()
-        && den.is_finite()
-        && den > 0.0
-        && num >= 0.0
-    {
-        return Some(num / den);
-    }
-    None
+    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    parse_expr(&compact)
 }
 
 fn expr_claim_name(expr: &Expr) -> Option<String> {
@@ -2480,13 +2523,17 @@ fn explicit_notion_witness_refutes(
     notion: &str,
     claimed_bound: Option<f64>,
 ) -> Option<bool> {
-    let observed = w.observed_advantage.unwrap_or(1.0);
+    let observed = w.observed_advantage?;
+    if !observed.is_finite() || observed <= 0.0 {
+        return Some(false);
+    }
+    if matches!(w.access_model, None | Some(AccessModel::StaticAudit)) {
+        return Some(false);
+    }
     if let Some(bound) = claimed_bound {
-        if observed <= bound + 1e-12 {
+        if !bound.is_finite() || bound < 0.0 || observed <= bound + bound.abs() * 1e-9 {
             return Some(false);
         }
-    } else if observed <= 1e-6 {
-        return Some(false);
     }
     let key = canonical_notion_key(notion);
     let refuted = match w.attack_id.as_str() {
@@ -2502,7 +2549,12 @@ fn claim_is_refuted_by_witness(claim: &ExtractedClaim, w: &AttackWitness) -> boo
     if let Some(ref notion) = claim.notion
         && let Some(refuted) = explicit_notion_witness_refutes(w, notion, claim.numeric_bound)
     {
-        return refuted;
+        if !refuted {
+            return false;
+        }
+        // Explicit scheme claims still pass through the structured threat/access gate
+        // (e.g. a CCA witness must not refute an IND-CCA claim under a passive threat).
+        return witness_refutes_claim(w, &claim.claim_text, &claim.threat_text, claim.numeric_bound);
     }
     witness_refutes_claim(w, &claim.claim_text, &claim.threat_text, claim.numeric_bound)
 }
@@ -9158,4 +9210,19 @@ pub fn cmd_verify_cert(
     }
 
     if all_accepted { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod ev05_bound_parser_tests {
+    use super::parse_concrete_numeric_bound;
+
+    #[test]
+    fn parses_tiny_power_and_fraction_bounds_without_1e6_collapse() {
+        assert!((parse_concrete_numeric_bound("2^-128").unwrap() - 2f64.powi(-128)).abs() < 1e-300);
+        assert!((parse_concrete_numeric_bound("1 / 2^128").unwrap() - 2f64.powi(-128)).abs() < 1e-300);
+        assert!((parse_concrete_numeric_bound("2 ^ (-128)").unwrap() - 2f64.powi(-128)).abs() < 1e-300);
+        assert!((parse_concrete_numeric_bound("(1/4)").unwrap() - 0.25).abs() < 1e-12);
+        assert!((parse_concrete_numeric_bound("1e-38").unwrap() - 1e-38).abs() < 1e-50);
+        assert!(parse_concrete_numeric_bound("q_H^2 / 2^lambda").is_none());
+    }
 }

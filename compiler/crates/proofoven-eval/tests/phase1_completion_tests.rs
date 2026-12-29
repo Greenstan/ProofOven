@@ -412,7 +412,8 @@ scenario "shape_sc" for ShapeEcho() [seed = 0x1234]:
                 Some(Value::Tuple(parts)) => {
                     assert_eq!(parts.len(), 4);
                     match &parts[0] {
-                        Value::Int(n) => assert!((1..10000).contains(n), "unexpected int {n}"),
+                        // EV-03: random ints use the full Int domain, not a 4-digit shrink.
+                        Value::Int(n) => assert!(*n >= 0 && *n > 9_999, "unexpected int {n}"),
                         other => panic!("expected Int, got {other:?}"),
                     }
                     match &parts[1] {

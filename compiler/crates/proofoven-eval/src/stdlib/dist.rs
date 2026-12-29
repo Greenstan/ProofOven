@@ -32,15 +32,25 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                     if kind == "Bool" {
                         return Ok(Value::Bool(session.rng.r#gen::<bool>()));
                     }
+                    if kind == "Byte" {
+                        return Ok(Value::Byte(session.rng.r#gen::<u8>()));
+                    }
                     if let Some(mod_v) = m.get("modulus") {
                         let p = value_to_bigint(mod_v)?;
+                        if p <= BigInt::zero() {
+                            return Err(format!(
+                                "cannot sample from {kind}: modulus must be positive, got {p}"
+                            ));
+                        }
                         return Ok(crate::stdlib::bigint_to_value(sample_bigint_below(
                             &p, session,
                         )));
                     }
-                    // Elem / Nat / Int default 64-bit random
-                    let v = session.rng.next_u64() as i128;
-                    Ok(Value::Int(v))
+                    // Unbounded/abstract domains have no uniform distribution;
+                    // do not fabricate a 64-bit Int as a stand-in for Elem/Nat/Int.
+                    return Err(format!(
+                        "cannot sample from unsupported domain `{kind}`: unbounded or abstract domain has no finite uniform distribution (use Z(q), Bits(n), a finite range, or Set(...))"
+                    ));
                 }
                 "BitsDomain" => {
                     let bits = m.get("width").and_then(|v| v.as_i128().ok()).unwrap_or(64) as usize;
@@ -161,6 +171,20 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
             Ok(crate::stdlib::bigint_to_value(sample_bigint_below(b, session)))
         }
         other => Err(format!("cannot sample uniformly from {}", other.type_name())),
+    }
+}
+
+/// Unbiased uniform `u32` in `[0, bound)` using rejection sampling.
+pub(crate) fn sample_u32_below(bound: u32, session: &mut EvalSession) -> u32 {
+    if bound <= 1 {
+        return 0;
+    }
+    let limit = u32::MAX - (u32::MAX % bound);
+    loop {
+        let v = session.rng.next_u32();
+        if v < limit {
+            return v % bound;
+        }
     }
 }
 
@@ -312,10 +336,230 @@ fn empirical_probs(v: &Value) -> Result<BTreeMap<String, f64>, String> {
     }
 }
 
+/// Concrete confidence interval attached to `Pr[...]` and `tvd(...)` results.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatisticalInterval {
+    pub kind: String,
+    pub estimate: f64,
+    pub lower: f64,
+    pub upper: f64,
+    pub confidence: f64,
+    pub trials: usize,
+    pub sufficient: bool,
+    pub exact: bool,
+}
+
+/// Build a marker map value carrying a statistical interval for assertions/printing.
+pub fn make_statistical_value(
+    kind: &str,
+    estimate: f64,
+    lower: f64,
+    upper: f64,
+    confidence: f64,
+    trials: usize,
+    sufficient: bool,
+    exact: bool,
+    method: &str,
+    message: &str,
+) -> Value {
+    let mut m = BTreeMap::new();
+    m.insert("__stat".to_string(), Value::Str("StatisticalEstimate".to_string()));
+    m.insert("kind".to_string(), Value::Str(kind.to_string()));
+    m.insert("estimate".to_string(), Value::Float(estimate));
+    m.insert("lower".to_string(), Value::Float(lower));
+    m.insert("upper".to_string(), Value::Float(upper));
+    m.insert("confidence".to_string(), Value::Float(confidence));
+    m.insert("trials".to_string(), Value::Int(trials as i128));
+    m.insert("sufficient".to_string(), Value::Bool(sufficient));
+    m.insert("exact".to_string(), Value::Bool(exact));
+    m.insert("method".to_string(), Value::Str(method.to_string()));
+    m.insert("message".to_string(), Value::Str(message.to_string()));
+    Value::Map(m)
+}
+
+/// Extract the interval carried by a statistical marker map, if any.
+pub fn statistical_interval(v: &Value) -> Option<StatisticalInterval> {
+    let Value::Map(m) = v else {
+        return None;
+    };
+    if !matches!(m.get("__stat"), Some(Value::Str(t)) if t == "StatisticalEstimate") {
+        return None;
+    }
+    let num = |k: &str| -> Option<f64> {
+        match m.get(k)? {
+            Value::Float(x) => Some(*x),
+            Value::Int(n) => Some(*n as f64),
+            _ => None,
+        }
+    };
+    Some(StatisticalInterval {
+        kind: m
+            .get("kind")
+            .and_then(|v| v.as_str().ok())
+            .unwrap_or("statistical")
+            .to_string(),
+        estimate: num("estimate")?,
+        lower: num("lower")?,
+        upper: num("upper")?,
+        confidence: num("confidence").unwrap_or(0.95),
+        trials: m
+            .get("trials")
+            .and_then(|v| v.as_i128().ok())
+            .unwrap_or(0) as usize,
+        sufficient: m
+            .get("sufficient")
+            .and_then(|v| v.as_bool().ok())
+            .unwrap_or(true),
+        exact: m
+            .get("exact")
+            .and_then(|v| v.as_bool().ok())
+            .unwrap_or(false),
+    })
+}
+
+/// Wilson score interval for a binomial proportion at `confidence` (default 95%).
+pub fn wilson_interval(successes: usize, trials: usize, confidence: f64) -> (f64, f64) {
+    if trials == 0 {
+        return (0.0, 1.0);
+    }
+    // Normal quantile z for common confidence levels via Acklam approximation.
+    let alpha = (1.0 - confidence).clamp(1e-12, 1.0 - 1e-12);
+    let z = normal_quantile(1.0 - alpha / 2.0);
+    let n = trials as f64;
+    let p = (successes as f64 / n).clamp(0.0, 1.0);
+    let denom = 1.0 + z * z / n;
+    let center = (p + z * z / (2.0 * n)) / denom;
+    let half = z * ((p * (1.0 - p) / n + z * z / (4.0 * n * n)).max(0.0)).sqrt() / denom;
+    let mut lo = (center - half).max(0.0);
+    let mut hi = (center + half).min(1.0);
+    if successes == 0 {
+        lo = 0.0;
+    }
+    if successes >= trials {
+        hi = 1.0;
+    }
+    (lo.min(p), hi.max(p))
+}
+
+/// Inverse standard normal CDF approximation (Acklam), accurate to ~1e-9.
+pub fn normal_quantile(q: f64) -> f64 {
+    let q = q.clamp(1e-12, 1.0 - 1e-12);
+    let a = [
+        -3.969683028665376e+01,
+        2.209460984245205e+02,
+        -2.759285104469687e+02,
+        1.383577518672690e+02,
+        -3.066479806614716e+01,
+        2.506628277459239e+00,
+    ];
+    let b = [
+        -5.447609879822406e+01,
+        1.615858368580409e+02,
+        -1.556989798598866e+02,
+        6.680131188771972e+01,
+        -1.328068155288572e+01,
+    ];
+    let c = [
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e+00,
+        -2.549732539343734e+00,
+        4.374664141464968e+00,
+        2.938163982698783e+00,
+    ];
+    let d = [
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e+00,
+        3.754408661907416e+00,
+    ];
+    let plow = 0.02425;
+    let phigh = 1.0 - plow;
+    if q < plow {
+        let r = (-2.0 * q.ln()).sqrt();
+        (((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5])
+            / ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1.0)
+    } else if q <= phigh {
+        let r = q - 0.5;
+        let rr = r * r;
+        (((((a[0] * rr + a[1]) * rr + a[2]) * rr + a[3]) * rr + a[4]) * rr + a[5]) * r
+            / (((((b[0] * rr + b[1]) * rr + b[2]) * rr + b[3]) * rr + b[4]) * rr + 1.0)
+    } else {
+        let r = (-2.0 * (1.0 - q).ln()).sqrt();
+        -(((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5])
+            / ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1.0)
+    }
+}
+
+fn sample_list_len(v: &Value) -> Option<usize> {
+    match v {
+        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => Some(xs.len()),
+        _ => None,
+    }
+}
+
+/// Non-parametric bootstrap confidence interval for the TV distance between two
+/// independent sample distributions (deterministic local PRNG seeded from sample content).
+fn bootstrap_tvd_interval(s1: &[Value], s2: &[Value], estimate: f64, confidence: f64) -> (f64, f64) {
+    // Deterministic seed from lengths + first/last sample key strings; local RNG avoids
+    // perturbing the evaluator/session RNG stream.
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64
+        ^ (s1.len() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ ((s2.len() as u64).rotate_left(17));
+    for v in s1.iter().take(8).chain(s2.iter().take(8)) {
+        for b in value_key_string(v).bytes() {
+            seed = seed.wrapping_mul(1099511628211).wrapping_add(b as u64);
+        }
+    }
+    // xorshift64* inlined to avoid coupling to session RNG.
+    let mut rng_state = seed | 1;
+    let mut next = || {
+        rng_state ^= rng_state >> 12;
+        rng_state ^= rng_state << 25;
+        rng_state ^= rng_state >> 27;
+        rng_state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    };
+    let resamples = 256usize;
+    let mut vals = Vec::with_capacity(resamples);
+    for _ in 0..resamples {
+        let mut c1: BTreeMap<String, usize> = BTreeMap::new();
+        let mut c2: BTreeMap<String, usize> = BTreeMap::new();
+        for _ in 0..s1.len() {
+            let i = (next() as usize) % s1.len();
+            *c1.entry(value_key_string(&s1[i])).or_insert(0) += 1;
+        }
+        for _ in 0..s2.len() {
+            let i = (next() as usize) % s2.len();
+            *c2.entry(value_key_string(&s2[i])).or_insert(0) += 1;
+        }
+        let mut keys: Vec<String> = c1.keys().chain(c2.keys()).cloned().collect();
+        keys.sort();
+        keys.dedup();
+        let n1 = s1.len() as f64;
+        let n2 = s2.len() as f64;
+        let sum: f64 = keys
+            .iter()
+            .map(|k| {
+                let p1 = *c1.get(k).unwrap_or(&0) as f64 / n1;
+                let p2 = *c2.get(k).unwrap_or(&0) as f64 / n2;
+                (p1 - p2).abs()
+            })
+            .sum();
+        vals.push(0.5 * sum);
+    }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let alpha = (1.0 - confidence).clamp(1e-6, 1.0 - 1e-6);
+    let lo_idx = (((alpha / 2.0) * (resamples as f64 - 1.0)).floor() as usize).min(resamples - 1);
+    let hi_idx = (((1.0 - alpha / 2.0) * (resamples as f64 - 1.0)).ceil() as usize).min(resamples - 1);
+    let lower = vals[lo_idx].min(estimate);
+    let upper = vals[hi_idx].max(estimate);
+    (lower.max(0.0), upper.min(1.0))
+}
+
 pub fn call(
     name: &str,
     pos_args: &[Value],
-    _named_args: &[(String, Value)],
+    named_args: &[(String, Value)],
     session: &mut EvalSession,
 ) -> Option<Result<Value, String>> {
     let res = match name {
@@ -381,7 +625,32 @@ pub fn call(
         })(),
         "tvd" => (|| {
             if pos_args.len() != 2 {
-                return Err("tvd(d1, d2) expects 2 arguments".to_string());
+                return Err("tvd(d1, d2, [confidence=0.95]) expects 2 arguments".to_string());
+            }
+            let mut confidence = 0.95_f64;
+            for (k, v) in named_args {
+                let kn = k.to_ascii_lowercase();
+                match kn.as_str() {
+                    "confidence" => {
+                        let c = value_to_f64(v)?;
+                        if !(0.0 < c && c < 1.0) {
+                            return Err(format!("tvd confidence must be in (0,1), got {c}"));
+                        }
+                        confidence = c;
+                    }
+                    "alpha" => {
+                        let a = value_to_f64(v)?;
+                        if !(0.0 < a && a < 1.0) {
+                            return Err(format!("tvd alpha must be in (0,1), got {a}"));
+                        }
+                        confidence = 1.0 - a;
+                    }
+                    other => {
+                        return Err(format!(
+                            "unknown named argument `{other}` for tvd (supported: confidence, alpha)"
+                        ));
+                    }
+                }
             }
             let p1 = empirical_probs(&pos_args[0])?;
             let p2 = empirical_probs(&pos_args[1])?;
@@ -392,7 +661,46 @@ pub fn call(
                 .iter()
                 .map(|k| (p1.get(k).copied().unwrap_or(0.0) - p2.get(k).copied().unwrap_or(0.0)).abs())
                 .sum();
-            Ok(Value::Float(0.5 * sum_abs))
+            let estimate = 0.5 * sum_abs;
+            // Probability maps are exact distributions -> exact TV distance.
+            let lists = match (
+                sample_list_len(&pos_args[0]),
+                sample_list_len(&pos_args[1]),
+            ) {
+                (Some(n1), Some(n2)) => {
+                    let s1 = match &pos_args[0] {
+                        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
+                        _ => unreachable!(),
+                    };
+                    let s2 = match &pos_args[1] {
+                        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
+                        _ => unreachable!(),
+                    };
+                    Some((s1, s2, n1, n2))
+                }
+                _ => None,
+            };
+            if let Some((s1, s2, n1, n2)) = lists {
+                let (lower, upper) = bootstrap_tvd_interval(s1, s2, estimate, confidence);
+                let sufficient = n1 >= 30 && n2 >= 30 && (upper - lower) < confidence.max(0.5);
+                let msg = format!(
+                    "bootstrap {:.0}% CI for TVD from n1={n1}, n2={n2} samples [{lower:.4}, {upper:.4}]",
+                    confidence * 100.0
+                );
+                return Ok(make_statistical_value(
+                    "tvd",
+                    estimate,
+                    lower,
+                    upper,
+                    confidence,
+                    n1 + n2,
+                    sufficient,
+                    false,
+                    "nonparametric bootstrap (256 resamples)",
+                    &msg,
+                ));
+            }
+            Ok(Value::Float(estimate))
         })(),
         "shannon_entropy" | "entropy" => (|| {
             let p = empirical_probs(pos_args.first().ok_or("entropy expects 1 arg")?)?;

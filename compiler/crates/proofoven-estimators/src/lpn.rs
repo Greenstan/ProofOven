@@ -161,6 +161,32 @@ pub fn isd_lpn_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstim
     }
 }
 
+/// Validate LPN parameter ranges before trusting the BKW/Pooled-Gauss/ISD estimators.
+///
+/// The BKW noise bias `(1 - 2*tau)` and ISD window construction are defined for a proper
+/// Bernoulli noise rate `0 < tau < 0.5`; `n_samples` must cover at least the secret dimension
+/// `k`, and `k` must be positive.
+pub fn validate_lpn_params(params: &LpnParams) -> Result<(), String> {
+    if params.k == 0 {
+        return Err("invalid LPN parameters: secret dimension k must be positive".to_string());
+    }
+    if params.n_samples < params.k.max(2) {
+        return Err(format!(
+            "invalid LPN parameters: n_samples={} is smaller than the required minimum {} (secret dimension k={})",
+            params.n_samples,
+            params.k.max(2),
+            params.k
+        ));
+    }
+    if !params.tau.is_finite() || params.tau <= 0.0 || params.tau >= 0.5 {
+        return Err(format!(
+            "invalid LPN parameters: Bernoulli noise rate tau={} must lie strictly in (0, 0.5) so the BKW bias (1-2*tau) is non-zero (estimator calibrated range)",
+            params.tau
+        ));
+    }
+    Ok(())
+}
+
 /// Run all LPN attacks (BKW, Pooled Gauss, ISD-LPN) and aggregate into a `SchemeEstimate`.
 pub fn estimate_lpn(
     params: &LpnParams,
@@ -168,6 +194,19 @@ pub fn estimate_lpn(
     metric: SecurityMetric,
     quantum: bool,
 ) -> SchemeEstimate {
+    if let Err(reason) = validate_lpn_params(params) {
+        return SchemeEstimate {
+            scheme: params.name.clone(),
+            family: "LPN".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            bottleneck: format!("Invalid parameters: {reason}"),
+            attacks: Vec::new(),
+            metric,
+            target_bits,
+            meets_target: false,
+        };
+    }
     let attacks = vec![
         bkw_attack(params, metric),
         pooled_gauss_attack(params, metric),
