@@ -12,3 +12,10 @@ module SingleByteXor:
 
     fn decrypt(ct: Byte[16], key: Byte) -> Byte[16]:
       return bytes([ b xor key | b in ct ])
+
+  theorem single_byte_xor_ind_cpa
+    threat chosen-plaintext adversary (PPT)
+    claim: SingleByteXorScheme is IND_CPA
+    bound: 0
+  proof:
+    by admit("wave5 attack fixture")

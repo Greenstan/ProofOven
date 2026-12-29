@@ -898,7 +898,10 @@ fn real_repo_cipher_suite_files_honest_with_zero_false_positives() {
         vec![("BRK-19", "caesar_enc"), ("BRK-20", "vigenere_enc")]
     );
 
-    // 5. stdlib/legacy_modes.oven -> BRK-ECB ONLY on aes_block_encrypt (not decrypt or CBC!)
+    // 5. stdlib/legacy_modes.oven -> BRK-ECB on the migrated `AES_ECB.encrypt` scheme
+    //    method AND its compatibility alias `aes_block_encrypt` (both are real ECB
+    //    encryptions; Step 8 migration made the scheme method canonical). Decrypt and
+    //    CBC must remain un-flagged.
     let legacy_src = std::fs::read_to_string(manifest_dir.join("../proofoven-eval/stdlib/legacy_modes.oven"))
         .expect("read legacy_modes.oven");
     let legacy_rep = compile_l1(&legacy_src);
@@ -907,7 +910,11 @@ fn real_repo_cipher_suite_files_honest_with_zero_false_positives() {
         .iter()
         .map(|w| (w.attack_id.as_str(), w.target_name.as_str()))
         .collect();
-    assert_eq!(legacy_hits, vec![("BRK-ECB", "aes_block_encrypt")]);
+    assert_eq!(
+        legacy_hits,
+        vec![("BRK-ECB", "encrypt"), ("BRK-ECB", "aes_block_encrypt")],
+        "both AES_ECB.encrypt and its alias are true-positive ECB encryptors; decrypt/CBC must stay clean"
+    );
 }
 
 #[test]

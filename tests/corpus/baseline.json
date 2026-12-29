@@ -6622,7 +6622,10 @@
         "parse_error_count": 0,
         "status": "ok",
         "verdict": null,
-        "warning_codes": []
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT",
+          "W_SCHEME_NO_KEYGEN"
+        ]
       },
       "tests/phase11_wave5/attacks/dual_weak_schemes.oven": {
         "error_codes": [],

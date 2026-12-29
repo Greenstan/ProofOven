@@ -18,3 +18,10 @@ module AdditiveShift64:
       c = from_bytes_be(ct)
       k = from_bytes_be(key)
       return to_bytes_be((c + 2^64 - k) % 2^64, 8)
+
+  theorem shift64_ind_cpa
+    threat chosen-plaintext adversary (PPT)
+    claim: Shift64Scheme is IND_CPA
+    bound: 0
+  proof:
+    by admit("wave5 attack fixture")

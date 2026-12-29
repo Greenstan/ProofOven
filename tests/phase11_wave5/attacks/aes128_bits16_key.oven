@@ -17,3 +17,10 @@ module SmallKeyAES:
 
     fn decrypt(ct: Byte[16], key: Bits(16)) -> Byte[16]:
       return AES128.decrypt(ct, expand16(key))
+
+  theorem weak_aes128_ind_cpa
+    threat chosen-plaintext adversary (PPT)
+    claim: WeakAES128 is IND_CPA
+    bound: 0
+  proof:
+    by admit("wave5 attack fixture")

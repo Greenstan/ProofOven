@@ -1617,10 +1617,42 @@ fn scope_matches_ident(targets: &BTreeSet<String>, ident: &str) -> bool {
             .any(|t| t.rsplit('.').next() == Some(leaf))
 }
 
+/// Extract the qualified scheme owner from a scheme-dispatched witness summary
+/// (e.g. `Target scheme: `AES_ECB`` or `(scheme `Mod.F3`, kind BlockCipher)`).
+fn witness_scheme_owner(w: &AttackWitness) -> Option<String> {
+    for marker in ["Target scheme: `", "scheme `"] {
+        if let Some(i) = w.summary.find(marker) {
+            let rest = &w.summary[i + marker.len()..];
+            if let Some(j) = rest.find('`') {
+                let name = rest[..j].trim();
+                if !name.is_empty() {
+                    return Some(name.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn claim_scopes_witness(claim: &ExtractedClaim, w: &AttackWitness) -> bool {
     let Some(ref targets) = claim.scoped_targets else {
         return true;
     };
+    // A scheme-method witness must match the claim through its qualified scheme
+    // owner, not merely through a shared bare method name such as `encrypt`
+    // (e.g. an AES_ECB.encrypt witness must not leak into a CBC-MAC theorem that
+    // happens to call AES128.encrypt).
+    if let Some(owner) = witness_scheme_owner(w) {
+        if scope_matches_ident(targets, &owner) {
+            return true;
+        }
+        if w.attack_id == "BRK-21-CCA" {
+            // Pairwise summary also names the scheme's two methods; still require
+            // the scheme owner itself to be in scope above.
+            return false;
+        }
+        return false;
+    }
     if scope_matches_ident(targets, &w.target_name) {
         return true;
     }
@@ -3452,6 +3484,15 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         let final_verdict = OvenVerdict::NoClaims;
         let exit_code = final_verdict.exit_code(opts.strict);
 
+        let (nc_lean, nc_cert) = crate::scheme_correct::apply_correctness_artifacts(
+            &l3_correct,
+            true,
+            stem,
+            opts.emit_cert,
+            opts.export_lean,
+            None,
+            None,
+        );
         let mut all_diags = loaded.diagnostics.clone();
         all_diags.extend(infoflow_diags.clone());
         all_diags.push(
@@ -3495,6 +3536,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "checked_default_notions": claims.checked_default_notions,
                 "unclaimed_witnesses": analysis.witnesses,
                 "scheme_correctness": l3_correct.to_json(),
+                "exported_lean": nc_lean,
+                "emitted_cert": nc_cert,
                 "diagnostics": all_diags,
                 "infoflow": infoflow_report,
                 "horizon": analysis.horizon,

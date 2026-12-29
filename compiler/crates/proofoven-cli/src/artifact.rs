@@ -489,8 +489,8 @@ fn verify_single_oven_file(
         OvenVerdict::Baked
     };
     for d in &l3_correct.diagnostics {
+        details.push(format!("[{}] {}", d.code, d.message));
         if d.severity == Severity::Error {
-            details.push(format!("[{}] {}", d.code, d.message));
             verdict = worst_verdict(verdict, d.verdict_impact);
         }
     }
