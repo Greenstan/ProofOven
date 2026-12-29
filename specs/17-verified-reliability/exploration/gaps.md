@@ -170,13 +170,13 @@ Following the initial A1/A4 pass (`S17-A-01`..`S17-A-12`), a 6-track adversarial
 | Track Report | Crates / Scope | Raw Findings | Distinct New | Severity Breakdown (`CRIT` / `HIGH` / `MED`) | Orchestrator Spot-Reproduced |
 |---|---|---:|---:|---|---|
 | `exploration/deep_syntax_ir.md` | `proofoven-syntax`, `proofoven-ir` | 15 | 15 | `5 / 7 / 3` (15 CLI-confirmed) | `DEEP-SYN-01`, `02`, `03` |
-| `exploration/deep_eval_stdlib.md` | `proofoven-eval`, stdlib KATs, VM/AOT parity | 21 | 19 *(2 cross-track overlaps)* | `4 / 10 / 5` (all CLI-confirmed; 2 overlap `AUX-06`, `LAT-11`) | `DEEP-EVAL-02`, `03` |
+| `exploration/deep_eval_stdlib.md` | `proofoven-eval`, stdlib KATs, VM/AOT parity | 21 | 19 *(2 cross-track overlaps)* | `4 / 9 / 6` (all CLI-confirmed; 2 overlap `AUX-06`, `LAT-11`) | `DEEP-EVAL-02`, `03` |
 | `exploration/deep_lattice_estimators.md` | `proofoven-lattice`, `proofoven-estimators`, `estimator.rs`, `keyspace.rs`, `bound_algebra.rs` | 15 | 15 | `7 / 6 / 2` (14 CLI-confirmed, 1 read-only) | `DEEP-LAT-01`, `02`, `03` |
 | `exploration/deep_solver_zk.md` | `proofoven-solver`, `zk_detectors.rs`, `zk_tx`, `@circuit`, `ac4_audit`, `lrat.rs` | 15 | 14 *(1 cross-track overlap)* | `9 / 4 / 1` (12 CLI-confirmed, 3 read-only; 1 overlaps `AUX-10`) | `DEEP-SLV-01` (live Lean 4), `05` |
 | `exploration/deep_kernel_rewrite.md` | `proofoven-certcheck`, `proofoven-lean-bridge`, `proofoven-rewrite`, `prover.rs`, `game_lower.rs`, `infoflow.rs`, `lean/ProofOven/**` | 16 | 16 | `14 / 1 / 1` (15 live CLI/Lean-confirmed, 1 read-only) | `DEEP-KRN-02`, `04`, `06` (all live Lean 4 `--certify-both`) |
 | `exploration/deep_cryptanalysis_aux.md` | `proofoven-cryptanalysis` (non-ZK), `proofoven-latex`, `proofoven-wasm`, `proofoven-cli` subcommands | 16 | 16 | `7 / 8 / 1` (15 CLI-confirmed, 1 read-only) | `DEEP-AUX-01`, `05` |
-| **Deep-Dive Total (deduplicated)** | **All 14 crates + `lean/`** | **98** | **95** | **`46 CRITICAL` · `36 HIGH` · `13 MED`** | **13/13 critical spot-repros confirmed** |
-| **Grand Total Phase A New Findings (`S17-A-*` + `DEEP-*`)** | **Full ProofOven toolchain** | **110** | **107** | **`50 CRITICAL` · `44 HIGH` · `13 MED`** | — |
+| **Deep-Dive Total (deduplicated)** | **All 14 crates + `lean/`** | **98** | **95** | **`46 CRITICAL` · `35 HIGH` · `14 MED`** *(raw pre-calibration)* | **13/13 critical spot-repros confirmed** |
+| **Phase A + Round 1 Subtotal** | **Full ProofOven toolchain (R0 + R1)** | **110** | **107** | **`50 CRITICAL` · `43 HIGH` · `14 MED`** *(see §5 for R0–R5 calibrated totals)* | — |
 
 *(Cross-track overlaps deduplicated in counts above: `DEEP-EVAL-01` = `DEEP-AUX-06` [`cook --to rust --certify` tautological cert + `i64` codegen divergence]; `DEEP-EVAL-15` = `DEEP-LAT-11` [`discrete_gauss` Box-Muller TVD bias]; `DEEP-SLV-11` overlaps `DEEP-AUX-10` [`ConcurrentRosDetector` dead-code bypass].)*
 
@@ -246,3 +246,46 @@ Following the initial A1/A4 pass (`S17-A-01`..`S17-A-12`), a 6-track adversarial
 Per-file `verify-artifact` profiling across all 13 `compiler/crates/proofoven-eval/stdlib/*.oven` files isolated ~2.5–2.6 s of the 2.98 s total to two files:
 1. `frontier_modes.oven` (`882–1408 ms`): Stage 2 cipher probing drives `complete_subtree_cover` to `CA_EVAL_MAX_STEPS = 200_000` (`W_ATTACK_INCONCLUSIVE`).
 2. `frontier_advanced.oven` (`1036–1760 ms`): Stage 3 saturates two large e-graphs hitting `KI-01` (`Red_FROST_Forking`: 1,353 nodes / 18 iters; `Red_BSW07_Pairing`: 1,959 nodes / 19 iters).
+
+---
+
+## 5. Multi-Round Convergence Sweep (Rounds 2–5) & Orchestrator Severity Calibration
+
+Following Round 1, four additional targeted adversarial exploration rounds (22 reports, >2,900 differential and randomized fuzz cases) swept every remaining unaudited module (~78.5k LOC across Rounds 3–4), all 30 Lean 4 modules as mathematical statements, real-world cryptographer workflows, and finally a 5-track **core-only convergence pass** (Round 5).
+
+### 5.1 Round 2–5 Track Reports
+
+| Round | Track Report | Scope | Raw Findings (`C / H / M / L`) | Status / Convergence |
+|---|---|---|---:|---|
+| **R2** | `exploration/r2_compiler_lsp_kitchen.md` | Parser fuzzer (697 cases), `match`/enums, Kitchen, SARIF/JSON, LSP, `init`/`fmt` | `14` (`5 / 7 / 2 / 0`) | 14 CLI-confirmed |
+| **R2** | `exploration/r2_advanced_stdlib_kats.md` | Scenarios, `BLS12_381`, `SigmaBullets`, `merkle_root`, `Poseidon2`, `FROST`/`ABE`/`IPFE`/`TLP`/`PathORAM` | `13` (`6 / 5 / 2 / 0`) | 13 CLI-confirmed |
+| **R2** | `exploration/r2_lean_metatheory_audit.md` | Statement-level formal audit of all 30 `lean/ProofOven/**/*.lean` modules | `11` (`7 / 2 / 2 / 0`) | 9 live Lean 4.16.0 proofs (0 `sorry`) |
+| **R2** | `exploration/r2_solver_lattice_internals.md` | `bv`/`lra`/`uf_lia`/`sat`/`bundled` & `boneh_durfee`/`rsa_audit`/`lll`/`bkz`/`sampling` | `9` (`2 / 4 / 3 / 0`) | 5 CLI + 4 read-only |
+| **R2** | `exploration/r2_rust_security_robustness.md` | Codegen/Lean/LaTeX injection, Pantry traversal, `allow_io`, OOM/recursion, `website/` | `10` (`4 / 5 / 1 / 0`) | 9 CLI + 1 read-only; 0 `unsafe` |
+| **R2** | `exploration/r2_cryptographer_workflows.md` | 8 end-to-end cryptographer workflows, 22 examples, docs code blocks | `12` (`1 / 8 / 3 / 0`) | 12 CLI-confirmed (`R2-UX-07` = `R2-STD-01`) |
+| **R3** | `exploration/r3_invert_attrs_lower.md` | `invert.rs`, `attrs.rs`, `lower.rs`, Stage 1 `Burnt` fold, `@correctness` | `11` (`3 / 5 / 3 / 0`) | 11 CLI-confirmed |
+| **R3** | `exploration/r3_targeted_trails.md` | `targeted.rs`, `symmetric_trails.rs`, `batch_gcd`, RSA CRT, ECDSA/Schnorr, S-boxes | `12` (`3 / 7 / 2 / 0`) | 11 CLI + 1 Python-verified |
+| **R3** | `exploration/r3_gpu_math_vm.md` | `vm.rs` vs `eval.rs`, `math.rs`, `stdlib/mod.rs` (`H(-x)==H(x)`), `gpu_kernels.rs` | `15` (`1 / 9 / 5 / 0`) | 15 CLI-confirmed |
+| **R3** | `exploration/r3_pantry_cli_editors.md` | `pantry.rs`, `bench`/`bigo`/`sweep`/`trace`, `dist.rs`, `studio/`, `editors/vscode/` | `12` (`2 / 6 / 4 / 0`) | 12 CLI-confirmed |
+| **R3** | `exploration/r3_rules_prover_audit.md` | Exhaustive 152-rule audit (`rules.rs` vs `certcheck`/`CryptoExpr.lean`) + `prover.rs`/`game_lower.rs` | `14` (`8 / 5 / 1 / 0`) | 12 CLI/live Lean 4 + 2 read-only |
+| **R3** | `exploration/r3_bake_bridge_parity.md` | Multi-module shadowing, Rust↔Lean `substExpr` parity, `verify-cert`, `cook --to lean`, plugins | `10` (`3 / 6 / 1 / 0`) | 10 CLI (8 live Lean 4 confirmed) |
+| **R4** | `exploration/r4_threat_names_resolve.md` | `threat.rs`, `names.rs`, `assumption_resolve.rs`, `protocol_check.rs`, `stdlib_api.rs`, `keywords.rs` | `9` (`2 / 6 / 1 / 0`) | 9 CLI-confirmed (`keywords.rs` clean) |
+| **R4** | `exploration/r4_pk_sym_extra.md` | `pk_sym_extra.rs` (Ascon/SPECK/RSA-OAEP/PSS KATs), `dist.rs`, `trace_primitives.rs`, `value.rs` | `5` (`0 / 3 / 2 / 0`) | **CONVERGED** (`0C`; 3 overlap R3) |
+| **R4** | `exploration/r4_targeted_oven_keys.md` | `targeted_oven.rs`, `targeted_keys.rs`, `witness.rs`, `classical.rs` | `9` (`0 / 6 / 3 / 0`) | **CONVERGED** (`0C`) |
+| **R4** | `exploration/r4_gameir_relational.md` | `game_ir.rs`, `relational.rs`, `cegis.rs`, `mutate.rs` | `9` (`4 / 3 / 2 / 0`) | 9 CLI/live Lean 4 (`relational`/`cegis` converged) |
+| **R4** | `exploration/r4_cli_surfaces.md` | `diff.rs`, `exotic.rs`, `kernel.rs`, `tui.rs`, `tui_attack.rs`, `render.rs` | `8` (`2 / 3 / 2 / 1`) | 7 CLI + 1 read-only (`render.rs` clean) |
+| **R5** | `exploration/r5_core_syntax_types.md` | Core syntax/parser/types/freshness/scoping fuzzer (464 cases) | `6` (`1 / 3 / 2 / 0`) | **CONVERGED** (0 panics/hangs) |
+| **R5** | `exploration/r5_core_calc_vm_fuzz.md` | Core calculations/algebra/EC/crypto AST↔VM↔Python fuzzer (1,010 cases) | `2` (`0 / 2 / 0 / 0`) | **CONVERGED** (`0C`, 0 AST↔VM diffs) |
+| **R5** | `exploration/r5_core_prover_kernel.md` | Core prover/CoreV3/Lean kernel cross-interaction audit | `6` (`3 / 1 / 2 / 0`) | **NEAR-CONVERGED** (3C in V3/`refine` seam) |
+| **R5** | `exploration/r5_core_verdicts_attacks.md` | Core `check`/`test`/`roast`/`attack`/`bake` verdict & scheme-probe contract | `7` (`2 / 3 / 2 / 0`) | **CONVERGED** |
+| **R5** | `exploration/r5_core_solver_estimator_fuzz.md` | Core solver/lattice/estimator monotonicity & `F_p` fuzzer (1,240+ cases) | `4` (`0 / 1 / 3 / 0`) | **CONVERGED** (`0C`) |
+
+### 5.2 Calibrated Grand Totals & Core-vs-Peripheral Split (Full Details in `exploration/severity_calibration.md`)
+
+Applying §6 strictly across all **318 raw findings** (merging **7** cross-round duplicates, downgrading **15** over-rated DoS/host-security/peripheral/FN items, and upgrading **41** under-rated verdict-flipping/certificate-invalidating/crypto-forgery items):
+
+- **Deduplicated & Calibrated Total:** **311 unique findings** — **`136 CRITICAL` · `113 HIGH` · `60 MED` · `2 LOW`**
+  - **CORE (`Waves W1–W7`):** **272 unique findings** — **`133 CRITICAL` · `87 HIGH` · `52 MED` · `0 LOW`**
+  - **PERIPHERAL / DEFERRED (`website/`, `studio/`, `editors/`, `pantry`, `tui`, `kernel`, `exotic`, `diff`, `lsp`, `init`, `fmt`, `bench`, `bigo`, `sweep`, `trace`, `latex`, `wasm`, `cook --to rust`):** **39 unique findings** — **`3 CRITICAL` · `26 HIGH` · `8 MED` · `2 LOW`**
+- **Raw `CRITICAL` Convergence Curve (R1 → R5):** **`47 → 25 → 20 → 8 → 6`** (calibrated Core `CRITICAL`s: **`47 → 24 → 30 → 14 → 10`**, with Round 5's 10 concentrated in already-diagnosed V3 bridge/`bake.rs` root causes and `0–1` each in Core Syntax, Core Calculations/VM, and Core Solvers/Lattice/Estimators).
+- **8 Core Architectural Root-Cause Families:** Catalogued in `exploration/severity_calibration.md` §6, mapping directly to Phase D Waves W1–W7.
