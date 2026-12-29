@@ -48,6 +48,10 @@ pub struct TestOutcome {
     pub is_property: bool,
     pub trials: usize,
     pub passed: bool,
+    /// Statistical feedback (confidence interval / insufficient samples) is never a
+    /// hard test failure or verdict; such tests are reported as inconclusive.
+    #[serde(default)]
+    pub inconclusive: bool,
     pub error: Option<String>,
     pub shrunk_counterexample: Option<String>,
     pub duration_ms: f64,
@@ -439,6 +443,37 @@ impl fmt::Display for Value {
                 write!(f, "}}")
             }
             Value::Map(m) => {
+                if matches!(m.get("__stat"), Some(Value::Str(t)) if t == "StatisticalEstimate") {
+                    let num = |k: &str| {
+                        m.get(k)
+                            .and_then(|v| match v {
+                                Value::Float(x) => Some(*x),
+                                Value::Int(n) => Some(*n as f64),
+                                _ => None,
+                            })
+                            .unwrap_or(0.0)
+                    };
+                    let conf = num("confidence") * 100.0;
+                    let trials = m
+                        .get("trials")
+                        .and_then(|v| v.as_i128().ok())
+                        .unwrap_or(0);
+                    let sufficient = m
+                        .get("sufficient")
+                        .and_then(|v| v.as_bool().ok())
+                        .unwrap_or(true);
+                    write!(
+                        f,
+                        "{:.6} ({:.0}% CI [{:.6}, {:.6}], trials={}{})",
+                        num("estimate"),
+                        conf,
+                        num("lower"),
+                        num("upper"),
+                        trials,
+                        if sufficient { "" } else { ", insufficient samples" }
+                    )?;
+                    return Ok(());
+                }
                 write!(f, "{{")?;
                 for (i, (k, v)) in m.iter().enumerate() {
                     if i > 0 {

@@ -846,7 +846,9 @@ fn vig(pt, k):
     assert!(!witness_refutes_claim(&low_adv, "IND-CPA", "cpa", Some(0.5)));
     assert!(witness_refutes_claim(&low_adv, "IND-CPA", "cpa", Some(0.1)));
     low_adv.observed_advantage = Some(1e-9);
-    assert!(!witness_refutes_claim(&low_adv, "IND-CPA", "cpa", None));
+    // EV-05: no hardcoded 1e-6 fallback when no concrete bound is supplied; any
+    // measured positive advantage refutes an unqualified claim.
+    assert!(witness_refutes_claim(&low_adv, "IND-CPA", "cpa", None));
 }
 
 #[test]
@@ -964,4 +966,53 @@ fn caesar_enc(msg, k):
 
     // Concrete cipher breaks that actually execute inputs/outputs remain `reexecuted_verified == true`.
     assert!(caesar.reexecuted_verified);
+}
+
+#[test]
+fn ev05_structured_witness_filter_missing_advantage_and_tiny_bounds() {
+    let rep = compile_l1(
+        r#"
+fn vig(pt, k):
+  return [(pt[i] + k[i % |k|]) % 26 | i in 0..|pt|]
+"#,
+    );
+    let base = rep.witnesses.iter().find(|w| w.target_name == "vig").unwrap();
+
+    // Missing advantage is unmeasured, never defaulted to 1.0.
+    let mut unmeasured = base.clone();
+    unmeasured.observed_advantage = None;
+    assert!(!witness_refutes_claim(&unmeasured, "IND-CPA(vig)", "cpa", None));
+
+    // Static audits are not witnesses.
+    let mut audit = base.clone();
+    audit.access_model = Some(AccessModel::StaticAudit);
+    assert!(!witness_refutes_claim(&audit, "IND-CPA(vig)", "cpa", None));
+
+    // Tiny concrete bounds are compared directly, not rounded to a 1e-6 threshold.
+    let mut tiny_adv = base.clone();
+    tiny_adv.observed_advantage = Some(1e-9);
+    assert!(witness_refutes_claim(
+        &tiny_adv,
+        "IND-CPA(vig)",
+        "cpa",
+        Some(2f64.powi(-128))
+    ));
+    assert!(!witness_refutes_claim(
+        &tiny_adv,
+        "IND-CPA(vig)",
+        "cpa",
+        Some(2f64.powi(-20))
+    ));
+
+    // Threat models are parsed structurally; keyword-looking invalid strings do not bypass.
+    let mut cca = base.clone();
+    cca.access_model = Some(AccessModel::ChosenCiphertext);
+    assert!(!witness_refutes_claim(&cca, "PRP(vig)", "not-passive malicious cca", None));
+    assert!(witness_refutes_claim(
+        &cca,
+        "SPRP(vig)",
+        "chosen-ciphertext adversary (PPT)",
+        None
+    ));
+    assert!(!witness_refutes_claim(&cca, "SPRP(vig)", "passive", None));
 }

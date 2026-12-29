@@ -100,158 +100,244 @@ fn infer_goal(w: &AttackWitness) -> AttackGoal {
     }
 }
 
-fn tokenize_lower(s: &str) -> Vec<&str> {
-    s.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .collect()
+#[derive(Debug, Default)]
+struct ClaimProfile {
+    ind_eav: bool,
+    ind_cpa: bool,
+    ind_cca: bool,
+    prp: bool,
+    prf: bool,
+    sprp: bool,
+    ow_cpa: bool,
+    kem_cpa: bool,
+    kem_cca: bool,
+    euf_cma: bool,
+    int_ctxt: bool,
+    aead: bool,
+    realizes: bool,
+    soundness: bool,
+    zk: bool,
+    conf_word: bool,
+    auth_word: bool,
+    equiv_operator: bool,
+    raw_empty: bool,
 }
 
-fn has_any_token(tokens: &[&str], wanted: &[&str]) -> bool {
-    tokens.iter().any(|t| wanted.contains(t))
+impl ClaimProfile {
+    fn has_cca_notion(&self) -> bool {
+        self.ind_cca || self.sprp || self.kem_cca
+    }
+    fn has_cpa_notion(&self) -> bool {
+        self.ind_cpa || self.prp || self.prf || self.ow_cpa || self.kem_cpa
+    }
+    fn has_conf(&self) -> bool {
+        self.equiv_operator
+            || self.conf_word
+            || self.ind_eav
+            || self.ind_cpa
+            || self.ind_cca
+            || self.prp
+            || self.prf
+            || self.sprp
+            || self.ow_cpa
+            || self.kem_cpa
+            || self.kem_cca
+            || self.aead
+    }
+    fn has_auth(&self) -> bool {
+        self.realizes
+            || self.soundness
+            || self.zk
+            || self.euf_cma
+            || self.int_ctxt
+            || self.aead
+            || self.auth_word
+    }
+    fn is_generic(&self) -> bool {
+        self.raw_empty || self.equiv_operator || (!self.has_conf() && !self.has_auth())
+    }
+}
+
+fn parse_claim_profile(claim_text: &str) -> ClaimProfile {
+    let mut p = ClaimProfile::default();
+    if claim_text.trim().is_empty() {
+        p.raw_empty = true;
+        return p;
+    }
+    // Equivalence operators are syntax, not keyword matching.
+    p.equiv_operator = claim_text.contains("~=") || claim_text.contains("===") || claim_text.contains("~=_");
+    let tokens = proofoven_ir::assumptions::assumption_tokens(claim_text);
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let t = tokens[i].as_str();
+        let next = tokens.get(i + 1).map(String::as_str).unwrap_or("");
+        let next2 = tokens.get(i + 2).map(String::as_str).unwrap_or("");
+        match t {
+            "ind" | "indist" => match next {
+                "eav" => p.ind_eav = true,
+                "cpa" => p.ind_cpa = true,
+                "cca" | "cca1" | "cca2" => p.ind_cca = true,
+                _ => {}
+            },
+            "indeav" => p.ind_eav = true,
+            "indcpa" => p.ind_cpa = true,
+            "indcca" | "indcca1" | "indcca2" => p.ind_cca = true,
+            "prp" => p.prp = true,
+            "sprp" => p.sprp = true,
+            "prf" => p.prf = true,
+            "ow" if next == "cpa" => p.ow_cpa = true,
+            "kem" if next == "ind" && next2 == "cpa" => p.kem_cpa = true,
+            "kem" if next == "ind" && matches!(next2, "cca" | "cca1" | "cca2") => p.kem_cca = true,
+            "kemindcpa" => p.kem_cpa = true,
+            "kemindcca" | "kemindcca2" => p.kem_cca = true,
+            "euf" | "suf" | "uf" if next == "cma" => p.euf_cma = true,
+            "eufcma" | "sufcma" | "ufcma" => p.euf_cma = true,
+            "int" if next == "ctxt" => p.int_ctxt = true,
+            "intctxt" => p.int_ctxt = true,
+            "aead" => p.aead = true,
+            "realizes" => p.realizes = true,
+            "soundness" => p.soundness = true,
+            "zk" | "zkp" | "zeroknowledge" => p.zk = true,
+            "secrecy" | "privacy" | "confidential" | "confidentiality" | "indistinguishable"
+            | "semantic" => p.conf_word = true,
+            "unforgeability" | "unforge" | "authenticity" | "authentication" | "integrity"
+            | "auth" | "forgery" | "sound" | "knowledge" | "protocol" | "replay" | "sig"
+            | "signature" | "mac" | "cma" => p.auth_word = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    p
+}
+
+#[derive(Debug, Default)]
+struct ThreatProfile {
+    empty: bool,
+    invalid: bool,
+    semi_honest: bool,
+    active: bool,
+    chosen_plaintext: bool,
+    chosen_ciphertext: bool,
+    chosen_message: bool,
+    soundness: bool,
+}
+
+fn parse_threat_profile(threat_text: &str) -> ThreatProfile {
+    let trimmed = threat_text.trim();
+    let mut tp = ThreatProfile::default();
+    if trimmed.is_empty() {
+        tp.empty = true;
+        return tp;
+    }
+    match proofoven_ir::threat::parse_structured_threat(trimmed) {
+        Ok(parsed) => {
+            use proofoven_ir::threat::ThreatMode;
+            for mode in parsed.corruption_modes {
+                match mode {
+                    ThreatMode::SemiHonest => tp.semi_honest = true,
+                    ThreatMode::Malicious
+                    | ThreatMode::Byzantine
+                    | ThreatMode::Covert
+                    | ThreatMode::Mobile => tp.active = true,
+                    ThreatMode::ChosenPlaintext => tp.chosen_plaintext = true,
+                    ThreatMode::ChosenCiphertext => tp.chosen_ciphertext = true,
+                    ThreatMode::ChosenMessage => tp.chosen_message = true,
+                    ThreatMode::Soundness => tp.soundness = true,
+                    _ => {}
+                }
+            }
+        }
+        Err(_) => tp.invalid = true,
+    }
+    tp
+}
+
+/// Structured dominance check on measured advantage vs a claimed bound.
+/// Missing advantage is unmeasured (not 1.0); tiny positive bounds are compared directly
+/// rather than collapsed into a hardcoded `1e-6` threshold.
+fn measured_advantage_dominates(w: &AttackWitness, claimed_bound: Option<f64>) -> bool {
+    let Some(obs) = w.observed_advantage else {
+        return false;
+    };
+    if !obs.is_finite() || obs <= 0.0 {
+        return false;
+    }
+    if let Some(bound) = claimed_bound {
+        if !bound.is_finite() || bound < 0.0 {
+            return false;
+        }
+        let tol = bound.abs() * 1e-9;
+        if obs <= bound + tol {
+            return false;
+        }
+    }
+    true
 }
 
 /// Decide whether `w` cryptographically refutes a declared theorem/protocol claim under its
-/// threat model and claimed advantage bound.
+/// structured threat model and claimed advantage bound.
 ///
-/// Enforces:
-/// 1. Advantage dominance: observed advantage must strictly exceed `claimed_bound` (by `> 1e-12`),
-///    or exceed `1e-6` when the claim has a symbolic negligible bound (`None`).
-/// 2. Goal implication chain: `KeyRecovery => MessageRecovery => Distinguisher` (and
-///    `KeyRecovery` also refutes authentication/unforgeability; `Forgery` / `SoundnessBreak`
-///    refute unforgeability / soundness / `realizes` claims).
-/// 3. Threat-model soundness: e.g. a `ChosenCiphertext` (CCA / SPRP) attack MUST NOT refute a
-///    CPA-only / PRP-only / passive / EAV claim (such as 3-round Luby-Rackoff Feistel PRP).
+/// Structured rules:
+/// 1. The witness must carry a measured, positive `observed_advantage`; `None` is unmeasured,
+///    never treated as 1.0. A concrete bound is compared directly (including tiny bounds);
+///    with no numeric bound any positive measured advantage is sufficient.
+/// 2. Goals follow `KeyRecovery => MessageRecovery => Distinguisher`, with forgery/soundness
+///    goals against authentication/realization claims.
+/// 3. Access-model checks use the structured claim notion and the validated threat grammar
+///    (`parse_structured_threat`, Spec 14 PRO-01), not keyword substrings. Static audits are
+///    never witnesses; an explicitly CCA witness only refutes CCA/SPRP/active-generic claims.
 pub fn witness_refutes_claim(
     w: &AttackWitness,
     claim_text: &str,
     threat_text: &str,
     claimed_bound: Option<f64>,
 ) -> bool {
-    // 1. Advantage dominance.
-    let obs = w.observed_advantage.unwrap_or(1.0);
-    if let Some(bound) = claimed_bound {
-        if obs <= bound + 1e-12 {
-            return false;
-        }
-    } else if obs <= 1e-6 {
+    if !measured_advantage_dominates(w, claimed_bound) {
+        return false;
+    }
+    if matches!(w.access_model, None | Some(AccessModel::StaticAudit)) {
         return false;
     }
 
-    let claim_low = claim_text.to_lowercase();
-    let threat_low = threat_text.to_lowercase();
-    let combined = format!("{claim_low} {threat_low}");
-    let tokens = tokenize_lower(&combined);
+    let claim = parse_claim_profile(claim_text);
+    let threat = parse_threat_profile(threat_text);
+    if threat.invalid {
+        return false;
+    }
 
-    let has_cca_claim = combined.contains("ind-cca")
-        || combined.contains("ind_cca")
-        || combined.contains("chosen-ciphertext")
-        || combined.contains("chosen_ciphertext")
-        || combined.contains("chosen ciphertext")
-        || has_any_token(
-            &tokens,
-            &[
-                "cca",
-                "cca1",
-                "cca2",
-                "indcca",
-                "indcca1",
-                "indcca2",
-                "sprp",
-                "active",
-                "malicious",
-                "aead",
-            ],
-        );
-
-    let has_cpa_claim = has_cca_claim
-        || combined.contains("ind-cpa")
-        || combined.contains("ind_cpa")
-        || combined.contains("chosen-plaintext")
-        || combined.contains("chosen_plaintext")
-        || combined.contains("chosen plaintext")
-        || has_any_token(&tokens, &["cpa", "indcpa", "prp", "prf"]);
-
-    let has_eav_or_passive = combined.contains("ind-eav")
-        || combined.contains("ind_eav")
-        || combined.contains("ciphertext-only")
-        || combined.contains("ciphertext_only")
-        || combined.contains("known-plaintext")
-        || combined.contains("known_plaintext")
-        || combined.contains("semi-honest")
-        || combined.contains("honest-but-curious")
-        || has_any_token(&tokens, &["eav", "indeav", "passive", "coa", "kpa", "otp"]);
-
-    let is_purely_passive_or_eav = has_eav_or_passive && !has_cpa_claim && !has_cca_claim;
-
-    let has_conf_or_ind_claim = has_cpa_claim
-        || has_eav_or_passive
-        || combined.contains("~=")
-        || combined.contains("===")
-        || combined.contains("confidential")
-        || combined.contains("secrecy")
-        || combined.contains("privacy")
-        || combined.contains("indist")
-        || has_any_token(&tokens, &["ind", "semantic"]);
-
-    let has_auth_or_proto_claim = combined.contains("realizes")
-        || combined.contains("unforge")
-        || combined.contains("soundness")
-        || combined.contains("int-ctxt")
-        || combined.contains("int_ctxt")
-        || combined.contains("uf-cma")
-        || combined.contains("uf_cma")
-        || combined.contains("euf-cma")
-        || combined.contains("euf_cma")
-        || combined.contains("suf-cma")
-        || combined.contains("suf_cma")
-        || combined.contains("authenticat")
-        || has_any_token(
-            &tokens,
-            &[
-                "euf",
-                "suf",
-                "cma",
-                "auth",
-                "sig",
-                "signature",
-                "mac",
-                "forgery",
-                "sound",
-                "knowledge",
-                "zk",
-                "zkp",
-                "protocol",
-                "replay",
-                "integrity",
-                "aead",
-            ],
-        );
-
-    let is_generic_claim = claim_low.trim().is_empty()
-        || (combined.contains("~=") || combined.contains("==="))
-        || (!has_conf_or_ind_claim && !has_auth_or_proto_claim);
+    let has_cca_notion = claim.has_cca_notion() || claim.aead;
+    let has_cpa_claim = has_cca_notion
+        || claim.has_cpa_notion()
+        || claim.ow_cpa
+        || threat.chosen_plaintext;
+    let has_eav_or_passive = claim.ind_eav || threat.semi_honest;
+    let is_purely_passive_or_eav = has_eav_or_passive && !has_cpa_claim && !has_cca_notion;
+    let is_generic_claim = claim.is_generic();
+    let has_conf_claim = claim.has_conf();
+    let has_auth_claim = claim.has_auth();
+    let has_cca_claim = has_cca_notion
+        || (is_generic_claim && (threat.chosen_ciphertext || threat.active));
+    let passive_only_threat = threat.semi_honest
+        && !threat.active
+        && !threat.chosen_plaintext
+        && !threat.chosen_ciphertext;
 
     let goal = infer_goal(w);
-
-    // 2. Goal compatibility (with KeyRecovery => MessageRecovery => Distinguisher implication).
     let goal_matches = match goal {
         AttackGoal::PolicyViolation => true,
-        AttackGoal::KeyRecovery => {
-            // Key recovery breaks confidentiality, IND, PRP/SPRP, and auth/unforgeability alike.
-            has_conf_or_ind_claim || has_auth_or_proto_claim || is_generic_claim
-        }
+        AttackGoal::KeyRecovery => has_conf_claim || has_auth_claim || is_generic_claim,
         AttackGoal::MessageRecovery | AttackGoal::Distinguisher => {
             if w.attack_class == "ReductionCounterexample" {
                 true
             } else {
-                has_conf_or_ind_claim || is_generic_claim || combined.contains("realizes")
+                has_conf_claim || is_generic_claim || claim.realizes
             }
         }
         AttackGoal::Forgery | AttackGoal::SoundnessBreak => {
             if w.attack_class == "ReductionCounterexample" {
                 true
             } else {
-                has_auth_or_proto_claim || has_cca_claim || is_generic_claim
+                has_auth_claim || has_cca_claim || is_generic_claim
             }
         }
     };
@@ -259,36 +345,30 @@ pub fn witness_refutes_claim(
         return false;
     }
 
-    // 3. Threat-model / access-model soundness.
     match w.access_model {
-        Some(AccessModel::ChosenCiphertext) => {
-            // STRICT: a CCA / SPRP attack ONLY refutes CCA / SPRP / active / malicious claims.
-            has_cca_claim
-        }
+        Some(AccessModel::ChosenCiphertext) => has_cca_claim && !passive_only_threat,
         Some(AccessModel::ChosenPlaintext) => {
             if is_purely_passive_or_eav {
-                // KeyRecovery breaks EAV, and a 1-query distinguisher on (m0, m1) IS an IND-EAV
-                // distinguisher; multi-query CPA distinguishers do NOT refute purely passive/EAV.
+                // Key recovery breaks EAV, and a 1-query distinguisher IS an EAV
+                // distinguisher; multi-query CPA distinguishers do not refute passive/EAV.
                 goal == AttackGoal::KeyRecovery || w.queries == Some(1)
             } else {
                 has_cpa_claim
-                    || has_conf_or_ind_claim
-                    || threat_low.trim().is_empty()
+                    || has_conf_claim
+                    || threat.empty
                     || is_generic_claim
-                    || (goal == AttackGoal::KeyRecovery && has_auth_or_proto_claim)
+                    || (goal == AttackGoal::KeyRecovery && has_auth_claim)
             }
         }
         Some(AccessModel::KnownPlaintext) | Some(AccessModel::CiphertextOnly) => {
-            // KPA / COA refutes all confidentiality / IND / PRP / SPRP / EAV claims
-            // (and KeyRecovery refutes auth/unforgeability too).
-            has_conf_or_ind_claim
+            has_conf_claim
                 || is_generic_claim
-                || (goal == AttackGoal::KeyRecovery && has_auth_or_proto_claim)
+                || (goal == AttackGoal::KeyRecovery && has_auth_claim)
         }
         Some(AccessModel::ActiveProtocol) | Some(AccessModel::PassiveTranscript) => {
-            has_auth_or_proto_claim || is_generic_claim || combined.contains("realizes")
+            has_auth_claim || is_generic_claim || claim.realizes
         }
-        Some(AccessModel::StaticAudit) | None => true,
+        Some(AccessModel::StaticAudit) | None => false,
     }
 }
 

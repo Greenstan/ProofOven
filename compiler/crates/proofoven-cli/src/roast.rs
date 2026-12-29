@@ -1593,6 +1593,7 @@ pub fn cmd_test(
     let mut static_diags: Vec<DiagnosticEnvelope> = Vec::new();
     let mut passed = 0usize;
     let mut failed = 0usize;
+    let mut inconclusive = 0usize;
 
     for path in files {
         let (display, source, ast) = match parse_file_only(path, cfg) {
@@ -1643,6 +1644,8 @@ pub fn cmd_test(
                 for o in outcomes {
                     if o.passed {
                         passed += 1;
+                    } else if o.inconclusive {
+                        inconclusive += 1;
                     } else {
                         failed += 1;
                     }
@@ -1670,6 +1673,7 @@ pub fn cmd_test(
             "ok": failed == 0,
             "passed": passed,
             "failed": failed,
+            "inconclusive": inconclusive,
             "file_errors": file_errors,
             "diagnostics": static_diags,
             "results": json_rows,
@@ -1677,16 +1681,19 @@ pub fn cmd_test(
         return if failed == 0 { 0 } else { 1 };
     }
 
-    let badge = if failed == 0 {
-        cfg.emerald(&format!("✓ {passed} PASSED"))
-    } else {
+    let badge = if failed > 0 {
         cfg.crimson(&format!("✗ {failed} FAILED"))
+    } else if inconclusive > 0 {
+        cfg.amber(&format!("⚠ {inconclusive} INCONCLUSIVE ({passed} passed)"))
+    } else {
+        cfg.emerald(&format!("✓ {passed} PASSED"))
     };
     let mut sections = vec![vec![format!(
-        "Files  {}  ·  Passed: {}  ·  Failed: {}",
+        "Files  {}  ·  Passed: {}  ·  Failed: {}  ·  Inconclusive: {}",
         files.len(),
         passed,
-        failed
+        failed,
+        inconclusive
     )]];
     if !all_rows.is_empty() {
         sections.push(

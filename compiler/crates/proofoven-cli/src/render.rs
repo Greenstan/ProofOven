@@ -803,13 +803,25 @@ pub fn render_test_table(rows: &[(String, TestOutcome)], cfg: &RenderConfig) -> 
     );
     for (file, o) in rows {
         let kind = if o.is_property { "property" } else { "test" };
-        let status = if o.passed { "✓ PASS" } else { "✗ FAIL" };
+        let status = if o.passed {
+            "✓ PASS"
+        } else if o.inconclusive {
+            "? INCONCLUSIVE"
+        } else {
+            "✗ FAIL"
+        };
         let status_cell = if cfg.use_color {
             let c = if o.passed {
                 Color::Rgb {
                     r: 52,
                     g: 211,
                     b: 153,
+                }
+            } else if o.inconclusive {
+                Color::Rgb {
+                    r: 245,
+                    g: 194,
+                    b: 66,
                 }
             } else {
                 Color::Rgb {

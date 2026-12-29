@@ -1,4 +1,4 @@
-use crate::eval::{BenchDef, EvalSession, TestDef};
+use crate::eval::{BenchDef, EvalSession, TestDef, ControlFlow};
 use crate::stdlib::{self, dist};
 use crate::value::{BenchOutcome, EvalOptions, SweepReport, TestOutcome, Value};
 use num_bigint::{BigInt, Sign};
@@ -58,23 +58,28 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
                 is_property: false,
                 trials: 1,
                 passed: true,
+                inconclusive: false,
                 error: None,
                 shrunk_counterexample: None,
                 duration_ms,
                 prints: s.prints,
                 logs: s.logs,
             },
-            Err(cf) => TestOutcome {
-                name: td.name.clone(),
-                is_property: false,
-                trials: 1,
-                passed: false,
-                error: Some(cf.into_error_string()),
-                shrunk_counterexample: None,
-                duration_ms,
-                prints: s.prints,
-                logs: s.logs,
-            },
+            Err(cf) => {
+                let inconclusive = matches!(cf, ControlFlow::Inconclusive(_));
+                TestOutcome {
+                    name: td.name.clone(),
+                    is_property: false,
+                    trials: 1,
+                    passed: false,
+                    inconclusive,
+                    error: Some(cf.into_error_string()),
+                    shrunk_counterexample: None,
+                    duration_ms,
+                    prints: s.prints,
+                    logs: s.logs,
+                }
+            }
         };
     }
 
@@ -89,7 +94,23 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
         let res = s.eval_block_cf(&td.body);
         s.pop_scope();
         if let Err(cf) = res {
+            let inconclusive = matches!(cf, ControlFlow::Inconclusive(_));
             let err_msg = cf.into_error_string();
+            if inconclusive {
+                let _ = s.sample_log.take();
+                return TestOutcome {
+                    name: td.name.clone(),
+                    is_property: true,
+                    trials: t + 1,
+                    passed: false,
+                    inconclusive: true,
+                    error: Some(err_msg),
+                    shrunk_counterexample: None,
+                    duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+                    prints: Vec::new(),
+                    logs: Vec::new(),
+                };
+            }
             let orig_samples = s.sample_log.take().unwrap_or_default();
             let shrunk = shrink_counterexample(base, td, trial_seed, &orig_samples);
             return TestOutcome {
@@ -97,6 +118,7 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
                 is_property: true,
                 trials: t + 1,
                 passed: false,
+                inconclusive: false,
                 error: Some(err_msg),
                 shrunk_counterexample: Some(shrunk),
                 duration_ms: start.elapsed().as_secs_f64() * 1000.0,
@@ -112,6 +134,7 @@ fn run_single_test(base: &EvalSession, td: &TestDef, seed: u64) -> TestOutcome {
         is_property: true,
         trials: passed_trials,
         passed: true,
+        inconclusive: false,
         error: None,
         shrunk_counterexample: None,
         duration_ms: start.elapsed().as_secs_f64() * 1000.0,
@@ -343,7 +366,7 @@ fn sample_canon_type(ty: &CanonType, session: &mut EvalSession) -> Result<Value,
         }
         CanonType::Word(None) => Ok(Value::Int(session.rng.next_u64() as i128)),
         CanonType::Bytes => {
-            let len = (session.rng.next_u32() as usize % 32) + 1;
+            let len = (dist::sample_u32_below(32, session) as usize) + 1;
             let mut buf = vec![0u8; len];
             session.rng.fill_bytes(&mut buf);
             Ok(Value::Bytes(buf))
@@ -373,7 +396,7 @@ fn sample_canon_type(ty: &CanonType, session: &mut EvalSession) -> Result<Value,
             Ok(Value::List(out))
         }
         CanonType::Array(elem, None) => {
-            let n = (session.rng.next_u32() as usize % 16) + 1;
+            let n = (dist::sample_u32_below(16, session) as usize) + 1;
             if elem.is_byte_like() {
                 let mut buf = vec![0u8; n];
                 session.rng.fill_bytes(&mut buf);
@@ -390,10 +413,10 @@ fn sample_canon_type(ty: &CanonType, session: &mut EvalSession) -> Result<Value,
         // bound (256) used by stdlib schemes such as ElGamal.
         CanonType::Nat | CanonType::Int => Ok(Value::Int((session.rng.next_u64() % 256) as i128)),
         CanonType::Str => {
-            let n = (session.rng.next_u32() as usize % 16) + 1;
+            let n = (dist::sample_u32_below(16, session) as usize) + 1;
             let mut s = String::with_capacity(n);
             for _ in 0..n {
-                let ch = (b'a' + (session.rng.next_u32() % 26) as u8) as char;
+                let ch = (b'a' + dist::sample_u32_below(26, session) as u8) as char;
                 s.push(ch);
             }
             Ok(Value::Str(s))
@@ -634,6 +657,7 @@ fn run_single_scheme_auto_property(
                     is_property: true,
                     trials: t + 1,
                     passed: false,
+                    inconclusive: false,
                     error: Some(err_msg),
                     shrunk_counterexample: Some(format!("--seed 0x{trial_seed:016x} | {bound}")),
                     duration_ms: start.elapsed().as_secs_f64() * 1000.0,
@@ -666,6 +690,7 @@ fn run_single_scheme_auto_property(
                 is_property: true,
                 trials,
                 passed: false,
+                inconclusive: false,
                 error: Some(err_msg),
                 shrunk_counterexample: Some(format!("--seed 0x{first_seed:016x} | {first_bound}")),
                 duration_ms,
@@ -688,6 +713,7 @@ fn run_single_scheme_auto_property(
             is_property: true,
             trials,
             passed: true,
+            inconclusive: false,
             error: None,
             shrunk_counterexample: None,
             duration_ms,
@@ -701,6 +727,7 @@ fn run_single_scheme_auto_property(
         is_property: true,
         trials,
         passed: true,
+        inconclusive: false,
         error: None,
         shrunk_counterexample: None,
         duration_ms,

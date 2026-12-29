@@ -201,3 +201,49 @@ fn custom_lwe_and_json_serialization() {
     assert_eq!(decoded.scheme, "Custom-LWE-640");
     assert_eq!(decoded.attacks.len(), 3);
 }
+
+#[test]
+fn invalid_lwe_mlwe_and_lpn_parameters_fail_closed() {
+    use proofoven_estimators::lpn::{estimate_lpn, LpnParams};
+    use proofoven_estimators::lwe::{
+        estimate_lwe, validate_lwe_params, validate_mlwe_cbd_params, LweParams,
+    };
+    // ES-03 follow-up: eta=10000 q=3329 noise swamps modulus -> zero/unverified, never meets target.
+    assert!(validate_mlwe_cbd_params(256, 3, 3329, 2.0).is_ok());
+    assert!(validate_mlwe_cbd_params(256, 3, 3329, 10000.0).is_err());
+    // Existing LWE estimator override regression shape (n=768/1024, sigma=3.2) stays valid.
+    let custom_ok = LweParams {
+        n: 768,
+        q: 3329,
+        sigma: 3.2,
+        m: 768,
+        secret_sigma: 3.2,
+        name: "custom-lwe-768".to_string(),
+    };
+    assert!(validate_lwe_params(&custom_ok).is_ok());
+    let bad = LweParams {
+        n: 768,
+        q: 3329,
+        sigma: (10000.0_f64 / 2.0).sqrt(),
+        m: 768,
+        secret_sigma: (10000.0_f64 / 2.0).sqrt(),
+        name: "bad-eta".to_string(),
+    };
+    assert!(validate_lwe_params(&bad).is_err());
+    let est = estimate_lwe(&bad, 128.0, SecurityMetric::BrFixed, false);
+    assert_eq!(est.classical_bits, 0.0);
+    assert!(!est.meets_target);
+    assert!(est.bottleneck.contains("Invalid parameters"));
+
+    // LPN tau must lie in (0, 0.5).
+    let lpn_bad = LpnParams {
+        k: 640,
+        tau: 0.5,
+        n_samples: 1 << 20,
+        name: "bad-lpn".to_string(),
+    };
+    let lest = estimate_lpn(&lpn_bad, 128.0, SecurityMetric::BrFixed, false);
+    assert_eq!(lest.classical_bits, 0.0);
+    assert!(!lest.meets_target);
+    assert!(lest.bottleneck.contains("Invalid parameters"));
+}

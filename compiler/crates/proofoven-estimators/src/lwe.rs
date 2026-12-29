@@ -324,6 +324,101 @@ pub fn hybrid_mitm_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
     }
 }
 
+/// Validate LWE/MLWE parameter ranges before trusting the Core-SVP screening model.
+///
+/// Calibrated-range / correctness screening rule: for a dimension-`n` inner product of
+/// independent zero-mean secret/error vectors with standard deviations `secret_sigma` and
+/// `sigma`, the 6-sigma subgaussian tail of the inner-product noise must remain below the
+/// modulus (otherwise the noise swamps the modulus and decryption/Core-SVP scoring is outside
+/// its calibrated regime; cf. the FIPS 203 / Kyber rounding inequality `|e^T r| < q/4`,
+/// NIST ML-KEM §2.4):
+///
+/// ```text
+/// 6 * sqrt(n) * sigma * secret_sigma <= q
+/// ```
+///
+/// We additionally require `sigma, secret_sigma <= q/4` and `q >= 3` as a support guard.
+/// Parameters failing this guard must not be scored as meeting a security target.
+pub fn validate_lwe_params(params: &LweParams) -> Result<(), String> {
+    if params.n == 0 || params.m == 0 {
+        return Err(format!(
+            "invalid LWE parameters: dimension n={} and sample count m={} must be positive",
+            params.n, params.m
+        ));
+    }
+    if params.q <= 2 {
+        return Err(format!(
+            "invalid LWE parameters: modulus q={} must be >= 3",
+            params.q
+        ));
+    }
+    if !params.sigma.is_finite()
+        || params.sigma <= 0.0
+        || !params.secret_sigma.is_finite()
+        || params.secret_sigma <= 0.0
+    {
+        return Err(format!(
+            "invalid LWE parameters: sigma={} and secret_sigma={} must be finite and > 0",
+            params.sigma, params.secret_sigma
+        ));
+    }
+    let q = params.q as f64;
+    if params.sigma > q / 4.0 || params.secret_sigma > q / 4.0 {
+        return Err(format!(
+            "invalid LWE parameters: noise standard deviations (sigma={}, secret_sigma={}) exceed q/4={:.1}; outside the Core-SVP estimator's calibrated range",
+            params.sigma,
+            params.secret_sigma,
+            q / 4.0
+        ));
+    }
+    let tail = 6.0 * (params.n as f64).sqrt() * params.sigma * params.secret_sigma;
+    if tail > q {
+        return Err(format!(
+            "invalid LWE/MLWE parameters (n={}, q={}, sigma={}, secret_sigma={}): 6-sigma inner-product noise tail 6*sqrt(n)*sigma*secret_sigma={:.2} exceeds modulus q={:.2} (noise swamps modulus; outside decryption-correctness/Core-SVP calibrated range)",
+            params.n, params.q, params.sigma, params.secret_sigma, tail, q
+        ));
+    }
+    Ok(())
+}
+
+/// Validate Module-LWE/LWE parameters expressed as dimension `n`, rank `k`, modulus `q`, and
+/// centered-binomial noise parameter `eta` (coefficients in `[-eta, eta]`, variance `eta/2`,
+/// so `sigma = secret_sigma = sqrt(eta/2)`).
+///
+/// The 6-sigma inner-product noise screening condition becomes
+/// `6 * sqrt(n*k) * (eta/2) <= q`, i.e. `3 * sqrt(n*k) * eta <= q` (plus centered-support
+/// requirement `eta < q/2`).
+pub fn validate_mlwe_cbd_params(n: u32, k: u32, q: u64, eta: f64) -> Result<(), String> {
+    if n == 0 || k == 0 {
+        return Err(format!(
+            "invalid MLWE parameters: n={n} and k={k} must be positive"
+        ));
+    }
+    if q <= 2 {
+        return Err(format!("invalid MLWE parameters: modulus q={q} must be >= 3"));
+    }
+    if !eta.is_finite() || eta <= 0.0 {
+        return Err(format!(
+            "invalid MLWE parameters: CBD eta={eta} must be finite and > 0"
+        ));
+    }
+    if eta >= (q as f64) / 2.0 {
+        return Err(format!(
+            "invalid MLWE parameters (n={n}, k={k}, q={q}, eta={eta}): noise swamps modulus — CBD coefficient support [-eta, eta] does not fit in a centered representative modulo q (requires eta < q/2={:.1}; outside FIPS 203/Kyber decryption-correctness and Core-SVP calibrated range)",
+            (q as f64) / 2.0
+        ));
+    }
+    let dim = (n as f64) * (k as f64);
+    let lhs = 3.0 * dim.sqrt() * eta;
+    let qf = q as f64;
+    if lhs > qf {
+        return Err(format!(
+            "invalid LWE/MLWE parameters (n={n}, k={k}, q={q}, eta={eta}): CBD noise 6-sigma inner-product tail 3*sqrt(n*k)*eta={lhs:.1} exceeds modulus q={qf:.0} (noise swamps modulus; outside decryption-correctness/Core-SVP calibrated range)"
+        ));
+    }
+    Ok(())
+}
+
 /// Run all LWE attacks (Primal uSVP, Dual, Hybrid MITM) and aggregate into a `SchemeEstimate`.
 pub fn estimate_lwe(
     params: &LweParams,
@@ -331,6 +426,19 @@ pub fn estimate_lwe(
     metric: SecurityMetric,
     quantum: bool,
 ) -> SchemeEstimate {
+    if let Err(reason) = validate_lwe_params(params) {
+        return SchemeEstimate {
+            scheme: params.name.clone(),
+            family: "LWE/MLWE".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            bottleneck: format!("Invalid parameters: {reason}"),
+            attacks: Vec::new(),
+            metric,
+            target_bits,
+            meets_target: false,
+        };
+    }
     let attacks = vec![
         primal_usvp_attack(params, metric),
         dual_attack(params, metric),

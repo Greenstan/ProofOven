@@ -329,3 +329,10 @@ fn statistical_shape_constant_and_negl_estimation_rules() {
     );
     assert_eq!(est.overall_provable_bits, 0.0);
 }
+
+#[test]
+fn invalid_mlwe_parameters_fail_closed_in_public_estimator() {
+    // ES-03 follow-up: eta=10000 swamps q=3329 and must not report 448.8 b.
+    let (c, q, beta) = proofoven_prover::estimate_mlwe_core_svp(256, 3, 3329, 10_000.0);
+    assert_eq!((c, q, beta), (0.0, 0.0, 0));
+}

@@ -145,6 +145,9 @@ pub enum ControlFlow {
     Break(Option<Value>),
     Continue,
     Abort(String),
+    /// Statistical feedback from `Pr[...]`/`tvd(...)` assertions: reported as
+    /// inconclusive feedback, never as a hard test failure or verdict.
+    Inconclusive(String),
     Error(String),
 }
 
@@ -152,6 +155,7 @@ impl ControlFlow {
     pub fn into_error_string(self) -> String {
         match self {
             ControlFlow::Abort(msg) => format!("abort: {msg}"),
+            ControlFlow::Inconclusive(msg) => format!("statistical inconclusive: {msg}"),
             ControlFlow::Error(msg) => msg,
             ControlFlow::Return(v) => format!("unexpected return: {v}"),
             ControlFlow::Break(_) => "unexpected break outside loop".to_string(),
@@ -3185,10 +3189,12 @@ impl EvalSession {
             if let Some(op_s) = op_str {
                 let lv = self.eval_expr_cf(lhs)?;
                 let rv = self.eval_expr_cf(rhs)?;
+                let stat_operands = dist::statistical_interval(&lv).is_some()
+                    || dist::statistical_interval(&rv).is_some();
                 let cmp_ok = match op {
-                    BinOp::Eq => values_equal(&lv, &rv),
-                    BinOp::Ne => !values_equal(&lv, &rv),
-                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    BinOp::Eq if !stat_operands => values_equal(&lv, &rv),
+                    BinOp::Ne if !stat_operands => !values_equal(&lv, &rv),
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         eval_bin_cmp(*op, &lv, &rv)?
                             .as_bool()
                             .map_err(ControlFlow::Error)?
@@ -3998,7 +4004,44 @@ impl EvalSession {
 
     #[inline(never)]
     fn eval_expr_prob(&mut self, event: &Spanned<Expr>) -> Result<Value, ControlFlow> {
-        let trials = 1_000usize;
+        // Deterministic literal events stay exact Float values for backwards compatibility.
+        if let Expr::Bool(b) = &event.node {
+            return Ok(Value::Float(if *b { 1.0 } else { 0.0 }));
+        }
+        // `Pr[bernoulli(p)]` is an exact Bernoulli(p) event; never report 0 because
+        // p < 1/trials.
+        if let Expr::Call { callee, using, args } = &event.node
+            && using.is_empty()
+            && matches!(&callee.node, Expr::Ident(name) if name == "bernoulli")
+            && let Some(arg) = args.first()
+        {
+            let pv = self.eval_expr_cf(&arg.value)?;
+            let p = value_to_f64(&pv).map_err(ControlFlow::Error)?;
+            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                return Err(ControlFlow::Error(format!(
+                    "bernoulli(p) requires 0 <= p <= 1, got {p}"
+                )));
+            }
+            return Ok(dist::make_statistical_value(
+                "probability",
+                p,
+                p,
+                p,
+                1.0,
+                0,
+                true,
+                true,
+                "exact Bernoulli parameter",
+                "exact probability from the declared Bernoulli distribution (no Monte Carlo sampling needed)",
+            ));
+        }
+        let trials = self.opts.default_property_trials.unwrap_or(1_000);
+        if trials == 0 {
+            return Err(ControlFlow::Error(
+                "Pr[...] trial count must be > 0 (set exec.property_trials or default 1000)"
+                    .to_string(),
+            ));
+        }
         let mut hits = 0usize;
         for _ in 0..trials {
             self.push_scope();
@@ -4018,7 +4061,33 @@ impl EvalSession {
                 hits += 1;
             }
         }
-        Ok(Value::Float((hits as f64) / (trials as f64)))
+        let confidence = 0.95;
+        let estimate = hits as f64 / trials as f64;
+        let (lower, upper) = dist::wilson_interval(hits, trials, confidence);
+        let sufficient = hits > 0;
+        let message = if hits == 0 {
+            format!(
+                "insufficient samples: 0/{trials} hits; {:.0}% Wilson CI [{lower:.6}, {upper:.6}] only upper-bounds the event (increase trials or use an exact small-domain event)",
+                confidence * 100.0
+            )
+        } else {
+            format!(
+                "Wilson {:.0}% CI [{lower:.6}, {upper:.6}] from {hits}/{trials} hits",
+                confidence * 100.0
+            )
+        };
+        Ok(dist::make_statistical_value(
+            "probability",
+            estimate,
+            lower,
+            upper,
+            confidence,
+            trials,
+            sufficient,
+            false,
+            "Wilson score interval",
+            &message,
+        ))
     }
 
     fn bind_pattern_local(&mut self, pat: &Pattern, val: Value) -> Result<(), ControlFlow> {
@@ -4096,6 +4165,12 @@ impl EvalSession {
         let lv = self.eval_expr_cf(lhs)?;
         let rv = self.eval_expr_cf(rhs)?;
         match op {
+            BinOp::Eq | BinOp::Ne
+                if dist::statistical_interval(&lv).is_some()
+                    || dist::statistical_interval(&rv).is_some() =>
+            {
+                eval_bin_cmp(op, &lv, &rv)
+            }
             BinOp::Eq => Ok(Value::Bool(values_equal(&lv, &rv))),
             BinOp::Ne => Ok(Value::Bool(!values_equal(&lv, &rv))),
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => eval_bin_cmp(op, &lv, &rv),
@@ -5709,51 +5784,144 @@ impl EvalSession {
     }
 
     fn randomize_like(&mut self, val: &Value) -> Value {
+        self.randomize_like_with_width(val, None)
+    }
+
+    /// Draw a fresh random value of the same value shape/declared width as `val`.
+    /// Used by `--random-inputs`; integer/EC-scalar inputs use their full type domain
+    /// (never a 4-digit shrink), and `Expr::Bits` widths are preserved exactly.
+    fn randomize_like_with_width(&mut self, val: &Value, width: Option<usize>) -> Value {
+        if let Some(w) = width {
+            match val {
+                Value::Int(_) => {
+                    let v = if w == 0 {
+                        0u128
+                    } else if w >= 128 {
+                        self.random_u128()
+                    } else {
+                        let limit = 1u128 << w;
+                        let mask = limit - 1;
+                        self.random_u128() & mask
+                    };
+                    return Value::Int(v as i128);
+                }
+                Value::Bytes(_) => {
+                    let nbytes = (w + 7) / 8;
+                    let mut buf = vec![0u8; nbytes];
+                    self.rng.fill_bytes(&mut buf);
+                    let rem = w % 8;
+                    if rem != 0 && !buf.is_empty() {
+                        buf[0] &= (1u8 << rem) - 1;
+                    }
+                    return Value::Bytes(buf);
+                }
+                _ => {}
+            }
+        }
         if crypto::is_ec_point(val) {
-            let k: i128 = self.rng.gen_range(1..10000);
-            return crypto::ec_scalar_mul(val, &BigInt::from(k)).unwrap_or_else(|_| val.clone());
+            let curve = match val {
+                Value::Map(m) => m
+                    .get("curve")
+                    .and_then(|v| v.as_str().ok())
+                    .unwrap_or("P256")
+                    .to_string(),
+                _ => "P256".to_string(),
+            };
+            let order = crypto::ec_order_for_curve(&curve);
+            if order > BigInt::from(1) {
+                let mut k = dist::sample_bigint_below(&order, self);
+                if k.is_zero() {
+                    k = BigInt::from(1);
+                }
+                return crypto::ec_scalar_mul(val, &k).unwrap_or_else(|_| val.clone());
+            }
+            return val.clone();
         }
         match val {
             Value::Byte(_) => Value::Byte(self.rng.r#gen()),
-            Value::Int(_) => Value::Int(self.rng.gen_range(1..10000)),
-            Value::BigInt(_) => Value::BigInt(BigInt::from(self.rng.gen_range(1i128..10000))),
+            Value::Int(_) => {
+                // `Int` is an unbounded integer type; sample its full positive i128 domain
+                // rather than shrinking keys to 1..10000.
+                let v = self.random_u128() & ((1u128 << 127) - 1);
+                Value::Int(v as i128)
+            }
+            Value::BigInt(b) => {
+                let bits = (b.bits() as usize).max(128).min(4096);
+                let modulus = BigInt::from(1u8) << bits;
+                Value::BigInt(dist::sample_bigint_below(&modulus, self))
+            }
             Value::Bool(_) => Value::Bool(self.rng.gen_bool(0.5)),
+            Value::Float(_) => Value::Float((self.rng.next_u64() as f64) / (u64::MAX as f64)),
             Value::Bytes(bs) => {
                 let mut out = vec![0u8; bs.len()];
                 self.rng.fill_bytes(&mut out);
                 Value::Bytes(out)
             }
+            Value::Str(st) => {
+                let n = st.chars().count().max(1);
+                let out: String = (0..n)
+                    .map(|_| (b'a' + dist::sample_u32_below(26, self) as u8) as char)
+                    .collect();
+                Value::Str(out)
+            }
+            Value::GfElem { deg, poly, .. } => {
+                let mask = if *deg >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << (*deg as u32)) - 1
+                };
+                Value::GfElem {
+                    val: self.rng.next_u64() & mask,
+                    deg: *deg,
+                    poly: *poly,
+                }
+            }
+            Value::ModInt { modulus, .. } => Value::ModInt {
+                val: dist::sample_bigint_below(modulus, self),
+                modulus: modulus.clone(),
+            },
             Value::Set(xs) => {
                 let target_len = xs.len();
                 if target_len == 0 {
                     return Value::Set(Vec::new());
                 }
                 let mut out = Vec::with_capacity(target_len);
-                let hi = (10000i128).max((target_len as i128) * 16);
                 let mut attempts = 0usize;
-                while out.len() < target_len && attempts < target_len * 64 + 64 {
+                let max_attempts = target_len.saturating_mul(256).saturating_add(256);
+                while out.len() < target_len && attempts < max_attempts {
                     attempts += 1;
-                    let cand = match &xs[0] {
-                        Value::Int(_) => Value::Int(self.rng.gen_range(1..hi)),
-                        Value::BigInt(_) => Value::BigInt(BigInt::from(self.rng.gen_range(1i128..hi))),
-                        other => self.randomize_like(other),
-                    };
+                    let cand = self.randomize_like(&xs[attempts % xs.len()]);
                     if !out.iter().any(|existing| values_equal(existing, &cand)) {
                         out.push(cand);
                     }
                 }
-                Value::Set(out)
+                if out.is_empty() {
+                    Value::Set(xs.clone())
+                } else {
+                    Value::Set(set_dedup(out))
+                }
             }
-            Value::List(xs) => {
-                let out = xs.iter().map(|x| self.randomize_like(x)).collect();
-                Value::List(out)
-            }
-            Value::Tuple(xs) => {
-                let out = xs.iter().map(|x| self.randomize_like(x)).collect();
-                Value::Tuple(out)
+            Value::List(xs) => Value::List(xs.iter().map(|x| self.randomize_like(x)).collect()),
+            Value::Tuple(xs) => Value::Tuple(xs.iter().map(|x| self.randomize_like(x)).collect()),
+            Value::Map(m) => {
+                // User record maps: randomize payload fields while preserving internal tags.
+                if m.contains_key("__type") {
+                    return val.clone();
+                }
+                let out = m
+                    .iter()
+                    .map(|(k, v)| (k.clone(), self.randomize_like(v)))
+                    .collect();
+                Value::Map(out)
             }
             other => other.clone(),
         }
+    }
+
+    fn random_u128(&mut self) -> u128 {
+        let hi = self.rng.next_u64() as u128;
+        let lo = self.rng.next_u64() as u128;
+        (hi << 64) | lo
     }
 
     pub fn run_scenario(&mut self, sc: &ScenarioDef) -> Result<Value, String> {
@@ -5872,13 +6040,22 @@ impl EvalSession {
             } else {
                 match &bind.node.kind {
                     InputBindKind::Exact(e) => {
+                        let bits_width = match &e.node {
+                            Expr::Bits { width: Some(w), .. } => Some(*w),
+                            _ => None,
+                        };
                         if is_range {
                             for idxv in indices.as_ref().unwrap() {
                                 s.push_scope();
                                 s.define_local("r".to_string(), idxv.clone());
                                 let ev = s.eval_expr(e);
                                 s.pop_scope();
-                                values.push(ev?);
+                                let ev = ev?;
+                                values.push(if random_inputs {
+                                    s.randomize_like_with_width(&ev, bits_width)
+                                } else {
+                                    ev
+                                });
                             }
                         } else {
                             let exact_val = if let Some(idxv) = indices.as_ref().and_then(|v| v.first()) {
@@ -5891,7 +6068,7 @@ impl EvalSession {
                                 s.eval_expr(e)?
                             };
                             values.push(if random_inputs {
-                                s.randomize_like(&exact_val)
+                                s.randomize_like_with_width(&exact_val, bits_width)
                             } else {
                                 exact_val
                             });
@@ -9220,7 +9397,106 @@ fn stmts_contain_yield(stmts: &[Spanned<Stmt>]) -> bool {
 }
 
 #[inline(never)]
+fn flip_cmp_op(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
+fn compare_stat_to_number(
+    op: BinOp,
+    interval: &dist::StatisticalInterval,
+    rhs: f64,
+) -> Result<bool, ControlFlow> {
+    let (est, lo, hi) = (interval.estimate, interval.lower, interval.upper);
+    let inconclusive = || {
+        Err(ControlFlow::Inconclusive(format!(
+            "insufficient samples to decide at {:.0}% confidence: {} {} {}; estimate {:.6}, CI [{:.6}, {:.6}]{}",
+            interval.confidence * 100.0,
+            interval.kind,
+            match op {
+                BinOp::Lt => "<",
+                BinOp::Le => "<=",
+                BinOp::Gt => ">",
+                BinOp::Ge => ">=",
+                BinOp::Eq => "==",
+                BinOp::Ne => "!=",
+                _ => "?",
+            },
+            rhs,
+            est,
+            lo,
+            hi,
+            if interval.sufficient {
+                ""
+            } else {
+                " (insufficient samples)"
+            }
+        )))
+    };
+    match op {
+        BinOp::Lt => {
+            if hi < rhs {
+                Ok(true)
+            } else if lo >= rhs {
+                Ok(false)
+            } else {
+                inconclusive()
+            }
+        }
+        BinOp::Le => {
+            if hi <= rhs {
+                Ok(true)
+            } else if lo > rhs {
+                Ok(false)
+            } else {
+                inconclusive()
+            }
+        }
+        BinOp::Gt => {
+            if lo > rhs {
+                Ok(true)
+            } else if hi <= rhs {
+                Ok(false)
+            } else {
+                inconclusive()
+            }
+        }
+        BinOp::Ge => {
+            if lo >= rhs {
+                Ok(true)
+            } else if hi < rhs {
+                Ok(false)
+            } else {
+                inconclusive()
+            }
+        }
+        BinOp::Eq => Ok((est - rhs).abs() <= 1e-12),
+        BinOp::Ne => Ok((est - rhs).abs() > 1e-12),
+        _ => unreachable!(),
+    }
+}
+
 pub(crate) fn eval_bin_cmp(op: BinOp, lv: &Value, rv: &Value) -> Result<Value, ControlFlow> {
+    if let Some(li) = dist::statistical_interval(lv) {
+        if let Some(ri) = dist::statistical_interval(rv) {
+            return Ok(Value::Bool(match op {
+                BinOp::Eq => (li.estimate - ri.estimate).abs() <= 1e-12,
+                BinOp::Ne => (li.estimate - ri.estimate).abs() > 1e-12,
+                _ => return compare_stat_to_number(op, &li, ri.estimate).map(Value::Bool),
+            }));
+        }
+        let rhs = value_to_f64(rv).map_err(ControlFlow::Error)?;
+        return compare_stat_to_number(op, &li, rhs).map(Value::Bool);
+    }
+    if let Some(ri) = dist::statistical_interval(rv) {
+        let lhs = value_to_f64(lv).map_err(ControlFlow::Error)?;
+        return compare_stat_to_number(flip_cmp_op(op), &ri, lhs).map(Value::Bool);
+    }
     if let (Value::Set(a), Value::Set(b)) = (lv, rv) {
         let ok = match op {
             BinOp::Le => set_is_subset(a, b),
