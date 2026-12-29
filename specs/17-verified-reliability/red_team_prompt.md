@@ -28,9 +28,44 @@ A forged-certificate generator is in
 `specs/16-soundness-remediation/tools/forge/`.
 
 ## Ground rules
-- The repository is read-only. Put scratch files in `$TMPDIR/po-redteam/`
-  (or a gitignored `.scratch/redteam/`). Use repository-relative paths in
-  everything you write.
+- The repository is read-only, with ONE exception: you write your findings
+  file to
+  `specs/17-verified-reliability/red_team/<LLM_MODELNAME>_Findings_<PHASE>.md`.
+  Replace `<LLM_MODELNAME>` with your model/family name, sanitized to
+  letters/digits/underscores (for example `Gemini_Carbon`), and `<PHASE>`
+  with the phase or gate label given to you (for example `PhaseE`,
+  `G-W1`, `G-W5`, `G-END`). Do not edit any other file, commit or push.
+  Put scratch files in `$TMPDIR/po-redteam/` (or a gitignored
+  `.scratch/redteam/`). Use repository-relative paths in everything you
+  write.
+- Multiple models may red-team the same phase. Keep each model's findings
+  file self-contained; the orchestrator reads all of them separately.
+
+## Two-phase red team: black-box, then glass-box
+
+Run both phases and label every win with the phase that found it.
+
+1. **Phase 1 — Black-box.** Start without reading compiler/checker/kernel
+   implementation source. Treat ProofOven through its CLI, language
+   surface, docs, examples and observable outputs. Probe it blindly:
+   adversarial `.oven` programs, malformed/edge inputs, renamed constructs,
+   protocol/function/value questions, random/fuzzed cases, known literature
+   flaws, and comparisons with how other tools behave. Record what held up
+   as well as wins. Complete a black-box pass before opening the
+   implementation.
+2. **Phase 2 — Glass-box.** After the black-box pass, read the
+   implementation source intentionally and use it to design attacks:
+   parser/typechecker edge cases, coercions and type erasure, fail-open
+   branches, swallowed errors, hardcoded defaults, canned witnesses,
+   unchecked/self-asserted evidence, name-based decisions, certificate
+   validation gaps, solver/estimator assumptions, docs/code mismatches, and
+   dead or placeholder code. Every glass-box win still needs a minimal
+   reproducible `.oven` case, exact command/output and independent ground
+   truth — code reading alone is not a win.
+
+You may return to black-box probing with hypotheses learned in glass-box,
+but preserve the phase label and ordering in your report so the orchestrator
+can tell blind discoveries from implementation-guided ones.
 - A result counts only if you ran it yourself and quote the real output.
   Rebuild before testing.
 - A win must be unambiguous. The program must really be insecure (or really
@@ -137,12 +172,22 @@ A forged-certificate generator is in
   - properties about events that never occur;
   - engines that aren't installed.
 
-## Output (your final message)
-1. **Scoreboard.** Wins by category (1–7), plus the attempts that failed.
-   Failed attempts matter: they show what held up.
+## Output
+
+Write your complete findings to
+`specs/17-verified-reliability/red_team/<LLM_MODELNAME>_Findings_<PHASE>.md`
+(using the phase/gate label you were given). Use the same structure as your
+final message below. That file is the durable artifact the orchestrator
+reads across models; your final message must also include the scoreboard and
+the path.
+
+1. **Scoreboard.** Wins by category (1–7), split by `black-box` and
+   `glass-box` phases, plus the attempts that failed. Failed attempts
+   matter: they show what held up.
 2. **Each win**, with:
-   - its ID (`RT-<category>-<n>`), category, and severity (CRITICAL if a
-     security verdict or certificate is wrong);
+   - its ID (`RT-<category>-<n>`), category, phase
+     (`black-box` or `glass-box`), and severity (CRITICAL if a security
+     verdict or certificate is wrong);
    - the technique used;
    - the full `.oven` source, or a path under your scratch directory;
    - the exact command and its real output;
@@ -154,7 +199,11 @@ A forged-certificate generator is in
 3. **Defences that held.** The techniques you tried that ProofOven handled
    correctly, each with one representative command and its output.
 4. **Limits.** What you didn't try, and why.
-5. **Provenance.** The commit hash you attacked, and the model you are.
+5. **Phase coverage.** What was completed in the black-box pass before
+   opening source, and what the glass-box pass targeted.
+6. **Provenance.** The commit hash you attacked, and the model you are.
+
+Findings file: `specs/17-verified-reliability/red_team/<LLM_MODELNAME>_Findings_<PHASE>.md`
 
 Be adversarial, but stay honest. Don't claim a win you can't reproduce. If a
 "win" turns out to be correct behaviour under the language's semantics,

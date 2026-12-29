@@ -56,10 +56,20 @@ subfolders:
 - `oracles/`
 - `engines/`
 - `corpus/`
+- `auditor/` (external auditor findings files,
+  `<LLM_MODELNAME>_Findings_<PHASE>.md`)
+- `red_team/` (external red-team findings files,
+  `<LLM_MODELNAME>_Findings_<PHASE>.md`)
 - `reports/`
 
 Scratch work goes in `$TMPDIR/proofoven-*` or in a gitignored `.scratch/`
-at the repository root.
+at the repository root. Create `auditor/` and `red_team/` before the first
+external gate so reviewers can write their single findings file there.
+
+Multiple models may review the same phase. Every model writes its own
+self-contained findings file; never overwrite or merge away another
+model's file. The orchestrator reads all of them and preserves per-model
+attribution in the gate report and finding fixtures.
 
 ==============================================================================
 ## 1. The reliability contract (what every output must satisfy)
@@ -972,13 +982,28 @@ of the following:
 - a translation that changes meaning;
 - a wrongly mapped engine status.
 
+Red-team rounds are phased:
+1. **Black-box first:** probe CLI, language surface, docs, examples and
+   observable outputs without reading implementation source.
+2. **Glass-box second:** after the black-box pass, read the implementation
+   and deliberately construct breaks from the code (parser/typechecker edge
+   cases, fail-open paths, swallowed errors, self-asserted evidence,
+   hardcoded/default logic, certificate/solver/lattice gaps, docs/code
+   drift).
+
+Each red-team model writes its full findings to
+`specs/17-verified-reliability/red_team/<LLM_MODELNAME>_Findings_<PHASE>.md`,
+labelling every win `black-box` or `glass-box`. The orchestrator reads all
+model files.
+
 Methods include:
 - renaming, aliasing, wrappers and dead code;
 - implementations that special-case likely probe inputs;
 - parameter omission and budget exhaustion;
 - forged or mutated certificates, and malformed inputs;
 - flawed proofs taken from the literature;
-- models that target known engine weak spots.
+- models that target known engine weak spots;
+- randomized feature/value/protocol questions and experiments.
 
 Every success becomes a fixture and a corpus case, and reopens the wave. A
 wave closes only after a full red-team round finds nothing new.
@@ -1008,9 +1033,12 @@ At each gate:
    Do not include implementer notes or reasoning; the reviewers must stay
    independent.
 3. Tell the user the gate is ready. Give the commit hash, the report path,
-   and which prompts to run, with the focus for each:
-   - `specs/17-verified-reliability/audit_prompt.md`;
-   - `specs/17-verified-reliability/red_team_prompt.md`, or both.
+   the phase/gate label to use in findings filenames, the findings
+   directories, and which prompts to run, with the focus for each:
+   - `specs/17-verified-reliability/audit_prompt.md` (writes
+     `auditor/<LLM_MODELNAME>_Findings_<PHASE>.md`);
+   - `specs/17-verified-reliability/red_team_prompt.md` (writes
+     `red_team/<LLM_MODELNAME>_Findings_<PHASE>.md`), or both.
 
    Suggested:
    - G-A: the audit prompt.
@@ -1018,19 +1046,29 @@ At each gate:
    - G-W5: the red-team prompt, focused on translation, result mapping and
      vacuity.
    - G-END: both prompts.
+
+   Multiple models may be asked to run each prompt. Tell the user to keep
+   every model's findings file separate.
 4. Wait. While waiting, you may only do read-only work, or work in areas
    the gate doesn't cover, and only if the user allows it.
 
 When the user returns review results:
-1. Reproduce every reported finding on a fresh build of the gate commit.
+1. Read every `specs/17-verified-reliability/auditor/*_Findings_<PHASE>.md`
+   and `specs/17-verified-reliability/red_team/*_Findings_<PHASE>.md` file
+   for the gate (and any paths the user gives). Treat these MD files as the
+   raw multi-model evidence; do not rewrite or delete them.
+2. Reproduce every reported finding on a fresh build of the gate commit.
    Record each one as confirmed, not reproducible (with evidence), or
-   duplicate.
-2. Merge the confirmed findings into a single list, noting which models
-   found each one. Add each as a fixture plus a manifest row.
-3. Treat each confirmed finding as a red-team success that reopens the
+   duplicate, preserving which model(s) and phase (`black-box`/`glass-box`
+   for red team) reported it.
+3. Merge the confirmed findings into a single list, noting which models
+   found each one and any model disagreement. Record the consolidated
+   mapping in `reports/gate-<ID>.md` (reference each source findings file).
+   Add each confirmed finding as a fixture plus a manifest row.
+4. Treat each confirmed finding as a red-team success that reopens the
    affected wave. Never argue a finding away without a reproduced
    counter-demonstration.
-4. Propose a plan to address the findings, and ask whether to proceed.
+5. Propose a plan to address the findings, and ask whether to proceed.
 
 Move past a gate only with the user's explicit approval, and only when no
 confirmed CRITICAL finding from that gate remains open. The one exception:
@@ -1094,10 +1132,15 @@ the user explicitly accepts the risk in writing.
   - the repository context (§3);
   - its exact scope;
   - the known findings, so it reports only new ones.
-- Exploration and audit agents are read-only. Write agents get one worktree
-  each, with non-overlapping scopes.
+- Exploration and audit agents are read-only except that an external
+  auditor/red-teamer may write its single findings file
+  (`auditor/` or `red_team/` under this spec folder). Internal write agents
+  get one worktree each, with non-overlapping scopes.
 - Output contracts:
-  - findings: the §6 format;
+  - findings: the §6 format, written to the model's
+    `auditor/<LLM_MODELNAME>_Findings_<PHASE>.md` or
+    `red_team/<LLM_MODELNAME>_Findings_<PHASE>.md` file for external
+    audits/red teams;
   - fixes: the §7.2 evidence format;
   - corpus cases: the §8 sidecar format;
   - literature notes: the §4 A3 format, with verifiable references;

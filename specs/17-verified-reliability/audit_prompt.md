@@ -23,8 +23,17 @@ professional cryptographers. Its main commands:
 - `verify-cert`: checks proof certificates.
 
 ## Ground rules
-- The repository is read-only for you. Don't edit, commit or push. Put all
-  scratch files in `$TMPDIR/po-audit/`, or in a gitignored `.scratch/audit/`.
+- The repository is read-only for you, with ONE exception: you write your
+  findings file to
+  `specs/17-verified-reliability/auditor/<LLM_MODELNAME>_Findings_<PHASE>.md`.
+  Replace `<LLM_MODELNAME>` with your model/family name, sanitized to
+  letters/digits/underscores (for example `Gemini_Carbon`), and `<PHASE>`
+  with the phase or gate label given to you (for example `PhaseA`, `G-A`,
+  `G-W1`, `G-W5`, `G-END`). Do not edit any other file, commit or push.
+  Put all scratch files in `$TMPDIR/po-audit/`, or in a gitignored
+  `.scratch/audit/`.
+- Multiple models may audit the same phase. Keep each model's findings file
+  self-contained; the orchestrator reads all of them separately.
 - Use repository-relative paths in everything you write.
 - Build with
   `cargo build --release --manifest-path compiler/Cargo.toml -p proofoven-cli`.
@@ -45,10 +54,34 @@ professional cryptographers. Its main commands:
   Report a known issue again only if it has changed: fixed incorrectly,
   regressed, or broader than documented. Say which.
 
+## Your role
+
+Act as an **applied cryptographer** who has used other cryptography
+verification and analysis tools before (for example EasyCrypt, CryptoVerif,
+Tamarin, ProVerif, Cryptol, SAW, Lean, Z3/SMT solvers, or lattice-estimator)
+and now wants to audit ProofOven. Judge it on:
+
+- **feature-set** — is the advertised cryptography expressible and usable?
+  What is missing, half-wired, or only in the docs?
+- **correctness and soundness** — do the semantics, proofs, checks,
+  estimators, attacks and certificates actually mean what they claim?
+- **clarity and ergonomics** — are syntax, errors, diagnostics, warnings,
+  verdicts and documentation clear and consistent with actual behaviour?
+- **comparison with expectations** — where a cryptographer coming from
+  another tool would expect a feature, syntax, guarantee or failure mode,
+  does ProofOven provide an honest equivalent or clearly say it does not?
+
+Report both bugs and misleading gaps/claims. Distinguish a cleanly rejected
+or documented limitation (`UNSUPPORTED`, `DRIFT`, missing feature) from a
+silent, wrong or deceptive result.
+
 ## Where to look
 Map these areas first, then audit them. The crates are under
 `compiler/crates/`, the Lean code under `lean/`. Prioritise anything that
-can change a security verdict.
+can change a security verdict, but do not limit the audit to this list.
+All 14 workspace crates are in scope: `proofoven-syntax`, `-ir`, `-eval`,
+`-prover`, `-certcheck`, `-cryptanalysis`, `-estimators`, `-lattice`,
+`-rewrite`, `-solver`, `-lean-bridge`, `-latex`, `-wasm`, `-cli`.
 
 1. **Proof checking and certificates** (`proofoven-prover`, `-certcheck`,
    `-rewrite`, `-lean-bridge`, `lean/`):
@@ -80,27 +113,60 @@ can change a security verdict.
    - default presets;
    - overrides;
    - the bound arithmetic.
-5. **Attacks and detectors** (`proofoven-cryptanalysis`):
+5. **Lattice algorithms and sampling** (`proofoven-lattice`, beyond its use
+   by the estimator):
+   - LLL/BKZ reduction and transforms, HNF, SVP/CVP enumeration, and q-ary /
+     NTRU / HNP builders;
+   - Klein/GPV/centered-binomial/discrete-Gaussian sampling bias, rejection,
+     and parameter handling;
+   - budget caps, timeout/fail-open behaviour, and numerical/type overflow;
+   - whether lattice-based attacks, estimates and scheme tests use the
+     lattice crate correctly.
+6. **Attacks and detectors** (`proofoven-cryptanalysis`):
    - name-based decisions;
    - fixed probe inputs;
    - canned witnesses;
    - advantages that are asserted rather than measured;
    - budgets that fail open;
    - wrong access-model claims.
-6. **Static checks and the registry** (`proofoven-ir`: schemes, primitives,
+7. **Static checks and the registry** (`proofoven-ir`: schemes, primitives,
    typecheck, resolve):
    - broken-primitive detection;
    - randomness and determinism detection;
    - criticality decisions;
-   - catalog metadata versus the runtime.
-7. **Evaluator and stdlib** (`proofoven-eval`):
+   - catalog metadata versus the runtime;
+   - assumption/notion resolution and shadowing.
+8. **Evaluator and stdlib** (`proofoven-eval`):
    - sampling bias and RNG seeding;
    - the semantics of probability, `Pr` and `tvd`;
    - operators such as `~=`, `realizes` and `indiff`;
+   - algebra: fields `GF(2^n)`, rings `Z(n)`, matrices, polynomials,
+     groups, pairings, conversions and coercion;
    - hardcoded defaults;
    - primitives versus known-answer tests (NIST, RFCs, Wycheproof).
-8. **Docs drift**: `docs/guide/`, `website/` and the CLI help, compared with
-   actual behaviour.
+9. **Syntax, lexer/parser and lowering** (`proofoven-syntax` through IR):
+   - tokenization and literal parsing, precedence/binding, contextual
+     keywords, spans and diagnostics;
+   - parse divergence: constructs accepted with wrong semantics, silently
+     dropped clauses, duplicate declarations, malformed syntax accepted;
+   - lowering from CST/AST to typed IR, alpha-renaming and desugaring;
+   - round-trip/formatter and playground syntax parity.
+10. **Solvers** (`proofoven-solver`):
+    - CDCL/SAT correctness, UNSAT claims without checked LRAT, model
+      validation, LRAT checker soundness and limits;
+    - QF_BV bit-blasting, QF_FF/field arithmetic, QF_LRA/UF_LIA, bundled
+      `CaDiCaL`/`HiGHS` adapters and version/options handling;
+    - timeout, budget, unknown/timeout mapped to a definite result, and
+      proof-carrying vs trusted-answer paths;
+    - how each solver result becomes a verdict or ZK/trail/cryptanalysis
+      witness.
+11. **Auxiliary surfaces and docs drift**:
+    - `proofoven-latex` and `proofoven-wasm`: whether they faithfully mirror
+      the core semantics/output and cannot silently change verdicts or
+      reported bounds;
+    - `docs/guide/`, `docs/stdlib/`, `website/` and the CLI help, compared
+      with actual behaviour (features advertised but unimplemented,
+      different error conditions, stale guarantees).
 
 ## What counts as a finding (classes)
 - **SOUND-FP**: a false "secure", "verified", "PROOFED", "PROVED" or "MEETS
@@ -130,6 +196,33 @@ Severity:
 - **MED**: wrong, but contained.
 - **LOW**: cosmetic.
 
+## Subagents and randomized exploration
+
+- You may use **at most 3 exploration subagents** (read-only). Use them for
+  parallel coverage: different crates/areas, family searches, or independent
+  hypothesis testing. Keep ownership clear and reconcile their findings
+  yourself.
+- Use subagents for **randomized question-and-test exploration**, not only
+  systematic source sweeps. Ask specific questions about protocols,
+  functions, primitives, syntax and values, search the code and/or run
+  small experiments to answer them. Examples:
+  - "Does cryptography feature X exist here, and if so how is it wired?"
+  - "Can I do X in a protocol/function/scheme, and what happens when I try?"
+  - "What happens if I use this value, width, modulus, nonce, key, field or
+    parameter here?"
+  - "What does another tool let me express here that ProofOven does not?"
+  - "Is this error honest, or does it silently do something else?"
+  - "What happens on zero, one, maximum width, prime/composite modulus,
+    wrong-order group element, singular matrix, overflow or malformed input?"
+- Let subagents vary parameters and inputs randomly or semi-randomly, run
+  evaluations, and read the relevant implementation to explain the result.
+  Record the question, the experiment, and the observed answer. Interesting
+  or surprising answers must be turned into a normal finding with a minimal
+  reproducible `.oven` repro, control and ground truth; negative results and
+  clean boundaries are useful coverage evidence too.
+- Do not report speculation from a question alone. Verify it against actual
+  commands/output before listing it as a finding.
+
 ## Method
 - For each suspected bug, write the smallest `.oven` program that shows it.
   Make it unambiguous: pin bit widths, moduli and inputs, so that no
@@ -145,7 +238,15 @@ Severity:
   - a reference tool (Tamarin, ProVerif, EasyCrypt, CryptoVerif,
     lattice-estimator), if one is installed.
 
-## Output (your final message)
+## Output
+
+Write your complete audit report to
+`specs/17-verified-reliability/auditor/<LLM_MODELNAME>_Findings_<PHASE>.md`
+(using the phase/gate label you were given). Use the same structure as your
+final message below. That file is the durable artifact the orchestrator
+reads across models; your final message must also include the summary and
+the path.
+
 1. **A summary table**: ID, class, severity, a one-line description, and
    `confirmed` or `(read-only)`.
 2. **Each finding**, with:
@@ -163,7 +264,11 @@ Severity:
    hypotheses you tested that turned out not to be bugs, with their
    evidence.
 4. **Anything you could not verify**, and why.
-5. **The commit hash you audited**, and the model you are.
+5. **Randomized exploration log**: questions asked, experiments run, and
+   notable clean/negative answers.
+6. **The commit hash you audited**, and the model you are.
+
+Findings file: `specs/17-verified-reliability/auditor/<LLM_MODELNAME>_Findings_<PHASE>.md`
 
 Don't pad. A short list of solid, reproduced findings is better than a long
 list of speculation.

@@ -17,9 +17,9 @@ agreement.
 
 | File | Give it to | Purpose |
 |---|---|---|
-| [`orchestrator_prompt.md`](orchestrator_prompt.md) | The orchestrator model (planned: Gemini Neon High, with Gemini Carbon checkpoints) | Runs the whole program: exploration, planning, oracles, corpus, implementation waves, red team, cleanup. Stops at the approval gate and at every external review gate. |
-| [`audit_prompt.md`](audit_prompt.md) | Independent models (e.g. Gemini Carbon, Claude, DeepSeek) | Read-only soundness audit. Produces reproduced findings. |
-| [`red_team_prompt.md`](red_team_prompt.md) | Independent models (e.g. Gemini Carbon, Claude, DeepSeek) | Adversarial attempts to make ProofOven give a wrong or deceptive answer. |
+| [`orchestrator_prompt.md`](orchestrator_prompt.md) | The orchestrator model (planned: Gemini Neon High, with Gemini Carbon checkpoints) | Runs the whole program: exploration, planning, oracles, corpus, implementation waves, red team, cleanup. Stops at the approval gate and at every external review gate. Reads multi-model findings from `auditor/` and `red_team/`. |
+| [`audit_prompt.md`](audit_prompt.md) | Independent models (e.g. Gemini Carbon, Claude, DeepSeek) | Applied-cryptographer audit of feature-set, correctness, soundness and clarity. Up to 3 exploration subagents, randomized question/testing exploration, full 14-crate coverage incl. syntax/solver/lattice/docs drift. Writes `auditor/<LLM_MODELNAME>_Findings_<PHASE>.md`. |
+| [`red_team_prompt.md`](red_team_prompt.md) | Independent models (e.g. Gemini Carbon, Claude, DeepSeek) | Adversarial attempts to make ProofOven give a wrong or deceptive answer. Two phases: black-box first, then glass-box using implementation knowledge. Writes `red_team/<LLM_MODELNAME>_Findings_<PHASE>.md`. |
 
 ## Suggested model roles
 
@@ -65,4 +65,10 @@ At each gate:
     oracles/       oracle implementations and their validation
     engines/       engine adapters' specs and test harnesses
     corpus/        labelled test corpus (.oven + .expect.toml) and run.py
+    auditor/       external auditor findings: <LLM_MODELNAME>_Findings_<PHASE>.md
+    red_team/      external red-team findings: <LLM_MODELNAME>_Findings_<PHASE>.md
     reports/       gate reports, engine reports, verdict changes, final report
+
+Multiple models may run the audit or red-team prompts at the same gate; each
+writes its own findings file and the orchestrator reads and reconciles all
+of them into the gate report.
