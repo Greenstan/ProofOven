@@ -112,3 +112,103 @@ functionality F:
         "valid functionality leakage should pass: {ds:?}"
     );
 }
+
+#[test]
+fn pro23_reactive_state_mismatch_vs_bookkeeping_not_flagged() {
+    // Positive: reactive read-after-write state across two handler activations,
+    // and the realizing protocol has no persistent state at all.
+    let reactive = r#"
+level L2
+functionality F:
+  parties: A, B
+  state: last = 0
+  on input(A, Put(x)):
+    last = x
+  on input(A, Get):
+    deliver(B, Res(last))
+protocol P
+  realizes F
+  threat ptt (1-of-2, PPT)
+:
+  round 1:
+    A -> B: 1
+"#;
+    let ast = parse(reactive).unwrap();
+    let diags = lower_and_check(ast).diagnostics;
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == "E_ADEQ_STATE_MISMATCH" && d.message.contains("last")),
+        "reactive functionality state without protocol persistent state must be flagged: {diags:?}"
+    );
+
+    // Negative: a01-style write-only bookkeeping state is never flagged.
+    let write_only = r#"
+level L2
+functionality F:
+  parties: Sender, Receiver
+  state: delivered_len = 0
+  on input(Sender, Send(msg)):
+    delivered_len = len(msg)
+    deliver(Receiver, Recv(msg))
+protocol P
+  realizes F
+  threat unbounded passive
+:
+  round 1:
+    Sender -> Receiver: 1
+"#;
+    let ds = diag_codes(write_only);
+    assert!(
+        !ds.iter().any(|c| c == "E_ADEQ_STATE_MISMATCH"),
+        "write-only functionality state must not be flagged: {ds:?}"
+    );
+
+    // Negative: single-activation functionality (write and read in the same handler).
+    let one_shot = r#"
+level L2
+functionality F:
+  parties: A, B
+  state: key = 0
+  on input(A, Encaps):
+    key <-$ Bits(256)
+    deliver(A, Key(key))
+    deliver(B, Key(key))
+protocol P
+  realizes F
+  threat ptt (1-of-2, PPT)
+:
+  round 1:
+    A -> B: 1
+"#;
+    let ds = diag_codes(one_shot);
+    assert!(
+        !ds.iter().any(|c| c == "E_ADEQ_STATE_MISMATCH"),
+        "single-activation state must not be flagged: {ds:?}"
+    );
+
+    // Negative: reactive functionality but protocol has persistent session-local state.
+    let has_protocol_state = r#"
+level L2
+functionality F:
+  parties: A, B
+  state: last = 0
+  on input(A, Put(x)):
+    last = x
+  on input(A, Get):
+    deliver(B, Res(last))
+protocol P
+  realizes F
+  threat ptt (1-of-2, PPT)
+:
+  state: local_last = 0
+  round 1:
+    A -> B: 1
+"#;
+    let ds = diag_codes(has_protocol_state);
+    assert!(
+        !ds.iter().any(|c| c == "E_ADEQ_STATE_MISMATCH"),
+        "protocol with persistent state must not be flagged: {ds:?}"
+    );
+}
+

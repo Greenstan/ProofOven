@@ -146,6 +146,15 @@ pub fn parse_input_overrides(items: &[String]) -> Result<BTreeMap<String, String
     Ok(map)
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static VM_STRICT_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+/// Set by the global CLI `--vm-strict` flag before command dispatch.
+pub fn set_vm_strict_override(enabled: bool) {
+    VM_STRICT_OVERRIDE.store(enabled, Ordering::Relaxed);
+}
+
 pub fn build_eval_options(
     seed: Option<&str>,
     device: &str,
@@ -170,6 +179,7 @@ pub fn build_eval_options(
     }
     opts.device = normalize_device(device)?;
     opts.using_overrides = parse_using_overrides(using)?;
+    opts.vm_strict = VM_STRICT_OVERRIDE.load(Ordering::Relaxed);
     Ok(opts)
 }
 

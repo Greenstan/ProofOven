@@ -201,10 +201,11 @@ protocol PSI_CA_NoReplay:
     assert!(w.summary.contains("static AST falsification heuristic"));
     assert_eq!(w.attack_class, "Replay");
     assert!(!has_code(&report, "E_PROOF_SIM_FAIL"));
+    assert!(!has_code(&report, "E_ZK_WITNESS_MISSING"));
 }
 
 #[test]
-fn missing_zkp_vfy_psica_draft_emits_proof_sim_fail_burnt() {
+fn missing_zkp_vfy_psica_draft_emits_zk_witness_missing_burnt() {
     let src = r#"
 protocol PSI_CA_MissingZkp:
   state: last_round = 0, acc = 0
@@ -218,7 +219,8 @@ protocol PSI_CA_MissingZkp:
 "#;
     let report = compile_l1(src);
     assert_eq!(report.verdict, OvenVerdict::Burnt);
-    assert!(has_code(&report, "E_PROOF_SIM_FAIL"));
+    assert!(has_code(&report, "E_ZK_WITNESS_MISSING"));
+    assert!(!has_code(&report, "E_PROOF_SIM_FAIL"));
     assert!(!has_code(&report, "E_PROTO_REPLAY_FOUND"));
     let w = report
         .witnesses

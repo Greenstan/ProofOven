@@ -115,6 +115,14 @@ pub struct ScenarioDef {
     pub parties: Vec<String>,
     pub steps: Vec<Spanned<Stmt>>,
     pub expects: Vec<Spanned<Expr>>,
+    pub attacks: Vec<Spanned<proofoven_syntax::AttackBlock>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttackMessage {
+    pub from: String,
+    pub to: String,
+    pub value: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -485,6 +493,12 @@ pub struct EvalSession {
     /// `(party, round)` and `(party:label, round)`.
     pub coin_pins: BTreeMap<(String, u64), VecDeque<Value>>,
     pub current_sample_label: Option<String>,
+    /// Scenario attack blocks active during `run_scenario` execution.
+    pub active_attacks: Vec<Spanned<proofoven_syntax::AttackBlock>>,
+    /// Injected messages scheduled for delivery at a future protocol round.
+    pub pending_attack_deliveries: BTreeMap<u64, Vec<AttackMessage>>,
+    /// Functions for which an explicit VM->tree-walker fallback trace was emitted.
+    vm_fallback_reported: BTreeSet<String>,
     pub active_yields: Option<Vec<Value>>,
     /// When property testing / shrinking, overrides `<-$` samples in order.
     pub sample_log: Option<Vec<Value>>,
@@ -566,6 +580,9 @@ impl EvalSession {
             current_party: None,
             coin_pins: BTreeMap::new(),
             current_sample_label: None,
+            active_attacks: Vec::new(),
+            pending_attack_deliveries: BTreeMap::new(),
+            vm_fallback_reported: BTreeSet::new(),
             active_yields: None,
             sample_log: None,
             sample_replay: None,
@@ -672,6 +689,9 @@ impl EvalSession {
         cloned.vm_dirty = self.vm_dirty;
         cloned.coin_pins = self.coin_pins.clone();
         cloned.current_sample_label = self.current_sample_label.clone();
+        cloned.active_attacks = self.active_attacks.clone();
+        cloned.pending_attack_deliveries = self.pending_attack_deliveries.clone();
+        cloned.vm_fallback_reported = self.vm_fallback_reported.clone();
         cloned
     }
 
@@ -697,6 +717,9 @@ impl EvalSession {
         self.zk_tx_states.clear();
         self.coin_pins.clear();
         self.current_sample_label = None;
+        self.active_attacks.clear();
+        self.pending_attack_deliveries.clear();
+        self.vm_fallback_reported.clear();
         self.active_yields = None;
         self.active_func_leakage = None;
         self.active_func_delivered = None;
@@ -2495,6 +2518,7 @@ impl EvalSession {
                 seed,
                 inputs,
                 parties,
+                attacks,
                 steps,
                 expects,
                 ..
@@ -2521,6 +2545,7 @@ impl EvalSession {
                     parties: parties.clone(),
                     steps: rw_steps,
                     expects: rw_expects,
+                    attacks: attacks.clone(),
                 });
                 Ok(Value::Unit)
             }
@@ -3313,18 +3338,7 @@ impl EvalSession {
     fn eval_stmt_send(&mut self, msg: &Spanned<Expr>, to: &str) -> Result<Value, ControlFlow> {
         let v = self.eval_expr_cf(msg)?;
         let from = self.current_party.clone().unwrap_or_else(|| "?".to_string());
-        self.push_channel_msg(&from, to, v.clone());
-        let from_pv = self
-            .party_views
-            .entry(from.clone())
-            .or_insert_with(|| PartyView::new(from.clone()));
-        from_pv.sent.push((self.current_round, to.to_string(), v.to_display_string()));
-        let to_pv = self
-            .party_views
-            .entry(to.to_string())
-            .or_insert_with(|| PartyView::new(to));
-        to_pv.received.push((self.current_round, from.clone(), v.to_display_string()));
-        self.record_trace("send", format!("{from} -> {to}: {v}"));
+        self.intercept_and_deliver_message("msg", &from, to, v.clone())?;
         Ok(v)
     }
 
@@ -4989,6 +5003,21 @@ impl EvalSession {
                     if is_compiled {
                         return crate::vm::exec_vm(self, fn_id, pos_args);
                     }
+                    if self.fns.contains_key(name) {
+                        if self.opts.vm_strict {
+                            return Err(format!(
+                                "VM strict mode: function '{name}' cannot be compiled to VM bytecode (unsupported construct or closure/default environment); tree-walker fallback is disabled"
+                            ));
+                        }
+                        if self.vm_fallback_reported.insert(name.to_string()) {
+                            self.record_trace(
+                                "vm_fallback",
+                                format!(
+                                    "function '{name}' fell back to AST tree-walker (VM bytecode compiler does not support its constructs)"
+                                ),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -5508,6 +5537,7 @@ impl EvalSession {
                 ProtoStmt::ManualRound { round_num, body } => {
                     self.current_round = *round_num;
                     self.record_trace("round", format!("round {round_num}"));
+                    self.deliver_pending_attack_deliveries()?;
                     self.exec_proto_stmts(body, round_arrays, party_outputs)?;
                 }
                 ProtoStmt::LoopRound { var, range, body } => {
@@ -5533,6 +5563,7 @@ impl EvalSession {
                             }
                         }
                         self.record_trace("round", format!("round {var}={rnum}"));
+                        self.deliver_pending_attack_deliveries()?;
                         self.exec_proto_stmts(body, round_arrays, party_outputs)?;
                         idx += 1;
                     }
@@ -5575,22 +5606,7 @@ impl EvalSession {
                 }
                 ProtoStmt::SendArrow { from, to, msg } => {
                     let v = self.eval_expr_cf(msg)?;
-                    self.push_channel_msg(from, to, v.clone());
-                    let from_pv = self
-                        .party_views
-                        .entry(from.clone())
-                        .or_insert_with(|| PartyView::new(from));
-                    from_pv
-                        .sent
-                        .push((self.current_round, to.clone(), v.to_display_string()));
-                    let to_pv = self
-                        .party_views
-                        .entry(to.clone())
-                        .or_insert_with(|| PartyView::new(to));
-                    to_pv
-                        .received
-                        .push((self.current_round, from.clone(), v.to_display_string()));
-                    self.record_trace("send", format!("{from} -> {to}: {v}"));
+                    self.intercept_and_deliver_message("msg", from, to, v)?;
                 }
                 ProtoStmt::OnHandler { .. } => {}
                 ProtoStmt::Stmt(st) => {
@@ -5743,6 +5759,8 @@ impl EvalSession {
         };
         let mut s = self.fork_with_seed(seed);
         s.coin_pins.clear();
+        s.active_attacks = sc.attacks.clone();
+        s.pending_attack_deliveries.clear();
         let raw_overrides = std::mem::take(&mut s.opts.input_overrides);
         let gen_override = s.opts.gen_override.take();
         let random_inputs = s.opts.random_inputs;
@@ -6178,6 +6196,250 @@ impl EvalSession {
         self.party_views.extend(s.party_views);
         self.trace.extend(s.trace);
         Ok(res)
+    }
+
+    // -----------------------------------------------------------------------
+    // PRO-09: Scenario attack interception / corruption execution
+    // -----------------------------------------------------------------------
+
+    fn attack_party_arg(&self, expr: &Spanned<Expr>) -> Option<String> {
+        match &expr.node {
+            Expr::Ident(s) | Expr::Str(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    fn attack_round_arg(&mut self, expr: &Spanned<Expr>) -> Result<Option<u64>, ControlFlow> {
+        if let Expr::Int(n) = expr.node {
+            return Ok(Some(n.max(0) as u64));
+        }
+        match self.eval_expr_cf(expr) {
+            Ok(v) => Ok(v.as_i128().ok().map(|n| n.max(0) as u64)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn matching_attack_handler(
+        &mut self,
+        trigger: &str,
+        from: &str,
+        to: &str,
+        round: u64,
+    ) -> Result<Option<(String, Option<String>, Vec<proofoven_syntax::AttackAction>)>, ControlFlow> {
+        let attacks = self.active_attacks.clone();
+        for atk in &attacks {
+            for h in &atk.node.handlers {
+                if h.trigger != trigger {
+                    continue;
+                }
+                let mut matches = true;
+                for arg in &h.args {
+                    match arg.name.as_deref() {
+                        Some("from") => {
+                            if let Some(want) = self.attack_party_arg(&arg.value) {
+                                if want != from {
+                                    matches = false;
+                                    break;
+                                }
+                            }
+                        }
+                        Some("to") => {
+                            if let Some(want) = self.attack_party_arg(&arg.value) {
+                                if want != to {
+                                    matches = false;
+                                    break;
+                                }
+                            }
+                        }
+                        Some("round") => {
+                            if let Some(want) = self.attack_round_arg(&arg.value)? {
+                                if want != round {
+                                    matches = false;
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if matches {
+                    return Ok(Some((atk.node.name.clone(), h.capture.clone(), h.body.clone())));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn deliver_protocol_message(
+        &mut self,
+        msg: &AttackMessage,
+        trace_kind: &str,
+    ) -> Result<(), ControlFlow> {
+        self.push_channel_msg(&msg.from, &msg.to, msg.value.clone());
+        let from_pv = self
+            .party_views
+            .entry(msg.from.clone())
+            .or_insert_with(|| PartyView::new(msg.from.clone()));
+        from_pv
+            .sent
+            .push((self.current_round, msg.to.clone(), msg.value.to_display_string()));
+        let to_pv = self
+            .party_views
+            .entry(msg.to.clone())
+            .or_insert_with(|| PartyView::new(msg.to.clone()));
+        to_pv
+            .received
+            .push((self.current_round, msg.from.clone(), msg.value.to_display_string()));
+        self.record_trace(
+            trace_kind,
+            format!("{} -> {}: {}", msg.from, msg.to, msg.value),
+        );
+        Ok(())
+    }
+
+    fn deliver_pending_attack_deliveries(&mut self) -> Result<(), ControlFlow> {
+        let round = self.current_round;
+        let Some(msgs) = self.pending_attack_deliveries.remove(&round) else {
+            return Ok(());
+        };
+        for msg in msgs {
+            self.record_trace(
+                "attack_inject",
+                format!(
+                    "injected replay from {} to {} at round {}",
+                    msg.from, msg.to, round
+                ),
+            );
+            self.deliver_protocol_message(&msg, "inject")?;
+        }
+        Ok(())
+    }
+
+    fn intercept_and_deliver_message(
+        &mut self,
+        trigger: &str,
+        from: &str,
+        to: &str,
+        value: Value,
+    ) -> Result<(), ControlFlow> {
+        let orig = AttackMessage {
+            from: from.to_string(),
+            to: to.to_string(),
+            value: value.clone(),
+        };
+        let Some((attack_name, capture, actions)) =
+            self.matching_attack_handler(trigger, from, to, self.current_round)?
+        else {
+            return self.deliver_protocol_message(&orig, "send");
+        };
+        self.record_trace(
+            "attack_intercept",
+            format!(
+                "attack `{attack_name}` intercepted {from} -> {to}: {value}"
+            ),
+        );
+        self.push_scope();
+        if let Some(cap) = capture.as_ref() {
+            self.define_local(cap.clone(), value.clone());
+        }
+        let mut deliveries: Vec<AttackMessage> = Vec::new();
+        let mut action_err: Option<ControlFlow> = None;
+        for action in &actions {
+            let res: Result<(), ControlFlow> = match action {
+                proofoven_syntax::AttackAction::Forward { value: expr } => {
+                    self.eval_expr_cf(expr).map(|v| {
+                        deliveries.push(AttackMessage {
+                            from: orig.from.clone(),
+                            to: orig.to.clone(),
+                            value: v,
+                        });
+                    })
+                }
+                proofoven_syntax::AttackAction::Drop { value: expr } => {
+                    let drop_val = self.eval_expr_cf(expr).ok();
+                    deliveries.retain(|m| {
+                        if m.from != orig.from || m.to != orig.to {
+                            return true;
+                        }
+                        match &drop_val {
+                            Some(dv) => {
+                                !values_equal(&m.value, dv)
+                                    && !values_equal(&m.value, &orig.value)
+                            }
+                            None => !values_equal(&m.value, &orig.value),
+                        }
+                    });
+                    Ok(())
+                }
+                proofoven_syntax::AttackAction::Inject { value: expr, args } => {
+                    (|| -> Result<(), ControlFlow> {
+                        let injected_val = self.eval_expr_cf(expr)?;
+                        let mut target_to: Option<String> = None;
+                        let mut target_round: u64 = self.current_round;
+                        let mut target_from: Option<String> = None;
+                        for arg in args {
+                            match arg.name.as_deref() {
+                                Some("to") | Some("into") => {
+                                    if let Some(p) = self.attack_party_arg(&arg.value) {
+                                        target_to = Some(p);
+                                    } else if let Ok(v) = self.eval_expr_cf(&arg.value) {
+                                        target_to = Some(v.to_display_string());
+                                    }
+                                }
+                                Some("round") => {
+                                    if let Some(r) = self.attack_round_arg(&arg.value)? {
+                                        target_round = r;
+                                    }
+                                }
+                                Some("from") => {
+                                    target_from = self.attack_party_arg(&arg.value);
+                                }
+                                None => {
+                                    if let Some(p) = self.attack_party_arg(&arg.value) {
+                                        target_to.get_or_insert(p);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let Some(to_party) = target_to else {
+                            return Err(ControlFlow::Error(format!(
+                                "attack `{attack_name}` inject missing target `to = <party>`"
+                            )));
+                        };
+                        let msg = AttackMessage {
+                            from: target_from.unwrap_or_else(|| orig.from.clone()),
+                            to: to_party,
+                            value: injected_val,
+                        };
+                        if target_round <= self.current_round {
+                            deliveries.push(msg);
+                        } else {
+                            self.pending_attack_deliveries
+                                .entry(target_round)
+                                .or_default()
+                                .push(msg);
+                        }
+                        Ok(())
+                    })()
+                }
+                proofoven_syntax::AttackAction::Stmt(st) => {
+                    self.eval_stmt_cf(&st.node).map(|_| ())
+                }
+            };
+            if let Err(e) = res {
+                action_err = Some(e);
+                break;
+            }
+        }
+        self.pop_scope();
+        if let Some(e) = action_err {
+            return Err(e);
+        }
+        for msg in deliveries {
+            self.deliver_protocol_message(&msg, "send")?;
+        }
+        Ok(())
     }
 
     // -----------------------------------------------------------------------

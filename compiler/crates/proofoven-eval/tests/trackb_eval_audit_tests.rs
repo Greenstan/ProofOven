@@ -331,3 +331,105 @@ fn evl21_device_typos_are_rejected() {
     assert_eq!(out.len(), 4);
     assert!(warn.is_none());
 }
+
+#[test]
+fn pro09_scenario_attack_replay_forward_drop_and_modify() {
+    let replay = r#"
+protocol ReplayProto:
+  parties: A, B
+  round 1:
+    A: m1 = 10
+    A -> B: m1
+    B:
+      x <- recv A
+      verify x == 10 else abort("bad_r1")
+  round 2:
+    A: m2 = 20
+    A -> B: m2
+    B:
+      y <- recv A
+      verify y == 20 else abort("replay")
+scenario "replay" for ReplayProto [seed = 1]:
+  parties: A malicious(replay_msg), B semi-honest
+  attack replay_msg:
+    on msg(from = A, round = 1) as cap:
+      forward cap
+      inject cap into (to = B, round = 2)
+  expect: abort_on_replay(B, round = 2)
+"#;
+    scenario_run(replay, "replay", EvalOptions::default())
+        .expect("replay attack should abort at round 2");
+
+    // Without the attack the same protocol completes without abort.
+    let replay_no_attack = replay.replace("parties: A malicious(replay_msg), B semi-honest\n  attack replay_msg:\n    on msg(from = A, round = 1) as cap:\n      forward cap\n      inject cap into (to = B, round = 2)\n", "");
+    scenario_run(&replay_no_attack, "replay", EvalOptions::default())
+        .expect_err("no attack still expects abort_on_replay");
+
+    // Modification via forward expression and drop suppression.
+    let modify = r#"
+protocol P:
+  parties: A, B
+  round 1:
+    A -> B: 10
+  round 2:
+    B:
+      x <- recv A
+      verify x == 11 else abort("modified_bad")
+scenario "modify" for P [seed = 1]:
+  parties: A malicious(tamper), B semi-honest
+  attack tamper:
+    on msg(from = A, round = 1) as cap:
+      forward (cap + 1)
+  expect: no_abort
+"#;
+    scenario_run(modify, "modify", EvalOptions::default())
+        .expect("forward expression should modify payload");
+
+    let drop_src = r#"
+protocol P:
+  parties: A, B
+  round 1:
+    A -> B: 10
+scenario "drop" for P [seed = 1]:
+  parties: A malicious(drop_it), B semi-honest
+  attack drop_it:
+    on msg(from = A, round = 1) as cap:
+      drop cap
+  expect: no_abort
+"#;
+    let ast = parse_ok(drop_src);
+    let mut opts = EvalOptions::default();
+    opts.scenario_filter = Some("drop".into());
+    let rep = roast_file(&ast, opts).expect("drop scenario");
+    assert!(
+        rep.party_views
+            .get("B")
+            .is_none_or(|b| b.received.is_empty()),
+        "dropped message must not reach B"
+    );
+}
+
+#[test]
+fn evl18_vm_fallback_is_trace_visible_and_strict_mode_fails() {
+    let src = r#"
+fn classify(x: Int) -> Int:
+  match x:
+    1: return 10
+    _: return 20
+classify(1)
+"#;
+    let ast = parse_ok(src);
+    let rep = roast_file(&ast, EvalOptions::default()).expect("non-strict fallback should run");
+    assert_eq!(rep.last_value, Value::Int(10));
+    assert!(
+        rep.trace.iter().any(|ev| ev.kind == "vm_fallback" && ev.detail.contains("classify")),
+        "expected trace-visible vm_fallback event, got: {:?}",
+        rep.trace
+    );
+
+    let mut strict = EvalOptions::default();
+    strict.vm_strict = true;
+    let err = roast_file(&ast, strict).expect_err("strict VM mode must fail on fallback");
+    assert!(err.contains("VM strict mode"), "err: {err}");
+    assert!(err.contains("classify"), "err: {err}");
+}
