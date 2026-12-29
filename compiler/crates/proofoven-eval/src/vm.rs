@@ -388,6 +388,69 @@ fn extract_ident_field_path(expr: &Expr) -> Option<(&str, Vec<&str>)> {
     }
 }
 
+fn lookup_stdlib_arg_order_path(
+    full: &str,
+) -> Option<&'static proofoven_ir::stdlib_api::StdlibArgOrderSpec> {
+    if let Some(spec) = proofoven_ir::stdlib_api::lookup_arg_order(full) {
+        return Some(spec);
+    }
+    if let Some((_, method)) = full.rsplit_once('.') {
+        if let Some((owner, _)) = full.rsplit_once('.').and_then(|(prefix, _)| prefix.rsplit_once('.')) {
+            let two = format!("{owner}.{method}");
+            if let Some(spec) = proofoven_ir::stdlib_api::lookup_arg_order(&two) {
+                return Some(spec);
+            }
+        }
+        if let Some((owner, _)) = full.split_once('.') {
+            let two = format!("{owner}.{method}");
+            if let Some(spec) = proofoven_ir::stdlib_api::lookup_arg_order(&two) {
+                return Some(spec);
+            }
+        }
+    }
+    None
+}
+
+/// Lower named arguments for a canonical stdlib API into positional canonical
+/// order so bytecode compilation remains possible for Step 8b call sites.
+fn lower_named_stdlib_args(path: &str, args: &[CallArg]) -> Option<Vec<CallArg>> {
+    use proofoven_ir::stdlib_api::canonical_named_param;
+    let spec = lookup_stdlib_arg_order_path(path)?;
+    let mut positional: Vec<&CallArg> = Vec::new();
+    let mut named: Vec<(&'static str, &CallArg)> = Vec::new();
+    for a in args {
+        if let Some(name) = &a.name {
+            let canonical = canonical_named_param(spec, name)?;
+            if named.iter().any(|(k, _)| *k == canonical) {
+                return None;
+            }
+            named.push((canonical, a));
+        } else {
+            positional.push(a);
+        }
+    }
+    if positional.len() > spec.params.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(spec.params.len());
+    for (idx, param) in spec.params.iter().enumerate() {
+        let picked = named
+            .iter()
+            .find(|(k, _)| k == param)
+            .map(|(_, a)| *a)
+            .or_else(|| positional.get(idx).copied());
+        if let Some(a) = picked {
+            out.push(CallArg {
+                name: None,
+                value: a.value.clone(),
+            });
+        } else {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 fn resolve_stdlib_callable(root: &str, fields: &[&str]) -> Option<&'static str> {
     let mut cur: &'static Value = stdlib::lookup_stdlib(root)?;
     for &f in fields {
@@ -589,6 +652,13 @@ fn dispatch_stdlib_builtin(
     args: &[Value],
     session: &mut EvalSession,
 ) -> Result<Value, String> {
+    // Step 8b deprecation guards and argument-order normalization must match
+    // the generic `call_builtin` path for AST/VM parity.
+    if proofoven_ir::stdlib_api::lookup_arg_order(builtin).is_some()
+        || proofoven_ir::stdlib_api::lookup_alias(builtin).is_some_and(|a| a.deprecated)
+    {
+        return stdlib::call_builtin_ordered(builtin, args, &[], session);
+    }
     let opt = match dispatch {
         BuiltinDispatch::Crypto => stdlib::crypto::call(builtin, args, &[], session),
         BuiltinDispatch::Math | BuiltinDispatch::Len1 | BuiltinDispatch::Push2 => {
@@ -609,7 +679,7 @@ fn dispatch_stdlib_builtin(
     };
     match opt {
         Some(res) => res,
-        None => stdlib::call_builtin(builtin, args, &[], session),
+        None => stdlib::call_builtin_ordered(builtin, args, &[], session),
     }
 }
 
@@ -1759,9 +1829,37 @@ impl<'a> Compiler<'a> {
         using: &[(String, Spanned<Expr>)],
         args: &[CallArg],
     ) -> Option<()> {
-        if !using.is_empty() || args.iter().any(|a| a.name.is_some()) {
+        if !using.is_empty() {
             return None;
         }
+        let had_positional = args.iter().any(|a| a.name.is_none());
+        let callee_path = extract_ident_field_path(&callee.node).map(|(root, fields)| {
+            if fields.is_empty() {
+                root.to_string()
+            } else {
+                format!("{root}.{}", fields.join("."))
+            }
+        });
+        if had_positional
+            && callee_path
+                .as_deref()
+                .and_then(lookup_stdlib_arg_order_path)
+                .is_some_and(|spec| {
+                    spec.mode == proofoven_ir::stdlib_api::ArgOrderMode::AmbiguousPositional
+                })
+        {
+            // Leave positional ambiguous calls uncompiled so the AST evaluator's
+            // runtime `E_AMBIGUOUS_ARG_ORDER` fallback still fires.
+            return None;
+        }
+        let lowered_args;
+        let args = if args.iter().any(|a| a.name.is_some()) {
+            let full = callee_path?;
+            lowered_args = lower_named_stdlib_args(&full, args)?;
+            &lowered_args[..]
+        } else {
+            args
+        };
         let argc = u16::try_from(args.len()).ok()?;
         // Method shortcuts matching eval.rs: `.len()`, `.to_hex()`, `.map(f)`, `.map2d(f)`, `.map_deep(f)`
         if let Expr::Field { base, field } = &callee.node {
@@ -2523,7 +2621,7 @@ fn invoke_borrowed_value(
             if let Some(fname) = s.strip_prefix("fn:") {
                 session.exec_user_fn(fname, arg_buf, &[])
             } else if !s.contains(':') {
-                stdlib::call_builtin(s, arg_buf, &[], session)
+                stdlib::call_builtin_ordered(s, arg_buf, &[], session)
             } else {
                 let owned: Vec<Value> = arg_buf.drain(..).collect();
                 session.invoke_value(callee, owned, Vec::new(), Vec::new())
@@ -2531,7 +2629,7 @@ fn invoke_borrowed_value(
         }
         Value::Map(m) => {
             if let Some(Value::Str(target)) = m.get("__call") {
-                return stdlib::call_builtin(target, arg_buf, &[], session);
+                return stdlib::call_builtin_ordered(target, arg_buf, &[], session);
             }
             if matches!(m.get("__type"), Some(Value::Str(t)) if t == "LatticeMethod") {
                 let method = m
@@ -2577,7 +2675,7 @@ fn invoke_classified_callee(
     arg_buf: &mut Vec<Value>,
 ) -> Result<Value, String> {
     match classified {
-        BorrowedCallee::Builtin(b) => stdlib::call_builtin(&b, arg_buf, &[], session),
+        BorrowedCallee::Builtin(b) => stdlib::call_builtin_ordered(&b, arg_buf, &[], session),
         BorrowedCallee::UserFn(f) => session.exec_user_fn(&f, arg_buf, &[]),
         BorrowedCallee::GfField { deg, poly } => {
             let arg = arg_buf
@@ -4875,6 +4973,7 @@ fn exec_vm_inner(
                     }
                 };
                 if fast_ok {
+                    stdlib::warn_deprecated_alias(site.builtin, session);
                     match site.dispatch {
                         BuiltinDispatch::Byte1 if argc_usize == 1 => {
                             if let Some(slot) = site.arg_slots[0] {
@@ -5293,7 +5392,7 @@ fn exec_vm_inner(
                     recv,
                     Value::List(_) | Value::Bytes(_) | Value::Matrix { .. }
                 ) {
-                    stdlib::call_builtin(method, &[recv, arg0], &[], session)
+                    stdlib::call_builtin_ordered(method, &[recv, arg0], &[], session)
                 } else {
                     match session.eval_field(recv, method) {
                         Ok(mval) => session.invoke_value(&mval, vec![arg0], Vec::new(), Vec::new()),

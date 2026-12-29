@@ -3,7 +3,7 @@
 // Expected: oven check / oven bake -> UNDERBAKED (E_ADEQ_WEAK_PRIMITIVE)
 
 level L3
-import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.ROM
+import std.pk.ElGamal, std.zk.SigmaBullets, std.oracle.RandomOracle
 import std.assump.{DDH, DLOG}
 
 module E02_PSICA_Weaken_KS_To_Soundness(secparam lambda = 128, delta = 4, m_max = 64):
@@ -32,7 +32,7 @@ module E02_PSICA_Weaken_KS_To_Soundness(secparam lambda = 128, delta = 4, m_max 
     requires ZKP.Soundness, ZKP.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (1-of-2, PPT)
-    oracles  H: ROM("e02/psi_ca/w")
+    oracles  H: RandomOracle("e02/psi_ca/w")
   :
     enc = ElGamal.ThresholdExp(G, 2-of-2)
     state: last_round = 0, acc = enc.zero()

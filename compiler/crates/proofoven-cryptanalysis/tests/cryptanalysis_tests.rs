@@ -451,7 +451,7 @@ fn feistel_4r(l, r, F):
   return (l, r)
 
 fn toy_ecb_encrypt(pt, k):
-  return AES128.encrypt(pt[0..16], k) || AES128.encrypt(pt[16..32], k)
+  return AES128.encrypt(pt = pt[0..16], key = k) || AES128.encrypt(pt = pt[16..32], key = k)
 "#;
     let report = compile_l1(src);
     assert_eq!(report.verdict, OvenVerdict::Burnt);
@@ -543,7 +543,7 @@ fn mystery_d(l, r, F):
   return (l, r)
 
 fn mystery_e(pt, k):
-  return AES128.encrypt(pt[0..16], k) || AES128.encrypt(pt[16..32], k)
+  return AES128.encrypt(pt = pt[0..16], key = k) || AES128.encrypt(pt = pt[16..32], key = k)
 "#;
     let report = compile_l1(src);
     assert_eq!(report.verdict, OvenVerdict::Burnt);

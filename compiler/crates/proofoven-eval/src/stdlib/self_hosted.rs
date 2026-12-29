@@ -90,6 +90,11 @@ fn scheme_member_targets(
             ("encrypt", "std.legacy.DoubleDES.encrypt"),
             ("decrypt", "std.legacy.DoubleDES.decrypt"),
         ],
+        ("ElGamal", "ElGamal") => &[
+            ("keygen", "ElGamal.keygen"),
+            ("encrypt", "ElGamal.encrypt"),
+            ("decrypt", "ElGamal.decrypt"),
+        ],
         ("FROST", "FROST") => &[
             ("keygen", "FROST.keygen"),
             ("nonce_commit", "FROST.nonce_commit"),
@@ -829,15 +834,12 @@ pub fn shamir_namespace() -> Value {
 }
 
 pub fn elgamal_namespace() -> Value {
-    make_namespace(
+    generated_scheme_namespace(
         "ElGamal",
-        vec![
-            ("keygen", make_layer1_fn("ElGamal.keygen")),
-            ("encrypt", make_layer1_fn("ElGamal.encrypt")),
-            ("decrypt", make_layer1_fn("ElGamal.decrypt")),
-            // ThresholdExp remains in Layer 0
-            ("ThresholdExp", make_builtin_fn("ElGamal.ThresholdExp")),
-        ],
+        "ElGamal",
+        "ElGamal",
+        // ThresholdExp remains in Layer 0.
+        vec![("ThresholdExp", make_builtin_fn("ElGamal.ThresholdExp"))],
     )
 }
 
@@ -1460,7 +1462,7 @@ pub fn call(
         "AES_CTR.encrypt" | "AES_CTR.decrypt" => (|| {
             if pos_args.len() != 3 {
                 return Err(format!(
-                    "{canonical_name}(data, key_16, iv_16) expects 3 arguments"
+                    "{canonical_name}(key_16, iv_16, data) expects 3 arguments"
                 ));
             }
             invoke_self_hosted_fn(
@@ -1477,7 +1479,7 @@ pub fn call(
         "AES_OFB.encrypt" | "AES_OFB.decrypt" => (|| {
             if pos_args.len() != 3 {
                 return Err(format!(
-                    "{canonical_name}(data, key_16, iv_16) expects 3 arguments"
+                    "{canonical_name}(key_16, iv_16, data) expects 3 arguments"
                 ));
             }
             invoke_self_hosted_fn(
@@ -1494,7 +1496,7 @@ pub fn call(
         "AES_CFB.encrypt" | "AES_CFB.decrypt" => (|| {
             if pos_args.len() != 3 {
                 return Err(format!(
-                    "{canonical_name}(data, key_16, iv_16) expects 3 arguments"
+                    "{canonical_name}(key_16, iv_16, data) expects 3 arguments"
                 ));
             }
             let is_dec = canonical_name.ends_with(".decrypt");

@@ -2,7 +2,7 @@
 import std.ec.Ristretto255
 import std.pk.ElGamal
 import std.zk.SigmaBullets
-import std.oracle.ROM
+import std.oracle.RandomOracle
 import std.assump.{DDH, DLOG}
 
 const delta = 2
@@ -34,7 +34,7 @@ protocol PSI_CA(ZKP: SigmaBullets)
   requires ZKP.KnowledgeSoundness, ZKP.HVZK
   assuming DDH(Ristretto255), DLOG(Ristretto255)
   threat   malicious static (1-of-2, PPT)
-  oracles  H: ROM("psi_ca/w")
+  oracles  H: RandomOracle("psi_ca/w")
 :
   enc = ElGamal.ThresholdExp(Ristretto255, 2-of-2)
   state: last_round = 0, acc = enc.zero()

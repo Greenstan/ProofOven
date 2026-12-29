@@ -142,8 +142,8 @@ fn test_aes128_trace_fips197_appendix_b_and_session_tracing() {
     let src = r#"
 let pt  = std.text.Hex.decode("3243f6a8885a308d313198a2e0370734")
 let key = std.text.Hex.decode("2b7e151628aed2a6abf7158809cf4f3c")
-let tr  = std.crypto.AES128_trace(pt, key)
-let ct  = std.crypto.AES128.encrypt(pt, key)
+let tr  = std.crypto.AES128_trace(pt = pt, key = key)
+let ct  = std.crypto.AES128.encrypt(pt = pt, key = key)
 assert(tr.ciphertext == ct)
 assert(tr.ciphertext == std.text.Hex.decode("3925841d02dc09fbdc118597196a0b32"))
 assert(tr.initial_state == std.text.Hex.decode("193de3bea0f4e22b9ac68d2ae9f84808"))
@@ -165,7 +165,7 @@ tr.ciphertext
         r#"
 let pt  = std.text.Hex.decode("3243f6a8885a308d313198a2e0370734")
 let key = std.text.Hex.decode("2b7e151628aed2a6abf7158809cf4f3c")
-std.crypto.AES128.encrypt(pt, key)
+std.crypto.AES128.encrypt(pt = pt, key = key)
 "#,
     );
     let rep_off = roast_file(&ast, EvalOptions::default()).unwrap();
@@ -338,22 +338,22 @@ fn test_aes_cmac_nist_sp800_38b_vectors() {
     let src = r#"
 let key = std.text.Hex.decode("2b7e151628aed2a6abf7158809cf4f3c")
 
-let t0 = std.crypto.AES_CMAC.mac(key, "")
+let t0 = std.crypto.AES_CMAC.mac(key = key, msg = "")
 assert(t0 == std.text.Hex.decode("bb1d6929e95937287fa37d129b756746"))
-assert(std.crypto.AES_CMAC.verify(key, "", t0))
+assert(std.crypto.AES_CMAC.verify(key = key, msg = "", tag = t0))
 
 let m16 = std.text.Hex.decode("6bc1bee22e409f96e93d7e117393172a")
-let t16 = std.crypto.AES_CMAC.mac(key, m16)
+let t16 = std.crypto.AES_CMAC.mac(key = key, msg = m16)
 assert(t16 == std.text.Hex.decode("070a16b46b4d4144f79bdd9dd04a287c"))
-assert(std.crypto.AES_CMAC.verify(key, m16, t16))
-assert(!std.crypto.AES_CMAC.verify(key, m16, t0))
+assert(std.crypto.AES_CMAC.verify(key = key, msg = m16, tag = t16))
+assert(!std.crypto.AES_CMAC.verify(key = key, msg = m16, tag = t0))
 
 let m40 = std.text.Hex.decode("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411")
-let t40 = std.crypto.AES_CMAC.mac(key, m40)
+let t40 = std.crypto.AES_CMAC.mac(key = key, msg = m40)
 assert(t40 == std.text.Hex.decode("dfa66747de9ae63030ca32611497c827"))
 
 let m64 = std.text.Hex.decode("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710")
-let t64 = std.crypto.AES_CMAC.mac(key, m64)
+let t64 = std.crypto.AES_CMAC.mac(key = key, msg = m64)
 assert(t64 == std.text.Hex.decode("51f0bebf7e3b9d92fc49741779363cfe"))
 true
 "#;
@@ -373,20 +373,20 @@ let iv  = std.text.Hex.decode("000102030405060708090a0b0c0d0e0f")
 let pt  = std.text.Hex.decode("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52ef")
 
 // Round-trip all three modes
-let ct_cfb = std.crypto.AES_CFB.encrypt(pt, key, iv)
-assert(std.crypto.AES_CFB.decrypt(ct_cfb, key, iv) == pt)
+let ct_cfb = std.crypto.AES_CFB.encrypt(data = pt, key = key, iv = iv)
+assert(std.crypto.AES_CFB.decrypt(data = ct_cfb, key = key, iv = iv) == pt)
 
-let ct_ofb = std.crypto.AES_OFB.encrypt(pt, key, iv)
-assert(std.crypto.AES_OFB.decrypt(ct_ofb, key, iv) == pt)
+let ct_ofb = std.crypto.AES_OFB.encrypt(data = pt, key = key, iv = iv)
+assert(std.crypto.AES_OFB.decrypt(data = ct_ofb, key = key, iv = iv) == pt)
 
-let ct_ctr = std.crypto.AES_CTR.encrypt(pt, key, iv)
-assert(std.crypto.AES_CTR.decrypt(ct_ctr, key, iv) == pt)
+let ct_ctr = std.crypto.AES_CTR.encrypt(data = pt, key = key, iv = iv)
+assert(std.crypto.AES_CTR.decrypt(data = ct_ctr, key = key, iv = iv) == pt)
 
 // Error propagation: flip byte 0 by 0x01
 let mask = std.text.Hex.decode("010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
-let dec_ctr_flip = std.crypto.AES_CTR.decrypt(xor_bytes(ct_ctr, mask), key, iv)
-let dec_ofb_flip = std.crypto.AES_OFB.decrypt(xor_bytes(ct_ofb, mask), key, iv)
-let dec_cfb_flip = std.crypto.AES_CFB.decrypt(xor_bytes(ct_cfb, mask), key, iv)
+let dec_ctr_flip = std.crypto.AES_CTR.decrypt(data = xor_bytes(ct_ctr, mask), key = key, iv = iv)
+let dec_ofb_flip = std.crypto.AES_OFB.decrypt(data = xor_bytes(ct_ofb, mask), key = key, iv = iv)
+let dec_cfb_flip = std.crypto.AES_CFB.decrypt(data = xor_bytes(ct_cfb, mask), key = key, iv = iv)
 
 // CTR and OFB: only byte 0 differs
 assert(xor_bytes(dec_ctr_flip, pt) == mask)

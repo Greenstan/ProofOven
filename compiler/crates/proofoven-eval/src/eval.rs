@@ -6566,10 +6566,21 @@ pub(crate) fn coerce_for_type_expr(
             let modulus = BigInt::from(1u8) << w;
             Ok(bigint_to_value(math::mod_norm(&b, &modulus)))
         }
-        proofoven_syntax::TypeExpr::Array { elem, .. } => {
-            if !is_scalar_byte_type_with_aliases(Some(elem), &session.type_aliases)
-                && !type_needs_non_byte_coercion(Some(elem), &session.type_aliases)
-            {
+        proofoven_syntax::TypeExpr::Array { elem, len } => {
+            let is_scalar_byte = is_scalar_byte_type_with_aliases(Some(elem), &session.type_aliases);
+            if !is_scalar_byte && !type_needs_non_byte_coercion(Some(elem), &session.type_aliases) {
+                return Ok(val);
+            }
+            if is_scalar_byte && len.is_some() {
+                // Fixed-width Byte[n] is a byte string at runtime; normalize list
+                // comprehensions such as `[ a[i] xor b[i] | i in 0..16 ]` to Bytes.
+                if let Value::List(xs) = val {
+                    let mut out = Vec::with_capacity(xs.len());
+                    for x in xs {
+                        out.push(x.as_u8()?);
+                    }
+                    return Ok(Value::Bytes(out));
+                }
                 return Ok(val);
             }
             match val {

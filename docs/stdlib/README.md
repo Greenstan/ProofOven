@@ -13,12 +13,33 @@ Intentional behavior changes on the canonical implementations (parity baselines 
 - **STD-08 `to_bytes_be` / `to_bytes_le`:** now require a positive byte length, a non-negative integer value, and a value that fits in the requested width. Negative lengths, negative values, zero lengths, and truncating encodings now raise an error instead of panicking, dropping the sign, or silently truncating.
 - **STD-09 `xor_bytes` and byte `xor` infix:** now require equal-length operands and raise an error on length mismatch instead of zero-padding the shorter operand. `AES_CTR` wraps its 128-bit counter explicitly modulo `2^128` so counter wraparound remains well-defined.
 - **STD-10 `from_bits` / `pad_10star`:** `from_bits` rejects elements outside `0`/`1`; `pad_10star` rejects non-positive block sizes (`chunks` is handled separately).
-- **STD-15 `ElGamal.keygen`:** unsupported curve names/namespaces/types (including `P384` and unknown strings such as `"foo"`) now raise a clear error instead of silently falling back to `Ristretto255`. Supported curves remain `Ristretto255` (default) and `P256`, accepted as curve namespaces or matching name strings; signatures and keygen return order are unchanged (`(sk, pk)`).
+- **STD-15 `ElGamal.keygen`:** unsupported curve names/namespaces/types (including `P384` and unknown strings such as `"foo"`) now raise a clear error instead of silently falling back to `Ristretto255`. Supported curves remain `Ristretto255` (default) and `P256`, accepted as curve namespaces or matching name strings. Step 8b below standardizes the keygen return order to `(pk, sk)`.
 - **STD-18 `TLP.lock` / `TLP.trapdoor_unlock`:** validate the supplied Euler totient `phi_N`. `TLP.lock` falls back to sequential squaring when `phi_N` is invalid; `TLP.trapdoor_unlock` returns `None` for an invalid `phi_N` instead of opening with a forged totient. No signature changed.
 - **STD-19 `Shamir.reconstruct([])`:** now raises an error (`Shamir.reconstruct requires at least one share`) instead of returning `0`.
 - **STD-24 `ElGamal.ThresholdExp`:** threshold argument is now validated instead of ignored. Only the implemented `2-of-2` threshold is accepted, in bare `2-of-2`, string `"2-of-2"`, or `(2, 2)` form; other thresholds raise an error. The returned namespace now exposes `threshold: "2-of-2"`. No keygen/argument-order change.
 - **STD-13 RSA keygen bounds:** verified already at `2048`-bit default/minimum, `4096`-bit maximum, and explicit `allow_insecure_bits=true` opt-in down to `512` bits (`RSA_OAEP.keygen(512)` / `RSA_PSS.keygen(512)` reject by default).
-- **Stdlib scheme auto-properties:** migrated `.oven` schemes no longer blanket-disable generated correctness checks; auto-property execution now injects the same `__l0_*` helper context as embedded stdlib modules. Nine concrete schemes still carry `@no_auto_test` with `TODO(Layer-1/8b)` reasons because their current auto-sampling/contract shape cannot generate valid inputs: `RSA_OAEP`, `RSA_PSS`, `Paillier`, `OTP`, `DoubleDES`, `TripleDES`, `AES_ECB`, `AES_CBC_NoMAC`, `TextbookRSA`.
+- **Stdlib scheme auto-properties:** migrated `.oven` schemes no longer blanket-disable generated correctness checks; auto-property execution now injects the same `__l0_*` helper context as embedded stdlib modules. Step 8b pinned the legacy block/key widths (`Byte[8]` / `Byte[16]` / `Byte[24]`), so `DoubleDES`, `TripleDES`, `AES_ECB`, and `AES_CBC_NoMAC` now run generated properties. Six schemes still carry `@no_auto_test` with `TODO(Layer-1/8b)` reasons because their current auto-sampling/contract shape cannot generate valid inputs: `RSA_OAEP`, `RSA_PSS`, `Paillier`, `ElGamal` (auto-sampled `Int` messages exceed the baseline default `max_m = 256`), `OTP`, `TextbookRSA`.
+- **`Byte[n]` auto-sampling:** fixed-width `Byte[n]` parameters now sample as `Value::Bytes` (matching stdlib byte-slice returns) instead of `Value::List`, eliminating false-positive `List`-vs-`Bytes` auto-correctness failures.
+
+---
+
+## Changes (Phase 11 Step 8b — Stdlib API normalization)
+
+Intentional breaking/API-normalization changes on the canonical implementations (parity baselines updated only for these affected cases):
+
+- **Key-first argument order (STD-25):** canonical key-first signatures are now:
+  - `AES128.encrypt(key, pt)` / `AES128.decrypt(key, ct)` (was `(pt, key)` / `(ct, key)`)
+  - `AES256.encrypt(key, pt)` / `AES256.decrypt(key, ct)` (resolver metadata; was `(pt, key)` / `(ct, key)`)
+  - `AES128_trace(key, pt)` (was `(pt, key)`)
+  - `AES_CTR.encrypt` / `AES_CTR.decrypt` / `AES_CFB.encrypt` / `AES_CFB.decrypt` / `AES_OFB.encrypt` / `AES_OFB.decrypt` `(key, iv, data)` (was `(data, key, iv)`; named aliases `pt = ...` and `ct = ...` map to `data = ...`)
+  - `SPECK.encrypt(key, pt)` / `SPECK.decrypt(key, ct)` and `_32_64`, `_64_128`, `_128_128` variants (signature unchanged key-first)
+  - `AES_CMAC.mac(key, msg)` / `AES_CMAC.verify(key, msg, tag)` (signature unchanged key-first)
+  - Already key-first and unchanged: `AES_GCM`, `ChaCha20`, `ChaCha20_Poly1305`, `Ascon`, `HMAC_SHA256`.
+- **Ambiguous positional calls are errors (`E_AMBIGUOUS_ARG_ORDER`):** during the deprecation release, positional calls to `AES128`/`AES256`/`AES128_trace`/`AES_CTR`/`AES_CFB`/`AES_OFB`/`SPECK`/`AES_CMAC` (all reordered parameters share a type) fail at typecheck time and at runtime with a fix-it to explicit named arguments (`key=`, `pt=`/`ct=`, `iv=`, `data=`, `msg=`, `tag=`). Key-first positional calls become legal one release later. `W_DEPRECATED_ARG_ORDER` is active for differently typed legacy-order shims (none remain in the current secret-key API set).
+- **Named arguments:** all normalized APIs accept named arguments (and `data` aliases `pt`/`ct`); static arity/unknown-name validation is `E_TYPE_ARITY_MISMATCH`. The `arg-order-8b` codemod rewrites existing positional call sites to named arguments using their pre-8b semantics.
+- **ElGamal (STD-26 / STD-15):** migrated to `scheme ElGamal is PKE`; `ElGamal.keygen(...) -> (pk, sk)` (was `(sk, pk)`); decrypt role ambiguity resolved with explicit `@roles(sk = "sk", ct = ["c1", "c2"])` (baseline default `max_m = 256` preserved). The generated namespace replaces the hand-written one; `elgamal-keygen-8b` swaps old `(sk, pk)` destructuring.
+- **Alias deprecations (STD-28):** deprecated aliases are recorded in one central table (`proofoven-ir::stdlib_api::STDLIB_ALIASES`) and warn for one release (`W_DEPRECATED_ATTR` fallback code) before removal: `append -> push`, `diff -> set_diff`, `entropy -> shannon_entropy`, `ROM -> RandomOracle`, `PrimeOrderGroup -> P256`, `Ascon.seal -> Ascon.encrypt`, `Ascon.open -> Ascon.decrypt`, `ZKP.pedersen_commit -> SigmaBullets.pedersen_commit`, `ZKP.prove_ipa -> SigmaBullets.prove_ipa`, `ZKP.verify_ipa -> SigmaBullets.verify_ipa`. Stable facades (`ZKP.prove`, `AdaptorSig.gen_statement`) remain non-deprecated entries in the same table.
+- **Codemods:** `python3 scripts/codemod_step8b.py --rule arg-order-8b`, `--rule elgamal-keygen-8b`, or `--rule all`, each supporting idempotent re-runs and `--check` (exits non-zero while pre-migration call sites remain).
 
 ---
 

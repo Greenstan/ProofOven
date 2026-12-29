@@ -60,7 +60,7 @@ module MpcZkShowcase:
 
   protocol SimplestOT(G: PrimeOrderGroup(lambda))
     realizes F_OT
-    oracles  H: ROM("showcase/ot")
+    oracles  H: RandomOracle("showcase/ot")
   :
     round 1:
       S: a <-$ Z_q

@@ -72,9 +72,9 @@ import std.text.Utf8
 test "NIST FIPS 197 AES-128 & ChaCha20 Encrypt-then-MAC":
   pt  = hex"3243f6a8 885a308d 313198a2 e0370734"
   key = hex"2b7e1516 28aed2a6 abf71588 09cf4f3c"
-  ct  = AES128.encrypt(pt, key)
+  ct  = AES128.encrypt(pt = pt, key = key)
   assert(ct == hex"3925841d 02dc09fb dc118597 196a0b32")
-  assert(AES128.decrypt(ct, key) == pt)
+  assert(AES128.decrypt(ct = ct, key = key) == pt)
 
   ek    = hex"0001020304050607 08090a0b0c0d0e0f 1011121314151617 18191a1b1c1d1e1f"
   mk    = hex"ffeeddccbbaa9988 7766554433221100 0011223344556677 8899aabbccddeeff"
@@ -230,8 +230,8 @@ test "RSA-OAEP, RSA-PSS & SPECK-128/128":
   // 3. SPECK-128/128 lightweight ARX block cipher
   key = hex"0f0e0d0c0b0a0908 0706050403020100"
   blk = hex"6c61766975716520 7469206564616d20"
-  ct_s = SPECK.encrypt(key, blk)
-  assert(SPECK.decrypt(key, ct_s) == blk)
+  ct_s = SPECK.encrypt(key = key, pt = blk)
+  assert(SPECK.decrypt(key = key, ct = ct_s) == blk)
   print("RSA-OAEP decrypted:", Utf8.decode(pt))
   print("RSA-PSS verified:  true")
 `,

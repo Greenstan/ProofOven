@@ -9,7 +9,7 @@ level L3
 fn aes_ctr_nonce_reuse_encrypt(pt: Bytes, key: Bytes) -> Bytes:
   // BUG: Hardcoded all-zero IV reused for every message!
   fixed_iv = Hex("00000000000000000000000000000000")
-  return AES_CTR.encrypt(pt, key, fixed_iv)
+  return AES_CTR.encrypt(data = pt, key = key, iv = fixed_iv)
 
 protocol AES_CTR_NonceReuse_Mutant:
   parties: [Sender, Eavesdropper]
@@ -17,8 +17,8 @@ protocol AES_CTR_NonceReuse_Mutant:
     Sender:
       k <-$ Bits(128)
       iv = Hex("00000000000000000000000000000000")
-      c1 = AES_CTR.encrypt(m1, k, iv)
-      c2 = AES_CTR.encrypt(m2, k, iv)
+      c1 = AES_CTR.encrypt(data = m1, key = k, iv = iv)
+      c2 = AES_CTR.encrypt(data = m2, key = k, iv = iv)
     Sender -> Eavesdropper: (c1, c2)
 
 test "mutant_aes_ctr_nonce_reuse_must_fail_ind_cpa":

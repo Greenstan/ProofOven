@@ -15,7 +15,7 @@ fn elgamal_encrypt_drop_rerand(pk, m: Int) -> Tuple:
   return (c1, c2)
 
 test "mutant_elgamal_drop_rerand_must_fail_ind_cpa":
-  (sk, pk) = ElGamal.keygen()
+  (pk, sk) = ElGamal.keygen()
   ct1 = elgamal_encrypt_drop_rerand(pk, 42)
   ct2 = elgamal_encrypt_drop_rerand(pk, 42)
   // IND-CPA requires two encryptions of the same message to be distinct!

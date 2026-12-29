@@ -1,7 +1,7 @@
 level L1
 import std.assump.{DDH, LWE}
 import std.sym.OTP
-import std.oracle.ROM
+import std.oracle.RandomOracle
 import std.pq.LWE
 import std.mpc.OT
 

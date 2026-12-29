@@ -16,13 +16,13 @@ module ElGamal_Schnorr_FS(secparam lambda = 128):
     requires SigmaBullets.KnowledgeSoundness, SigmaBullets.HVZK
     assuming DDH(G), DLOG(G)
     threat   malicious static (PPT)
-    oracles  H_fs: ROM("basic02/schnorr_fs")
+    oracles  H_fs: RandomOracle("basic02/schnorr_fs")
   :
     parties: [Prover, Verifier]
 
     round 1:
       Prover:
-        (sk, pk) = ElGamal.keygen()
+        (pk, sk) = ElGamal.keygen()
         ct = ElGamal.encrypt(pk, m_val)
         k <-$ Z_q
         R = k * G
@@ -156,7 +156,7 @@ module ElGamal_Schnorr_FS(secparam lambda = 128):
 
 test "basic02_elgamal_homomorphic_and_schnorr_fs":
   // 1) Exponential ElGamal over Ristretto255 + additive homomorphism
-  (sk, pk) = ElGamal.keygen()
+  (pk, sk) = ElGamal.keygen()
   (c1_a, c2_a) = ElGamal.encrypt(pk, 17)
   (c1_b, c2_b) = ElGamal.encrypt(pk, 25)
   assert(ElGamal.decrypt(sk, (c1_a, c2_a)) == 17)

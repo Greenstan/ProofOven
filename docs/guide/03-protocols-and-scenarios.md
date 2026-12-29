@@ -107,7 +107,7 @@ protocol SchnorrID(G: PrimeOrderGroup(lambda))
 protocol ECDH_PSI(G: PrimeOrderGroup(lambda))
   assuming DDH(G)
   threat   semi-honest (1-of-2, PPT)
-  oracles  H: ROM("psi/h2g")
+  oracles  H: RandomOracle("psi/h2g")
 :
   round 1:
     C: a <-$ Z_q
@@ -129,7 +129,7 @@ protocol ECDH_PSI(G: PrimeOrderGroup(lambda))
 protocol PSI_SUM(G: PrimeOrderGroup(lambda))
   assuming DDH(G)
   threat   semi-honest (1-of-2, PPT)
-  oracles  H: ROM("psi_sum/h2g")
+  oracles  H: RandomOracle("psi_sum/h2g")
 :
   enc = ElGamal.Exp(G)
   round 1:
@@ -165,7 +165,7 @@ protocol MultiRound_PSICA(ZKP: SigmaBullets, delta: Nat, m_max: Nat)
   requires ZKP.KnowledgeSoundness, ZKP.HVZK
   assuming DDH(G), DLOG(G)
   threat   malicious static (1-of-2, PPT)
-  oracles  H: ROM("psica/round_w")
+  oracles  H: RandomOracle("psica/round_w")
 :
   enc = ElGamal.ThresholdExp(G, 2-of-2)
   state: last_round = 0, acc = enc.zero()

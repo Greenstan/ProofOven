@@ -372,7 +372,7 @@ Both `fn` and `protocol` definitions are **directly callable as first-class expr
 ```oven
 // Call a cipher function directly on concrete or sampled keys:
 ct = Caesar.enc(Alpha26("HELLO"), 3)               // => [10, 7, 14, 14, 17] ("KHOOR")
-ct2 = AES128.encrypt(pt, <-$ uniform(Bits(128)))   // random key draw inline
+ct2 = AES128.encrypt(pt = pt, key = <-$ uniform(Bits(128)))   // random key draw inline
 
 // Call a multi-party protocol just like a function (named per-party inputs):
 res = PSI_CA(S.InitSet = {0x01, 0x02, 0x03}, L.RoundUpdate = [{0x02, 0x99}])
@@ -425,7 +425,7 @@ bench "Caesar & PSI-CA":
 // 6. Inline unit & property tests (w/ automatic shrinking) + executable distributions
 test "AES-128 NIST FIPS 197":
   vecs = io.read_json("vectors/fips197.json")              // sandboxed I/O (allowed in test/roast, forbidden in proofs)
-  for v in vecs: assert(AES128.encrypt(Hex(v.pt), Hex(v.k)) == Hex(v.ct))
+  for v in vecs: assert(AES128.encrypt(pt = Hex(v.pt), key = Hex(v.k)) == Hex(v.ct))
 
 property "Shamir reconstructs any t shares" (trials = 5_000):
   s <-$ F_p; shares = Shamir.split(s, t = 3, n = 5)

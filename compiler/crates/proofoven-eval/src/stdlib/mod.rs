@@ -1335,11 +1335,141 @@ pub fn is_domain(v: &Value) -> bool {
     )
 }
 
+fn push_deprecation_warning(session: &mut EvalSession, warning: String) {
+    if !session.warnings.contains(&warning) {
+        session.warnings.push(warning);
+    }
+}
+
+/// Emit the one-release deprecation warning for a deprecated stdlib alias call.
+pub fn warn_deprecated_alias(canonical: &str, session: &mut EvalSession) {
+    if let Some(alias) = proofoven_ir::stdlib_api::lookup_alias(canonical)
+        && alias.deprecated
+    {
+        push_deprecation_warning(
+            session,
+            format!(
+                "W_DEPRECATED_ATTR: deprecated stdlib alias `{}` was called; use `{}` instead",
+                alias.alias, alias.canonical
+            ),
+        );
+    }
+}
+
+fn normalize_stdlib_arg_order(
+    canonical: &str,
+    pos_args: &[Value],
+    named_args: &[(String, Value)],
+    session: &mut EvalSession,
+    preordered: bool,
+) -> Option<Result<(Vec<Value>, Vec<(String, Value)>), String>> {
+    use proofoven_ir::stdlib_api::{ArgOrderMode, canonical_named_param, lookup_arg_order};
+    let spec = lookup_arg_order(canonical)?;
+    let fixit = spec
+        .params
+        .iter()
+        .map(|p| format!("{p} = ..."))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if spec.mode == ArgOrderMode::AmbiguousPositional {
+        if preordered && named_args.is_empty() {
+            // VM compilation lowers explicit named arguments into canonical positional
+            // order; dispatch receives that already-normalized argument list.
+            return None;
+        }
+        if !pos_args.is_empty() {
+            return Some(Err(format!(
+                "E_AMBIGUOUS_ARG_ORDER: `{}` positional arguments are ambiguous during the deprecation release; use named arguments: {}({})",
+                spec.canonical, spec.canonical, fixit
+            )));
+        }
+        if named_args.is_empty() {
+            return Some(Ok((Vec::new(), Vec::new())));
+        }
+    } else if spec.mode == ArgOrderMode::PreferredKeyFirst && named_args.is_empty() {
+        return None;
+    }
+
+    let mut resolved: BTreeMap<&'static str, Value> = BTreeMap::new();
+    for (name, value) in named_args {
+        let Some(param) = canonical_named_param(spec, name) else {
+            return Some(Err(format!(
+                "E_TYPE_ARITY_MISMATCH: {} got unknown named argument `{name}` (expected: {})",
+                spec.canonical,
+                spec.params.join(", ")
+            )));
+        };
+        if resolved.insert(param, value.clone()).is_some() {
+            return Some(Err(format!(
+                "E_TYPE_ARITY_MISMATCH: duplicate argument for `{}` parameter `{param}`",
+                spec.canonical
+            )));
+        }
+    }
+    let mut values = Vec::with_capacity(spec.params.len());
+    for (idx, param) in spec.params.iter().enumerate() {
+        if let Some(v) = resolved.remove(param) {
+            values.push(v);
+        } else if let Some(v) = pos_args.get(idx) {
+            if spec.mode == ArgOrderMode::AmbiguousPositional {
+                return Some(Err(format!(
+                    "E_AMBIGUOUS_ARG_ORDER: `{}` uses positional arguments during the deprecation release; use named arguments: {}({})",
+                    spec.canonical, spec.canonical, fixit
+                )));
+            }
+            values.push(v.clone());
+        } else {
+            return Some(Err(format!(
+                "E_TYPE_ARITY_MISMATCH: {} is missing required argument `{param}`",
+                spec.canonical
+            )));
+        }
+    }
+    if spec.mode == ArgOrderMode::AmbiguousPositional && !pos_args.is_empty() {
+        return Some(Err(format!(
+            "E_AMBIGUOUS_ARG_ORDER: `{}` positional arguments are ambiguous during the deprecation release; use named arguments: {}({})",
+            spec.canonical, spec.canonical, fixit
+        )));
+    }
+    if spec.mode == ArgOrderMode::LegacyShim {
+        push_deprecation_warning(
+            session,
+            format!(
+                "W_DEPRECATED_ARG_ORDER: `{}` was called with a deprecated legacy argument order",
+                spec.canonical
+            ),
+        );
+    }
+    Some(Ok((values, Vec::new())))
+}
+
 pub fn call_builtin(
     name: &str,
     pos_args: &[Value],
     named_args: &[(String, Value)],
     session: &mut EvalSession,
+) -> Result<Value, String> {
+    call_builtin_impl(name, pos_args, named_args, session, false)
+}
+
+/// VM entry point: explicit named arguments were already lowered to canonical
+/// positional order at compile time, so ambiguous-positional diagnostics are not
+/// re-applied to the synthesized positional list.
+pub fn call_builtin_ordered(
+    name: &str,
+    pos_args: &[Value],
+    named_args: &[(String, Value)],
+    session: &mut EvalSession,
+) -> Result<Value, String> {
+    call_builtin_impl(name, pos_args, named_args, session, true)
+}
+
+fn call_builtin_impl(
+    name: &str,
+    pos_args: &[Value],
+    named_args: &[(String, Value)],
+    session: &mut EvalSession,
+    preordered: bool,
 ) -> Result<Value, String> {
     if name.starts_with("__l0_") {
         if let Some(res) = self_hosted::call_l0_helper(name, pos_args, session) {
@@ -1349,6 +1479,29 @@ pub fn call_builtin(
     let (is_l1_tag, canonical) = match name.strip_prefix("self_hosted:") {
         Some(c) => (true, c),
         None => (false, name),
+    };
+    warn_deprecated_alias(canonical, session);
+    let mut resolved_pos: Vec<Value> = Vec::new();
+    let mut resolved_named: Vec<(String, Value)> = Vec::new();
+    let use_resolved = match normalize_stdlib_arg_order(
+        canonical,
+        pos_args,
+        named_args,
+        session,
+        preordered,
+    ) {
+        Some(Ok((p, n))) => {
+            resolved_pos = p;
+            resolved_named = n;
+            true
+        }
+        Some(Err(e)) => return Err(e),
+        None => false,
+    };
+    let (pos_args, named_args) = if use_resolved {
+        (resolved_pos.as_slice(), resolved_named.as_slice())
+    } else {
+        (pos_args, named_args)
     };
     if is_l1_tag || self_hosted::is_self_hosted_builtin(canonical) {
         match self_hosted::current_mode() {

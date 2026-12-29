@@ -1,7 +1,7 @@
 level L1
 import std.assump.DDH
 import std.sym.OTP
-import std.oracle.ROM
+import std.oracle.RandomOracle
 
 test "imports":
   assert(DDH.name == "DDH")

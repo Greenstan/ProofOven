@@ -435,9 +435,9 @@ property "MyShift: SymEnc correctness (auto)" (trials = 256):
 
 The counterexample in `E_SCHEME_ROUNDTRIP_FAILED` reports the bound `k`, `pt`, `ct` and `out`. `__strict_eq` is an internal name: once spec 14 EVL-05 makes `==` strict, the generated code uses `==`.
 
-### 6.2 Role inference (argument order is inconsistent across builtins, so don't assume one)
+### 6.2 Role inference (keep inference independent of argument order)
 
-Builtins disagree today: `AES128.encrypt(pt, key)`, `AES_GCM.encrypt(key, nonce, aad, pt)`, `ElGamal.encrypt(pk, m)`. Roles are therefore inferred **by aligning parameter names between partner methods**:
+After Phase 11 Step 8b the stdlib secret-key APIs are normalized key-first (`AES128.encrypt(key, pt)`, `AES_CTR.encrypt(key, iv, data)`, `AES_GCM.encrypt(key, nonce, aad, pt)`, and `ElGamal.encrypt(pk, m)` with `keygen -> (pk, sk)`), while user schemes may still declare parameters in any order. Roles for both stdlib and user schemes are therefore inferred **by aligning parameter names between partner methods**:
 
 1. **Shared context**: parameters with the same name in `encrypt` and `decrypt` (`key`, `k`, `iv`, `nonce`, `aad`) are passed unchanged.
 2. **PKE keys**: the key parameter is the one named `pk` in `encrypt` and `sk` in `decrypt` (or matched to `keygen`'s tuple positions 0 and 1).

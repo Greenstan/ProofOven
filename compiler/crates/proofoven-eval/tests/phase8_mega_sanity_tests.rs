@@ -25,6 +25,34 @@ use proofoven_eval::stdlib::self_hosted::{
 use proofoven_eval::stdlib::{call_builtin, values_equal};
 use proofoven_eval::{roast_file, EvalOptions, EvalSession, Value};
 use proofoven_syntax::parse;
+
+fn legacy_args_as_named(
+    builtin: &str,
+    args: &[Value],
+) -> Option<Vec<(String, Value)>> {
+    let spec = proofoven_ir::stdlib_api::lookup_arg_order(builtin)?;
+    if args.len() != spec.current_params.len() {
+        return None;
+    }
+    let mut named = Vec::with_capacity(args.len());
+    for (name, value) in spec.current_params.iter().zip(args.iter()) {
+        let canonical = proofoven_ir::stdlib_api::canonical_named_param(spec, name)?;
+        named.push((canonical.to_string(), value.clone()));
+    }
+    Some(named)
+}
+
+fn call_builtin_legacy(
+    builtin: &str,
+    args: &[Value],
+    session: &mut EvalSession,
+) -> Result<Value, String> {
+    if let Some(named) = legacy_args_as_named(builtin, args) {
+        call_builtin(builtin, &[], &named, session)
+    } else {
+        call_builtin(builtin, args, &[], session)
+    }
+}
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -80,11 +108,11 @@ fn assert_vm_vs_ref(
     };
     let res_vm = with_mode(SelfHostedMode::SelfHosted, || {
         let mut s = EvalSession::new(opts.clone()).with_vm(true);
-        call_builtin(builtin, args, &[], &mut s)
+        call_builtin_legacy(builtin, args, &mut s)
     });
     let res_ref = with_mode(SelfHostedMode::RustReference, || {
         let mut s = EvalSession::new(opts).with_vm(true);
-        call_builtin(builtin, args, &[], &mut s)
+        call_builtin_legacy(builtin, args, &mut s)
     });
 
     match (&res_vm, &res_ref) {
@@ -114,11 +142,11 @@ fn assert_both_reject(label: &str, builtin: &str, args: &[Value], seed: u64) {
     };
     let res_vm = with_mode(SelfHostedMode::SelfHosted, || {
         let mut s = EvalSession::new(opts.clone()).with_vm(true);
-        call_builtin(builtin, args, &[], &mut s)
+        call_builtin_legacy(builtin, args, &mut s)
     });
     let res_ref = with_mode(SelfHostedMode::RustReference, || {
         let mut s = EvalSession::new(opts).with_vm(true);
-        call_builtin(builtin, args, &[], &mut s)
+        call_builtin_legacy(builtin, args, &mut s)
     });
 
     match (&res_vm, &res_ref) {
@@ -415,14 +443,14 @@ fn mega_sanity_10000_plus_randomized_differential_parity() {
         let ct = assert_vm_vs_ref(
             &format!("elgamal_enc_{i}"),
             "ElGamal.encrypt",
-            &[pair[1].clone(), Value::Int(m)],
+            &[pair[0].clone(), Value::Int(m)],
             21_000 + i as u64,
         )
         .unwrap();
         let dec = assert_vm_vs_ref(
             &format!("elgamal_dec_{i}"),
             "ElGamal.decrypt",
-            &[pair[0].clone(), ct],
+            &[pair[1].clone(), ct],
             1,
         )
         .unwrap();
@@ -1117,14 +1145,14 @@ fn run_all_8_modules_workload(seed: u64, rsa_pk: &Value, rsa_sk: &Value) -> Vec<
     let eg_ct = assert_vm_vs_ref(
         "mt_eg_enc",
         "ElGamal.encrypt",
-        &[eg_pair[1].clone(), Value::Int((seed % 200) as i128)],
+        &[eg_pair[0].clone(), Value::Int((seed % 200) as i128)],
         seed.wrapping_add(23),
     )
     .unwrap();
     let eg_dec = assert_vm_vs_ref(
         "mt_eg_dec",
         "ElGamal.decrypt",
-        &[eg_pair[0].clone(), eg_ct.clone()],
+        &[eg_pair[1].clone(), eg_ct.clone()],
         seed,
     )
     .unwrap();
@@ -1470,10 +1498,9 @@ fn mega_sanity_500_plus_error_semantics_parity_stress() {
     for i in 0..30 {
         let mlen = rng.range(0, 80);
         let msg = rng.bytes(mlen);
-        let tag = call_builtin(
+        let tag = call_builtin_legacy(
             "AES_CMAC.mac",
             &[Value::Bytes(valid_key16.clone()), Value::Bytes(msg.clone())],
-            &[],
             &mut prep,
         )
         .unwrap()
@@ -1552,7 +1579,7 @@ fn mega_sanity_500_plus_error_semantics_parity_stress() {
         // ElGamal out-of-range plaintext (> 256) cannot be decrypted
         let ct_oob = call_builtin(
             "ElGamal.encrypt",
-            &[eg_kp[1].clone(), Value::Int(257 + i * 17)],
+            &[eg_kp[0].clone(), Value::Int(257 + i * 17)],
             &[],
             &mut prep,
         )
@@ -1560,7 +1587,7 @@ fn mega_sanity_500_plus_error_semantics_parity_stress() {
         assert_both_reject(
             &format!("eg_oob_{i}"),
             "ElGamal.decrypt",
-            &[eg_kp[0].clone(), ct_oob],
+            &[eg_kp[1].clone(), ct_oob],
             1,
         );
         // Rabin non-Blum prime (p = 5 + 4*i is 1 mod 4)

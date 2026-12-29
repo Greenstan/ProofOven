@@ -575,7 +575,7 @@ fn record_rom_tag(
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     if let Expr::Call { callee, args, .. } = expr {
-        if matches!(callee_base_name(&callee.node), Some("ROM" | "QROM")) {
+        if matches!(callee_base_name(&callee.node), Some("ROM" | "QROM" | "RandomOracle")) {
             if let Some(arg) = args.first() {
                 if let Expr::Str(tag) = &arg.value.node {
                     if let Some((prev_name, prev_span)) = seen.get(tag) {
@@ -604,7 +604,7 @@ fn record_rom_tag(
 
 fn is_classical_rom_expr(expr: &Expr) -> bool {
     match expr {
-        Expr::Call { callee, .. } => matches!(callee_base_name(&callee.node), Some("ROM")),
+        Expr::Call { callee, .. } => matches!(callee_base_name(&callee.node), Some("ROM" | "RandomOracle")),
         Expr::Ident(s) => s == "ROM",
         _ => false,
     }

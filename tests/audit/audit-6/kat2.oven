@@ -26,6 +26,6 @@ test "ChaCha20-Poly1305 rejects tamper":
 test "AES-CTR cross-check against AES128 ECB":
   key = hex"2b7e151628aed2a6abf7158809cf4f3c"
   iv = hex"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
-  ct = AES_CTR.encrypt(Utf8("hello world"), key, iv)
-  pt = AES_CTR.decrypt(ct, key, iv)
+  ct = AES_CTR.encrypt(data = Utf8("hello world"), key = key, iv = iv)
+  pt = AES_CTR.decrypt(data = ct, key = key, iv = iv)
   assert(Utf8.decode(pt) == "hello world")

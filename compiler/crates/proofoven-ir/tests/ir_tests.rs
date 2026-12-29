@@ -172,7 +172,7 @@ fn stratified_lowering_and_effects() {
                     requires: Vec::new(),
                     assuming: Vec::new(),
                     threat: Some("malicious PPT".to_string()),
-                    oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("s/1".to_string()))]))],
+                    oracles: vec![("H".to_string(), call(ident("RandomOracle"), vec![sp(Expr::Str("s/1".to_string()))]))],
                     body: vec![
                         sp(ProtoStmt::ManualRound {
                             round_num: 1,
@@ -534,8 +534,8 @@ fn adequacy_gates_1_through_5() {
             assuming: Vec::new(),
             threat: Some("malicious QPT".to_string()),
             oracles: vec![
-                ("H1".to_string(), call(ident("ROM"), vec![sp(Expr::Str("dup/tag".to_string()))])),
-                ("H2".to_string(), call(ident("ROM"), vec![sp(Expr::Str("dup/tag".to_string()))])),
+                ("H1".to_string(), call(ident("RandomOracle"), vec![sp(Expr::Str("dup/tag".to_string()))])),
+                ("H2".to_string(), call(ident("RandomOracle"), vec![sp(Expr::Str("dup/tag".to_string()))])),
             ],
             body: vec![
                 sp(ProtoStmt::State(vec![("c".to_string(), sp(Expr::Int(0)))])),
@@ -685,7 +685,7 @@ fn static_bigo_inference_and_mismatch_warning() {
             requires: Vec::new(),
             assuming: Vec::new(),
             threat: None,
-            oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("mr".to_string()))]))],
+            oracles: vec![("H".to_string(), call(ident("RandomOracle"), vec![sp(Expr::Str("mr".to_string()))]))],
             body: vec![sp(ProtoStmt::LoopRound {
                 var: "r".to_string(),
                 range: sp(Expr::Range {
@@ -756,7 +756,7 @@ fn valid_psi_ca_reactive_protocol_has_no_false_positives() {
             ],
             assuming: vec![call(ident("DDH"), vec![ident("G")]), call(ident("DLOG"), vec![ident("G")])],
             threat: Some("malicious static (1-of-2, PPT)".to_string()),
-            oracles: vec![("H".to_string(), call(ident("ROM"), vec![sp(Expr::Str("psi_ca/w".to_string()))]))],
+            oracles: vec![("H".to_string(), call(ident("RandomOracle"), vec![sp(Expr::Str("psi_ca/w".to_string()))]))],
             body: vec![
                 sp(ProtoStmt::State(vec![
                     ("last_round".to_string(), sp(Expr::Int(0))),
@@ -2310,8 +2310,8 @@ fn safe_patterns(m1, m2, msgs, sk, c):
 
   ctr_iv1 <-$ Bits(128)
   ctr_iv2 <-$ Bits(128)
-  t1 = AES_CTR.encrypt(m1, key, ctr_iv1)
-  t2 = AES_CTR.encrypt(m2, key, ctr_iv2)
+  t1 = AES_CTR.encrypt(data = m1, key = key, iv = ctr_iv1)
+  t2 = AES_CTR.encrypt(data = m2, key = key, iv = ctr_iv2)
 
   for m in msgs:
     fresh_iv <-$ Bits(96)

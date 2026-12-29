@@ -681,7 +681,7 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         verdict_hint: "`✗ RAW`",
         category: DiagnosticCategory::SyntaxTypePurity,
         emitter_crate: "proofoven-ir",
-        status: DiagnosticStatus::Reserved,
+        status: DiagnosticStatus::Active,
         meaning: "A stdlib primitive call uses positional arguments whose types cannot disambiguate between legacy and canonical argument orders",
         recommended_fix: "Pass explicit named arguments or migrate the call to the canonical argument order",
     },
@@ -2304,8 +2304,8 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         category: DiagnosticCategory::WarningsAndGuardrails,
         emitter_crate: "proofoven-ir",
         status: DiagnosticStatus::Active,
-        meaning: "A deprecated attribute registered in `proofoven-ir/src/attrs.rs` is attached to a declaration or statement",
-        recommended_fix: "Replace the deprecated attribute with its modern equivalent or remove it",
+        meaning: "A deprecated attribute, proof tactic alias, or stdlib API alias is used",
+        recommended_fix: "Replace the deprecated attribute or alias with its modern equivalent or remove it",
     },
     // --- Phase 11 & Spec 14 scheme warnings ---
     DiagnosticSpec {
@@ -2464,9 +2464,9 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         verdict_hint: "",
         category: DiagnosticCategory::WarningsAndGuardrails,
         emitter_crate: "proofoven-ir",
-        status: DiagnosticStatus::Reserved,
+        status: DiagnosticStatus::Active,
         meaning: "A stdlib primitive method is called with a deprecated legacy argument order scheduled for migration",
-        recommended_fix: "Reorder arguments to the canonical signature or run `oven fmt --migrate arg-order-8b`",
+        recommended_fix: "Reorder arguments to the canonical signature or run `python3 scripts/codemod_step8b.py --rule arg-order-8b`",
     },
     // =========================================================================
     // 6. Independent Pure-Rust Certificate Verifier

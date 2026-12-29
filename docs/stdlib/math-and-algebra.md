@@ -250,7 +250,7 @@ test "Native set algebra":
   B = { 3, 4, 5 }
   assert((A inter B) == { 3, 4 })
   assert((A union B) == { 1, 2, 3, 4, 5 })
-  assert((A - B) == { 1, 2 } and diff(A, B) == { 1, 2 })
+  assert((A - B) == { 1, 2 } and set_diff(A, B) == { 1, 2 })
   assert((A xor B) == { 1, 2, 5 } and sym_diff(A, B) == { 1, 2, 5 })
   assert((A inter B) <= A and is_subset(A inter B, A))
   assert(A >= (A inter B) and is_superset(A, A inter B))

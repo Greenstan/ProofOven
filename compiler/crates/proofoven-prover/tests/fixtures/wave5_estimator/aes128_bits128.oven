@@ -10,9 +10,9 @@ module FullBitsKeyDemo(secparam lambda = 128):
       k <-$ Bits(128)
       return k
     encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
-      return AES128.encrypt(m, k)
+      return AES128.encrypt(pt = m, key = k)
     decrypt(k: Bits(128), c: Bits(128)) -> Bits(128):
-      return AES128.decrypt(c, k)
+      return AES128.decrypt(ct = c, key = k)
 
   theorem full_bits_key_aes_prp
     assuming PRP(AES128)

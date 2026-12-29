@@ -13,8 +13,8 @@ test "SHA256_trace doc example":
 test "AES128_trace doc example":
   pt  = hex"3243f6a8885a308d313198a2e0370734"
   key = hex"2b7e151628aed2a6abf7158809cf4f3c"
-  t = AES128_trace(pt, key)
-  assert(t.ciphertext == AES128.encrypt(pt, key))
+  t = AES128_trace(pt = pt, key = key)
+  assert(t.ciphertext == AES128.encrypt(pt = pt, key = key))
   assert(len(t.round_keys) == 11)
   assert(len(t.rounds) == 10)
   assert(t.rounds[9].after_add_round_key == t.ciphertext)

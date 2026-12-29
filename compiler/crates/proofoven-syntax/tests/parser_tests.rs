@@ -227,7 +227,7 @@ fn test_comprehensions_maps_sets_slices_and_using() {
     let _ = must_parse_expr("a[..4]");
     let _ = must_parse_expr("a[1..]");
     let _ = must_parse_expr("[|s| | s in sets]");
-    let _ = must_parse_expr("AES128.encrypt(pt, <-$ uniform(Bits(128)))");
+    let _ = must_parse_expr("AES128.encrypt(pt = pt, key = <-$ uniform(Bits(128)))");
 
     // `using` primitive swap + dotted named call args
     let call = must_parse_expr("PSI_CA(using H = SHA256)(S.InitSet = {1, 2}, L.RoundUpdate = [{2}])");
@@ -515,7 +515,7 @@ bench "Caesar & PSI-CA":
 
 test "AES-128 NIST FIPS 197":
   vecs = io.read_json("vectors/fips197.json")
-  for v in vecs: assert(AES128.encrypt(Hex(v.pt), Hex(v.k)) == Hex(v.ct))
+  for v in vecs: assert(AES128.encrypt(pt = Hex(v.pt), key = Hex(v.k)) == Hex(v.ct))
 
 property "Shamir reconstructs any t shares" (trials = 5_000):
   s <-$ F_p; shares = Shamir.split(s, t = 3, n = 5)

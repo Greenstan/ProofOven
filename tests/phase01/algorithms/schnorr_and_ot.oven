@@ -46,7 +46,7 @@ stub IdealOT : (Bits(128), Bits(128), Bits(1)) -> Bits(128) as F_OT
 
 protocol SimpleOT(G: PrimeOrderGroup(lambda))
   realizes F_OT
-  oracles  H: ROM("simple_ot/kdf")
+  oracles  H: RandomOracle("simple_ot/kdf")
 :
   round 1:
     S: a <-$ Z_q

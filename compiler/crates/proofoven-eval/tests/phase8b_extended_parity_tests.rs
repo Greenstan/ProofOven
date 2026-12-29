@@ -16,6 +16,22 @@ use proofoven_eval::{EvalOptions, EvalSession, Value};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+fn legacy_args_as_named(
+    builtin: &str,
+    args: &[Value],
+) -> Option<Vec<(String, Value)>> {
+    let spec = proofoven_ir::stdlib_api::lookup_arg_order(builtin)?;
+    if args.len() != spec.current_params.len() {
+        return None;
+    }
+    let mut named = Vec::with_capacity(args.len());
+    for (name, value) in spec.current_params.iter().zip(args.iter()) {
+        let canonical = proofoven_ir::stdlib_api::canonical_named_param(spec, name)?;
+        named.push((canonical.to_string(), value.clone()));
+    }
+    Some(named)
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic xorshift64 PRNG & 3-Way Differential Parity Helpers
 // ---------------------------------------------------------------------------
@@ -122,7 +138,11 @@ fn assert_3way_call(
     args: &[Value],
     seed: u64,
 ) -> Result<Value, String> {
-    assert_3way_call_named(label, builtin, args, &[], seed)
+    if let Some(named) = legacy_args_as_named(builtin, args) {
+        assert_3way_call_named(label, builtin, &[], &named, seed)
+    } else {
+        assert_3way_call_named(label, builtin, args, &[], seed)
+    }
 }
 
 fn assert_3way_err(label: &str, builtin: &str, args: &[Value]) {

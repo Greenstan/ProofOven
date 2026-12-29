@@ -23,10 +23,10 @@ protocol UnauthStream:
   round 1:
     A:
       iv <-$ Bits(128)
-      ct = AES_CTR.encrypt(k, iv, msg)
+      ct = AES_CTR.encrypt(key = k, iv = iv, data = msg)
     A -> B: (iv, ct)
     B:
-      pt = AES_CTR.decrypt(k, iv, ct)
+      pt = AES_CTR.decrypt(key = k, iv = iv, data = ct)
       output pt
 "#;
     let diags = check_src(bad_ctr);
@@ -72,12 +72,12 @@ protocol AuthStreamEtM:
   round 1:
     A:
       iv <-$ Bits(128)
-      ct = AES_CTR.encrypt(k_enc, iv, msg)
+      ct = AES_CTR.encrypt(key = k_enc, iv = iv, data = msg)
       tag = HMAC_SHA256(k_mac, (iv, ct))
     A -> B: (iv, ct, tag)
     B:
       verify tag == HMAC_SHA256(k_mac, (iv, ct)) else abort("bad_mac")
-      pt = AES_CTR.decrypt(k_enc, iv, ct)
+      pt = AES_CTR.decrypt(key = k_enc, iv = iv, data = ct)
       output pt
 "#;
     let diags_etm = check_src(good_etm);
@@ -210,7 +210,7 @@ protocol HistoricalDraft:
     A:
       nonce <-$ Bits(128)
       k_ab <-$ Bits(128)
-      c1 = AES_CTR.encrypt(k_as, nonce, (nonce, k_ab))
+      c1 = AES_CTR.encrypt(key = k_as, iv = nonce, data = (nonce, k_ab))
     A -> B: c1
   round 2:
     B:
@@ -231,7 +231,7 @@ level L1
 protocol HistoricalDraft2:
   round 1:
     A:
-      ct = AES_CTR.encrypt(k, iv, msg)
+      ct = AES_CTR.encrypt(key = k, iv = iv, data = msg)
     A -> B: ct
 "#;
     let diags_file = check_src(suppressed_file);

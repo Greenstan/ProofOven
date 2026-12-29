@@ -6,7 +6,7 @@
 level L3
 
 scheme AES_CTR is SymEnc:
-  fn encrypt(pt: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+  fn encrypt(key: Byte[16], iv: Byte[16], pt: Bytes) -> Bytes:
       d = __l0_to_bytes(pt)
       k = __l0_to_bytes(key)
       v = __l0_to_bytes(iv)
@@ -27,7 +27,7 @@ scheme AES_CTR is SymEnc:
           end = n
         chunk_len = end - off
         ctr_blk = to_bytes_be(counter, 16)
-        ks = AES128.encrypt(ctr_blk, k)
+        ks = AES128.encrypt(pt = ctr_blk, key = k)
         if chunk_len == 16:
           out = out || xor_bytes(d[off..end], ks)
         else:
@@ -36,7 +36,7 @@ scheme AES_CTR is SymEnc:
         off = end
       return out
 
-  fn decrypt(ct: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+  fn decrypt(key: Byte[16], iv: Byte[16], ct: Bytes) -> Bytes:
       d = __l0_to_bytes(ct)
       k = __l0_to_bytes(key)
       v = __l0_to_bytes(iv)
@@ -57,7 +57,7 @@ scheme AES_CTR is SymEnc:
           end = n
         chunk_len = end - off
         ctr_blk = to_bytes_be(counter, 16)
-        ks = AES128.encrypt(ctr_blk, k)
+        ks = AES128.encrypt(pt = ctr_blk, key = k)
         if chunk_len == 16:
           out = out || xor_bytes(d[off..end], ks)
         else:
@@ -67,10 +67,10 @@ scheme AES_CTR is SymEnc:
       return out
 
 // Compatibility alias: old free function delegates to the scheme method.
-fn aes_ctr_crypt(data: Bytes, key: Bytes, iv: Bytes) -> Bytes:
-  return AES_CTR.encrypt(data, key, iv)
+fn aes_ctr_crypt(key: Bytes, iv: Bytes, data: Bytes) -> Bytes:
+  return AES_CTR.encrypt(key = key, iv = iv, pt = data)
 scheme AES_OFB is SymEnc:
-  fn encrypt(pt: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+  fn encrypt(key: Byte[16], iv: Byte[16], pt: Bytes) -> Bytes:
       d = __l0_to_bytes(pt)
       k = __l0_to_bytes(key)
       v = __l0_to_bytes(iv)
@@ -89,7 +89,7 @@ scheme AES_OFB is SymEnc:
         if end > n:
           end = n
         chunk_len = end - off
-        state = AES128.encrypt(state, k)
+        state = AES128.encrypt(pt = state, key = k)
         if chunk_len == 16:
           out = out || xor_bytes(d[off..end], state)
         else:
@@ -97,7 +97,7 @@ scheme AES_OFB is SymEnc:
         off = end
       return out
 
-  fn decrypt(ct: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+  fn decrypt(key: Byte[16], iv: Byte[16], ct: Bytes) -> Bytes:
       d = __l0_to_bytes(ct)
       k = __l0_to_bytes(key)
       v = __l0_to_bytes(iv)
@@ -116,7 +116,7 @@ scheme AES_OFB is SymEnc:
         if end > n:
           end = n
         chunk_len = end - off
-        state = AES128.encrypt(state, k)
+        state = AES128.encrypt(pt = state, key = k)
         if chunk_len == 16:
           out = out || xor_bytes(d[off..end], state)
         else:
@@ -125,10 +125,10 @@ scheme AES_OFB is SymEnc:
       return out
 
 // Compatibility alias: old free function delegates to the scheme method.
-fn aes_ofb_crypt(data: Bytes, key: Bytes, iv: Bytes) -> Bytes:
-  return AES_OFB.encrypt(data, key, iv)
+fn aes_ofb_crypt(key: Bytes, iv: Bytes, data: Bytes) -> Bytes:
+  return AES_OFB.encrypt(key = key, iv = iv, pt = data)
 scheme AES_CFB is SymEnc:
-  fn encrypt(pt: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+  fn encrypt(key: Byte[16], iv: Byte[16], pt: Bytes) -> Bytes:
       d = __l0_to_bytes(pt)
       k = __l0_to_bytes(key)
       v = __l0_to_bytes(iv)
@@ -148,7 +148,7 @@ scheme AES_CFB is SymEnc:
           end = n
         chunk_len = end - off
         blk = d[off..end]
-        ks = AES128.encrypt(feedback, k)
+        ks = AES128.encrypt(pt = feedback, key = k)
         y = Hex("")
         if chunk_len == 16:
           y = xor_bytes(blk, ks)
@@ -162,7 +162,7 @@ scheme AES_CFB is SymEnc:
         off = end
       return out
 
-  fn decrypt(ct: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
+  fn decrypt(key: Byte[16], iv: Byte[16], ct: Bytes) -> Bytes:
       d = __l0_to_bytes(ct)
       k = __l0_to_bytes(key)
       v = __l0_to_bytes(iv)
@@ -182,7 +182,7 @@ scheme AES_CFB is SymEnc:
           end = n
         chunk_len = end - off
         blk = d[off..end]
-        ks = AES128.encrypt(feedback, k)
+        ks = AES128.encrypt(pt = feedback, key = k)
         y = Hex("")
         if chunk_len == 16:
           y = xor_bytes(blk, ks)
@@ -197,10 +197,10 @@ scheme AES_CFB is SymEnc:
       return out
 
 // Compatibility alias: old free function delegates to the scheme method.
-fn aes_cfb_crypt(data: Bytes, key: Bytes, iv: Bytes, is_decrypt: Bool) -> Bytes:
+fn aes_cfb_crypt(key: Bytes, iv: Bytes, data: Bytes, is_decrypt: Bool) -> Bytes:
   if is_decrypt:
-    return AES_CFB.decrypt(data, key, iv)
-  return AES_CFB.encrypt(data, key, iv)
+    return AES_CFB.decrypt(key = key, iv = iv, ct = data)
+  return AES_CFB.encrypt(key = key, iv = iv, pt = data)
 fn cmac_dbl(b: Bytes) -> Bytes:
   rb = Hex("00000000000000000000000000000087")
   shifted = b << 1
@@ -215,7 +215,7 @@ scheme AES_CMAC is MAC:
       if len(k) != 16:
         __l0_fail("AES_CMAC.mac requires a 16-byte AES-128 key")
       zero16 = Hex("00000000000000000000000000000000")
-      l_val = AES128.encrypt(zero16, k)
+      l_val = AES128.encrypt(pt = zero16, key = k)
       k1 = cmac_dbl(l_val)
       k2 = cmac_dbl(k1)
       n = len(m)
@@ -242,10 +242,10 @@ scheme AES_CMAC is MAC:
       while b_idx < (n_blocks - 1) @ expected_iters(n_blocks):
         off = b_idx * 16
         y = xor_bytes(x, m[off..(off + 16)])
-        x = AES128.encrypt(y, k)
+        x = AES128.encrypt(pt = y, key = k)
         b_idx = b_idx + 1
       y_final = xor_bytes(x, m_last)
-      return AES128.encrypt(y_final, k)
+      return AES128.encrypt(pt = y_final, key = k)
 
   fn verify(key: Byte[16], msg: Bytes, tag: Bytes) -> Bool:
       k = __l0_to_bytes(key)
@@ -258,14 +258,14 @@ scheme AES_CMAC is MAC:
 
 // Compatibility aliases: old free functions delegate to the scheme methods.
 fn aes_cmac_mac(key: Bytes, msg: Bytes) -> Bytes:
-  return AES_CMAC.mac(key, msg)
+  return AES_CMAC.mac(key = key, msg = msg)
 
 fn aes_cmac_verify(key: Bytes, msg: Bytes, tag: Bytes) -> Bool:
-  return AES_CMAC.verify(key, msg, tag)
+  return AES_CMAC.verify(key = key, msg = msg, tag = tag)
 assumption PRP(E):
   game Real:
     k <-$ Bits(128)
-    y = AES128.encrypt(x, k)
+    y = AES128.encrypt(pt = x, key = k)
     return y
   game Ideal:
     y = RP(x)
@@ -274,7 +274,7 @@ assumption PRP(E):
 game Real_AES_Modes:
   k <-$ Bits(128)
   iv <-$ Bits(128)
-  ks = AES128.encrypt(iv, k)
+  ks = AES128.encrypt(pt = iv, key = k)
   ct = xor_bytes(m, ks)
   return (iv, ct)
 

@@ -176,7 +176,7 @@ Model a 3-move Schnorr identification protocol or a Private Set Intersection Car
 ```oven
 level L2
 import std.ec.Ristretto255
-import std.oracle.ROM
+import std.oracle.RandomOracle
 import std.assump.{DDH, DLOG}
 
 module PSICA_Quick(secparam lambda = 128):
@@ -198,7 +198,7 @@ module PSICA_Quick(secparam lambda = 128):
     realizes F_PSI_CA
     assuming DDH(G)
     threat   semi-honest (1-of-2, PPT)
-    oracles  H: ROM("psica/h2g")
+    oracles  H: RandomOracle("psica/h2g")
   :
     round 1:
       C: a <-$ Z_q

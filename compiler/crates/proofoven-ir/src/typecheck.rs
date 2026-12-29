@@ -10488,6 +10488,9 @@ struct CallCheckScope {
     containers: BTreeMap<String, ContainerKind>,
     /// Direct child `scheme` and `module` members of modules visible in scope (e.g. `M.Shift`).
     module_members: BTreeMap<String, BTreeMap<String, ContainerKind>>,
+    /// True while checking protocol bodies, where `diff(l, r)` is a trace-equivalence
+    /// bi-term annotation rather than the deprecated set-difference alias.
+    in_protocol: bool,
 }
 
 const VALID_SCHEME_KIND_SUGGESTIONS: &[&str] = &[
@@ -10793,7 +10796,9 @@ fn check_decls_schemes_impls_and_calls(
                 for (_, o) in oracles {
                     check_calls_in_expr(&o.node, o.span, &scope, &locals, diags);
                 }
-                check_calls_in_proto_stmts(body, &scope, &mut locals, diags);
+                let mut proto_scope = scope.clone();
+                proto_scope.in_protocol = true;
+                check_calls_in_proto_stmts(body, &proto_scope, &mut locals, diags);
             }
             TopDecl::Functionality { state, body, .. } => {
                 let mut locals = BTreeSet::new();
@@ -10801,7 +10806,9 @@ fn check_decls_schemes_impls_and_calls(
                     check_calls_in_expr(&e.node, e.span, &scope, &locals, diags);
                     locals.insert(sname.clone());
                 }
-                check_calls_in_proto_stmts(body, &scope, &mut locals, diags);
+                let mut proto_scope = scope.clone();
+                proto_scope.in_protocol = true;
+                check_calls_in_proto_stmts(body, &proto_scope, &mut locals, diags);
             }
             TopDecl::ZkTx {
                 public_params,
@@ -11074,6 +11081,278 @@ fn check_calls_in_stmt(
     }
 }
 
+fn stdlib_callee_path(callee: &Expr) -> Option<Vec<String>> {
+    match callee {
+        Expr::Ident(name) => Some(vec![name.clone()]),
+        Expr::Field { base, field } => {
+            let mut path = stdlib_callee_path(&base.node)?;
+            path.push(field.clone());
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+fn lookup_stdlib_arg_order_for_path(
+    path: &[String],
+) -> Option<&'static crate::stdlib_api::StdlibArgOrderSpec> {
+    if path.is_empty() {
+        return None;
+    }
+    let full = path.join(".");
+    if let Some(spec) = crate::stdlib_api::lookup_arg_order(&full) {
+        return Some(spec);
+    }
+    if path.len() >= 2 {
+        let last_two = format!("{}.{}", path[path.len() - 2], path[path.len() - 1]);
+        if let Some(spec) = crate::stdlib_api::lookup_arg_order(&last_two) {
+            return Some(spec);
+        }
+    }
+    if path.len() == 1 {
+        return crate::stdlib_api::lookup_arg_order(&path[0]);
+    }
+    None
+}
+
+fn check_stdlib_named_arity(
+    spec: &crate::stdlib_api::StdlibArgOrderSpec,
+    args: &[CallArg],
+    span: Span,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut pos_count = 0usize;
+    let mut bound: BTreeSet<&'static str> = BTreeSet::new();
+    for a in args {
+        if let Some(name) = &a.name {
+            let Some(canonical) = crate::stdlib_api::canonical_named_param(spec, name) else {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_ARITY_MISMATCH",
+                        OvenVerdict::Raw,
+                        a.value.span,
+                        format!(
+                            "call to `{}` passes unknown named argument `{name}` (expected parameters: [{}])",
+                            spec.canonical,
+                            spec.params.join(", ")
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Use one of the canonical named arguments for `{}`: [{}].",
+                        spec.canonical,
+                        spec.params.join(", ")
+                    )),
+                );
+                return;
+            };
+            if !bound.insert(canonical) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_ARITY_MISMATCH",
+                        OvenVerdict::Raw,
+                        a.value.span,
+                        format!(
+                            "call to `{}` passes a duplicate argument for parameter `{canonical}`",
+                            spec.canonical
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Pass `{canonical}` only once to `{}`.",
+                        spec.canonical
+                    )),
+                );
+                return;
+            }
+        } else {
+            if pos_count >= spec.params.len() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_ARITY_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!(
+                            "call to `{}` supplies too many positional arguments (expected at most {})",
+                            spec.canonical,
+                            spec.params.len()
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Pass at most {} argument(s) to `{}`.",
+                        spec.params.len(),
+                        spec.canonical
+                    )),
+                );
+                return;
+            }
+            let p = spec.params[pos_count];
+            if !bound.insert(p) {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_ARITY_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        format!(
+                            "call to `{}` passes parameter `{p}` both positionally and by name",
+                            spec.canonical
+                        ),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(format!(
+                        "Pass `{p}` only once to `{}`.",
+                        spec.canonical
+                    )),
+                );
+                return;
+            }
+            pos_count += 1;
+        }
+    }
+    let missing: Vec<&str> = spec
+        .params
+        .iter()
+        .copied()
+        .filter(|p| !bound.contains(p))
+        .collect();
+    if !missing.is_empty() {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_TYPE_ARITY_MISMATCH",
+                OvenVerdict::Raw,
+                span,
+                format!(
+                    "call to `{}` is missing required argument(s) [{}]",
+                    spec.canonical,
+                    missing.join(", ")
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Supply the missing argument(s) [{}] when calling `{}`.",
+                missing.join(", "),
+                spec.canonical
+            )),
+        );
+    }
+}
+
+fn stdlib_callee_is_shadowed(
+    path: &[String],
+    scope: &CallCheckScope,
+    locals: &BTreeSet<String>,
+) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    if path.len() == 1 {
+        return locals.contains(&path[0]);
+    }
+    let root = &path[0];
+    if scope.containers.contains_key(root) || locals.contains(root) {
+        return true;
+    }
+    if path.len() >= 3
+        && scope
+            .module_members
+            .get(root)
+            .is_some_and(|members| members.contains_key(&path[1]))
+    {
+        return true;
+    }
+    false
+}
+
+fn check_stdlib_arg_order_call(
+    callee: &Spanned<Expr>,
+    args: &[CallArg],
+    span: Span,
+    scope: &CallCheckScope,
+    locals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let Some(path) = stdlib_callee_path(&callee.node) else {
+        return;
+    };
+    if stdlib_callee_is_shadowed(&path, scope, locals) {
+        return;
+    }
+    let Some(spec) = lookup_stdlib_arg_order_for_path(&path) else {
+        return;
+    };
+    let has_positional = args.iter().any(|a| a.name.is_none());
+    if spec.mode == crate::stdlib_api::ArgOrderMode::AmbiguousPositional && has_positional {
+        let fixit = spec
+            .params
+            .iter()
+            .map(|p| format!("{p} = ..."))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let first_pos_span = args
+            .iter()
+            .find(|a| a.name.is_none())
+            .map(|a| a.value.span)
+            .unwrap_or(span);
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_AMBIGUOUS_ARG_ORDER",
+                OvenVerdict::Raw,
+                first_pos_span,
+                format!(
+                    "`{}` positional arguments are ambiguous during the deprecation release; use named arguments",
+                    spec.canonical
+                ),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Rewrite the call with explicit named arguments: `{}({})` (or run `python3 scripts/codemod_step8b.py --rule arg-order-8b`).",
+                spec.canonical, fixit
+            )),
+        );
+        return;
+    }
+    if args.iter().any(|a| a.name.is_some()) {
+        check_stdlib_named_arity(spec, args, span, diags);
+    }
+}
+
+fn check_stdlib_alias_call(
+    callee: &Spanned<Expr>,
+    span: Span,
+    scope: &CallCheckScope,
+    locals: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let Some(path) = stdlib_callee_path(&callee.node) else {
+        return;
+    };
+    if stdlib_callee_is_shadowed(&path, scope, locals) {
+        return;
+    }
+    let full = path.join(".");
+    let Some(alias) = crate::stdlib_api::lookup_deprecated_alias_path(&full) else {
+        return;
+    };
+    if alias.alias == "diff" && scope.in_protocol {
+        return;
+    }
+    diags.push(
+        DiagnosticEnvelope::warning(
+            "W_DEPRECATED_ATTR",
+            span,
+            format!(
+                "deprecated stdlib alias `{}` (use `{}`); this alias will be removed in a future release",
+                alias.alias, alias.canonical
+            ),
+        )
+        .with_repair(format!(
+            "Replace `{}` with `{}`.",
+            alias.alias, alias.canonical
+        )),
+    );
+}
+
 fn check_calls_in_expr(
     expr: &Expr,
     span: Span,
@@ -11083,6 +11362,8 @@ fn check_calls_in_expr(
 ) {
     match expr {
         Expr::Call { callee, using, args } => {
+            check_stdlib_arg_order_call(callee, args, span, scope, locals, diags);
+            check_stdlib_alias_call(callee, span, scope, locals, diags);
             if let Some(lit_kind) = non_callable_literal_kind(&callee.node) {
                 diags.push(
                     DiagnosticEnvelope::error(

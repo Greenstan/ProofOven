@@ -2,7 +2,7 @@
 // Computes X inter Y using commutative double-blinding H(x)^(a*b) over prime-order group G.
 
 level L3
-import std.ec.Ristretto255, std.oracle.ROM
+import std.ec.Ristretto255, std.oracle.RandomOracle
 import std.assump.{DDH}
 
 module ECDH_PSI_Suite(secparam lambda = 128, n_max = 128):
@@ -28,7 +28,7 @@ module ECDH_PSI_Suite(secparam lambda = 128, n_max = 128):
     realizes F_PSI
     assuming DDH(G)
     threat   semi-honest static (1-of-2, PPT)
-    oracles  H: ROM("psi_ecdh/h")
+    oracles  H: RandomOracle("psi_ecdh/h")
   :
     round 1:
       C: a <-$ Z_q

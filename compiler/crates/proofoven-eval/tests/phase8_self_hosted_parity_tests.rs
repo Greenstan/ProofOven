@@ -21,6 +21,34 @@ use proofoven_eval::{
     roast_file, roast_file_ast_only, run_tests, EvalOptions, EvalSession, Value,
 };
 use proofoven_syntax::parse;
+
+fn legacy_args_as_named(
+    builtin: &str,
+    args: &[Value],
+) -> Option<Vec<(String, Value)>> {
+    let spec = proofoven_ir::stdlib_api::lookup_arg_order(builtin)?;
+    if args.len() != spec.current_params.len() {
+        return None;
+    }
+    let mut named = Vec::with_capacity(args.len());
+    for (name, value) in spec.current_params.iter().zip(args.iter()) {
+        let canonical = proofoven_ir::stdlib_api::canonical_named_param(spec, name)?;
+        named.push((canonical.to_string(), value.clone()));
+    }
+    Some(named)
+}
+
+fn call_builtin_legacy(
+    builtin: &str,
+    args: &[Value],
+    session: &mut EvalSession,
+) -> Result<Value, String> {
+    if let Some(named) = legacy_args_as_named(builtin, args) {
+        call_builtin(builtin, &[], &named, session)
+    } else {
+        call_builtin(builtin, args, &[], session)
+    }
+}
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -87,15 +115,15 @@ fn assert_3way_call(
 
     let res_vm = with_mode(SelfHostedMode::SelfHosted, || {
         let mut s = EvalSession::new(opts.clone()).with_vm(true);
-        call_builtin(builtin, args, &[], &mut s)
+        call_builtin_legacy(builtin, args, &mut s)
     });
     let res_ast = with_mode(SelfHostedMode::SelfHosted, || {
         let mut s = EvalSession::new(opts.clone()).with_vm(false);
-        call_builtin(builtin, args, &[], &mut s)
+        call_builtin_legacy(builtin, args, &mut s)
     });
     let res_ref = with_mode(SelfHostedMode::RustReference, || {
         let mut s = EvalSession::new(opts).with_vm(true);
-        call_builtin(builtin, args, &[], &mut s)
+        call_builtin_legacy(builtin, args, &mut s)
     });
 
     match (&res_vm, &res_ast, &res_ref) {
@@ -794,7 +822,7 @@ fn test_phase8_parity_elgamal_rabin_gm_paillier() {
     for i in 0..35 {
         let kp = assert_3way_call("elgamal_kg", "ElGamal.keygen", &[], 100 + i as u64).unwrap();
         let Value::Tuple(pair) = kp else { unreachable!() };
-        let (sk, pk) = (&pair[0], &pair[1]);
+        let (sk, pk) = (&pair[1], &pair[0]);
         let m = match i {
             0 => 0,
             1 => 1,
@@ -821,7 +849,7 @@ fn test_phase8_parity_elgamal_rabin_gm_paillier() {
 
     // ElGamal P256 & additive homomorphism & out-of-bound dlog error parity
     let elgamal_p256_prog = r#"
-let (sk, pk) = ElGamal.keygen(P256)
+let (pk, sk) = ElGamal.keygen(P256)
 let (c1a, c2a) = ElGamal.encrypt(pk, 19)
 let (c1b, c2b) = ElGamal.encrypt(pk, 23)
 let sum_ct = (c1a + c1b, c2a + c2b)
@@ -836,14 +864,14 @@ let sum_ct = (c1a + c1b, c2a + c2b)
     let ct_oob = assert_3way_call(
         "elgamal_enc_oob",
         "ElGamal.encrypt",
-        &[pair_err[1].clone(), Value::Int(300)],
+        &[pair_err[0].clone(), Value::Int(300)],
         999,
     )
     .unwrap();
     assert!(assert_3way_call(
         "elgamal_dec_oob_err",
         "ElGamal.decrypt",
-        &[pair_err[0].clone(), ct_oob],
+        &[pair_err[1].clone(), ct_oob],
         1,
     )
     .is_err());
@@ -1624,7 +1652,7 @@ fn test_phase8_timing_comparison_self_hosted_vs_rust_ref() {
         ("AES_CFB.encrypt(64B)", "AES_CFB.encrypt", vec![msg64.clone(), key16.clone(), iv16.clone()], 500),
         ("AES_CMAC.mac(64B)", "AES_CMAC.mac", vec![key16.clone(), msg64.clone()], 500),
         ("Shamir.split(3,5)", "Shamir.split", vec![Value::Int(123456), Value::Int(3), Value::Int(5)], 300),
-        ("ElGamal.encrypt", "ElGamal.encrypt", vec![eg_kp[1].clone(), Value::Int(42)], 100),
+        ("ElGamal.encrypt", "ElGamal.encrypt", vec![eg_kp[0].clone(), Value::Int(42)], 100),
         ("Rabin.keygen(64b)", "Rabin.keygen", vec![Value::Int(64)], 100),
         ("Paillier.keygen(64b)", "Paillier.keygen", vec![Value::Int(64)], 50),
         ("RSA_OAEP.encrypt(1024b)", "RSA_OAEP.encrypt", vec![rsa_pk.clone(), msg32.clone()], 100),
@@ -1643,7 +1671,7 @@ fn test_phase8_timing_comparison_self_hosted_vs_rust_ref() {
             let mut s = EvalSession::new(EvalOptions { seed: 99, ..Default::default() }).with_vm(true);
             let t0 = Instant::now();
             for _ in 0..iters {
-                let _ = call_builtin(builtin, &args, &[], &mut s).unwrap();
+                let _ = call_builtin_legacy(builtin, &args, &mut s).unwrap();
             }
             t0.elapsed().as_secs_f64() * 1e6 / (iters as f64)
         });
@@ -1651,7 +1679,7 @@ fn test_phase8_timing_comparison_self_hosted_vs_rust_ref() {
             let mut s = EvalSession::new(EvalOptions { seed: 99, ..Default::default() }).with_vm(true);
             let t0 = Instant::now();
             for _ in 0..iters {
-                let _ = call_builtin(builtin, &args, &[], &mut s).unwrap();
+                let _ = call_builtin_legacy(builtin, &args, &mut s).unwrap();
             }
             t0.elapsed().as_secs_f64() * 1e6 / (iters as f64)
         });

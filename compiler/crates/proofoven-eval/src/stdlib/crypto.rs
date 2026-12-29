@@ -3255,18 +3255,6 @@ pub fn shamir_namespace() -> Value {
     )
 }
 
-pub fn elgamal_namespace() -> Value {
-    make_namespace(
-        "ElGamal",
-        vec![
-            ("keygen", make_builtin_fn("ElGamal.keygen")),
-            ("encrypt", make_builtin_fn("ElGamal.encrypt")),
-            ("decrypt", make_builtin_fn("ElGamal.decrypt")),
-            ("ThresholdExp", make_builtin_fn("ElGamal.ThresholdExp")),
-        ],
-    )
-}
-
 pub fn zkp_namespace() -> Value {
     make_namespace(
         "ZKP",
@@ -6905,12 +6893,12 @@ pub fn call(
         }
         "AES128.encrypt" => (|| {
             if pos_args.len() != 2 {
-                return Err("AES128.encrypt(pt, key) expects 2 arguments".to_string());
+                return Err("AES128.encrypt(key, pt) expects 2 arguments".to_string());
             }
-            let pt = pos_args[0].as_bytes()?;
-            let key = pos_args[1].as_bytes()?;
+            let key = pos_args[0].as_bytes()?;
+            let pt = pos_args[1].as_bytes()?;
             if pt.len() != 16 || key.len() != 16 {
-                return Err("AES128.encrypt requires 16-byte pt and 16-byte key".to_string());
+                return Err("AES128.encrypt requires 16-byte key and 16-byte pt".to_string());
             }
             if session.opts.trace_into_primitives {
                 let pt_arr: [u8; 16] = pt.try_into().unwrap();
@@ -6927,12 +6915,12 @@ pub fn call(
         })(),
         "AES128.decrypt" => (|| {
             if pos_args.len() != 2 {
-                return Err("AES128.decrypt(ct, key) expects 2 arguments".to_string());
+                return Err("AES128.decrypt(key, ct) expects 2 arguments".to_string());
             }
-            let ct = pos_args[0].as_bytes()?;
-            let key = pos_args[1].as_bytes()?;
+            let key = pos_args[0].as_bytes()?;
+            let ct = pos_args[1].as_bytes()?;
             if ct.len() != 16 || key.len() != 16 {
-                return Err("AES128.decrypt requires 16-byte ct and 16-byte key".to_string());
+                return Err("AES128.decrypt requires 16-byte key and 16-byte ct".to_string());
             }
             let cipher = Aes128::new(GenericArray::from_slice(&key));
             let mut block = GenericArray::clone_from_slice(&ct);
@@ -7208,12 +7196,35 @@ pub fn call(
             Ok(bigint_to_value(lagrange_interp_at(&pts, &BigInt::zero(), &p)?))
         })(),
         "ElGamal.keygen" => (|| {
-            let curve = pos_args
-                .first()
-                .and_then(is_curve_namespace)
-                .unwrap_or("Ristretto255");
+            let curve = match pos_args.first() {
+                None => "Ristretto255",
+                Some(v) => match is_curve_namespace(v) {
+                    Some("Ristretto255") => "Ristretto255",
+                    Some("P256") => "P256",
+                    Some(other) => {
+                        return Err(format!(
+                            "ElGamal.keygen: unsupported curve '{other}' (supported: Ristretto255, P256)"
+                        ));
+                    }
+                    None => match v {
+                        Value::Str(s) if s == "Ristretto255" => "Ristretto255",
+                        Value::Str(s) if s == "P256" => "P256",
+                        Value::Str(s) => {
+                            return Err(format!(
+                                "ElGamal.keygen: unsupported curve '{s}' (supported: Ristretto255, P256)"
+                            ));
+                        }
+                        other => {
+                            return Err(format!(
+                                "ElGamal.keygen: expected a curve namespace (Ristretto255 or P256), got {}",
+                                other.type_name()
+                            ));
+                        }
+                    },
+                },
+            };
             let order = ec_order_for_curve(curve);
-            let nbytes = if curve == "P384" { 48 } else { 32 };
+            let nbytes = 32;
             let mut buf = vec![0u8; nbytes];
             session.rng.fill_bytes(&mut buf);
             let mut sk = mod_norm(&BigInt::from_bytes_be(Sign::Plus, &buf), &order);
@@ -7222,7 +7233,7 @@ pub fn call(
             }
             let g = curve_generator(curve);
             let pk = ec_scalar_mul(&g, &sk)?;
-            Ok(Value::Tuple(vec![bigint_to_value(sk), pk]))
+            Ok(Value::Tuple(vec![pk, bigint_to_value(sk)]))
         })(),
         "ElGamal.encrypt" => (|| {
             if pos_args.len() < 2 {
@@ -7470,48 +7481,48 @@ pub fn call(
         })(),
         "AES_CFB.encrypt" | "AES_CFB.decrypt" => (|| {
             if pos_args.len() != 3 {
-                return Err(format!("{name}(data, key_16, iv_16) expects 3 arguments"));
+                return Err(format!("{name}(key_16, iv_16, data) expects 3 arguments"));
             }
-            let data = pos_args[0].as_bytes()?;
-            let key: [u8; 16] = pos_args[1]
+            let key: [u8; 16] = pos_args[0]
                 .as_bytes()?
                 .try_into()
                 .map_err(|_| format!("{name} requires a 16-byte key"))?;
-            let iv: [u8; 16] = pos_args[2]
+            let iv: [u8; 16] = pos_args[1]
                 .as_bytes()?
                 .try_into()
                 .map_err(|_| format!("{name} requires a 16-byte IV"))?;
+            let data = pos_args[2].as_bytes()?;
             let decrypt = name.ends_with(".decrypt");
             Ok(Value::Bytes(aes128_cfb128(&data, &key, &iv, decrypt)))
         })(),
         "AES_OFB.encrypt" | "AES_OFB.decrypt" => (|| {
             if pos_args.len() != 3 {
-                return Err(format!("{name}(data, key_16, iv_16) expects 3 arguments"));
+                return Err(format!("{name}(key_16, iv_16, data) expects 3 arguments"));
             }
-            let data = pos_args[0].as_bytes()?;
-            let key: [u8; 16] = pos_args[1]
+            let key: [u8; 16] = pos_args[0]
                 .as_bytes()?
                 .try_into()
                 .map_err(|_| format!("{name} requires a 16-byte key"))?;
-            let iv: [u8; 16] = pos_args[2]
+            let iv: [u8; 16] = pos_args[1]
                 .as_bytes()?
                 .try_into()
                 .map_err(|_| format!("{name} requires a 16-byte IV"))?;
+            let data = pos_args[2].as_bytes()?;
             Ok(Value::Bytes(aes128_ofb128(&data, &key, &iv)))
         })(),
         "AES_CTR.encrypt" | "AES_CTR.decrypt" => (|| {
             if pos_args.len() != 3 {
-                return Err(format!("{name}(data, key_16, iv_16) expects 3 arguments"));
+                return Err(format!("{name}(key_16, iv_16, data) expects 3 arguments"));
             }
-            let data = pos_args[0].as_bytes()?;
-            let key: [u8; 16] = pos_args[1]
+            let key: [u8; 16] = pos_args[0]
                 .as_bytes()?
                 .try_into()
                 .map_err(|_| format!("{name} requires a 16-byte key"))?;
-            let iv: [u8; 16] = pos_args[2]
+            let iv: [u8; 16] = pos_args[1]
                 .as_bytes()?
                 .try_into()
                 .map_err(|_| format!("{name} requires a 16-byte IV/counter block"))?;
+            let data = pos_args[2].as_bytes()?;
             Ok(Value::Bytes(aes128_ctr128(&data, &key, &iv)))
         })(),
         "Rabin.keygen" => (|| {

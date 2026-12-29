@@ -32,5 +32,5 @@ test "ChaCha20-Poly1305 RFC 8439 2.8.2":
   assert(pt2 == pt, "roundtrip")
 
 test "AES-128 FIPS-197":
-  ct = AES128.encrypt(hex"00112233445566778899aabbccddeeff", hex"000102030405060708090a0b0c0d0e0f")
+  ct = AES128.encrypt(pt = hex"00112233445566778899aabbccddeeff", key = hex"000102030405060708090a0b0c0d0e0f")
   assert(Hex.encode(ct) == "69c4e0d86a7b0430d8cdb78070b4c55a")

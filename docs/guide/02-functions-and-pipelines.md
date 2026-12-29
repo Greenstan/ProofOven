@@ -172,7 +172,9 @@ oven> :bake
 
 ## 5. Schemes (`scheme`)
 
-A `scheme` groups the algorithms of one construction under a single name. You call its methods the same way you call stdlib primitives (`AES_GCM.encrypt(...)`):
+A `scheme` groups the algorithms of one construction under a single name. You call its methods the same way you call stdlib primitives (`AES_GCM.encrypt(...)`).
+
+> **Stdlib argument order (Phase 11 Step 8b):** stdlib secret-key primitives use key-first argument order — for example `AES128.encrypt(key, pt)`, `AES_CTR.encrypt(key, iv, data)`, and `ElGamal.keygen() -> (pk, sk)`. Named arguments (`key = ...`, `pt = ...`, `iv = ...`, `data = ...`) are accepted everywhere. During the deprecation release, positional calls to APIs whose reordered parameters share a type are rejected with `E_AMBIGUOUS_ARG_ORDER`; rewrite them to named arguments with `python3 scripts/codemod_step8b.py --rule arg-order-8b`. Alias spellings such as `ROM`, `diff`, and `Ascon.seal` remain callable for one release and emit `W_DEPRECATED_ATTR`.
 
 ```oven
 scheme MyShift(n: Nat = 26) is SymEnc:

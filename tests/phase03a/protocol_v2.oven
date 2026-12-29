@@ -8,7 +8,7 @@ import std.hash.SHA256
 protocol SchnorrID(G: PrimeOrderGroup(lambda))
   assuming DDH, DLOG
   threat malicious
-  oracles H: ROM("schnorr/v2")
+  oracles H: RandomOracle("schnorr/v2")
 :
   round 1:
     P: r <-$ Z_q

@@ -10,10 +10,8 @@ level L3
 // 1. Double-DES Cascade (`std.legacy.DoubleDES`)
 // ===========================================================================
 
-// TODO(Layer-1/8b): auto-test samples unpinned block/key lengths; DoubleDES requires one 8-byte block and 8-byte keys.
-@no_auto_test
 scheme DoubleDES is BlockCipher:
-  fn encrypt(pt: Bytes, key1: Bytes, key2: Bytes) -> Bytes:
+  fn encrypt(pt: Byte[8], key1: Byte[8], key2: Byte[8]) -> Bytes:
     if len(pt) != 8:
       __l0_fail("DoubleDES.encrypt requires an 8-byte block")
     if len(key1) != 8:
@@ -23,7 +21,7 @@ scheme DoubleDES is BlockCipher:
     mid = __l0_des_block(pt, key1, false)
     return __l0_des_block(mid, key2, false)
 
-  fn decrypt(ct: Bytes, key1: Bytes, key2: Bytes) -> Bytes:
+  fn decrypt(ct: Byte[8], key1: Byte[8], key2: Byte[8]) -> Bytes:
     if len(ct) != 8:
       __l0_fail("DoubleDES.decrypt requires an 8-byte block")
     if len(key1) != 8:
@@ -62,13 +60,11 @@ fn triple_des_apply(b: Bytes, k: Bytes, is_decrypt: Bool) -> Bytes:
   b2 = __l0_des_block(b1, k2, true)
   return __l0_des_block(b2, k3, false)
 
-// TODO(Layer-1/8b): auto-test samples unpinned block/key lengths; TripleDES requires one 8-byte block and a 24-byte key.
-@no_auto_test
 scheme TripleDES is BlockCipher:
-  fn encrypt(pt: Bytes, key: Bytes) -> Bytes:
+  fn encrypt(pt: Byte[8], key: Byte[24]) -> Bytes:
     return triple_des_apply(pt, key, false)
 
-  fn decrypt(ct: Bytes, key: Bytes) -> Bytes:
+  fn decrypt(ct: Byte[8], key: Byte[24]) -> Bytes:
     return triple_des_apply(ct, key, true)
 
 // Compatibility aliases: old free functions delegate to the scheme methods.
@@ -92,19 +88,17 @@ fn aes_block_apply(d: Bytes, k: Bytes, is_decrypt: Bool) -> Bytes:
   while off < n @ expected_iters(n):
     blk = d[off..(off + 16)]
     if is_decrypt:
-      out = out || AES128.decrypt(blk, k)
+      out = out || AES128.decrypt(ct = blk, key = k)
     else:
-      out = out || AES128.encrypt(blk, k)
+      out = out || AES128.encrypt(pt = blk, key = k)
     off = off + 16
   return out
 
-// TODO(Layer-1/8b): auto-test samples unpinned block/key lengths; AES_ECB requires a 16-byte block and 16-byte key.
-@no_auto_test
 scheme AES_ECB is BlockCipher:
-  fn encrypt(pt: Bytes, key: Bytes) -> Bytes:
+  fn encrypt(pt: Byte[16], key: Byte[16]) -> Bytes:
     return aes_block_apply(pt, key, false)
 
-  fn decrypt(ct: Bytes, key: Bytes) -> Bytes:
+  fn decrypt(ct: Byte[16], key: Byte[16]) -> Bytes:
     return aes_block_apply(ct, key, true)
 
 // Compatibility aliases: old free functions delegate to the scheme methods.
@@ -117,10 +111,8 @@ fn aes_block_decrypt(data: Bytes, key: Bytes) -> Bytes:
 // 4. Unauthenticated AES-128 CBC with PKCS#7 Padding (`std.legacy.AES_CBC_NoMAC`)
 // ===========================================================================
 
-// TODO(Layer-1/8b): auto-test samples unpinned key/iv lengths; AES_CBC_NoMAC requires 16-byte key and IV.
-@no_auto_test
 scheme AES_CBC_NoMAC is SymEnc:
-  fn encrypt(pt: Bytes, key: Bytes, iv: Bytes) -> Bytes:
+  fn encrypt(pt: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
     if len(key) != 16:
       __l0_fail("AES_CBC_NoMAC requires a 16-byte key")
     if len(iv) != 16:
@@ -134,13 +126,13 @@ scheme AES_CBC_NoMAC is SymEnc:
     off = 0
     while off < n @ expected_iters(n):
       xored = xor_bytes(padded[off..(off + 16)], prev)
-      blk = AES128.encrypt(xored, key)
+      blk = AES128.encrypt(pt = xored, key = key)
       prev = blk
       out = out || blk
       off = off + 16
     return out
 
-  fn decrypt(ct: Bytes, key: Bytes, iv: Bytes) -> Bytes:
+  fn decrypt(ct: Bytes, key: Byte[16], iv: Byte[16]) -> Bytes:
     if len(key) != 16:
       __l0_fail("AES_CBC_NoMAC requires a 16-byte key")
     if len(iv) != 16:
@@ -153,7 +145,7 @@ scheme AES_CBC_NoMAC is SymEnc:
     off = 0
     while off < n @ expected_iters(n):
       chunk = ct[off..(off + 16)]
-      dec = AES128.decrypt(chunk, key)
+      dec = AES128.decrypt(ct = chunk, key = key)
       padded = padded || xor_bytes(dec, prev)
       prev = chunk
       off = off + 16
@@ -191,7 +183,7 @@ scheme CBC_MAC:
     off = 0
     while off < n @ expected_iters(n):
       xored = xor_bytes(state, m[off..(off + 16)])
-      state = AES128.encrypt(xored, k)
+      state = AES128.encrypt(pt = xored, key = k)
       off = off + 16
     return state
 
@@ -229,7 +221,7 @@ fn textbook_rsa_crypt(x: Int, exp: Int, n: Int) -> Int:
 assumption PRP(E):
   game Real:
     k <-$ Bits(128)
-    y = AES128.encrypt(x, k)
+    y = AES128.encrypt(pt = x, key = k)
     return y
   game Ideal:
     y = RP(x)
@@ -237,8 +229,8 @@ assumption PRP(E):
 
 game Real_CBC_MAC_FixedLen:
   k <-$ Bits(128)
-  t1 = AES128.encrypt(m1, k)
-  tag = AES128.encrypt(xor_bytes(t1, m2), k)
+  t1 = AES128.encrypt(pt = m1, key = k)
+  tag = AES128.encrypt(pt = xor_bytes(t1, m2), key = k)
   return tag
 
 game H_PRP_Switch:
