@@ -35,8 +35,8 @@ use proofoven_cryptanalysis::targeted_oven::{
 };
 use proofoven_cryptanalysis::witness::NO_ATTACK_VERDICT_LABEL;
 use proofoven_cryptanalysis::{
-    run_l1_falsifier, witness_refutes_claim, AccessModel, AnalysisReport, AttackGoal,
-    AttackWitness, EpistemicHorizonReceipt,
+    run_l1_falsifier, run_l1_falsifier_with_options, witness_refutes_claim, AccessModel,
+    AnalysisReport, AttackGoal, AttackOptions, AttackWitness, EpistemicHorizonReceipt,
 };
 use proofoven_eval::EvalOptions;
 use proofoven_lattice::{bsgs_mod_p, hastad_crt_root_check, wiener_continued_fraction_check};
@@ -80,6 +80,7 @@ use std::time::Instant;
 
 pub struct BakeOptions<'a> {
     pub level: Option<&'a str>,
+    pub seed: Option<&'a str>,
     pub strict: bool,
     pub target_bits: f64,
     pub metric: SecurityMetric,
@@ -3168,8 +3169,29 @@ pub(crate) fn certify_prover_report(
     })
 }
 
+fn attack_options_for_seed(seed: Option<&str>) -> Result<AttackOptions, String> {
+    match seed {
+        None => Ok(AttackOptions::os_entropy()),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("os") || trimmed.eq_ignore_ascii_case("random") {
+                Ok(AttackOptions::os_entropy())
+            } else {
+                Ok(AttackOptions::with_seed(crate::common::parse_seed(Some(trimmed))?))
+            }
+        }
+    }
+}
+
 pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 {
     let start = Instant::now();
+    let attack_opts = match attack_options_for_seed(opts.seed) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error("bake", &e, cfg);
+            return 1;
+        }
+    };
     let requested_level = match opts.level {
         Some(l) => match parse_level(l) {
             Ok(lv) => Some(lv),
@@ -3380,7 +3402,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     };
 
     // Stage 2: L1 Falsifier & Cryptanalysis (Claim-Gated)
-    let mut analysis = run_l1_falsifier(ir);
+    let mut analysis = run_l1_falsifier_with_options(ir, attack_opts);
     inject_legacy_primitive_protocol_witnesses(&loaded.ast, ir, &mut analysis, opts.strict);
 
     // Spec 13 Step 3 / Wave 4 Stage B: L1+ Scheme Auto-Correctness Falsifier Integration.
@@ -3388,8 +3410,13 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     // skips abstract proof-only schemes (e.g. `G.Elem` in `elgamal_ind_cpa_v3.oven`) cleanly.
     let mut roundtrip_witnesses: Vec<AttackWitness> = Vec::new();
     let mut roundtrip_diags: Vec<DiagnosticEnvelope> = Vec::new();
+    let mut property_seed_notice: Option<String> = None;
     if eff_level >= Level::L1 && !ir.schemes.is_empty() {
         let mut eval_opts = EvalOptions::default();
+        property_seed_notice = Some(format!(
+            "scheme property checks use deterministic seed 0x{:016x} (pass `--seed os` for real randomness)",
+            eval_opts.seed
+        ));
         eval_opts.base_dir = file
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -3495,6 +3522,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         );
         let mut all_diags = loaded.diagnostics.clone();
         all_diags.extend(infoflow_diags.clone());
+        all_diags.extend(analysis.diagnostics.clone());
         all_diags.push(
             DiagnosticEnvelope::warning(
                 "W_BAKE_NO_CLAIMS",
@@ -3543,6 +3571,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "horizon": analysis.horizon,
                 "auto_resolved": auto_wiring.as_ref().map(|w| &w.bindings),
                 "suggested_primitives": suggested_primitives,
+                "property_seed_notice": property_seed_notice,
             }));
             return exit_code;
         }
@@ -3558,10 +3587,14 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 cfg.cyan(short_digest(&ir.blake3_digest)),
                 cfg.dim(short_digest(&ir.proof_pure_digest))
             ),
-            format!(
-                "Status   No security claims found to bake ({} unclaimed cryptanalysis witness(es) noted as warnings).",
-                analysis.witnesses.len()
-            ),
+            if analysis.diagnostics.iter().any(|d| d.code == "W_ATTACK_INCONCLUSIVE") {
+                "Status   No security claims found to bake; attack stage INCONCLUSIVE (budget/evaluator limit).".to_string()
+            } else {
+                format!(
+                    "Status   No security claims found to bake ({} unclaimed cryptanalysis witness(es) noted as warnings).",
+                    analysis.witnesses.len()
+                )
+            },
             format!(
                 "Hint     Run `oven attack {}` for full cryptanalysis, or declare a `theorem` claim (for example `claim: S is IND_CPA`) or a protocol with security headers.",
                 loaded.path
@@ -3596,6 +3629,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             let display_warnings = sanitize_diags_for_display(&warnings, final_verdict);
             wsec.extend(render_diagnostics(&loaded.path, &loaded.source, &display_warnings, cfg));
             sections.push(wsec);
+        }
+        if let Some(ref notice) = property_seed_notice {
+            sections.push(vec![format!("Seed     {notice}")]);
         }
         sections.push(format_horizon_lines(&analysis.horizon, cfg));
         print!(
@@ -3961,6 +3997,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "horizon": analysis.horizon,
             "auto_resolved": auto_wiring.as_ref().map(|w| &w.bindings),
             "suggested_primitives": suggested_primitives,
+            "property_seed_notice": property_seed_notice,
         }));
         return exit_code;
     }
@@ -3991,10 +4028,36 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         header.push(format!("Claims   {notion}"));
     }
 
+    let l1_inconclusive_targets = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "W_ATTACK_INCONCLUSIVE")
+        .count();
+    let l1_suspected = analysis
+        .witnesses
+        .iter()
+        .filter(|w| !w.reexecuted_verified)
+        .count();
+    let l1_verified = analysis
+        .witnesses
+        .iter()
+        .filter(|w| w.reexecuted_verified)
+        .count();
+    let stage2_receipt = if l1_inconclusive_targets > 0 {
+        format!(
+            "  • Stage 2 (L1 Falsifier): INCONCLUSIVE ({l1_inconclusive_targets} target(s) hit a budget/evaluator limit; not counted as no-attack)"
+        )
+    } else if l1_verified > 0 {
+        format!("  • Stage 2 (L1 Falsifier): {l1_verified} verified attack witness(es) found")
+    } else if l1_suspected > 0 {
+        format!("  • Stage 2 (L1 Falsifier): 0 verified attack witnesses; {l1_suspected} suspected static finding(s) (non-burning)")
+    } else {
+        "  • Stage 2 (L1 Falsifier): 0 verified attack witnesses found".to_string()
+    };
     let mut fine_print = vec![
         cfg.bold("5-Stage Pipeline Receipt"),
         "  • Stage 1 (Pre-Heat): Syntax, Typecheck & Model Adequacy Gate (1–5) passed".to_string(),
-        "  • Stage 2 (L1 Falsifier): 0 verified attack witnesses found".to_string(),
+        stage2_receipt,
         format!(
             "  • Stage 3 (Game-Hop Prover): {} theorem(s)/lemma(s) → {}",
             prover_report.theorems.len(),
@@ -4177,6 +4240,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         sections.push(wsec);
     }
 
+    if let Some(ref notice) = property_seed_notice {
+        sections.push(vec![format!("Seed     {notice}")]);
+    }
     sections.push(format_horizon_lines(&analysis.horizon, cfg));
 
     let title = match final_verdict {
@@ -5724,6 +5790,18 @@ pub fn cmd_attack(
     cfg: &RenderConfig,
 ) -> i32 {
     let start = Instant::now();
+    let attack_opts = match attack_options_for_seed(seed) {
+        Ok(o) => o,
+        Err(e) => {
+            emit_io_error("attack", &e, cfg);
+            return 1;
+        }
+    };
+    let attack_seed_label = if attack_opts.deterministic {
+        format!("deterministic 0x{:016x} (--seed)", attack_opts.seed)
+    } else {
+        format!("os-entropy 256-bit (0x{:016x})", attack_opts.seed)
+    };
     let pillar_norm = pillar.unwrap_or("all").trim().to_ascii_lowercase();
     if !matches!(
         pillar_norm.as_str(),
@@ -6011,11 +6089,18 @@ pub fn cmd_attack(
         && plugins.is_empty()
         && matches!(pillar_norm.as_str(), "sym" | "symmetric");
     let report = if run_l1_proto {
-        loaded.as_ref().map(|l| run_l1_falsifier(&l.ir))
+        loaded
+            .as_ref()
+            .map(|l| run_l1_falsifier_with_options(&l.ir, attack_opts))
     } else if run_sym_l1 {
         loaded
             .as_ref()
-            .map(|l| filter_sym_l1_report(run_l1_falsifier(&l.ir), &l.path))
+            .map(|l| {
+                filter_sym_l1_report(
+                    run_l1_falsifier_with_options(&l.ir, attack_opts),
+                    &l.path,
+                )
+            })
     } else {
         None
     };
@@ -6074,7 +6159,13 @@ pub fn cmd_attack(
                     _ => (None, Vec::new()),
                 }
             };
-            registry.run_filtered_many(&l.ast, &l.ir, pillar_filter, &effective_plugins)
+            registry.run_filtered_many_with_options(
+                &l.ast,
+                &l.ir,
+                pillar_filter,
+                &effective_plugins,
+                Some(attack_opts),
+            )
         })
     } else {
         None
@@ -6178,9 +6269,26 @@ pub fn cmd_attack(
     };
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let has_l1_burnt = report
-        .as_ref()
-        .is_some_and(|r| !r.witnesses.is_empty() || r.verdict == OvenVerdict::Burnt);
+    let has_l1_burnt = report.as_ref().is_some_and(|r| {
+        r.verdict == OvenVerdict::Burnt
+            || r.witnesses
+                .iter()
+                .any(|w| w.reexecuted_verified && w.diagnostic.verdict_impact == OvenVerdict::Burnt)
+            || r.diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Burnt)
+    });
+    let has_l1_inconclusive = report.as_ref().is_some_and(|r| {
+        r.diagnostics.iter().any(|d| d.code == "W_ATTACK_INCONCLUSIVE")
+    });
+    let has_l1_warnings = report.as_ref().is_some_and(|r| {
+        r.witnesses.iter().any(|w| !w.reexecuted_verified)
+            || r.diagnostics.iter().any(|d| {
+                d.severity == Severity::Warning
+                    || d.code == "W_HEURISTIC_FINDING"
+                    || d.code == "W_ATTACK_INCONCLUSIVE"
+            })
+    });
     // TOOL-02: Only plugin findings with severity `error` (or critical/burnt) cause exit 5;
     // `warning` / `info` findings are reported without failing with exit 5.
     let has_plugin_errors = plugin_report.as_ref().is_some_and(|pr| {
@@ -6292,6 +6400,8 @@ pub fn cmd_attack(
             "certify_lrat": certify_lrat,
             "elapsed_ms": elapsed_ms,
             "exit_code": exit_code,
+            "seed": format!("0x{:016x}", attack_opts.seed),
+            "seed_source": if attack_opts.deterministic { "deterministic" } else { "os" },
             "report": report,
             "plugin_audit": plugin_report,
             "ac4_audit": if ac4_reports.is_empty() { serde_json::Value::Null } else { serde_json::to_value(&ac4_reports).unwrap_or(serde_json::Value::Null) },
@@ -6340,9 +6450,22 @@ pub fn cmd_attack(
 
     let mut sections = Vec::new();
     if let Some(ref l) = loaded {
-        let result_label = if let Some(ref pr) = plugin_report {
+        let result_label = if has_l1_burnt {
+            cfg.crimson(&proofoven_cryptanalysis::witness::ATTACK_FOUND_VERDICT_LABEL)
+        } else if has_l1_inconclusive {
+            cfg.amber(&proofoven_cryptanalysis::witness::INCONCLUSIVE_VERDICT_LABEL)
+        } else if let Some(ref r) = report
+            && has_l1_warnings
+            && plugin_report.as_ref().is_none_or(|pr| pr.findings.is_empty())
+        {
+            cfg.amber(&r.horizon.verdict_label)
+        } else if let Some(ref pr) = plugin_report {
             if pr.findings.is_empty() {
-                cfg.emerald(&pr.epistemic_horizon.verdict_label)
+                if let Some(ref r) = report {
+                    cfg.emerald(&r.horizon.verdict_label)
+                } else {
+                    cfg.emerald(&pr.epistemic_horizon.verdict_label)
+                }
             } else if has_plugin_errors {
                 cfg.crimson(&format!(
                     "{} ({} finding(s))",
@@ -6382,6 +6505,7 @@ pub fn cmd_attack(
             ),
             format!("Digest  {}", cfg.cyan(short_digest(&l.ir.blake3_digest))),
             format!("Result  {result_label}"),
+            format!("Seed    {attack_seed_label}"),
         ]);
     } else {
         sections.push(vec![
@@ -6428,7 +6552,14 @@ pub fn cmd_attack(
         }
         sections.push(nsec);
     }
-    if let Some(ref pr) = plugin_report {
+    let prefer_l1_horizon = report.as_ref().is_some_and(|r| {
+        has_l1_inconclusive
+            || has_l1_warnings
+            || r.witnesses.iter().any(|w| w.reexecuted_verified)
+    });
+    if prefer_l1_horizon && let Some(ref r) = report {
+        sections.push(format_horizon_lines(&r.horizon, cfg));
+    } else if let Some(ref pr) = plugin_report {
         sections.push(format_horizon_lines(&pr.epistemic_horizon, cfg));
     } else if let Some(ref r) = report {
         sections.push(format_horizon_lines(&r.horizon, cfg));
@@ -6452,9 +6583,14 @@ pub fn cmd_attack(
             format!("WEAK KEY / POLICY WARNING [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::BurntWeak),
         )
-    } else if has_plugin_warnings {
+    } else if has_plugin_warnings || has_l1_warnings {
         (
             format!("WARNINGS DETECTED [{:.0}ms]", elapsed_ms),
+            (245, 194, 66),
+        )
+    } else if has_l1_inconclusive {
+        (
+            format!("INCONCLUSIVE [{:.0}ms]", elapsed_ms),
             (245, 194, 66),
         )
     } else if equiv_results.is_some() {

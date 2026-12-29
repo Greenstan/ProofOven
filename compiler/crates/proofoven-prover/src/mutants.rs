@@ -127,8 +127,8 @@ proof:
             id: "MUT-FS-OMIT",
             target: "Schnorr-FS",
             description: "Omit public statement and commitment from Fiat-Shamir challenge hash (Frozen Heart).",
-            expected_codes: &["E_FS_WEAK_TRANSCRIPT"],
-            expected_verdict: OvenVerdict::Burnt,
+            expected_codes: &["W_HEURISTIC_FINDING"],
+            expected_verdict: OvenVerdict::Baked,
             mutated_source: r#"level L2
 fn schnorr_fs_weak(m: Bits(256), r: Z_q, sk: Z_q):
   R = g^r
@@ -141,8 +141,8 @@ fn schnorr_fs_weak(m: Bits(256), r: Z_q, sk: Z_q):
             id: "MUT-NONCE-REUSE",
             target: "ECDSA",
             description: "Reuse a fixed nonce across two distinct signing calls enabling private-key recovery.",
-            expected_codes: &["E_NONCE_REUSE", "W_KEY_OR_AUTH_BROKEN"],
-            expected_verdict: OvenVerdict::Burnt,
+            expected_codes: &["W_HEURISTIC_FINDING", "E_NONCE_REUSE"],
+            expected_verdict: OvenVerdict::Baked,
             mutated_source: r#"level L2
 fn ecdsa_nonce_reuse(sk: Z_q, m1: Z_q, m2: Z_q):
   k = 42
@@ -238,8 +238,8 @@ proof:
             id: "MUT-REPLAY-GUARD",
             target: "PSI-CA",
             description: "Strip round counter replay guard in stateful server handler.",
-            expected_codes: &["E_PROTO_REPLAY_FOUND"],
-            expected_verdict: OvenVerdict::Burnt,
+            expected_codes: &["W_HEURISTIC_FINDING"],
+            expected_verdict: OvenVerdict::Baked,
             mutated_source: r#"level L2
 protocol PSI_CA_NoReplayGuard:
   state: acc = 0

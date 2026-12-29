@@ -3079,7 +3079,7 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         category: DiagnosticCategory::WarningsAndGuardrails,
         emitter_crate: "proofoven-cryptanalysis",
         status: DiagnosticStatus::Active,
-        meaning: "The type-derived keyspace `log2|K|` is below the security parameter `lambda` (too large to enumerate within the bounded brute-force budget, but still below target)",
+        meaning: "The type-derived keyspace `log2|K|` is below the security parameter `lambda` and exceeds the bounded generic brute-force budget (`|K| > 2^24` keys; wall-clock capped), so it is reported as a warning instead of an exhaustive-search witness",
         recommended_fix: "Use a key type with at least `lambda` bits of entropy (e.g. `Bits(128)` / `Byte[16]`)",
     },
     DiagnosticSpec {
@@ -3089,7 +3089,7 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         category: DiagnosticCategory::CryptanalysisProtocolZk,
         emitter_crate: "proofoven-cryptanalysis",
         status: DiagnosticStatus::Active,
-        meaning: "Verified generic exhaustive key search: the type-derived keyspace is small enough (`|K| <= 2^20`) to enumerate every key against known `(pt, ct)` pairs, re-verified on a fresh plaintext",
+        meaning: "Verified generic exhaustive key search: the type-derived keyspace is small enough (`|K| <= 2^24`, wall-clock capped) to enumerate every key against known `(pt, ct)` pairs, re-verified on fresh random plaintexts",
         recommended_fix: "Use a key type with at least `lambda` bits (e.g. `Bits(128)`), independent of the cipher's structure",
     },
     DiagnosticSpec {

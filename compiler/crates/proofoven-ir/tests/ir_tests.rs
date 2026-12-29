@@ -199,8 +199,16 @@ fn stratified_lowering_and_effects() {
                             body: vec![sp(ProtoStmt::PartyBlock {
                                 party: "V".to_string(),
                                 body: vec![sp(Stmt::Verify {
-                                    cond: sp(Expr::Bool(true)),
-                                    abort_msg: Some("bad_replay".to_string()),
+                                    cond: sp(Expr::Binary {
+                                        op: BinOp::Eq,
+                                        lhs: Box::new(ident("r")),
+                                        rhs: Box::new(sp(Expr::Binary {
+                                            op: BinOp::Add,
+                                            lhs: Box::new(ident("last_round")),
+                                            rhs: Box::new(sp(Expr::Int(1))),
+                                        })),
+                                    }),
+                                    abort_msg: Some("stale".to_string()),
                                 })],
                             })],
                         }),

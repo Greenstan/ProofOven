@@ -157,8 +157,8 @@ fn bad_schnorr_sign(sk: Int, pk: Int, m: Int) -> (Int, Int):
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(
-        s.contains("E_FS_WEAK_TRANSCRIPT"),
-        "expected Frozen Heart E_FS_WEAK_TRANSCRIPT for c=H(m) omitting R, got:\n{s}"
+        s.contains("W_HEURISTIC_FINDING") && s.contains("PROTO-FROZEN-HEART"),
+        "expected Frozen Heart W_HEURISTIC_FINDING for c=H(m) omitting R, got:\n{s}"
     );
 
     // 2. Straight-line hardcoded constant nonce k = 42 MUST trigger E_NONCE_REUSE
@@ -183,8 +183,8 @@ fn bad_ecdsa_pair(sk: Int, h1: Int, h2: Int, q: Int) -> (Int, Int):
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(
-        s.contains("E_NONCE_REUSE"),
-        "expected straight-line E_NONCE_REUSE for k=42, got:\n{s}"
+        s.contains("W_HEURISTIC_FINDING") || s.contains("NONCE-REUSE"),
+        "expected straight-line nonce-reuse suspected finding for k=42, got:\n{s}"
     );
 
     // 3. Mod-26 one-time pad `(pt[i] + key[i]) % 26` MUST NOT false-positive as BRK-19 Caesar

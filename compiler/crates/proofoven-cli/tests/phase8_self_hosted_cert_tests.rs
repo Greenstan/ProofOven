@@ -404,14 +404,9 @@ fn phase8_all_six_paired_mutants_killed() {
 
         // Verify mutant-specific static catches in addition to the dynamic kill
         if mutant.ends_with("elgamal_drop_rerand_mutant.oven") {
-            // Bare function mutant (no claims): `oven attack` burns (exit 5), `oven bake` reports NoClaims + W_UNCLAIMED_ATTACK_FOUND.
-            assert_eq!(attack_out.status.code(), Some(5));
+            // Bare function mutant (no claims): dynamic test kills it; static heuristics never burn (Spec 16 D5).
             assert_eq!(bake_json["verdict"], "NoClaims");
-            let diags = bake_json["diagnostics"].as_array().expect("diagnostics");
-            assert!(
-                diags.iter().any(|d| d["code"] == "W_UNCLAIMED_ATTACK_FOUND"),
-                "expected W_UNCLAIMED_ATTACK_FOUND on bare ElGamal mutant: {diags:?}"
-            );
+            assert_ne!(attack_out.status.code(), Some(5));
         } else if mutant.ends_with("aes_ctr_nonce_reuse_mutant.oven") {
             let diags = bake_json["diagnostics"].as_array().expect("diagnostics");
             assert!(

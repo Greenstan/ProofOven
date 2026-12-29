@@ -2071,20 +2071,41 @@ fn collect_single_stmt_proto_info(
     }
 }
 
-fn is_replay_guard_cond(cond: &Expr, msg: Option<&str>) -> bool {
-    if let Some(m) = msg {
-        let low = m.to_lowercase();
-        if low.contains("replay") || low.contains("nonce") || low.contains("fresh") {
-            return true;
+fn is_replay_guard_cond(cond: &Expr, _msg: Option<&str>) -> bool {
+    // Structural round-freshness guard: `round == counter + 1` (or the
+    // reversed `counter == round - 1`). Abort strings are diagnostics only.
+    fn state_plus_one(e: &Expr) -> bool {
+        match e {
+            Expr::Binary { op: BinOp::Add, lhs, rhs } => {
+                (matches!(lhs.node, Expr::Int(1)) && matches!(rhs.node, Expr::Ident(_)))
+                    || (matches!(rhs.node, Expr::Int(1)) && matches!(lhs.node, Expr::Ident(_)))
+            }
+            Expr::Binary { op: BinOp::Mod, lhs, .. } => state_plus_one(&lhs.node),
+            _ => false,
         }
     }
-    let text = format_expr(cond).to_lowercase();
-    text.contains("last_round")
-        || text.contains("seen")
-        || text.contains("used_nonce")
-        || text.contains("replay")
-        || text.contains("counter")
-        || text.contains("seq")
+    fn round_minus_one(e: &Expr) -> bool {
+        match e {
+            Expr::Binary { op: BinOp::Sub, rhs, .. } if matches!(rhs.node, Expr::Int(1)) => true,
+            Expr::Binary { op: BinOp::Mod, lhs, .. } => round_minus_one(&lhs.node),
+            _ => false,
+        }
+    }
+    fn matches_cond(e: &Expr) -> bool {
+        match e {
+            Expr::Binary { op: BinOp::And, lhs, rhs } => {
+                matches_cond(&lhs.node) || matches_cond(&rhs.node)
+            }
+            Expr::Binary { op: BinOp::Eq, lhs, rhs } => {
+                (matches!(lhs.node, Expr::Ident(_)) && state_plus_one(&rhs.node))
+                    || (matches!(rhs.node, Expr::Ident(_)) && state_plus_one(&lhs.node))
+                    || (matches!(lhs.node, Expr::Ident(_)) && round_minus_one(&rhs.node))
+                    || (matches!(rhs.node, Expr::Ident(_)) && round_minus_one(&lhs.node))
+            }
+            _ => false,
+        }
+    }
+    matches_cond(cond)
 }
 
 fn count_constraints(stmts: &[Spanned<Stmt>]) -> usize {
