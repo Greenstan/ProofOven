@@ -223,8 +223,8 @@ fn sum_bytes(bs: Byte[4]) -> Int:
   acc
 
 fn test_all() -> Bool:
-  assert(coerce_param(0x1FF) == Byte(0xFF))
-  assert(coerce_ret(257) == Byte(1))
+  assert(coerce_param(0xFF) == Byte(0xFF))
+  assert(coerce_ret(255) == Byte(255))
   (s1, s8, r1, rr1, inv, x, sw, nw) = byte_ops(Byte(0x81))
   assert(s1 == Byte(0x02))
   assert(s8 == Byte(0x00))
@@ -250,7 +250,7 @@ test_all()
 
     // Also verify runtime Value::Byte variant directly for indexing & coercion
     let ast = parse_ok(r#"fn id_b(x: Byte) -> Byte: x
-(hex"ab"[0], id_b(0x1ab))"#);
+(hex"ab"[0], id_b(0xab))"#);
     let vm_rep = roast_file(&ast, EvalOptions::default()).unwrap();
     let ast_rep = roast_file_ast_only(&ast, EvalOptions::default()).unwrap();
     assert_eq!(

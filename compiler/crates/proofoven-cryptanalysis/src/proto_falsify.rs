@@ -1228,7 +1228,7 @@ fn detect_nonce_reuse_in_scenario(
 ) {
     let mut seen: BTreeMap<(String, String, String), Span> = BTreeMap::new();
     for inp in inputs {
-        if let InputBindKind::Coins { label, value } = &inp.node.kind {
+        if let InputBindKind::Coins { label, value, .. } = &inp.node.kind {
             let target_str = inp.node.target.join(".");
             let val_str = format_expr_compact(&value.node);
             let key = (target_str.clone(), label.clone(), val_str.clone());

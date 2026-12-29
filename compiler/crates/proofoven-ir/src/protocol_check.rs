@@ -2,7 +2,7 @@
 //! PRO-03, PRO-20, PRO-26) and stub constraint tags (Spec 14 DCL-18).
 
 use proofoven_syntax::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assumptions::{
     canonical_assumption_name, is_generic_metavariable_name, is_known_std_assumption,
@@ -409,6 +409,7 @@ pub fn check_protocol_header_clauses(
                 assuming,
                 oracles,
                 channels,
+                body,
                 ..
             } => {
                 // PRO-19 / REM-03: `channels` protocol clauses are not implemented.
@@ -447,6 +448,7 @@ pub fn check_protocol_header_clauses(
                         );
                     }
                 }
+                check_deliver_leak_proto(name, body, &BTreeSet::new(), false, diags);
                 // PRO-03: validate `requires` capabilities/assumptions.
                 for r in requires {
                     let mut atoms = Vec::new();
@@ -520,7 +522,17 @@ pub fn check_protocol_header_clauses(
                     check_oracle_model(name, oname, &oexpr.node, oexpr.span, diags);
                 }
             }
-            TopDecl::Functionality { name, parties, .. } => {
+            TopDecl::Functionality { name, parties, leakage, body, .. } => {
+                let declared_leaks: BTreeSet<&str> =
+                    leakage.iter().map(|(n, _)| n.as_str()).collect();
+                let proto_checked = check_deliver_leak_proto(
+                    name,
+                    body,
+                    &declared_leaks,
+                    true,
+                    diags,
+                );
+                let _ = proto_checked;
                 let mut seen_parties = BTreeSet::new();
                 for p in parties {
                     if !seen_parties.insert(p.as_str()) {
@@ -540,6 +552,309 @@ pub fn check_protocol_header_clauses(
                 }
             }
             _ => {}
+        }
+    }
+}
+
+fn check_deliver_leak_proto(
+    name: &str,
+    body: &[Spanned<ProtoStmt>],
+    declared_leaks: &BTreeSet<&str>,
+    in_functionality: bool,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    fn walk_stmts(
+        name: &str,
+        stmts: &[Spanned<Stmt>],
+        declared_leaks: &BTreeSet<&str>,
+        in_functionality: bool,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        for st in stmts {
+            match &st.node {
+                Stmt::Deliver { party: _, .. } => {
+                    if !in_functionality {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                st.span,
+                                format!(
+                                    "`deliver` is only allowed inside a `functionality` handler, not in protocol `{name}`"
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(
+                                "Move ideal-world `deliver(...)` calls into a `functionality ... on input(...):` handler; protocols communicate with `->` or `send`.",
+                            ),
+                        );
+                    }
+                }
+                Stmt::Leak(args) => {
+                    if !in_functionality {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                st.span,
+                                format!(
+                                    "`leak` is only allowed inside a `functionality` handler, not in protocol `{name}`"
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(
+                                "Move `leak(...)` into a `functionality ...` handler and declare its policy under `leakage:`.",
+                            ),
+                        );
+                    } else if !declared_leaks.is_empty() {
+                        for a in args {
+                            match &a.name {
+                                Some(field) => {
+                                    if !declared_leaks.contains(field.as_str()) {
+                                        diags.push(
+                                            DiagnosticEnvelope::error(
+                                                "E_TYPE_MISMATCH",
+                                                OvenVerdict::Raw,
+                                                a.value.span,
+                                                format!(
+                                                    "functionality `{name}` leaks undeclared field `{field}`; declared leakage fields: [{}]",
+                                                    declared_leaks.iter().copied().collect::<Vec<_>>().join(", ")
+                                                ),
+                                            )
+                                            .with_cause(BurnCause::SyntaxOrTypeError)
+                                            .with_repair(
+                                                "Declare the leaked field in the functionality `leakage:` header or remove it from `leak(...)`.",
+                                            ),
+                                        );
+                                    }
+                                }
+                                None => {
+                                    diags.push(
+                                        DiagnosticEnvelope::error(
+                                            "E_TYPE_MISMATCH",
+                                            OvenVerdict::Raw,
+                                            a.value.span,
+                                            format!(
+                                                "functionality `{name}` has a declared `leakage:` policy; `leak(...)` must use named fields"
+                                            ),
+                                        )
+                                        .with_cause(BurnCause::SyntaxOrTypeError)
+                                        .with_repair(
+                                            "Use named leakage fields, e.g. `leak(size = |x|)`.",
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Stmt::For { body, .. }
+                | Stmt::While { body, .. }
+                | Stmt::Loop { body } => {
+                    walk_stmts(name, body, declared_leaks, in_functionality, diags);
+                }
+                Stmt::If { then_branch, else_branch, .. } => {
+                    walk_stmts(name, then_branch, declared_leaks, in_functionality, diags);
+                    if let Some(eb) = else_branch {
+                        walk_stmts(name, eb, declared_leaks, in_functionality, diags);
+                    }
+                }
+                Stmt::Match { arms, .. } => {
+                    for (_, b) in arms {
+                        walk_stmts(name, b, declared_leaks, in_functionality, diags);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn walk_proto(
+        name: &str,
+        body: &[Spanned<ProtoStmt>],
+        declared_leaks: &BTreeSet<&str>,
+        in_functionality: bool,
+        in_handler: bool,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        for ps in body {
+            match &ps.node {
+                ProtoStmt::ManualRound { body, .. }
+                | ProtoStmt::LoopRound { body, .. }
+                | ProtoStmt::Phase { body, .. } => {
+                    walk_proto(name, body, declared_leaks, in_functionality, in_handler, diags);
+                }
+                ProtoStmt::PartyBlock { body, .. } => {
+                    walk_stmts(name, body, declared_leaks, in_functionality && in_handler, diags);
+                }
+                ProtoStmt::OnHandler { body, .. } => {
+                    walk_stmts(name, body, declared_leaks, in_functionality, diags);
+                }
+                ProtoStmt::Stmt(st) => {
+                    let wrapped = [Spanned::new(st.clone(), ps.span)];
+                    walk_stmts(
+                        name,
+                        &wrapped,
+                        declared_leaks,
+                        in_functionality && in_handler,
+                        diags,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    // In functionalities, only handler bodies may deliver/leak; top-level body
+    // statements (not wrapped in OnHandler) are rejected as protocol-like.
+    walk_proto(name, body, declared_leaks, in_functionality, false, diags);
+}
+
+fn scenario_expr_head<'a>(expr: &'a Expr) -> Option<&'a str> {
+    match expr {
+        Expr::Ident(s) => Some(s.as_str()),
+        Expr::Call { callee, .. } => match &callee.node {
+            Expr::Ident(s) => Some(s.as_str()),
+            Expr::Field { field, .. } => Some(field.as_str()),
+            _ => None,
+        },
+        Expr::Field { field, .. } => Some(field.as_str()),
+        _ => None,
+    }
+}
+
+/// Validate scenario `parties:` role/corruption entries and attack references
+/// (Spec 14 PRO-09).
+pub fn check_scenario_clauses(
+    decls: &[&Spanned<TopDecl>],
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let mut functionality_parties: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for decl in decls {
+        if let TopDecl::Functionality { name, parties, .. } = &decl.node {
+            functionality_parties.insert(name.clone(), parties.iter().cloned().collect());
+        }
+    }
+    let mut protocol_parties: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for decl in decls {
+        if let TopDecl::Protocol {
+            name,
+            parties,
+            realizes,
+            ..
+        } = &decl.node
+        {
+            let mut set: BTreeSet<String> = parties.iter().cloned().collect();
+            if let Some(r) = realizes {
+                if let Some(fname) = scenario_expr_head(&r.node) {
+                    if let Some(fp) = functionality_parties.get(fname) {
+                        set.extend(fp.iter().cloned());
+                    }
+                }
+            }
+            protocol_parties.insert(name.clone(), set);
+        }
+    }
+    for decl in decls {
+        let TopDecl::Scenario {
+            name,
+            target,
+            parties,
+            attacks,
+            ..
+        } = &decl.node
+        else {
+            continue;
+        };
+        let target_name = scenario_expr_head(&target.node);
+        let expected_parties: Option<&BTreeSet<String>> = target_name.and_then(|t| {
+            protocol_parties
+                .get(t)
+                .or_else(|| functionality_parties.get(t))
+        });
+        let attack_names: BTreeSet<&str> =
+            attacks.iter().map(|a| a.node.name.as_str()).collect();
+        for entry in parties {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (party, role) = match trimmed.split_once(char::is_whitespace) {
+                Some((p, r)) => (p.trim(), r.trim()),
+                None => (trimmed, ""),
+            };
+            if let Some(exp) = expected_parties {
+                if !exp.is_empty() && !exp.contains(party) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            decl.span,
+                            format!(
+                                "scenario '{name}' assigns role to unknown party '{party}'; target '{target_name:?}' parties are [{}]",
+                                exp.iter().cloned().collect::<Vec<_>>().join(", ")
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(
+                            "Use a party declared by the target protocol/functionality, or remove the unknown entry.",
+                        ),
+                    );
+                }
+            }
+            if role.is_empty() {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        decl.span,
+                        format!("scenario '{name}' party '{party}' is missing a corruption role"),
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(
+                        "Specify `honest`, `semi-honest`, or `malicious(<attack_name>)`.",
+                    ),
+                );
+                continue;
+            }
+            let role_lower = role.to_ascii_lowercase();
+            if role_lower == "honest"
+                || role_lower == "semi-honest"
+                || role_lower == "semi_honest"
+                || role_lower == "corrupt"
+            {
+                continue;
+            }
+            if role_lower.starts_with("malicious(") && role.ends_with(')') {
+                let atk = role[role.find('(').map(|i| i + 1).unwrap_or(0)..role.len() - 1].trim();
+                if atk.is_empty() || !attack_names.contains(atk) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            decl.span,
+                            format!(
+                                "scenario '{name}' party '{party}' references undefined attack '{atk}'"
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(format!(
+                            "Declare `attack {atk}:` in scenario '{name}' or use `honest`/`semi-honest`."
+                        )),
+                    );
+                }
+                continue;
+            }
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_TYPE_MISMATCH",
+                    OvenVerdict::Raw,
+                    decl.span,
+                    format!(
+                        "scenario '{name}' party '{party}' has unknown corruption role `{role}`"
+                    ),
+                )
+                .with_cause(BurnCause::SyntaxOrTypeError)
+                .with_repair("Use `honest`, `semi-honest`, or `malicious(<attack_name>)`."),
+            );
         }
     }
 }

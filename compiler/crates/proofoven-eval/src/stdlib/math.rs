@@ -930,8 +930,7 @@ fn reshape_recursive(slice: &[Value], dims: &[usize]) -> Value {
 
 fn is_callable_value(v: &Value) -> bool {
     match v {
-        Value::Closure { .. } | Value::BuiltinFn(_) => true,
-        Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Inverse") => true,
+        Value::Closure { .. } | Value::BuiltinFn(_) | Value::Inverse { .. } => true,
         Value::Map(m) => {
             m.contains_key("__call")
                 || matches!(
@@ -979,28 +978,34 @@ fn is_scalar_param_fn(func: &Value, session: &EvalSession) -> bool {
                 matches!(tag.as_str(), "Byte" | "int" | "float" | "abs" | "str")
             }
         }
-        Value::Map(m) => {
-            if matches!(m.get("__type").and_then(|v| v.as_str().ok()), Some("Inverse")) {
-                return match m.get("target") {
-                    Some(Value::BuiltinFn(tag)) => {
-                        if let Some(fname) = tag.strip_prefix("fn:") {
-                            if let Some(def) = session.fns.get(fname) {
-                                if let Some(first_param) = def.params.first() {
-                                    if let Some(ty) = &first_param.ty {
-                                        return !is_composite_type_expr(ty, session, 0);
-                                    }
-                                }
+        Value::Inverse { target, .. } => match target.as_ref() {
+            Value::BuiltinFn(tag) => {
+                if let Some(fname) = tag.strip_prefix("fn:") {
+                    if let Some(def) = session.fns.get(fname) {
+                        if let Some(first_param) = def.params.first() {
+                            if let Some(ty) = &first_param.ty {
+                                return !is_composite_type_expr(ty, session, 0);
                             }
-                            false
-                        } else if tag.starts_with("sbox:") {
-                            true
-                        } else {
-                            false
                         }
                     }
-                    _ => false,
-                };
+                    false
+                } else if tag.starts_with("sbox:") {
+                    true
+                } else {
+                    false
+                }
             }
+            Value::Closure { params, .. } => {
+                if let Some(first_param) = params.first() {
+                    if let Some(ty) = &first_param.ty {
+                        return !is_composite_type_expr(ty, session, 0);
+                    }
+                }
+                false
+            }
+            _ => false,
+        },
+        Value::Map(m) => {
             matches!(
                 m.get("__type").and_then(|v| v.as_str().ok()),
                 Some("GFField" | "ModRing")

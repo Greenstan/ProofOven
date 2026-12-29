@@ -84,7 +84,12 @@ pub fn cmd_doctor(cfg: &RenderConfig) -> i32 {
                 "pdflatex": pdflatex,
             },
             "gpu": {
-                "backend": if nvidia_gpu.is_some() { "cuda-detected (Phase 1 runs CPU fallback)" } else { "cpu" },
+                "backend": if proofoven_eval::gpu_kernels::wgpu_feature_enabled() {
+                    if nvidia_gpu.is_some() { "wgpu-gpu (feature enabled; CUDA device detected)" } else { "wgpu-gpu (feature enabled)" }
+                } else {
+                    "cpu-only release build (enable --features gpu-wgpu for wgpu compute shaders)"
+                },
+                "wgpu_feature": proofoven_eval::gpu_kernels::wgpu_feature_enabled(),
                 "nvidia": nvidia_gpu,
             }
         }));
@@ -155,10 +160,11 @@ pub fn cmd_doctor(cfg: &RenderConfig) -> i32 {
             ),
         ),
         check(
-            nvidia_gpu.is_some(),
+            proofoven_eval::gpu_kernels::wgpu_feature_enabled(),
             &format!(
-                "GPU            : {}",
-                nvidia_gpu.as_deref().unwrap_or("none detected (CPU rayon backend active)")
+                "GPU            : wgpu feature {}; {} (CPU rayon fallback always available)",
+                if proofoven_eval::gpu_kernels::wgpu_feature_enabled() { "enabled" } else { "disabled in this build" },
+                nvidia_gpu.as_deref().unwrap_or("no CUDA device detected")
             ),
         ),
     ];

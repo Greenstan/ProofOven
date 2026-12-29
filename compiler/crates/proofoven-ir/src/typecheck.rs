@@ -220,6 +220,7 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     //     and closed stub constraint tags (DCL-18).
     crate::protocol_check::check_protocol_header_clauses(&all_decls, &mut diags);
     crate::protocol_check::check_stub_constraints(&all_decls, &mut diags);
+    crate::protocol_check::check_scenario_clauses(&all_decls, &mut diags);
 
     diags
 }
@@ -8859,6 +8860,30 @@ fn check_names_in_scope(
                     }
                 }
             }
+            TopDecl::ZkTx {
+                public_params,
+                private_params,
+                state,
+                requires,
+                ..
+            } => {
+                let mut locals = BTreeSet::new();
+                for p in public_params.iter().chain(private_params.iter()) {
+                    if let Some(def) = &p.default {
+                        check_names_in_expr(&def.node, def.span, globals, &locals, diags);
+                    }
+                    locals.insert(p.name.clone());
+                }
+                for (sname, e) in state {
+                    check_names_in_expr(&e.node, e.span, globals, &locals, diags);
+                    locals.insert(sname.clone());
+                }
+                for req in requires {
+                    if let Stmt::Expr(expr) = &req.node {
+                        check_names_in_expr(&expr.node, expr.span, globals, &locals, diags);
+                    }
+                }
+            }
             TopDecl::Test { body, .. } | TopDecl::Property { body, .. } => {
                 let mut locals = BTreeSet::new();
                 check_names_in_stmts(body, globals, &mut locals, diags);
@@ -10461,6 +10486,58 @@ fn check_types_in_scope(
                     Some(name.as_str()),
                     diags,
                 );
+            }
+            TopDecl::ZkTx {
+                name,
+                public_params,
+                private_params,
+                state,
+                requires,
+                ..
+            } => {
+                let mut zk_env = scope_env.clone();
+                for p in public_params.iter().chain(private_params.iter()) {
+                    let p_ty = p
+                        .ty
+                        .as_ref()
+                        .map(|t| canonicalize_type(t, aliases))
+                        .unwrap_or(CanonType::Any);
+                    if let Some(def) = &p.default {
+                        let def_ty = check_and_infer_expr(
+                            &def.node, def.span, &zk_env, aliases, &sigs, diags,
+                        );
+                        if p.ty.is_some() {
+                            check_value_against_expected(
+                                &def.node,
+                                def.span,
+                                &def_ty,
+                                &p_ty,
+                                &format!("default value for parameter '{}' of zk_tx '{name}'", p.name),
+                                diags,
+                            );
+                        }
+                    }
+                    zk_env.insert(p.name.clone(), p_ty);
+                }
+                for (sname, e) in state {
+                    let ty = check_and_infer_expr(&e.node, e.span, &zk_env, aliases, &sigs, diags);
+                    zk_env.insert(sname.clone(), ty);
+                }
+                for req in requires {
+                    if let Stmt::Expr(expr) = &req.node {
+                        let actual = check_and_infer_expr(
+                            &expr.node, expr.span, &zk_env, aliases, &sigs, diags,
+                        );
+                        check_value_against_expected(
+                            &expr.node,
+                            expr.span,
+                            &actual,
+                            &CanonType::Bool,
+                            &format!("zk_tx '{name}' require predicate"),
+                            diags,
+                        );
+                    }
+                }
             }
             TopDecl::Test { body, .. } | TopDecl::Property { body, .. } => {
                 let mut test_env = scope_env.clone();

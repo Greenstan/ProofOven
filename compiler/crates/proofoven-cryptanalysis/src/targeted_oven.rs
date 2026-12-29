@@ -224,8 +224,8 @@ pub fn value_to_json(v: &Value) -> JsonValue {
         Value::PartyViewVal(_)
         | Value::Closure { .. }
         | Value::BuiltinFn(_)
-        | Value::ProtocolRef(_)
-        | Value::ModuleRef(_) => JsonValue::Null,
+        | Value::Inverse { .. }
+        | Value::ProtocolRef(_) => JsonValue::Null,
     }
 }
 
@@ -585,7 +585,7 @@ fn collect_from_globals(session: &EvalSession) -> Vec<ConcreteTarget> {
     for (name, val) in &globals {
         if matches!(
             val,
-            Value::Closure { .. } | Value::BuiltinFn(_) | Value::ProtocolRef(_) | Value::ModuleRef(_)
+            Value::Closure { .. } | Value::BuiltinFn(_) | Value::ProtocolRef(_)
         ) {
             continue;
         }

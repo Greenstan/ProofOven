@@ -617,7 +617,7 @@ impl LowerCtx {
             TopDecl::Impl { .. } => {
                 // D1: `impl` blocks are ignored; do not lower their bodies into global functions or IR items.
             }
-            TopDecl::SBox { attrs, name, param, ret, table, body } => {
+            TopDecl::SBox { attrs, name, param, ret, table, body, .. } => {
                 if let Some(ty) = &param.ty {
                     self.scan_type(ty);
                 }
@@ -2638,3 +2638,4 @@ pub(crate) fn collect_pattern_idents(pat: &Pattern, out: &mut Vec<String>) {
         Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }
+

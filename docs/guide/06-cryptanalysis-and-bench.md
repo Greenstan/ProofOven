@@ -313,7 +313,7 @@ oven bench psi_ca.oven --device gpu
 ```
 
 - **Zero Proof Impact:** `@device(gpu)` is purely an execution placement hint and is a complete no-op during `oven bake` / Lean 4 lowering.
-- **Tier-B `wgpu` WGSL Compute Shaders:** Under `--features gpu-wgpu`, ProofOven ships `naga`-validated WGSL compute shaders for bulk symmetric cryptanalysis and sweeps:
+- **Tier-B `wgpu` WGSL Compute Shaders:** Default release builds are CPU-only (`parallel` feature). The optional `gpu-wgpu` feature must be enabled explicitly (`cargo build --features proofoven-eval/gpu-wgpu`) to compile the `naga`-validated WGSL compute shaders for bulk symmetric cryptanalysis and sweeps; without it, `--device gpu` deterministically falls back to CPU and emits `W_GPU_FALLBACK_CPU`. `oven doctor` reports whether the feature is compiled in.
   - **`AES_SBOX_SWEEP_WGSL`** (`batch_aes_sbox_sweep`) — bit-exact FIPS 197 AES S-box batch sweep on GPU storage buffers.
   - **`ARX_CHACHA_QR_SWEEP_WGSL`** (`batch_arx_qr_sweep`) — bit-exact RFC 8439 ChaCha20 ARX quarter-round batch sweep across 4-word states.
 - **Bit-Exact CPU Fallback (`W_GPU_FALLBACK_CPU`):** If no compatible GPU adapter is available or a routine is inherently sequential/stateful, ProofOven falls back cleanly to multi-threaded CPU (`rayon` + `pulp` SIMD) and emits warning `W_GPU_FALLBACK_CPU`.

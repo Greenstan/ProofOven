@@ -3,8 +3,8 @@ use crate::eval::{
     eval_bin_cmp, eval_bin_concat, eval_bin_div, eval_bin_in, eval_bin_inter, eval_bin_mod,
     eval_bin_mul, eval_bin_pow, eval_bin_rotl, eval_bin_rotr, eval_bin_shl, eval_bin_shr,
     eval_bin_sub, eval_bin_union, eval_bin_xor, eval_unary_bitnot, eval_unary_neg,
-    extract_nested_lhs_path, is_scalar_byte_type_with_aliases, type_needs_non_byte_coercion,
-    EvalSession, FnDef, LhsStep, ProtocolDef, SBoxDef,
+    extract_nested_lhs_path, is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases,
+    type_needs_non_byte_coercion, EvalSession, FnDef, LhsStep, ProtocolDef, SBoxDef,
 };
 use crate::stdlib::{
     self, bigint_to_be_bytes_fixed, bigint_to_value, dist, math, parse_raw_bigint, set_dedup,
@@ -140,6 +140,7 @@ pub enum Op {
     LenLocal(u32),
     UnpackTuple(u32),
     ToByte,
+    ToByteLossy,
     CoerceType(u32),
 
     Assert { msg_idx: u32 },
@@ -223,8 +224,10 @@ pub struct BytecodeChunk {
     pub num_iters: usize,
     pub params: usize,
     pub param_is_byte: Vec<bool>,
+    pub param_is_bits8: Vec<bool>,
     pub param_types: Vec<Option<TypeExpr>>,
     pub ret_is_byte: bool,
+    pub ret_is_bits8: bool,
     pub ret_type: Option<TypeExpr>,
     pub has_non_byte_param_coercion: bool,
     pub has_non_byte_ret_coercion: bool,
@@ -312,11 +315,25 @@ impl VmVal {
     }
 
     #[inline(always)]
-    fn as_u8(&self) -> Result<u8, String> {
+    fn as_u8_wrapping(&self) -> Result<u8, String> {
         match self {
             VmVal::Byte(b) => Ok(*b),
             VmVal::Int(n) => Ok((*n & 0xFF) as u8),
             VmVal::BigInt128(n) => Ok((**n & 0xFF) as u8),
+            VmVal::Shared(arc) => arc.as_u8_wrapping(),
+            VmVal::Bool(_) => Err("expected Byte/Int, got Bool".to_string()),
+            VmVal::Unit | VmVal::Uninit => Err("expected Byte/Int, got Unit".to_string()),
+        }
+    }
+
+    #[inline(always)]
+    fn as_u8(&self) -> Result<u8, String> {
+        match self {
+            VmVal::Byte(b) => Ok(*b),
+            VmVal::Int(n) if (0..=255).contains(n) => Ok(*n as u8),
+            VmVal::Int(n) => Err(format!("Byte value out of range: {n} is not in 0..=255")),
+            VmVal::BigInt128(n) if (0..=255).contains(&**n) => Ok(**n as u8),
+            VmVal::BigInt128(n) => Err(format!("Byte value out of range: {n} is not in 0..=255")),
             VmVal::Shared(arc) => arc.as_u8(),
             VmVal::Bool(_) => Err("expected Byte/Int, got Bool".to_string()),
             VmVal::Unit | VmVal::Uninit => Err("expected Byte/Int, got Unit".to_string()),
@@ -915,7 +932,11 @@ impl<'a> Compiler<'a> {
                             let slot = self.lookup_local(&root_name)?;
                             self.compile_expr(value)?;
                             if is_scalar_byte_type_with_aliases(ty.as_ref(), self.type_aliases) {
-                                self.emit(Op::ToByte);
+                                if is_bits8_type_with_aliases(ty.as_ref(), self.type_aliases) {
+                                    self.emit(Op::ToByteLossy);
+                                } else {
+                                    self.emit(Op::ToByte);
+                                }
                             } else if type_needs_non_byte_coercion(ty.as_ref(), self.type_aliases) {
                                 if let Some(t) = ty.clone() {
                                     let ty_idx = self.intern_type_expr(t)?;
@@ -1054,7 +1075,11 @@ impl<'a> Compiler<'a> {
 
                 self.compile_expr(value)?;
                 if is_scalar_byte_type_with_aliases(ty.as_ref(), self.type_aliases) {
-                    self.emit(Op::ToByte);
+                    if is_bits8_type_with_aliases(ty.as_ref(), self.type_aliases) {
+                        self.emit(Op::ToByteLossy);
+                    } else {
+                        self.emit(Op::ToByte);
+                    }
                 } else if type_needs_non_byte_coercion(ty.as_ref(), self.type_aliases) {
                     if let Some(t) = ty.clone() {
                         let ty_idx = self.intern_type_expr(t)?;
@@ -1346,13 +1371,7 @@ impl<'a> Compiler<'a> {
                 }
                 Some(())
             }
-            Stmt::Time { .. } | Stmt::BigO { .. } | Stmt::Plot { .. } => {
-                if need_val {
-                    let c = self.intern_const(Value::Unit)?;
-                    self.emit(Op::LoadConst(c));
-                }
-                Some(())
-            }
+            Stmt::Time { .. } | Stmt::BigO { .. } | Stmt::Plot { .. } => None,
             Stmt::Sample { .. }
             | Stmt::Recv { .. }
             | Stmt::Verify { .. }
@@ -1587,6 +1606,19 @@ impl<'a> Compiler<'a> {
                     }
                 }
 
+                if matches!(
+                    op,
+                    BinOp::Indist
+                        | BinOp::IndistComp
+                        | BinOp::IndistStat
+                        | BinOp::IndistPerf
+                        | BinOp::IsNotion
+                        | BinOp::Tensor
+                        | BinOp::After
+                ) {
+                    // Proof-only operators: let the tree-walker produce the diagnostic.
+                    return None;
+                }
                 self.compile_expr(lhs)?;
                 self.compile_expr(rhs)?;
                 let vm_op = match op {
@@ -1724,8 +1756,12 @@ impl<'a> Compiler<'a> {
                 for (k, v) in pairs {
                     match &k.node {
                         Expr::Ident(s) => {
-                            let c = self.intern_const(Value::Str(s.clone()))?;
-                            self.emit(Op::LoadConst(c));
+                            if self.lookup_local(s).is_some() {
+                                self.compile_expr(k)?;
+                            } else {
+                                let c = self.intern_const(Value::Str(s.clone()))?;
+                                self.emit(Op::LoadConst(c));
+                            }
                         }
                         _ => self.compile_expr(k)?,
                     }
@@ -2004,6 +2040,11 @@ pub fn try_compile_fn(
         .iter()
         .map(|p| is_scalar_byte_type_with_aliases(p.ty.as_ref(), type_aliases))
         .collect();
+    let param_is_bits8: Vec<bool> = def
+        .params
+        .iter()
+        .map(|p| is_bits8_type_with_aliases(p.ty.as_ref(), type_aliases))
+        .collect();
     let param_types: Vec<Option<TypeExpr>> = def
         .params
         .iter()
@@ -2017,6 +2058,7 @@ pub fn try_compile_fn(
         .collect();
     let has_non_byte_param_coercion = param_types.iter().any(|t| t.is_some());
     let ret_is_byte = is_scalar_byte_type_with_aliases(def.ret.as_ref(), type_aliases);
+    let ret_is_bits8 = is_bits8_type_with_aliases(def.ret.as_ref(), type_aliases);
     let ret_type = if type_needs_non_byte_coercion(def.ret.as_ref(), type_aliases) {
         def.ret.clone()
     } else {
@@ -2034,8 +2076,10 @@ pub fn try_compile_fn(
         num_iters: c.max_iters,
         params: def.params.len(),
         param_is_byte,
+        param_is_bits8,
         param_types,
         ret_is_byte,
+        ret_is_bits8,
         ret_type,
         has_non_byte_param_coercion,
         has_non_byte_ret_coercion,
@@ -2121,7 +2165,9 @@ fn is_pure_global_load(
     if let Some(v) = root_scope.get(name) {
         return !matches!(
             v,
-            Value::ProtocolRef(_) | Value::ModuleRef(_) | Value::PartyViewVal(_)
+            Value::ProtocolRef(_)
+                | Value::PartyViewVal(_)
+                | Value::Inverse { .. }
         );
     }
     if let Some(v) = stdlib::lookup_stdlib(name) {
@@ -2652,7 +2698,7 @@ fn eval_field_borrowed(base: &Value, field: &str) -> Option<Result<VmVal, String
             }
             Some(Err(format!("field '{field}' not found on map")))
         }
-        Value::PartyViewVal(_) => None,
+        Value::PartyViewVal(_) | Value::Inverse { .. } => None,
         Value::Bytes(bs) => Some(match field {
             "len" => Ok(VmVal::from_i128(bs.len() as i128)),
             "to_hex" => Ok(VmVal::Shared(Arc::new(Value::Str(
@@ -2833,7 +2879,12 @@ fn exec_vm_inner(
     for (i, a) in args.iter().enumerate() {
         let mut v = VmVal::from_value_ref(a);
         if cur_chunk.param_is_byte.get(i).copied().unwrap_or(false) {
-            match v.as_u8() {
+            let coerced = if cur_chunk.param_is_bits8.get(i).copied().unwrap_or(false) {
+                v.as_u8_wrapping()
+            } else {
+                v.as_u8()
+            };
+            match coerced {
                 Ok(b) => v = VmVal::Byte(b),
                 Err(e) => {
                     session.op_count += ops_added;
@@ -4663,6 +4714,14 @@ fn exec_vm_inner(
                 }
                 pc = next_pc;
             }
+            Op::ToByteLossy => {
+                let v = pop_stack!();
+                match v.as_u8_wrapping() {
+                    Ok(b) => stack.push(VmVal::Byte(b)),
+                    Err(e) => bail_err!(e),
+                }
+                pc = next_pc;
+            }
             Op::CoerceType(ty_idx) => {
                 let v = pop_stack!().into_value();
                 let ty = &cur_chunk.type_exprs[*ty_idx as usize];
@@ -5453,7 +5512,12 @@ fn exec_vm_inner(
             Op::Return => {
                 let mut ret_val = pop_stack!();
                 if cur_chunk.ret_is_byte {
-                    match ret_val.as_u8() {
+                    let coerced = if cur_chunk.ret_is_bits8 {
+                        ret_val.as_u8_wrapping()
+                    } else {
+                        ret_val.as_u8()
+                    };
+                    match coerced {
                         Ok(b) => ret_val = VmVal::Byte(b),
                         Err(e) => bail_err!(e),
                     }

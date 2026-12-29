@@ -1214,14 +1214,29 @@ impl<'a> Parser<'a> {
             None
         };
         attrs.extend(self.parse_inline_bracket_attrs());
-        // Optional `where` bindings
+        // DCL-14: parse (and preserve) the optional `where` binding list. Each
+        // binding is `name = expr`; the final `=` introducing the table/body is
+        // left unconsumed so `where x = 5 = [...]` is not misparsed.
+        let mut where_binds: Vec<(String, Spanned<Expr>)> = Vec::new();
         if self.eat_kw("where").is_some() {
-            while !self.check(&TokenKind::Eq)
-                && !self.check(&TokenKind::Colon)
-                && !self.check(&TokenKind::LBrace)
-                && !self.is_eof()
-            {
-                self.advance();
+            loop {
+                let Some(bname) = self.expect_ident("where binding name") else {
+                    break;
+                };
+                self.expect(TokenKind::Eq, "'=' in `where` binding");
+                let value = self.parse_expr();
+                if where_binds.iter().any(|(n, _)| n == &bname.node) {
+                    self.error_at(
+                        bname.span.merge(value.span),
+                        format!("duplicate `where` binding `{}` in sbox `{name}`", bname.node),
+                        Some("Rename or remove the duplicate sbox `where` binding.".to_string()),
+                    );
+                }
+                where_binds.push((bname.node, value));
+                if self.eat(&TokenKind::Comma).is_some() {
+                    continue;
+                }
+                break;
             }
         }
         let mut table = None;
@@ -1251,6 +1266,7 @@ impl<'a> Parser<'a> {
                 name,
                 param,
                 ret,
+                where_binds,
                 table,
                 body,
             },
@@ -3419,7 +3435,19 @@ impl<'a> Parser<'a> {
                 && matches!(p.peek_at(1).kind, TokenKind::Colon | TokenKind::LBrace)
             {
                 p.advance();
-                requires.extend(p.parse_stmt_block());
+                let req_stmts = p.parse_stmt_block();
+                for stmt in req_stmts {
+                    match stmt.node {
+                        Stmt::Expr(_) => requires.push(stmt),
+                        _ => p.error_at(
+                            stmt.span,
+                            format!(
+                                "zk_tx `{name}` `require` accepts only Bool predicate expressions (no statements)"
+                            ),
+                            Some("Write a single Bool expression per constraint, e.g. `x == 1`.".to_string()),
+                        ),
+                    }
+                }
             } else if let Some(s) = p.parse_stmt() {
                 requires.push(s);
             }
@@ -3828,9 +3856,15 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if p.check_kw("network") && matches!(p.peek_at(1).kind, TokenKind::Colon) {
+                let nspan = p.peek().span;
                 p.advance();
                 p.advance();
                 let _ = p.consume_line_text();
+                p.error_at(
+                    nspan,
+                    "scenario `network:` clauses are not supported".to_string(),
+                    Some("Remove the `network:` clause; scenario inputs and message steps are evaluated directly.".to_string()),
+                );
             } else if p.check_kw("attack") && p.is_ident_at(1) {
                 let astart = p.advance().span;
                 if let Some(aname) = p.expect_ident("attack name") {
@@ -3939,11 +3973,23 @@ impl<'a> Parser<'a> {
                 }) => s,
                 _ => String::new(),
             };
+            let mut round: Option<Spanned<Expr>> = None;
             while self.eat(&TokenKind::Comma).is_some() {
                 if self.check(&TokenKind::RParen) {
                     break;
                 }
-                let _ = self.parse_single_call_arg();
+                let arg = self.parse_single_call_arg();
+                match (&arg.name, arg.value) {
+                    (Some(k), v) if k == "round" => round = Some(v),
+                    (Some(k), _) => {
+                        self.error_at(
+                            start.merge(self.prev_span()),
+                            format!("unknown coin tape argument `{k}` (expected `round = <int>`)"),
+                            Some("Use `Party.coins(\"label\", round = r) = value`.".to_string()),
+                        );
+                    }
+                    (None, _) => {}
+                }
             }
             self.expect(TokenKind::RParen, "')'");
             self.expect(TokenKind::Eq, "'='");
@@ -3952,7 +3998,7 @@ impl<'a> Parser<'a> {
                 InputBind {
                     target,
                     index: None,
-                    kind: InputBindKind::Coins { label, value },
+                    kind: InputBindKind::Coins { label, round, value },
                 },
                 start.merge(self.prev_span()),
             ));
@@ -4203,13 +4249,37 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LParen).is_some() {
             let (_, args) = self.parse_call_args_inner();
             self.expect(TokenKind::RParen, "')'");
+            let mut seen_trials = false;
             for arg in args {
-                if arg.name.as_deref() == Some("trials") {
-                    if let Expr::Int(v) = arg.value.node {
-                        if v >= 0 {
-                            trials = v as usize;
+                match arg.name.as_deref() {
+                    Some("trials") => {
+                        if seen_trials {
+                            self.error_at(
+                                arg.value.span,
+                                "duplicate `trials` argument on `property`".to_string(),
+                                Some("Pass `trials = <positive Int>` at most once.".to_string()),
+                            );
+                        }
+                        seen_trials = true;
+                        match arg.value.node {
+                            Expr::Int(v) if v > 0 => trials = v as usize,
+                            _ => self.error_at(
+                                arg.value.span,
+                                "`property` argument `trials` must be a positive integer".to_string(),
+                                Some("Use `trials = <Int > 0>`, e.g. `trials = 1000`.".to_string()),
+                            ),
                         }
                     }
+                    Some(other) => self.error_at(
+                        arg.value.span,
+                        format!("unknown `property` argument `{other}`"),
+                        Some("Only `trials = <Int > 0>` is supported on `property`.".to_string()),
+                    ),
+                    None => self.error_at(
+                        arg.value.span,
+                        "unexpected positional argument on `property`".to_string(),
+                        Some("Use named argument `trials = <Int > 0>`.".to_string()),
+                    ),
                 }
             }
         }

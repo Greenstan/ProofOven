@@ -161,6 +161,7 @@ test "Canonical Fiat-Shamir challenge binding":
 | **Standards & Industry Use** | Zcash Orchard/Sapling, Tornado/Privacy Pools, zkEVMs, Aztec/Noir-style private state transitions |
 | **Known Attacks & Pitfalls** | **Under-constrained witnesses** (`E_ZK_UNCONSTRAINED_WITNESS`), **under-determined systems** (`E_ZK_UNDERDETERMINED_SYSTEM`), **missing range checks** causing finite-field wrap-around inflation (`W_ZK_MISSING_RANGE_CHECK`), and **unbound public inputs** allowing front-running (`W_ZK_UNBOUND_PUBLIC`) |
 | **ProofOven Detection** | `oven attack --pillar zk` runs `UnderConstrainedCircuitDetector` and synthesizes concrete dual-witness counterexamples (`🔥 BURNT`) |
+| **Execution model** | Runtime evaluator executes `require:` Bool predicates and persists `state:` across calls in a session; R1CS/PLONKish circuit lowering and a standalone prover/verifier binary are not yet implemented |
 | **Recommended Replacement** | Always audit every `zk_tx` with `oven attack --pillar zk` and bind all private & public inputs with explicit range bounds |
 
 #### API & Signatures

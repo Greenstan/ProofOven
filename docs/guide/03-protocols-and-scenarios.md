@@ -228,7 +228,9 @@ Every `res.views.<Party>` object exposes eight read-only inspection fields:
 
 - **`print(...)`** — Prints formatted values to the execution output / trace log.
 - **`log(...)`** — Emits structured trace events (party inputs, outputs, coins, round transitions, `PartyView` snapshots) viewable in `oven roast` and `oven trace --tui`.
-- **`assert(cond, "msg")`** — Runtime assertion checked during `oven roast`, `oven eval`, `oven sweep`, and `oven test`.
+- **`assert(cond, "msg")`** — Runtime assertion checked during `oven roast`, `oven eval`, `oven sweep`, and `oven test`; failures raise a runtime error (`ControlFlow::Error`).
+- **`verify cond else abort("msg")`** — Protocol guard checked inside party handlers; failures set the party's `.aborted` view (`ControlFlow::Abort`) and return an aborted protocol result so scenarios can assert `no_abort`/`abort_on_replay`.
+- **`abort("msg")`** — Explicit protocol abort with the same `ControlFlow::Abort` channel as a failed `verify`; use `assert` for test/check code and `verify`/`abort` for protocol guards.
 
 > **Proof Purity Guarantee:** `print`, `log`, and `bench` compile to zero-effect trace/profiling annotations and are **automatically stripped** during Lean 4 proof lowering (`oven bake`), so instrumenting your code for debugging never alters its mathematical semantics.
 
