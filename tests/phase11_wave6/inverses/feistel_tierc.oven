@@ -1,0 +1,17 @@
+level L1
+
+fn toy_round(r: Bits(64), k: Bits(64)) -> Bits(64):
+  (r & k) xor (r <<< 7)
+
+fn feistel_enc(rounds: Nat, F, block: (Bits(64), Bits(64)), keys: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  (l, r) = block
+  for i in 0..rounds:
+    (l, r) = (r, l xor F(r, keys[i]))
+  return (l, r)
+
+test "Tier C 4-round Feistel with non-invertible F":
+  keys = [0x1111:64, 0x2222:64, 0x3333:64, 0x4444:64]
+  blk = (0xaaaaaaaaaaaaaaaa:64, 0xbbbbbbbbbbbbbbbb:64)
+  ct = feistel_enc(4, toy_round, blk, keys)
+  assert(inv(feistel_enc, wrt="block")(4, toy_round, ct, keys) == blk)
+  true

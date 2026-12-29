@@ -227,18 +227,40 @@ pub fn is_range_value(v: &Value) -> bool {
     matches!(v, Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Range"))
 }
 
-pub fn range_to_vec(v: &Value) -> Result<Vec<Value>, String> {
+pub fn range_bounds(v: &Value) -> Result<(i128, i128, bool, bool), String> {
     let Value::Map(m) = v else {
         return Err("expected Range".to_string());
     };
     let start = m.get("start").ok_or("missing start")?.as_i128()?;
     let end = m.get("end").ok_or("missing end")?.as_i128()?;
     let inc = m.get("inclusive").and_then(|x| x.as_bool().ok()).unwrap_or(false);
-    if inc {
-        Ok((start..=end).map(Value::Int).collect())
-    } else {
-        Ok((start..end).map(Value::Int).collect())
+    let rev = m.get("reversed").and_then(|x| x.as_bool().ok()).unwrap_or(false);
+    Ok((start, end, inc, rev))
+}
+
+pub fn range_to_vec(v: &Value) -> Result<Vec<Value>, String> {
+    let (start, end, inc, rev) = range_bounds(v)?;
+    if !rev {
+        return if inc {
+            Ok((start..=end).map(Value::Int).collect())
+        } else {
+            Ok((start..end).map(Value::Int).collect())
+        };
     }
+    let nonempty = if inc { start <= end } else { start < end };
+    if !nonempty {
+        return Ok(Vec::new());
+    }
+    let mut first = if inc { end } else { end - 1 };
+    let mut out = Vec::new();
+    loop {
+        out.push(Value::Int(first));
+        if first == start {
+            break;
+        }
+        first -= 1;
+    }
+    Ok(out)
 }
 
 fn empirical_probs(v: &Value) -> Result<BTreeMap<String, f64>, String> {

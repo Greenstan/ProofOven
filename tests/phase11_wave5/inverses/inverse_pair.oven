@@ -1,0 +1,13 @@
+level L1
+
+fn enc(x: Int, k: Int) -> Int:
+  return (x + k) % 25
+
+@inverse(enc)
+fn dec(y: Int, k: Int) -> Int:
+  return (y - k + 25) % 25
+
+assert(enc^-1(7, 3) == 4)
+assert(dec^-1(4, 3) == 7)
+assert(inv(enc)(7, 3) == 4)
+assert(inv(dec)(4, 3) == 7)

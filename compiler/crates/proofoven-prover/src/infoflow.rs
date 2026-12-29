@@ -1,4 +1,5 @@
 use proofoven_syntax::{BinOp, Expr, Pattern, ProtoStmt, SourceFile, Spanned, Stmt, TopDecl};
+use proofoven_ir::schemes::{canonical_method_role, SchemeKind};
 use proofoven_ir::TypedIr;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +43,14 @@ pub struct InfoFlowReport {
 /// or `leak` sinks.
 pub fn check_infoflow(source: &SourceFile, ir: &TypedIr) -> InfoFlowReport {
     let mut analyzer = InfoFlowAnalyzer::default();
+    for scheme in &ir.schemes {
+        if let Some(kind) = scheme.effective_kind {
+            analyzer.schemes.insert(
+                scheme.qualified_name.clone(),
+                SchemeMeta { kind },
+            );
+        }
+    }
 
     // Seed any ZkTx private witnesses recorded in TypedIr.
     for zk in &ir.zktx_items {
@@ -65,6 +74,83 @@ struct InfoFlowAnalyzer {
     secret_vars: BTreeSet<String>,
     declassified_vars: BTreeSet<String>,
     findings: Vec<InfoFlowFinding>,
+    schemes: BTreeMap<String, SchemeMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SchemeMeta {
+    kind: SchemeKind,
+}
+
+fn split_callee_owner_path(callee: &Expr) -> Option<(Option<String>, String)> {
+    match callee {
+        Expr::Ident(name) => Some((None, name.clone())),
+        Expr::Field { base, field } => {
+            let mut segs = Vec::new();
+            let mut cur = &base.node;
+            loop {
+                match cur {
+                    Expr::Ident(name) => {
+                        segs.push(name.clone());
+                        break;
+                    }
+                    Expr::Field { base: b, field: f } => {
+                        segs.push(f.clone());
+                        cur = &b.node;
+                    }
+                    _ => return None,
+                }
+            }
+            segs.reverse();
+            Some((Some(segs.join(".")), field.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn lookup_scheme_meta<'a>(
+    schemes: &'a BTreeMap<String, SchemeMeta>,
+    owner: &str,
+) -> Option<SchemeMeta> {
+    if let Some(meta) = schemes.get(owner) {
+        return Some(*meta);
+    }
+    let suffix = format!(".{owner}");
+    let mut matches = schemes
+        .iter()
+        .filter(|(qualified, _)| qualified.ends_with(&suffix));
+    let (_, first) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(*first)
+}
+
+/// True when `callee` is a scheme method whose kind semantically blinds its
+/// argument (SymEnc/PKE encryption, KEM encapsulation, MAC tagging, hashing,
+/// signature creation). Keyed on the declared/inferred scheme kind, never names.
+fn is_scheme_hiding_callee(
+    callee: &Expr,
+    schemes: &BTreeMap<String, SchemeMeta>,
+) -> bool {
+    let Some((owner, method)) = split_callee_owner_path(callee) else {
+        return false;
+    };
+    let Some(owner) = owner else {
+        return false;
+    };
+    let Some(meta) = lookup_scheme_meta(schemes, &owner) else {
+        return false;
+    };
+    let role = canonical_method_role(&method);
+    match (meta.kind, role) {
+        (SchemeKind::SymEnc | SchemeKind::PKE, Some("encrypt")) => true,
+        (SchemeKind::KEM, Some("encapsulate")) => true,
+        (SchemeKind::MAC, Some("tag")) => true,
+        (SchemeKind::Hash, Some("hash")) => true,
+        (SchemeKind::Sig, Some("sign")) => true,
+        _ => false,
+    }
 }
 
 #[derive(Default, Clone)]
@@ -241,7 +327,7 @@ impl InfoFlowAnalyzer {
                 }
             }
             Stmt::Sample { pattern, dist } => {
-                let is_hiding = is_hiding_call(&dist.node);
+                let is_hiding = is_hiding_call(&dist.node, &self.schemes);
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
                 for var in bound {
@@ -404,7 +490,7 @@ impl InfoFlowAnalyzer {
                     }
                     return Label::Declassified;
                 }
-                if is_hiding_callee(&callee.node) {
+                if is_hiding_callee(&callee.node, &self.schemes) {
                     return Label::Public;
                 }
                 // Non-hiding call propagates secret taint from arguments.
@@ -426,8 +512,8 @@ impl InfoFlowAnalyzer {
                 }
                 // One-time pad XOR (`m xor k` or `k xor m`) with a fresh sampled key hides taint.
                 if *op == BinOp::Xor
-                    && (expr_contains_fresh_mask(&lhs.node, env)
-                        || expr_contains_fresh_mask(&rhs.node, env))
+                    && (expr_contains_fresh_mask(&lhs.node, env, &self.schemes)
+                        || expr_contains_fresh_mask(&rhs.node, env, &self.schemes))
                 {
                     return Label::Public;
                 }
@@ -595,11 +681,14 @@ fn is_declassify_call(expr: &Expr) -> bool {
     matches!(expr, Expr::Call { callee, .. } if is_declassify_callee(&callee.node))
 }
 
-fn is_hiding_call(expr: &Expr) -> bool {
-    matches!(expr, Expr::Call { callee, .. } if is_hiding_callee(&callee.node))
+fn is_hiding_call(expr: &Expr, schemes: &BTreeMap<String, SchemeMeta>) -> bool {
+    matches!(expr, Expr::Call { callee, .. } if is_hiding_callee(&callee.node, schemes))
 }
 
-fn is_hiding_callee(callee: &Expr) -> bool {
+fn is_hiding_callee(callee: &Expr, schemes: &BTreeMap<String, SchemeMeta>) -> bool {
+    if is_scheme_hiding_callee(callee, schemes) {
+        return true;
+    }
     let path = callee_path(callee);
     let last = path.rsplit('.').next().unwrap_or(&path);
     let lower_path = path.to_ascii_lowercase();
@@ -665,16 +754,20 @@ fn is_direct_fresh_mask(expr: &Expr, env: &ScopeEnv) -> bool {
     matches!(expr, Expr::Ident(name) if env.fresh_masks.contains(name))
 }
 
-fn expr_contains_fresh_mask(expr: &Expr, env: &ScopeEnv) -> bool {
+fn expr_contains_fresh_mask(
+    expr: &Expr,
+    env: &ScopeEnv,
+    schemes: &BTreeMap<String, SchemeMeta>,
+) -> bool {
     match expr {
         Expr::Ident(name) => env.fresh_masks.contains(name),
-        Expr::Unary { expr: inner, .. } => expr_contains_fresh_mask(&inner.node, env),
+        Expr::Unary { expr: inner, .. } => expr_contains_fresh_mask(&inner.node, env, schemes),
         Expr::Index { base, .. } | Expr::Slice { base, .. } | Expr::Field { base, .. } => {
-            expr_contains_fresh_mask(&base.node, env)
+            expr_contains_fresh_mask(&base.node, env, schemes)
         }
         Expr::Call { callee, .. } => {
             // Output of a PRF/hash/KDF keyed by a fresh mask is also a valid OTP pad.
-            is_hiding_callee(&callee.node)
+            is_hiding_callee(&callee.node, schemes)
         }
         _ => false,
     }

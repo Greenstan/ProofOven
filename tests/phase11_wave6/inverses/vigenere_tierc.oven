@@ -1,0 +1,12 @@
+level L1
+
+fn vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  m = |key|
+  return [ (pt[i] + key[i % m]) % 26 | i in 0..|pt| ]
+
+test "Tier C Vigenere":
+  pt = [1, 2, 3, 4, 5, 6]
+  key = [2, 5, 9]
+  ct = vigenere_enc(pt, key)
+  assert(inv(vigenere_enc)(ct, key) == pt)
+  true

@@ -1,0 +1,9 @@
+level L1
+
+fn keyed_add(k: Byte, x: Byte) -> Byte:
+  return Byte((x + k) % 256)
+
+inv_add = inv(keyed_add, wrt = "x")
+assert(inv_add(Byte(7), keyed_add(Byte(7), Byte(100))) == Byte(100))
+assert(inv_add(Byte(9), keyed_add(Byte(9), Byte(200))) == Byte(200))
+assert(inv_add(Byte(7), keyed_add(Byte(7), Byte(123))) == Byte(123))

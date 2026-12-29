@@ -1,0 +1,4 @@
+level L1
+fn digest(x: Byte[16]) -> Byte[32]:
+  SHA256(x)
+bad_inv = inv(digest)

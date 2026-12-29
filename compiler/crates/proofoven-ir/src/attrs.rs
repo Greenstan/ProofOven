@@ -422,9 +422,7 @@ pub const ATTR_REGISTRY: &[AttrSpec] = &[
     AttrSpec {
         name: "inverse",
         targets: AttrTarget::FN,
-        status: AttrStatus::Reserved {
-            step: "Phase 11 Step 5",
-        },
+        status: AttrStatus::Active,
         arg_schema: AttrArgSchema::SingleIdent,
         summary: "Register this free function as the explicit inverse of another function (e.g. @inverse(enc)).",
     },

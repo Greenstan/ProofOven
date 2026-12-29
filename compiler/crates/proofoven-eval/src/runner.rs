@@ -344,6 +344,13 @@ fn sample_canon_type(ty: &CanonType, session: &mut EvalSession) -> Result<Value,
         }
         CanonType::Array(elem, Some(len)) => {
             let n = *len as usize;
+            // Byte[n] values are represented as Value::Bytes so they match
+            // stdlib byte-slice primitives (e.g. AES128.decrypt -> Bytes).
+            if elem.is_byte_like() {
+                let mut buf = vec![0u8; n];
+                session.rng.fill_bytes(&mut buf);
+                return Ok(Value::Bytes(buf));
+            }
             let mut out = Vec::with_capacity(n);
             for _ in 0..n {
                 out.push(sample_canon_type(elem, session)?);
@@ -352,6 +359,11 @@ fn sample_canon_type(ty: &CanonType, session: &mut EvalSession) -> Result<Value,
         }
         CanonType::Array(elem, None) => {
             let n = (session.rng.next_u32() as usize % 16) + 1;
+            if elem.is_byte_like() {
+                let mut buf = vec![0u8; n];
+                session.rng.fill_bytes(&mut buf);
+                return Ok(Value::Bytes(buf));
+            }
             let mut out = Vec::with_capacity(n);
             for _ in 0..n {
                 out.push(sample_canon_type(elem, session)?);
@@ -688,12 +700,6 @@ fn require_callable_method<'a>(
     let Some(m) = find_method_by_role(scheme, role) else {
         return Err(SchemeAutoResult::SkipSilent);
     };
-    if m.is_alias {
-        return Err(SchemeAutoResult::SkipUntestable(format!(
-            "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` method `{}` is a scheme alias (skipped auto-correctness check)",
-            scheme.qualified_name, m.name
-        )));
-    }
     let qname = format!("{}.{}", scheme.qualified_name, m.name);
     if !base.has_callable(&qname) {
         return Err(SchemeAutoResult::SkipUntestable(format!(
@@ -714,8 +720,8 @@ fn precheck_scheme_testability(
     match kind {
         SchemeKind::SymEnc | SchemeKind::BlockCipher => {
             let enc = require_callable_method(base, scheme, "encrypt")?;
-            let _dec = require_callable_method(base, scheme, "decrypt")?;
-            if roles.msg.is_none() || roles.ct.is_empty() {
+            let dec = require_callable_method(base, scheme, "decrypt")?;
+            if roles.msg.is_none() || (roles.ct.is_empty() && !dec.is_alias) {
                 return Err(SchemeAutoResult::SkipUntestable(format!(
                     "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` missing msg/ct roles",
                     scheme.qualified_name
@@ -841,8 +847,8 @@ fn precheck_scheme_testability(
         }
         SchemeKind::Codec => {
             let enc = require_callable_method(base, scheme, "encode")?;
-            let _dec = require_callable_method(base, scheme, "decode")?;
-            if roles.msg.is_none() || roles.ct.is_empty() {
+            let dec = require_callable_method(base, scheme, "decode")?;
+            if roles.msg.is_none() || (roles.ct.is_empty() && !dec.is_alias) {
                 return Err(SchemeAutoResult::SkipUntestable(format!(
                     "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (Codec) missing input/encoded roles",
                     scheme.qualified_name
@@ -907,9 +913,17 @@ fn run_scheme_trial(
             let ct = call_scheme_method(session, scheme, enc, &bindings)?;
             trace_vars.push(("ct".to_string(), ct.clone()));
 
-            let mut dec_bindings = bindings.clone();
-            bind_output_into_params(&ct, &roles.ct, &mut dec_bindings)?;
-            let out = call_scheme_method(session, scheme, dec, &dec_bindings)?;
+            let out = if dec.is_alias {
+                let mut dec_bindings = bindings.clone();
+                dec_bindings.insert(msg_name.to_string(), ct.clone());
+                let args = build_method_args(enc, &dec_bindings)?;
+                let qname = format!("{}.{}", scheme.qualified_name, dec.name);
+                session.call_fn(&qname, args)?
+            } else {
+                let mut dec_bindings = bindings.clone();
+                bind_output_into_params(&ct, &roles.ct, &mut dec_bindings)?;
+                call_scheme_method(session, scheme, dec, &dec_bindings)?
+            };
             trace_vars.push(("out".to_string(), out.clone()));
 
             if !stdlib::values_strict_equal(&out, &m) {
@@ -1125,9 +1139,17 @@ fn run_scheme_trial(
             let encoded = call_scheme_method(session, scheme, enc, &bindings)?;
             trace_vars.push(("encoded".to_string(), encoded.clone()));
 
-            let mut dec_bindings = bindings.clone();
-            bind_output_into_params(&encoded, &roles.ct, &mut dec_bindings)?;
-            let out = call_scheme_method(session, scheme, dec, &dec_bindings)?;
+            let out = if dec.is_alias {
+                let mut dec_bindings = bindings.clone();
+                dec_bindings.insert(msg_name.to_string(), encoded.clone());
+                let args = build_method_args(enc, &dec_bindings)?;
+                let qname = format!("{}.{}", scheme.qualified_name, dec.name);
+                session.call_fn(&qname, args)?
+            } else {
+                let mut dec_bindings = bindings.clone();
+                bind_output_into_params(&encoded, &roles.ct, &mut dec_bindings)?;
+                call_scheme_method(session, scheme, dec, &dec_bindings)?
+            };
             trace_vars.push(("out".to_string(), out.clone()));
 
             if !stdlib::values_strict_equal(&out, &x) {

@@ -1,5 +1,5 @@
 use crate::eval::EvalSession;
-use crate::stdlib::{bigint_to_value, default_field_prime, value_to_bigint, value_to_f64};
+use crate::stdlib::{bigint_to_value, default_field_prime, dist, value_to_bigint, value_to_f64};
 use crate::value::Value;
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -438,6 +438,99 @@ pub fn gf_mul_u8(mut a: u8, mut b: u8) -> u8 {
 }
 
 #[inline]
+fn gf_poly_deg_u128(x: u128) -> i32 {
+    if x == 0 {
+        -1
+    } else {
+        127 - x.leading_zeros() as i32
+    }
+}
+
+fn gf_poly_mod_u128(mut a: u128, m: u128) -> u128 {
+    let dm = gf_poly_deg_u128(m);
+    while a != 0 && gf_poly_deg_u128(a) >= dm {
+        let shift = (gf_poly_deg_u128(a) - dm) as u32;
+        a ^= m << shift;
+    }
+    a
+}
+
+fn gf_poly_gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = gf_poly_mod_u128(a, b);
+        a = b;
+        b = r;
+    }
+    a
+}
+
+fn gf_poly_mul_mod_u128(mut a: u128, mut b: u128, m: u128) -> u128 {
+    let n = gf_poly_deg_u128(m) as u32;
+    let top = 1u128 << n;
+    let mut res = 0u128;
+    while b != 0 {
+        if b & 1 != 0 {
+            res ^= a;
+        }
+        b >>= 1;
+        a <<= 1;
+        if a & top != 0 {
+            a ^= m;
+        }
+    }
+    res
+}
+
+/// STD-11: Rabin irreducibility test for a monic GF(2) polynomial of degree `deg`
+/// whose low `deg` bits are `low` (the implied x^deg term is supplied by caller).
+pub fn gf_poly_is_irreducible(deg: u8, low: u64) -> bool {
+    if deg == 0 || deg > 64 {
+        return false;
+    }
+    if deg == 1 {
+        return true;
+    }
+    let n = deg as u32;
+    if low & 1 == 0 {
+        return false;
+    }
+    let mask: u128 = (1u128 << n) - 1;
+    let m = (1u128 << n) | ((low as u128) & mask);
+    let xpoly = 2u128 % m;
+    let mut powers: Vec<u128> = Vec::with_capacity(n as usize + 1);
+    powers.push(xpoly);
+    for _ in 1..=n {
+        let prev = *powers.last().unwrap();
+        powers.push(gf_poly_mul_mod_u128(prev, prev, m));
+    }
+    if powers[n as usize] != xpoly {
+        return false;
+    }
+    let mut temp = n;
+    let mut primes = Vec::new();
+    let mut d = 2u32;
+    while d * d <= temp {
+        if temp % d == 0 {
+            primes.push(d);
+            while temp % d == 0 {
+                temp /= d;
+            }
+        }
+        d += 1;
+    }
+    if temp > 1 {
+        primes.push(temp);
+    }
+    for q in primes {
+        let k = n / q;
+        let g = gf_poly_gcd_u128(powers[k as usize] ^ xpoly, m);
+        if g != 1 {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn gf_mask(deg: u8) -> u64 {
     if deg >= 64 {
         u64::MAX
@@ -838,6 +931,7 @@ fn reshape_recursive(slice: &[Value], dims: &[usize]) -> Value {
 fn is_callable_value(v: &Value) -> bool {
     match v {
         Value::Closure { .. } | Value::BuiltinFn(_) => true,
+        Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Inverse") => true,
         Value::Map(m) => {
             m.contains_key("__call")
                 || matches!(
@@ -886,6 +980,27 @@ fn is_scalar_param_fn(func: &Value, session: &EvalSession) -> bool {
             }
         }
         Value::Map(m) => {
+            if matches!(m.get("__type").and_then(|v| v.as_str().ok()), Some("Inverse")) {
+                return match m.get("target") {
+                    Some(Value::BuiltinFn(tag)) => {
+                        if let Some(fname) = tag.strip_prefix("fn:") {
+                            if let Some(def) = session.fns.get(fname) {
+                                if let Some(first_param) = def.params.first() {
+                                    if let Some(ty) = &first_param.ty {
+                                        return !is_composite_type_expr(ty, session, 0);
+                                    }
+                                }
+                            }
+                            false
+                        } else if tag.starts_with("sbox:") {
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+            }
             matches!(
                 m.get("__type").and_then(|v| v.as_str().ok()),
                 Some("GFField" | "ModRing")
@@ -1456,8 +1571,27 @@ pub fn call(
                 if p_big.is_negative() {
                     return Err("GF polynomial must be non-negative".to_string());
                 }
-                let mask_big: BigInt = (BigInt::from(1u8) << (deg as usize)) - 1u8;
-                let low = (&p_big & mask_big).to_u64().unwrap_or(0);
+                let top = BigInt::from(1u8) << (deg as usize);
+                let limit = &top << 1usize;
+                if p_big >= limit {
+                    let actual_deg = p_big.bits().saturating_sub(1);
+                    return Err(format!(
+                        "GF(2^{deg}) polynomial 0x{p_big:x} has degree {actual_deg}, expected degree {deg} (top bit 0x{} must be present and no higher bits allowed)",
+                        top
+                    ));
+                }
+                let low_big = if (&p_big & &top) != BigInt::zero() {
+                    &p_big - &top
+                } else {
+                    p_big.clone()
+                };
+                let low = low_big.to_u64().unwrap_or(0);
+                if !gf_poly_is_irreducible(deg, low) {
+                    return Err(format!(
+                        "GF(2^{deg}) polynomial 0x{:x} is reducible over GF(2)",
+                        (1u128 << deg) | (low as u128)
+                    ));
+                }
                 if deg < 64 {
                     (1u64 << deg) | low
                 } else {
@@ -2049,7 +2183,41 @@ pub fn call(
             Ok(matrix_big_to_value(reduced))
         })(),
         "inv" => (|| {
-            let m = read_matrix_big(pos_args.first().ok_or("inv(M, p) expects matrix")?)?;
+            let first = pos_args.first().ok_or("inv(M, p?) expects a matrix or function")?;
+            if is_callable_value(first) {
+                let mut wrt: Option<String> = None;
+                for (k, v) in named_args {
+                    if k == "wrt" {
+                        match v {
+                            Value::Str(s) => wrt = Some(s.clone()),
+                            other => {
+                                return Err(format!(
+                                    "inv(f, wrt = <name>) expects a string parameter name, got {}",
+                                    other.type_name()
+                                ))
+                            }
+                        }
+                    } else {
+                        return Err(format!("unknown named argument `{k}` for inv(f)"));
+                    }
+                }
+                if pos_args.len() > 2 {
+                    return Err("inv(f, wrt = \"name\") accepts at most 2 arguments".to_string());
+                }
+                if let Some(second) = pos_args.get(1) {
+                    match second {
+                        Value::Str(s) if wrt.is_none() => wrt = Some(s.clone()),
+                        _ => {
+                            return Err(
+                                "inv(f, wrt = \"name\") expects a named wrt string when inverting a function"
+                                    .to_string(),
+                            )
+                        }
+                    }
+                }
+                return session.invert_function_value(first.clone(), wrt);
+            }
+            let m = read_matrix_big(first)?;
             let n = m.len();
             if n == 0 || m.iter().any(|r| r.len() != n) {
                 return Err("inv requires a non-empty square matrix".to_string());
@@ -2265,6 +2433,30 @@ pub fn call(
             };
             xs.push(pos_args[1].clone());
             Ok(Value::List(xs))
+        })(),
+        "reversed" => (|| {
+            match pos_args.first() {
+                Some(v) if dist::is_range_value(v) => {
+                    let mut toggled = v.clone();
+                    if let Value::Map(m) = &mut toggled {
+                        let cur = matches!(m.get("reversed"), Some(Value::Bool(true)));
+                        m.insert("reversed".to_string(), Value::Bool(!cur));
+                    }
+                    Ok(toggled)
+                }
+                Some(Value::List(xs)) => {
+                    let mut out = xs.clone();
+                    out.reverse();
+                    Ok(Value::List(out))
+                }
+                Some(Value::Bytes(bs)) => {
+                    let mut out = bs.clone();
+                    out.reverse();
+                    Ok(Value::Bytes(out))
+                }
+                Some(Value::Str(s)) => Ok(Value::Str(s.chars().rev().collect())),
+                _ => Err("reversed expects a range, list, bytes, or string".to_string()),
+            }
         })(),
         "reverse" => (|| {
             match pos_args.first() {

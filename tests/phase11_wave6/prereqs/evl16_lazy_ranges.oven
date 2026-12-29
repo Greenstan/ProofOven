@@ -1,0 +1,21 @@
+level L1
+
+fn bounded_iteration() -> Int:
+  n = 0
+  for i in 0..1000000000:
+    if i == 3:
+      break
+    n = n + 1
+  return n
+
+test "EVL-16 lazy range iteration":
+  assert(bounded_iteration() == 3)
+  assert([ i | i in 0..5 ] == [0, 1, 2, 3, 4])
+  large = 0..1000000000
+  sum_r = 0
+  for i in large:
+    if i == 2:
+      break
+    sum_r = sum_r + 1
+  assert(sum_r == 2)
+  true

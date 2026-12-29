@@ -1,0 +1,12 @@
+level L1
+
+scheme Caesar is SymEnc:
+  keygen() -> Z_26:
+    k <-$ uniform(Z_26)
+    return k
+  encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+    [ c + k | c in pt ]
+  decrypt = encrypt^-1
+
+test "derived scheme decrypt alias":
+  assert(Caesar.decrypt(Caesar.encrypt([1, 5, 25], 3), 3) == [1, 5, 25])

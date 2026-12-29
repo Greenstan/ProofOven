@@ -1,0 +1,12 @@
+level L1
+
+test "EVL-09 floor division and floored modulo pair":
+  assert(-7 / 2 == -4)
+  assert(-7 % 2 == 1)
+  assert(7 / -2 == -4)
+  assert(7 % -2 == -1)
+  assert(-3 % -5 == -3)
+  assert(3 % -5 == -2)
+  assert((-7 / 2) * 2 + (-7 % 2) == -7)
+  assert((7 / -2) * -2 + (7 % -2) == 7)
+  true

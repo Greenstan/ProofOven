@@ -5,6 +5,7 @@ pub mod attrs;
 pub mod bigo;
 pub mod diag;
 pub mod diag_registry;
+pub mod invert;
 pub mod lower;
 pub mod names;
 pub mod primitives;

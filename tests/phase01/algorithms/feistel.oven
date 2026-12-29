@@ -32,7 +32,7 @@ fn feistel_dec(rounds: Nat, F, block: (Bits(64), Bits(64)), rkeys: Bits(64)[*]) 
 
 // Concrete non-invertible round function (truncates SHA-256 to 64 bits)
 fn sha_round_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
-  SHA256(x || k)[0..64]
+  SHA256(x || k)[0 : 64]
 
 // Simple algebraic non-invertible round function (zeroes low bit)
 fn toy_noninv_fn(x: Bits(64), k: Bits(64)) -> Bits(64):

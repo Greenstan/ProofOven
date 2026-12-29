@@ -61,12 +61,12 @@ protocol SimpleOT(G: PrimeOrderGroup(lambda))
     R -> S: B
 
   round 3:
-    S: k0 = H(0 || B^a)[0..128]
-       k1 = H(1 || (B * A^-1)^a)[0..128]
+    S: k0 = H(0 || B^a)[0 : 128]
+       k1 = H(1 || (B * A^-1)^a)[0 : 128]
        e0 = m0 xor k0
        e1 = m1 xor k1
     S -> R: (e0, e1)
-    R: kb = H(b || A^r)[0..128]
+    R: kb = H(b || A^r)[0 : 128]
        out = (if b == 0 then e0 else e1) xor kb
        log("OT.R.out", out)
        output out
@@ -78,7 +78,7 @@ struct GarbledGate:
   table: Bits(128)[4]
 
 fn pad_key(wa: Bits(128), wb: Bits(128), gid: Nat) -> Bits(128):
-  SHA256(wa || wb || gid)[0..128]
+  SHA256(wa || wb || gid)[0 : 128]
 
 fn garble_nand(a0: Bits(128), a1: Bits(128), b0: Bits(128), b1: Bits(128), c0: Bits(128), c1: Bits(128), gid: Nat) -> GarbledGate:
   // NAND truth table: (0,0)->1, (0,1)->1, (1,0)->1, (1,1)->0

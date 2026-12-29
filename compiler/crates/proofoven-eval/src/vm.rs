@@ -2,7 +2,7 @@ use crate::eval::{
     coerce_for_type_expr, eval_bin_add, eval_bin_bitand, eval_bin_bitor, eval_bin_clmul,
     eval_bin_cmp, eval_bin_concat, eval_bin_div, eval_bin_in, eval_bin_inter, eval_bin_mod,
     eval_bin_mul, eval_bin_pow, eval_bin_rotl, eval_bin_rotr, eval_bin_shl, eval_bin_shr,
-    eval_bin_sub, eval_bin_union, eval_bin_xor, eval_unary_bitnot, eval_unary_inv, eval_unary_neg,
+    eval_bin_sub, eval_bin_union, eval_bin_xor, eval_unary_bitnot, eval_unary_neg,
     extract_nested_lhs_path, is_scalar_byte_type_with_aliases, type_needs_non_byte_coercion,
     EvalSession, FnDef, LhsStep, ProtocolDef, SBoxDef,
 };
@@ -339,6 +339,14 @@ enum IterState {
     Empty,
     RangeI64 { cur: i64, end: i64 },
     RangeI128 { cur: i128, end: i128, inclusive: bool, exhausted: bool },
+    RangeValue {
+        cur: i128,
+        start: i128,
+        end: i128,
+        inclusive: bool,
+        reversed: bool,
+        done: bool,
+    },
     ItemsArc { arc: Arc<Value>, idx: usize },
     Items { items: Vec<Value>, idx: usize },
 }
@@ -507,7 +515,8 @@ fn classify_builtin_dispatch(builtin: &'static str, argc: u16) -> BuiltinDispatc
         | "unpad_pkcs7"
         | "pad_10star"
         | "transcript_encode"
-        | "xor_bytes" => BuiltinDispatch::TextBytes,
+        | "xor_bytes"
+        | "__bit_slice" => BuiltinDispatch::TextBytes,
         "crt"
         | "egcd"
         | "mod_inv"
@@ -547,6 +556,7 @@ fn classify_builtin_dispatch(builtin: &'static str, argc: u16) -> BuiltinDispatc
         | "push"
         | "append"
         | "reverse"
+        | "reversed"
         | "sort"
         | "keys"
         | "values"
@@ -1480,6 +1490,19 @@ impl<'a> Compiler<'a> {
                 Some(())
             }
             Expr::Unary { op, expr } => {
+                if *op == UnaryOp::Inv {
+                    // Function/matrix/symbolic inversion needs session-aware resolution
+                    // (including E_INVERSE_NOT_FOUND wrapping for unknown targets), so leave
+                    // non-local targets to the tree-walker.
+                    if matches!(&expr.node, Expr::Field { .. }) {
+                        return None;
+                    }
+                    if let Expr::Ident(name) = &expr.node {
+                        if self.lookup_local(name).is_none() {
+                            return None;
+                        }
+                    }
+                }
                 self.compile_expr(expr)?;
                 match op {
                     UnaryOp::Neg => self.emit(Op::Neg),
@@ -3096,10 +3119,17 @@ fn exec_vm_inner(
                     bail_err!("VM stack underflow".to_string());
                 }
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
-                    (VmVal::Int(a), VmVal::Int(b)) if *b != 0 => Some(match a.checked_div(*b) {
-                        Some(r) => VmVal::Int(r),
-                        None => VmVal::from_i128(*a as i128 / *b as i128),
-                    }),
+                    (VmVal::Int(a), VmVal::Int(b)) if *b != 0 => {
+                        match (a.checked_div(*b), a.checked_rem(*b)) {
+                            (Some(mut q), Some(r)) => {
+                                if r != 0 && ((r < 0) != (*b < 0)) {
+                                    q -= 1;
+                                }
+                                Some(VmVal::Int(q))
+                            }
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 };
                 if let Some(r) = fast {
@@ -3121,7 +3151,11 @@ fn exec_vm_inner(
                     (VmVal::Int(a), VmVal::Int(b))
                         if *b != 0 && *b != i64::MIN && !(*a == i64::MIN && *b == -1) =>
                     {
-                        Some(VmVal::Int(a.rem_euclid(*b)))
+                        let mut r = a % *b;
+                        if r != 0 && ((r < 0) != (*b < 0)) {
+                            r += *b;
+                        }
+                        Some(VmVal::Int(r))
                     }
                     (VmVal::Byte(a), VmVal::Int(b)) if *b > 0 => {
                         Some(VmVal::Int((*a as i64).rem_euclid(*b)))
@@ -3232,10 +3266,10 @@ fn exec_vm_inner(
                             Some(VmVal::from_i128((*a as i128) << s))
                         }
                     }
-                    (VmVal::Byte(a), VmVal::Int(b)) if *b >= 0 => {
+                    (VmVal::Byte(a), VmVal::Int(b)) if (0..=8).contains(b) => {
                         Some(VmVal::Byte(if *b >= 8 { 0 } else { *a << (*b as u32) }))
                     }
-                    (VmVal::Byte(a), VmVal::Byte(b)) => {
+                    (VmVal::Byte(a), VmVal::Byte(b)) if *b <= 8 => {
                         Some(VmVal::Byte(if *b >= 8 { 0 } else { *a << *b }))
                     }
                     _ => None,
@@ -3258,17 +3292,13 @@ fn exec_vm_inner(
                     bail_err!("VM stack underflow".to_string());
                 }
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
-                    (VmVal::Int(a), VmVal::Int(b)) if *b >= 0 => {
-                        if *b < 64 {
-                            Some(VmVal::Int(*a >> (*b as u32)))
-                        } else {
-                            Some(VmVal::Int(if *a < 0 { -1 } else { 0 }))
-                        }
+                    (VmVal::Int(a), VmVal::Int(b)) if (0..64).contains(b) => {
+                        Some(VmVal::Int(*a >> (*b as u32)))
                     }
-                    (VmVal::Byte(a), VmVal::Int(b)) if *b >= 0 => {
+                    (VmVal::Byte(a), VmVal::Int(b)) if (0..=8).contains(b) => {
                         Some(VmVal::Byte(if *b >= 8 { 0 } else { *a >> (*b as u32) }))
                     }
-                    (VmVal::Byte(a), VmVal::Byte(b)) => {
+                    (VmVal::Byte(a), VmVal::Byte(b)) if *b <= 8 => {
                         Some(VmVal::Byte(if *b >= 8 { 0 } else { *a >> *b }))
                     }
                     _ => None,
@@ -3288,11 +3318,16 @@ fn exec_vm_inner(
             Op::RotL => {
                 let rv = pop_stack!();
                 let lv = pop_stack!();
-                if let (VmVal::Byte(a), VmVal::Int(b)) = (&lv, &rv) {
-                    stack.push(VmVal::Byte(a.rotate_left(b.rem_euclid(8) as u32)));
-                } else if let (VmVal::Int(a), VmVal::Int(b)) = (&lv, &rv) {
-                    let s = b.rem_euclid(64) as u32;
-                    stack.push(VmVal::from_i128(((*a as u64).rotate_left(s)) as i128));
+                if let (VmVal::Byte(a), VmVal::Int(b)) = (&lv, &rv)
+                    && (0..=8).contains(b)
+                {
+                    stack.push(VmVal::Byte(a.rotate_left((*b % 8) as u32)));
+                } else if let (VmVal::Int(a), VmVal::Int(b)) = (&lv, &rv)
+                    && (0..=128).contains(b)
+                {
+                    stack.push(VmVal::from_i128(
+                        ((*a as u128).rotate_left((*b % 128) as u32)) as i128,
+                    ));
                 } else if let Err(msg) = call_bin_val_fallback(&mut stack, lv, rv, eval_bin_rotl) {
                     bail_err!(msg);
                 }
@@ -3301,11 +3336,16 @@ fn exec_vm_inner(
             Op::RotR => {
                 let rv = pop_stack!();
                 let lv = pop_stack!();
-                if let (VmVal::Byte(a), VmVal::Int(b)) = (&lv, &rv) {
-                    stack.push(VmVal::Byte(a.rotate_right(b.rem_euclid(8) as u32)));
-                } else if let (VmVal::Int(a), VmVal::Int(b)) = (&lv, &rv) {
-                    let s = b.rem_euclid(64) as u32;
-                    stack.push(VmVal::from_i128(((*a as u64).rotate_right(s)) as i128));
+                if let (VmVal::Byte(a), VmVal::Int(b)) = (&lv, &rv)
+                    && (0..=8).contains(b)
+                {
+                    stack.push(VmVal::Byte(a.rotate_right((*b % 8) as u32)));
+                } else if let (VmVal::Int(a), VmVal::Int(b)) = (&lv, &rv)
+                    && (0..=128).contains(b)
+                {
+                    stack.push(VmVal::from_i128(
+                        ((*a as u128).rotate_right((*b % 128) as u32)) as i128,
+                    ));
                 } else if let Err(msg) = call_bin_val_fallback(&mut stack, lv, rv, eval_bin_rotr) {
                     bail_err!(msg);
                 }
@@ -3370,7 +3410,7 @@ fn exec_vm_inner(
                             *top = VmVal::from_i128((av as i128) << s);
                         }
                     }
-                    VmVal::Byte(a) => {
+                    VmVal::Byte(a) if *shift <= 8 => {
                         *a = if *shift >= 8 { 0 } else { *a << *shift };
                     }
                     _ => {
@@ -3393,7 +3433,7 @@ fn exec_vm_inner(
                 };
                 match top {
                     VmVal::Int(a) => *a >>= *shift as u32,
-                    VmVal::Byte(a) => {
+                    VmVal::Byte(a) if *shift <= 8 => {
                         *a = if *shift >= 8 { 0 } else { *a >> *shift };
                     }
                     _ => {
@@ -3535,7 +3575,7 @@ fn exec_vm_inner(
                 let idx = local_base + *slot as usize;
                 match &mut locals[idx] {
                     VmVal::Int(a) => *a >>= *shift as u32,
-                    VmVal::Byte(a) => {
+                    VmVal::Byte(a) if *shift <= 8 => {
                         *a = if *shift >= 8 { 0 } else { *a >> *shift };
                     }
                     other => {
@@ -3735,7 +3775,7 @@ fn exec_vm_inner(
             Op::Inv => {
                 let v = pop_stack!();
                 let val = v.into_value();
-                match eval_unary_inv(&val) {
+                match session.eval_inverse_value(val) {
                     Ok(r) => stack.push(VmVal::from_value(r)),
                     Err(cf) => bail_err!(cf.into_error_string()),
                 }
@@ -3929,36 +3969,64 @@ fn exec_vm_inner(
                     }
                     other => {
                         let val = other.into_value();
-                        let items = if dist::is_range_value(&val) {
-                            match dist::range_to_vec(&val) {
-                                Ok(v) => v,
-                                Err(e) => bail_err!(e),
+                        if dist::is_range_value(&val) {
+                            let (start, end, inclusive, reversed) =
+                                match dist::range_bounds(&val) {
+                                    Ok(b) => b,
+                                    Err(e) => bail_err!(e),
+                                };
+                            if reversed {
+                                let nonempty =
+                                    if inclusive { start <= end } else { start < end };
+                                IterState::RangeValue {
+                                    cur: if !nonempty {
+                                        start
+                                    } else if inclusive {
+                                        end
+                                    } else {
+                                        end - 1
+                                    },
+                                    start,
+                                    end,
+                                    inclusive,
+                                    reversed: true,
+                                    done: !nonempty,
+                                }
+                            } else {
+                                IterState::RangeValue {
+                                    cur: start,
+                                    start,
+                                    end,
+                                    inclusive,
+                                    reversed: false,
+                                    done: false,
+                                }
                             }
                         } else {
-                            match val {
-                                Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
-                                Value::Bytes(bs) => bs.into_iter().map(Value::Byte).collect(),
-                                Value::Matrix {
-                                    rows, cols, data, ..
-                                } => {
-                                    let mut out = Vec::with_capacity(rows);
-                                    for r in 0..rows {
-                                        out.push(Value::List(
-                                            data[r * cols..(r + 1) * cols].to_vec(),
-                                        ));
-                                    }
-                                    out
+                        let items = match val {
+                            Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
+                            Value::Bytes(bs) => bs.into_iter().map(Value::Byte).collect(),
+                            Value::Matrix {
+                                rows, cols, data, ..
+                            } => {
+                                let mut out = Vec::with_capacity(rows);
+                                for r in 0..rows {
+                                    out.push(Value::List(
+                                        data[r * cols..(r + 1) * cols].to_vec(),
+                                    ));
                                 }
-                                Value::Str(s) => {
-                                    s.chars().map(|c| Value::Str(c.to_string())).collect()
-                                }
-                                other => bail_err!(format!(
-                                    "value of type {} is not iterable",
-                                    other.type_name()
-                                )),
+                                out
                             }
+                            Value::Str(s) => {
+                                s.chars().map(|c| Value::Str(c.to_string())).collect()
+                            }
+                            other => bail_err!(format!(
+                                "value of type {} is not iterable",
+                                other.type_name()
+                            )),
                         };
                         IterState::Items { items, idx: 0 }
+                        }
                     }
                 };
                 iters[iter_base + *iter_slot as usize] = state;
@@ -3998,6 +4066,43 @@ fn exec_vm_inner(
                             Some(v)
                         } else {
                             None
+                        }
+                    }
+                    IterState::RangeValue {
+                        cur,
+                        start,
+                        end,
+                        inclusive,
+                        reversed,
+                        done,
+                    } => {
+                        if *done {
+                            None
+                        } else if !*reversed {
+                            let ok = if *inclusive { *cur <= *end } else { *cur < *end };
+                            if !ok {
+                                *done = true;
+                                None
+                            } else {
+                                let val = *cur;
+                                if let Some(next) = cur.checked_add(1) {
+                                    *cur = next;
+                                } else {
+                                    *done = true;
+                                }
+                                Some(VmVal::from_i128(val))
+                            }
+                        } else if *cur < *start {
+                            *done = true;
+                            None
+                        } else {
+                            let val = *cur;
+                            if *cur == i128::MIN {
+                                *done = true;
+                            } else {
+                                *cur -= 1;
+                            }
+                            Some(VmVal::from_i128(val))
                         }
                     }
                     _ => bail_err!("invalid iterable iterator state".to_string()),
@@ -4085,6 +4190,25 @@ fn exec_vm_inner(
                             span
                         };
                         count.max(0).min(1_048_576) as usize
+                    }
+                    IterState::RangeValue { cur, start, end, inclusive, reversed, .. } => {
+                        if *reversed {
+                            if *inclusive {
+                                cur.saturating_sub(*start).saturating_add(1)
+                            } else {
+                                cur.saturating_sub(*start).saturating_add(1)
+                            }
+                            .max(0)
+                            .min(1_048_576) as usize
+                        } else {
+                            let span = end.saturating_sub(*cur);
+                            let count = if *inclusive {
+                                span.saturating_add(1)
+                            } else {
+                                span
+                            };
+                            count.max(0).min(1_048_576) as usize
+                        }
                     }
                     _ => 0,
                 };

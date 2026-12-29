@@ -26,7 +26,7 @@ module A04b_Feistel_3R_PRP_CPA_Valid(secparam lambda = 192):
     return (l, r)
 
   fn sha_round_fn(x: Bits(64), k: Bits(64)) -> Bits(64):
-    SHA256(x || k)[0..64]
+    SHA256(x || k)[0 : 64]
 
   game Real_Feistel3:
     k1 <-$ Bits(64)

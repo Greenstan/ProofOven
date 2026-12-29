@@ -9,6 +9,7 @@ use crate::lower::{
     extract_cohorts, extract_device_hint, format_expr, is_bit_level_type, is_io_expr,
 };
 use crate::primitives::{scan_legacy_primitives, PrimitiveStatus};
+use crate::schemes::{canonical_method_role, SchemeKind};
 use crate::type_canon::{
     canonicalize_type, eval_const_u128, types_compatible, CanonType, FnSig, ModSpec,
     TypeAliasTable,
@@ -2341,7 +2342,91 @@ fn check_cohort_declarations(
 
 fn check_abadi_needham_and_cbcmac(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
     let file_allowed = file_allows_abadi_needham(&ir.ast.source);
-    walk_an_top_decls(&ir.ast.items, file_allowed, diags);
+    let schemes = build_scheme_kind_table(ir);
+    walk_an_top_decls(&ir.ast.items, file_allowed, &schemes, diags);
+}
+
+/// Metadata for a user-declared `scheme`, keyed by its qualified name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SchemeKindMeta {
+    kind: SchemeKind,
+    is_aead: bool,
+}
+
+type SchemeKindTable = BTreeMap<String, SchemeKindMeta>;
+
+fn build_scheme_kind_table(ir: &TypedIr) -> SchemeKindTable {
+    let mut table = BTreeMap::new();
+    for scheme in &ir.schemes {
+        if let Some(kind) = scheme.effective_kind {
+            table.insert(
+                scheme.qualified_name.clone(),
+                SchemeKindMeta {
+                    kind,
+                    is_aead: scheme.is_aead,
+                },
+            );
+        }
+    }
+    table
+}
+
+/// Extract `(owner_path, method)` from a callee expression like `AES_CTR.encrypt`,
+/// `std.sym.AES_CTR.encrypt`, `M.S.encrypt`, or `Enc`.
+fn split_callee_owner_path(callee: &Expr) -> Option<(Option<String>, String)> {
+    match callee {
+        Expr::Ident(name) => Some((None, name.clone())),
+        Expr::Field { base, field } => {
+            let mut segs = Vec::new();
+            let mut cur = &base.node;
+            loop {
+                match cur {
+                    Expr::Ident(name) => {
+                        segs.push(name.clone());
+                        break;
+                    }
+                    Expr::Field { base: b, field: f } => {
+                        segs.push(f.clone());
+                        cur = &b.node;
+                    }
+                    _ => return None,
+                }
+            }
+            segs.reverse();
+            Some((Some(segs.join(".")), field.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn lookup_scheme_meta<'a>(
+    table: &'a SchemeKindTable,
+    owner: &str,
+) -> Option<SchemeKindMeta> {
+    if let Some(meta) = table.get(owner) {
+        return Some(*meta);
+    }
+    // Support calls from inside a module that omit the module prefix, e.g.
+    // `W.encrypt` resolving to `Crypto.W.encrypt`, but only when unambiguous.
+    let suffix = format!(".{owner}");
+    let mut matches = table
+        .iter()
+        .filter(|(qualified, _)| qualified.ends_with(&suffix));
+    let (_, first) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(*first)
+}
+
+fn scheme_call_meta(
+    callee: &Expr,
+    table: &SchemeKindTable,
+) -> Option<(SchemeKindMeta, String)> {
+    let (owner, method) = split_callee_owner_path(callee)?;
+    let owner = owner?;
+    let meta = lookup_scheme_meta(table, &owner)?;
+    Some((meta, method))
 }
 
 fn has_allow_abadi_needham_attr(attrs: &[Attr]) -> bool {
@@ -2402,6 +2487,7 @@ fn file_allows_abadi_needham(source: &str) -> bool {
 fn walk_an_top_decls(
     decls: &[Spanned<TopDecl>],
     inherited_allow: bool,
+    schemes: &SchemeKindTable,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     for item in decls {
@@ -2410,13 +2496,13 @@ fn walk_an_top_decls(
             | TopDecl::Algebra { attrs, body, .. }
             | TopDecl::Scheme { attrs, body, .. } => {
                 let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
-                walk_an_top_decls(body, allow, diags);
+                walk_an_top_decls(body, allow, schemes, diags);
             }
             TopDecl::Impl { .. } => {}
             TopDecl::Protocol { attrs, name, params, body, .. } => {
                 let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
                 if !allow {
-                    lint_protocol_abadi_needham(name, body, diags);
+                    lint_protocol_abadi_needham(name, body, schemes, diags);
                     check_cbcmac_in_proto(name, params, body, diags);
                 }
             }
@@ -2440,7 +2526,7 @@ fn walk_an_top_decls(
             }
             TopDecl::Assumption { attrs, games, .. } => {
                 let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
-                walk_an_top_decls(games, allow, diags);
+                walk_an_top_decls(games, allow, schemes, diags);
             }
             TopDecl::Reduction { attrs, name, params, body, .. } => {
                 let allow = inherited_allow || has_allow_abadi_needham_attr(attrs);
@@ -2481,7 +2567,14 @@ fn split_callee_owner_method(callee: &Expr) -> (Option<&str>, &str) {
     }
 }
 
-fn is_unauthenticated_sym_enc(callee: &Expr) -> bool {
+fn is_unauthenticated_sym_enc(callee: &Expr, schemes: &SchemeKindTable) -> bool {
+    if let Some((meta, method)) = scheme_call_meta(callee, schemes) {
+        let role = canonical_method_role(&method);
+        return matches!(
+            (meta.kind, meta.is_aead, role),
+            (SchemeKind::SymEnc | SchemeKind::BlockCipher, false, Some("encrypt"))
+        );
+    }
     let (owner, method) = split_callee_owner_method(callee);
     match (owner, method) {
         (
@@ -2500,7 +2593,19 @@ enum AuthCallKind {
     Sign,
 }
 
-fn classify_auth_enc_or_sign_call(callee: &Expr) -> Option<AuthCallKind> {
+fn classify_auth_enc_or_sign_call(
+    callee: &Expr,
+    schemes: &SchemeKindTable,
+) -> Option<AuthCallKind> {
+    if let Some((meta, method)) = scheme_call_meta(callee, schemes) {
+        match (meta.kind, canonical_method_role(&method)) {
+            (SchemeKind::SymEnc | SchemeKind::PKE, Some("encrypt")) => {
+                return Some(AuthCallKind::Encrypt);
+            }
+            (SchemeKind::Sig, Some("sign")) => return Some(AuthCallKind::Sign),
+            _ => {}
+        }
+    }
     let (owner, method) = split_callee_owner_method(callee);
     match (owner, method) {
         (
@@ -2578,6 +2683,13 @@ fn is_integrity_primitive_name(name: &str) -> bool {
             | "VerifyExp"
             | "ZKP"
     )
+}
+
+fn is_integrity_scheme_call(callee: &Expr, schemes: &SchemeKindTable) -> bool {
+    let Some((meta, _method)) = scheme_call_meta(callee, schemes) else {
+        return false;
+    };
+    meta.is_aead || meta.kind == SchemeKind::MAC
 }
 
 fn is_session_key_ident(name: &str) -> bool {
@@ -2692,6 +2804,7 @@ struct AnProtoFacts {
     var_defs: BTreeMap<String, Vec<Spanned<Expr>>>,
     sent_exprs: Vec<Spanned<Expr>>,
     has_integrity_protection: bool,
+    schemes: SchemeKindTable,
 }
 
 impl AnProtoFacts {
@@ -2821,6 +2934,9 @@ impl AnProtoFacts {
                 self.scan_expr_for_integrity(&base.node);
             }
             Expr::Call { callee, using, args } => {
+                if is_integrity_scheme_call(&callee.node, &self.schemes) {
+                    self.has_integrity_protection = true;
+                }
                 self.scan_expr_for_integrity(&callee.node);
                 for (_, e) in using {
                     self.scan_expr_for_integrity(&e.node);
@@ -2859,9 +2975,13 @@ impl AnProtoFacts {
 fn lint_protocol_abadi_needham(
     proto_name: &str,
     body: &[Spanned<ProtoStmt>],
+    schemes: &SchemeKindTable,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
-    let mut facts = AnProtoFacts::default();
+    let mut facts = AnProtoFacts {
+        schemes: schemes.clone(),
+        ..Default::default()
+    };
     facts.collect_proto(body);
 
     let mut emitted: BTreeSet<(usize, usize, &'static str)> = BTreeSet::new();
@@ -2909,7 +3029,7 @@ fn inspect_sent_expr(
         }
         Expr::Call { callee, args, .. } => {
             // Principle 5: Encryption is not integrity (W_AN_ENC_WITHOUT_MAC)
-            if is_unauthenticated_sym_enc(&callee.node) && !facts.has_integrity_protection {
+            if is_unauthenticated_sym_enc(&callee.node, &facts.schemes) && !facts.has_integrity_protection {
                 if emitted.insert((span.start, span.end, "W_AN_ENC_WITHOUT_MAC")) {
                     diags.push(
                         DiagnosticEnvelope::warning(
@@ -2927,7 +3047,7 @@ fn inspect_sent_expr(
                 }
             }
 
-            if let Some(kind) = classify_auth_enc_or_sign_call(&callee.node) {
+            if let Some(kind) = classify_auth_enc_or_sign_call(&callee.node, &facts.schemes) {
                 if args.len() >= 2 {
                     let payload_args = &args[1..];
                     let summary = summarize_payload(payload_args, facts);
@@ -3072,7 +3192,7 @@ fn collect_payload_facts(
                     for def in defs {
                         let is_nested_enc = matches!(
                             &def.node,
-                            Expr::Call { callee, .. } if classify_auth_enc_or_sign_call(&callee.node).is_some()
+                            Expr::Call { callee, .. } if classify_auth_enc_or_sign_call(&callee.node, &facts.schemes).is_some()
                         );
                         if !is_nested_enc {
                             collect_payload_facts(&def.node, facts, visited, summary);
@@ -3116,7 +3236,7 @@ fn collect_payload_facts(
         }
         Expr::Call { callee, args, .. } => {
             // Do not merge a nested Enc/Sign call's inner payload into the outer payload.
-            if classify_auth_enc_or_sign_call(&callee.node).is_none() {
+            if classify_auth_enc_or_sign_call(&callee.node, &facts.schemes).is_none() {
                 for a in args {
                     collect_payload_facts(&a.value.node, facts, visited, summary);
                 }
@@ -7843,6 +7963,8 @@ const PRELUDE_BUILTINS: &[&str] = &[
     "pad_10star",
     "transcript_encode",
     "xor_bytes",
+    "__bit_slice",
+    "reversed",
     // Math, linalg, poly, collections
     "crt",
     "egcd",
@@ -8469,9 +8591,23 @@ fn check_names_in_scope(
             TopDecl::Impl { .. } => {
                 // D1: do not name-check or register `impl` bodies.
             }
-            TopDecl::Const { value, .. } | TopDecl::SchemeAlias { value, .. } => {
+            TopDecl::Const { value, .. } => {
                 let empty_locals = BTreeSet::new();
                 check_names_in_expr(&value.node, value.span, globals, &empty_locals, diags);
+            }
+            TopDecl::SchemeAlias { value, .. } => {
+                let empty_locals = BTreeSet::new();
+                if let Expr::Unary {
+                    op: UnaryOp::Inv,
+                    expr: inner,
+                } = &value.node
+                {
+                    // Preserve E_NAME_UNDEFINED for undefined sibling aliases
+                    // (`decrypt = missing_encrypt^-1`).
+                    check_names_in_expr(&inner.node, inner.span, globals, &empty_locals, diags);
+                } else {
+                    check_names_in_expr(&value.node, value.span, globals, &empty_locals, diags);
+                }
             }
             TopDecl::Fn { params, body, .. } => {
                 let mut locals = BTreeSet::new();
@@ -8710,6 +8846,16 @@ fn check_names_in_expr(
     match expr {
         Expr::Ident(name) => {
             check_ident_in_scope(name, span, globals, locals, diags);
+        }
+        Expr::Unary {
+            op: UnaryOp::Inv,
+            expr: inner,
+        } => {
+            // Unknown function targets are diagnosed as E_INVERSE_NOT_FOUND by
+            // the static inverse resolver, not as plain E_NAME_UNDEFINED.
+            if !matches!(&inner.node, Expr::Ident(_) | Expr::Field { .. }) {
+                check_names_in_expr(&inner.node, inner.span, globals, locals, diags);
+            }
         }
         Expr::Unary { expr: inner, .. }
         | Expr::InlineSample(inner)
@@ -8958,9 +9104,1060 @@ fn check_static_types(
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     let aliases = TypeAliasTable::from_decls(all_decls);
-    let base_sigs: BTreeMap<String, FnSig> = BTreeMap::new();
+    let base_sigs = analyze_static_inverses(ir, &aliases, diags);
     let base_env: BTreeMap<String, CanonType> = BTreeMap::new();
     check_types_in_scope(&ir.ast.items, &aliases, &base_sigs, &base_env, diags);
+}
+
+fn inverse_sig_span_key(span: Span) -> String {
+    format!("__invsig_span__{}:{}", span.start, span.end)
+}
+
+#[derive(Debug, Clone)]
+struct StaticFnInfo {
+    sig: FnSig,
+    one_way: bool,
+    inverse_attr: Option<(String, Span)>,
+}
+
+fn canon_type_is_finite_tab_domain(ty: &CanonType) -> bool {
+    match ty {
+        CanonType::Byte | CanonType::Bool => true,
+        CanonType::Bits(Some(w)) => *w >= 1 && *w <= 16,
+        CanonType::ZMod(ModSpec::Const(n)) | CanonType::Field(ModSpec::Const(n)) => {
+            *n > 0 && *n <= 65_536
+        }
+        _ => false,
+    }
+}
+
+fn derive_inverse_fn_sig(
+    source: &FnSig,
+    wrt_idx: usize,
+    new_wrt_name: Option<String>,
+) -> FnSig {
+    let mut params = source.params.clone();
+    if let Some((name, ty, _)) = params.get_mut(wrt_idx) {
+        if let Some(new_name) = new_wrt_name {
+            *name = new_name;
+        }
+        let old_ty = ty.clone();
+        *ty = source.ret.clone();
+        return FnSig {
+            params,
+            ret: old_ty,
+        };
+    }
+    source.clone()
+}
+
+fn static_scheme_method_non_invertible_reason(
+    info: &crate::schemes::SchemeInfo,
+    kind: crate::schemes::SchemeKind,
+    method: &crate::schemes::SchemeMethodInfo,
+) -> Option<String> {
+    use crate::schemes::SchemeKind;
+    if info.one_way {
+        return Some(format!(
+            "scheme `{}` is marked @one_way and cannot be inverted",
+            info.name
+        ));
+    }
+    let role = method.role_key.as_deref();
+    match kind {
+        SchemeKind::PKE => {
+            return Some(match role {
+                Some("encrypt") => format!(
+                    "public-key encryption: inverting `{}.encrypt` needs `sk`; call `{}.decrypt(sk, ct)`",
+                    info.name, info.name
+                ),
+                Some("decrypt") => format!(
+                    "public-key decryption: inverting `{}.decrypt` needs `sk`; use `{}.encrypt(pk, m)` with the public key",
+                    info.name, info.name
+                ),
+                _ => format!(
+                    "public-key scheme `{}` is not invertible without its secret key",
+                    info.name
+                ),
+            });
+        }
+        SchemeKind::KEM => {
+            return Some(format!(
+                "key encapsulation: `{}.{}` is randomized / needs the decapsulation key; call `{}.decapsulate(sk, ct)`",
+                info.name, method.name, info.name
+            ));
+        }
+        SchemeKind::Sig => {
+            return Some(format!(
+                "signature scheme: `{}.{}` is one-way; verify with `{}.verify(pk, m, sig)`",
+                info.name, method.name, info.name
+            ));
+        }
+        SchemeKind::MAC => {
+            return Some(format!(
+                "message authentication code: `{}.{}` is one-way; verify with `{}.verify(k, m, tag)`",
+                info.name, method.name, info.name
+            ));
+        }
+        SchemeKind::Hash => {
+            return Some(format!(
+                "hash function: `{}.{}` is one-way and cannot be inverted",
+                info.name, method.name
+            ));
+        }
+        SchemeKind::SymEnc | SchemeKind::BlockCipher
+            if info.probabilistic_encrypt
+                && matches!(role, Some("encrypt") | Some("decrypt")) =>
+        {
+            return Some(format!(
+                "probabilistic encryption: `{}.encrypt` is randomized and not a deterministic function; decrypt with `{}.decrypt(k, ct)`",
+                info.name, info.name
+            ));
+        }
+        _ => {}
+    }
+    match role {
+        Some("encrypt") | Some("decrypt") | Some("encode") | Some("decode") => None,
+        _ => Some(format!(
+            "scheme `{}` method `{}` is not an invertible cipher/codec transformation",
+            info.name, method.name
+        )),
+    }
+}
+
+fn static_scheme_method_inverse_sig(
+    info: &crate::schemes::SchemeInfo,
+    method: &crate::schemes::SchemeMethodInfo,
+    wrt_override: Option<&str>,
+) -> Result<FnSig, (&'static str, String)> {
+    use crate::schemes::SchemeKind;
+    let Some(kind) = info.effective_kind else {
+        return Err((
+            "E_INVERSE_NOT_FOUND",
+            format!(
+                "scheme `{}` has no known kind; cannot resolve inverse of `{}`",
+                info.name, method.name
+            ),
+        ));
+    };
+    if let Some(reason) = static_scheme_method_non_invertible_reason(info, kind, method) {
+        return Err(("E_NOT_INVERTIBLE", reason));
+    }
+    if !matches!(
+        kind,
+        SchemeKind::SymEnc | SchemeKind::BlockCipher | SchemeKind::Codec
+    ) {
+        return Err((
+            "E_NOT_INVERTIBLE",
+            format!("scheme `{}` ({}) is not invertible", info.name, kind),
+        ));
+    }
+    let role = method.role_key.as_deref();
+    let partner_role = match role {
+        Some("encrypt") => Some("decrypt"),
+        Some("decrypt") => Some("encrypt"),
+        Some("encode") => Some("decode"),
+        Some("decode") => Some("encode"),
+        _ => None,
+    };
+    let partner = partner_role.and_then(|pr| {
+        info.methods
+            .iter()
+            .find(|m| m.role_key.as_deref() == Some(pr))
+    });
+    let sig_from_method = |m: &crate::schemes::SchemeMethodInfo| FnSig {
+        params: m
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), p.canon_ty.clone(), p.has_default))
+            .collect(),
+        ret: m.canon_ret.clone(),
+    };
+    if method.is_alias {
+        if let Some(p) = partner.filter(|p| !p.is_alias) {
+            return Ok(sig_from_method(p));
+        }
+        return Err((
+            "E_NOT_INVERTIBLE",
+            format!(
+                "scheme `{}` alias `{}` has no concrete inverse method to resolve",
+                info.name, method.name
+            ),
+        ));
+    }
+    let source = sig_from_method(method);
+    let roles = info.roles.as_ref();
+    let role_wrt_name: Option<String> = match role {
+        Some("encrypt") | Some("encode") => roles.and_then(|r| r.msg.clone()),
+        Some("decrypt") | Some("decode") => roles.and_then(|r| r.ct.first().cloned()),
+        _ => None,
+    };
+    let wrt_idx = wrt_override
+        .and_then(|n| source.params.iter().position(|(p, _, _)| p == n))
+        .or_else(|| {
+            role_wrt_name
+                .as_deref()
+                .and_then(|n| source.params.iter().position(|(p, _, _)| p == n))
+        })
+        .or_else(|| {
+            if source.params.is_empty() {
+                None
+            } else {
+                Some(source.params.len() - 1)
+            }
+        });
+    let Some(wrt_idx) = wrt_idx else {
+        return Err((
+            "E_NOT_INVERTIBLE",
+            format!(
+                "scheme `{}` method `{}` has no parameter to invert",
+                info.name, method.name
+            ),
+        ));
+    };
+    let wrt_name = source.params[wrt_idx].0.clone();
+    let new_wrt_name = match role {
+        Some("encrypt") | Some("encode") => roles.and_then(|r| r.ct.first().cloned()),
+        Some("decrypt") | Some("decode") => roles.and_then(|r| r.msg.clone()),
+        _ => None,
+    };
+    if partner.is_none() {
+        let wrt_ty = &source.params[wrt_idx].1;
+        if !canon_type_is_finite_tab_domain(wrt_ty) {
+            return Err((
+                "E_NOT_INVERTIBLE",
+                format!(
+                    "scheme `{}` has no inverse method for `{}`, and parameter `{}` has type `{}` which is not a small finite domain for tabulation",
+                    info.name, method.name, wrt_name, wrt_ty
+                ),
+            ));
+        }
+    }
+    Ok(derive_inverse_fn_sig(&source, wrt_idx, new_wrt_name))
+}
+
+struct StaticInverseAnalyzer<'a> {
+    ir: &'a TypedIr,
+    derive_ctx: crate::invert::DeriveContext,
+    fn_infos: BTreeMap<String, StaticFnInfo>,
+    sbox_sigs: BTreeMap<String, FnSig>,
+    inverse_pairs: BTreeMap<String, String>,
+    diags: &'a mut Vec<DiagnosticEnvelope>,
+    span_sigs: BTreeMap<String, FnSig>,
+    prefix: Vec<String>,
+    current_scheme: Option<String>,
+    locals: BTreeSet<String>,
+    last_offending_span: Option<Span>,
+}
+
+impl<'a> StaticInverseAnalyzer<'a> {
+    fn display_for(&self, name: &str) -> String {
+        if self.prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}.{name}", self.prefix.join("."))
+        }
+    }
+
+    fn find_scheme(&self, path: &str) -> Option<&'a crate::schemes::SchemeInfo> {
+        if let Some(s) = self
+            .ir
+            .schemes
+            .iter()
+            .find(|s| s.qualified_name == path)
+        {
+            return Some(s);
+        }
+        let suffix = format!(".{path}");
+        let mut matches = self
+            .ir
+            .schemes
+            .iter()
+            .filter(|s| s.qualified_name.ends_with(&suffix));
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first)
+    }
+
+    fn resolve_free_fn(
+        &mut self,
+        display: &str,
+        wrt_override: Option<&str>,
+    ) -> Result<FnSig, (&'static str, String)> {
+        let Some(info) = self.fn_infos.get(display) else {
+            return Err((
+                "E_INVERSE_NOT_FOUND",
+                format!("unknown inverse target `{display}`"),
+            ));
+        };
+        if let Some(partner) = self.inverse_pairs.get(display) {
+            if let Some(pi) = self.fn_infos.get(partner) {
+                return Ok(pi.sig.clone());
+            }
+            return Err((
+                "E_INVERSE_NOT_FOUND",
+                format!("registered inverse `{partner}` for `{display}` was not found"),
+            ));
+        }
+        if info.one_way {
+            return Err((
+                "E_NOT_INVERTIBLE",
+                format!("function `{display}` is marked @one_way and cannot be inverted"),
+            ));
+        }
+        if info.sig.params.is_empty() {
+            return Err((
+                "E_NOT_INVERTIBLE",
+                format!("zero-argument function `{display}` has no wrt parameter to invert"),
+            ));
+        }
+        let wrt_idx = match wrt_override {
+            Some(name) => match info.sig.params.iter().position(|(p, _, _)| p == name) {
+                Some(i) => i,
+                None => {
+                    return Err((
+                        "E_NOT_INVERTIBLE",
+                        format!("function `{display}` has no parameter named `{name}`"),
+                    ))
+                }
+            },
+            None => 0,
+        };
+        // For a known free function, resolve the inverse signature statically
+        // (swap the wrt parameter type with the return type). Tier B tables are
+        // checked lazily at runtime; for non-finite domains validate Tier C
+        // derivation eagerly so unsupported statements report E_NOT_INVERTIBLE
+        // with the offending statement span.
+        let (wrt_name, wrt_ty, _) = &info.sig.params[wrt_idx];
+        if !canon_type_is_finite_tab_domain(wrt_ty) {
+            if let Some(decl) = self.derive_ctx.functions.get(display).cloned() {
+                if let Err(err) = crate::invert::derive_inverse(&decl, wrt_name, &self.derive_ctx) {
+                    if err.span.line > 0 {
+                        self.last_offending_span = Some(err.span);
+                    }
+                    let loc = if err.span.line > 0 {
+                        format!(" (offending statement at line {}, col {})", err.span.line, err.span.col)
+                    } else {
+                        String::new()
+                    };
+                    let hint = err
+                        .hint
+                        .as_ref()
+                        .map(|h| format!(" Hint: {h}"))
+                        .unwrap_or_default();
+                    return Err((
+                        "E_NOT_INVERTIBLE",
+                        format!("function `{display}` cannot be inverted by Tier C derivation: {}{hint}{loc}", err.reason),
+                    ));
+                }
+            }
+        }
+        Ok(derive_inverse_fn_sig(&info.sig, wrt_idx, None))
+    }
+
+    fn resolve_target(
+        &mut self,
+        target: &Expr,
+        wrt_override: Option<&str>,
+    ) -> Option<Result<FnSig, (&'static str, String)>> {
+        match target {
+            Expr::Ident(name) => {
+                if let Some(sname) = &self.current_scheme {
+                    if let Some(info) = self.find_scheme(sname) {
+                        if let Some(m) = info.methods.iter().find(|m| &m.name == name) {
+                            return Some(static_scheme_method_inverse_sig(
+                                info,
+                                m,
+                                wrt_override,
+                            ));
+                        }
+                    }
+                }
+                let candidate = self.display_for(name);
+                if self.sbox_sigs.contains_key(&candidate) {
+                    return Some(static_resolve_sbox_sig(&self.sbox_sigs, &candidate));
+                }
+                if self.sbox_sigs.contains_key(name) {
+                    return Some(static_resolve_sbox_sig(&self.sbox_sigs, name));
+                }
+                if self.fn_infos.contains_key(&candidate) {
+                    return Some(self.resolve_free_fn(&candidate, wrt_override));
+                }
+                if self.fn_infos.contains_key(name) {
+                    return Some(self.resolve_free_fn(name, wrt_override));
+                }
+                if self.locals.contains(name) {
+                    return None;
+                }
+                // Not a statically known function: defer to runtime unless it
+                // looks like a direct unbound identifier target.
+                Some(Err((
+                    "E_INVERSE_NOT_FOUND",
+                    format!("unknown function `{name}` in inverse expression `{name}^-1`"),
+                )))
+            }
+            Expr::Field { base, field } => {
+                let base_path = static_field_base_path(&base.node)?;
+                if let Some(info) = self.find_scheme(&base_path) {
+                    let Some(m) = info.methods.iter().find(|m| &m.name == field) else {
+                        return Some(Err((
+                            "E_INVERSE_NOT_FOUND",
+                            format!(
+                                "scheme `{}` has no method `{field}` to invert",
+                                info.qualified_name
+                            ),
+                        )));
+                    };
+                    return Some(static_scheme_method_inverse_sig(info, m, wrt_override));
+                }
+                let sbox_path = format!("{base_path}.{field}");
+                if self.sbox_sigs.contains_key(&sbox_path) {
+                    return Some(static_resolve_sbox_sig(&self.sbox_sigs, &sbox_path));
+                }
+                // Imported/module-valued bases are resolved dynamically at runtime.
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn check_inverse_at(
+        &mut self,
+        report_span: Span,
+        target: &Expr,
+        wrt_override: Option<&str>,
+    ) {
+        self.last_offending_span = None;
+        match self.resolve_target(target, wrt_override) {
+            Some(Ok(sig)) => {
+                self.span_sigs
+                    .insert(inverse_sig_span_key(report_span), sig);
+            }
+            Some(Err((code, msg))) => {
+                let span = self.last_offending_span.take().unwrap_or(report_span);
+                self.diags.push(
+                    DiagnosticEnvelope::error(code, OvenVerdict::Raw, span, msg)
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(
+                            "Use an invertible scheme/codec method, register `@inverse(f)`, tabulate over a small finite parameter domain, or call the explicit inverse directly.",
+                        ),
+                );
+            }
+            None => {}
+        }
+    }
+
+    fn maybe_check_inv_call(
+        &mut self,
+        call_span: Span,
+        callee: &Expr,
+        args: &[CallArg],
+    ) {
+        if callee_base_name(callee) != Some("inv") {
+            return;
+        }
+        let Some(first) = args.first() else {
+            return;
+        };
+        let target_expr = &first.value.node;
+        let is_known_target = match target_expr {
+            Expr::Ident(name) => {
+                self.fn_infos.contains_key(name)
+                    || self.fn_infos.contains_key(&self.display_for(name))
+                    || self.sbox_sigs.contains_key(name)
+                    || self.sbox_sigs.contains_key(&self.display_for(name))
+                    || self.current_scheme.as_ref().is_some_and(|s| {
+                        self.find_scheme(s)
+                            .is_some_and(|info| info.methods.iter().any(|m| &m.name == name))
+                    })
+            }
+            Expr::Field { base, field } => static_field_base_path(&base.node)
+                .and_then(|p| self.find_scheme(&p).map(|info| (info, field)))
+                .is_some(),
+            _ => false,
+        };
+        if !is_known_target {
+            return;
+        }
+        let wrt_override = args
+            .iter()
+            .find(|a| a.name.as_deref() == Some("wrt"))
+            .and_then(|a| match &a.value.node {
+                Expr::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .or_else(|| {
+                args.get(1).and_then(|a| {
+                    if a.name.is_none() {
+                        match &a.value.node {
+                            Expr::Str(s) => Some(s.as_str()),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            });
+        self.check_inverse_at(call_span, target_expr, wrt_override);
+    }
+
+    fn walk_expr(&mut self, expr: &Spanned<Expr>) {
+        match &expr.node {
+            Expr::Unary {
+                op: UnaryOp::Inv,
+                expr: inner,
+            } => {
+                self.check_inverse_at(expr.span, &inner.node, None);
+                self.walk_expr(inner);
+            }
+            Expr::Call {
+                callee,
+                using,
+                args,
+            } => {
+                self.maybe_check_inv_call(expr.span, &callee.node, args);
+                self.walk_expr(callee);
+                for (_, e) in using {
+                    self.walk_expr(e);
+                }
+                for a in args {
+                    self.walk_expr(&a.value);
+                }
+            }
+            Expr::Unary { expr: inner, .. }
+            | Expr::Card(inner)
+            | Expr::Prob(inner)
+            | Expr::InlineSample(inner) => self.walk_expr(inner),
+            Expr::Binary { lhs, rhs, .. } => {
+                self.walk_expr(lhs);
+                self.walk_expr(rhs);
+            }
+            Expr::Field { base, .. } => self.walk_expr(base),
+            Expr::Index { base, index } => {
+                self.walk_expr(base);
+                self.walk_expr(index);
+            }
+            Expr::Slice { base, start, end } => {
+                self.walk_expr(base);
+                if let Some(s) = start {
+                    self.walk_expr(s);
+                }
+                if let Some(e) = end {
+                    self.walk_expr(e);
+                }
+            }
+            Expr::Range { start, end, .. } => {
+                self.walk_expr(start);
+                self.walk_expr(end);
+            }
+            Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+                for x in xs {
+                    self.walk_expr(x);
+                }
+            }
+            Expr::Map(xs) => {
+                for (k, v) in xs {
+                    self.walk_expr(k);
+                    self.walk_expr(v);
+                }
+            }
+            Expr::ListComp {
+                elem,
+                var,
+                iter,
+                filter,
+            }
+            | Expr::SetComp {
+                elem,
+                var,
+                iter,
+                filter,
+            } => {
+                self.walk_expr(iter);
+                let mut names = Vec::new();
+                collect_pattern_idents(var, &mut names);
+                let saved: Vec<String> = names
+                    .into_iter()
+                    .filter(|n| self.locals.insert(n.clone()))
+                    .collect();
+                self.walk_expr(elem);
+                if let Some(f) = filter {
+                    self.walk_expr(f);
+                }
+                for n in saved {
+                    self.locals.remove(&n);
+                }
+            }
+            Expr::Lambda { params, body } => {
+                let mut saved = Vec::new();
+                for p in params {
+                    if let Some(d) = &p.default {
+                        self.walk_expr(d);
+                    }
+                    if self.locals.insert(p.name.clone()) {
+                        saved.push(p.name.clone());
+                    }
+                }
+                match body {
+                    LambdaBody::Expr(e) => self.walk_expr(e),
+                    LambdaBody::Block(stmts) => self.walk_stmts(stmts),
+                }
+                for n in saved {
+                    self.locals.remove(&n);
+                }
+            }
+            Expr::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.walk_expr(cond);
+                self.walk_expr(then_expr);
+                self.walk_expr(else_expr);
+            }
+            Expr::Realizes { proto, func } => {
+                self.walk_expr(proto);
+                self.walk_expr(func);
+            }
+            Expr::Indiff {
+                construction,
+                ideal,
+                simulator,
+            } => {
+                self.walk_expr(construction);
+                self.walk_expr(ideal);
+                if let Some(s) = simulator {
+                    self.walk_expr(s);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_stmts(&mut self, stmts: &[Spanned<Stmt>]) {
+        for s in stmts {
+            self.walk_stmt(&s.node);
+        }
+    }
+
+    fn walk_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+                Stmt::Assign { pattern, value, .. } => {
+                    self.walk_expr(value);
+                    let mut names = Vec::new();
+                    collect_pattern_idents(pattern, &mut names);
+                    for n in names {
+                        self.locals.insert(n);
+                    }
+                }
+                Stmt::Sample { pattern, dist } => {
+                    self.walk_expr(dist);
+                    let mut names = Vec::new();
+                    collect_pattern_idents(pattern, &mut names);
+                    for n in names {
+                        self.locals.insert(n);
+                    }
+                }
+                Stmt::Recv { pattern, source, .. } => {
+                    self.walk_expr(source);
+                    let mut names = Vec::new();
+                    collect_pattern_idents(pattern, &mut names);
+                    for n in names {
+                        self.locals.insert(n);
+                    }
+                }
+                Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => self.walk_expr(cond),
+                Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => self.walk_expr(e),
+                Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => self.walk_expr(e),
+                Stmt::For { var, iter, body } => {
+                    self.walk_expr(iter);
+                    let mut names = Vec::new();
+                    collect_pattern_idents(var, &mut names);
+                    let mut saved = Vec::new();
+                    for n in names {
+                        if self.locals.insert(n.clone()) {
+                            saved.push(n);
+                        }
+                    }
+                    self.walk_stmts(body);
+                    for n in saved {
+                        self.locals.remove(&n);
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.walk_expr(cond);
+                    self.walk_stmts(body);
+                }
+                Stmt::Loop { body } => self.walk_stmts(body),
+                Stmt::If {
+                    cond,
+                    then_branch,
+                    else_branch,
+                } => {
+                    self.walk_expr(cond);
+                    let base = self.locals.clone();
+                    self.walk_stmts(then_branch);
+                    self.locals = base.clone();
+                    if let Some(eb) = else_branch {
+                        self.walk_stmts(eb);
+                        self.locals = base;
+                    }
+                }
+                Stmt::Match { scrutinee, arms } => {
+                    self.walk_expr(scrutinee);
+                    let base = self.locals.clone();
+                    for (pat, body) in arms {
+                        self.locals = base.clone();
+                        let mut names = Vec::new();
+                        collect_pattern_idents(pat, &mut names);
+                        for n in names {
+                            self.locals.insert(n);
+                        }
+                        self.walk_stmts(body);
+                    }
+                    self.locals = base;
+                }
+                _ => {}
+        }
+    }
+
+    fn walk_proto_stmts(&mut self, stmts: &[Spanned<ProtoStmt>]) {
+        for ps in stmts {
+            match &ps.node {
+                ProtoStmt::State(entries) => {
+                    for (name, e) in entries {
+                        self.walk_expr(e);
+                        self.locals.insert(name.clone());
+                    }
+                }
+                ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                    self.walk_proto_stmts(body)
+                }
+                ProtoStmt::LoopRound { var, range, body } => {
+                    self.walk_expr(range);
+                    let saved = self.locals.insert(var.clone());
+                    self.walk_proto_stmts(body);
+                    if saved {
+                        self.locals.remove(var);
+                    }
+                }
+                ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                    self.walk_stmts(body)
+                }
+                ProtoStmt::SendArrow { msg, .. } => self.walk_expr(msg),
+                ProtoStmt::Stmt(s) => self.walk_stmt(s),
+            }
+        }
+    }
+
+    fn walk_top_decls(&mut self, items: &[Spanned<TopDecl>]) {
+        for item in items {
+            // Pre-bind value-like names declared in this scope so algebraic
+            // inverses like `M^-1` on a const matrix are not mistaken for
+            // unknown function targets.
+            match &item.node {
+                TopDecl::Const { name, .. }
+                | TopDecl::SecParam { name, .. }
+                | TopDecl::SchemeAlias { name, .. } => {
+                    self.locals.insert(name.clone());
+                }
+                TopDecl::Algebra { name, .. } => {
+                    self.locals.insert(name.clone());
+                }
+                TopDecl::Import(imports) => {
+                    for imp in imports {
+                        if let Some(alias) = &imp.alias {
+                            self.locals.insert(alias.clone());
+                        }
+                        if !imp.group.is_empty() {
+                            for member in &imp.group {
+                                self.locals.insert(member.clone());
+                            }
+                        } else if let Some(last) = imp.path.last() {
+                            self.locals.insert(last.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for item in items {
+            match &item.node {
+                TopDecl::Module { name, params, body, .. } => {
+                    let saved_locals = self.locals.clone();
+                    for p in params {
+                        if let Some(d) = &p.default {
+                            self.walk_expr(d);
+                        }
+                        self.locals.insert(p.name.clone());
+                    }
+                    self.prefix.push(name.clone());
+                    self.walk_top_decls(body);
+                    self.prefix.pop();
+                    self.locals = saved_locals;
+                }
+                TopDecl::Scheme { name, params, body, .. } => {
+                    let saved_locals = self.locals.clone();
+                    let saved_scheme = self.current_scheme.clone();
+                    for p in params {
+                        if let Some(d) = &p.default {
+                            self.walk_expr(d);
+                        }
+                        self.locals.insert(p.name.clone());
+                    }
+                    self.prefix.push(name.clone());
+                    self.current_scheme = Some(self.prefix.join("."));
+                    self.walk_top_decls(body);
+                    self.current_scheme = saved_scheme;
+                    self.prefix.pop();
+                    self.locals = saved_locals;
+                }
+                TopDecl::Fn {
+                    name,
+                    params,
+                    body,
+                    ..
+                } => {
+                    let saved_locals = self.locals.clone();
+                    for p in params {
+                        if let Some(d) = &p.default {
+                            self.walk_expr(d);
+                        }
+                        self.locals.insert(p.name.clone());
+                    }
+                    self.prefix.push(name.clone());
+                    self.walk_stmts(body);
+                    self.prefix.pop();
+                    self.locals = saved_locals;
+                }
+                TopDecl::Const { value, .. } => self.walk_expr(value),
+                TopDecl::SchemeAlias { value, .. } => self.walk_expr(value),
+                TopDecl::Test { body, .. } | TopDecl::Property { body, .. } => {
+                    let saved = self.locals.clone();
+                    self.walk_stmts(body);
+                    self.locals = saved;
+                }
+                TopDecl::Stmt(s) => {
+                    let saved = self.locals.clone();
+                    self.walk_stmt(s);
+                    self.locals = saved;
+                }
+                TopDecl::SBox {
+                    param,
+                    table,
+                    body,
+                    ..
+                } => {
+                    let saved = self.locals.clone();
+                    self.locals.insert(param.name.clone());
+                    if let Some(tbl) = table {
+                        for e in tbl {
+                            self.walk_expr(e);
+                        }
+                    }
+                    self.walk_stmts(body);
+                    self.locals = saved;
+                }
+                TopDecl::Protocol { params, body, .. } => {
+                    let saved = self.locals.clone();
+                    for p in params {
+                        self.locals.insert(p.name.clone());
+                    }
+                    self.walk_proto_stmts(body);
+                    self.locals = saved;
+                }
+                TopDecl::Functionality { params, body, .. } => {
+                    let saved = self.locals.clone();
+                    for p in params {
+                        self.locals.insert(p.name.clone());
+                    }
+                    self.walk_proto_stmts(body);
+                    self.locals = saved;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn static_field_base_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(name) => Some(name.clone()),
+        Expr::Field { base, field } => {
+            let prefix = static_field_base_path(&base.node)?;
+            Some(format!("{prefix}.{field}"))
+        }
+        _ => None,
+    }
+}
+
+fn collect_static_fn_infos(
+    items: &[Spanned<TopDecl>],
+    prefix: &mut Vec<String>,
+    aliases: &TypeAliasTable,
+    out: &mut BTreeMap<String, StaticFnInfo>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Module { name, body, .. } | TopDecl::Scheme { name, body, .. } => {
+                prefix.push(name.clone());
+                collect_static_fn_infos(body, prefix, aliases, out);
+                prefix.pop();
+            }
+            TopDecl::Fn {
+                attrs,
+                name,
+                params,
+                ret,
+                ..
+            } => {
+                let display = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", prefix.join("."))
+                };
+                let sig = FnSig::from_ast(params, ret.as_ref(), aliases);
+                let one_way = attrs.iter().any(|a| a.name == "one_way");
+                let inverse_attr = attrs.iter().find(|a| a.name == "inverse").and_then(|a| {
+                    a.args.first().and_then(|arg| match &arg.value.node {
+                        Expr::Ident(t) => Some((t.clone(), a.span)),
+                        _ => None,
+                    })
+                });
+                out.insert(
+                    display,
+                    StaticFnInfo {
+                        sig,
+                        one_way,
+                        inverse_attr,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_static_sbox_sigs(
+    items: &[Spanned<TopDecl>],
+    prefix: &mut Vec<String>,
+    aliases: &TypeAliasTable,
+    out: &mut BTreeMap<String, FnSig>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Module { name, body, .. } | TopDecl::Scheme { name, body, .. } => {
+                prefix.push(name.clone());
+                collect_static_sbox_sigs(body, prefix, aliases, out);
+                prefix.pop();
+            }
+            TopDecl::SBox { name, param, ret, .. } => {
+                let display = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", prefix.join("."))
+                };
+                let sig = FnSig::from_ast(
+                    std::slice::from_ref(param),
+                    ret.as_ref(),
+                    aliases,
+                );
+                out.insert(display, sig);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn static_resolve_sbox_sig(
+    sbox_sigs: &BTreeMap<String, FnSig>,
+    display: &str,
+) -> Result<FnSig, (&'static str, String)> {
+    let Some(sig) = sbox_sigs.get(display) else {
+        return Err((
+            "E_INVERSE_NOT_FOUND",
+            format!("unknown inverse target `{display}`"),
+        ));
+    };
+    if sig.params.is_empty() {
+        return Err((
+            "E_NOT_INVERTIBLE",
+            format!("sbox `{display}` has no parameter to invert"),
+        ));
+    }
+    let (wrt_name, wrt_ty, _) = &sig.params[0];
+    if !canon_type_is_finite_tab_domain(wrt_ty) {
+        return Err((
+            "E_NOT_INVERTIBLE",
+            format!(
+                "cannot invert sbox `{display}` by tabulation: parameter `{wrt_name}` has type `{wrt_ty}` which is not a small finite domain"
+            ),
+        ));
+    }
+    Ok(derive_inverse_fn_sig(sig, 0, None))
+}
+
+fn analyze_static_inverses(
+    ir: &TypedIr,
+    aliases: &TypeAliasTable,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) -> BTreeMap<String, FnSig> {
+    let mut fn_infos = BTreeMap::new();
+    let mut prefix = Vec::new();
+    collect_static_fn_infos(&ir.ast.items, &mut prefix, aliases, &mut fn_infos);
+    let mut inverse_pairs = BTreeMap::new();
+    for (display, info) in &fn_infos {
+        if let Some((target, attr_span)) = &info.inverse_attr {
+            let parent = display.rsplit_once('.').map(|(p, _)| p);
+            let candidate = parent
+                .map(|p| format!("{p}.{target}"))
+                .filter(|c| fn_infos.contains_key(c));
+            let resolved = candidate
+                .or_else(|| fn_infos.contains_key(target).then(|| target.clone()));
+            match resolved {
+                Some(partner) => {
+                    inverse_pairs.insert(display.clone(), partner.clone());
+                    inverse_pairs.insert(partner, display.clone());
+                }
+                None => {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_INVERSE_NOT_FOUND",
+                            OvenVerdict::Raw,
+                            *attr_span,
+                            format!(
+                                "@inverse({target}) on `{display}` references an unknown function `{target}`"
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(
+                            "Ensure the `@inverse(...)` argument names a function declared in scope.",
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    let mut sbox_sigs = BTreeMap::new();
+    collect_static_sbox_sigs(&ir.ast.items, &mut prefix, aliases, &mut sbox_sigs);
+    let derive_ctx = crate::invert::context_from_source_file(&ir.ast);
+    let mut analyzer = StaticInverseAnalyzer {
+        ir,
+        derive_ctx,
+        fn_infos,
+        sbox_sigs,
+        inverse_pairs,
+        diags,
+        span_sigs: BTreeMap::new(),
+        prefix: Vec::new(),
+        current_scheme: None,
+        locals: BTreeSet::new(),
+        last_offending_span: None,
+    };
+    analyzer.walk_top_decls(&ir.ast.items);
+    analyzer.span_sigs
 }
 
 fn check_types_in_scope(
@@ -9655,6 +10852,12 @@ fn check_and_infer_expr(
                     inner_ty
                 }
                 UnaryOp::Inv => {
+                    if let Some(sig) = sigs.get(&inverse_sig_span_key(span)) {
+                        return CanonType::Fn(
+                            sig.params.iter().map(|(_, t, _)| t.clone()).collect(),
+                            Box::new(sig.ret.clone()),
+                        );
+                    }
                     if matches!(inner_ty, CanonType::Bool | CanonType::Str) {
                         diags.push(
                             DiagnosticEnvelope::error(
@@ -9689,6 +10892,12 @@ fn check_and_infer_expr(
                 let _ = check_and_infer_expr(&a.value.node, a.value.span, env, aliases, sigs, diags);
             }
 
+            // Static arity/return check for statically resolved inverse callees.
+            if let Some(sig) = sigs.get(&inverse_sig_span_key(callee.span)) {
+                check_call_arity("inverse function", sig, args, span, diags);
+                return sig.ret.clone();
+            }
+
             // Static arity check for calls to locally declared `TopDecl::Fn` not shadowed by a local var.
             if let Expr::Ident(fname) = &callee.node {
                 if !env.contains_key(fname) {
@@ -9696,6 +10905,8 @@ fn check_and_infer_expr(
                         check_call_arity(fname, sig, args, span, diags);
                         return sig.ret.clone();
                     }
+                } else if let Some(CanonType::Fn(_, ret)) = env.get(fname) {
+                    return (**ret).clone();
                 }
             }
 

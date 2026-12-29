@@ -1,0 +1,7 @@
+level L2
+
+protocol RawSecretLeak:
+  round 1:
+    P:
+      sk <-$ uniform(Byte[16])
+    P -> V: sk

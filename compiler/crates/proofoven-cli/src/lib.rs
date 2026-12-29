@@ -156,6 +156,9 @@ enum Commands {
         /// Output directory for emitted artifacts
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Print Tier C statically derived inverse function source
+        #[arg(long = "show-derived")]
+        show_derived: bool,
     },
     /// Fast static syntax, type/effect, and Model Adequacy Gate check
     Check {
@@ -703,12 +706,12 @@ where
         Commands::Lock { out } => {
             kitchen::cmd_lock(loaded_kitchen.as_ref(), out.as_deref(), &cfg)
         }
-        Commands::Compile { file, emit, out } => {
+        Commands::Compile { file, emit, out, show_derived } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            compile::cmd_compile(&path, emit.as_deref(), out.as_deref(), &cfg)
+            compile::cmd_compile(&path, emit.as_deref(), out.as_deref(), show_derived, &cfg)
         }
         Commands::Check {
             file,

@@ -1,0 +1,7 @@
+level L1
+
+A = [[2, 1], [5, 3]]
+inv_A = inv(A, 97)
+assert(mat_mul(A, inv_A, 97) == [[1, 0], [0, 1]])
+assert(det(A, 97) == 1)
+assert(inv(A, 97)[0][0] == 3)

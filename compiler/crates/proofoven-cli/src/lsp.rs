@@ -951,6 +951,7 @@ fn format_scheme_member_hover(
     kinds: &[String],
     body: &[Spanned<TopDecl>],
     member_name: &str,
+    ast: &SourceFile,
 ) -> Option<String> {
     for item in body {
         match &item.node {
@@ -962,6 +963,13 @@ fn format_scheme_member_hover(
                 if !kinds.is_empty() {
                     md.push_str(&format!("\n- **Scheme**: `{scheme_name}` (*{}*)", kinds.join(" + ")));
                 }
+                if matches!(name.as_str(), "encrypt" | "enc" | "encode") {
+                    if let Some(derived) = derive_scheme_alias_source(ast, scheme_name, body, name, &format!("{name}_inv")) {
+                        md.push_str(&format!(
+                            "\n\n**Derived inverse (Tier C):**\n```oven\n{derived}\n```"
+                        ));
+                    }
+                }
                 return Some(md);
             }
             TopDecl::SchemeAlias { name, value, .. } if name == member_name => {
@@ -969,6 +977,15 @@ fn format_scheme_member_hover(
                 let mut md = format!("```oven\n{scheme_name}.{name} = {rhs}\n```");
                 if !kinds.is_empty() {
                     md.push_str(&format!("\n- **Scheme**: `{scheme_name}` (*{}*)", kinds.join(" + ")));
+                }
+                if let Expr::Unary { op: UnaryOp::Inv, expr: inner } = &value.node {
+                    if let Expr::Ident(tname) = &inner.node {
+                        if let Some(derived) = derive_scheme_alias_source(ast, scheme_name, body, tname, name) {
+                            md.push_str(&format!(
+                                "\n\n**Derived inverse (Tier C):**\n```oven\n{derived}\n```"
+                            ));
+                        }
+                    }
                 }
                 return Some(md);
             }
@@ -988,6 +1005,58 @@ fn format_scheme_member_hover(
         }
     }
     None
+}
+
+fn derive_scheme_alias_source(
+    ast: &SourceFile,
+    scheme_name: &str,
+    body: &[Spanned<TopDecl>],
+    target_name: &str,
+    alias_name: &str,
+) -> Option<String> {
+    use proofoven_ir::invert::{context_from_source_file, derive_inverse, format_fn_decl, FnDecl};
+    let target = body.iter().find_map(|item| match &item.node {
+        TopDecl::Fn { attrs, name, params, ret, body: fn_body, .. } if name == target_name => {
+            Some(FnDecl::from_top_decl(name, attrs, params, ret.as_ref(), fn_body))
+        }
+        _ => None,
+    })?;
+    let ctx = context_from_source_file(ast);
+    let schemes = proofoven_ir::schemes::analyze_all_schemes(ast);
+    let info = schemes
+        .iter()
+        .find(|s| s.name == scheme_name || s.qualified_name == scheme_name || s.qualified_name.ends_with(&format!(".{scheme_name}")));
+    let mut wrt = String::new();
+    if let Some(info) = info {
+        if let Some(roles) = info.roles.as_ref() {
+            if let Some(msg) = roles.msg.as_deref() {
+                if target.params.iter().any(|p| p.name == msg) {
+                    wrt = msg.to_string();
+                }
+            }
+            if wrt.is_empty() {
+                if let Some(ct) = roles.ct.first() {
+                    if target.params.iter().any(|p| p.name == *ct) {
+                        wrt = ct.clone();
+                    }
+                }
+            }
+        }
+    }
+    if wrt.is_empty() {
+        for cand in ["pt", "msg", "m", "plain", "block", "x"] {
+            if target.params.iter().any(|p| p.name == cand) {
+                wrt = cand.to_string();
+                break;
+            }
+        }
+    }
+    if wrt.is_empty() {
+        wrt = target.params.first()?.name.clone();
+    }
+    let mut derived = derive_inverse(&target, &wrt, &ctx).ok()?;
+    derived.name = alias_name.to_string();
+    Some(format_fn_decl(&derived))
 }
 
 fn find_scheme_in_decls<'a>(
@@ -1051,13 +1120,13 @@ fn build_scheme_member_hover_markdown(
     if let Some(scheme_name) = qualifier
         && let Some((name, kinds, body)) = find_scheme_in_decls(&ast.items, scheme_name)
     {
-        return format_scheme_member_hover(source, name, kinds, body, ident);
+        return format_scheme_member_hover(source, name, kinds, body, ident, ast);
     }
     if qualifier.is_none()
         && let Some(cursor_offset) = lsp_pos_to_offset(source, line, character)
         && let Some((name, kinds, body)) = find_enclosing_scheme(&ast.items, cursor_offset)
     {
-        return format_scheme_member_hover(source, name, kinds, body, ident);
+        return format_scheme_member_hover(source, name, kinds, body, ident, ast);
     }
     None
 }
@@ -1231,7 +1300,22 @@ fn build_hover_markdown(ir: &TypedIr, ident: &str) -> Option<String> {
         "- **IR Digest**: `{}`",
         short_digest(&ir.blake3_digest)
     ));
+    if let Some(src) = derive_free_fn_source(&ir.ast, ident) {
+        lines.push(format!("**Derived inverse (Tier C):**\n```oven\n{src}\n```"));
+    }
     Some(lines.join("\n"))
+}
+
+fn derive_free_fn_source(ast: &SourceFile, name: &str) -> Option<String> {
+    use proofoven_ir::invert::{context_from_source_file, derive_inverse, format_fn_decl};
+    let ctx = context_from_source_file(ast);
+    let decl = ctx.functions.get(name)?;
+    if decl.params.is_empty() {
+        return None;
+    }
+    let wrt = decl.params[0].name.clone();
+    let derived = derive_inverse(decl, &wrt, &ctx).ok()?;
+    Some(format_fn_decl(&derived))
 }
 
 fn format_primitive_hover_markdown(prim: &PrimitiveInfo) -> String {
@@ -2577,5 +2661,22 @@ scheme MyShift is SymEnc + MAC:
             qualified_ident_at_position(src, 0, 7),
             Some((None, "MyShift".to_string()))
         );
+    }
+}
+
+#[cfg(test)]
+mod wave6_lsp_derived_tests {
+    use super::*;
+
+    #[test]
+    fn scheme_alias_hover_includes_tier_c_derived_source() {
+        let src = "scheme Caesar is SymEnc:\n  encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:\n    [ c + k | c in pt ]\n  decrypt = encrypt^-1\n";
+        let ast = proofoven_syntax::parse(src).expect("parse");
+        let md = build_scheme_member_hover_markdown(&ast, src, 0, 0, Some("Caesar"), "decrypt")
+            .expect("decrypt hover");
+        assert!(md.contains("Caesar.decrypt = encrypt^-1"), "{md}");
+        assert!(md.contains("Derived inverse (Tier C)"), "{md}");
+        assert!(md.contains("fn decrypt("), "{md}");
+        assert!(md.contains("c - k"), "{md}");
     }
 }

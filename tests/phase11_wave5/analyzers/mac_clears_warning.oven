@@ -1,0 +1,29 @@
+level L1
+
+scheme StreamCipher is SymEnc:
+  keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+  encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
+    return AES128.encrypt(pt, k)
+  decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
+    return AES128.decrypt(ct, k)
+
+scheme MacScheme is MAC:
+  keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+  tag(k: Byte[16], m: Byte[16]) -> Byte[16]:
+    return AES128.encrypt(m, k)
+  verify(k: Byte[16], m: Byte[16], t: Byte[16]) -> Bool:
+    return t == AES128.encrypt(m, k)
+
+protocol EtMChannel:
+  round 1:
+    A:
+      k_enc <-$ uniform(Byte[16])
+      k_mac <-$ uniform(Byte[16])
+      pt <-$ uniform(Byte[16])
+      ct = StreamCipher.encrypt(k_enc, pt)
+      tag = MacScheme.tag(k_mac, ct)
+    A -> B: ct

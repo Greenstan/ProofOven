@@ -1,0 +1,5 @@
+level L1
+
+const V = 7
+sbox S(x: Byte) -> Byte = [V, 2, 3]
+assert(S(0) == 7)

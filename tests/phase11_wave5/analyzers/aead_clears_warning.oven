@@ -1,0 +1,18 @@
+level L1
+
+scheme BoxAead is SymEnc + Aead:
+  keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+  encrypt(k: Byte[16], pt: Byte[16]) -> Byte[16]:
+    return AES128.encrypt(pt, k)
+  decrypt(k: Byte[16], ct: Byte[16]) -> Byte[16]:
+    return AES128.decrypt(ct, k)
+
+protocol AuthChannel:
+  round 1:
+    A:
+      k <-$ uniform(Byte[16])
+      pt <-$ uniform(Byte[16])
+      ct = BoxAead.encrypt(k, pt)
+    A -> B: ct

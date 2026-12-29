@@ -1,0 +1,7 @@
+level L1
+
+test "STD-10 bit/byte helper validation":
+  assert(from_bits([1, 0, 1, 0, 0, 0, 0, 0]) == hex"a0")
+  assert(chunks([1, 2, 3], 2) == [[1, 2], [3]])
+  assert(pad_10star(hex"01", 4) == hex"01800000")
+  true

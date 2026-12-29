@@ -81,7 +81,7 @@ test "std.math number theory patterns":
 
 #### API & Signatures
 
-- `field F = GF(2^k, poly)` — creates binary extension field with integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus; supports `+`, `-`, `*`, `/`, `^`, `^-1`
+- `field F = GF(2^k, poly)` — creates binary extension field with integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus; supports `+`, `-`, `*`, `/`, `^`, `^-1`. The modulus degree must match `k` (so `GF(8, 0x11B)` is rejected rather than silently truncated) and the polynomial must be irreducible over `GF(2)` (`STD-11`).
 - `field R = Z(n)` — creates modular ring `Z / nZ` (prime field when `n` is prime); supports `+`, `-`, `*`, `/`, `^`, `^-1`
 - `gf_mul(a: Int, b: Int, poly: Int) -> Int` — low-level carry-less multiplication modulo `poly`
 
@@ -124,12 +124,24 @@ test "GF(2^8) and Z(n) arithmetic":
 #### API & Signatures
 
 - `Matrix(F, rows_data)` : constructs a typed matrix over field/ring `F`
+- `reversed(range)` : lazy reversed range iteration (also reverses lists, bytes, and strings) for use in `for` loops and comprehensions
 - `A * B`, `M * v`, `mat_mul(A, B, p?)` : matrix-matrix and matrix-vector multiplication over `F` or modulo `p`
 - `transpose(A)` (or `A.T`) : matrix transpose
 - `det(A, p?)` : exact determinant over `F` or modulo `p`
-- `inv(A, p?)` : exact matrix inverse over `F` or modulo `p`
+- `inv(A, p?)` : exact matrix inverse over `F` or modulo `p`; when passed a function value (`inv(f)` or `inv(f, wrt = "name")`), returns its inverse function (Tier A lookup or Tier B finite-domain tabulation)
 - `rref(A, p?)` : reduced row-echelon form over `F` or modulo `p`
-- **Modulus validation (`STD-07`):** Passing a modulus `p <= 0` to `det`, `inv`, `rref`, or `mat_mul` returns a clean runtime error (`modulus must be positive`) instead of panicking.
+- **Modulus validation (`STD-07`):** Passing a modulus `p <= 0` to `poly_eval`, `det`, `inv`, `rref`, `mat_mul`, or `lagrange_interp` returns a clean runtime error (`modulus must be positive`) instead of panicking.
+
+#### `inv` / `^-1` Dispatch Table
+
+| Call | Argument kind | Semantics |
+| :--- | :--- | :--- |
+| `inv(A, p?)` | matrix (or 2D list) | exact matrix inverse over `F` or modulo `p` |
+| `inv(f)` / `inv(f, wrt = "name")` | function value | function inverse (scheme `encrypt`/`decrypt`, `@inverse` pair, or finite-domain tabulation) |
+| `x^-1` | field / group / `Z(n)` element | algebraic inverse |
+| `A^-1` | matrix | exact matrix inverse |
+| `f^-1` | function value / `sbox` | function inverse (same as `inv(f)`) |
+| `mod_inv(a, p)` | integer | modular multiplicative inverse `a^-1 mod p` |
 
 #### Runnable Example
 

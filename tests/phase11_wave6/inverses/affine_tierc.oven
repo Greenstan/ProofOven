@@ -1,0 +1,8 @@
+level L1
+
+fn affine_enc(x: Z_26, a: Z_26, b: Z_26) -> Z_26:
+  (a * x + b) % 26
+
+test "Tier C affine unit multiply":
+  assert(inv(affine_enc)(affine_enc(10, 5, 7), 5, 7) == 10)
+  true

@@ -78,7 +78,7 @@ Cipher states and matrix pipelines frequently alternate between per-cell operati
 | Category | Built-Ins & Methods | Notes |
 | :--- | :--- | :--- |
 | **Higher-Order & Iteration** | `map(xs, f)`, `filter(xs, pred)`, `fold(xs, init, f)`, `zip(a, b)`, `range(end)` / `range(start, end, step?)` | Left fold `fold(xs, init, (acc, x) => ...)` works with named `fn`s and arrow closures |
-| **Ordering & Aggregation** | `sort(xs)`, `reverse(xs)`, `sum(xs)`, `prod(xs)`, `min(xs)`, `max(xs)`, `len(x)` | `sort` sorts integers, floats, or strings ascending; `reverse` works on lists, bytes, and strings |
+| **Ordering & Aggregation** | `sort(xs)`, `reverse(xs)`, `reversed(xs)`, `sum(xs)`, `prod(xs)`, `min(xs)`, `max(xs)`, `len(x)` | `sort` sorts integers, floats, or strings ascending; `reverse`/`reversed` work on lists, bytes, and strings; `reversed(range)` returns a lazy reversed range iterator |
 | **Map Inspection** | `keys(m)`, `values(m)` | Returns non-internal map keys or values as a list |
 | **Type Conversions** | `int(x)`, `float(x)`, `str(x)`, `bytes(x)`, `list(x)`, `set(x)`, `Byte(x)` | `int("0xff")` parses decimal or hex strings; `set(xs)` deduplicates iterables |
 | **Value Methods & Properties** | `xs.map(f)`, `x.len` / `x.len()`, `x.to_hex` / `x.to_hex()`, `tup.0` / `tup.1`, `L.lll()`, `L.bkz(20)`, `L.basis`, `L.rank`, `L.dim` | `.to_hex` works on `Bytes`, `Str`, and elliptic-curve points (`P256`, `Ristretto255`, `BLS12_381`); `.len` works on `List`, `Bytes`, `Str`, `Tuple`, and `Map`; `std.lattice.Lattice` exposes reduction, SVP/CVP, and sampling methods plus `v in L` and basis-independent `L1 == L2` |
@@ -211,7 +211,20 @@ Anything else, such as a `protocol` or a bare expression, is `E_SCHEME_INVALID_M
 - A user scheme whose name matches a stdlib primitive (for example `scheme Caesar:`) shadows it within the file and reports `W_SCHEME_SHADOWS_STDLIB` instead of the legacy-primitive warning.
 - Two members with the same name, or two role synonyms such as `enc` and `encrypt`, are `E_SCHEME_DUPLICATE_METHOD`.
 - `impl` blocks still parse, but their bodies are ignored and report `W_IMPL_IGNORED`. Declare the contract with `scheme ... is Kind` instead.
-- The postfix operator `^-1` binds like a call, so `f^-1(x)` means `(f^-1)(x)`. On field, group and matrix values it computes the inverse today. Inverting a function (`decrypt = encrypt^-1`) parses, but calling the result reports that function inversion is not available yet.
+- The postfix operator `^-1` binds like a call, so `f^-1(x)` means `(f^-1)(x)`. On field, group, modular-ring (`Z(n)`) and matrix values it computes the algebraic inverse. On function values it resolves an inverse function:
+  - **Tier A (lookup):** inside a deterministic `SymEnc`, `Codec`, or `BlockCipher` scheme, `S.encrypt^-1` is `S.decrypt` and `S.decrypt^-1` is `S.encrypt` (argument roles align the ciphertext slot). On free functions, `@inverse(f)` on `fn g` registers the pair `f <-> g`, so `f^-1` resolves to `g` and `g^-1` to `f`. `PKE`/`KEM`/`Sig`/`MAC`/`Hash` schemes and probabilistic encryption report `E_NOT_INVERTIBLE` with a kind-specific reason.
+  - **Tier B (finite-domain tabulation):** when the `wrt` parameter (default: first parameter; override with `inv(f, wrt = "name")`) has a small finite type (`Byte`, `Bool`, `Bits(n <= 16)`, `Z(n)`/`Z_n` with `n <= 2^16`, or an `sbox` domain), ProofOven enumerates the domain, checks injectivity, and builds the inverse table lazily (cached per key for keyed functions). Non-injective functions report `E_NOT_INVERTIBLE` with two colliding inputs and their shared output.
+  - **Errors:** unknown targets report `E_INVERSE_NOT_FOUND`; non-invertible schemes/functions/reducible operations report `E_NOT_INVERTIBLE` with a reason.
+  - **Static resolution:** when the target is statically known, the typechecker resolves `^-1` to the inverse's real signature (return type becomes the `wrt` parameter type and the `wrt` parameter type becomes the original return type).
+
+| Expression | Input | Result |
+| :--- | :--- | :--- |
+| `x^-1` | field / group / `Z(n)` element | algebraic inverse (unchanged) |
+| `A^-1` | matrix | exact matrix inverse (same as `inv(A, p?)`) |
+| `f^-1` | scheme method / free function / `sbox` / closure | inverse function value (Tier A or Tier B) |
+| `inv(A, p?)` | matrix | exact matrix inverse over field or modulo `p` |
+| `inv(f)` / `inv(f, wrt = "name")` | function value | inverse function value (Tier A or Tier B) |
+| `mod_inv(a, p)` | integer | modular multiplicative inverse `a^-1 mod p` |
 
 ## Further Reading
 
