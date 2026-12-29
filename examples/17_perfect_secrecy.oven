@@ -1,0 +1,85 @@
+// Example 17: Information-Theoretic Security (perfect secrecy, bound 0)
+//
+// Some claims need no computational assumption at all: they hold against
+// `unbounded` adversaries. ProofOven has typed indistinguishability operators
+// so the regime is enforced statically:
+//
+//   ~=_c   computational (assumptions and `by reduce` allowed)
+//   ~=_s   statistical   (no computational assumptions or Adv(...) terms)
+//   ===    perfect       (bound must be 0, every hop must be zero-loss)
+//
+// Two classics:
+//   - one-time pad:           Enc(k, m) = m xor k   is a uniform string
+//   - Shamir 3-of-5 sharing:  any 2 shares are uniform, independent of s
+//
+// Expected: `◐ PAR-BAKED`. The regime rules, the zero bound and the absence of
+// assumptions are checked, and the `stat_tvd` / hinted-`egg` hops are listed
+// as open steps.
+//
+// Break the regime:
+//   - change the OTP `bound: 0` to `bound: 2^-128`     -> E_PROVER_PERF_NONZERO_BOUND
+//   - change `===` to `~=_s` and add `assuming DDH(G)` -> E_PROVER_STAT_COMPUTATIONAL_ASSUMP
+//
+// Try:
+//   oven bake examples/17_perfect_secrecy.oven
+//   oven test examples/17_perfect_secrecy.oven
+
+level L2
+import std.crypto.{Shamir, SHA256}
+import std.bytes.xor_bytes
+import std.text.Utf8
+
+module PerfectSecrecy(secparam lambda = 256):
+
+  game Real_OTP:
+    k <-$ Bits(lambda)
+    c = m xor k
+    return c
+
+  game Ideal_OTP:
+    c <-$ Bits(lambda)
+    return c
+
+  theorem otp_perfect_secrecy
+    threat unbounded passive adversary
+    claim: Real_OTP === Ideal_OTP
+    bound: 0
+  proof:
+    Real_OTP
+      ~> Ideal_OTP by egg (otp_perfect) | loss: 0
+
+  // Two shares of a degree-2 polynomial f(x) = s + a1 x + a2 x^2
+  game Real_Shamir_TwoShares:
+    a1 <-$ Z_q
+    a2 <-$ Z_q
+    s1 = secret + a1 + a2
+    s2 = secret + 2 * a1 + 4 * a2
+    return (s1, s2)
+
+  game Ideal_Uniform_Pair:
+    u1 <-$ Z_q
+    u2 <-$ Z_q
+    return (u1, u2)
+
+  theorem shamir_2_of_5_privacy
+    threat unbounded passive (t_corr < 3)
+    claim: Real_Shamir_TwoShares === Ideal_Uniform_Pair
+    bound: 0
+  proof:
+    Real_Shamir_TwoShares
+      ~> Ideal_Uniform_Pair by stat_tvd (vandermonde_uniform_poly) | loss: 0
+
+test "OTP: every plaintext explains a given ciphertext":
+  m  = Utf8("meet me at the old oak tree, 9pm")
+  k  = SHA256("a uniformly random 256-bit pad..")
+  c  = xor_bytes(m, k)
+  m2 = Utf8("the password is hunter2, really!")
+  k2 = xor_bytes(c, m2)               // a different, equally likely key
+  assert(xor_bytes(c, k2) == m2)
+  assert(xor_bytes(c, k) == m)
+
+test "Shamir: 3 shares reconstruct, 2 do not":
+  s = 31415926535
+  shares = Shamir.split(s, 3, 5)
+  assert(Shamir.reconstruct([shares[0], shares[1], shares[4]]) == s)
+  assert(Shamir.reconstruct([shares[2], shares[3]]) != s)

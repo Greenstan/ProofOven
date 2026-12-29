@@ -1,0 +1,84 @@
+// Example 06: Multi-Round Protocols (manual rounds and looped rounds)
+//
+// Part A: the 3-move Schnorr identification protocol written round by round,
+//         with private inputs (P.sk, V.pk), a `verify ... else abort(...)`
+//         check and structured `log` events.
+// Part B: the same commit/challenge/response pattern repeated `n` times with
+//         a looped round `round r in 1..=n:` and persistent `state:` that
+//         survives across rounds (a running transcript hash and a round
+//         counter). The `verify r == last_round + 1` guard rejects replayed
+//         or reordered rounds; without it `oven bake` reports E_PROTO_REPLAY_FOUND.
+//
+// Try:
+//   oven test  examples/06_multi_round_protocol.oven
+//   oven trace examples/06_multi_round_protocol.oven
+//   oven bigo  examples/06_multi_round_protocol.oven
+
+level L1
+import std.ec.Ristretto255
+import std.hash.SHA256
+import std.assump.DLOG
+
+// --- Part A: manual rounds --------------------------------------------------
+protocol SchnorrID(G: PrimeOrderGroup(lambda))
+  assuming DLOG(G)
+  threat   malicious static (1-of-2, PPT)
+:
+  round 1:
+    P: r <-$ Z_q
+       A = g^r
+       log("P.commit", A)
+    P -> V: A
+
+  round 2:
+    V: c <-$ Z_q
+       log("V.challenge", c)
+    V -> P: c
+
+  round 3:
+    P: z = r + c * sk
+    P -> V: z
+    V: verify g^z == A * pk^c else abort("bad_schnorr_response")
+       output true
+
+// --- Part B: looped rounds with persistent state ----------------------------
+protocol RepeatedSchnorr(G: PrimeOrderGroup(lambda), n: Nat)
+  assuming DLOG(G)
+  threat   malicious static (1-of-2, PPT)
+:
+  state: transcript = 0, last_round = 0
+
+  round r in 1..=n:
+    P: k <-$ Z_q
+       R = g^k
+    P -> V: (r, R)
+    V: verify r == last_round + 1 else abort("replay")
+       e <-$ Z_q
+    V -> P: e
+    P: s = k + e * sk
+    P -> V: s
+    V: verify g^s == R * pk^e else abort("bad_response")
+       transcript = SHA256(transcript || R.to_hex())
+       last_round = r
+       output r
+
+test "honest prover is accepted":
+  sk = 424242
+  pk = Ristretto255.G * sk
+  res = SchnorrID(G = Ristretto255)(P.sk = sk, V.pk = pk)
+  assert(res.V.output == true)
+  assert(res.aborted == None)
+
+test "a prover with the wrong secret key is rejected":
+  pk = Ristretto255.G * 424242
+  res = SchnorrID(G = Ristretto255)(P.sk = 1111, V.pk = pk)
+  assert(res.aborted == "bad_schnorr_response")
+
+test "looped rounds execute n times":
+  sk = 99
+  pk = Ristretto255.G * sk
+  res = RepeatedSchnorr(G = Ristretto255, n = 4)(P.sk = sk, V.pk = pk)
+  assert(res.aborted == None)
+  assert(len(res.views.P.sent) == 8)   // ((r, R), s) per round
+  assert(len(res.views.V.outputs) == 4)
+  print("verifier outputs:", res.views.V.outputs)

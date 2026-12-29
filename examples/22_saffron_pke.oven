@@ -1,0 +1,127 @@
+// Example 22: Saffron -- a re-randomizable, multiplicatively homomorphic PKE
+//
+// Saffron is a fresh flavour of ElGamal with three deliberate differences:
+//
+//   1. Mask-first ciphertexts.  A ciphertext is the pair (u, v) where
+//      u = m * pk^r is the masked message and v = g^r is the randomness
+//      carrier.  Decryption multiplies the mask out from the first component
+//      using the second, so the payload always sits at position 0.
+//   2. Public re-randomization.  Anyone holding only pk can stir fresh
+//      randomness s into a ciphertext: (u * pk^s, v * g^s).  The result
+//      decrypts to the same message but is a fresh ciphertext.
+//   3. Homomorphic algebra.  Component-wise multiplication combines two
+//      ciphertexts into an encryption of the product of their plaintexts,
+//      and component-wise inversion flips a ciphertext into an encryption
+//      of the inverse plaintext.  No secret key is needed for either move.
+//
+// Security: IND-CPA under DDH(G) with a tight reduction (zero tightness loss),
+// certified end-to-end by the V3 semantic Core kernel and the Lean 4 bridge.
+//
+// Expected: `oven test` passes 5 tests, and `oven bake` reports `✓ BAKED`.
+//
+// Try:
+//   oven test  examples/22_saffron_pke.oven
+//   oven bake  examples/22_saffron_pke.oven
+//   oven cook  examples/22_saffron_pke.oven --to latex --out tex/
+
+level L3
+import std.notions.IND_CPA
+import std.assump.DDH
+
+module SaffronPKE(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  scheme Saffron is PKE:
+    /// sk <-$ Z_q; pk = g^sk
+    keygen() -> (G.Elem, G.Scalar):
+      sk <-$ G.Scalar
+      return (G.g ^ sk, sk)
+
+    /// Encrypt m under pk with fresh r: (m * pk^r, g^r).
+    encrypt(pk: G.Elem, m: G.Elem) -> (G.Elem, G.Elem):
+      r <-$ G.Scalar
+      return (m * pk ^ r, G.g ^ r)
+
+    /// Remove the mask: u * (v^sk)^-1 = m.
+    decrypt(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:
+      (u, v) = c
+      return u * (v ^ sk)^-1
+
+    /// Public re-randomization: same plaintext, fresh ciphertext.
+    rerandomize(pk: G.Elem, c: (G.Elem, G.Elem)) -> (G.Elem, G.Elem):
+      s <-$ G.Scalar
+      (u, v) = c
+      return (u * pk ^ s, v * G.g ^ s)
+
+    /// Homomorphic product: decrypt(combine(ca, cb)) = ma * mb.
+    combine(ca: (G.Elem, G.Elem), cb: (G.Elem, G.Elem)) -> (G.Elem, G.Elem):
+      (ua, va) = ca
+      (ub, vb) = cb
+      return (ua * ub, va * vb)
+
+    /// Homomorphic reciprocal: decrypt(invert(c)) = decrypt(c)^-1.
+    invert(c: (G.Elem, G.Elem)) -> (G.Elem, G.Elem):
+      (u, v) = c
+      return (u^-1, v^-1)
+
+  // Reduction from IND-CPA to DDH: embed the DDH challenge (X, Y, Z) by
+  // setting pk = X and answering the challenge ciphertext with (m_b * Z, Y).
+  reduction R_Saffron(A) for DDH(G):
+    distinguish(X, Y, Z):
+      (m0, m1) <- A.choose(X)
+      b <-$ Bool
+      b2 <- A.guess((if b then m1 else m0) * Z, Y)
+      return b2 == b
+
+  theorem saffron_ind_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Saffron is IND_CPA
+    bound: Adv(DDH(G))
+  proof:
+    by reduce DDH(G) using R_Saffron
+
+  refine saffron_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256
+
+  test "Saffron round-trip":
+    (pk, sk) = Saffron.keygen()
+    m = G.g ^ 42
+    (u, v) = Saffron.encrypt(pk, m)
+    assert(Saffron.decrypt(sk, (u, v)) == m)
+
+  test "Saffron uses fresh randomness per encryption":
+    (pk, sk) = Saffron.keygen()
+    m = G.g ^ 7
+    c1 = Saffron.encrypt(pk, m)
+    c2 = Saffron.encrypt(pk, m)
+    assert(c1 != c2)
+    assert(Saffron.decrypt(sk, c1) == m)
+    assert(Saffron.decrypt(sk, c2) == m)
+
+  test "Saffron public re-randomization preserves the plaintext":
+    (pk, sk) = Saffron.keygen()
+    m = G.g ^ 99
+    c = Saffron.encrypt(pk, m)
+    c2 = Saffron.rerandomize(pk, c)
+    assert(c2 != c)
+    assert(Saffron.decrypt(sk, c2) == m)
+
+  test "Saffron is multiplicatively homomorphic":
+    (pk, sk) = Saffron.keygen()
+    m1 = G.g ^ 5
+    m2 = G.g ^ 11
+    c1 = Saffron.encrypt(pk, m1)
+    c2 = Saffron.encrypt(pk, m2)
+    cprod = Saffron.combine(c1, c2)
+    assert(Saffron.decrypt(sk, cprod) == m1 * m2)
+
+  test "Saffron is reciprocally homomorphic":
+    (pk, sk) = Saffron.keygen()
+    m = G.g ^ 23
+    c = Saffron.encrypt(pk, m)
+    cinv = Saffron.invert(c)
+    assert(Saffron.decrypt(sk, cinv) == m^-1)
+    assert(Saffron.decrypt(sk, cinv) * m == G.g ^ 0)

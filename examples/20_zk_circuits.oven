@@ -1,0 +1,45 @@
+// Example 20: Zero-Knowledge Statements (`zk_tx`) & Under-Constrained Circuits
+//
+// A `zk_tx` (alias `contract`) declares a ZK statement at a high level:
+// public inputs in the header, `private:` witnesses, and `require:`
+// constraints. The most common real-world ZK bug is an under-constrained
+// circuit: a witness or public input that no constraint pins down, so a
+// prover can satisfy the circuit with values it should not be able to use.
+//
+// `oven attack --pillar zk` lowers each zk_tx to field constraints, solves
+// them (linear-first AC4 solver over F_p), and for every bug returns TWO
+// distinct witnesses that both satisfy the circuit, re-checked independently.
+//
+// Try:
+//   oven attack examples/20_zk_circuits.oven --pillar zk
+//   oven test   examples/20_zk_circuits.oven
+//
+// Expected: findings only for `LeakyPreimage` (unconstrained `salt`, under-
+// determined system, unbound public `recipient`); `Preimage` is clean.
+//
+// Note: run the ZK pillar through `oven attack`; `oven bake` does not run
+// the under-constrained-circuit detector today and reports `◌ PROOFED` here.
+
+level L1
+import std.hash.Poseidon2
+import std.zk.SigmaBullets
+
+// Correct: one private witness, fully determined by one equation, and every
+// public input appears in a constraint.
+zk_tx Preimage(digest: Field)
+  private: (x: Field)
+  require:
+    digest == Poseidon2(x)
+
+// Buggy: `salt` is never constrained (any value works) and the public
+// `recipient` is not bound, so a proof can be replayed for any recipient.
+zk_tx LeakyPreimage(digest: Field, recipient: Field)
+  private: (x: Field, salt: Field)
+  require:
+    digest == Poseidon2(x)
+
+// Proving and verifying with a concrete proof system and a domain tag.
+test "Sigma proofs are bound to their domain tag":
+  pi = SigmaBullets.prove("example20/preimage", 1337)
+  assert(SigmaBullets.verify("example20/preimage", pi))
+  assert(not SigmaBullets.verify("example20/other-context", pi))

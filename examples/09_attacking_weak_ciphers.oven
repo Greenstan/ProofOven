@@ -1,0 +1,52 @@
+// Example 09: Attacking Weak Ciphers with `oven attack`
+//
+// `oven attack` needs no claim or theorem: it runs your functions as black-box
+// oracles inside the evaluator and tries its built-in distinguishers and
+// key-recovery attacks. Detection is behavioural (Kerckhoffs' principle), not
+// name-based, so `mystery_shift` is found to be a Caesar cipher.
+//
+// Every reported witness is re-executed on fresh inputs before it is shown.
+// If nothing is found, you get an "epistemic horizon" receipt listing what was
+// searched, never a claim of "secure".
+//
+// Try:
+//   oven attack examples/09_attacking_weak_ciphers.oven
+//   oven attack examples/09_attacking_weak_ciphers.oven --format json
+//   oven bake   examples/09_attacking_weak_ciphers.oven    // => NO CLAIMS (no claim to burn)
+//
+// Expected: three verified witnesses (BRK-19, BRK-20, BRK-21) and exit code 5.
+// The 4-round Feistel network survives both CPA probes.
+
+level L1
+import std.text.Alpha26
+
+// Shift cipher (Caesar) under an innocuous name -> key recovery in <= 26 tries
+fn mystery_shift(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ (c + k) % 26 | c in pt ]
+
+// Repeating-key Vigenere -> 1-query chosen-plaintext key recovery
+fn repeating_key_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+
+// Two-round Feistel network -> 2-query CPA distinguisher.
+// The round function F is a parameter, so any PRF can be plugged in.
+fn round_f(x: Bits(64), k: Bits(64)) -> Bits(64):
+  ((x * 0x9e3779b9) + k) xor (x >> 7)
+
+fn feistel_2r(F, block: (Bits(64), Bits(64)), rks: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  (l, r) = block
+  for i in 0..2:
+    (l, r) = (r, l xor F(r, rks[i]))
+  return (l, r)
+
+// Four-round Feistel network -> survives the 1r/2r CPA distinguishers
+fn feistel_4r(F, block: (Bits(64), Bits(64)), rks: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  (l, r) = block
+  for i in 0..4:
+    (l, r) = (r, l xor F(r, rks[i]))
+  return (l, r)
+
+test "the ciphers are at least correct":
+  ct = mystery_shift(Alpha26("HELLO"), 3)
+  assert(Alpha26.decode(ct) == "KHOOR")
+  assert(repeating_key_enc([0, 0, 0, 0], [1, 2]) == [1, 2, 1, 2])

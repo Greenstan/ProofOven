@@ -1,0 +1,88 @@
+// Example 02: Functions, Closures, Pipelines & Comprehensions
+//
+// Any `fn` is a first-class, directly runnable artifact: no `main`, no
+// protocol wrapper. This file builds a small toolkit of cipher helpers with
+// named functions, arrow closures, curried closures, the `|>` pipe,
+// comprehensions, recursion and higher-order functions.
+//
+// Try:
+//   oven test examples/02_functions_and_pipelines.oven
+//   oven eval examples/02_functions_and_pipelines.oven 'gcd(240, 46)'
+//   oven eval examples/02_functions_and_pipelines.oven 'rot13(Alpha26("HELLO"))'
+
+level L1
+import std.text.Alpha26
+import std.math.{mod_pow, mod_inv}
+
+// --- Named functions with typed signatures -------------------------------
+fn shift(c: Z_26, k: Z_26) -> Z_26:
+  (c + k) % 26
+
+fn caesar(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+  [ shift(c, k) | c in pt ]
+
+// --- General recursion with a termination measure ------------------------
+fn gcd(a: Nat, b: Nat) -> Nat decreases b:
+  if b == 0:
+    return a
+  else:
+    return gcd(b, a % b)
+
+// --- Loops and mutable locals ---------------------------------------------
+fn square_and_multiply(base: Nat, exp: Nat, m: Nat) -> Nat:
+  result = 1
+  b = base % m
+  e = exp
+  while e > 0:
+    if e % 2 == 1:
+      result = (result * b) % m
+    b = (b * b) % m
+    e = e / 2
+  return result
+
+// --- Arrow closures and currying ------------------------------------------
+make_caesar = (k) => (pt) => [ (c + k) % 26 | c in pt ]
+rot13 = make_caesar(13)
+
+// --- Higher-order: a generic Feistel network parameterised by F ----------
+fn feistel(rounds: Nat, F, l: Nat, r: Nat, keys: Nat[*]) -> (Nat, Nat):
+  for i in 0..rounds:
+    (l, r) = (r, l xor F(r, keys[i]))
+  return (l, r)
+
+fn feistel_inv(rounds: Nat, F, l: Nat, r: Nat, keys: Nat[*]) -> (Nat, Nat):
+  for i in 0..rounds:
+    j = rounds - 1 - i
+    (l, r) = (r xor F(l, keys[j]), l)
+  return (l, r)
+
+round_fn = (x, k) => ((x * 31) + k) % 65536
+
+// --- Pipelines ------------------------------------------------------------
+fn double(x: Int) -> Int: x * 2
+fn affine(x: Int, a: Int, b: Int) -> Int: x * a + b
+
+test "named functions and comprehensions":
+  ct = caesar(Alpha26("HELLO"), 3)
+  assert(Alpha26.decode(ct) == "KHOOR")
+
+test "recursion and loops agree with the stdlib":
+  assert(gcd(240, 46) == 2)
+  assert(square_and_multiply(5, 117, 19) == mod_pow(5, 117, 19))
+  assert((17 * mod_inv(17, 3120)) % 3120 == 1)
+
+test "curried closures":
+  assert(Alpha26.decode(rot13(rot13(Alpha26("ATTACK")))) == "ATTACK")
+
+test "higher-order Feistel network inverts":
+  keys = [11, 22, 33, 44]
+  (l, r) = feistel(4, round_fn, 1234, 5678, keys)
+  assert(feistel_inv(4, round_fn, l, r, keys) == (1234, 5678))
+
+test "dataflow pipes and collection helpers":
+  assert((5 |> double |> affine(3, 4)) == 34)
+  xs = [4, 1, 3, 2]
+  assert(sort(xs) == [1, 2, 3, 4])
+  assert(fold(xs, 0, (acc, x) => acc + x) == 10)
+  assert([ x * x | x in 0..10 if x % 2 == 0 ] == [0, 4, 16, 36, 64])
+  assert(map(xs, double) == [8, 2, 6, 4])

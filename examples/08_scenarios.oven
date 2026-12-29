@@ -1,0 +1,70 @@
+// Example 08: Reproducible Execution Scenarios (`scenario`)
+//
+// A `scenario` pins down one concrete run of a protocol: the party inputs
+// (exact values or seeded random draws), the stepping order and the
+// post-conditions to `expect:`. Scenarios drive `oven roast`, `oven sweep`
+// and `oven trace`, and a failed expectation makes `oven roast` exit non-zero.
+//
+// Try:
+//   oven roast examples/08_scenarios.oven --scenario schnorr_honest
+//   oven roast examples/08_scenarios.oven --scenario schnorr_random_impostor
+//   oven roast examples/08_scenarios.oven --scenario schnorr_random_impostor --seed os
+//   oven trace examples/08_scenarios.oven --scenario schnorr_honest --tui
+
+level L1
+import std.ec.Ristretto255
+import std.hash.SHA256
+import std.assump.DLOG
+
+protocol SchnorrID(G: PrimeOrderGroup(lambda))
+  assuming DLOG(G)
+  threat   malicious static (1-of-2, PPT)
+:
+  round 1:
+    P: r <-$ Z_q
+       A = g^r
+    P -> V: A
+
+  round 2:
+    V: c <-$ Z_q
+    V -> P: c
+
+  round 3:
+    P: z = r + c * sk
+    P -> V: z
+    V: verify g^z == A * pk^c else abort("bad_schnorr_response")
+       output true
+
+// 1. Honest run: exact inputs, explicit stepping, must not abort.
+scenario "schnorr_honest" for SchnorrID(G = Ristretto255) [seed = 0x5C40]:
+  inputs:
+    P.sk = 0x12345678
+    V.pk = Ristretto255.G * 0x12345678
+  step round 1
+  step round 2
+  step round 3
+  expect: no_abort
+
+// 2. Impostor: the prover's key is a fresh random scalar unrelated to the
+//    verifier's public key. `oven roast` shows V aborting with
+//    "bad_schnorr_response" in the Party Views table.
+scenario "schnorr_random_impostor" for SchnorrID(G = Ristretto255) [seed = 0xBAD]:
+  inputs:
+    P.sk <-$ Ristretto255.Scalar
+    V.pk =  Ristretto255.G * 0x12345678
+  for r in 1..=3:
+    step round r
+
+// 3. Inputs computed by an ordinary helper function (here: a key derived
+//    deterministically from a label).
+fn derive_sk(label: Str) -> Nat:
+  int("0x" || SHA256(label).to_hex()[0..16])
+
+scenario "schnorr_derived_key" for SchnorrID(G = Ristretto255) [seed = 0x01]:
+  inputs:
+    P.sk = derive_sk("alice")
+    V.pk = Ristretto255.G * derive_sk("alice")
+  step round 1
+  step round 2
+  step round 3
+  expect: no_abort

@@ -1,0 +1,57 @@
+// Example 19: Symbolic Privacy via Trace Equivalence (`diff(left, right)`)
+//
+// Some properties are not "the attacker can't learn x" but "the attacker
+// can't tell two worlds apart": unlinkability, anonymity, vote privacy.
+// Write a protocol once with bi-terms `diff(left, right)`: the Left world
+// uses `left`, the Right world uses `right`. `oven attack --pillar equiv`
+// explores both worlds in the Dolev-Yao model (with DH, XOR, encryption,
+// hash and signature equations) and reports either TRACE EQUIVALENT or a
+// re-executed distinguishing witness.
+//
+// The question: can a reader tell whether it met the SAME tag twice
+// (Left: id1, id1) or TWO DIFFERENT tags (Right: id1, id2)?
+//
+//   Linkable_Tag   - answers senc(id, k): deterministic, so equal ids give
+//                    equal ciphertexts -> distinguishable (exit 5)
+//   Unlinkable_Tag - answers senc((id, n_reader, n_tag), k) with fresh
+//                    nonces and per-tag keys -> equivalent
+//
+// Try:
+//   oven attack examples/19_symbolic_privacy_equivalence.oven --pillar equiv
+//   (delete Linkable_Tag and re-run to see TRACE EQUIVALENT / exit 0)
+//
+// Note: equivalence checking runs under `oven attack --pillar equiv` only;
+// `oven bake` does not include it today.
+
+level L1
+
+protocol Linkable_Tag:
+  round 1:
+    Reader:
+      n_reader <-$ Z_q
+    Reader -> Tag: n_reader
+
+    Tag:
+      id1 <-$ Z_q
+      id2 <-$ Z_q
+      k   <-$ Z_q
+      ct1 = senc(id1, k)
+      ct2 = senc(diff(id1, id2), k)
+    Tag -> Reader: (ct1, ct2)
+
+protocol Unlinkable_Tag:
+  round 1:
+    Reader:
+      n_reader <-$ Z_q
+    Reader -> Tag: n_reader
+
+    Tag:
+      id1 <-$ Z_q
+      id2 <-$ Z_q
+      k1 <-$ Z_q
+      k2 <-$ Z_q
+      n_tag1 <-$ Z_q
+      n_tag2 <-$ Z_q
+      ct1 = senc((id1, n_reader, n_tag1), k1)
+      ct2 = senc((diff(id1, id2), n_reader, n_tag2), diff(k1, k2))
+    Tag -> Reader: (n_tag1, ct1, n_tag2, ct2)

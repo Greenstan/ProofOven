@@ -1,0 +1,81 @@
+// Example 13: IND-CPA for PRF-Based Encryption as an L2 Proof Outline
+//
+// Enc(k, m) = (r, F(k, r) xor m) with a fresh random nonce r.
+//
+// The proof has three hops:
+//   1. Real  -> H1  : replace F(k, .) by a random function (verified PRF reduction)
+//   2. H1    -> H2  : nonces never collide over q queries (birthday bad event)
+//   3. H2    -> Ideal: a fresh uniform pad hides m perfectly (one-time pad)
+//
+// Proofs are progressive. At `level L2` you may leave steps whose tactic has
+// no mechanically checked soundness lemma yet (here `bad_event`, `stat_tvd`,
+// hinted `egg`); the bake verdict is then `◐ PAR-BAKED` and lists exactly which
+// steps are still open. Hop 1 is fully checked because `Red_PRF_CPA` is a
+// declared `reduction` whose endpoints the prover verifies.
+//
+// Expected: `◐ PAR-BAKED`: hop 1 `✓ verified`, hops 2-3 `◐ admitted`, and
+// 65 provable bits (birthday term 2^64 / 2^129) against the 64-bit target.
+// Raise `q` to 2^40 in `refine` and the verdict drops to `⚠ BURNT (WEAK)`
+// (49 bits): the nonce space is too small for that many encryptions.
+//
+// Try:
+//   oven bake examples/13_ind_cpa_prf_outline.oven
+//   oven bake examples/13_ind_cpa_prf_outline.oven --level L3   // shows what blocks L3
+
+level L2
+import std.assump.PRF
+import std.crypto.AES_GCM
+
+module PRF_IND_CPA(secparam lambda = 128):
+
+  game Real_PRF_CPA:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    y = F(k, r)
+    c = y xor m
+    return (r, c)
+
+  game H_RandomFn:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    c = y xor m
+    return (r, c)
+
+  game H_NoNonceColl:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    c = y xor m
+    return (r, c)
+
+  game Ideal_PRF_CPA:
+    r <-$ Bits(lambda)
+    c <-$ Bits(lambda)
+    return (r, c)
+
+  // The PRF adversary gets oracle access f (either F(k, .) or a random function).
+  reduction Red_PRF_CPA(f) for PRF:
+    r <-$ Bits(lambda)
+    y = f(r)
+    c = y xor m
+    return (r, c)
+
+  lemma nonce_collision_bound(q: Nat)
+    bound: Pr[NonceCollision(q)] <= q^2 / 2^(lambda + 1)
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem prf_ind_cpa
+    assuming PRF
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_PRF_CPA ~=_c Ideal_PRF_CPA
+    bound:   Adv(PRF) + q^2 / 2^(lambda + 1)
+  proof:
+    Real_PRF_CPA
+      ~> H_RandomFn    by reduce PRF using Red_PRF_CPA                          | loss: Adv(PRF)
+      ~> H_NoNonceColl by bad_event(bad_nonce_coll) using nonce_collision_bound | loss: q^2 / 2^(lambda + 1)
+      ~> Ideal_PRF_CPA by egg (otp_perfect)                                     | loss: 0
+
+  refine prf_ind_cpa:
+    profile: lambda = 128, q = 2^32, metric = br-fixed
+    target:  classical 64 bits
+    params:  cipher = AES-128
