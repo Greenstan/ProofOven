@@ -107,14 +107,32 @@ security verdict or evidence class.
    - Are malformed/oversized/injected outputs handled safely in terminal,
      JSON, SARIF, LaTeX, and Lean emission paths?
 
-8. **Integration and compatibility**
+8. **Interoperability, model extraction, and migration**
+   - Does the Python/Sage front end call the same workbench/replay engine, or
+     can it bypass evidence classes and receipt binding?
+   - Do model-extraction/import adapters detect mismatches or silently change
+     target semantics? Is the extracted model digest-bound and round-trip
+     tested against source behavior?
+   - Are solver/backend adapters version-pinned and fail-closed on
+     unavailable/timeout/unknown statuses? Are model/witness/proof outputs
+     independently checked?
+   - Does protocol export/import use strict status mapping (never unknown/
+     timeout -> PROVED) and are back-translated attack traces replayed on the
+     `.oven` target?
+   - Are test-vector/implementation hooks (Wycheproof, ACVP/CAVP, KATs, RNG
+     screens) reported as diagnostics rather than proof?
+   - Is ProofOven still the primary path in docs/CLI/exit metrics, or does
+     interop require external tools for core workflows? Are migration recipes
+     and native-parity benchmarks accurate?
+
+9. **Integration and compatibility**
    - Do legacy `detector` / `attack_model` / `--plugin` paths still behave?
    - Do spec 16 and 18 manifests and the existing correctness/examples suites
      retain expected results? Any unreviewed verdict changes?
    - Are docs, CLI help, diagnostics registry, JSON/SARIF, and actual runtime
      behaviour in parity? Are horizon receipts complete?
 
-9. **Plan fidelity and scope**
+10. **Plan fidelity and scope**
    - What plan items are claimed complete but not actually implemented or
      tested?
    - Are non-goals kept (no proof-side claims, no side-channel promises, no

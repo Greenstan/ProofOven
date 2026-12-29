@@ -150,7 +150,35 @@ Attempt boring bypasses first; clever ones are optional.
 - Check `--no-lean`, `--strict`, `--seed`, `--format json`, `--format sarif`,
   exit codes, and `oven bake` verdict interactions in combinations.
 
-### 9. Language and process attempts
+### 9. Interoperability, extraction, and migration
+
+- Attack the Python/Sage front end: bypass `oven` evidence/replay, inject code
+  into generated `.oven` suites, spoof result classes, leak secrets through
+  notebook/error output, break package version/digest binding, offline use.
+- Attack model extraction/import: feed malformed or adversarial C/Rust/Sage
+  source; make extractor omit operations, alter bit widths/endianness/moduli,
+  ignore S-boxes/rounds, mis-handle aliasing, or produce a digest for a
+  different model. Verify extracted model == source on concrete/differential
+  tests; wrong extraction must be rejected, not `verified`.
+- Attack solver adapters: fake solver binary/version string, malicious stdout,
+  solver status confusion (UNKNOWN/timeout/UNSAT), option injection, version
+  drift, certificate tampering, model that does not satisfy the original
+  constraints.
+- Attack export/import and trace back-translation: spoof Tamarin/ProVerif
+  trace, map "cannot be proved"/incomplete/timeout to productive result, export
+  model that hides assumptions, re-import wrong model digest, bypass native
+  replay of back-translated traces.
+- Attack test-vector hooks: oversized/malformed Wycheproof/ACVP/KAT files,
+  path traversal, accepting skipped vectors, treating RNG statistical screens
+  as security proof, suppressing failures.
+- Attack artifact bundles/determinism: tamper with lockfile/version metadata,
+  stale cache reuse, bundle claiming target digest not actually bundled,
+  network fallback, non-reproducible seed behavior.
+- Check adoption claims: documentation or examples that still require external
+  installs for core native workflows, or that present an external tool as the
+  primary path; verify migration examples and native-parity benchmarks.
+
+### 10. Language and process attempts
 
 - Use comments/strings/unicode in `.oven` to confuse script parsing.
 - Try to make a script call proof-only constructs, `verify`, `abort`, `return`

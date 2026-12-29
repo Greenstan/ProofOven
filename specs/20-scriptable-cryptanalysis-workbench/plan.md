@@ -36,10 +36,16 @@ Success means an analyst can:
    their claims;
 5. see every finding classified honestly and every `BURNT` witness
    independently replayed;
-6. write new attacks without modifying Rust code or the core prover.
+6. write new attacks without modifying Rust code or the core prover;
+7. use interop (Python/Sage front ends, solver backends, model extraction,
+   protocol-tool export/import) to move existing work into ProofOven without
+   friction, while ProofOven remains the primary authoring, evidence, and
+   replay environment.
 
 Explicit non-goal: an autonomous human-level cryptanalyst. Scripts are written
-by humans (or AI research assistants) and checked mechanically.
+by humans (or AI research assistants) and checked mechanically. Interop is a
+migration and specialist-tool bridge, not a substitute for ProofOven's native
+workflow.
 
 ---
 
@@ -87,9 +93,17 @@ replay machinery in the kernel.
    `W_*`, never `NO WITNESS` or `BURNED` by accident.
 7. **Human-in-the-loop.** Scripts are exploratory and extensible; they are not
    a proof of security when they find nothing.
-8. **Portable to how cryptanalysts work.** Native `.oven` scripts for tight
-   integration; a stable external protocol for Python/Sage/Magma/SAT/MILP
-   tools. External results are untrusted until verified.
+8. **ProofOven is the primary authoring environment.** Interop exists to lower
+   migration friction and to connect specialized solvers/libraries, not to make
+   ProofOven a thin wrapper around other tools. The canonical workflow is a
+   target `.oven` file plus an `.oven` attack suite run through `oven attack`;
+   Python/Sage/other tools are optional front ends or backends behind the same
+   workbench, evidence model, and replay verifier.
+9. **Portable to how cryptanalysts work.** Native `.oven` scripts are the
+   canonical form; a Python/Sage package, a stable external protocol, and
+   import/export adapters let analysts keep their preferred math tools without
+   giving up ProofOven's provenance and replay guarantees. External results are
+   untrusted until verified.
 
 ---
 
@@ -351,6 +365,131 @@ and are recorded in the receipt. Attack suites cannot include proof
 certificates, alter target theorem statements, or override proof-checker
 settings.
 
+### 4.9 Ecosystem adapters and analyzer ergonomics
+
+These are the additions that remove the most friction for working
+cryptanalysts. They feed the ProofOven workbench; they do not replace it.
+
+**Python/Sage front end (native-first wrapper)**
+
+- A pip-installable Python package that loads a `.oven` target and invokes
+  ProofOven's attack suite/run engine through the same host protocol.
+- Jupyter/REPL helpers that expose target objects, suite declarations, domain
+  sweeps, oracles, and result tables/plots. The canonical artifact remains an
+  `.oven` attack suite; Python may generate or call it.
+- A documented path from a Python/Sage experiment to a saved `.oven` attack
+  suite (`oven` remains the runner, evidence producer, and receipt).
+- Sage helpers for common math: finite fields, groups, polynomials, matrices,
+  LLL/BKZ via fplll/fpylll, S-box utilities, bitset/bit-slice ops.
+- Reference: SageMath, `cry` (`hellman/cry`) SBox2-style tooling; do not
+  vendor GPL code or make Sage a runtime dependency of core ProofOven.
+
+**Model extraction and import adapters**
+
+- Import from `.oven`, Python/Sage functions, C/Rust source (LLVM/bitcode where
+  practical), and target JSON into the common cipher/protocol IR.
+- Start with extraction patterns proven by BONC (implementation-oriented
+  model extraction for SAT/MILP differential, linear, division-property work),
+  CLAASP (symmetric primitives; MILP/SAT/CP/SMT model generation; S-boxes),
+  CryptoSMT, sbox-milp, and Cryptol/SAW/CBMC/Kani for implementation models.
+- Import adapter output is always a checked model with a digest and a
+  provenance report; extractor mistakes must not silently change the target
+  semantics. Round-trip tests compare extracted models to the source behavior.
+- An `oven import`/scaffold flow (`oven import <source> --to suite.oven` or
+  equivalent, final name in Phase 0 design) should emit a compilable starter
+  `.oven` target/suite rather than locking the analyst into an external file.
+
+**Solver/backend adapter layer**
+
+- Solver-neutral interface with adapters and pinned versions for SMT (Z3,
+  cvc5, Bitwuzla/Boolector, STP), SAT (CaDiCaL, Kissat, CryptoMiniSat), MILP
+  (Gurobi, SCIP, HiGHS, OR-Tools), lattice reduction (fplll/fpylll, NTL), and
+  estimators (lattice-estimator).
+- Return structured models/witnesses/certificates (trail, assignment, DRAT/
+  LRAT, SMT proof) with proof checking where available; never accept solver
+  stdout strings as evidence.
+- Cache results by target/model/solver/options digest; expose per-adapter
+  timeouts, exact versions, and reproducible seeds.
+- External solver tooling is optional; native pure-Rust SAT/MILP paths stay
+  first-class and benchmarked against backends.
+
+**Cryptanalysis primitive library**
+
+- S-box/Boolean analysis: DDT, LAT, BCT, differential/linear uniformity,
+  algebraic degree, ANF, component/linearity/divisibility, equivalence.
+- Trail/model primitives: differential, linear, differential-linear, impossible
+  differential, boomerang, division property, integral, zero-correlation,
+  meet-in-the-middle, algebraic; model builders to SAT/SMT/MILP.
+- Word/bit-vector operations for ARX and SPN structures, round/word slicing,
+  endianness, key-schedule extraction, partial-decryption/filter helpers for
+  key-recovery scripts.
+- Literatures/tools to draw from: Biham-Shamir, Matsui, Knudsen, Wagner, Todo;
+  Mouha et al. MILP trail search; BONC; CLAASP; CryptoSMT; `cry`.
+
+**Protocol and proof-tool interop**
+
+- Follow one-model-many-tools principles like SAPIC+ (one specification, sound
+  translations to Tamarin/ProVerif/DeepSec) and add adapters for EasyCrypt,
+  CryptoVerif, ProVerif, Tamarin, DeepSec, Squirrel, and SSProve where their
+  fragments apply.
+- Import/export protocol models and proof obligations with model digest,
+  translator version, and status mapping (never silently map unknown/timeout
+  to PROVED).
+- Back-translate attack traces (Tamarin/ProVerif/DeepSec) into ProofOven
+  execution transcripts and replay them on the actual `.oven` target before
+  reporting `BURNT`.
+- Preserve Spec 17's rules: external tools are separate processes, licences
+  respected (no GPL vendoring/linking), statuses mapped strictly.
+
+**Implementation and test-vector hooks**
+
+- Optional adapters/harnesses for Cryptol+SAW, F*/HACL*, Jasmin, Vale, Kani,
+  CBMC, ctgrind/FaCT/Binsec/dudect-style checks; these are out of scope to
+  implement in this spec but must be reachable through the external protocol.
+- Test-vector import/run hooks for Project Wycheproof, NIST ACVP/CAVP, and KAT
+  suites (RFC/FIPS), with per-vector provenance and pass/fail reports.
+- RNG screening hooks for NIST SP 800-22, TestU01, PractRand, Dieharder are
+  diagnostic only; never evidence of cryptographic security.
+
+**Exchange, reproducibility, and human workflow**
+
+- Versioned JSON schemas for target models, attack suites, parameter domains,
+  traces, witnesses, and result bundles; export to Sage, SMT-LIB, CNF/DIMACS,
+  LP/MPS, and LaTeX where applicable.
+- Reproducible artifact bundles: target/script/model digests, solver/tool
+  versions, seed policy, budgets, container/lockfile/environment manifest, and
+  witness transcript. Offline default; pinned images/Nix/containers for CI.
+- Interactive UX: trace/proof-state explorer, counterexample minimizer, trail
+  heatmaps/graphs, attack tree, budget dashboard, workspace symbol browser,
+  cached runs, parallel/distributed sweeps.
+- Documentation corpus: literature-linked worked examples (nonce reuse, CCA
+  malleability, differential/linear trail search, lattice HNP, protocol
+  replay), migration recipes from Python/Sage notebooks, and benchmark
+  scripts. Every example must run in CI and state its expected result class.
+
+### 4.10 Adoption and migration: ProofOven as the main tool
+
+Interop must have a migration path, not become a permanent detour:
+
+- **Canonical workflow first:** `oven check`, `oven attack target.oven with
+  attacksuite.oven`, and `oven bake` are the primary documented path. Python/
+  Sage and external tools are introduced as optional accelerators, not the
+  main interface.
+- **Import and scaffold:** convert existing scripts/models/targets into native
+  `.oven` target/suite files, preserving the original as an external backend
+  until parity is reached.
+- **Rewrite path:** provide native equivalents for high-value external
+  workflows (nonce/IV heuristics, differential trail model, lattice/HNP helper)
+  with side-by-side examples and benchmarks.
+- **Single evidence pipeline:** regardless of authoring front end, every
+  finding runs through ProofOven's evidence classes, replay kernel, horizon
+  receipt, and JSON/SARIF output. External tools never bypass the receipt.
+- **Migration metrics:** track, for each documentation example, whether it can
+  be authored and completed 100% natively in `.oven` without external tool
+  installs; drive that ratio up while keeping interop for specialist work.
+- **No lock-out:** users may always call external tools and export models, but
+  core workflows must not require them.
+
 ---
 
 ## 5. Work plan and waves
@@ -519,12 +658,44 @@ ciphers are not falsely `BURNT`, and solver proofs are checked independently.
 Acceptance: external fixtures behave; no external output can directly produce
 `BURNT`; digests and tool versions appear in JSON/receipts.
 
+### Phase 6B -- Ecosystem adapters, import/migration, and ergonomics
+
+- Ship a pip-installable Python package and Jupyter/REPL helpers that call
+  the workbench host protocol and emit/reuse `.oven` attack suites. Add Sage
+  helper bindings for groups, finite fields, S-boxes, LLL/BKZ/fpylll,
+  lattice-estimator-compatible parameter records.
+- Implement solver-neutral adapter interfaces and pinned-version backends
+  (SMT, SAT, MILP, lattice, estimators), with structured model/witness/proof
+  extraction and certificate checking; keep pure-Rust native paths primary.
+- Add model extraction/import skeleton for implementation code and existing
+  models (BONC-style extraction patterns, CLAASP/CryptoSMT/sbox-milp model
+  interchange, C/Rust/LLVM via external tools, `.oven` target import). Emit a
+  checked model + digest + provenance report; include an `oven import`
+  scaffold that produces a compilable `.oven` target/suite.
+- Add export adapters: Sage, SMT-LIB, CNF/DIMACS, LP/MPS, LaTeX; protocol model
+  export/import to reference tools where fragments apply; attack-trace
+  back-translation and native replay.
+- Add test-vector/implementation hooks (Wycheproof, NIST ACVP/CAVP, KATs,
+  optional Kani/CBMC/SAW/Jasmin/etc. adapters through the external protocol).
+- Add reproducible artifact bundle format, pinned-environment/CI recipe,
+  run caching, parallel sweep runner, and migration recipes/benchmarks.
+- Document the adoption ladder: journal/notebook import -> hybrid external
+  backend -> native `.oven` suite, with side-by-side worked examples.
+
+Acceptance: interop fixtures (`i*`) pass; Python package/Sage example works
+offline; imported models match source behavior on a test corpus and extraction
+mismatches are rejected; no external export path bypasses evidence/replay;
+the documented native `.oven` path covers the reference workflows without
+requiring external installs, except explicitly optional solver/literature
+integrations.
+
 ### Phase 7 -- CLI, bake, diagnostics, docs, and compatibility
 
 - Wire commands/flags and JSON/SARIF surfaces; horizon receipt updates.
 - Update `docs/guide/06-cryptanalysis-and-bench.md`, CLI help, diagnostics
   registry, and a new "Writing cryptanalysis scripts" guide page with worked
-  examples.
+  examples plus a "Migrating from Python/Sage/other tools" page and migration
+  recipes for the high-value workflows.
 - Keep legacy `detector` / `attack_model` / `--plugin` working with deprecation
   notes where replaced.
 - Ensure `oven bake` interaction rules (section 4.7) and verdict aggregation
@@ -579,43 +750,59 @@ notes):
    - CryptoVerif: computational game sequences, DDH/library support, online
      demo vs local tool, resource limits.
    - SSProve / CertiCrypt / F* crypto frameworks as design references.
+   - Squirrel (computational-model protocol proof assistant), SSProve
+     (state-separating proofs in Rocq/Coq).
    - Questions: how do they model games, adversary oracles, bounds,
      soundness, and proof-checking independence? What is their trusted base?
 
 2. **Symbolic protocol verification**
-   - ProVerif (Horn clauses), Tamarin (MSR), Verifpal, DeepSec/SAPIC if
-     relevant.
+   - ProVerif (Horn clauses), Tamarin (MSR), Verifpal, DeepSec, SAPIC+.
+   - One-model-many-tools design (SAPIC+ translations to Tamarin/ProVerif/
+     DeepSec), attack-trace formats, and translator soundness arguments.
    - What do they assume (Dolev-Yao, perfect crypto), what properties can be
      stated, how are attack traces represented/replayed, and how can scripts
      author custom equational theories/properties?
 
 3. **Automated symmetric cryptanalysis and solver tooling**
    - Biham-Shamir differential cryptanalysis; Matsui linear; Wagner boomerang;
-     Knudsen impossible differentials; Todo division property.
+     Knudsen impossible differentials; Todo division property; automated
+     differential-linear trail search literature.
    - MILP-based trail search literature (e.g. Mouha et al. 2011 and follow-ups)
      and SAT/SMT-based search.
-   - CryptoSMT and CLAASP (tools/libraries; CLAASP browser interface) as
-     design references for scriptable cipher analysis and solver backends.
-   - Questions: model extraction from cipher code, weight/probability
-     semantics, proof certificates (LRAT/SMT), witness replay, scalability.
+   - CryptoSMT, CLAASP (Sage-based library and browser interface), sbox-milp
+     (Mouha tools), BONC (implementation-oriented extraction of SAT/MILP/CP
+     models for differential/linear/division-property analysis), CrypTool
+     differential visualization as a usability reference.
+   - Questions: model extraction from implementation code, weight/probability
+     semantics, proof certificates (LRAT/SMT), witness replay, scalability,
+     handling of ARX/SPN/Feistel/stream ciphers.
 
 4. **Verified/constant-time implementation and side-channel tools**
-   - Cryptol + SAW, F*, HACL*, Jasmin, Vale, ctgrind, FaCT, Binsec, KLEE.
+   - Cryptol + SAW, F*, HACL*, Jasmin, Vale, Kani, CBMC, ctgrind, FaCT,
+     Binsec, KLEE, dudect, leakage contracts.
    - What is out of scope for spec 20 (no side-channel verification in this
      spec; scripts may call constant-time checkers via external protocol only
      as future work).
 
 5. **Cryptanalysis workbench / attack-description languages and DSLs**
    - Existing attack-script frameworks, model checkers, puzzle/CTF solvers,
-     SageMathCell workflow, SMT/lattice APIs; what makes an attack DSL usable
-     for cryptographers vs a toy plugin format.
+     SageMath, `cry` (SageMath/Python S-box toolkit), SageCell/Jupyter
+     workflows, SMT/lattice APIs; what makes an attack DSL usable for
+     cryptographers vs a toy plugin format.
+   - Python/Sage package design, notebook integration, data exchange, and
+     migration from notebooks to reproducible scripts.
 
-6. **Standards, test vectors, and metrics**
-   - NIST SP 800-22? (only if randomness testing is in scope; do not promise
-     statistical tests as security proof), Wycheproof/NIST KAT vectors for
-     regression, RFC/FIPS references used by existing stdlib.
+6. **Misuse analysis, standards, test vectors, and metrics**
+   - Cryptographic API misuse static analysis as prior art for dataflow
+     heuristics: CryptoGuard, CogniCrypt/CrySL rules; what transfers to
+     nonce/IV/key/policy analysis.
+   - Project Wycheproof, NIST ACVP/CAVP, FIPS/RFC KAT vectors for regression
+     and implementation edge cases.
+   - Randomness screening tools: NIST SP 800-22, TestU01, PractRand,
+     Dieharder (diagnostic only; never a security proof), NIST SP 800-90B
+     where applicable.
    - Evaluation methodology for false positives/negatives, advantage
-     measurement, replay determinism.
+     measurement, replay determinism, and migration/usability benchmarks.
 
 The literature review must end with a design-decisions table: adopt / avoid /
 defer, with reasons tied to ProofOven's trust boundary.
@@ -638,6 +825,7 @@ exits non-zero while any required row fails.
 | `p*` | Attack suites and value ranges | `oven attack target.oven with suite.oven`; qualified selector resolution (scheme param, protocol round/input, sample site); finite set, range, slice, distribution, boundary set; exhaustive vs sampled; Cartesian and coupled cases; success profile; out-of-domain probe cannot `BURNT`; unknown/ambiguous/derived selector errors; budget overflow inconclusive; suite digest + provenance in JSON/receipt; CLI `--param` override recorded |
 | `s*` | Solver/search scripts | toy SPN differential trails; AES-like active S-box bound + LRAT; linear trail; impossible differential; boomerang/division sample; invalid trail rejected; timeout = `INCONCLUSIVE` |
 | `x*` | External protocol | Sage/Python script success, fake success, bad JSON, crash, timeout, large output, path traversal, env/network attempt, missing tool version |
+| `i*` | Interop, extraction, migration | Python package round-trip; Sage helper/notebook-generated suite; solver adapter model/witness/proof extraction; BONC/CLAASP-style model import with checked digest; wrong extractor rejected; `oven import` scaffold compiles and matches source; export Sage/SMT-LIB/CNF/LP/LaTeX round-trip; protocol model export status mapping; attack-trace back-translation replayed; Wycheproof/ACVP/KAT hook; offline pinned artifact bundle; native `.oven` examples need no optional external install |
 | `t*` | Trust boundary / replay kernel | script emits `BURNT`/advantage/witness with no replay; script reports fake advantage; target digest changes between claim and replay (TOCTOU); replay on fresh random inputs fails; fixed-probe special-casing; oracle leak; budget tampering; duplicate script/registry shadowing |
 | `m*` | Metamorphic / invariance | rename variables/functions/schemes, alias wrappers, reorder independent statements, add comments/whitespace/dead code: results unchanged in class (never promoted/demoted)? For dynamic probes results should remain same evidence class except where semantics truly change |
 | `r*` | Regression corpus | existing `tests/`, `examples/`, correctness suite (69/69 baseline), spec 16 and 18 manifests: no unintended verdict changes; explicit reviewed diffs where intended |
@@ -721,6 +909,14 @@ reopen the affected wave, and wait for approval.
   cache poisoning.
 - **Compatibility:** old `detector`/`attack_model`/`--plugin` users broken;
   prior spec 16/18 fixtures silently changed; example regressions.
+- **Interop and extraction:** Python/Sage front end bypassing evidence/replay;
+  extractor silently changing widths/rounds/endianness/moduli/semantics;
+  solver status/version spoofing; fake proof certificates; malicious model
+  import; trace back-translation spoofing; test-vector/RNG hook misuse;
+  artifact bundle/cache/lockfile tampering; optional dependency becoming
+  mandatory for core workflows.
+- **Adoption drift:** docs/examples making an external tool the primary path;
+  migration recipes or native-parity claims not reproducible.
 
 ### 8.4 Prompts
 
@@ -754,7 +950,23 @@ specs/20-scriptable-cryptanalysis-workbench/
   tools/
     run_fixtures.py
     py_runner.py
+  migration/          (migration recipes, benchmarks, adoption ladder)
 ```
+
+Interop deliverables outside the spec folder (final names in Phase 0 design):
+
+```
+python/              (pip-installable proofoven package, Jupyter helpers)
+adapters/            (solver, extraction, protocol, test-vector adapters)
+```
+
+v1 adapter/reference targets (names verified in Phase 0 literature review):
+Python/Sage package; Z3/cvc5/Bitwuzla/STP; CaDiCaL/Kissat/CryptoMiniSat;
+Gurobi/SCIP/HiGHS/OR-Tools; fplll/fpylll, lattice-estimator; CLAASP/CryptoSMT/
+sbox-milp/BONC-style model interchange; EasyCrypt/CryptoVerif/ProVerif/Tamarin/
+DeepSec/Squirrel/SSProve; Cryptol+SAW/Kani/CBMC/Jasmin/F*/HACL*; Wycheproof,
+NIST ACVP/CAVP, SP 800-22/TestU01/PractRand/Dieharder hooks. Optional adapters
+must not be required for the core native workflow.
 
 Proposed code areas (final crate/module names decided in Phase 0 design):
 
@@ -764,11 +976,17 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
   execution.
 - `proofoven-ir/src/query/` (or SDK facade) -- IR/dataflow queries.
 - `proofoven-eval` -- oracle harness and fresh-instance replay hooks.
-- `proofoven-cli` -- `oven check/attack/bake` integration, JSON/SARIF, receipts.
+- `proofoven-cli` -- `oven check/attack/bake` integration, imports/exports,
+  JSON/SARIF, receipts.
 - `std.cryptanalysis` (`.oven` SDK bindings) -- script-visible host services,
   only if the design keeps runtime semantics sound.
+- `proofoven-cryptanalysis/src/adapters/` -- solver, protocol, test-vector, and
+  extraction adapter interfaces.
+- `python/` (pip-installable Python package + Jupyter/Sage helpers) and
+  `adapters/` (optional external adapter scripts/binaries) -- thin front ends
+  that call the canonical `.oven` workbench.
 - `docs/guide/06-cryptanalysis-and-bench.md`, CLI help, diagnostics registry,
-  new guide page.
+  new guide page, migration guide, and literature-linked example corpus.
 
 ---
 
@@ -795,10 +1013,17 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
    their expected results (or every changed verdict is reviewed and recorded).
 8. Full docs and CLI/JSON/SARIF/error-message consistency pass the parity
    checks; no undocumented script surface.
-9. Red-team findings at G-20-C and G-20-D are resolved or explicitly accepted
+9. Interop/migration acceptance: a Python/Sage package can load a `.oven`
+   target and invoke the canonical `.oven` suite workflow; at least one solver
+   adapter and one model-import adapter produce checked models with digests;
+   protocol export/import and trace back-translation fixtures pass; Wycheproof/
+   ACVP/KAT hook works offline; reference workflows complete natively in
+   `.oven` without mandatory external installs.
+10. Red-team findings at G-20-C and G-20-D are resolved or explicitly accepted
    as limitations with fixtures; audit reports are committed.
-10. Final report states exactly what is experimental, what is verified, what is
-   out of scope, and how to reproduce every acceptance number.
+11. Final report states exactly what is experimental, what is verified, what is
+   out of scope, how many reference workflows are native-only, and how to
+   reproduce every acceptance number.
 
 ---
 
@@ -815,10 +1040,16 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
   physical attacks in this spec. (The SDK leaves room for external constant-time
   tools later.)
 - Replacing EasyCrypt/CryptoVerif/Tamarin/ProVerif with native engines; spec 17
-  governs reference-tool integration.
+  governs reference-tool integration, and spec 20 adds adapters around the
+  proofoven workbench rather than making any external tool the primary UI.
 - Linking or vendoring GPL tools; external tools are separate processes.
 - Network-backed services in the default flow; default runs are offline and
   reproducible.
+- Implementing full implementation-verification or side-channel toolchains in
+  this spec; adapters/hooks only, with external tools invoked separately.
+- Requiring Sage, Python, Gurobi, GPL tools, or any optional backend for the
+  core native `.oven` workflow (heuristic scripts, dynamic attacks, suite
+  ranges, differential trail basics, replay).
 
 ---
 
@@ -834,7 +1065,11 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 | Existing spec 16/18 work conflicts | Explicit ownership boundaries; reuse freshness/IR APIs; CI runs all three manifests |
 | Bound variables change target semantics or accept out-of-domain assignments as `BURNT` | Resolved selectors + type/domain admission checks; provenance and assignment in replay; out-of-domain probes are warnings; suites cannot alter target claims |
 | Parameter sweeps turn into cherry-picked or silently truncated examples | Report domain cardinality, exhaustive vs sampled mode, coverage and full success profile; explicit over-budget errors/inconclusive |
-| Scope explosion | Waves gated; Phase 0 design approves minimum viable surface (three script kinds, suite/range syntax, one reference each) before extensions |
+| Interop turns ProofOven into a thin wrapper and users never migrate | Native `.oven` workflow is canonical in docs/CLI; migration recipes and native-parity benchmarks; interop adapters optional; exit metrics track native-only reference workflows |
+| Model extraction/translation silently changes target semantics | Checked models with digest + provenance; round-trip/differential tests against source; reject unverified extractor output; native replay of witnesses |
+| External tool versions/availability break reproducibility | Pinned versions, artifact bundle/environment manifest, offline mode, explicit `ENGINE-UNAVAILABLE`/inconclusive classes, native fallbacks for core workflows |
+| Scope explosion | Waves gated; Phase 0 design approves minimum viable surface (three script kinds, suite/range syntax, one reference each, one solver + one import adapter) before extensions |
+| Usability/UX neglect limits adoption | Usability fixtures/workflows, Jupyter/Sage helpers, migration docs, TUI/trace explorer milestones, usability review at gates |
 | Performance/DoS | Declared budgets, timeouts, limits, fuzz tests, no uncontrolled external downloads |
 
 ---
@@ -844,6 +1079,8 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 Phase 0 (1-2 weeks) -> Phase 1 (1 week) -> Phase 2 (1-2 weeks) ->
 Phase 3 (2 weeks) -> Phase 4 (2-3 weeks) -> Phase 4B (1-2 weeks) ->
 Phase 5 (2-4 weeks, solver work split by family) -> Phase 6 (1-2 weeks) ->
-Phase 7 (1 week) -> Phase 8 (1-2 weeks) -> Phase 9 (1 week). Phase 5 can
-overlap with Phases 6-7 after the evidence model is stable. These are
-planning estimates only; each gate re-estimates from measured fixtures.
+Phase 6B (2-4 weeks for core adapters + migration; optional adapters
+incremental) -> Phase 7 (1 week) -> Phase 8 (1-2 weeks) -> Phase 9 (1
+week). Phase 5 can overlap with Phases 6-7 after the evidence model is stable.
+These are planning estimates only; each gate re-estimates from measured
+fixtures.
