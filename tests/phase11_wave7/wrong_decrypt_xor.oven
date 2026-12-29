@@ -1,0 +1,13 @@
+// Spec 13 Step 7 (Wave 7): wrong decrypt mutant (XOR scheme flipped by 1) must be rejected at L3.
+level L3
+
+scheme BadXorOtp is SymEnc:
+  fn keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+
+  fn encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]:
+    return bytes([ pt[i] xor key[i] | i in 0..|pt| ])
+
+  fn decrypt(ct: Byte[16], key: Byte[16]) -> Byte[16]:
+    return bytes([ (ct[i] xor key[i]) xor 1 | i in 0..|ct| ])

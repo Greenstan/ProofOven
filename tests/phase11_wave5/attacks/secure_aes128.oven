@@ -1,0 +1,14 @@
+// Wave 5 / Phase 11 Step 4 regression: real AES-128 with Byte[16] key -> no witness.
+level L1
+
+module RealAES128:
+  scheme AES128Scheme is SymEnc:
+    fn keygen() -> Byte[16]:
+      k <-$ uniform(Byte[16])
+      return k
+
+    fn encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]:
+      return AES128.encrypt(pt, key)
+
+    fn decrypt(ct: Byte[16], key: Byte[16]) -> Byte[16]:
+      return AES128.decrypt(ct, key)

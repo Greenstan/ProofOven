@@ -5,6 +5,7 @@ pub mod certcheck_bridge;
 pub mod certcheck_v2_bridge;
 pub mod certcheck_v3_bridge;
 pub mod certcheck_v3_slices234;
+pub mod correct_v3;
 pub mod crypto_expr;
 pub mod emit;
 pub mod runner;
@@ -28,6 +29,10 @@ pub use certcheck_v3_slices234::{
     certify_v3_sim_with_lean, synthesize_any_v3_for_theorem, synthesize_v3_hybrid_for_theorem,
     synthesize_v3_mac_for_theorem, synthesize_v3_sim_for_theorem, theorem_targets_v3, V3AnyCert,
     V3AnySynthesisOutcome,
+};
+pub use correct_v3::{
+    certify_correct_v3_with_lean, synthesize_correct_v3_for_ir, synthesize_correct_v3_for_scheme,
+    CorrectV3Outcome, LeanCorrectV3Result,
 };
 
 use proofoven_ir::TypedIr;

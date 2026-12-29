@@ -1,0 +1,27 @@
+// Wave 5 / Phase 11 Step 4 regression: two schemes both defining `encrypt`
+// in one file must be independently attacked via qualified dispatch.
+level L1
+
+module DualWeakSchemes:
+  scheme CaesarScheme is SymEnc:
+    fn keygen() -> Z_26:
+      k <-$ Z_26
+      return k
+
+    fn encrypt(pt: Z_26[*], key: Z_26) -> Z_26[*]:
+      return [ (c + key) % 26 | c in pt ]
+
+    fn decrypt(ct: Z_26[*], key: Z_26) -> Z_26[*]:
+      return [ (c + 26 - (key % 26)) % 26 | c in ct ]
+
+  scheme VigenereScheme is SymEnc:
+    fn keygen() -> Z_26[*]:
+      return [11, 4, 12, 14, 13]
+
+    fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+      m = |key|
+      return [ (pt[i] + key[i % m]) % 26 | i in 0..|pt| ]
+
+    fn decrypt(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+      m = |key|
+      return [ (ct[i] + 26 - (key[i % m] % 26)) % 26 | i in 0..|ct| ]

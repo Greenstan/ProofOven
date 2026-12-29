@@ -466,11 +466,34 @@ fn verify_single_oven_file(
         details.push(format!("[{}] {}", d.code, d.message));
     }
 
+    // Phase 11 Step 7 (Wave 7): L3 scheme correctness gate (same fail-closed rule as `oven bake`).
+    let l3_correct = if compiled.ir.level == Level::L3 {
+        let want_lean = !opts.no_lean && !matches!(cert_mode, ArtifactCertMode::RustOnly);
+        let lean_root = if want_lean {
+            crate::common::find_lean_root(opts.lean_root)
+        } else {
+            None
+        };
+        crate::scheme_correct::check_l3_scheme_correctness(
+            &compiled.ir,
+            want_lean,
+            lean_root.as_deref(),
+        )
+    } else {
+        crate::scheme_correct::L3SchemeCorrectness::default()
+    };
+
     let mut verdict = if has_no_claims {
         OvenVerdict::NoClaims
     } else {
         OvenVerdict::Baked
     };
+    for d in &l3_correct.diagnostics {
+        if d.severity == Severity::Error {
+            details.push(format!("[{}] {}", d.code, d.message));
+            verdict = worst_verdict(verdict, d.verdict_impact);
+        }
+    }
     if !static_errors.is_empty() {
         let diag_worst = static_errors
             .iter()
@@ -501,6 +524,11 @@ fn verify_single_oven_file(
 
     let mut total_errors = static_errors.len()
         + prover_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count()
+        + l3_correct
             .diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)

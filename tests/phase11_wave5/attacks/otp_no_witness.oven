@@ -1,0 +1,11 @@
+// Wave 5 / Phase 11 Step 4 regression: one-time pad (key length == message length) -> no witness.
+level L1
+
+module OneTimePad:
+  fn otp_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    verify |key| >= |pt| else abort("otp_key_too_short")
+    return [ (pt[i] + key[i]) % 26 | i in 0..|pt| ]
+
+  fn otp_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    verify |key| >= |ct| else abort("otp_key_too_short")
+    return [ (ct[i] + 26 - (key[i] % 26)) % 26 | i in 0..|ct| ]

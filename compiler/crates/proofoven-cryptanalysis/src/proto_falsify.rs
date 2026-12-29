@@ -1,5 +1,10 @@
+use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use proofoven_eval::{EvalOptions, EvalSession, Value};
+use proofoven_ir::schemes::{canonical_method_role, SchemeInfo, SchemeKind};
+use proofoven_ir::type_canon::{
+    canonicalize_type, eval_const_u64, types_compatible, CanonType, ModSpec, TypeAliasTable,
+};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, ProtoItem, TypedIr};
 use proofoven_syntax::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,10 +20,202 @@ pub struct ProtoFalsifyResult {
 
 /// Candidate `.oven` function to probe through `proofoven-eval`.
 struct CandidateFn<'a> {
+    /// Bare method name used in diagnostics / claim-scope matching.
     name: &'a str,
+    /// Canonical qualified display name (`<Mod>.<Scheme>.<member>`) used for eval dispatch.
+    dispatch_name: String,
     params: &'a [Param],
     ret: Option<&'a TypeExpr>,
     span: Span,
+    param_canons: Vec<CanonType>,
+    scheme: Option<SchemeCandidate>,
+}
+
+#[derive(Clone, Debug)]
+struct SchemeCandidate {
+    qualified_name: String,
+    kind: Option<SchemeKind>,
+    method_roles: BTreeMap<String, String>,
+    keygen_dispatch: Option<String>,
+    keygen_ret: Option<CanonType>,
+    roles_key: Option<String>,
+    roles_msg: Option<String>,
+}
+
+impl CandidateFn<'_> {
+    fn method_role(&self) -> Option<&str> {
+        let sc = self.scheme.as_ref()?;
+        sc.method_roles.get(self.name).map(String::as_str)
+    }
+
+    fn scheme_note(&self) -> String {
+        match &self.scheme {
+            Some(sc) => {
+                let kind = sc
+                    .kind
+                    .map(|k| format!(", kind {k:?}"))
+                    .unwrap_or_default();
+                format!(" (scheme `{}`{kind})", sc.qualified_name)
+            }
+            None => String::new(),
+        }
+    }
+}
+
+fn scheme_kind_from_ast(kinds: &[String], bounds: &[String]) -> Option<SchemeKind> {
+    for raw in kinds.iter().chain(bounds.iter()) {
+        let head = raw
+            .split(['(', '[', '<'])
+            .next()
+            .unwrap_or(raw)
+            .trim();
+        let leaf = head.rsplit('.').next().unwrap_or(head).trim();
+        let kind = match leaf.to_ascii_lowercase().as_str() {
+            "symenc" | "ske" => Some(SchemeKind::SymEnc),
+            "pke" => Some(SchemeKind::PKE),
+            "kem" => Some(SchemeKind::KEM),
+            "sig" | "signature" => Some(SchemeKind::Sig),
+            "mac" => Some(SchemeKind::MAC),
+            "hash" => Some(SchemeKind::Hash),
+            "codec" => Some(SchemeKind::Codec),
+            "blockcipher" | "prp" => Some(SchemeKind::BlockCipher),
+            _ => None,
+        };
+        if kind.is_some() {
+            return kind;
+        }
+    }
+    None
+}
+
+fn collect_all_type_aliases(items: &[Spanned<TopDecl>], aliases: &mut TypeAliasTable) {
+    for item in items {
+        match &item.node {
+            TopDecl::TypeAlias { name, target: Some(ty), .. } => {
+                aliases.insert(name.clone(), ty.clone());
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => collect_all_type_aliases(body, aliases),
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_candidate_fns<'a>(
+    items: &'a [Spanned<TopDecl>],
+    module_path: &[String],
+    scheme: Option<&SchemeCandidate>,
+    scheme_infos: &BTreeMap<String, &SchemeInfo>,
+    aliases: &TypeAliasTable,
+    out: &mut Vec<CandidateFn<'a>>,
+    seen: &mut BTreeSet<String>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Module { name, body, .. } => {
+                let mut mp = module_path.to_vec();
+                mp.push(name.clone());
+                collect_candidate_fns(body, &mp, scheme, scheme_infos, aliases, out, seen);
+            }
+            TopDecl::Scheme {
+                name, kinds, bounds, body, ..
+            } => {
+                let qualified_name = if module_path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", module_path.join("."))
+                };
+                let info = scheme_infos.get(&qualified_name).copied();
+                let kind = info
+                    .and_then(|i| i.effective_kind.or_else(|| i.declared_kinds.first().copied()))
+                    .or_else(|| scheme_kind_from_ast(kinds, bounds));
+                let mut method_roles = BTreeMap::new();
+                if let Some(info) = info {
+                    for m in &info.methods {
+                        if let Some(role) = &m.role_key {
+                            method_roles.insert(m.name.clone(), role.clone());
+                        }
+                    }
+                }
+                for member in body {
+                    if let TopDecl::Fn { name: mname, .. } = &member.node {
+                        if let Some(role) = canonical_method_role(mname) {
+                            method_roles
+                                .entry(mname.clone())
+                                .or_insert_with(|| role.to_string());
+                        }
+                    }
+                }
+                let keygen_method = info.and_then(|i| {
+                    i.methods
+                        .iter()
+                        .find(|m| {
+                            m.role_key.as_deref() == Some("keygen")
+                                || matches!(m.name.as_str(), "keygen" | "gen")
+                        })
+                        .map(|m| (m.name.clone(), m.canon_ret.clone()))
+                });
+                let keygen_dispatch = keygen_method
+                    .as_ref()
+                    .map(|(name, _)| format!("{qualified_name}.{name}"));
+                let keygen_ret = keygen_method.map(|(_, ret)| ret);
+                let sc = SchemeCandidate {
+                    qualified_name: qualified_name.clone(),
+                    kind,
+                    method_roles,
+                    keygen_dispatch,
+                    keygen_ret,
+                    roles_key: info.and_then(|i| i.roles.as_ref()).and_then(|r| r.key.clone()),
+                    roles_msg: info.and_then(|i| i.roles.as_ref()).and_then(|r| r.msg.clone()),
+                };
+                collect_candidate_fns(
+                    body,
+                    module_path,
+                    Some(&sc),
+                    scheme_infos,
+                    aliases,
+                    out,
+                    seen,
+                );
+            }
+            TopDecl::Fn {
+                name, params, ret, ..
+            } => {
+                let dispatch_name = if let Some(sc) = scheme {
+                    format!("{}.{}", sc.qualified_name, name)
+                } else if module_path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{}", module_path.join("."), name)
+                };
+                if !seen.insert(dispatch_name.clone()) {
+                    continue;
+                }
+                let param_canons: Vec<CanonType> = params
+                    .iter()
+                    .map(|p| {
+                        p.ty.as_ref()
+                            .map(|t| canonicalize_type(t, aliases))
+                            .unwrap_or(CanonType::Any)
+                    })
+                    .collect();
+                let _ = ret;
+                out.push(CandidateFn {
+                    name: name.as_str(),
+                    dispatch_name,
+                    params: params.as_slice(),
+                    ret: ret.as_ref(),
+                    span: item.span,
+                    param_canons,
+                    scheme: scheme.cloned(),
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Run all L1 protocol, ZKP, Fiat-Shamir, nonce-reuse, and evaluator-backed cipher detectors.
@@ -32,7 +229,23 @@ pub fn falsify_protocols(ir: &TypedIr) -> ProtoFalsifyResult {
 
     let decls = collect_top_decls(&ir.ast.items);
     let mut fn_candidates: Vec<CandidateFn<'_>> = Vec::new();
-    let mut seen_fns: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_fns: BTreeSet<String> = BTreeSet::new();
+    let scheme_infos: BTreeMap<String, &SchemeInfo> = ir
+        .schemes
+        .iter()
+        .map(|s| (s.qualified_name.clone(), s))
+        .collect();
+    let mut aliases = TypeAliasTable::new();
+    collect_all_type_aliases(&ir.ast.items, &mut aliases);
+    collect_candidate_fns(
+        &ir.ast.items,
+        &[],
+        None,
+        &scheme_infos,
+        &aliases,
+        &mut fn_candidates,
+        &mut seen_fns,
+    );
 
     for decl in decls {
         match &decl.node {
@@ -47,23 +260,21 @@ pub fn falsify_protocols(ir: &TypedIr) -> ProtoFalsifyResult {
                 detect_nonce_reuse_in_scenario(name, inputs, decl.span, &mut out);
             }
             TopDecl::Fn { name, params, ret, body, .. } => {
+                let _ = (ret,);
                 detect_frozen_heart_in_stmts(name, params, body, decl.span, &mut out.witnesses);
                 detect_nonce_reuse_in_fn(name, body, decl.span, &mut out);
-                if seen_fns.insert(name.as_str()) {
-                    fn_candidates.push(CandidateFn {
-                        name: name.as_str(),
-                        params: params.as_slice(),
-                        ret: ret.as_ref(),
-                        span: decl.span,
-                    });
-                }
             }
             _ => {}
         }
     }
 
     if !fn_candidates.is_empty() {
-        analyze_cipher_functions_via_eval(ir, &fn_candidates, &mut out.witnesses);
+        analyze_cipher_functions_via_eval(
+            ir,
+            &fn_candidates,
+            &mut out.witnesses,
+            &mut out.extra_diagnostics,
+        );
     }
 
     out
@@ -1421,7 +1632,12 @@ enum FeistelShape {
 
 #[derive(Debug, Clone)]
 struct FeistelCandidate {
+    /// Bare display name used in witness text / claim scoping.
     name: String,
+    /// Canonical qualified dispatch name used for proofoven-eval calls.
+    dispatch_name: String,
+    /// Scheme provenance for witness naming (`scheme `Qualified``).
+    scheme_note: String,
     span: Span,
     shape: FeistelShape,
     rep: FeistelRep,
@@ -1552,22 +1768,51 @@ fn analyze_cipher_functions_via_eval(
     ir: &TypedIr,
     candidates: &[CandidateFn<'_>],
     witnesses: &mut Vec<AttackWitness>,
+    extra_diagnostics: &mut Vec<DiagnosticEnvelope>,
 ) {
     let mut session = build_eval_session(&ir.ast);
     let mut feistel_survivors: Vec<FeistelCandidate> = Vec::new();
     let mut ecb_broken: Vec<(String, EcbMode)> = Vec::new();
+    let lambda_bits = find_lambda_bits(&ir.ast.items).unwrap_or(128);
 
     for cand in candidates {
         if cand.name == CA_FEISTEL_INT_FN {
             continue;
         }
-        if !session.has_callable(cand.name) {
+        // Scheme dispatch is gated by declared kind + method role, never by method name
+        // heuristics. Bare top-level/module functions retain their existing behavior.
+        if let Some(sc) = &cand.scheme {
+            if let Some(kind) = sc.kind
+                && !matches!(kind, SchemeKind::SymEnc | SchemeKind::BlockCipher)
+            {
+                continue;
+            }
+            if matches!(
+                cand.method_role(),
+                Some(
+                    "keygen"
+                        | "decrypt"
+                        | "encapsulate"
+                        | "decapsulate"
+                        | "sign"
+                        | "verify"
+                        | "tag"
+                        | "hash"
+                        | "encode"
+                        | "decode"
+                )
+            ) {
+                continue;
+            }
+        }
+        if !session.has_callable(&cand.dispatch_name) {
             continue;
         }
 
         // 1. Repeating-key polyalphabetic / Vigenere (`BRK-20`, 1-query CPA + exact key recovery)
         match probe_vigenere_eval(&mut session, cand) {
-            ProbeOutcome::Witness(w) => {
+            ProbeOutcome::Witness(mut w) => {
+                tag_scheme_witness(cand, &mut w);
                 witnesses.push(w);
                 continue;
             }
@@ -1577,7 +1822,8 @@ fn analyze_cipher_functions_via_eval(
 
         // 2. Caesar / monoalphabetic shift (`BRK-19`, KPA + exhaustive key recovery)
         match probe_caesar_eval(&mut session, cand) {
-            ProbeOutcome::Witness(w) => {
+            ProbeOutcome::Witness(mut w) => {
+                tag_scheme_witness(cand, &mut w);
                 witnesses.push(w);
                 continue;
             }
@@ -1587,7 +1833,8 @@ fn analyze_cipher_functions_via_eval(
 
         // 3. Feistel 1-round & 2-round CPA (`BRK-21`), collecting survivors for 3-round CCA
         match probe_feistel_cpa_eval(&mut session, cand) {
-            FeistelCpaOutcome::Broken(w) => {
+            FeistelCpaOutcome::Broken(mut w) => {
+                tag_scheme_witness(cand, &mut w);
                 witnesses.push(w);
                 continue;
             }
@@ -1598,14 +1845,43 @@ fn analyze_cipher_functions_via_eval(
             FeistelCpaOutcome::NotFeistel => {}
         }
 
-        // 4. ECB mode (`BRK-ECB`, 1-query 32-byte CPA distinguisher)
-        if let Some((w, mode)) = probe_ecb_eval(&mut session, cand, &ecb_broken) {
-            ecb_broken.push((cand.name.to_string(), mode));
+        // 4. Generic bounded brute force (`BRK-22`) + type-derived keyspace warnings.
+        if let Some(w) = probe_bounded_bruteforce_eval(
+            &mut session,
+            cand,
+            witnesses,
+            extra_diagnostics,
+            lambda_bits,
+        ) {
+            let mut w = w;
+            tag_scheme_witness(cand, &mut w);
+            witnesses.push(w);
+            continue;
+        }
+
+        // 5. Structural linear / affine / XOR-key known-plaintext recovery (`BRK-23`).
+        if let Some(mut w) = probe_structural_linear_eval(&mut session, cand) {
+            tag_scheme_witness(cand, &mut w);
+            witnesses.push(w);
+            continue;
+        }
+
+        // 6. Monoalphabetic substitution table recovery (`BRK-24`).
+        if let Some(mut w) = probe_substitution_eval(&mut session, cand) {
+            tag_scheme_witness(cand, &mut w);
+            witnesses.push(w);
+            continue;
+        }
+
+        // 7. ECB mode (`BRK-ECB`, 1-query 32-byte CPA distinguisher)
+        if let Some((mut w, mode)) = probe_ecb_eval(&mut session, cand, &ecb_broken) {
+            ecb_broken.push((cand.dispatch_name.clone(), mode));
+            tag_scheme_witness(cand, &mut w);
             witnesses.push(w);
         }
     }
 
-    // 5. Pairwise 3-round Feistel Luby-Rackoff CCA distinguisher (`BRK-21-CCA`, 3 queries)
+    // 8. Pairwise 3-round Feistel Luby-Rackoff CCA distinguisher (`BRK-21-CCA`, 3 queries)
     if feistel_survivors.len() >= 2 {
         probe_feistel_cca_pairs_eval(&mut session, &feistel_survivors, witnesses);
     }
@@ -1742,7 +2018,7 @@ fn probe_vigenere_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> Pro
                 } else {
                     vec![z26_list_val(pt), z26_list_val(k)]
                 };
-                let val = call_fn_bounded(sess, cand.name, args)?;
+                let val = call_fn_bounded(sess, &cand.dispatch_name, args)?;
                 value_to_z26_vec(&val)
             };
 
@@ -1778,7 +2054,7 @@ fn probe_vigenere_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> Pro
                     } else {
                         vec![make_val(pt), make_val(k)]
                     };
-                    let val = call_fn_bounded(sess, cand.name, args)?;
+                    let val = call_fn_bounded(sess, &cand.dispatch_name, args)?;
                     value_to_ascii_z26_vec(&val)
                 };
                 let label = if use_bytes { "ASCII Bytes" } else { "ASCII Str" };
@@ -1804,16 +2080,16 @@ fn probe_vigenere_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> Pro
         const M1_24: [u8; 24] = [
             3, 17, 9, 24, 1, 14, 7, 22, 5, 19, 11, 0, 25, 8, 16, 4, 13, 21, 6, 10, 2, 15, 23, 12,
         ];
-        if let Some(val0) = call_fn_bounded(session, cand.name, vec![z26_list_val(&M0_24)]) {
+        if let Some(val0) = call_fn_bounded(session, &cand.dispatch_name, vec![z26_list_val(&M0_24)]) {
             if let Some(ct0) = value_to_z26_vec(&val0) {
                 if ct0.len() == 24 {
                     if let Some(period) = (2..=6).find(|&p| {
                         (0..24 - p).all(|i| ct0[i] == ct0[i + p])
                             && ct0[..p].iter().any(|&x| x != ct0[0])
                     }) {
-                        let ct1 = call_fn_bounded(session, cand.name, vec![z26_list_val(&M1_24)])
+                        let ct1 = call_fn_bounded(session, &cand.dispatch_name, vec![z26_list_val(&M1_24)])
                             .and_then(|v| value_to_z26_vec(&v));
-                        let ct_b = call_fn_bounded(session, cand.name, vec![z26_list_val(&M0_B)])
+                        let ct_b = call_fn_bounded(session, &cand.dispatch_name, vec![z26_list_val(&M0_B)])
                             .and_then(|v| value_to_z26_vec(&v));
                         if let (Some(ct1), Some(ct_b)) = (ct1, ct_b) {
                             let m1_not_periodic = ct1.len() == 24
@@ -2059,7 +2335,7 @@ fn probe_caesar_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> Probe
             |sess, pt, k| {
                 let val = call_fn_bounded(
                     sess,
-                    cand.name,
+                    &cand.dispatch_name,
                     vec![z26_list_val(pt), Value::Int(k as i128)],
                 )?;
                 value_to_z26_vec(&val)
@@ -2079,7 +2355,7 @@ fn probe_caesar_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> Probe
             |sess, pt, k| {
                 let val = call_fn_bounded(
                     sess,
-                    cand.name,
+                    &cand.dispatch_name,
                     vec![Value::Str(z26_to_upper_string(pt)), Value::Int(k as i128)],
                 )?;
                 value_to_ascii_z26_vec(&val)
@@ -2097,7 +2373,7 @@ fn probe_caesar_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> Probe
                 } else {
                     z26_list_val(pt)
                 };
-                let val = call_fn_bounded(sess, cand.name, vec![arg])?;
+                let val = call_fn_bounded(sess, &cand.dispatch_name, vec![arg])?;
                 if use_str {
                     value_to_ascii_z26_vec(&val)
                 } else {
@@ -2222,13 +2498,31 @@ fn build_caesar_eval_witness(
     mode_label: &str,
     trace_steps: Vec<String>,
 ) -> AttackWitness {
+    let ks = resolve_key_msg_indices(cand).and_then(|(k, _)| candidate_keyspace(cand, k));
+    let (total_desc, log2_desc) = match ks.as_ref() {
+        Some(ks) => {
+            let total = ks
+                .total_u128
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| format!("2^{}", fmt_log2(ks)));
+            let log2 = ks
+                .exact_pow2_bits
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| format!("{:.4}", ks.log2));
+            (total, log2)
+        }
+        None => ("26".to_string(), format!("{:.4}", 26f64.log2())),
+    };
+    let ks_text = format!(
+        "Measured keyspace size {total_desc} provides only log2|K| = {log2_desc} bits of security."
+    );
     let summary = format!(
-        "Caesar / monoalphabetic shift cipher `{}` broken via proofoven-eval exhaustive key search: recovered shift={shift} ({mode_label}, Adv = 1.0).",
+        "Caesar / monoalphabetic shift cipher `{}` broken via proofoven-eval exhaustive key search: recovered shift={shift} ({mode_label}, Adv = 1.0; {ks_text}).",
         cand.name
     );
     let repairs = vec![
         "Replace Caesar shift cipher with an IND-CPA / AEAD scheme (e.g., AES-256-GCM or ChaCha20-Poly1305).".to_string(),
-        "Keyspace size 26 provides only log2(26) ~= 4.7 bits of security.".to_string(),
+        ks_text,
     ];
     let diag = make_witness_diagnostic(
         "E_CA_ATTACK_VERIFIED",
@@ -2531,7 +2825,7 @@ fn discover_feistel_binding(
             for &rk_len in rkey_lens {
                 let Some(c1) = eval_feistel_block_with_budget(
                     session,
-                    cand.name,
+                    &cand.dispatch_name,
                     shape,
                     rep,
                     rk_len,
@@ -2546,7 +2840,7 @@ fn discover_feistel_binding(
                 }
                 let Some(c2) = eval_feistel_block_with_budget(
                     session,
-                    cand.name,
+                    &cand.dispatch_name,
                     shape,
                     rep,
                     rk_len,
@@ -2561,6 +2855,8 @@ fn discover_feistel_binding(
                 }
                 return Some(FeistelCandidate {
                     name: cand.name.to_string(),
+                    dispatch_name: cand.dispatch_name.clone(),
+                    scheme_note: cand.scheme_note(),
                     span: cand.span,
                     shape,
                     rep,
@@ -2589,7 +2885,7 @@ fn probe_feistel_cpa_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> 
     let mut swap_1r = 0usize;
     for &(l0, r0) in &TRIALS_1R {
         let Some((cl, cr)) =
-            eval_feistel_block(session, &fc.name, fc.shape, fc.rep, fc.rkey_len, l0, r0)
+            eval_feistel_block(session, &fc.dispatch_name, fc.shape, fc.rep, fc.rkey_len, l0, r0)
         else {
             return FeistelCpaOutcome::NotFeistel;
         };
@@ -2658,12 +2954,12 @@ fn probe_feistel_cpa_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> 
     let mut swap_2r = 0usize;
     for &(l0a, l0b, r0) in &TRIALS_2R {
         let Some((cla, cra)) =
-            eval_feistel_block(session, &fc.name, fc.shape, fc.rep, fc.rkey_len, l0a, r0)
+            eval_feistel_block(session, &fc.dispatch_name, fc.shape, fc.rep, fc.rkey_len, l0a, r0)
         else {
             return FeistelCpaOutcome::Survivor(fc);
         };
         let Some((clb, crb)) =
-            eval_feistel_block(session, &fc.name, fc.shape, fc.rep, fc.rkey_len, l0b, r0)
+            eval_feistel_block(session, &fc.dispatch_name, fc.shape, fc.rep, fc.rkey_len, l0b, r0)
         else {
             return FeistelCpaOutcome::Survivor(fc);
         };
@@ -2744,13 +3040,13 @@ fn probe_feistel_cca_pairs_eval(
 
     for enc in survivors {
         for dec in survivors {
-            if enc.name == dec.name {
+            if enc.dispatch_name == dec.dispatch_name {
                 continue;
             }
-            let pair_key = if enc.name < dec.name {
-                (enc.name.clone(), dec.name.clone())
+            let pair_key = if enc.dispatch_name < dec.dispatch_name {
+                (enc.dispatch_name.clone(), dec.dispatch_name.clone())
             } else {
-                (dec.name.clone(), enc.name.clone())
+                (dec.dispatch_name.clone(), enc.dispatch_name.clone())
             };
             if reported_pairs.contains(&pair_key) {
                 continue;
@@ -2761,7 +3057,7 @@ fn probe_feistel_cca_pairs_eval(
             for &(l, r) in &INV_BLOCKS {
                 let Some((cl, cr)) = eval_feistel_block(
                     session,
-                    &enc.name,
+                    &enc.dispatch_name,
                     enc.shape,
                     enc.rep,
                     enc.rkey_len,
@@ -2777,7 +3073,7 @@ fn probe_feistel_cca_pairs_eval(
                 }
                 let Some((dl, dr)) = eval_feistel_block(
                     session,
-                    &dec.name,
+                    &dec.dispatch_name,
                     dec.shape,
                     dec.rep,
                     dec.rkey_len,
@@ -2802,7 +3098,7 @@ fn probe_feistel_cca_pairs_eval(
             for &(l0, r0, delta) in &CCA_TRIALS {
                 let Some((s1, t1)) = eval_feistel_block(
                     session,
-                    &enc.name,
+                    &enc.dispatch_name,
                     enc.shape,
                     enc.rep,
                     enc.rkey_len,
@@ -2813,7 +3109,7 @@ fn probe_feistel_cca_pairs_eval(
                 };
                 let Some((s2, t2)) = eval_feistel_block(
                     session,
-                    &enc.name,
+                    &enc.dispatch_name,
                     enc.shape,
                     enc.rep,
                     enc.rkey_len,
@@ -2824,7 +3120,7 @@ fn probe_feistel_cca_pairs_eval(
                 };
                 if let Some((_, r3_ns)) = eval_feistel_block(
                     session,
-                    &dec.name,
+                    &dec.dispatch_name,
                     dec.shape,
                     dec.rep,
                     dec.rkey_len,
@@ -2837,7 +3133,7 @@ fn probe_feistel_cca_pairs_eval(
                 }
                 if let Some((_, r3_sw)) = eval_feistel_block(
                     session,
-                    &dec.name,
+                    &dec.dispatch_name,
                     dec.shape,
                     dec.rep,
                     dec.rkey_len,
@@ -2859,8 +3155,15 @@ fn probe_feistel_cca_pairs_eval(
             };
 
             reported_pairs.insert(pair_key);
+            let scheme_suffix = if !enc.scheme_note.is_empty() {
+                format!(" Target scheme:{}", enc.scheme_note)
+            } else if !dec.scheme_note.is_empty() {
+                format!(" Target scheme:{}", dec.scheme_note)
+            } else {
+                String::new()
+            };
             let summary = format!(
-                "3-round Feistel cipher `{}` (with inverse `{}`) broken via proofoven-eval 3-query Luby-Rackoff CCA (SPRP) distinguisher: `{inv_desc}` holds in 4/4 trials (Adv = 1.0).",
+                "3-round Feistel cipher `{}` (with inverse `{}`) broken via proofoven-eval 3-query Luby-Rackoff CCA (SPRP) distinguisher: `{inv_desc}` holds in 4/4 trials (Adv = 1.0).{scheme_suffix}",
                 enc.name, dec.name
             );
             let repairs = vec![
@@ -2948,20 +3251,20 @@ fn probe_ecb_eval(
     for use_bytes in [true, false] {
         for swapped in [false, true] {
             let mode = EcbMode { use_bytes, swapped };
-            let Some(ct0) = call_ecb(session, cand.name, &M0, &KEY, mode) else {
+            let Some(ct0) = call_ecb(session, &cand.dispatch_name, &M0, &KEY, mode) else {
                 continue;
             };
             if ct0.len() != 32 || ct0 == M0 || ct0[..16] != ct0[16..32] {
                 continue;
             }
-            let Some(ct1) = call_ecb(session, cand.name, &m1, &KEY, mode) else {
+            let Some(ct1) = call_ecb(session, &cand.dispatch_name, &m1, &KEY, mode) else {
                 continue;
             };
             if ct1.len() != 32 || ct1[..16] == ct1[16..32] {
                 continue;
             }
             // Independent fresh verification on distinct repeated block 0x5A*16 || 0x5A*16.
-            let Some(ct2) = call_ecb(session, cand.name, &M2, &KEY, mode) else {
+            let Some(ct2) = call_ecb(session, &cand.dispatch_name, &M2, &KEY, mode) else {
                 continue;
             };
             if ct2.len() != 32 || ct2 == M2 || ct2 == ct0 || ct2[..16] != ct2[16..32] {
@@ -2971,7 +3274,7 @@ fn probe_ecb_eval(
             // Skip if `cand` is the decryption inverse of an already-reported ECB encryptor.
             let is_inverse_of_prior = ecb_broken.iter().any(|(prev_name, prev_mode)| {
                 call_ecb(session, prev_name, &m1, &KEY, *prev_mode)
-                    .and_then(|prev_ct| call_ecb(session, cand.name, &prev_ct, &KEY, mode))
+                    .and_then(|prev_ct| call_ecb(session, &cand.dispatch_name, &prev_ct, &KEY, mode))
                     .is_some_and(|rt| rt == m1)
             });
             if is_inverse_of_prior {
@@ -3021,6 +3324,1820 @@ fn probe_ecb_eval(
         }
     }
 
+    None
+}
+
+
+// ---------------------------------------------------------------------------
+// 5f. Qualified Scheme Dispatch Helpers + Keyspace / Generic Attack Detectors
+// ---------------------------------------------------------------------------
+
+/// Maximum number of keys the generic bounded brute-force detector (`BRK-22`) will
+/// enumerate. Matches the `|K| <= 2^20` contract in the diagnostic registry.
+const BRK22_MAX_KEYS: u128 = 1 << 20;
+/// Maximum evaluator operations spent inside a single bounded brute-force search.
+const BRK22_MAX_EVAL_OPS: u64 = 25_000_000;
+
+fn tag_scheme_witness(cand: &CandidateFn<'_>, w: &mut AttackWitness) {
+    let Some(sc) = &cand.scheme else {
+        return;
+    };
+    let kind_desc = sc
+        .kind
+        .map(|k| format!(", kind {k:?}"))
+        .unwrap_or_default();
+    if !w.summary.contains(&sc.qualified_name) {
+        w.summary.push_str(&format!(
+            " Target scheme: `{}`{}; dispatched via canonical qualified method `{}`.",
+            sc.qualified_name, kind_desc, cand.dispatch_name
+        ));
+    }
+    if !w.diagnostic.message.contains(&sc.qualified_name) {
+        w.diagnostic
+            .message
+            .push_str(&format!(" [scheme `{}`]", sc.qualified_name));
+    }
+    if !w
+        .trace_steps
+        .iter()
+        .any(|s| s.contains(&cand.dispatch_name))
+    {
+        w.trace_steps.push(format!(
+            "Resolved canonical qualified scheme method `{}` (scheme `{}`) in proofoven-eval -> VERIFIED",
+            cand.dispatch_name, sc.qualified_name
+        ));
+    }
+}
+
+fn find_lambda_bits(items: &[Spanned<TopDecl>]) -> Option<u64> {
+    for item in items {
+        match &item.node {
+            TopDecl::SecParam { name, default } if name == "lambda" => {
+                return Some(
+                    default
+                        .as_ref()
+                        .and_then(|e| eval_const_u64(&e.node))
+                        .unwrap_or(128),
+                );
+            }
+            TopDecl::Module { params, body, .. } | TopDecl::Scheme { params, body, .. } => {
+                for p in params {
+                    if p.name == "lambda" || p.is_secparam {
+                        return Some(
+                            p.default
+                                .as_ref()
+                                .and_then(|e| eval_const_u64(&e.node))
+                                .unwrap_or(128),
+                        );
+                    }
+                }
+                if let Some(v) = find_lambda_bits(body) {
+                    return Some(v);
+                }
+            }
+            TopDecl::Algebra { body, .. } | TopDecl::Impl { body, .. } => {
+                if let Some(v) = find_lambda_bits(body) {
+                    return Some(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug)]
+struct KeySpaceInfo {
+    canon: CanonType,
+    log2: f64,
+    total_u128: Option<u128>,
+    exact_pow2_bits: Option<u64>,
+}
+
+fn keyspace_from_canon(canon: &CanonType) -> Option<KeySpaceInfo> {
+    match canon {
+        CanonType::Bits(Some(w)) => {
+            let w = *w;
+            if w == 0 {
+                return Some(KeySpaceInfo {
+                    canon: canon.clone(),
+                    log2: 0.0,
+                    total_u128: Some(1),
+                    exact_pow2_bits: Some(0),
+                });
+            }
+            let total = if w < 128 { Some(1u128 << w) } else { None };
+            Some(KeySpaceInfo {
+                canon: canon.clone(),
+                log2: w as f64,
+                total_u128: total,
+                exact_pow2_bits: Some(w),
+            })
+        }
+        CanonType::Word(Some(w)) => {
+            let w = *w;
+            if w == 0 {
+                return None;
+            }
+            let total = if w < 128 { Some(1u128 << w) } else { None };
+            Some(KeySpaceInfo {
+                canon: canon.clone(),
+                log2: w as f64,
+                total_u128: total,
+                exact_pow2_bits: Some(w),
+            })
+        }
+        CanonType::Byte => Some(KeySpaceInfo {
+            canon: canon.clone(),
+            log2: 8.0,
+            total_u128: Some(256),
+            exact_pow2_bits: Some(8),
+        }),
+        CanonType::Bool => Some(KeySpaceInfo {
+            canon: canon.clone(),
+            log2: 1.0,
+            total_u128: Some(2),
+            exact_pow2_bits: Some(1),
+        }),
+        CanonType::ZMod(ModSpec::Const(q)) | CanonType::Field(ModSpec::Const(q)) => {
+            let q = *q;
+            if q == 0 {
+                return None;
+            }
+            Some(KeySpaceInfo {
+                canon: canon.clone(),
+                log2: (q as f64).log2(),
+                total_u128: Some(q),
+                exact_pow2_bits: if q.is_power_of_two() {
+                    Some(q.trailing_zeros() as u64)
+                } else {
+                    None
+                },
+            })
+        }
+        CanonType::Array(elem, Some(len)) => {
+            let len = *len as u128;
+            if len == 0 {
+                return None;
+            }
+            let sub = keyspace_from_canon(elem)?;
+            let len_u32 = u32::try_from(len).ok()?;
+            let total_u128 = sub.total_u128.and_then(|t| t.checked_pow(len_u32));
+            let exact_pow2_bits = sub
+                .exact_pow2_bits
+                .and_then(|b| b.checked_mul(len as u64));
+            Some(KeySpaceInfo {
+                canon: canon.clone(),
+                log2: sub.log2 * (len as f64),
+                total_u128,
+                exact_pow2_bits,
+            })
+        }
+        CanonType::Tuple(elems) if !elems.is_empty() => {
+            let mut log2 = 0.0;
+            let mut total: Option<u128> = Some(1);
+            let mut pow2: Option<u64> = Some(0);
+            for e in elems {
+                let sub = keyspace_from_canon(e)?;
+                log2 += sub.log2;
+                total = total.and_then(|t| sub.total_u128.and_then(|s| t.checked_mul(s)));
+                pow2 = match (pow2, sub.exact_pow2_bits) {
+                    (Some(a), Some(b)) => a.checked_add(b),
+                    _ => None,
+                };
+            }
+            Some(KeySpaceInfo {
+                canon: canon.clone(),
+                log2,
+                total_u128: total,
+                exact_pow2_bits: pow2,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn fmt_log2(ks: &KeySpaceInfo) -> String {
+    if let Some(b) = ks.exact_pow2_bits {
+        return b.to_string();
+    }
+    let s = format!("{:.4}", ks.log2);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn format_key_value(v: &Value) -> String {
+    match v {
+        Value::Bytes(bs) => {
+            let mut s = String::from("0x");
+            for b in bs {
+                s.push_str(&format!("{b:02x}"));
+            }
+            s
+        }
+        Value::List(xs) => {
+            let parts: Vec<String> = xs.iter().map(format_key_value).collect();
+            format!("[{}]", parts.join(","))
+        }
+        Value::Tuple(xs) => {
+            let parts: Vec<String> = xs.iter().map(format_key_value).collect();
+            format!("({})", parts.join(","))
+        }
+        Value::Str(s) => format!("\"{s}\""),
+        other => other.to_display_string(),
+    }
+}
+
+fn big_endian_bytes_u128(idx: u128, len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len];
+    let mut x = idx;
+    for i in (0..len).rev() {
+        out[i] = (x & 0xff) as u8;
+        x >>= 8;
+        if x == 0 {
+            break;
+        }
+    }
+    out
+}
+
+fn key_value_from_index(canon: &CanonType, idx: u128) -> Option<Value> {
+    match canon {
+        CanonType::Bits(Some(w)) => {
+            let w = *w;
+            if w == 0 {
+                return Some(Value::Int(0));
+            }
+            if w == 8 {
+                return Some(Value::Byte((idx & 0xff) as u8));
+            }
+            if w < 8 {
+                return Some(Value::Int((idx & ((1u128 << w) - 1)) as i128));
+            }
+            let nbytes = ((w as usize) + 7) / 8;
+            let mut bs = big_endian_bytes_u128(idx, nbytes);
+            let rem = w % 8;
+            if rem != 0 && !bs.is_empty() {
+                bs[0] &= (1u8 << rem) - 1;
+            }
+            Some(Value::Bytes(bs))
+        }
+        CanonType::Word(Some(_)) | CanonType::Int | CanonType::Nat => {
+            if idx <= i128::MAX as u128 {
+                Some(Value::Int(idx as i128))
+            } else {
+                Some(Value::BigInt(BigInt::from(idx)))
+            }
+        }
+        CanonType::Byte => Some(Value::Byte((idx & 0xff) as u8)),
+        CanonType::Bool => Some(Value::Bool(idx % 2 == 1)),
+        CanonType::ZMod(ModSpec::Const(q)) | CanonType::Field(ModSpec::Const(q)) => {
+            let q = *q;
+            if q == 0 {
+                return None;
+            }
+            let v = idx % q;
+            if v <= i128::MAX as u128 {
+                Some(Value::Int(v as i128))
+            } else {
+                Some(Value::ModInt {
+                    val: BigInt::from(v),
+                    modulus: BigInt::from(q),
+                })
+            }
+        }
+        CanonType::Array(elem, Some(len)) => {
+            let len = *len as usize;
+            if matches!(
+                elem.as_ref(),
+                CanonType::Byte | CanonType::Bits(Some(8))
+            ) {
+                return Some(Value::Bytes(big_endian_bytes_u128(idx, len)));
+            }
+            let sub = keyspace_from_canon(elem)?.total_u128?;
+            if sub == 0 {
+                return None;
+            }
+            let mut digits = vec![0u128; len];
+            let mut rem = idx;
+            for i in (0..len).rev() {
+                digits[i] = rem % sub;
+                rem /= sub;
+            }
+            let mut out = Vec::with_capacity(len);
+            for d in digits {
+                out.push(key_value_from_index(elem, d)?);
+            }
+            Some(Value::List(out))
+        }
+        CanonType::Tuple(elems) => {
+            let mut totals = Vec::with_capacity(elems.len());
+            for e in elems {
+                totals.push(keyspace_from_canon(e)?.total_u128?);
+            }
+            let mut rem = idx;
+            let mut digits = vec![0u128; elems.len()];
+            for i in (0..elems.len()).rev() {
+                let t = totals[i];
+                if t == 0 {
+                    return None;
+                }
+                digits[i] = rem % t;
+                rem /= t;
+            }
+            let mut out = Vec::with_capacity(elems.len());
+            for (e, d) in elems.iter().zip(digits) {
+                out.push(key_value_from_index(e, d)?);
+            }
+            Some(Value::Tuple(out))
+        }
+        _ => None,
+    }
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn sample_probe_value(canon: &CanonType, seed: u64, len_hint: Option<usize>) -> Option<Value> {
+    let mut st = seed;
+    match canon {
+        CanonType::Byte => Some(Value::Byte((splitmix64(st) & 0xff) as u8)),
+        CanonType::Bits(Some(w)) => {
+            let w = *w;
+            if w == 8 {
+                return Some(Value::Byte((splitmix64(st) & 0xff) as u8));
+            }
+            if w < 8 {
+                return Some(Value::Int(
+                    (splitmix64(st) & ((1u64 << w) - 1)) as i128,
+                ));
+            }
+            let nbytes = ((w as usize) + 7) / 8;
+            let mut bs = Vec::with_capacity(nbytes);
+            for _ in 0..nbytes {
+                st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                bs.push((splitmix64(st) & 0xff) as u8);
+            }
+            let rem = w % 8;
+            if rem != 0 && !bs.is_empty() {
+                bs[0] &= (1u8 << rem) - 1;
+            }
+            Some(Value::Bytes(bs))
+        }
+        CanonType::Bits(None) => {
+            let mut bs = vec![0u8; len_hint.unwrap_or(16)];
+            for b in &mut bs {
+                st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                *b = (splitmix64(st) & 0xff) as u8;
+            }
+            Some(Value::Bytes(bs))
+        }
+        CanonType::Word(Some(w)) => {
+            let w = *w;
+            let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+            Some(Value::Int((splitmix64(st) & mask) as i128))
+        }
+        CanonType::Word(None) | CanonType::Int | CanonType::Nat => {
+            Some(Value::Int((splitmix64(st) & 0xffff_ffff) as i128))
+        }
+        CanonType::Bool => Some(Value::Bool((splitmix64(st) & 1) == 1)),
+        CanonType::ZMod(ModSpec::Const(q)) | CanonType::Field(ModSpec::Const(q)) => {
+            let q = *q;
+            if q == 0 {
+                return None;
+            }
+            let v = ((splitmix64(st) as u128) % q) as i128;
+            Some(Value::Int(v))
+        }
+        CanonType::Bytes => {
+            let mut bs = vec![0u8; len_hint.unwrap_or(16)];
+            for b in &mut bs {
+                st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                *b = (splitmix64(st) & 0xff) as u8;
+            }
+            Some(Value::Bytes(bs))
+        }
+        CanonType::Str => {
+            let n = len_hint.unwrap_or(16);
+            let mut s = String::with_capacity(n);
+            for _ in 0..n {
+                st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                s.push((b'A' + (splitmix64(st) % 26) as u8) as char);
+            }
+            Some(Value::Str(s))
+        }
+        CanonType::Array(elem, Some(len)) => {
+            let len = *len as usize;
+            if matches!(
+                elem.as_ref(),
+                CanonType::Byte | CanonType::Bits(Some(8))
+            ) {
+                let mut bs = vec![0u8; len];
+                for b in &mut bs {
+                    st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    *b = (splitmix64(st) & 0xff) as u8;
+                }
+                return Some(Value::Bytes(bs));
+            }
+            let mut out = Vec::with_capacity(len);
+            for i in 0..len {
+                out.push(sample_probe_value(
+                    elem,
+                    st.wrapping_add((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+                    None,
+                )?);
+            }
+            Some(Value::List(out))
+        }
+        CanonType::Array(elem, None) => {
+            let len = len_hint.unwrap_or(16);
+            if matches!(
+                elem.as_ref(),
+                CanonType::Byte | CanonType::Bits(Some(8))
+            ) {
+                let mut bs = vec![0u8; len];
+                for b in &mut bs {
+                    st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    *b = (splitmix64(st) & 0xff) as u8;
+                }
+                return Some(Value::Bytes(bs));
+            }
+            let mut out = Vec::with_capacity(len);
+            for i in 0..len {
+                out.push(sample_probe_value(
+                    elem,
+                    st.wrapping_add((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+                    None,
+                )?);
+            }
+            Some(Value::List(out))
+        }
+        CanonType::Tuple(elems) => {
+            let mut out = Vec::with_capacity(elems.len());
+            for (i, e) in elems.iter().enumerate() {
+                out.push(sample_probe_value(
+                    e,
+                    st.wrapping_add((i as u64 + 1).wrapping_mul(0x517C_C1B7_2722_0A95)),
+                    None,
+                )?);
+            }
+            Some(Value::Tuple(out))
+        }
+        _ => None,
+    }
+}
+
+fn param_name_is_key(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "k" | "key" | "sym_key" | "secret_key" | "mac_key" | "enc_key" | "auth_key" | "sk"
+    ) || low.ends_with("_key")
+        || low.ends_with("key")
+}
+
+fn param_is_msg_like(canon: &CanonType) -> bool {
+    matches!(
+        canon,
+        CanonType::Array(_, _)
+            | CanonType::Bytes
+            | CanonType::Str
+            | CanonType::Tuple(_)
+    )
+}
+
+fn resolve_key_msg_indices(cand: &CandidateFn<'_>) -> Option<(Option<usize>, usize)> {
+    let n = cand.params.len();
+    if n == 0 {
+        return None;
+    }
+    let find_name = |wanted: &str| cand.params.iter().position(|p| p.name == wanted);
+    let mut key_idx: Option<usize> = None;
+    if let Some(sc) = &cand.scheme {
+        if let Some(kname) = &sc.roles_key {
+            key_idx = find_name(kname);
+        }
+        if key_idx.is_none() {
+            if let Some(kg) = &sc.keygen_ret {
+                let matches: Vec<usize> = cand
+                    .param_canons
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| *p == kg || (types_compatible(p, kg) && !matches!(p, CanonType::Any)))
+                    .map(|(i, _)| i)
+                    .collect();
+                if matches.len() == 1 {
+                    key_idx = Some(matches[0]);
+                }
+            }
+        }
+    }
+    if key_idx.is_none() {
+        let any_key_name: Vec<usize> = cand
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| param_name_is_key(&p.name))
+            .map(|(i, _)| i)
+            .collect();
+        if any_key_name.len() == 1 {
+            key_idx = Some(any_key_name[0]);
+        }
+    }
+    if key_idx.is_none() && n == 2 {
+        let m0 = param_is_msg_like(&cand.param_canons[0]);
+        let m1 = param_is_msg_like(&cand.param_canons[1]);
+        if m0 && !m1 {
+            key_idx = Some(1);
+        } else if m1 && !m0 {
+            key_idx = Some(0);
+        } else {
+            // Conventional `(msg, key)` ordering for ambiguous scalar pairs.
+            key_idx = Some(1);
+        }
+    }
+    if key_idx.is_none() && n == 1 {
+        key_idx = None;
+    }
+    // Pick message index.
+    let mut msg_idx: Option<usize> = None;
+    if let Some(sc) = &cand.scheme {
+        if let Some(mname) = &sc.roles_msg {
+            if let Some(i) = find_name(mname) {
+                if Some(i) != key_idx {
+                    msg_idx = Some(i);
+                }
+            }
+        }
+    }
+    if msg_idx.is_none() {
+        if let Some(k) = key_idx {
+            if n == 2 {
+                msg_idx = Some(1 - k);
+            } else {
+                msg_idx = (0..n)
+                    .find(|&i| i != k && param_is_msg_like(&cand.param_canons[i]))
+                    .or_else(|| (0..n).find(|&i| i != k));
+            }
+        } else if n == 1 {
+            msg_idx = Some(0);
+        } else {
+            msg_idx = (0..n)
+                .find(|&i| param_is_msg_like(&cand.param_canons[i]))
+                .or(Some(0));
+        }
+    }
+    let msg_idx = msg_idx?;
+    if let Some(k) = key_idx
+        && k == msg_idx
+    {
+        return None;
+    }
+    if let Some(k) = key_idx {
+        if k >= n {
+            return None;
+        }
+    }
+    Some((key_idx, msg_idx))
+}
+
+fn candidate_keyspace(
+    cand: &CandidateFn<'_>,
+    key_idx: Option<usize>,
+) -> Option<KeySpaceInfo> {
+    if let Some(sc) = &cand.scheme {
+        if let Some(kg) = &sc.keygen_ret
+            && !matches!(kg, CanonType::Any)
+            && let Some(ks) = keyspace_from_canon(kg)
+        {
+            return Some(ks);
+        }
+    }
+    let k = key_idx?;
+    keyspace_from_canon(cand.param_canons.get(k)?)
+}
+
+fn make_ordered_args(
+    n: usize,
+    msg_idx: usize,
+    key_idx: Option<usize>,
+    msg_val: Value,
+    key_val: Option<Value>,
+) -> Option<Vec<Value>> {
+    let mut args: Vec<Option<Value>> = vec![None; n];
+    if msg_idx >= n {
+        return None;
+    }
+    args[msg_idx] = Some(msg_val);
+    if let Some(k) = key_idx {
+        if k >= n || k == msg_idx {
+            return None;
+        }
+        args[k] = Some(key_val?);
+    }
+    let mut out = Vec::with_capacity(n);
+    for a in args {
+        out.push(a?);
+    }
+    Some(out)
+}
+
+fn is_bare_scalar_zmod_helper(
+    cand: &CandidateFn<'_>,
+    msg_idx: usize,
+    key_idx: Option<usize>,
+) -> bool {
+    if cand.scheme.is_some() {
+        return false;
+    }
+    let msg_is_zmod = matches!(
+        cand.param_canons.get(msg_idx),
+        Some(CanonType::ZMod(_) | CanonType::Field(_))
+    );
+    if !msg_is_zmod {
+        return false;
+    }
+    key_idx.is_some_and(|k| {
+        matches!(
+            cand.param_canons.get(k),
+            Some(CanonType::ZMod(_) | CanonType::Field(_))
+        )
+    })
+}
+
+fn probe_bounded_bruteforce_eval(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    existing_witnesses: &[AttackWitness],
+    extra_diagnostics: &mut Vec<DiagnosticEnvelope>,
+    lambda_bits: u64,
+) -> Option<AttackWitness> {
+    if cand.params.len() != 2 {
+        return None;
+    }
+    let (key_idx_opt, msg_idx) = resolve_key_msg_indices(cand)?;
+    let key_idx = key_idx_opt?;
+    if is_bare_scalar_zmod_helper(cand, msg_idx, Some(key_idx)) {
+        return None;
+    }
+    if cand.scheme.is_none() && !param_name_is_key(&cand.params[key_idx].name) {
+        return None;
+    }
+    let ks = candidate_keyspace(cand, Some(key_idx))?;
+    let log2_str = fmt_log2(&ks);
+
+    if ks.log2 > 20.0 + 1e-9 {
+        // Too large to enumerate within the 2^20 bounded budget: warn if below λ.
+        if ks.log2 < lambda_bits as f64 - 1e-9 {
+            let key_label = ks
+                .total_u128
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| format!("2^{log2_str}"));
+            let msg = format!(
+                "Small keyspace for `{}`{}: measured log2|K| = {log2_str} < λ = {lambda_bits} (key type `{}`, |K| = {key_label}); keyspace exceeds the bounded exhaustive-search budget (2^20 keys) but is below the required security parameter.",
+                cand.name,
+                cand.scheme_note(),
+                ks.canon
+            );
+            let already = extra_diagnostics.iter().any(|d| {
+                d.code == "W_SMALL_KEYSPACE"
+                    && d.message.contains(&format!("`{}`", cand.name))
+                    && d.message.contains(&ks.canon.to_string())
+            });
+            if !already {
+                extra_diagnostics.push(
+                    DiagnosticEnvelope::warning("W_SMALL_KEYSPACE", cand.span, msg).with_repair(
+                        format!(
+                            "Use a key type with at least λ = {lambda_bits} bits of entropy (e.g. `Bits({lambda_bits})` or `Byte[{}]`).",
+                            (lambda_bits + 7) / 8
+                        ),
+                    ),
+                );
+            }
+        }
+        return None;
+    }
+
+    // Avoid duplicate crossing if this candidate already produced a witness from another probe.
+    if existing_witnesses.iter().any(|w| w.target_name == cand.name) {
+        return None;
+    }
+
+    let total = ks.total_u128?;
+    if total == 0 || total > BRK22_MAX_KEYS {
+        return None;
+    }
+    let msg_canon = &cand.param_canons[msg_idx];
+    let pt1 = sample_probe_value(msg_canon, 0x1111_2222_3333_4444, None)?;
+    let mut pt2 = sample_probe_value(msg_canon, 0x5555_6666_7777_8888, None)?;
+    let pt3 = sample_probe_value(msg_canon, 0x9999_AAAA_BBBB_CCCC, None)?;
+    if pt1 == pt2 {
+        pt2 = sample_probe_value(msg_canon, 0xDEAD_BEEF_CAFE_BABE, None)?;
+    }
+
+    // Secret random key generated via evaluator keygen() when the scheme provides one.
+    let mut oracle_key: Option<Value> = None;
+    if let Some(sc) = &cand.scheme
+        && let Some(kd) = &sc.keygen_dispatch
+        && session.has_callable(kd)
+    {
+        if let Some(kv) = call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS) {
+            oracle_key = Some(kv);
+        }
+    }
+    if oracle_key.is_none() {
+        let idx = (splitmix64(CA_EVAL_SEED ^ 0xBEEF_0001) as u128) % total;
+        oracle_key = Some(key_value_from_index(&ks.canon, idx)?);
+    }
+    let oracle_key = oracle_key?;
+
+    let args1 = make_ordered_args(
+        cand.params.len(),
+        msg_idx,
+        Some(key_idx),
+        pt1.clone(),
+        Some(oracle_key.clone()),
+    )?;
+    let ct1 = call_fn_with_budget(session, &cand.dispatch_name, args1, CA_EVAL_MAX_STEPS)?;
+    let args2 = make_ordered_args(
+        cand.params.len(),
+        msg_idx,
+        Some(key_idx),
+        pt2.clone(),
+        Some(oracle_key.clone()),
+    )?;
+    let ct2 = call_fn_with_budget(session, &cand.dispatch_name, args2, CA_EVAL_MAX_STEPS)?;
+    if ct1 == pt1 && ct2 == pt2 {
+        return None;
+    }
+
+    let ops_start = session.op_count;
+    let mut found: Option<(u128, Value, u128)> = None;
+    let mut tried = 0u128;
+    for idx in 0..total {
+        if session.op_count.saturating_sub(ops_start) > BRK22_MAX_EVAL_OPS {
+            break;
+        }
+        tried += 1;
+        let Some(kv) = key_value_from_index(&ks.canon, idx) else {
+            continue;
+        };
+        let args = make_ordered_args(
+            cand.params.len(),
+            msg_idx,
+            Some(key_idx),
+            pt1.clone(),
+            Some(kv.clone()),
+        )?;
+        let Some(out) = call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)
+        else {
+            continue;
+        };
+        if !proofoven_eval::stdlib::values_equal(&out, &ct1) {
+            continue;
+        }
+        let args2 = make_ordered_args(
+            cand.params.len(),
+            msg_idx,
+            Some(key_idx),
+            pt2.clone(),
+            Some(kv.clone()),
+        )?;
+        let Some(out2) = call_fn_with_budget(session, &cand.dispatch_name, args2, CA_EVAL_MAX_STEPS)
+        else {
+            continue;
+        };
+        if proofoven_eval::stdlib::values_equal(&out2, &ct2) {
+            found = Some((idx, kv, tried));
+            break;
+        }
+    }
+    let (found_idx, found_key, tried) = found?;
+
+    // Reject key-independent ciphers: if a different key also maps pt1 -> ct1, no key was recovered.
+    if total > 1 {
+        let alt_idx = if found_idx == 0 { 1 } else { 0 };
+        if let Some(alt_key) = key_value_from_index(&ks.canon, alt_idx) {
+            if let Some(args) = make_ordered_args(
+                cand.params.len(),
+                msg_idx,
+                Some(key_idx),
+                pt1.clone(),
+                Some(alt_key),
+            ) {
+                if let Some(alt_out) =
+                    call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)
+                    && proofoven_eval::stdlib::values_equal(&alt_out, &ct1)
+                {
+                    return None;
+                }
+            }
+        }
+    }
+
+    // Fresh third-plaintext verification under the secret oracle key.
+    let args3_oracle = make_ordered_args(
+        cand.params.len(),
+        msg_idx,
+        Some(key_idx),
+        pt3.clone(),
+        Some(oracle_key),
+    )?;
+    let ct3_oracle =
+        call_fn_with_budget(session, &cand.dispatch_name, args3_oracle, CA_EVAL_MAX_STEPS)?;
+    let args3_cand = make_ordered_args(
+        cand.params.len(),
+        msg_idx,
+        Some(key_idx),
+        pt3.clone(),
+        Some(found_key.clone()),
+    )?;
+    let ct3_cand =
+        call_fn_with_budget(session, &cand.dispatch_name, args3_cand, CA_EVAL_MAX_STEPS)?;
+    if !proofoven_eval::stdlib::values_equal(&ct3_oracle, &ct3_cand) || ct3_oracle == pt3 {
+        return None;
+    }
+
+    let total_desc = if let Some(b) = ks.exact_pow2_bits {
+        format!("2^{b} = {total}")
+    } else {
+        total.to_string()
+    };
+    let key_str = format_key_value(&found_key);
+    let summary = format!(
+        "Generic bounded brute-force key search on `{}`{} recovered key `{}` over measured keyspace |K| = {} (log2|K| = {log2_str}, derived from `{}`) in {} trial(s); re-verified on a fresh third plaintext.",
+        cand.name, cand.scheme_note(), key_str, total_desc, ks.canon, tried
+    );
+    let repairs = vec![
+        format!(
+            "Use a key type with at least λ = {lambda_bits} bits of entropy (e.g. `Bits({lambda_bits})` or `Byte[{}]`).",
+            (lambda_bits + 7) / 8
+        ),
+        "Replace with a modern AEAD cipher with a full-size random key and unique nonces.".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "E_CA_ATTACK_VERIFIED",
+        OvenVerdict::Burnt,
+        cand.span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        "BRK-22",
+        &repairs,
+    );
+    Some(AttackWitness {
+        attack_id: "BRK-22".to_string(),
+        attack_class: "KeyRecovery".to_string(),
+        target_name: cand.name.to_string(),
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            format!(
+                "Derive keyspace from canonical type `{}`: |K| = {} (measured log2|K| = {log2_str})",
+                ks.canon, total_desc
+            ),
+            "Generate two known (pt, ct) pairs under a secret key (scheme keygen() via proofoven-eval when present)".to_string(),
+            format!(
+                "Exhaustively test keys 0..{} against both pairs -> unique recovered key `{key_str}` at trial {}",
+                total, tried
+            ),
+            format!(
+                "Re-execute fresh third plaintext under recovered key vs secret key -> identical ciphertext (!= plaintext) -> VERIFIED (`{}` -> {})",
+                cand.name, cand.dispatch_name
+            ),
+        ],
+        recovered_secret: Some(key_str),
+        observed_advantage: Some(1.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::KeyRecovery),
+        access_model: Some(AccessModel::KnownPlaintext),
+        queries: Some(2),
+        data_bytes: Some(32),
+        repair_recipe: repairs,
+        diagnostic: diag,
+    })
+}
+
+// ---- BRK-23: structural linear / affine / XOR-key known-plaintext recovery ----
+
+#[derive(Clone, Copy, Debug)]
+struct ScalarSpec {
+    modulus: Option<u128>,
+    xor_width: Option<u32>,
+}
+
+fn scalar_spec(canon: &CanonType) -> Option<ScalarSpec> {
+    match canon {
+        CanonType::Byte => Some(ScalarSpec {
+            modulus: Some(256),
+            xor_width: Some(8),
+        }),
+        CanonType::Bits(Some(w)) => {
+            let w = *w;
+            if w == 0 || w > 64 {
+                return None;
+            }
+            let modulus = Some(1u128 << w);
+            Some(ScalarSpec {
+                modulus,
+                xor_width: Some(w as u32),
+            })
+        }
+        CanonType::Word(Some(w)) => {
+            let w = *w;
+            if w == 0 || w > 64 {
+                return None;
+            }
+            Some(ScalarSpec {
+                modulus: Some(1u128 << w),
+                xor_width: Some(w as u32),
+            })
+        }
+        CanonType::ZMod(ModSpec::Const(q)) | CanonType::Field(ModSpec::Const(q)) => {
+            let q = *q;
+            if q < 2 || q > (1u128 << 64) {
+                return None;
+            }
+            Some(ScalarSpec {
+                modulus: Some(q),
+                xor_width: if q.is_power_of_two() && q.trailing_zeros() <= 64 {
+                    Some(q.trailing_zeros() as u32)
+                } else {
+                    None
+                },
+            })
+        }
+        CanonType::Int | CanonType::Nat => Some(ScalarSpec {
+            modulus: Some(1u128 << 64),
+            xor_width: Some(64),
+        }),
+        _ => None,
+    }
+}
+
+fn masked_width(v: u128, w: u32) -> u128 {
+    if w >= 128 {
+        v
+    } else {
+        v & ((1u128 << w) - 1)
+    }
+}
+
+fn scalar_value_for_canon(canon: &CanonType, value: u128) -> Option<Value> {
+    match canon {
+        CanonType::Byte => Some(Value::Byte((value & 0xff) as u8)),
+        CanonType::Bits(Some(w)) => key_value_from_index(canon, masked_width(value, *w as u32)),
+        CanonType::Word(Some(_)) => {
+            if value <= i128::MAX as u128 {
+                Some(Value::Int(value as i128))
+            } else {
+                Some(Value::BigInt(BigInt::from(value)))
+            }
+        }
+        CanonType::ZMod(ModSpec::Const(q)) | CanonType::Field(ModSpec::Const(q)) => {
+            let v = value % *q;
+            if v <= i128::MAX as u128 {
+                Some(Value::Int(v as i128))
+            } else {
+                Some(Value::ModInt {
+                    val: BigInt::from(v),
+                    modulus: BigInt::from(*q),
+                })
+            }
+        }
+        CanonType::Int | CanonType::Nat => {
+            if value <= i128::MAX as u128 {
+                Some(Value::Int(value as i128))
+            } else {
+                Some(Value::BigInt(BigInt::from(value)))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn value_to_scalar_u128(v: &Value) -> Option<u128> {
+    match v {
+        Value::Int(n) if *n >= 0 => Some(*n as u128),
+        Value::Byte(b) => Some(*b as u128),
+        Value::BigInt(b) => b.to_u128(),
+        Value::ModInt { val, .. } => val.to_u128(),
+        Value::GfElem { val, .. } => Some(*val as u128),
+        Value::Bytes(bs) if !bs.is_empty() && bs.len() <= 16 => {
+            let mut acc = 0u128;
+            for &b in bs {
+                acc = (acc << 8) | (b as u128);
+            }
+            Some(acc)
+        }
+        _ => None,
+    }
+}
+
+fn mod_mul_u128(a: u128, b: u128, m: u128) -> Option<u128> {
+    if m == 0 {
+        return None;
+    }
+    a.checked_mul(b).map(|p| p % m)
+}
+
+fn scalar_call(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    msg_idx: usize,
+    key_idx: Option<usize>,
+    key_val: Option<&Value>,
+    msg_canon: &CanonType,
+    raw_msg: u128,
+) -> Option<u128> {
+    let msg_val = scalar_value_for_canon(msg_canon, raw_msg)?;
+    let args = make_ordered_args(
+        cand.params.len(),
+        msg_idx,
+        key_idx,
+        msg_val,
+        key_val.cloned(),
+    )?;
+    let out = call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)?;
+    value_to_scalar_u128(&out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_linear_scalar(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    msg_idx: usize,
+    key_idx: Option<usize>,
+) -> Option<AttackWitness> {
+    let msg_canon = &cand.param_canons[msg_idx];
+    let spec = scalar_spec(msg_canon)?;
+    let modulus = spec.modulus?;
+    if modulus < 8 {
+        return None;
+    }
+    // Probe plaintexts: 1, 2, then width-dependent high values so wrapping /
+    // nonlinear bit operations (e.g. GF(2^8) xtime) cannot masquerade as affine maps.
+    let (raw3, raw4) = match spec.xor_width {
+        Some(8) => (0x93u128, 0xB5u128),
+        Some(w) if w > 8 => (0x9E37_79B9_7F4A_7C15u128, 0xD1B5_4A32_D192_ED03u128),
+        _ => (7u128, 19u128),
+    };
+    let raw_pts = [1u128, 2u128, raw3, raw4];
+    let pts: Vec<u128> = raw_pts.iter().map(|p| p % modulus).collect();
+    if pts.iter().collect::<BTreeSet<_>>().len() < 4 {
+        return None;
+    }
+
+    if let Some(ki) = key_idx {
+        if cand.scheme.is_none() && !param_name_is_key(&cand.params[ki].name) {
+            return None;
+        }
+    }
+    if cand.scheme.is_none()
+        && key_idx.is_none()
+        && matches!(msg_canon, CanonType::Int | CanonType::Nat)
+    {
+        return None;
+    }
+    let key_canon = key_idx.map(|k| &cand.param_canons[k]);
+    let mut oracle_key_val: Option<Value> = None;
+    if key_idx.is_some() {
+        if let Some(sc) = &cand.scheme
+            && let Some(kd) = &sc.keygen_dispatch
+            && session.has_callable(kd)
+        {
+            oracle_key_val = call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS);
+        }
+        if oracle_key_val.is_none() {
+            let ks = key_canon?;
+            let kspec = scalar_spec(ks)?;
+            let km = kspec.modulus?;
+            let raw_k = 0x5A5A_5A5A_5A5A_5A5Au128 % km;
+            oracle_key_val = Some(scalar_value_for_canon(ks, raw_k)?);
+        }
+    }
+
+    let c1 = scalar_call(
+        session,
+        cand,
+        msg_idx,
+        key_idx,
+        oracle_key_val.as_ref(),
+        msg_canon,
+        pts[0],
+    )?;
+    let c2 = scalar_call(
+        session,
+        cand,
+        msg_idx,
+        key_idx,
+        oracle_key_val.as_ref(),
+        msg_canon,
+        pts[1],
+    )?;
+    let c3 = scalar_call(
+        session,
+        cand,
+        msg_idx,
+        key_idx,
+        oracle_key_val.as_ref(),
+        msg_canon,
+        pts[2],
+    )?;
+    let c4 = scalar_call(
+        session,
+        cand,
+        msg_idx,
+        key_idx,
+        oracle_key_val.as_ref(),
+        msg_canon,
+        pts[3],
+    )?;
+
+    // Model 1: additive shift c = p + k (mod M).
+    let k_add = (c1 + modulus - (pts[0] % modulus)) % modulus;
+    if k_add != 0
+        && (pts[1] + k_add) % modulus == c2
+        && (pts[2] + k_add) % modulus == c3
+        && (pts[3] + k_add) % modulus == c4
+        && c4 != pts[3]
+    {
+        let mut recovered_key_call_ok = false;
+        if let (Some(ki), Some(kc), Some(kv)) = (key_idx, key_canon, oracle_key_val.as_ref()) {
+            if let Some(recovered_val) = scalar_value_for_canon(kc, k_add) {
+                if let Some(c4_rec) = scalar_call(
+                    session,
+                    cand,
+                    msg_idx,
+                    Some(ki),
+                    Some(&recovered_val),
+                    msg_canon,
+                    pts[3],
+                ) && c4_rec == c4
+                {
+                    recovered_key_call_ok = true;
+                }
+            }
+            let _ = kv;
+        }
+        return Some(build_linear_witness(
+            cand,
+            "BRK-23",
+            format!(
+                "Linear additive-shift cipher `{}`{} broken by known-plaintext key recovery: solved k = ct - pt = {} (mod {}) from known pair(s); verified on fresh plaintext pt={} -> ct={}.",
+                cand.name,
+                cand.scheme_note(),
+                k_add,
+                modulus,
+                pts[3],
+                c4
+            ),
+            format!("key={k_add}"),
+            vec![
+                format!(
+                    "Solve additive key model k = (ct - pt) mod {modulus} from known plaintext pair -> k={k_add}"
+                ),
+                format!(
+                    "Check model on second/third pairs (pt={},{} -> ct={},{}) -> exact match",
+                    pts[1], pts[2], c2, c3
+                ),
+                format!(
+                    "Re-execute oracle on fresh plaintext pt={} -> ct={} == (pt+k) mod {modulus} -> VERIFIED{}",
+                    pts[3],
+                    c4,
+                    if recovered_key_call_ok {
+                        "; recovered key value reproduces ciphertext via encrypt(pt, k_hat)"
+                    } else {
+                        ""
+                    }
+                ),
+            ],
+            "Replace linear key mixing (`ct = pt + k mod M`) with a PRP such as `AES128` or an AEAD.",
+        ));
+    }
+
+    // Model 2: XOR key c = p xor k.
+    if let Some(w) = spec.xor_width {
+        let p = |x: u128| masked_width(x, w);
+        let k_xor = p(c1) ^ p(pts[0]);
+        if k_xor != 0
+            && (p(pts[1]) ^ k_xor) == p(c2)
+            && (p(pts[2]) ^ k_xor) == p(c3)
+            && (p(pts[3]) ^ k_xor) == p(c4)
+            && p(c4) != p(pts[3])
+        {
+            let mut recovered_key_call_ok = false;
+            if let (Some(ki), Some(kc)) = (key_idx, key_canon) {
+                if let Some(recovered_val) = scalar_value_for_canon(kc, k_xor) {
+                    if let Some(c4_rec) = scalar_call(
+                        session,
+                        cand,
+                        msg_idx,
+                        Some(ki),
+                        Some(&recovered_val),
+                        msg_canon,
+                        pts[3],
+                    ) && c4_rec == c4
+                    {
+                        recovered_key_call_ok = true;
+                    }
+                }
+            }
+            let key_label = format!("0x{k_xor:x}");
+            return Some(build_linear_witness(
+                cand,
+                "BRK-23",
+                format!(
+                    "Linear XOR-key cipher `{}`{} broken by known-plaintext key recovery: solved k = ct xor pt = {} ({w}-bit); verified on fresh plaintext pt={} -> ct={}.",
+                    cand.name, cand.scheme_note(), key_label, pts[3], c4
+                ),
+                format!("key={key_label}"),
+                vec![
+                    format!(
+                        "Solve XOR key model k = ct xor pt ({w}-bit) from known plaintext pair -> k={key_label}"
+                    ),
+                    format!(
+                        "Check model on second/third pairs (pt={},{} -> ct={},{}) -> exact match",
+                        pts[1], pts[2], c2, c3
+                    ),
+                    format!(
+                        "Re-execute oracle on fresh plaintext pt={} -> ct={} == pt xor k -> VERIFIED{}",
+                        pts[3],
+                        c4,
+                        if recovered_key_call_ok {
+                            "; recovered key value reproduces ciphertext via encrypt(pt, k_hat)"
+                        } else {
+                            ""
+                        }
+                    ),
+                ],
+                "Replace fixed-key XOR with a PRP/stream cipher with unique nonces (e.g. `AES128` or `ChaCha20`).",
+            ));
+        }
+    }
+
+    // Model 3: affine map c = a*p + b (mod M). p1=1, p2=2, so a = c2 - c1 mod M.
+    let a = (c2 + modulus - c1) % modulus;
+    let b = (c1 + modulus - mod_mul_u128(a, pts[0], modulus)?) % modulus;
+    if a != 1
+        && mod_mul_u128(a, pts[1], modulus).map(|v| (v + b) % modulus)? == c2
+        && mod_mul_u128(a, pts[2], modulus).map(|v| (v + b) % modulus)? == c3
+        && mod_mul_u128(a, pts[3], modulus).map(|v| (v + b) % modulus)? == c4
+        && c4 != pts[3]
+    {
+        return Some(build_linear_witness(
+            cand,
+            "BRK-23",
+            format!(
+                "Affine cipher `{}`{} broken by known-plaintext model recovery: solved ct = {a}*pt + {b} (mod {modulus}); verified on fresh plaintext pt={} -> ct={}.",
+                cand.name, cand.scheme_note(), pts[3], c4
+            ),
+            format!("a={a}, b={b}"),
+            vec![
+                format!(
+                    "Solve affine model a = (c2-c1)/(p2-p1), b = c1 - a*p1 (mod {modulus}) -> a={a}, b={b}"
+                ),
+                format!(
+                    "Check model on third pair pt={} -> ct={} == a*pt+b mod {modulus}",
+                    pts[2], c3
+                ),
+                format!(
+                    "Re-execute oracle on fresh plaintext pt={} -> ct={} == a*pt+b mod {modulus} -> VERIFIED",
+                    pts[3], c4
+                ),
+            ],
+            "Replace affine key mixing (`ct = a*pt + b`) with a PRP such as `AES128` or an AEAD.",
+        ));
+    }
+
+    None
+}
+
+fn build_linear_witness(
+    cand: &CandidateFn<'_>,
+    attack_id: &str,
+    summary: String,
+    secret: String,
+    trace_steps: Vec<String>,
+    repair: &str,
+) -> AttackWitness {
+    let repairs = vec![
+        repair.to_string(),
+        "Replace with a modern AEAD cipher (e.g. AES-256-GCM or ChaCha20-Poly1305) with unique nonces."
+            .to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "E_CA_ATTACK_VERIFIED",
+        OvenVerdict::Burnt,
+        cand.span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        attack_id,
+        &repairs,
+    );
+    AttackWitness {
+        attack_id: attack_id.to_string(),
+        attack_class: "KeyRecovery".to_string(),
+        target_name: cand.name.to_string(),
+        summary,
+        reexecuted_verified: true,
+        trace_steps,
+        recovered_secret: Some(secret),
+        observed_advantage: Some(1.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::KeyRecovery),
+        access_model: Some(AccessModel::KnownPlaintext),
+        queries: Some(2),
+        data_bytes: None,
+        repair_recipe: repairs,
+        diagnostic: diag,
+    }
+}
+
+fn byte_pattern(seed: u64, len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|i| {
+            let x = splitmix64(seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            (x & 0xff) as u8
+        })
+        .collect()
+}
+
+fn probe_linear_vector_1arg(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    msg_idx: usize,
+) -> Option<AttackWitness> {
+    if cand.params.len() != 1 {
+        return None;
+    }
+    let msg_canon = &cand.param_canons[msg_idx];
+    let is_z26_list = matches!(
+        msg_canon,
+        CanonType::Array(elem, _) if matches!(elem.as_ref(), CanonType::ZMod(ModSpec::Const(26)))
+    );
+    if is_z26_list {
+        // Fixed-key affine cipher over Z_26 arrays: encrypt the alphabet to recover a,b.
+        let alphabet: Vec<Value> = (0..26).map(|i| Value::Int(i)).collect();
+        let out = call_fn_with_budget(
+            session,
+            &cand.dispatch_name,
+            vec![Value::List(alphabet)],
+            CA_EVAL_MAX_STEPS,
+        )?;
+        let c = value_to_z26_vec(&out)?;
+        if c.len() != 26 {
+            return None;
+        }
+        let a = (c[1] + 26 - c[0]) % 26;
+        let b = c[0] % 26;
+        if a == 1 || ((a * 0 + b) % 26 != c[0]) {
+            return None; // additive shift handled by BRK-19; affine requires a != 1
+        }
+        if !(0..26).all(|i| (a * (i as u8) + b) % 26 == c[i as usize]) {
+            return None;
+        }
+        // Fresh plaintext verification.
+        let fresh = [7u8, 4, 11, 11, 14, 22, 14, 17, 11, 3];
+        let fresh_val = Value::List(fresh.iter().map(|&x| Value::Int(x as i128)).collect());
+        let ct_fresh = call_fn_with_budget(
+            session,
+            &cand.dispatch_name,
+            vec![fresh_val],
+            CA_EVAL_MAX_STEPS,
+        )?;
+        let ct_fresh = value_to_z26_vec(&ct_fresh)?;
+        if ct_fresh.len() != fresh.len()
+            || !fresh
+                .iter()
+                .zip(ct_fresh.iter())
+                .all(|(&p, &cc)| (a * p + b) % 26 == cc)
+            || ct_fresh == fresh
+        {
+            return None;
+        }
+        return Some(build_linear_witness(
+            cand,
+            "BRK-23",
+            format!(
+                "Affine cipher `{}`{} broken by chosen/known-plaintext recovery: recovered ct = {a}*pt + {b} (mod 26) from alphabet probe; re-verified on fresh plaintext.",
+                cand.name, cand.scheme_note()
+            ),
+            format!("a={a}, b={b}"),
+            vec![
+                "Query encrypt on alphabet Z_26[0..26] -> solve a = c[1]-c[0], b = c[0] mod 26".to_string(),
+                format!("Model ct = {a}*pt + {b} (mod 26) matches all 26 alphabet symbols"),
+                "Re-execute fresh plaintext `HELLOWORLD` -> matches recovered affine model (!= plaintext) -> VERIFIED".to_string(),
+            ],
+            "Replace affine/linear symbol mixing with a PRP/AEAD cipher.",
+        ));
+    }
+
+    let is_byte_seq = match msg_canon {
+        CanonType::Bytes => true,
+        CanonType::Array(elem, _) => {
+            matches!(elem.as_ref(), CanonType::Byte | CanonType::Bits(Some(8)))
+        }
+        _ => false,
+    };
+    if !is_byte_seq {
+        return None;
+    }
+    let len = match msg_canon {
+        CanonType::Array(_, Some(n)) if *n >= 2 => *n as usize,
+        _ => 16,
+    };
+    let call = |sess: &mut EvalSession, bs: &[u8]| -> Option<Vec<u8>> {
+        let out = call_fn_with_budget(
+            sess,
+            &cand.dispatch_name,
+            vec![Value::Bytes(bs.to_vec())],
+            CA_EVAL_MAX_STEPS,
+        )?;
+        value_to_byte_vec(&out)
+    };
+
+    let pt1 = byte_pattern(0x1111_2222_3333_4444, len);
+    let pt2 = byte_pattern(0x5555_6666_7777_8888, len);
+    let pt3 = byte_pattern(0x9999_AAAA_BBBB_CCCC, len);
+    let ct1 = call(session, &pt1)?;
+    let ct2 = call(session, &pt2)?;
+    let ct3 = call(session, &pt3)?;
+    if ct1.len() != len || ct2.len() != len || ct3.len() != len {
+        return None;
+    }
+
+    // Constant-byte XOR keystream.
+    let kx = ct1[0] ^ pt1[0];
+    if kx != 0
+        && pt1.iter().zip(&ct1).all(|(&p, &c)| (p ^ kx) == c)
+        && pt2.iter().zip(&ct2).all(|(&p, &c)| (p ^ kx) == c)
+        && pt3.iter().zip(&ct3).all(|(&p, &c)| (p ^ kx) == c)
+        && ct3 != pt3
+    {
+        return Some(build_linear_witness(
+            cand,
+            "BRK-23",
+            format!(
+                "Fixed-key byte-XOR cipher `{}`{} broken by known-plaintext key recovery: recovered repeating key byte 0x{kx:02x}; re-verified on fresh plaintext.",
+                cand.name, cand.scheme_note()
+            ),
+            format!("key=0x{kx:02x}"),
+            vec![
+                format!("Solve constant key byte k = ct[0] xor pt[0] = 0x{kx:02x} from known plaintext"),
+                "Check k across all positions and second known pair -> exact match".to_string(),
+                "Re-execute oracle on fresh plaintext -> ct == pt xor k (!= pt) -> VERIFIED".to_string(),
+            ],
+            "Do not reuse a fixed XOR key across blocks/messages; use a PRP/AEAD with unique nonces.",
+        ));
+    }
+
+    // Constant-byte additive shift mod 256.
+    let ka = ct1[0].wrapping_sub(pt1[0]);
+    if ka != 0
+        && pt1
+            .iter()
+            .zip(&ct1)
+            .all(|(&p, &c)| p.wrapping_add(ka) == c)
+        && pt2
+            .iter()
+            .zip(&ct2)
+            .all(|(&p, &c)| p.wrapping_add(ka) == c)
+        && pt3
+            .iter()
+            .zip(&ct3)
+            .all(|(&p, &c)| p.wrapping_add(ka) == c)
+        && ct3 != pt3
+    {
+        return Some(build_linear_witness(
+            cand,
+            "BRK-23",
+            format!(
+                "Fixed-key byte additive-shift cipher `{}`{} broken by known-plaintext key recovery: recovered byte key {ka} (mod 256); re-verified on fresh plaintext.",
+                cand.name, cand.scheme_note()
+            ),
+            format!("key={ka}"),
+            vec![
+                format!("Solve constant shift k = ct[0]-pt[0] mod 256 = {ka} from known plaintext"),
+                "Check k across all positions and second known pair -> exact match".to_string(),
+                "Re-execute oracle on fresh plaintext -> ct == pt + k mod 256 (!= pt) -> VERIFIED".to_string(),
+            ],
+            "Replace bytewise additive key mixing with a PRP/AEAD cipher.",
+        ));
+    }
+    None
+}
+
+fn probe_structural_linear_eval(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+) -> Option<AttackWitness> {
+    let (key_idx_opt, msg_idx) = resolve_key_msg_indices(cand)?;
+    if cand.params.len() > 2 {
+        return None;
+    }
+    if cand.params.len() == 1 {
+        if let Some(w) = probe_linear_vector_1arg(session, cand, msg_idx) {
+            return Some(w);
+        }
+    }
+    let msg_canon = &cand.param_canons[msg_idx];
+    if scalar_spec(msg_canon).is_some() {
+        if let Some(ki) = key_idx_opt {
+            if cand.params.len() == 2
+                && scalar_spec(&cand.param_canons[ki]).is_some()
+                && !is_bare_scalar_zmod_helper(cand, msg_idx, Some(ki))
+            {
+                if let Some(w) = probe_linear_scalar(session, cand, msg_idx, Some(ki)) {
+                    return Some(w);
+                }
+            }
+        } else if cand.params.len() == 1 {
+            if let Some(w) = probe_linear_scalar(session, cand, msg_idx, None) {
+                return Some(w);
+            }
+        }
+    }
+    None
+}
+
+// ---- BRK-24: monoalphabetic substitution recovery ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubstMode {
+    Z26List,
+    AsciiStr,
+    AsciiBytes,
+}
+
+fn subst_message_value(mode: SubstMode, indices: &[u8]) -> Value {
+    match mode {
+        SubstMode::Z26List => {
+            Value::List(indices.iter().map(|&x| Value::Int(x as i128)).collect())
+        }
+        SubstMode::AsciiStr => Value::Str(indices.iter().map(|&x| (b'A' + x) as char).collect()),
+        SubstMode::AsciiBytes => {
+            Value::Bytes(indices.iter().map(|&x| b'A' + x).collect())
+        }
+    }
+}
+
+fn value_to_any_z26_vec(v: &Value) -> Option<Vec<u8>> {
+    value_to_z26_vec(v).or_else(|| value_to_ascii_z26_vec(v))
+}
+
+fn permutation_indices(seed: u64) -> Vec<u8> {
+    let mut v: Vec<u8> = (0..26).collect();
+    let mut st = seed;
+    for i in (1..26).rev() {
+        st = splitmix64(st ^ (i as u64));
+        let j = (st as usize) % (i + 1);
+        v.swap(i, j);
+    }
+    v
+}
+
+fn subst_key_value(key_canon: &CanonType, mode: SubstMode) -> Option<Value> {
+    let perm = permutation_indices(0x5A17_0AFE_1234_5678);
+    match key_canon {
+        CanonType::Str => Some(Value::Str(
+            perm.iter().map(|&x| (b'A' + x) as char).collect(),
+        )),
+        CanonType::Bytes => Some(Value::Bytes(perm.iter().map(|&x| b'A' + x).collect())),
+        CanonType::Array(elem, _) => match elem.as_ref() {
+            CanonType::ZMod(ModSpec::Const(26))
+            | CanonType::Int
+            | CanonType::Nat
+            | CanonType::Byte
+            | CanonType::Field(_) => {
+                if matches!(elem.as_ref(), CanonType::Byte) {
+                    Some(Value::Bytes(perm))
+                } else {
+                    Some(Value::List(
+                        perm.iter().map(|&x| Value::Int(x as i128)).collect(),
+                    ))
+                }
+            }
+            _ => None,
+        },
+        CanonType::Any => match mode {
+            SubstMode::Z26List => Some(Value::List(
+                perm.iter().map(|&x| Value::Int(x as i128)).collect(),
+            )),
+            SubstMode::AsciiStr => Some(Value::Str(
+                perm.iter().map(|&x| (b'A' + x) as char).collect(),
+            )),
+            SubstMode::AsciiBytes => Some(Value::Bytes(perm.iter().map(|&x| b'A' + x).collect())),
+        },
+        _ => None,
+    }
+}
+
+fn is_affine_substitution_table(t: &[u8; 26]) -> bool {
+    for a in 0u8..26 {
+        for b in 0u8..26 {
+            if (0..26).all(|i| (a * (i as u8) + b) % 26 == t[i]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn probe_substitution_eval(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+) -> Option<AttackWitness> {
+    if cand.params.len() == 0 || cand.params.len() > 2 {
+        return None;
+    }
+    let (key_idx_opt, msg_idx) = resolve_key_msg_indices(cand)?;
+    let msg_canon = &cand.param_canons[msg_idx];
+
+    let modes: Vec<SubstMode> = match msg_canon {
+        CanonType::Array(elem, _)
+            if matches!(elem.as_ref(), CanonType::ZMod(ModSpec::Const(26))) =>
+        {
+            vec![SubstMode::Z26List]
+        }
+        CanonType::Str => vec![SubstMode::AsciiStr],
+        CanonType::Bytes => vec![SubstMode::AsciiBytes, SubstMode::AsciiStr],
+        CanonType::Array(elem, _)
+            if matches!(
+                elem.as_ref(),
+                CanonType::Byte | CanonType::Bits(Some(8))
+            ) =>
+        {
+            vec![SubstMode::AsciiBytes, SubstMode::AsciiStr]
+        }
+        CanonType::Any => vec![
+            SubstMode::Z26List,
+            SubstMode::AsciiStr,
+            SubstMode::AsciiBytes,
+        ],
+        _ => return None,
+    };
+
+    // Obtain a secret key via scheme keygen() if available (one deterministic key for all queries).
+    let mut keygen_val: Option<Value> = None;
+    if key_idx_opt.is_some()
+        && let Some(sc) = &cand.scheme
+        && let Some(kd) = &sc.keygen_dispatch
+        && session.has_callable(kd)
+    {
+        keygen_val = call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS);
+    }
+    let key_canon = key_idx_opt.map(|k| &cand.param_canons[k]);
+
+    for mode in modes {
+        let key_val: Option<Value> = if let Some(_k) = key_idx_opt {
+            if let Some(kv) = &keygen_val {
+                Some(kv.clone())
+            } else {
+                let kc = key_canon?;
+                Some(subst_key_value(kc, mode)?)
+            }
+        } else {
+            None
+        };
+        let call = |sess: &mut EvalSession, idxs: &[u8]| -> Option<Vec<u8>> {
+            let msgv = subst_message_value(mode, idxs);
+            let args = make_ordered_args(
+                cand.params.len(),
+                msg_idx,
+                key_idx_opt,
+                msgv,
+                key_val.clone(),
+            )?;
+            let out = call_fn_with_budget(sess, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)?;
+            value_to_any_z26_vec(&out)
+        };
+
+        // 1. Chosen-plaintext alphabet query recovers the candidate substitution table.
+        let alphabet: Vec<u8> = (0..26).collect();
+        let Some(ct_alpha) = call(session, &alphabet) else {
+            continue;
+        };
+        if ct_alpha.len() != 26 {
+            continue;
+        }
+        let mut table = [0u8; 26];
+        table.copy_from_slice(&ct_alpha);
+        let mut sorted = table;
+        sorted.sort_unstable();
+        if !(0..26).all(|i| sorted[i] == i as u8) {
+            continue; // not a bijection
+        }
+        if (0..26).all(|i| table[i] == i as u8) {
+            continue; // identity / no encryption
+        }
+        // Exclude trivial affine maps already handled by BRK-19/BRK-23.
+        if is_affine_substitution_table(&table) {
+            continue;
+        }
+
+        // 2. Position-independence checks: rotated alphabet and repeated alphabet.
+        let rotated: Vec<u8> = (0..26).map(|i| ((i + 7) % 26) as u8).collect();
+        let Some(ct_rot) = call(session, &rotated) else {
+            continue;
+        };
+        if ct_rot.len() != 26
+            || !rotated
+                .iter()
+                .enumerate()
+                .all(|(i, &p)| table[p as usize] == ct_rot[i])
+        {
+            continue;
+        }
+        let repeated: Vec<u8> = (0..52).map(|i| (i % 26) as u8).collect();
+        let Some(ct_rep) = call(session, &repeated) else {
+            continue;
+        };
+        if ct_rep.len() != 52
+            || !repeated
+                .iter()
+                .enumerate()
+                .all(|(i, &p)| table[p as usize] == ct_rep[i])
+        {
+            continue;
+        }
+
+        // 3. Fresh-plaintext verification with recovered table and its inverse.
+        let fresh = [7u8, 4, 11, 11, 14, 22, 14, 17, 11, 3]; // HELLOWORLD
+        let Some(ct_fresh) = call(session, &fresh) else {
+            continue;
+        };
+        if ct_fresh.len() != fresh.len() || ct_fresh == fresh {
+            continue;
+        }
+        let predicted: Vec<u8> = fresh.iter().map(|&p| table[p as usize]).collect();
+        if predicted != ct_fresh {
+            continue;
+        }
+        let mut inv = [0u8; 26];
+        for (i, &c) in table.iter().enumerate() {
+            inv[c as usize] = i as u8;
+        }
+        let decrypted: Vec<u8> = ct_fresh.iter().map(|&c| inv[c as usize]).collect();
+        if decrypted != fresh {
+            continue;
+        }
+
+        let table_str: String = table
+            .iter()
+            .map(|&x| (b'A' + x) as char)
+            .collect();
+        let summary = format!(
+            "Monoalphabetic substitution cipher `{}`{} broken via chosen-plaintext table recovery: encrypting the alphabet recovered the 26-symbol permutation table `{table_str}` (26! ~= 2^88 keyspace); re-verified on fresh plaintext (decrypt(encrypt(HELLOWORLD)) == HELLOWORLD).",
+            cand.name, cand.scheme_note()
+        );
+        let repairs = vec![
+            "Do not use monoalphabetic substitution ciphers for confidentiality (keyspace 26! ~= 2^88 is below 128-bit security and broken by frequency/chosen-plaintext analysis).".to_string(),
+            "Use `AES128`/`ChaCha20` (AEAD) with a 128-bit+ key instead.".to_string(),
+        ];
+        let diag = make_witness_diagnostic(
+            "E_CA_ATTACK_VERIFIED",
+            OvenVerdict::Burnt,
+            cand.span,
+            summary.clone(),
+            BurnCause::AttackWitness,
+            "BRK-24",
+            &repairs,
+        );
+        let mode_label = match mode {
+            SubstMode::Z26List => "Z_26 list",
+            SubstMode::AsciiStr => "ASCII Str",
+            SubstMode::AsciiBytes => "ASCII Bytes",
+        };
+        return Some(AttackWitness {
+            attack_id: "BRK-24".to_string(),
+            attack_class: "KeyRecovery".to_string(),
+            target_name: cand.name.to_string(),
+            summary,
+            reexecuted_verified: true,
+            trace_steps: vec![
+                format!(
+                    "Encrypt alphabet A..Z via proofoven-eval ({mode_label}) -> recovered permutation table `{table_str}`"
+                ),
+                "Confirm position-independence on rotated alphabet and repeated alphabet queries"
+                    .to_string(),
+                "Re-execute fresh plaintext HELLOWORLD -> matches table prediction; inverse table recovers HELLOWORLD -> VERIFIED"
+                    .to_string(),
+            ],
+            recovered_secret: Some(format!("substitution_table={table_str}")),
+            observed_advantage: Some(1.0),
+            claimed_bound: None,
+            goal: Some(AttackGoal::KeyRecovery),
+            access_model: Some(AccessModel::ChosenPlaintext),
+            queries: Some(4),
+            data_bytes: Some((26 + 26 + 52 + fresh.len()) as u64),
+            repair_recipe: repairs,
+            diagnostic: diag,
+        });
+    }
     None
 }
 

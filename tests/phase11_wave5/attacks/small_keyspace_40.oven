@@ -1,0 +1,20 @@
+// Wave 5 / Phase 11 Step 4 regression: secure-looking stream cipher with 40-bit key -> W_SMALL_KEYSPACE only.
+level L1
+import std.hash.SHA256
+import std.bytes.xor_bytes
+
+module SmallKeyspace40:
+  scheme Weak40Stream is SymEnc:
+    fn keygen() -> Bits(40):
+      k <-$ Bits(40)
+      return k
+
+    fn keystream(key: Bits(40)) -> Byte[16]:
+      verify |key| == 5 else abort("bad_40bit_key_length")
+      return SHA256(key || "proofoven-w5-40bit-keystream")[0..16]
+
+    fn encrypt(pt: Byte[16], key: Bits(40)) -> Byte[16]:
+      return xor_bytes(pt, keystream(key))
+
+    fn decrypt(ct: Byte[16], key: Bits(40)) -> Byte[16]:
+      return xor_bytes(ct, keystream(key))

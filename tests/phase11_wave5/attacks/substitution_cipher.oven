@@ -1,0 +1,24 @@
+// Wave 5 / Phase 11 Step 4 regression: monoalphabetic substitution cipher -> BRK-24.
+level L1
+
+module SubstitutionCipher:
+  scheme SubstScheme is SymEnc:
+    fn keygen() -> Z_26[*]:
+      return [20, 3, 0, 8, 7, 21, 4, 24, 17, 2, 13, 23, 14, 1, 18, 11, 22, 15, 10, 5, 6, 19, 25, 9, 12, 16]
+
+    fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+      m = |key|
+      verify m == 26 else abort("substitution_table_must_have_26_entries")
+      return [ key[c] | c in pt ]
+
+    fn decrypt(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+      m = |key|
+      verify m == 26 else abort("substitution_table_must_have_26_entries")
+      return [ inv_lookup(c, key) | c in ct ]
+
+    fn inv_lookup(c: Z_26, key: Z_26[*]) -> Z_26:
+      out = 0
+      for i in 0..26:
+        if key[i] == c:
+          out = i
+      return out % 26

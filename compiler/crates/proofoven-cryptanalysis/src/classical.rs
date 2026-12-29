@@ -252,9 +252,10 @@ pub fn break_caesar_oracle(
     let summary = format!(
         "Caesar shift cipher `{target_name}` broken by exhaustive key search: recovered key k={shift} (chi2 corroboration k={chi_k}, score={chi_score:.1})."
     );
+    let measured_bits = 26f64.log2();
     let repairs = vec![
         "Replace Caesar cipher with an IND-CPA / AEAD scheme (e.g., AES-256-GCM or ChaCha20-Poly1305).".to_string(),
-        "Keyspace size 26 provides only log2(26) ~= 4.7 bits of security.".to_string(),
+        format!("Measured keyspace size 26 provides only log2(26) = {measured_bits:.4} bits of security."),
     ];
     let diag = make_witness_diagnostic(
         "E_CA_ATTACK_VERIFIED",
@@ -285,6 +286,131 @@ pub fn break_caesar_oracle(
         access_model: Some(AccessModel::KnownPlaintext),
         queries: Some(2),
         data_bytes: Some((probe1.len() + probe2.len()) as u64),
+        repair_recipe: repairs,
+        diagnostic: diag,
+    })
+}
+
+/// Recover a monoalphabetic substitution table from the 26-byte encryption of the
+/// alphabet `A..=Z` (returns `None` if the output is not a 26-letter permutation).
+pub fn recover_substitution_table(ct_alphabet: &[u8]) -> Option<[u8; 26]> {
+    let alpha = extract_alpha_indices(ct_alphabet);
+    if alpha.len() != 26 {
+        return None;
+    }
+    let mut table = [0u8; 26];
+    table.copy_from_slice(&alpha);
+    let mut sorted = table;
+    sorted.sort_unstable();
+    if !(0..26).all(|i| sorted[i] == i as u8) {
+        return None;
+    }
+    Some(table)
+}
+
+/// Apply a monoalphabetic substitution table to `0..26` indices.
+pub fn substitute_indices(pt: &[u8], table: &[u8; 26]) -> Vec<u8> {
+    pt.iter().map(|&c| table[(c % 26) as usize]).collect()
+}
+
+/// Break a monoalphabetic substitution encryption oracle (`BRK-24`) via chosen-plaintext
+/// table recovery (encrypt the alphabet) and independent fresh-plaintext verification.
+///
+/// The oracle must be a 26-letter ASCII substitution cipher; returns `None` for identity,
+/// affine, or position-dependent (polyalphabetic) ciphers.
+pub fn break_substitution_oracle(
+    target_name: &str,
+    span: Span,
+    enc: impl Fn(&[u8]) -> Vec<u8>,
+) -> Option<AttackWitness> {
+    let alphabet: Vec<u8> = (b'A'..=b'Z').collect();
+    let ct_alpha = enc(&alphabet);
+    let table = recover_substitution_table(&ct_alpha)?;
+    if (0..26).all(|i| table[i] == i as u8) {
+        return None;
+    }
+    // Reject position-dependent / polyalphabetic ciphers with a rotated-alphabet probe.
+    let rotated: Vec<u8> = (0..26).map(|i| b'A' + ((i + 7) % 26) as u8).collect();
+    let ct_rot = enc(&rotated);
+    if ct_rot.len() != 26 {
+        return None;
+    }
+    let rot_idx = extract_alpha_indices(&ct_rot);
+    if rot_idx.len() != 26
+        || !rotated
+            .iter()
+            .enumerate()
+            .all(|(i, &p)| table[(p - b'A') as usize] == rot_idx[i])
+    {
+        return None;
+    }
+    // Reject affine maps (handled by BRK-19/BRK-23).
+    for a in 0u8..26 {
+        for b in 0u8..26 {
+            if (0..26).all(|i| (a * (i as u8) + b) % 26 == table[i]) {
+                return None;
+            }
+        }
+    }
+    // Fresh verification on a plaintext not used in table recovery.
+    let fresh = b"HELLOWORLD";
+    let ct_fresh = enc(fresh);
+    if ct_fresh.len() != fresh.len() || ct_fresh == fresh {
+        return None;
+    }
+    let fresh_idx = extract_alpha_indices(fresh);
+    let ct_idx = extract_alpha_indices(&ct_fresh);
+    let predicted = substitute_indices(&fresh_idx, &table);
+    if predicted != ct_idx || ct_idx.len() != fresh_idx.len() {
+        return None;
+    }
+    let mut inv = [0u8; 26];
+    for (i, &c) in table.iter().enumerate() {
+        inv[c as usize] = i as u8;
+    }
+    if ct_idx.iter().map(|&c| inv[c as usize]).collect::<Vec<_>>() != fresh_idx {
+        return None;
+    }
+
+    let table_str: String = table.iter().map(|&x| (b'A' + x) as char).collect();
+    let keyspace_log2: f64 = (1..=26).map(|i| (i as f64).log2()).sum();
+    let summary = format!(
+        "Monoalphabetic substitution cipher `{target_name}` broken via chosen-plaintext table recovery: encrypting the alphabet recovered permutation table `{table_str}` (26! ~= 2^{keyspace_log2:.1} keys); verified on fresh plaintext HELLOWORLD."
+    );
+    let repairs = vec![
+        format!(
+            "Do not use monoalphabetic substitution ciphers for confidentiality (keyspace 26! ~= 2^{keyspace_log2:.1} is below 128-bit security)."
+        ),
+        "Use `AES128`/`ChaCha20` (AEAD) with a 128-bit+ key instead.".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "E_CA_ATTACK_VERIFIED",
+        OvenVerdict::Burnt,
+        span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        "BRK-24",
+        &repairs,
+    );
+    Some(AttackWitness {
+        attack_id: "BRK-24".to_string(),
+        attack_class: "KeyRecovery".to_string(),
+        target_name: target_name.to_string(),
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            format!("Query oracle on alphabet A..Z -> recovered table `{table_str}`"),
+            "Confirm position-independence on rotated alphabet".to_string(),
+            "Re-query fresh plaintext HELLOWORLD -> matches table prediction and inverse recovers plaintext -> VERIFIED"
+                .to_string(),
+        ],
+        recovered_secret: Some(format!("substitution_table={table_str}")),
+        observed_advantage: Some(1.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::KeyRecovery),
+        access_model: Some(AccessModel::ChosenPlaintext),
+        queries: Some(3),
+        data_bytes: Some((26 + 26 + fresh.len()) as u64),
         repair_recipe: repairs,
         diagnostic: diag,
     })

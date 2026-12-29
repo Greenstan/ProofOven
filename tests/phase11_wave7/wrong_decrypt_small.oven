@@ -1,0 +1,13 @@
+// Spec 13 Step 7 (Wave 7): wrong decrypt mutant on small domain must be rejected by exhaustion.
+level L3
+
+scheme BadShift is SymEnc:
+  fn keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+
+  fn encrypt(pt: Z_26, key: Z_26) -> Z_26:
+    return (pt + key) % 26
+
+  fn decrypt(ct: Z_26, key: Z_26) -> Z_26:
+    return (ct + 26 - key + 1) % 26

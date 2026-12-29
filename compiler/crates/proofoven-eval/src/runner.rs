@@ -350,6 +350,14 @@ fn sample_canon_type(ty: &CanonType, session: &mut EvalSession) -> Result<Value,
         }
         CanonType::Array(elem, Some(len)) => {
             let n = *len as usize;
+            // Byte[n] values are represented as `Value::Bytes` (matching `uniform(Byte[n])`
+            // and stdlib byte-slice kernels like AES128), avoiding List-vs-Bytes round-trip
+            // false positives in auto-correctness checks.
+            if matches!(elem.as_ref(), CanonType::Byte) {
+                let mut buf = vec![0u8; n];
+                session.rng.fill_bytes(&mut buf);
+                return Ok(Value::Bytes(buf));
+            }
             let mut out = Vec::with_capacity(n);
             for _ in 0..n {
                 out.push(sample_canon_type(elem, session)?);

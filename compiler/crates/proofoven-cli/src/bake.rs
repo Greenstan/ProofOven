@@ -3433,9 +3433,21 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
 
     let claims = extract_security_claims(&loaded.ast, ir);
 
+    // Phase 11 Step 7 (Wave 7): L3 scheme correctness gate (`E_L3_ADMIT_FORBIDDEN`).
+    let l3_correct = crate::scheme_correct::l3_bake_gate(
+        ir,
+        eff_level,
+        opts.no_lean,
+        opts.certify_lean,
+        opts.certify_both,
+        opts.strict,
+        &mut analysis.diagnostics,
+        &mut analysis.verdict,
+    );
+
     // Case A — Zero security claims in file -> `OvenVerdict::NoClaims` (unless a scheme failed
     // concrete round-trip correctness, which unconditionally burns with `E_SCHEME_ROUNDTRIP_FAILED`).
-    if claims.claims.is_empty() && roundtrip_witnesses.is_empty() {
+    if claims.claims.is_empty() && roundtrip_witnesses.is_empty() && l3_correct.accepted() {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         let final_verdict = OvenVerdict::NoClaims;
         let exit_code = final_verdict.exit_code(opts.strict);
@@ -3482,6 +3494,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "elapsed_ms": elapsed_ms,
                 "checked_default_notions": claims.checked_default_notions,
                 "unclaimed_witnesses": analysis.witnesses,
+                "scheme_correctness": l3_correct.to_json(),
                 "diagnostics": all_diags,
                 "infoflow": infoflow_report,
                 "horizon": analysis.horizon,
@@ -3602,6 +3615,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "proof_pure_digest": ir.proof_pure_digest,
                 "elapsed_ms": elapsed_ms,
                 "checked_default_notions": claims.checked_default_notions,
+                "scheme_correctness": l3_correct.to_json(),
                 "diagnostics": analysis.diagnostics,
                 "infoflow": infoflow_report,
                 "synthesized_simulators": synthesized_sims,
@@ -3718,8 +3732,16 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     if let Some(impact) = stage4.verdict_impact {
         final_verdict = combine_verdict(final_verdict, impact);
     }
-    let emitted_lean_path = stage4.emitted_lean_path;
-    let emitted_cert_path = stage4.emitted_cert_path;
+    let (emitted_lean_path, emitted_cert_path) =
+        crate::scheme_correct::apply_correctness_artifacts(
+            &l3_correct,
+            prover_report.theorems.is_empty(),
+            stem,
+            opts.emit_cert,
+            opts.export_lean,
+            stage4.emitted_lean_path,
+            stage4.emitted_cert_path,
+        );
     let lean_cert = stage4.lean_cert;
     let rust_cert_results = stage4.rust_cert_results;
     let differential_reports = stage4.differential_reports;
@@ -3867,6 +3889,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "v3_verdicts": v3_verdicts,
             "v3_outcomes": v3_outcomes_json,
             "v3_lean_certs": v3_lean_results,
+            "scheme_correctness": l3_correct.to_json(),
             "uncertified_reason": uncertified_reason,
             "linkage_note": first_linkage_note,
             "linkage_notes": linkage_notes,
@@ -4071,6 +4094,12 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
 
     if !synthesized_sims.is_empty() {
         sections.push(format_synthesized_sim_lines(&synthesized_sims, cfg));
+    }
+
+    if !l3_correct.is_empty() {
+        let mut csec = vec![cfg.cyan("Phase 11 Step 7 — L3 Scheme Correctness (CoreV3Correct)")];
+        csec.extend(l3_correct.plain_lines());
+        sections.push(csec);
     }
 
     if !complexities.is_empty() {
@@ -7741,6 +7770,21 @@ pub fn cmd_verify_cert(
 
     let eff_both = both || (rust_flag && lean_flag);
     let use_lean_or_both = eff_both || lean_flag;
+
+    // Auto-detect Phase 11 Step 7 `ProofCertificateV3Correct` (`kind: "correctness"`)
+    if let Some(is_array) = crate::scheme_correct::detect_correctness_cert(&raw) {
+        return crate::scheme_correct::cmd_verify_correct_cert(
+            cert_path,
+            &raw,
+            is_array,
+            source_path,
+            lean_root_override,
+            use_lean_or_both,
+            eff_both,
+            as_json,
+            cfg,
+        );
+    }
 
     // Auto-detect `schema_version == 3` (single V3 cert or JSON array of V3 certs)
     if let Some(is_array) = detect_schema_version_v3(&raw) {

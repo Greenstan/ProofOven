@@ -1,0 +1,20 @@
+// Wave 5 / Phase 11 Step 4 regression: additive shift mod 2^64 (2^64 keys) -> BRK-23.
+level L1
+import std.bytes.to_bytes_be
+import std.bytes.from_bytes_be
+
+module AdditiveShift64:
+  scheme Shift64Scheme is SymEnc:
+    fn keygen() -> Bits(64):
+      k <-$ Bits(64)
+      return k
+
+    fn encrypt(pt: Bits(64), key: Bits(64)) -> Bits(64):
+      p = from_bytes_be(pt)
+      k = from_bytes_be(key)
+      return to_bytes_be((p + k) % 2^64, 8)
+
+    fn decrypt(ct: Bits(64), key: Bits(64)) -> Bits(64):
+      c = from_bytes_be(ct)
+      k = from_bytes_be(key)
+      return to_bytes_be((c + 2^64 - k) % 2^64, 8)

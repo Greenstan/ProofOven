@@ -1,0 +1,14 @@
+// Wave 5 / Phase 11 Step 4 regression: single-byte XOR (256 keys) -> BRK-22.
+level L1
+
+module SingleByteXor:
+  scheme SingleByteXorScheme is SymEnc:
+    fn keygen() -> Byte:
+      k <-$ Byte
+      return k
+
+    fn encrypt(pt: Byte[16], key: Byte) -> Byte[16]:
+      return bytes([ b xor key | b in pt ])
+
+    fn decrypt(ct: Byte[16], key: Byte) -> Byte[16]:
+      return bytes([ b xor key | b in ct ])

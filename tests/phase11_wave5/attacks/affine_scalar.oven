@@ -1,0 +1,9 @@
+// Wave 5 / Phase 11 Step 4 regression: affine scalar cipher -> BRK-23.
+level L1
+
+module AffineScalar:
+  fn affine_enc(pt: Z_26) -> Z_26:
+    return (5 * pt + 7) % 26
+
+  fn affine_dec(ct: Z_26) -> Z_26:
+    return (21 * (ct + 19)) % 26
