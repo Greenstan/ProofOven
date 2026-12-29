@@ -3084,15 +3084,6 @@ fn analyze_protocol_for_ros(
     let mut has_session_domain_binding = false;
     let mut has_interactive_exchange = !send_arrows.is_empty();
 
-    // Check attributes for explicit MuSig2 / session-bound / domain-bound annotations.
-    if attrs.iter().any(|a| {
-        matches!(
-            a.name.to_ascii_lowercase().as_str(),
-            "musig2" | "domain_bound" | "session_bound" | "fiat_shamir"
-        )
-    }) {
-        has_session_domain_binding = true;
-    }
 
     for stmt in &all_stmts {
         match &stmt.node {
@@ -3200,18 +3191,26 @@ fn analyze_protocol_for_ros(
         }
     }
 
-    let threat_lower = threat.unwrap_or("").to_ascii_lowercase();
-    let threat_mentions_ros_or_concurrent = threat_lower.contains("concurrent")
-        || threat_lower.contains("ros")
-        || threat_lower.contains("parallel")
-        || threat_lower.contains("multi_session")
-        || threat_lower.contains("multi-session");
-    let threat_mentions_sequential = (threat_lower.contains("sequential")
-        || threat_lower.contains("single_session")
-        || threat_lower.contains("single-session"))
-        && !threat_mentions_ros_or_concurrent;
+    // Decide concurrency from the structured threat grammar and explicit
+    // protocol/round concurrency annotations (never substring matching).
+    let parsed_threat = threat
+        .map(proofoven_ir::threat::parse_structured_threat)
+        .and_then(|r| r.ok());
+    let threat_concurrent = parsed_threat.as_ref().is_some_and(|p| {
+        p.corruption_modes.iter().any(|m| {
+            matches!(
+                m,
+                proofoven_ir::threat::ThreatMode::Concurrent
+                    | proofoven_ir::threat::ThreatMode::DepthBoundedParallel
+            )
+        })
+    });
+    let threat_sequential = parsed_threat.as_ref().is_some_and(|p| {
+        p.corruption_modes
+            .contains(&proofoven_ir::threat::ThreatMode::Sequential)
+    });
 
-    if explicit_single_session || threat_mentions_sequential || explicit_max_concurrency == Some(1) {
+    if explicit_single_session || threat_sequential || explicit_max_concurrency == Some(1) {
         return None;
     }
 
@@ -3223,14 +3222,13 @@ fn analyze_protocol_for_ros(
         }
     } else if explicit_concurrent_flag {
         "concurrent sessions enabled via protocol attribute".to_string()
-    } else if threat_mentions_ros_or_concurrent {
+    } else if threat_concurrent {
         format!(
-            "threat model `{}` permits concurrent/ROS sessions",
+            "structured threat model `{}` permits concurrent/ROS sessions",
             threat.unwrap_or("")
         )
-    } else if parties.len() >= 2 || send_arrows.len() >= 2 {
-        "interactive 3-move linear protocol without single-session guard or per-session transcript binding".to_string()
     } else {
+        // Single-session by default: no concurrency evidence means no ROS finding.
         return None;
     };
 
@@ -3259,10 +3257,10 @@ fn extract_commitment_nonce(expr: &Expr, sampled_nonces: &BTreeSet<String>) -> O
             rhs,
             ..
         } => {
-            if let Expr::Ident(r) = &rhs.node {
-                if sampled_nonces.contains(r) || is_nonce_like(r) {
-                    return Some(r.clone());
-                }
+            if let Expr::Ident(r) = &rhs.node
+                && sampled_nonces.contains(r)
+            {
+                return Some(r.clone());
             }
             None
         }
@@ -3299,19 +3297,11 @@ fn is_linear_schnorr_response(
         return false;
     }
     let has_nonce_and_mul = |a: &Expr, b: &Expr| -> bool {
-        let a_is_nonce = matches!(a, Expr::Ident(n) if sampled_nonces.contains(n) || committed_nonces.contains(n) || is_nonce_like(n));
+        let a_is_nonce = matches!(a, Expr::Ident(n) if sampled_nonces.contains(n) || committed_nonces.contains(n));
         let b_is_mul = matches!(b, Expr::Binary { op: BinOp::Mul, .. });
         a_is_nonce && b_is_mul
     };
     has_nonce_and_mul(&lhs.node, &rhs.node) || has_nonce_and_mul(&rhs.node, &lhs.node)
-}
-
-fn is_nonce_like(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    matches!(l.as_str(), "r" | "k" | "nonce" | "rand")
-        || l.starts_with("r_")
-        || l.starts_with("k_")
-        || l.contains("nonce")
 }
 
 fn expr_has_session_domain_binding(expr: &Expr) -> bool {

@@ -226,15 +226,11 @@ fn bare_protocol_is_no_claims_and_threat_header_burns() {
         "--format",
         "json",
     ]);
-    assert_eq!(
-        threat.status.code(),
-        Some(5),
-        "protocol with threat header must burn replay witness:\n{}",
-        String::from_utf8_lossy(&threat.stdout)
-    );
+    // Spec 16 D5: a static replay heuristic is a warning (W_HEURISTIC_FINDING), never BURNT.
+    assert_eq!(threat.status.code(), Some(0));
     let tj = parse_json(&threat);
-    assert_eq!(tj["verdict"], "Burnt", "{tj}");
-    assert!(diag_codes(&tj).contains(&"E_PROTO_REPLAY_FOUND".to_string()));
+    assert_ne!(tj["verdict"], "Burnt", "{tj}");
+    assert!(diag_codes(&tj).contains(&"W_HEURISTIC_FINDING".to_string()));
 }
 
 #[test]

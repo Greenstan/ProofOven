@@ -1967,22 +1967,242 @@ fn stmt_has_stateful_loop_or_send(stmt: &Stmt) -> bool {
 // 6. W_MISSING_ZKP_VFY
 // ---------------------------------------------------------------------------
 
-fn is_proof_ident(name: &str) -> bool {
-    let low = name.to_lowercase();
-    matches!(low.as_str(), "pi" | "pi_l" | "pi_s" | "proof" | "zkp")
-        || low.starts_with("pi_")
-        || low.ends_with("_proof")
+fn sample_expr_is_proof_candidate(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            matches!(callee.node, Expr::Field { .. }) || args.len() >= 2
+        }
+        _ => false,
+    }
 }
 
-fn collect_proof_vars_in_expr(expr: &Expr, out: &mut Vec<String>) {
-    match expr {
-        Expr::Ident(s) if is_proof_ident(s) => out.push(s.clone()),
-        Expr::Tuple(xs) | Expr::List(xs) => {
-            for x in xs {
-                collect_proof_vars_in_expr(&x.node, out);
+fn pattern_is_tuple_like(pat: &Pattern) -> bool {
+    matches!(pat, Pattern::Tuple(_) | Pattern::Constructor { .. })
+}
+
+fn collect_tuple_sample_vars_zkp(stmts: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
+    fn scan_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
+        match stmt {
+            Stmt::Sample { pattern, dist } => {
+                let take = pattern_is_tuple_like(pattern)
+                    || sample_expr_is_proof_candidate(&dist.node);
+                if take {
+                    let mut names = Vec::new();
+                    collect_pattern_idents(pattern, &mut names);
+                    out.extend(names);
+                }
             }
+            Stmt::Assign { pattern, value, .. } => {
+                if let Expr::InlineSample(inner) = &value.node {
+                    let take = pattern_is_tuple_like(pattern)
+                        || sample_expr_is_proof_candidate(&inner.node);
+                    if take {
+                        let mut names = Vec::new();
+                        collect_pattern_idents(pattern, &mut names);
+                        out.extend(names);
+                    }
+                }
+            }
+            Stmt::If { then_branch, else_branch, .. } => {
+                for s in then_branch {
+                    scan_stmt(&s.node, out);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    for s in body {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            _ => {}
         }
-        _ => {}
+    }
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_tuple_sample_vars_zkp(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            ProtoStmt::Stmt(s) => scan_stmt(s, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_zkp_data_used_vars(stmts: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
+    fn scan_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
+        match stmt {
+            Stmt::Assign { value, .. } => collect_expr_idents(&value.node, out),
+            Stmt::Output(e) | Stmt::Yield(e) => collect_expr_idents(&e.node, out),
+            Stmt::Deliver { msg, .. } => collect_expr_idents(&msg.node, out),
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => collect_expr_idents(&e.node, out),
+            Stmt::If { then_branch, else_branch, .. } => {
+                for s in then_branch {
+                    scan_stmt(&s.node, out);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    for s in body {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_zkp_data_used_vars(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            ProtoStmt::Stmt(s) => scan_stmt(s, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_sent_proto_vars(stmts: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::SendArrow { msg, .. } => collect_expr_idents(&msg.node, out),
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_sent_proto_vars(body, out),
+            ProtoStmt::Stmt(s) => {
+                if let Stmt::Send { msg, .. } = s {
+                    collect_expr_idents(&msg.node, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn proto_has_any_verify(stmts: &[Spanned<ProtoStmt>]) -> bool {
+    fn scan_stmt(stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Verify { .. } | Stmt::Assert { .. } => true,
+            Stmt::Expr(e) if expr_contains_verify_call(&e.node) => true,
+            Stmt::If { then_branch, else_branch, .. } => {
+                then_branch.iter().any(|s| scan_stmt(&s.node))
+                    || else_branch
+                        .as_ref()
+                        .is_some_and(|eb| eb.iter().any(|s| scan_stmt(&s.node)))
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                body.iter().any(|s| scan_stmt(&s.node))
+            }
+            Stmt::Match { arms, .. } => arms
+                .iter()
+                .any(|(_, body)| body.iter().any(|s| scan_stmt(&s.node))),
+            _ => false,
+        }
+    }
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                if proto_has_any_verify(body) {
+                    return true;
+                }
+            }
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                if body.iter().any(|s| scan_stmt(&s.node)) {
+                    return true;
+                }
+            }
+            ProtoStmt::Stmt(s) => {
+                if scan_stmt(s) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn collect_verify_referenced_vars(stmts: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
+    fn scan_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
+        match stmt {
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                if expr_contains_verify_call(&cond.node) {
+                    collect_expr_idents(&cond.node, out);
+                }
+            }
+            Stmt::Expr(e) if expr_contains_verify_call(&e.node) => {
+                collect_expr_idents(&e.node, out);
+            }
+            Stmt::If { then_branch, else_branch, .. } => {
+                for s in then_branch {
+                    scan_stmt(&s.node, out);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    for s in body {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_verify_referenced_vars(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            ProtoStmt::Stmt(s) => scan_stmt(s, out),
+            _ => {}
+        }
     }
 }
 
@@ -2011,6 +2231,34 @@ fn check_missing_zkp_verify(
     let mut state_vars = BTreeSet::new();
     collect_state_vars(body, &mut state_vars);
 
+    let mut tuple_vars = BTreeSet::new();
+    collect_tuple_sample_vars_zkp(body, &mut tuple_vars);
+    let mut data_used = BTreeSet::new();
+    collect_zkp_data_used_vars(body, &mut data_used);
+    let mut proof_like: BTreeSet<String> = tuple_vars
+        .iter()
+        .filter(|v| !data_used.contains(*v))
+        .cloned()
+        .collect();
+    if proof_like.is_empty() {
+        let mut sent = BTreeSet::new();
+        collect_sent_proto_vars(body, &mut sent);
+        let mut verify_refs = BTreeSet::new();
+        collect_verify_referenced_vars(body, &mut verify_refs);
+        let sent_filtered: BTreeSet<String> = sent
+            .into_iter()
+            .filter(|v| !data_used.contains(v))
+            .collect();
+        if !verify_refs.is_empty() {
+            proof_like.extend(sent_filtered.intersection(&verify_refs).cloned());
+        } else if !proto_has_any_verify(body) {
+            proof_like.extend(sent_filtered);
+        }
+    }
+    if proof_like.is_empty() {
+        return;
+    }
+
     let mut received_proofs: Vec<(String, Span)> = Vec::new();
     let mut verified_any = false;
     let mut verified_vars: BTreeSet<String> = BTreeSet::new();
@@ -2020,6 +2268,7 @@ fn check_missing_zkp_verify(
     walk_zkp_proto(
         body,
         &state_vars,
+        &proof_like,
         &mut received_proofs,
         &mut verified_any,
         &mut verified_vars,
@@ -2046,7 +2295,7 @@ fn check_missing_zkp_verify(
                 "W_MISSING_ZKP_VFY",
                 span,
                 format!(
-                    "protocol '{proto_name}' receives proof '{pvar}' and updates state without a dominating verify statement"
+                    "protocol '{proto_name}' receives proof-like '{pvar}' and updates state without a dominating cryptographic verify statement"
                 ),
             )
             .with_repair(format!("Add 'verify ZKP.verify(..., {pvar}) else abort(\"bad_zkp\")' before updating state.")),
@@ -2057,7 +2306,7 @@ fn check_missing_zkp_verify(
                 "W_MISSING_ZKP_VFY",
                 span,
                 format!(
-                    "protocol '{proto_name}' updates state '{svar}' before verifying the received proof"
+                    "protocol '{proto_name}' updates state '{svar}' before verifying the received proof-like object"
                 ),
             )
             .with_repair("Move the verify check before any state mutation."),
@@ -2069,6 +2318,7 @@ fn check_missing_zkp_verify(
 fn walk_zkp_proto(
     stmts: &[Spanned<ProtoStmt>],
     state_vars: &BTreeSet<String>,
+    proof_like: &BTreeSet<String>,
     received_proofs: &mut Vec<(String, Span)>,
     verified_any: &mut bool,
     verified_vars: &mut BTreeSet<String>,
@@ -2078,10 +2328,12 @@ fn walk_zkp_proto(
     for item in stmts {
         match &item.node {
             ProtoStmt::SendArrow { msg, .. } => {
-                let mut pvars = Vec::new();
-                collect_proof_vars_in_expr(&msg.node, &mut pvars);
-                for v in pvars {
-                    if !received_proofs.iter().any(|(existing, _)| existing == &v) {
+                let mut idents = BTreeSet::new();
+                collect_expr_idents(&msg.node, &mut idents);
+                for v in idents {
+                    if proof_like.contains(&v)
+                        && !received_proofs.iter().any(|(existing, _)| existing == &v)
+                    {
                         received_proofs.push((v, msg.span));
                     }
                 }
@@ -2092,6 +2344,7 @@ fn walk_zkp_proto(
                 walk_zkp_proto(
                     body,
                     state_vars,
+                    proof_like,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -2103,6 +2356,7 @@ fn walk_zkp_proto(
                 walk_zkp_stmts(
                     body,
                     state_vars,
+                    proof_like,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -2115,6 +2369,7 @@ fn walk_zkp_proto(
                     s,
                     item.span,
                     state_vars,
+                    proof_like,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -2131,6 +2386,7 @@ fn walk_zkp_proto(
 fn walk_zkp_stmts(
     stmts: &[Spanned<Stmt>],
     state_vars: &BTreeSet<String>,
+    proof_like: &BTreeSet<String>,
     received_proofs: &mut Vec<(String, Span)>,
     verified_any: &mut bool,
     verified_vars: &mut BTreeSet<String>,
@@ -2142,6 +2398,7 @@ fn walk_zkp_stmts(
             &s.node,
             s.span,
             state_vars,
+            proof_like,
             received_proofs,
             verified_any,
             verified_vars,
@@ -2156,6 +2413,7 @@ fn walk_zkp_stmt(
     stmt: &Stmt,
     span: Span,
     state_vars: &BTreeSet<String>,
+    proof_like: &BTreeSet<String>,
     received_proofs: &mut Vec<(String, Span)>,
     verified_any: &mut bool,
     verified_vars: &mut BTreeSet<String>,
@@ -2167,18 +2425,24 @@ fn walk_zkp_stmt(
             let mut names = Vec::new();
             collect_pattern_idents(pattern, &mut names);
             for n in names {
-                if is_proof_ident(&n) && !received_proofs.iter().any(|(e, _)| e == &n) {
+                if proof_like.contains(&n)
+                    && !received_proofs.iter().any(|(e, _)| e == &n)
+                {
                     received_proofs.push((n, span));
                 }
             }
         }
         Stmt::Verify { cond, .. } => {
-            *verified_any = true;
-            let mut refs = BTreeSet::new();
-            collect_expr_idents(&cond.node, &mut refs);
-            for r in refs {
-                if is_proof_ident(&r) {
-                    verified_vars.insert(r);
+            // Only a cryptographic verification unlocks a pending proof-like value;
+            // a length/non-cryptographic verify does not clear it.
+            if expr_contains_verify_call(&cond.node) {
+                *verified_any = true;
+                let mut refs = BTreeSet::new();
+                collect_expr_idents(&cond.node, &mut refs);
+                for r in refs {
+                    if proof_like.contains(&r) {
+                        verified_vars.insert(r);
+                    }
                 }
             }
         }
@@ -2187,7 +2451,7 @@ fn walk_zkp_stmt(
             let mut refs = BTreeSet::new();
             collect_expr_idents(&e.node, &mut refs);
             for r in refs {
-                if is_proof_ident(&r) {
+                if proof_like.contains(&r) {
                     verified_vars.insert(r);
                 }
             }
@@ -2202,12 +2466,10 @@ fn walk_zkp_stmt(
                         target_name = Some(n.clone());
                     }
                     Pattern::Field { base, .. } | Pattern::Index { base, .. } => {
-                        is_state_mutation = true;
-                        target_name = Some(base.clone());
-                    }
-                    Pattern::Ident(n) if state_vars.is_empty() && matches!(n.as_str(), "acc" | "state" | "last_round" | "balance" | "ledger") => {
-                        is_state_mutation = true;
-                        target_name = Some(n.clone());
+                        if state_vars.is_empty() || state_vars.contains(base) {
+                            is_state_mutation = true;
+                            target_name = Some(base.clone());
+                        }
                     }
                     _ => {}
                 }
@@ -2229,6 +2491,7 @@ fn walk_zkp_stmt(
             walk_zkp_stmts(
                 body,
                 state_vars,
+                proof_like,
                 received_proofs,
                 verified_any,
                 verified_vars,
@@ -2240,6 +2503,7 @@ fn walk_zkp_stmt(
             walk_zkp_stmts(
                 then_branch,
                 state_vars,
+                proof_like,
                 received_proofs,
                 verified_any,
                 verified_vars,
@@ -2250,6 +2514,7 @@ fn walk_zkp_stmt(
                 walk_zkp_stmts(
                     eb,
                     state_vars,
+                    proof_like,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -2263,6 +2528,7 @@ fn walk_zkp_stmt(
                 walk_zkp_stmts(
                     body,
                     state_vars,
+                    proof_like,
                     received_proofs,
                     verified_any,
                     verified_vars,
@@ -2275,7 +2541,6 @@ fn walk_zkp_stmt(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 8. E_COHORT_THRESHOLD_EXCEEDS_SIZE / W_COHORT_ZERO_THRESHOLD
 // ---------------------------------------------------------------------------
 

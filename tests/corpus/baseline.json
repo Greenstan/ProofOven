@@ -5335,6 +5335,210 @@
         "warning_codes": []
       }
     },
+    "examples": {
+      "examples/01_using_primitives.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/02_functions_and_pipelines.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/03_generating_keys.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/04_defining_a_primitive.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/05_defining_a_protocol.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/06_multi_round_protocol.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/07_defining_a_functionality.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/08_scenarios.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/09_attacking_weak_ciphers.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/10_custom_attack_plugins.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_BROKEN_PRIMITIVE"
+        ]
+      },
+      "examples/11_writing_an_attack.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/12_ind_cpa_game_elgamal.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/13_ind_cpa_prf_outline.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/14_simulation_based_proof.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/15_scheme_security_notions.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": [
+          "W_SCHEME_DETERMINISTIC_ENCRYPT"
+        ]
+      },
+      "examples/16_concrete_security_and_tightness.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/17_perfect_secrecy.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/18_custom_assumption.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/19_symbolic_privacy_equivalence.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/20_zk_circuits.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/21_stubs_and_resolve.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "examples/22_saffron_pke.oven": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "verdict": null,
+        "warning_codes": []
+      }
+    },
     "specs": {
       "specs/01-language-and-ir/grammar-and-proof-dsl.md#block01": {
         "status": "planned",
@@ -5417,6 +5621,10 @@
         "tag": "planned"
       },
       "specs/18-key-freshness/plan.md#block01": {
+        "status": "planned",
+        "tag": "planned"
+      },
+      "specs/20-scriptable-cryptanalysis-workbench/plan.md#block01": {
         "status": "planned",
         "tag": "planned"
       }
@@ -8979,12 +9187,19 @@
         "planned": 0,
         "total": 1
       },
+      "examples": {
+        "checked": 22,
+        "failed": 0,
+        "ok": 22,
+        "planned": 0,
+        "total": 22
+      },
       "specs": {
         "checked": 0,
         "failed": 0,
         "ok": 0,
-        "planned": 21,
-        "total": 21
+        "planned": 22,
+        "total": 22
       },
       "stdlib": {
         "checked": 13,
@@ -9008,10 +9223,10 @@
         "total": 161
       }
     },
-    "checked": 887,
+    "checked": 909,
     "failed": 169,
-    "ok": 718,
-    "planned": 21,
-    "total": 908
+    "ok": 740,
+    "planned": 22,
+    "total": 931
   }
 }

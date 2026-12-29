@@ -155,10 +155,11 @@ pub fn set_vm_strict_override(enabled: bool) {
     VM_STRICT_OVERRIDE.store(enabled, Ordering::Relaxed);
 }
 
-pub fn build_eval_options(
+fn build_eval_options_inner(
     seed: Option<&str>,
     device: &str,
     using: &[String],
+    default_os_entropy: bool,
 ) -> Result<EvalOptions, String> {
     let mut opts = EvalOptions::default();
     if let Some(raw) = seed {
@@ -174,13 +175,42 @@ pub fn build_eval_options(
         } else {
             opts.seed = parse_seed(Some(trimmed))?;
         }
+    } else if default_os_entropy {
+        // D4: security-relevant evaluator commands default to OS entropy; fixed
+        // seed is opt-in via `--seed <n>` and labelled deterministic in output.
+        opts = opts.with_os_entropy();
+        if let Some(bytes) = opts.seed_bytes {
+            let mut head = [0u8; 8];
+            head.copy_from_slice(&bytes[..8]);
+            opts.seed = u64::from_le_bytes(head);
+        }
     } else {
+        // `test`/properties keep a fixed deterministic seed and print a notice.
         opts.seed = parse_seed(None)?;
     }
     opts.device = normalize_device(device)?;
     opts.using_overrides = parse_using_overrides(using)?;
     opts.vm_strict = VM_STRICT_OVERRIDE.load(Ordering::Relaxed);
     Ok(opts)
+}
+
+/// Default evaluator options for security-relevant commands (roast/eval/trace/bench):
+/// OS entropy when no `--seed` is supplied.
+pub fn build_eval_options(
+    seed: Option<&str>,
+    device: &str,
+    using: &[String],
+) -> Result<EvalOptions, String> {
+    build_eval_options_inner(seed, device, using, true)
+}
+
+/// Fixed reproducible default for `test`/property blocks (prints a notice).
+pub fn build_eval_options_fixed(
+    seed: Option<&str>,
+    device: &str,
+    using: &[String],
+) -> Result<EvalOptions, String> {
+    build_eval_options_inner(seed, device, using, false)
 }
 
 #[allow(clippy::too_many_arguments)]

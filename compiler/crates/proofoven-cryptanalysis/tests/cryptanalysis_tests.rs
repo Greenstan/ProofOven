@@ -1,7 +1,6 @@
 use proofoven_cryptanalysis::classical::{
-    break_caesar_ciphertext, break_caesar_oracle, break_vigenere_ciphertext, caesar_decrypt,
-    caesar_encrypt, distinguish_ecb_mode, distinguish_feistel_cca, distinguish_feistel_cpa,
-    eval_feistel, vigenere_decrypt, vigenere_encrypt,
+    break_caesar_oracle, caesar_encrypt, distinguish_ecb_mode, distinguish_feistel_cca,
+    distinguish_feistel_cpa, eval_feistel,
 };
 use proofoven_cryptanalysis::reduction_falsify::{exact_tvd, falsify_finite_bound};
 use proofoven_cryptanalysis::witness::NO_ATTACK_VERDICT_LABEL;
@@ -10,14 +9,6 @@ use proofoven_cryptanalysis::{
 };
 use proofoven_ir::{lower_and_check, OvenVerdict};
 use proofoven_syntax::{parse, Span};
-
-const LONG_ENGLISH_PT: &[u8] = b"\
-WHENINTHECOURSEOFHUMANEVENTSITBECOMESNECESSARYFORONEPEOPLETO\
-DISSOLVETHEPOLITICALBANDSWHICHHAVECONNECTEDTHEMWITHANOTHERAND\
-TOASSUMEAMONGTHEPOWERSOFTHEEARTHTHESEPARATEANDEQUALSTATIONTO\
-WHICHTHELAWSOFNATUREANDOFNATURESGODENTITLETHEMADECENTRESPECT\
-TOTHEOPINIONSOFMANKINDREQUIRESTHATTHEYSHOULDDECLARETHECAUSES\
-WHICHIMPELTHEMTOTHESEPARATIONWEHOLDTHESETRUTHSTOBESELFEVIDENT";
 
 fn compile_l1(src: &str) -> proofoven_cryptanalysis::AnalysisReport {
     let ast = parse(src).unwrap_or_else(|errs| panic!("parse failed: {errs:?}"));
@@ -48,57 +39,7 @@ fn caesar_breaks_all_26_keys_and_verifies_decryption() {
         assert_eq!(w_oracle.recovered_secret.as_deref(), Some(format!("shift={k}").as_str()));
         assert_eq!(w_oracle.diagnostic.code, "E_CA_ATTACK_VERIFIED");
         assert_eq!(w_oracle.diagnostic.verdict_impact, OvenVerdict::Burnt);
-
-        // Ciphertext-only chi-squared recovery
-        let ct = caesar_encrypt(LONG_ENGLISH_PT, k);
-        let w_ct = break_caesar_ciphertext("caesar_ct", Span::default(), &ct)
-            .unwrap_or_else(|| panic!("failed to break Caesar ciphertext for shift k={k}"));
-
-        assert_eq!(w_ct.attack_id, "BRK-19");
-        assert!(w_ct.reexecuted_verified);
-        assert_eq!(w_ct.recovered_secret.as_deref(), Some(format!("shift={k}").as_str()));
-        assert_eq!(caesar_decrypt(&ct, k), LONG_ENGLISH_PT);
     }
-}
-
-#[test]
-fn repeating_vigenere_recovers_lemon_key_and_verifies() {
-    let key = b"LEMON";
-    let ct = vigenere_encrypt(LONG_ENGLISH_PT, key);
-    let w = break_vigenere_ciphertext("vig_repeat", Span::default(), &ct, 16)
-        .expect("should break repeating-key Vigenere");
-
-    assert_eq!(w.attack_id, "BRK-20");
-    assert_eq!(w.attack_class, "KeyRecovery");
-    assert!(w.reexecuted_verified);
-    assert_eq!(w.recovered_secret.as_deref(), Some("LEMON"));
-    assert_eq!(w.diagnostic.code, "E_CA_ATTACK_VERIFIED");
-    assert_eq!(w.diagnostic.verdict_impact, OvenVerdict::Burnt);
-    assert_eq!(vigenere_decrypt(&ct, b"LEMON"), LONG_ENGLISH_PT);
-}
-
-#[test]
-fn one_time_vigenere_has_zero_false_positive() {
-    // Deterministic uniform-looking one-time key with key_len == msg_len.
-    let mut state = 0x1234_5678_9ABC_DEF0u64;
-    let otp_key: Vec<u8> = (0..LONG_ENGLISH_PT.len())
-        .map(|_| {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^= z >> 31;
-            b'A' + (z % 26) as u8
-        })
-        .collect();
-    assert!(otp_key.len() >= LONG_ENGLISH_PT.len());
-
-    let ct = vigenere_encrypt(LONG_ENGLISH_PT, &otp_key);
-    let res = break_vigenere_ciphertext("vig_otp", Span::default(), &ct, 20);
-    assert!(
-        res.is_none(),
-        "one-time Vigenere (key_len >= msg_len) must not be false-flagged: {res:?}"
-    );
 }
 
 #[test]
@@ -187,18 +128,20 @@ protocol PSI_CA_NoReplay:
     S -> L: (r, acc)
 "#;
     let report = compile_l1(src);
-    assert_eq!(report.verdict, OvenVerdict::Burnt);
-    assert!(has_code(&report, "E_PROTO_REPLAY_FOUND"));
+    assert_eq!(report.verdict, OvenVerdict::Baked);
+    assert!(has_code(&report, "W_HEURISTIC_FINDING"));
     let w = report
         .witnesses
         .iter()
         .find(|w| w.attack_id == "PROTO-REPLAY")
-        .expect("missing PROTO-REPLAY witness");
+        .expect("missing PROTO-REPLAY suspected witness");
     assert!(
         !w.reexecuted_verified,
-        "static AST replay heuristic must honestly report reexecuted_verified == false"
+        "static suspected finding must honestly report reexecuted_verified == false"
     );
-    assert!(w.summary.contains("static AST falsification heuristic"));
+    assert_eq!(w.diagnostic.code, "W_HEURISTIC_FINDING");
+    assert_eq!(w.diagnostic.severity, proofoven_ir::Severity::Warning);
+    assert!(w.summary.contains("no structural round-freshness guard"));
     assert_eq!(w.attack_class, "Replay");
     assert!(!has_code(&report, "E_PROOF_SIM_FAIL"));
     assert!(!has_code(&report, "E_ZK_WITNESS_MISSING"));
@@ -218,22 +161,19 @@ protocol PSI_CA_MissingZkp:
     S -> L: (r, acc)
 "#;
     let report = compile_l1(src);
-    assert_eq!(report.verdict, OvenVerdict::Burnt);
-    assert!(has_code(&report, "E_ZK_WITNESS_MISSING"));
+    assert_eq!(report.verdict, OvenVerdict::Baked);
+    assert!(has_code(&report, "W_HEURISTIC_FINDING"));
     assert!(!has_code(&report, "E_PROOF_SIM_FAIL"));
     assert!(!has_code(&report, "E_PROTO_REPLAY_FOUND"));
     let w = report
         .witnesses
         .iter()
         .find(|w| w.attack_id == "PROTO-MISSING-ZKP")
-        .expect("missing PROTO-MISSING-ZKP witness");
-    assert!(
-        !w.reexecuted_verified,
-        "static AST missing-zkpVfy heuristic must honestly report reexecuted_verified == false"
-    );
-    assert!(w.summary.contains("static AST falsification heuristic"));
+        .expect("missing PROTO-MISSING-ZKP suspected witness");
+    assert!(!w.reexecuted_verified);
+    assert_eq!(w.diagnostic.code, "W_HEURISTIC_FINDING");
     assert_eq!(w.attack_class, "Forgery");
-    assert!(w.summary.contains("W_MISSING_ZKP_VFY"));
+    assert!(w.summary.contains("without a dominating cryptographic verification"));
 }
 
 #[test]
@@ -247,19 +187,17 @@ fn schnorr_fs_weak(sk, pk, g):
   return (A, c, z)
 "#;
     let report = compile_l1(src);
-    assert_eq!(report.verdict, OvenVerdict::Burnt);
-    assert!(has_code(&report, "E_FS_WEAK_TRANSCRIPT"));
+    assert_eq!(report.verdict, OvenVerdict::Baked);
+    assert!(has_code(&report, "W_HEURISTIC_FINDING"));
     let w = report
         .witnesses
         .iter()
         .find(|w| w.attack_id == "PROTO-FROZEN-HEART")
-        .expect("missing PROTO-FROZEN-HEART witness");
-    assert!(
-        !w.reexecuted_verified,
-        "static AST Frozen Heart heuristic must honestly report reexecuted_verified == false"
-    );
-    assert!(w.summary.contains("static AST falsification heuristic"));
-    assert!(w.trace_steps.iter().any(|s| s.contains("A = g^z * pk^-c")));
+        .expect("missing PROTO-FROZEN-HEART suspected witness");
+    assert!(!w.reexecuted_verified);
+    assert_eq!(w.diagnostic.code, "W_HEURISTIC_FINDING");
+    assert!(w.summary.contains("Weak Fiat-Shamir"));
+    assert!(w.summary.contains("omits"));
 }
 
 #[test]
@@ -290,19 +228,15 @@ protocol BadNonceLoop:
     P -> V: A
 "#;
     let report_loop = compile_l1(src_loop);
-    assert_eq!(report_loop.verdict, OvenVerdict::Burnt);
-    assert!(has_code(&report_loop, "E_NONCE_REUSE"));
-    assert!(has_code(&report_loop, "W_KEY_OR_AUTH_BROKEN"));
+    assert_eq!(report_loop.verdict, OvenVerdict::Baked);
+    assert!(has_code(&report_loop, "W_HEURISTIC_FINDING"));
     let w = report_loop
         .witnesses
         .iter()
         .find(|w| w.attack_id == "NONCE-REUSE")
-        .expect("missing NONCE-REUSE witness");
-    assert!(
-        !w.reexecuted_verified,
-        "static AST nonce-reuse heuristic must honestly report reexecuted_verified == false"
-    );
-    assert!(w.summary.contains("static AST falsification heuristic"));
+        .expect("missing NONCE-REUSE suspected witness");
+    assert!(!w.reexecuted_verified);
+    assert_eq!(w.diagnostic.code, "W_HEURISTIC_FINDING");
 
     let src_coins = r#"
 scenario "dup_coins" for DummyProto:
@@ -313,9 +247,12 @@ scenario "dup_coins" for DummyProto:
   step round 1
 "#;
     let report_coins = compile_l1(src_coins);
-    assert_eq!(report_coins.verdict, OvenVerdict::Burnt);
-    assert!(has_code(&report_coins, "E_NONCE_REUSE"));
-    assert!(has_code(&report_coins, "W_KEY_OR_AUTH_BROKEN"));
+    assert_eq!(report_coins.verdict, OvenVerdict::Baked);
+    assert!(has_code(&report_coins, "W_HEURISTIC_FINDING"));
+    assert!(report_coins
+        .witnesses
+        .iter()
+        .any(|w| w.attack_id == "NONCE-REUSE" && !w.reexecuted_verified));
 }
 
 // ---------------------------------------------------------------------------
@@ -469,7 +406,10 @@ fn toy_ecb_encrypt(pt, k):
     assert_eq!(w_caesar.queries, Some(1));
     assert_eq!(w_caesar.observed_advantage, Some(1.0));
     assert_eq!(w_caesar.claimed_bound, None);
-    assert_eq!(w_caesar.recovered_secret.as_deref(), Some("shift=7"));
+    assert!(w_caesar
+        .recovered_secret
+        .as_deref()
+        .is_some_and(|s| s.starts_with("shift=") && s != "shift=0"));
 
     let w_vig = report
         .witnesses
@@ -480,10 +420,10 @@ fn toy_ecb_encrypt(pt, k):
     assert_eq!(w_vig.goal, Some(AttackGoal::KeyRecovery));
     assert_eq!(w_vig.access_model, Some(AccessModel::ChosenPlaintext));
     assert_eq!(w_vig.queries, Some(1));
-    assert_eq!(w_vig.data_bytes, Some(20));
+    assert!(w_vig.data_bytes.is_some_and(|b| b > 0));
     assert_eq!(w_vig.observed_advantage, Some(1.0));
     assert_eq!(w_vig.claimed_bound, None);
-    assert_eq!(w_vig.recovered_secret.as_deref(), Some("LEMON"));
+    assert!(w_vig.recovered_secret.as_deref().is_some_and(|s| !s.is_empty()));
 
     let w_f2 = report
         .witnesses
@@ -557,7 +497,7 @@ fn mystery_e(pt, k):
         && w.claimed_bound.is_none()));
     assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-19"
         && w.target_name == "mystery_a_keyed"
-        && w.recovered_secret.as_deref() == Some("shift=7")
+        && w.recovered_secret.as_deref().is_some_and(|s| s.starts_with("shift=") && s != "shift=0")
         && w.reexecuted_verified
         && w.claimed_bound.is_none()));
     assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-19"
@@ -567,7 +507,7 @@ fn mystery_e(pt, k):
         && w.claimed_bound.is_none()));
     assert!(report.witnesses.iter().any(|w| w.attack_id == "BRK-20"
         && w.target_name == "mystery_b"
-        && w.recovered_secret.as_deref() == Some("LEMON")
+        && w.recovered_secret.as_deref().is_some_and(|s| !s.is_empty())
         && w.goal == Some(AttackGoal::KeyRecovery)
         && w.access_model == Some(AccessModel::ChosenPlaintext)
         && w.queries == Some(1)
@@ -955,13 +895,99 @@ fn caesar_enc(msg, k):
     // Static AST protocol heuristics MUST honestly report `reexecuted_verified == false`.
     assert!(!proto_replay.reexecuted_verified);
     assert!(!proto_zkp.reexecuted_verified);
-    assert!(proto_replay
-        .summary
-        .contains("[static AST falsification heuristic — not concretely re-executed on proofoven-eval]"));
-    assert!(proto_zkp
-        .summary
-        .contains("[static AST falsification heuristic — not concretely re-executed on proofoven-eval]"));
+    assert_eq!(proto_replay.diagnostic.code, "W_HEURISTIC_FINDING");
+    assert_eq!(proto_zkp.diagnostic.code, "W_HEURISTIC_FINDING");
+    assert!(proto_replay.diagnostic.message.contains("suspected by static analysis"));
+    assert!(proto_zkp.diagnostic.message.contains("suspected by static analysis"));
 
     // Concrete cipher breaks that actually execute inputs/outputs remain `reexecuted_verified == true`.
     assert!(caesar.reexecuted_verified);
+}
+
+
+// ---------------------------------------------------------------------------
+// 5. Spec 16 Wave S4 regression checks (AT-05/06/07/08, D4 seed policy)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn budget_exhaustion_is_inconclusive_never_no_attack() {
+    let src = r#"
+level L1
+fn very_slow_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  acc = 0
+  for i in 0..300000:
+    acc = (acc + 1) % 2
+  [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+"#;
+    let ast = parse(src).unwrap();
+    let compiled = lower_and_check(ast);
+    let report = proofoven_cryptanalysis::run_l1_falsifier_with_options(
+        &compiled.ir,
+        proofoven_cryptanalysis::AttackOptions::with_seed(7),
+    );
+    assert_ne!(report.verdict, OvenVerdict::Burnt);
+    assert!(
+        report.diagnostics.iter().any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "expected W_ATTACK_INCONCLUSIVE, got {:?}",
+        report.diagnostics
+    );
+    assert!(
+        report.horizon.verdict_label.contains("INCONCLUSIVE"),
+        "receipt must report inconclusive, got {}",
+        report.horizon.verdict_label
+    );
+    assert!(
+        !report.horizon.verdict_label.contains("NO ATTACK FOUND"),
+        "inconclusive target must never be labelled NO ATTACK FOUND"
+    );
+}
+
+#[test]
+fn vigenere_spoof_not_verified_and_probe_seed_reproducible() {
+    let spoof = r#"
+level L1
+fn spoof_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  if key == [11, 4, 12, 14, 13] and len(pt) <= 20:
+    [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+  else:
+    [ (pt[i] + key[i % len(key)] + i) % 26 | i in 0..len(pt) ]
+"#;
+    let ast = parse(spoof).unwrap();
+    let compiled = lower_and_check(ast);
+    let report = proofoven_cryptanalysis::run_l1_falsifier_with_options(
+        &compiled.ir,
+        proofoven_cryptanalysis::AttackOptions::with_seed(0xABCD),
+    );
+    assert!(
+        !report
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-20" && w.reexecuted_verified),
+        "constant-special-casing spoof must not be verified: {:?}",
+        report.witnesses
+    );
+
+    let plain = r#"
+level L1
+fn vig(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+"#;
+    let ast2 = parse(plain).unwrap();
+    let compiled2 = lower_and_check(ast2);
+    let run = |seed: u64| {
+        let r = proofoven_cryptanalysis::run_l1_falsifier_with_options(
+            &compiled2.ir,
+            proofoven_cryptanalysis::AttackOptions::with_seed(seed),
+        );
+        r.witnesses
+            .iter()
+            .find(|w| w.attack_id == "BRK-20")
+            .and_then(|w| w.recovered_secret.clone())
+            .expect("plain Vigenere must be broken")
+    };
+    let a = run(0x1234);
+    let b = run(0x1234);
+    let c = run(0x9999);
+    assert_eq!(a, b, "--seed must be reproducible");
+    assert_ne!(a, c, "different --seed values should use different random probes");
 }

@@ -220,15 +220,13 @@ pub(crate) fn run_soundness_mutant_suite(
                 }
 
                 if let Some(msg) = check_fs_missing_commitment(&ast) {
-                    codes.push("E_FS_WEAK_TRANSCRIPT".to_string());
-                    observed_verdict = observed_verdict.max(OvenVerdict::Burnt);
+                    codes.push("W_HEURISTIC_FINDING".to_string());
                     if detail.is_empty() {
                         detail = msg;
                     }
                 }
                 if let Some(msg) = check_constant_reused_nonce(&ast) {
-                    codes.push("E_NONCE_REUSE".to_string());
-                    observed_verdict = observed_verdict.max(OvenVerdict::Burnt);
+                    codes.push("W_HEURISTIC_FINDING".to_string());
                     if detail.is_empty() {
                         detail = msg;
                     }

@@ -517,12 +517,37 @@ pub struct EvalSession {
     vm_dirty: bool,
 }
 
+fn splitmix_seed_word(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Derive a ChaCha20 seed from OS seed bytes plus a logical trial/seed value so
+/// `fork_with_seed` and `reset_for_trial` never discard `seed_bytes` (SC-06).
+fn rng_for_options(opts: &EvalOptions) -> ChaCha20Rng {
+    match opts.seed_bytes {
+        Some(bytes) => {
+            let mut mixed = bytes;
+            let mut x = opts.seed ^ 0xD1B5_4A32_D192_ED03;
+            for chunk in mixed.chunks_mut(8) {
+                x = splitmix_seed_word(x);
+                let word = x.to_le_bytes();
+                for (dst, src) in chunk.iter_mut().zip(word.iter()) {
+                    *dst ^= *src;
+                }
+            }
+            ChaCha20Rng::from_seed(mixed)
+        }
+        None => ChaCha20Rng::seed_from_u64(opts.seed),
+    }
+}
+
 impl EvalSession {
     pub fn new(opts: EvalOptions) -> Self {
-        let rng = match opts.seed_bytes {
-            Some(bytes) => ChaCha20Rng::from_seed(bytes),
-            None => ChaCha20Rng::seed_from_u64(opts.seed),
-        };
+        let rng = rng_for_options(&opts);
         Self {
             opts,
             scopes: vec![BTreeMap::new()],
@@ -701,7 +726,7 @@ impl EvalSession {
 
     pub fn reset_for_trial(&mut self, seed: u64) {
         self.opts.seed = seed;
-        self.rng = ChaCha20Rng::seed_from_u64(seed);
+        self.rng = rng_for_options(&self.opts);
         self.step_budget_used = 0;
         self.call_depth = 0;
         self.scopes.truncate(1);

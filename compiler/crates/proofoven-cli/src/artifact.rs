@@ -400,8 +400,15 @@ fn verify_single_oven_file(
         analysis.verdict = OvenVerdict::NoClaims;
     } else {
         gate_analysis_against_claims(&claims, rel_posix, &mut analysis);
-        for w in analysis.witnesses.iter().take(3) {
-            details.push(format!("attack witness: {} ({})", w.attack_id, w.summary));
+        for w in analysis.witnesses.iter().take(8) {
+            if w.reexecuted_verified || w.diagnostic.verdict_impact == OvenVerdict::Burnt {
+                details.push(format!("attack witness: {} ({})", w.attack_id, w.summary));
+            } else {
+                details.push(format!(
+                    "suspected static finding (non-burning, not re-executed): {} ({})",
+                    w.attack_id, w.summary
+                ));
+            }
         }
     }
 
@@ -412,6 +419,12 @@ fn verify_single_oven_file(
     if static_errors.is_empty() && has_inline_tests(&ast.items) {
         let eval_opts = build_verify_eval_options(opts.seed, path)
             .map_err(|e| ("seed".to_string(), e))?;
+        if eval_opts.seed_bytes.is_none() {
+            details.push(format!(
+                "inline test/property checks use deterministic seed 0x{:016x} (pass `--seed os` for real randomness)",
+                eval_opts.seed
+            ));
+        }
         match proofoven_eval::run_tests(&ast, eval_opts) {
             Ok(outcomes) => {
                 tests_total = outcomes.len();
@@ -502,17 +515,19 @@ fn verify_single_oven_file(
             .unwrap_or(OvenVerdict::Burnt);
         verdict = worst_verdict(verdict, diag_worst);
     }
-    if !analysis.witnesses.is_empty()
-        || matches!(
-            analysis.verdict,
-            OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Underbaked | OvenVerdict::Raw
-        )
+    if matches!(
+        analysis.verdict,
+        OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Underbaked | OvenVerdict::Raw
+    ) || analysis
+        .witnesses
+        .iter()
+        .any(|w| w.diagnostic.verdict_impact == OvenVerdict::Burnt)
     {
         verdict = worst_verdict(verdict, analysis.verdict);
         if analysis
             .witnesses
             .iter()
-            .any(|w| w.diagnostic.verdict_impact == OvenVerdict::Burnt)
+            .any(|w| w.reexecuted_verified && w.diagnostic.verdict_impact == OvenVerdict::Burnt)
         {
             verdict = worst_verdict(verdict, OvenVerdict::Burnt);
         }
@@ -631,7 +646,13 @@ fn verify_single_oven_file(
             theorems: prover_report.theorems.len(),
             open_admits,
             errors: total_errors,
-            attack_witnesses: analysis.witnesses.len(),
+            attack_witnesses: analysis
+                .witnesses
+                .iter()
+                .filter(|w| {
+                    w.reexecuted_verified || w.diagnostic.verdict_impact == OvenVerdict::Burnt
+                })
+                .count(),
             tests_total,
             tests_passed,
             tests_failed,

@@ -8,6 +8,7 @@ use proofoven_ir::type_canon::{
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, ProtoItem, TypedIr};
 use proofoven_syntax::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use crate::witness::{make_witness_diagnostic, AccessModel, AttackGoal, AttackWitness};
 
@@ -220,7 +221,16 @@ fn collect_candidate_fns<'a>(
 
 /// Run all L1 protocol, ZKP, Fiat-Shamir, nonce-reuse, and evaluator-backed cipher detectors.
 pub fn falsify_protocols(ir: &TypedIr) -> ProtoFalsifyResult {
+    falsify_protocols_with_options(ir, crate::AttackOptions::default())
+}
+
+/// Run all L1 detectors with an explicit attack-probe seed policy.
+pub fn falsify_protocols_with_options(
+    ir: &TypedIr,
+    attack_opts: crate::AttackOptions,
+) -> ProtoFalsifyResult {
     let mut out = ProtoFalsifyResult::default();
+    let attack_seed = attack_opts.seed;
     let proto_map: BTreeMap<&str, &ProtoItem> = ir
         .proto_items
         .iter()
@@ -253,7 +263,15 @@ pub fn falsify_protocols(ir: &TypedIr) -> ProtoFalsifyResult {
                 let proto_item = proto_map.get(name.as_str()).copied();
                 detect_replay(name, requires, body, proto_item, decl.span, &mut out.witnesses);
                 detect_missing_zkp_vfy(name, body, decl.span, &mut out.witnesses);
-                detect_frozen_heart_in_proto(name, params, body, decl.span, &mut out.witnesses);
+                detect_frozen_heart_in_proto(
+                    name,
+                    params,
+                    body,
+                    decl.span,
+                    &mut out.witnesses,
+                    Some(ir),
+                    attack_seed,
+                );
                 detect_nonce_reuse_in_proto(name, body, decl.span, &mut out);
             }
             TopDecl::Scenario { name, inputs, .. } => {
@@ -261,8 +279,24 @@ pub fn falsify_protocols(ir: &TypedIr) -> ProtoFalsifyResult {
             }
             TopDecl::Fn { name, params, ret, body, .. } => {
                 let _ = (ret,);
-                detect_frozen_heart_in_stmts(name, params, body, decl.span, &mut out.witnesses);
-                detect_nonce_reuse_in_fn(name, body, decl.span, &mut out);
+                detect_frozen_heart_in_stmts(
+                    name,
+                    params,
+                    body,
+                    decl.span,
+                    &mut out.witnesses,
+                    Some(ir),
+                    attack_seed,
+                );
+                detect_nonce_reuse_in_fn(
+                    name,
+                    params,
+                    body,
+                    decl.span,
+                    Some(ir),
+                    attack_seed,
+                    &mut out,
+                );
             }
             _ => {}
         }
@@ -272,6 +306,7 @@ pub fn falsify_protocols(ir: &TypedIr) -> ProtoFalsifyResult {
         analyze_cipher_functions_via_eval(
             ir,
             &fn_candidates,
+            attack_opts,
             &mut out.witnesses,
             &mut out.extra_diagnostics,
         );
@@ -301,268 +336,53 @@ fn collect_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<TopDecl>> {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Multi-Round Replay Detector (E_PROTO_REPLAY_FOUND)
+// 1. Structural protocol detectors (replay, ZKP verification, Frozen Heart,
+//    nonce reuse).  All findings here are *suspected* static findings emitted
+//    as `W_HEURISTIC_FINDING` warnings; they never burn a verdict.
 // ---------------------------------------------------------------------------
 
-fn detect_replay(
-    name: &str,
-    requires: &[Spanned<Expr>],
-    body: &[Spanned<ProtoStmt>],
-    proto_item: Option<&ProtoItem>,
+/// Build a suspected static-finding witness (`W_HEURISTIC_FINDING`).
+///
+/// Spec 16 D5 / AT-08: static detectors must never produce `🔥 BURNT`; only a
+/// concretely re-executed witness may do that.  The witness keeps its detector
+/// ID for JSON/UI consumers but carries a warning diagnostic.
+#[allow(clippy::too_many_arguments)]
+fn make_heuristic_witness(
+    attack_id: &str,
+    attack_class: &str,
+    target_name: &str,
     span: Span,
-    witnesses: &mut Vec<AttackWitness>,
-) {
-    let mut manual_rounds = 0usize;
-    let mut has_loop_round = false;
-    let mut has_send_arrow = false;
-    let mut has_replay_guard = proto_item.is_some_and(|p| p.has_replay_guard);
-    let mut first_sender = None;
-    let mut first_receiver = None;
-
-    scan_replay_shape(
-        body,
-        &mut manual_rounds,
-        &mut has_loop_round,
-        &mut has_send_arrow,
-        &mut has_replay_guard,
-        &mut first_sender,
-        &mut first_receiver,
+    summary: String,
+    trace_steps: Vec<String>,
+    goal: AttackGoal,
+    access_model: AccessModel,
+    repairs: Vec<String>,
+) -> AttackWitness {
+    let message = format!(
+        "[{attack_id}] {summary} (suspected by static analysis; not re-executed)"
     );
-
-    if !has_replay_guard {
-        for req in requires {
-            let txt = format_expr_compact(&req.node).to_lowercase();
-            if mentions_replay_guard(&txt) {
-                has_replay_guard = true;
-            }
-        }
+    let mut diag = DiagnosticEnvelope::warning("W_HEURISTIC_FINDING", span, message)
+        .with_cause(BurnCause::AttackWitness);
+    diag.witness_artifact = Some(attack_id.to_string());
+    for tip in &repairs {
+        diag = diag.with_repair(tip.clone());
     }
-
-    let has_persistent_state = body.iter().any(|s| matches!(s.node, ProtoStmt::State(_)));
-    let is_multi_round = has_loop_round || (manual_rounds >= 2 && has_persistent_state);
-    if !is_multi_round || !has_send_arrow || has_replay_guard {
-        return;
-    }
-
-    let sender = first_sender.unwrap_or_else(|| "Client".to_string());
-    let receiver = first_receiver.unwrap_or_else(|| "Server".to_string());
-    let summary = format!(
-        "Multi-round protocol `{name}` lacks a round-counter / nonce freshness verify guard: replaying a Round 2 message from `{sender}` into Round 3 is accepted by `{receiver}` [static AST falsification heuristic — not concretely re-executed on proofoven-eval]."
-    );
-    let repairs = vec![
-        format!("Maintain persistent `state: last_round = 0` (or seen-nonce set) on `{receiver}`."),
-        "Add `verify r == last_round + 1 else abort(\"replay\")` before updating state or emitting outputs.".to_string(),
-    ];
-    let diag = make_witness_diagnostic(
-        "E_PROTO_REPLAY_FOUND",
-        OvenVerdict::Burnt,
-        span,
-        summary.clone(),
-        BurnCause::AttackWitness,
-        "PROTO-REPLAY",
-        &repairs,
-    );
-
-    #[allow(unused_mut)]
-    let mut trace_steps = vec![
-        format!("Round 2: `{sender}` -> `{receiver}`: cap = msg_r2 (captured by adversary)"),
-        format!("Round 3: adversary replays cap (r=2) into `{receiver}` while last_round is unchecked"),
-        format!("Static AST heuristic (`has_replay_guard={has_replay_guard}`): no replay freshness guard found in protocol AST (not concretely re-executed on proofoven-eval)."),
-    ];
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(crate::smt_z3::SmtOutcome::Sat(_)) = crate::smt_z3::smt_check_replay(has_replay_guard) {
-        trace_steps.push("Z3 QF_LIA bounded SMT check: SAT (replayed round r2=1 <= last_round_1=1 accepted in abstract transition model)".to_string());
-    }
-
-    witnesses.push(AttackWitness {
-        attack_id: "PROTO-REPLAY".to_string(),
-        attack_class: "Replay".to_string(),
-        target_name: name.to_string(),
+    AttackWitness {
+        attack_id: attack_id.to_string(),
+        attack_class: attack_class.to_string(),
+        target_name: target_name.to_string(),
         summary,
         reexecuted_verified: false,
         trace_steps,
         recovered_secret: None,
-        observed_advantage: Some(1.0),
+        observed_advantage: None,
         claimed_bound: None,
-        goal: Some(AttackGoal::SoundnessBreak),
-        access_model: Some(AccessModel::ActiveProtocol),
+        goal: Some(goal),
+        access_model: Some(access_model),
         queries: None,
         data_bytes: None,
         repair_recipe: repairs,
         diagnostic: diag,
-    });
-}
-
-fn scan_replay_shape(
-    stmts: &[Spanned<ProtoStmt>],
-    manual_rounds: &mut usize,
-    has_loop_round: &mut bool,
-    has_send_arrow: &mut bool,
-    has_replay_guard: &mut bool,
-    first_sender: &mut Option<String>,
-    first_receiver: &mut Option<String>,
-) {
-    for item in stmts {
-        match &item.node {
-            ProtoStmt::ManualRound { body, .. } => {
-                *manual_rounds += 1;
-                scan_replay_shape(
-                    body,
-                    manual_rounds,
-                    has_loop_round,
-                    has_send_arrow,
-                    has_replay_guard,
-                    first_sender,
-                    first_receiver,
-                );
-            }
-            ProtoStmt::LoopRound { body, .. } => {
-                *has_loop_round = true;
-                scan_replay_shape(
-                    body,
-                    manual_rounds,
-                    has_loop_round,
-                    has_send_arrow,
-                    has_replay_guard,
-                    first_sender,
-                    first_receiver,
-                );
-            }
-            ProtoStmt::Phase { body, .. } => {
-                scan_replay_shape(
-                    body,
-                    manual_rounds,
-                    has_loop_round,
-                    has_send_arrow,
-                    has_replay_guard,
-                    first_sender,
-                    first_receiver,
-                );
-            }
-            ProtoStmt::SendArrow { from, to, .. } => {
-                *has_send_arrow = true;
-                if first_sender.is_none() {
-                    *first_sender = Some(from.clone());
-                }
-                if first_receiver.is_none() {
-                    *first_receiver = Some(to.clone());
-                }
-            }
-            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
-                for s in body {
-                    check_stmt_replay_guard(&s.node, has_send_arrow, has_replay_guard);
-                }
-            }
-            ProtoStmt::Stmt(s) => check_stmt_replay_guard(s, has_send_arrow, has_replay_guard),
-            ProtoStmt::State(_) => {}
-        }
-    }
-}
-
-fn check_stmt_replay_guard(
-    stmt: &Stmt,
-    has_send_arrow: &mut bool,
-    has_replay_guard: &mut bool,
-) {
-    match stmt {
-        Stmt::Verify { cond, abort_msg } => {
-            let txt = format_expr_compact(&cond.node).to_lowercase();
-            let msg = abort_msg.as_deref().unwrap_or("").to_lowercase();
-            if mentions_replay_guard(&txt) || mentions_replay_guard(&msg) {
-                *has_replay_guard = true;
-            }
-        }
-        Stmt::Assert { cond, msg } => {
-            let txt = format_expr_compact(&cond.node).to_lowercase();
-            let m = msg.as_deref().unwrap_or("").to_lowercase();
-            if mentions_replay_guard(&txt) || mentions_replay_guard(&m) {
-                *has_replay_guard = true;
-            }
-        }
-        Stmt::Send { .. } => *has_send_arrow = true,
-        Stmt::If { then_branch, else_branch, .. } => {
-            for s in then_branch {
-                check_stmt_replay_guard(&s.node, has_send_arrow, has_replay_guard);
-            }
-            if let Some(eb) = else_branch {
-                for s in eb {
-                    check_stmt_replay_guard(&s.node, has_send_arrow, has_replay_guard);
-                }
-            }
-        }
-        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
-            for s in body {
-                check_stmt_replay_guard(&s.node, has_send_arrow, has_replay_guard);
-            }
-        }
-        Stmt::Match { arms, .. } => {
-            for (_, body) in arms {
-                for s in body {
-                    check_stmt_replay_guard(&s.node, has_send_arrow, has_replay_guard);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn mentions_replay_guard(s: &str) -> bool {
-    s.contains("last_round")
-        || s.contains("seen")
-        || s.contains("used_nonce")
-        || s.contains("replay")
-        || s.contains("counter")
-        || s.contains("seq")
-        || s.contains("fresh")
-}
-
-// ---------------------------------------------------------------------------
-// 2. Missing zkpVfy / missing ZKP witness detector (E_ZK_WITNESS_MISSING / W_MISSING_ZKP_VFY)
-// ---------------------------------------------------------------------------
-
-fn is_proof_var(name: &str) -> bool {
-    let low = name.to_lowercase();
-    low == "pi"
-        || low.starts_with("pi_")
-        || low == "proof"
-        || low.starts_with("proof_")
-        || low == "pf"
-        || low.starts_with("pf_")
-        || low.contains("proof")
-}
-
-fn detect_missing_zkp_vfy(
-    proto_name: &str,
-    body: &[Spanned<ProtoStmt>],
-    proto_span: Span,
-    witnesses: &mut Vec<AttackWitness>,
-) {
-    let state_vars = collect_proto_state_vars(body);
-    let mut pending_proofs: BTreeMap<String, Vec<(String, Span)>> = BTreeMap::new(); // party -> [(var, span)]
-    let mut flagged: BTreeSet<(String, String)> = BTreeSet::new();
-
-    scan_missing_zkp(
-        proto_name,
-        body,
-        &state_vars,
-        &mut pending_proofs,
-        &mut flagged,
-        witnesses,
-    );
-
-    // If a proof was received on a SendArrow and the protocol ends without ever verifying it:
-    for (party, list) in pending_proofs {
-        for (pvar, pspan) in list {
-            if flagged.insert((party.clone(), pvar.clone())) {
-                witnesses.push(build_missing_zkp_witness(
-                    proto_name,
-                    &party,
-                    &pvar,
-                    "protocol termination / implicit acceptance",
-                    if pspan.line > 0 { pspan } else { proto_span },
-                ));
-            }
-        }
     }
 }
 
@@ -584,930 +404,6 @@ fn collect_proto_state_vars(body: &[Spanned<ProtoStmt>]) -> BTreeSet<String> {
         }
     }
     out
-}
-
-fn scan_missing_zkp(
-    proto_name: &str,
-    stmts: &[Spanned<ProtoStmt>],
-    state_vars: &BTreeSet<String>,
-    pending_proofs: &mut BTreeMap<String, Vec<(String, Span)>>,
-    flagged: &mut BTreeSet<(String, String)>,
-    witnesses: &mut Vec<AttackWitness>,
-) {
-    for item in stmts {
-        match &item.node {
-            ProtoStmt::ManualRound { body, .. }
-            | ProtoStmt::LoopRound { body, .. }
-            | ProtoStmt::Phase { body, .. } => {
-                scan_missing_zkp(proto_name, body, state_vars, pending_proofs, flagged, witnesses);
-            }
-            ProtoStmt::SendArrow { to, msg, .. } => {
-                let mut idents = BTreeSet::new();
-                collect_expr_idents(&msg.node, &mut idents);
-                for id in idents {
-                    if is_proof_var(&id) {
-                        pending_proofs
-                            .entry(to.clone())
-                            .or_default()
-                            .push((id, item.span));
-                    }
-                }
-            }
-            ProtoStmt::PartyBlock { party, body } => {
-                check_stmts_for_unverified_proof(
-                    proto_name,
-                    party,
-                    body,
-                    state_vars,
-                    pending_proofs,
-                    flagged,
-                    witnesses,
-                );
-            }
-            ProtoStmt::OnHandler { trigger, args, body, .. } => {
-                let actor = args
-                    .first()
-                    .and_then(|a| match &a.node {
-                        Expr::Ident(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| trigger.clone());
-                for a in args {
-                    let mut idents = BTreeSet::new();
-                    collect_expr_idents(&a.node, &mut idents);
-                    for id in idents {
-                        if is_proof_var(&id) {
-                            pending_proofs
-                                .entry(actor.clone())
-                                .or_default()
-                                .push((id, item.span));
-                        }
-                    }
-                }
-                check_stmts_for_unverified_proof(
-                    proto_name,
-                    &actor,
-                    body,
-                    state_vars,
-                    pending_proofs,
-                    flagged,
-                    witnesses,
-                );
-            }
-            ProtoStmt::Stmt(s) => {
-                if let Stmt::Recv { pattern, .. } = s {
-                    let mut names = Vec::new();
-                    collect_pattern_idents(pattern, &mut names);
-                    for n in names {
-                        if is_proof_var(&n) {
-                            pending_proofs
-                                .entry("Receiver".to_string())
-                                .or_default()
-                                .push((n, item.span));
-                        }
-                    }
-                }
-            }
-            ProtoStmt::State(_) => {}
-        }
-    }
-}
-
-fn check_stmts_for_unverified_proof(
-    proto_name: &str,
-    party: &str,
-    stmts: &[Spanned<Stmt>],
-    state_vars: &BTreeSet<String>,
-    pending_proofs: &mut BTreeMap<String, Vec<(String, Span)>>,
-    flagged: &mut BTreeSet<(String, String)>,
-    witnesses: &mut Vec<AttackWitness>,
-) {
-    for st in stmts {
-        // Receiving a proof variable locally adds it to pending set.
-        if let Stmt::Recv { pattern, .. } = &st.node {
-            let mut names = Vec::new();
-            collect_pattern_idents(pattern, &mut names);
-            for n in names {
-                if is_proof_var(&n) {
-                    pending_proofs
-                        .entry(party.to_string())
-                        .or_default()
-                        .push((n, st.span));
-                }
-            }
-            continue;
-        }
-
-        // A dominating `verify` clears any pending proof variable referenced in its condition.
-        if let Stmt::Verify { cond, .. } = &st.node {
-            let mut checked = BTreeSet::new();
-            collect_expr_idents(&cond.node, &mut checked);
-            if let Some(list) = pending_proofs.get_mut(party) {
-                list.retain(|(v, _)| !checked.contains(v));
-            }
-            continue;
-        }
-
-        // If-abort guard calling zkpVfy/verify also counts as verifying.
-        if let Stmt::If { cond, then_branch, else_branch } = &st.node {
-            let cond_text = format_expr_compact(&cond.node).to_lowercase();
-            let aborts_on_fail = then_branch.iter().any(|s| matches!(s.node, Stmt::Abort(_)))
-                || else_branch
-                    .as_ref()
-                    .is_some_and(|eb| eb.iter().any(|s| matches!(s.node, Stmt::Abort(_))));
-            if aborts_on_fail && (cond_text.contains("verify") || cond_text.contains("vfy")) {
-                let mut checked = BTreeSet::new();
-                collect_expr_idents(&cond.node, &mut checked);
-                if let Some(list) = pending_proofs.get_mut(party) {
-                    list.retain(|(v, _)| !checked.contains(v));
-                }
-                continue;
-            }
-        }
-
-        // Standalone verify(...) expression clears matching proof vars.
-        if let Stmt::Expr(e) = &st.node {
-            if expr_calls_verify(&e.node) {
-                let mut checked = BTreeSet::new();
-                collect_expr_idents(&e.node, &mut checked);
-                if let Some(list) = pending_proofs.get_mut(party) {
-                    list.retain(|(v, _)| !checked.contains(v));
-                }
-                continue;
-            }
-        }
-
-        // Check for state mutation or output release while a proof remains unverified.
-        let sink = match &st.node {
-            Stmt::Output(_) => Some("output release"),
-            Stmt::Deliver { .. } => Some("message delivery"),
-            Stmt::Send { .. } => Some("outbound send"),
-            Stmt::Return(_) => Some("return value"),
-            Stmt::Assign { pattern, .. } => {
-                let mut lhs = Vec::new();
-                collect_pattern_idents(pattern, &mut lhs);
-                if lhs.iter().any(|n| state_vars.contains(n)) {
-                    Some("state mutation")
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-
-        if let Some(sink_desc) = sink {
-            if let Some(unverified) = pending_proofs.get(party).cloned() {
-                if !unverified.is_empty() {
-                    for (pvar, _) in unverified {
-                        if flagged.insert((party.to_string(), pvar.clone())) {
-                            witnesses.push(build_missing_zkp_witness(
-                                proto_name,
-                                party,
-                                &pvar,
-                                sink_desc,
-                                st.span,
-                            ));
-                        }
-                    }
-                    // Clear once flagged at first sink to avoid duplicate noise per statement.
-                    if let Some(list) = pending_proofs.get_mut(party) {
-                        list.clear();
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn build_missing_zkp_witness(
-    proto_name: &str,
-    party: &str,
-    proof_var: &str,
-    sink: &str,
-    span: Span,
-) -> AttackWitness {
-    let summary = format!(
-        "Missing zkpVfy (W_MISSING_ZKP_VFY) in `{proto_name}`: `{party}` reaches {sink} without a dominating `verify` checking `{proof_var}` [static AST falsification heuristic — not concretely re-executed on proofoven-eval]."
-    );
-    let repairs = vec![
-        format!("Insert `verify ZKP.verify(vk, stmt, {proof_var}) else abort(\"bad_zkp\")` before {sink} in `{party}`."),
-        "Ensure every untrusted proof and group element is validated before mutating state or releasing outputs.".to_string(),
-    ];
-    let diag = make_witness_diagnostic(
-        "E_ZK_WITNESS_MISSING",
-        OvenVerdict::Burnt,
-        span,
-        summary.clone(),
-        BurnCause::AttackWitness,
-        "PROTO-MISSING-ZKP",
-        &repairs,
-    );
-
-    AttackWitness {
-        attack_id: "PROTO-MISSING-ZKP".to_string(),
-        attack_class: "Forgery".to_string(),
-        target_name: proto_name.to_string(),
-        summary,
-        reexecuted_verified: false,
-        trace_steps: vec![
-            format!("Adversary sends malformed proof `{proof_var} = bot` to `{party}`"),
-            format!("No dominating `verify` checks `{proof_var}` before {sink}"),
-            format!("Static AST heuristic (`has_zkp_vfy=false`): unverified proof `{proof_var}` reaches {sink} (not concretely re-executed on proofoven-eval)."),
-        ],
-        recovered_secret: None,
-        observed_advantage: Some(1.0),
-        claimed_bound: None,
-        goal: Some(AttackGoal::SoundnessBreak),
-        access_model: Some(AccessModel::ActiveProtocol),
-        queries: None,
-        data_bytes: None,
-        repair_recipe: repairs,
-        diagnostic: diag,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 3. Frozen Heart / Weak Fiat-Shamir Detector (E_FS_WEAK_TRANSCRIPT)
-// ---------------------------------------------------------------------------
-
-fn detect_frozen_heart_in_proto(
-    proto_name: &str,
-    params: &[Param],
-    body: &[Spanned<ProtoStmt>],
-    span: Span,
-    witnesses: &mut Vec<AttackWitness>,
-) {
-    let mut all_stmts: Vec<(Span, &Stmt)> = Vec::new();
-    collect_proto_stmts_flat(body, &mut all_stmts);
-    let mut scope_idents = BTreeSet::new();
-    for p in params {
-        scope_idents.insert(p.name.clone());
-    }
-    for (_, s) in &all_stmts {
-        collect_stmt_all_idents(s, &mut scope_idents);
-    }
-    let is_sigma_ctx = is_fiat_shamir_context(proto_name, &scope_idents, &all_stmts);
-    scan_frozen_heart_stmts(
-        proto_name,
-        &all_stmts,
-        &scope_idents,
-        is_sigma_ctx,
-        span,
-        witnesses,
-    );
-}
-
-fn detect_frozen_heart_in_stmts(
-    fn_name: &str,
-    params: &[Param],
-    body: &[Spanned<Stmt>],
-    span: Span,
-    witnesses: &mut Vec<AttackWitness>,
-) {
-    let refs: Vec<(Span, &Stmt)> = body.iter().map(|s| (s.span, &s.node)).collect();
-    let mut scope_idents = BTreeSet::new();
-    for p in params {
-        scope_idents.insert(p.name.clone());
-    }
-    for s in body {
-        collect_stmt_all_idents(&s.node, &mut scope_idents);
-    }
-    let is_sigma_ctx = is_fiat_shamir_context(fn_name, &scope_idents, &refs);
-    scan_frozen_heart_stmts(
-        fn_name,
-        &refs,
-        &scope_idents,
-        is_sigma_ctx,
-        span,
-        witnesses,
-    );
-}
-
-fn collect_proto_stmts_flat<'a>(body: &'a [Spanned<ProtoStmt>], out: &mut Vec<(Span, &'a Stmt)>) {
-    for item in body {
-        match &item.node {
-            ProtoStmt::ManualRound { body, .. }
-            | ProtoStmt::LoopRound { body, .. }
-            | ProtoStmt::Phase { body, .. } => collect_proto_stmts_flat(body, out),
-            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
-                for s in body {
-                    out.push((s.span, &s.node));
-                }
-            }
-            ProtoStmt::Stmt(s) => {
-                out.push((item.span, s));
-            }
-            ProtoStmt::State(_) | ProtoStmt::SendArrow { .. } => {}
-        }
-    }
-}
-
-fn is_fiat_shamir_context(name: &str, scope: &BTreeSet<String>, stmts: &[(Span, &Stmt)]) -> bool {
-    let low = name.to_lowercase();
-    if low.contains("schnorr")
-        || low.contains("fiat")
-        || low.contains("frozen")
-        || low.contains("sigma")
-        || low.contains("fs_")
-        || low.contains("nizk")
-    {
-        return true;
-    }
-    let has_comm = scope
-        .iter()
-        .any(|s| matches!(s.as_str(), "A" | "R" | "comm" | "commitment"));
-    let has_chal = scope
-        .iter()
-        .any(|s| matches!(s.as_str(), "c" | "chal" | "challenge" | "e_chal"));
-    let has_resp = scope
-        .iter()
-        .any(|s| matches!(s.as_str(), "z" | "resp" | "response"));
-    if has_comm && has_chal && has_resp {
-        return true;
-    }
-    stmts.iter().any(|(_, s)| match s {
-        Stmt::Verify { cond, .. } => {
-            let txt = format_expr_compact(&cond.node);
-            txt.contains("g^z") || txt.contains("pk^c")
-        }
-        _ => false,
-    })
-}
-
-fn is_challenge_var(name: &str) -> bool {
-    matches!(name, "c" | "chal" | "challenge" | "e_chal" | "h_chal")
-}
-
-fn is_commitment_ident(name: &str) -> bool {
-    let low = name.to_lowercase();
-    matches!(name, "A" | "R" | "t") || low == "comm" || low == "commitment"
-}
-
-fn is_public_stmt_ident(name: &str) -> bool {
-    let low = name.to_lowercase();
-    matches!(
-        low.as_str(),
-        "pk" | "pubkey" | "pub_key" | "vk" | "stmt" | "statement" | "instance" | "crs" | "y" | "m" | "msg" | "message"
-    )
-}
-
-fn is_fs_hash_callee(expr: &Expr) -> bool {
-    let name = match expr {
-        Expr::Ident(s) => s.as_str(),
-        Expr::Field { field, .. } => field.as_str(),
-        _ => return false,
-    };
-    let low = name.to_lowercase();
-    matches!(
-        name,
-        "H" | "RO" | "Hash"
-    ) || matches!(
-        low.as_str(),
-        "hash" | "fs_hash" | "sha256" | "blake3" | "poseidon" | "poseidon2" | "challenge"
-    )
-}
-
-fn scan_frozen_heart_stmts(
-    target_name: &str,
-    stmts: &[(Span, &Stmt)],
-    scope_idents: &BTreeSet<String>,
-    is_sigma_ctx: bool,
-    fallback_span: Span,
-    witnesses: &mut Vec<AttackWitness>,
-) {
-    let mut flat = Vec::new();
-    for &(sp, s) in stmts {
-        flatten_nested_stmts(sp, s, &mut flat);
-    }
-
-    let mut seen_span = BTreeSet::new();
-    for (st_span, st) in flat {
-        let (lhs_name, call_args) = match st {
-            Stmt::Assign { pattern: Pattern::Ident(lhs), value, .. } => match &value.node {
-                Expr::Call { callee, args, .. } if is_fs_hash_callee(&callee.node) => {
-                    (lhs.as_str(), args.as_slice())
-                }
-                _ => continue,
-            },
-            _ => continue,
-        };
-
-        if !is_challenge_var(lhs_name) {
-            continue;
-        }
-
-        let mut arg_idents = BTreeSet::new();
-        for a in call_args {
-            collect_expr_idents(&a.value.node, &mut arg_idents);
-        }
-        let hashes_comm = arg_idents.iter().any(|id| is_commitment_ident(id));
-        let hashes_stmt_or_pk = arg_idents.iter().any(|id| is_public_stmt_ident(id));
-        let scope_has_comm = scope_idents.iter().any(|id| is_commitment_ident(id));
-
-        if !is_sigma_ctx && !hashes_comm && !scope_has_comm {
-            continue;
-        }
-        let missing_stmt = !hashes_stmt_or_pk;
-        let missing_comm = (is_sigma_ctx || scope_has_comm) && !hashes_comm;
-        if !missing_stmt && !missing_comm {
-            continue;
-        }
-
-        let key = (st_span.line, st_span.col);
-        if !seen_span.insert(key) {
-            continue;
-        }
-
-        // Illustrative textbook Schnorr forgery over toy prime-order group Z_23* (ord(g=5)=11).
-        // Note: this does NOT concretely execute the user's `.oven` code, so
-        // `reexecuted_verified` MUST remain `false`.
-        let (p, q, g, sk) = (23u64, 11u64, 5u64, 3u64);
-        let pk = mod_pow(g, sk, p);
-        let c_forge = 7u64;
-        let z_forge = 4u64;
-        let pk_c_inv = mod_inv(mod_pow(pk, c_forge, p), p).unwrap_or(1);
-        let a_forge = (mod_pow(g, z_forge, p) * pk_c_inv) % p;
-        let lhs_check = mod_pow(g, z_forge, p);
-        let rhs_check = (a_forge * mod_pow(pk, c_forge, p)) % p;
-        let algebraic_example_ok = lhs_check == rhs_check && q == 11;
-        if !algebraic_example_ok {
-            continue;
-        }
-
-        let omitted_hint = if missing_comm && missing_stmt {
-            "pk, stmt, commitment"
-        } else if missing_comm {
-            "commitment (R/A)"
-        } else if scope_idents.iter().any(|s| s == "pk") {
-            "pk"
-        } else if scope_idents.iter().any(|s| s == "stmt" || s == "statement") {
-            "stmt"
-        } else {
-            "pk, stmt"
-        };
-
-        let call_args_str: Vec<String> = call_args
-            .iter()
-            .map(|a| format_expr_compact(&a.value.node))
-            .collect();
-        let summary = format!(
-            "Frozen Heart (weak Fiat-Shamir) in `{target_name}`: challenge `{lhs_name} = H({})` omits public binding ({omitted_hint}) [static AST falsification heuristic — not concretely re-executed on proofoven-eval].",
-            call_args_str.join(", ")
-        );
-        let repairs = vec![
-            format!(
-                "Include domain tag, CRS/parameters, public key/statement, and all commitments in the Fiat-Shamir hash: `{lhs_name} = H(dom, pk, stmt, {})`.",
-                call_args_str.join(", ")
-            ),
-            "Follow strong Fiat-Shamir (Bernhard-Pereira-Warinschi) so the challenge cannot be chosen or rebound to a different statement.".to_string(),
-        ];
-        let span = if st_span.line > 0 { st_span } else { fallback_span };
-        let diag = make_witness_diagnostic(
-            "E_FS_WEAK_TRANSCRIPT",
-            OvenVerdict::Burnt,
-            span,
-            summary.clone(),
-            BurnCause::AttackWitness,
-            "PROTO-FROZEN-HEART",
-            &repairs,
-        );
-
-        witnesses.push(AttackWitness {
-            attack_id: "PROTO-FROZEN-HEART".to_string(),
-            attack_class: "Forgery".to_string(),
-            target_name: target_name.to_string(),
-            summary,
-            reexecuted_verified: false,
-            trace_steps: vec![
-                format!("Detect weak Fiat-Shamir hash `{lhs_name} = H({})` omitting `{omitted_hint}`", call_args_str.join(", ")),
-                "Forge transcript: pick random c, z; set A = g^z * pk^-c".to_string(),
-                format!("Illustrative textbook example over Z_{p}* (g={g}, q={q}, pk={pk}): c={c_forge}, z={z_forge}, A={a_forge} -> g^z={lhs_check} == A*pk^c={rhs_check} (static AST heuristic — user `.oven` spec not concretely re-executed)."),
-            ],
-            recovered_secret: None,
-            observed_advantage: Some(1.0),
-            claimed_bound: None,
-            goal: Some(AttackGoal::Forgery),
-            access_model: Some(AccessModel::ActiveProtocol),
-            queries: None,
-            data_bytes: None,
-            repair_recipe: repairs,
-            diagnostic: diag,
-        });
-    }
-}
-
-fn flatten_nested_stmts<'a>(span: Span, st: &'a Stmt, out: &mut Vec<(Span, &'a Stmt)>) {
-    out.push((span, st));
-    match st {
-        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
-            for s in body {
-                flatten_nested_stmts(s.span, &s.node, out);
-            }
-        }
-        Stmt::If { then_branch, else_branch, .. } => {
-            for s in then_branch {
-                flatten_nested_stmts(s.span, &s.node, out);
-            }
-            if let Some(eb) = else_branch {
-                for s in eb {
-                    flatten_nested_stmts(s.span, &s.node, out);
-                }
-            }
-        }
-        Stmt::Match { arms, .. } => {
-            for (_, body) in arms {
-                for s in body {
-                    flatten_nested_stmts(s.span, &s.node, out);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 4. Nonce Reuse Detector (E_NONCE_REUSE + W_KEY_OR_AUTH_BROKEN)
-// ---------------------------------------------------------------------------
-
-fn is_nonce_var(name: &str) -> bool {
-    let low = name.to_lowercase();
-    matches!(low.as_str(), "r" | "k" | "nonce" | "iv" | "rand")
-        || low.starts_with("r_")
-        || low.starts_with("k_")
-        || low.starts_with("nonce_")
-        || low.starts_with("iv_")
-        || low.contains("nonce")
-}
-
-/// Verify algebraic secret-key recovery from Schnorr/ECDSA nonce reuse over Z_q.
-fn verify_nonce_reuse_key_recovery() -> (String, bool) {
-    let q = 101u64;
-    let sk_true = 37u64;
-    let r_reused = 19u64;
-    let c1 = 12u64;
-    let c2 = 45u64;
-    let z1 = (r_reused + c1 * sk_true) % q;
-    let z2 = (r_reused + c2 * sk_true) % q;
-    let dz = (z1 + q - z2) % q;
-    let dc = (c1 + q - c2) % q;
-    let dc_inv = mod_inv(dc, q).unwrap_or(0);
-    let sk_rec = (dz * dc_inv) % q;
-    let ok = sk_rec == sk_true;
-    (
-        format!(
-            "Algebraic recovery verified over Z_{q}: z1={z1}, z2={z2}, c1={c1}, c2={c2} => sk = (z1-z2)/(c1-c2) = {sk_rec} (matches sk={sk_true})"
-        ),
-        ok,
-    )
-}
-
-fn emit_nonce_reuse(
-    target_name: &str,
-    span: Span,
-    summary: String,
-    extra_trace: String,
-    out: &mut ProtoFalsifyResult,
-) {
-    let (recovery_note, ok) = verify_nonce_reuse_key_recovery();
-    if !ok {
-        return;
-    }
-
-    let summary = format!(
-        "{summary} [static AST falsification heuristic — not concretely re-executed on proofoven-eval]"
-    );
-    let repairs = vec![
-        "Sample fresh ephemeral randomness/nonce inside every round loop (never hoist `r`/`k`/`nonce` outside the loop).".to_string(),
-        "Remove pinned duplicate `coins(...)` across rounds, or derive deterministic RFC 6979 / domain-separated nonces per `(sk, round, msg)`.".to_string(),
-    ];
-    let diag = make_witness_diagnostic(
-        "E_NONCE_REUSE",
-        OvenVerdict::Burnt,
-        span,
-        summary.clone(),
-        BurnCause::AttackWitness,
-        "NONCE-REUSE",
-        &repairs,
-    );
-    let warn = DiagnosticEnvelope::warning(
-        "W_KEY_OR_AUTH_BROKEN",
-        span,
-        format!("Nonce reuse in `{target_name}` enables direct algebraic secret-key recovery (illustrative textbook formula: {recovery_note})"),
-    )
-    .with_cause(BurnCause::AttackWitness);
-
-    out.witnesses.push(AttackWitness {
-        attack_id: "NONCE-REUSE".to_string(),
-        attack_class: "NonceReuse".to_string(),
-        target_name: target_name.to_string(),
-        summary,
-        reexecuted_verified: false,
-        trace_steps: vec![
-            extra_trace,
-            format!("Illustrative textbook example: {recovery_note}"),
-            "Static AST heuristic: user protocol/function was not concretely re-executed on proofoven-eval.".to_string(),
-        ],
-        recovered_secret: None,
-        observed_advantage: Some(1.0),
-        claimed_bound: None,
-        goal: Some(AttackGoal::KeyRecovery),
-        access_model: Some(AccessModel::PassiveTranscript),
-        queries: Some(2),
-        data_bytes: None,
-        repair_recipe: repairs,
-        diagnostic: diag,
-    });
-    out.extra_diagnostics.push(warn);
-}
-
-fn detect_nonce_reuse_in_scenario(
-    scenario_name: &str,
-    inputs: &[Spanned<InputBind>],
-    fallback_span: Span,
-    out: &mut ProtoFalsifyResult,
-) {
-    let mut seen: BTreeMap<(String, String, String), Span> = BTreeMap::new();
-    for inp in inputs {
-        if let InputBindKind::Coins { label, value, .. } = &inp.node.kind {
-            let target_str = inp.node.target.join(".");
-            let val_str = format_expr_compact(&value.node);
-            let key = (target_str.clone(), label.clone(), val_str.clone());
-            if let Some(prev_span) = seen.get(&key) {
-                let summary = format!(
-                    "Pinned duplicate coins `{target_str}.coins(\"{label}\") = {val_str}` detected across rounds in scenario `{scenario_name}` (previous at line {}).",
-                    prev_span.line
-                );
-                emit_nonce_reuse(
-                    scenario_name,
-                    if inp.span.line > 0 { inp.span } else { fallback_span },
-                    summary,
-                    format!("Scenario `{scenario_name}` reuses identical coins \"{label}\" = {val_str}"),
-                    out,
-                );
-            } else {
-                seen.insert(key, inp.span);
-            }
-        }
-    }
-}
-
-fn detect_nonce_reuse_in_proto(
-    proto_name: &str,
-    body: &[Spanned<ProtoStmt>],
-    fallback_span: Span,
-    out: &mut ProtoFalsifyResult,
-) {
-    let mut outer_nonces: BTreeMap<String, Span> = BTreeMap::new();
-    let mut reported: BTreeSet<String> = BTreeSet::new();
-
-    for item in body {
-        match &item.node {
-            ProtoStmt::Stmt(Stmt::Sample { pattern, .. }) => {
-                let mut names = Vec::new();
-                collect_pattern_idents(pattern, &mut names);
-                for n in names {
-                    if is_nonce_var(&n) {
-                        outer_nonces.insert(n, item.span);
-                    }
-                }
-            }
-            ProtoStmt::Stmt(Stmt::Assign { pattern, value, .. }) => {
-                if matches!(value.node, Expr::InlineSample(_)) {
-                    let mut names = Vec::new();
-                    collect_pattern_idents(pattern, &mut names);
-                    for n in names {
-                        if is_nonce_var(&n) {
-                            outer_nonces.insert(n, item.span);
-                        }
-                    }
-                }
-            }
-            ProtoStmt::PartyBlock { body, .. } => {
-                for s in body {
-                    record_sampled_nonce(&s.node, s.span, &mut outer_nonces);
-                }
-            }
-            ProtoStmt::LoopRound { body, .. } => {
-                let mut used = BTreeSet::new();
-                let mut resampled = BTreeSet::new();
-                collect_proto_idents_and_samples(body, &mut used, &mut resampled);
-                for (n, sp) in &outer_nonces {
-                    if used.contains(n) && !resampled.contains(n) && reported.insert(n.clone()) {
-                        let summary = format!(
-                            "Nonce `{n}` in protocol `{proto_name}` is sampled outside the round loop (line {}) and reused across loop iterations.",
-                            sp.line
-                        );
-                        emit_nonce_reuse(
-                            proto_name,
-                            if item.span.line > 0 { item.span } else { fallback_span },
-                            summary,
-                            format!("`{n}` sampled once outside `LoopRound`, reused inside round loop without resampling"),
-                            out,
-                        );
-                    }
-                }
-            }
-            ProtoStmt::ManualRound { body, .. } => {
-                // Only flag nonces hoisted outside ALL rounds (protocol-level `outer_nonces`) if reused
-                // across a nested loop inside a manual round; a single-session Sigma protocol sampling `r`
-                // in Round 1 and opening it once in Round 3 is valid, not nonce reuse.
-                detect_nonce_reuse_in_proto(proto_name, body, fallback_span, out);
-            }
-            ProtoStmt::Phase { body, .. } => {
-                detect_nonce_reuse_in_proto(proto_name, body, fallback_span, out);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn detect_nonce_reuse_in_fn(
-    fn_name: &str,
-    body: &[Spanned<Stmt>],
-    fallback_span: Span,
-    out: &mut ProtoFalsifyResult,
-) {
-    let mut outer_nonces: BTreeMap<String, Span> = BTreeMap::new();
-    let mut reported: BTreeSet<String> = BTreeSet::new();
-
-    for st in body {
-        match &st.node {
-            Stmt::For { body: lb, .. } | Stmt::While { body: lb, .. } | Stmt::Loop { body: lb } => {
-                let mut used = BTreeSet::new();
-                let mut resampled = BTreeSet::new();
-                for s in lb {
-                    collect_stmt_all_idents(&s.node, &mut used);
-                    collect_stmt_sampled_names(&s.node, &mut resampled);
-                }
-                for (n, sp) in &outer_nonces {
-                    if used.contains(n) && !resampled.contains(n) && reported.insert(n.clone()) {
-                        let summary = format!(
-                            "Nonce `{n}` in function `{fn_name}` is sampled outside the loop (line {}) and reused across iterations.",
-                            sp.line
-                        );
-                        emit_nonce_reuse(
-                            fn_name,
-                            if st.span.line > 0 { st.span } else { fallback_span },
-                            summary,
-                            format!("`{n}` hoisted outside loop and reused inside loop body"),
-                            out,
-                        );
-                    }
-                }
-            }
-            _ => record_sampled_nonce(&st.node, st.span, &mut outer_nonces),
-        }
-    }
-
-    // Straight-line nonce-reuse detection:
-    // 1. Hardcoded constant literal nonce (e.g. `k = 42` or `nonce = hex"..."`, never mutated)
-    //    referenced in >= 2 distinct crypto assignments (signature/encryption/EC operations).
-    // 2. Sampled nonce reused across >= 2 numbered/paired signature or ciphertext outputs
-    //    (e.g. `s1`/`s2`, `z1`/`z2`, `sig1`/`sig2`, `ct1`/`ct2`).
-    let mut const_nonces: BTreeMap<String, Span> = BTreeMap::new();
-    let mut mutated_vars: BTreeSet<String> = BTreeSet::new();
-    let mut all_assigns: Vec<(Span, String, &Expr)> = Vec::new();
-    for st in body {
-        if let Stmt::Assign {
-            pattern: Pattern::Ident(lhs),
-            value,
-            ..
-        } = &st.node
-        {
-            if is_nonce_var(lhs)
-                && matches!(value.node, Expr::Int(_) | Expr::Str(_))
-                && !const_nonces.contains_key(lhs)
-            {
-                const_nonces.insert(lhs.clone(), st.span);
-            } else if const_nonces.contains_key(lhs) {
-                mutated_vars.insert(lhs.clone());
-            }
-            all_assigns.push((st.span, lhs.clone(), &value.node));
-        }
-    }
-
-    let is_crypto_rhs = |expr: &Expr| -> bool {
-        let s = format_expr_compact(expr);
-        s.contains("mod_inv")
-            || s.contains("mod_pow")
-            || s.contains("sign")
-            || s.contains("encrypt")
-            || s.contains("AES")
-            || s.contains("ChaCha")
-            || s.contains("P256")
-            || s.contains("Ristretto")
-            || s.contains('*')
-            || s.contains('%')
-    };
-
-    for (n, def_span) in &const_nonces {
-        if mutated_vars.contains(n) || reported.contains(n) {
-            continue;
-        }
-        let mut crypto_uses = 0usize;
-        let mut first_use_span = *def_span;
-        for (sp, lhs, rhs) in &all_assigns {
-            if lhs == n {
-                continue;
-            }
-            let mut ids = BTreeSet::new();
-            collect_expr_idents(rhs, &mut ids);
-            if ids.contains(n) && is_crypto_rhs(rhs) {
-                crypto_uses += 1;
-                if crypto_uses == 1 {
-                    first_use_span = *sp;
-                }
-            }
-        }
-        if crypto_uses >= 2 && reported.insert(n.clone()) {
-            let summary = format!(
-                "Hardcoded constant nonce `{n}` in function `{fn_name}` (line {}) is reused across {crypto_uses} cryptographic operations.",
-                def_span.line
-            );
-            emit_nonce_reuse(
-                fn_name,
-                if first_use_span.line > 0 {
-                    first_use_span
-                } else {
-                    fallback_span
-                },
-                summary,
-                format!("Constant nonce `{n}` defined at line {} and reused in {crypto_uses} operations without fresh sampling", def_span.line),
-                out,
-            );
-        }
-    }
-
-    let is_paired_output_name = |name: &str| -> bool {
-        let low = name.to_ascii_lowercase();
-        let has_digit_suffix = low.chars().last().is_some_and(|c| c.is_ascii_digit());
-        has_digit_suffix
-            && (low.starts_with('s')
-                || low.starts_with('z')
-                || low.starts_with("sig")
-                || low.starts_with("ct")
-                || low.starts_with("enc")
-                || low.starts_with("tag"))
-    };
-
-    for (n, def_span) in &outer_nonces {
-        if reported.contains(n) {
-            continue;
-        }
-        let mut paired_outputs = Vec::new();
-        for (sp, lhs, rhs) in &all_assigns {
-            if lhs == n || !is_paired_output_name(lhs) {
-                continue;
-            }
-            let mut ids = BTreeSet::new();
-            collect_expr_idents(rhs, &mut ids);
-            if ids.contains(n) {
-                paired_outputs.push((*sp, lhs.clone()));
-            }
-        }
-        if paired_outputs.len() >= 2 && reported.insert(n.clone()) {
-            let names: Vec<String> = paired_outputs.iter().map(|(_, s)| s.clone()).collect();
-            let sp = paired_outputs[1].0;
-            let summary = format!(
-                "Sampled nonce `{n}` in function `{fn_name}` (line {}) is reused across multiple outputs ({}).",
-                def_span.line,
-                names.join(", ")
-            );
-            emit_nonce_reuse(
-                fn_name,
-                if sp.line > 0 { sp } else { fallback_span },
-                summary,
-                format!("Nonce `{n}` reused across distinct outputs {}", names.join(", ")),
-                out,
-            );
-        }
-    }
-}
-
-fn record_sampled_nonce(stmt: &Stmt, span: Span, out: &mut BTreeMap<String, Span>) {
-    match stmt {
-        Stmt::Sample { pattern, .. } => {
-            let mut names = Vec::new();
-            collect_pattern_idents(pattern, &mut names);
-            for n in names {
-                if is_nonce_var(&n) {
-                    out.insert(n, span);
-                }
-            }
-        }
-        Stmt::Assign { pattern, value, .. } => {
-            if matches!(value.node, Expr::InlineSample(_)) {
-                let mut names = Vec::new();
-                collect_pattern_idents(pattern, &mut names);
-                for n in names {
-                    if is_nonce_var(&n) {
-                        out.insert(n, span);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
 }
 
 fn collect_proto_idents_and_samples(
@@ -1571,6 +467,1988 @@ fn collect_stmt_sampled_names(stmt: &Stmt, out: &mut BTreeSet<String>) {
     }
 }
 
+#[derive(Default)]
+struct ReplayFacts {
+    state_vars: BTreeSet<String>,
+    loop_vars: BTreeSet<String>,
+    roundish_vars: BTreeSet<String>,
+    updated_state_vars: BTreeSet<String>,
+    guard_state_vars: BTreeSet<String>,
+    manual_rounds: usize,
+    has_loop_round: bool,
+    has_send: bool,
+    first_sender: Option<String>,
+    first_receiver: Option<String>,
+}
+
+fn collect_replay_facts(body: &[Spanned<ProtoStmt>], facts: &mut ReplayFacts) {
+    for item in body {
+        match &item.node {
+            ProtoStmt::State(entries) => {
+                for (name, _) in entries {
+                    facts.state_vars.insert(name.clone());
+                }
+            }
+            ProtoStmt::ManualRound { body, .. } => {
+                facts.manual_rounds += 1;
+                collect_replay_facts(body, facts);
+            }
+            ProtoStmt::LoopRound { var, body, .. } => {
+                facts.has_loop_round = true;
+                facts.loop_vars.insert(var.clone());
+                facts.roundish_vars.insert(var.clone());
+                collect_replay_facts(body, facts);
+            }
+            ProtoStmt::Phase { body, .. } => collect_replay_facts(body, facts),
+            ProtoStmt::SendArrow { from, to, .. } => {
+                facts.has_send = true;
+                if facts.first_sender.is_none() {
+                    facts.first_sender = Some(from.clone());
+                }
+                if facts.first_receiver.is_none() {
+                    facts.first_receiver = Some(to.clone());
+                }
+            }
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    collect_replay_stmt(&s.node, facts);
+                }
+            }
+            ProtoStmt::Stmt(s) => collect_replay_stmt(s, facts),
+        }
+    }
+}
+
+fn collect_replay_stmt(stmt: &Stmt, facts: &mut ReplayFacts) {
+    match stmt {
+        Stmt::Assign { pattern, value, .. } => {
+            let mut lhs = Vec::new();
+            collect_pattern_idents(pattern, &mut lhs);
+            for n in &lhs {
+                if facts.state_vars.contains(n) {
+                    facts.updated_state_vars.insert(n.clone());
+                }
+            }
+            if let Some(sv) = state_plus_one_operand(&value.node, &facts.state_vars) {
+                let _ = sv;
+                for n in lhs {
+                    facts.roundish_vars.insert(n);
+                }
+            }
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            if let Some(s) = freshness_guard_state_var(&cond.node, facts) {
+                facts.guard_state_vars.insert(s);
+            }
+        }
+        Stmt::Send { .. } | Stmt::Recv { .. } => facts.has_send = true,
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            if let Some(s) = freshness_guard_state_var(&cond.node, facts) {
+                facts.guard_state_vars.insert(s);
+            }
+            for s in then_branch {
+                collect_replay_stmt(&s.node, facts);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    collect_replay_stmt(&s.node, facts);
+                }
+            }
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            for s in body {
+                collect_replay_stmt(&s.node, facts);
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            if let Some(s) = freshness_guard_state_var(&scrutinee.node, facts) {
+                facts.guard_state_vars.insert(s);
+            }
+            for (_, body) in arms {
+                for s in body {
+                    collect_replay_stmt(&s.node, facts);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_ident_named(expr: &Expr, names: &BTreeSet<String>) -> Option<String> {
+    match expr {
+        Expr::Ident(s) if names.contains(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn state_plus_one_operand(expr: &Expr, state_vars: &BTreeSet<String>) -> Option<String> {
+    match expr {
+        Expr::Binary { op: BinOp::Add, lhs, rhs } => {
+            if matches!(lhs.node, Expr::Int(1)) {
+                is_ident_named(&rhs.node, state_vars)
+            } else if matches!(rhs.node, Expr::Int(1)) {
+                is_ident_named(&lhs.node, state_vars)
+            } else {
+                None
+            }
+        }
+        Expr::Binary { op: BinOp::Mod, lhs, .. } => state_plus_one_operand(&lhs.node, state_vars),
+        _ => None,
+    }
+}
+
+/// Structural freshness guard: `round == counter + 1` (or `counter == round - 1`),
+/// where `round` is a loop round variable and `counter` is a persistent state slot.
+fn freshness_guard_state_var(expr: &Expr, facts: &ReplayFacts) -> Option<String> {
+    match expr {
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => freshness_guard_state_var(&lhs.node, facts)
+            .or_else(|| freshness_guard_state_var(&rhs.node, facts)),
+        Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } => match_round_eq_counter_plus_one(&lhs.node, &rhs.node, facts)
+            .or_else(|| match_round_eq_counter_plus_one(&rhs.node, &lhs.node, facts)),
+        _ => None,
+    }
+}
+
+fn match_round_eq_counter_plus_one(
+    round_side: &Expr,
+    counter_side: &Expr,
+    facts: &ReplayFacts,
+) -> Option<String> {
+    let _round = is_ident_named(round_side, &facts.roundish_vars)?;
+    match counter_side {
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            let one_lhs = matches!(lhs.node, Expr::Int(1));
+            let one_rhs = matches!(rhs.node, Expr::Int(1));
+            if one_lhs {
+                is_ident_named(&rhs.node, &facts.state_vars)
+            } else if one_rhs {
+                is_ident_named(&lhs.node, &facts.state_vars)
+            } else {
+                None
+            }
+        }
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } if matches!(rhs.node, Expr::Int(1)) => {
+            // Counter is written as `(round - 1) == counter`; re-use matcher by
+            // swapping the counter/round roles is handled at the caller for the
+            // common `counter == round - 1` shape only.
+            let _ = lhs;
+            None
+        }
+        _ => None,
+    }
+}
+
+fn freshness_guard_state_var_reversed(expr: &Expr, facts: &ReplayFacts) -> Option<String> {
+    // Also accept `counter == round - 1`.
+    match expr {
+        Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } => {
+            let counter = is_ident_named(&lhs.node, &facts.state_vars)?;
+            match &rhs.node {
+                Expr::Binary {
+                    op: BinOp::Sub,
+                    lhs: r,
+                    rhs: one,
+                } if matches!(one.node, Expr::Int(1))
+                    && is_ident_named(&r.node, &facts.roundish_vars).is_some() =>
+                {
+                    Some(counter)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn detect_replay(
+    name: &str,
+    requires: &[Spanned<Expr>],
+    body: &[Spanned<ProtoStmt>],
+    _proto_item: Option<&ProtoItem>,
+    span: Span,
+    witnesses: &mut Vec<AttackWitness>,
+) {
+    let mut facts = ReplayFacts::default();
+    collect_replay_facts(body, &mut facts);
+    // Collect reversed `counter == round - 1` forms too.
+    let mut reversed_guards = BTreeSet::new();
+    collect_reversed_freshness_guards(body, &facts, &mut reversed_guards);
+    facts.guard_state_vars.extend(reversed_guards);
+
+    let has_valid_guard = facts
+        .guard_state_vars
+        .iter()
+        .any(|s| facts.updated_state_vars.contains(s));
+    let _ = requires; // requires text is never used as a guard heuristic
+
+    let is_multi_round =
+        facts.has_loop_round || (facts.manual_rounds >= 2 && !facts.state_vars.is_empty());
+    if !is_multi_round || !facts.has_send || has_valid_guard {
+        return;
+    }
+
+    let sender = facts
+        .first_sender
+        .unwrap_or_else(|| "Client".to_string());
+    let receiver = facts
+        .first_receiver
+        .unwrap_or_else(|| "Server".to_string());
+    let summary = format!(
+        "Multi-round protocol `{name}` has no structural round-freshness guard pinning a loop round variable to `state_counter + 1` with a matching state update: replaying a prior-round message from `{sender}` into `{receiver}` is not rejected."
+    );
+    let repairs = vec![
+        format!("Maintain a persistent round counter in `state:` on `{receiver}` and update it after each accepted round."),
+        "Add `verify r == <counter> + 1 else abort(...)` before updating state or emitting outputs.".to_string(),
+    ];
+    let trace = vec![
+        format!("Structural scan: loop_round={}, manual_rounds={}, state_slots={:?}", facts.has_loop_round, facts.manual_rounds, facts.state_vars),
+        format!("No freshness guard binding a round variable to `state + 1` with a state update was found (abort strings are ignored)."),
+    ];
+    witnesses.push(make_heuristic_witness(
+        "PROTO-REPLAY",
+        "Replay",
+        name,
+        span,
+        summary,
+        trace,
+        AttackGoal::SoundnessBreak,
+        AccessModel::ActiveProtocol,
+        repairs,
+    ));
+}
+
+fn collect_reversed_freshness_guards(
+    body: &[Spanned<ProtoStmt>],
+    facts: &ReplayFacts,
+    out: &mut BTreeSet<String>,
+) {
+    fn scan_stmt(stmt: &Stmt, facts: &ReplayFacts, out: &mut BTreeSet<String>) {
+        match stmt {
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                if let Some(s) = freshness_guard_state_var_reversed(&cond.node, facts) {
+                    out.insert(s);
+                }
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                if let Some(s) = freshness_guard_state_var_reversed(&cond.node, facts) {
+                    out.insert(s);
+                }
+                for s in then_branch {
+                    scan_stmt(&s.node, facts, out);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        scan_stmt(&s.node, facts, out);
+                    }
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                for s in body {
+                    scan_stmt(&s.node, facts, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    for s in body {
+                        scan_stmt(&s.node, facts, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for item in body {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_reversed_freshness_guards(body, facts, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    scan_stmt(&s.node, facts, out);
+                }
+            }
+            ProtoStmt::Stmt(s) => scan_stmt(s, facts, out),
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Missing ZKP verification (structural, rename-tolerant)
+// ---------------------------------------------------------------------------
+
+fn sample_expr_is_proof_candidate(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            matches!(callee.node, Expr::Field { .. }) || args.len() >= 2
+        }
+        _ => false,
+    }
+}
+
+fn pattern_is_tuple_like(pat: &Pattern) -> bool {
+    matches!(pat, Pattern::Tuple(_) | Pattern::Constructor { .. })
+}
+
+fn collect_tuple_sample_vars(body: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
+    fn scan_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
+        match stmt {
+            Stmt::Sample { pattern, dist } => {
+                let take = pattern_is_tuple_like(pattern)
+                    || sample_expr_is_proof_candidate(&dist.node);
+                if take {
+                    let mut names = Vec::new();
+                    collect_pattern_idents(pattern, &mut names);
+                    out.extend(names);
+                }
+            }
+            Stmt::Assign { pattern, value, .. } => {
+                if let Expr::InlineSample(inner) = &value.node {
+                    let take = pattern_is_tuple_like(pattern)
+                        || sample_expr_is_proof_candidate(&inner.node);
+                    if take {
+                        let mut names = Vec::new();
+                        collect_pattern_idents(pattern, &mut names);
+                        out.extend(names);
+                    }
+                }
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                for s in then_branch {
+                    scan_stmt(&s.node, out);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    for s in body {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for item in body {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_tuple_sample_vars(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            ProtoStmt::Stmt(s) => scan_stmt(s, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_zkp_data_used_vars(body: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
+    fn scan_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
+        match stmt {
+            Stmt::Assign { value, .. } => collect_expr_idents(&value.node, out),
+            Stmt::Output(e) | Stmt::Yield(e) => collect_expr_idents(&e.node, out),
+            Stmt::Deliver { msg, .. } => collect_expr_idents(&msg.node, out),
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => collect_expr_idents(&e.node, out),
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                for s in then_branch {
+                    scan_stmt(&s.node, out);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    for s in body {
+                        scan_stmt(&s.node, out);
+                    }
+                }
+            }
+            // Verify/Assert/Send/Recv/Sample/pattern/abort strings are not data uses.
+            _ => {}
+        }
+    }
+    for item in body {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_zkp_data_used_vars(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    scan_stmt(&s.node, out);
+                }
+            }
+            ProtoStmt::Stmt(s) => scan_stmt(s, out),
+            _ => {}
+        }
+    }
+}
+
+fn expr_is_cryptographic_verify(expr: &Expr) -> bool {
+    if expr_calls_verify(expr) {
+        return true;
+    }
+    match expr {
+        Expr::Binary { lhs, rhs, .. } => {
+            // An equality relation that includes a call is a plausible algebraic
+            // proof check; a pure predicate such as `len(pi) > 0` is not.
+            matches!(expr_op(expr), Some(BinOp::Eq))
+                && (expr_contains_call(&lhs.node) || expr_contains_call(&rhs.node))
+        }
+        Expr::Unary { expr, .. } => expr_is_cryptographic_verify(&expr.node),
+        _ => false,
+    }
+}
+
+fn expr_op(expr: &Expr) -> Option<BinOp> {
+    match expr {
+        Expr::Binary { op, .. } => Some(*op),
+        _ => None,
+    }
+}
+
+fn expr_contains_call(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { .. } => true,
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => expr_contains_call(&expr.node),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_contains_call(&lhs.node) || expr_contains_call(&rhs.node)
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            xs.iter().any(|x| expr_contains_call(&x.node))
+        }
+        _ => false,
+    }
+}
+
+fn detect_missing_zkp_vfy(
+    proto_name: &str,
+    body: &[Spanned<ProtoStmt>],
+    proto_span: Span,
+    witnesses: &mut Vec<AttackWitness>,
+) {
+    let mut tuple_vars = BTreeSet::new();
+    collect_tuple_sample_vars(body, &mut tuple_vars);
+    if tuple_vars.is_empty() {
+        return;
+    }
+    let mut data_used = BTreeSet::new();
+    collect_zkp_data_used_vars(body, &mut data_used);
+    let proof_like: BTreeSet<String> = tuple_vars
+        .iter()
+        .filter(|v| !data_used.contains(*v))
+        .cloned()
+        .collect();
+    if proof_like.is_empty() {
+        return;
+    }
+
+    let state_vars = collect_proto_state_vars(body);
+    let mut pending: BTreeMap<String, BTreeMap<String, Span>> = BTreeMap::new();
+    let mut flagged: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut witnesses_out: Vec<AttackWitness> = Vec::new();
+
+    fn flag(
+        proto_name: &str,
+        party: &str,
+        pvar: &str,
+        sink: &str,
+        span: Span,
+        out: &mut Vec<AttackWitness>,
+    ) {
+        let summary = format!(
+            "Protocol `{proto_name}`: `{party}` reaches {sink} without a dominating cryptographic verification of received proof-like value `{pvar}` (a length/non-cryptographic `verify` does not count)."
+        );
+        let repairs = vec![
+            format!("Add `verify ZKP.verify(vk, stmt, {pvar}) else abort(\"bad_zkp\")` before {sink} in `{party}`."),
+            "Ensure every untrusted proof/commitment object is cryptographically verified before state mutation or output release.".to_string(),
+        ];
+        let trace = vec![
+            format!("`{pvar}` was produced by a tuple-sampling/encapsulation step and transmitted to `{party}`"),
+            format!("No cryptographic verification of `{pvar}` dominates {sink}"),
+        ];
+        out.push(make_heuristic_witness(
+            "PROTO-MISSING-ZKP",
+            "Forgery",
+            proto_name,
+            span,
+            summary,
+            trace,
+            AttackGoal::SoundnessBreak,
+            AccessModel::ActiveProtocol,
+            repairs,
+        ));
+    }
+
+    fn scan_stmt(
+        proto_name: &str,
+        party: &str,
+        stmt: &Spanned<Stmt>,
+        proof_like: &BTreeSet<String>,
+        state_vars: &BTreeSet<String>,
+        pending: &mut BTreeMap<String, BTreeMap<String, Span>>,
+        flagged: &mut BTreeSet<(String, String)>,
+        out: &mut Vec<AttackWitness>,
+    ) {
+        match &stmt.node {
+            Stmt::Recv { pattern, .. } => {
+                let mut names = Vec::new();
+                collect_pattern_idents(pattern, &mut names);
+                for n in names {
+                    if proof_like.contains(&n) {
+                        pending.entry(party.to_string()).or_default().insert(n, stmt.span);
+                    }
+                }
+            }
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                if expr_is_cryptographic_verify(&cond.node) {
+                    let mut checked = BTreeSet::new();
+                    collect_expr_idents(&cond.node, &mut checked);
+                    if let Some(list) = pending.get_mut(party) {
+                        for v in checked {
+                            list.remove(&v);
+                        }
+                    }
+                }
+            }
+            Stmt::Expr(e) if expr_calls_verify(&e.node) => {
+                let mut checked = BTreeSet::new();
+                collect_expr_idents(&e.node, &mut checked);
+                if let Some(list) = pending.get_mut(party) {
+                    for v in checked {
+                        list.remove(&v);
+                    }
+                }
+            }
+            Stmt::Assign { pattern, .. } => {
+                let mut lhs = Vec::new();
+                collect_pattern_idents(pattern, &mut lhs);
+                if lhs.iter().any(|n| state_vars.contains(n)) {
+                    if let Some(list) = pending.get_mut(party) {
+                        let vars: Vec<(String, Span)> =
+                            list.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                        for (pvar, sp) in vars {
+                            if flagged.insert((party.to_string(), pvar.clone())) {
+                                flag(proto_name, party, &pvar, "state mutation", sp, out);
+                            }
+                        }
+                        list.clear();
+                    }
+                }
+            }
+            Stmt::Output(_) => {
+                if let Some(list) = pending.get_mut(party) {
+                    let vars: Vec<(String, Span)> =
+                        list.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                    for (pvar, sp) in vars {
+                        if flagged.insert((party.to_string(), pvar.clone())) {
+                            flag(proto_name, party, &pvar, "output release", sp, out);
+                        }
+                    }
+                    list.clear();
+                }
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                for s in then_branch {
+                    scan_stmt(proto_name, party, s, proof_like, state_vars, pending, flagged, out);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        scan_stmt(proto_name, party, s, proof_like, state_vars, pending, flagged, out);
+                    }
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                for s in body {
+                    scan_stmt(proto_name, party, s, proof_like, state_vars, pending, flagged, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    for s in body {
+                        scan_stmt(proto_name, party, s, proof_like, state_vars, pending, flagged, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn scan_proto(
+        proto_name: &str,
+        stmts: &[Spanned<ProtoStmt>],
+        proof_like: &BTreeSet<String>,
+        state_vars: &BTreeSet<String>,
+        pending: &mut BTreeMap<String, BTreeMap<String, Span>>,
+        flagged: &mut BTreeSet<(String, String)>,
+        out: &mut Vec<AttackWitness>,
+    ) {
+        for item in stmts {
+            match &item.node {
+                ProtoStmt::ManualRound { body, .. }
+                | ProtoStmt::LoopRound { body, .. }
+                | ProtoStmt::Phase { body, .. } => scan_proto(
+                    proto_name, body, proof_like, state_vars, pending, flagged, out,
+                ),
+                ProtoStmt::SendArrow { to, msg, .. } => {
+                    let mut idents = BTreeSet::new();
+                    collect_expr_idents(&msg.node, &mut idents);
+                    for id in idents {
+                        if proof_like.contains(&id) {
+                            pending
+                                .entry(to.clone())
+                                .or_default()
+                                .entry(id)
+                                .or_insert(item.span);
+                        }
+                    }
+                }
+                ProtoStmt::PartyBlock { party, body } => {
+                    for s in body {
+                        scan_stmt(
+                            proto_name, party, s, proof_like, state_vars, pending, flagged, out,
+                        );
+                    }
+                }
+                ProtoStmt::OnHandler {
+                    trigger,
+                    args,
+                    body,
+                    ..
+                } => {
+                    let actor = args
+                        .first()
+                        .and_then(|a| match &a.node {
+                            Expr::Ident(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| trigger.clone());
+                    for a in args {
+                        let mut idents = BTreeSet::new();
+                        collect_expr_idents(&a.node, &mut idents);
+                        for id in idents {
+                            if proof_like.contains(&id) {
+                                pending
+                                    .entry(actor.clone())
+                                    .or_default()
+                                    .entry(id)
+                                    .or_insert(item.span);
+                            }
+                        }
+                    }
+                    for s in body {
+                        scan_stmt(
+                            proto_name, &actor, s, proof_like, state_vars, pending, flagged, out,
+                        );
+                    }
+                }
+                ProtoStmt::Stmt(s) => {
+                    let sp = Spanned::new(s.clone(), item.span);
+                    scan_stmt(
+                        proto_name, "Receiver", &sp, proof_like, state_vars, pending, flagged,
+                        out,
+                    )
+                }
+                ProtoStmt::State(_) => {}
+            }
+        }
+    }
+
+    scan_proto(
+        proto_name,
+        body,
+        &proof_like,
+        &state_vars,
+        &mut pending,
+        &mut flagged,
+        &mut witnesses_out,
+    );
+
+    for (party, list) in &pending {
+        for (pvar, sp) in list {
+            if flagged.insert((party.clone(), pvar.clone())) {
+                flag(
+                    proto_name,
+                    party,
+                    pvar,
+                    "protocol termination / implicit acceptance",
+                    if sp.line > 0 { *sp } else { proto_span },
+                    &mut witnesses_out,
+                );
+            }
+        }
+    }
+    witnesses.extend(witnesses_out);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Frozen Heart / Weak Fiat-Shamir (structural challenge/transcript analysis)
+// ---------------------------------------------------------------------------
+
+fn strip_outer_mod(expr: &Expr) -> &Expr {
+    if let Expr::Binary {
+        op: BinOp::Mod,
+        lhs,
+        ..
+    } = expr
+    {
+        strip_outer_mod(&lhs.node)
+    } else {
+        expr
+    }
+}
+
+fn collect_assignments<'a>(
+    stmts: &'a [(Span, &'a Stmt)],
+    out: &mut Vec<(Span, String, &'a Expr)>,
+) {
+    for (sp, s) in stmts {
+        if let Stmt::Assign {
+            pattern: Pattern::Ident(lhs),
+            value,
+            ..
+        } = s
+        {
+            out.push((*sp, lhs.clone(), &value.node));
+        }
+    }
+}
+
+fn commitment_from_expr<'a>(expr: &'a Expr) -> Option<String> {
+    // `g^r` (exponentiation) or `r * G` / `G * r` (scalar multiplication).
+    match expr {
+        Expr::Binary {
+            op: BinOp::Pow,
+            rhs,
+            ..
+        } => match &rhs.node {
+            Expr::Ident(n) => Some(n.clone()),
+            _ => None,
+        },
+        Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            let li = match &lhs.node {
+                Expr::Ident(s) => Some(s.clone()),
+                _ => None,
+            };
+            let ri = match &rhs.node {
+                Expr::Ident(s) => Some(s.clone()),
+                _ => None,
+            };
+            match (li, ri) {
+                (Some(a), Some(b)) if a == "G" || b == "G" => {
+                    if a == "G" { Some(b) } else { Some(a) }
+                }
+                (Some(a), Some(_)) => Some(a),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn linear_response_parts(expr: &Expr) -> Option<(String, String, String)> {
+    let expr = strip_outer_mod(expr);
+    let Expr::Binary { op, lhs, rhs } = expr else {
+        return None;
+    };
+    if !matches!(op, BinOp::Add | BinOp::Sub) {
+        return None;
+    }
+    let try_side = |nonce_expr: &Expr, prod_expr: &Expr| -> Option<(String, String, String)> {
+        let Expr::Ident(n) = nonce_expr else {
+            return None;
+        };
+        let Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } = prod_expr
+        else {
+            return None;
+        };
+        let li = match &lhs.node {
+            Expr::Ident(s) => s.clone(),
+            _ => return None,
+        };
+        let ri = match &rhs.node {
+            Expr::Ident(s) => s.clone(),
+            _ => return None,
+        };
+        Some((n.clone(), li, ri))
+    };
+    if let Some((n, a, b)) = try_side(&lhs.node, &rhs.node) {
+        return Some((n, a, b));
+    }
+    if let Some((n, a, b)) = try_side(&rhs.node, &lhs.node) {
+        return Some((n, a, b));
+    }
+    None
+}
+
+fn fs_hash_assignment<'a>(
+    stmts: &'a [(Span, &'a Stmt)],
+    challenge: &str,
+) -> Option<(Span, &'a [CallArg])> {
+    for (sp, s) in stmts {
+        if let Stmt::Assign {
+            pattern: Pattern::Ident(lhs),
+            value,
+            ..
+        } = s
+            && lhs == challenge
+            && let Expr::Call { args, .. } = &value.node
+        {
+            return Some((*sp, args.as_slice()));
+        }
+    }
+    None
+}
+
+fn pow_base_ident(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Binary {
+            op: BinOp::Pow,
+            lhs,
+            ..
+        } => match &lhs.node {
+            Expr::Ident(s) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn assignment_dependencies(assigns: &[(Span, String, &Expr)]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (_, lhs, rhs) in assigns {
+        let mut ids = BTreeSet::new();
+        collect_expr_idents(rhs, &mut ids);
+        deps.entry(lhs.clone()).or_default().extend(ids);
+    }
+    deps
+}
+
+/// Transitively expand identifiers through local assignment dataflow.
+fn expand_dependency_idents(
+    initial: &BTreeSet<String>,
+    deps: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut out = initial.clone();
+    for _ in 0..32 {
+        let mut changed = false;
+        let snapshot: Vec<String> = out.iter().cloned().collect();
+        for id in snapshot {
+            if let Some(ds) = deps.get(&id) {
+                for d in ds {
+                    if out.insert(d.clone()) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    out
+}
+
+fn is_verification_shaped(stmts: &[(Span, &Stmt)]) -> bool {
+    for (_, s) in stmts {
+        match s {
+            Stmt::Return(Some(e)) => match &e.node {
+                Expr::Bool(_) => return true,
+                Expr::Binary { op, .. }
+                    if matches!(
+                        op,
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    ) =>
+                {
+                    return true
+                }
+                _ => {}
+            },
+            Stmt::Verify { .. } | Stmt::Assert { .. } => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn find_weak_fs_findings(
+    target_name: &str,
+    params: &[Param],
+    stmts: &[(Span, &Stmt)],
+    fallback_span: Span,
+    ir: Option<&TypedIr>,
+    seed: u64,
+) -> Vec<AttackWitness> {
+    if is_verification_shaped(stmts) {
+        return Vec::new();
+    }
+    let mut assigns = Vec::new();
+    collect_assignments(stmts, &mut assigns);
+    let deps = assignment_dependencies(&assigns);
+    let mut findings = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (resp_span, resp_lhs, rhs) in &assigns {
+        let Some((nonce, a, b)) = linear_response_parts(rhs) else {
+            continue;
+        };
+        // Determine which of `a`, `b` is the hash-assigned challenge.
+        let (challenge_name, secret_name, hash_span, hash_args) = {
+            let mut found = None;
+            for (ch, sec) in [(&a, &b), (&b, &a)] {
+                if let Some((sp, args)) = fs_hash_assignment(stmts, ch) {
+                    found = Some((ch.clone(), sec.clone(), sp, args));
+                    break;
+                }
+            }
+            let Some(x) = found else {
+                continue;
+            };
+            x
+        };
+        let mut raw_hash_idents = BTreeSet::new();
+        for a in hash_args {
+            collect_expr_idents(&a.value.node, &mut raw_hash_idents);
+        }
+        let expanded_hash_idents = expand_dependency_idents(&raw_hash_idents, &deps);
+
+        // Find a direct commitment-style assignment that consumes the nonce and is
+        // not the response equation itself.
+        let candidate_commits: Vec<(Span, String, &Expr)> = assigns
+            .iter()
+            .filter(|(_, lhs, rhs)| lhs != resp_lhs)
+            .filter_map(|(sp, lhs, rhs)| {
+                let mut ids = BTreeSet::new();
+                collect_expr_idents(rhs, &mut ids);
+                if ids.contains(&nonce) {
+                    Some((*sp, lhs.clone(), *rhs))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if candidate_commits.is_empty() {
+            continue;
+        }
+        let (commit_span, commitment_var, commitment_rhs) = candidate_commits
+            .iter()
+            .find(|(_, lhs, _)| expanded_hash_idents.contains(lhs))
+            .cloned()
+            .unwrap_or_else(|| candidate_commits[0].clone());
+
+        let hashes_commitment = expanded_hash_idents.contains(&commitment_var);
+        let commit_base = pow_base_ident(commitment_rhs);
+        let mut required_public = BTreeSet::new();
+        for p in params {
+            if p.name == nonce || p.name == secret_name || Some(&p.name) == commit_base.as_ref() {
+                continue;
+            }
+            // Every other declared parameter is a public statement/key binding
+            // that strong Fiat-Shamir must include in the challenge transcript.
+            required_public.insert(p.name.clone());
+        }
+        let missing_public: Vec<String> = required_public
+            .iter()
+            .filter(|p| !expanded_hash_idents.contains(*p))
+            .cloned()
+            .collect();
+        let weak = !hashes_commitment || !missing_public.is_empty();
+        if !weak {
+            continue;
+        }
+        let span = if resp_span.line > 0 {
+            *resp_span
+        } else if hash_span.line > 0 {
+            hash_span
+        } else if commit_span.line > 0 {
+            commit_span
+        } else {
+            fallback_span
+        };
+        let key = (span.line, span.col, challenge_name.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+
+        // Execute the user's challenge/response computation when possible to record
+        // concrete transcript values (never a hard-coded witness).
+        let computed = ir.and_then(|ir| {
+            execute_fs_transcript_probe(
+                ir,
+                target_name,
+                params,
+                stmts,
+                &nonce,
+                &challenge_name,
+                &secret_name,
+                &commitment_var,
+                seed,
+            )
+        });
+        let omitted_hint = if !hashes_commitment && !missing_public.is_empty() {
+            format!(
+                "commitment `{commitment_var}` and public binding(s) {:?}",
+                missing_public
+            )
+        } else if !hashes_commitment {
+            format!("commitment `{commitment_var}`")
+        } else {
+            format!("public binding(s) {:?}", missing_public)
+        };
+        let arg_strs: Vec<String> = hash_args
+            .iter()
+            .map(|a| format_expr_compact(&a.value.node))
+            .collect();
+        let summary = format!(
+            "Weak Fiat-Shamir (Frozen Heart) in `{target_name}`: challenge `{challenge_name} = H({})` omits {omitted_hint}.",
+            arg_strs.join(", ")
+        );
+        let repairs = vec![
+            format!("Hash the full public statement and commitment, e.g. `{challenge_name} = H(dom, pk, stmt, {commitment_var})`."),
+            "Follow strong Fiat-Shamir (Bernhard-Pereira-Warinschi) so challenges bind the entire statement and transcript.".to_string(),
+        ];
+        let mut trace = vec![
+            format!("Structural binding analysis: nonce `{nonce}` -> commitment `{commitment_var}` -> challenge `{challenge_name}` -> response `{secret_name}`"),
+            format!("Challenge hash inputs [{}] (expanded through assignments) omit {omitted_hint}", arg_strs.join(", ")),
+        ];
+        if let Some(note) = computed {
+            trace.push(note);
+        }
+        findings.push(make_heuristic_witness(
+            "PROTO-FROZEN-HEART",
+            "Forgery",
+            target_name,
+            span,
+            summary,
+            trace,
+            AttackGoal::Forgery,
+            AccessModel::ActiveProtocol,
+            repairs,
+        ));
+    }
+    findings
+}
+
+fn execute_fs_transcript_probe(
+    ir: &TypedIr,
+    fn_name: &str,
+    params: &[Param],
+    _stmts: &[(Span, &Stmt)],
+    nonce: &str,
+    challenge: &str,
+    secret: &str,
+    commitment: &str,
+    seed: u64,
+) -> Option<String> {
+    // Build an evaluator session over the file and supply the algebraic context
+    // (`g`, `sk`) plus a deterministic hash helper for `H(...)` if the fixture
+    // leaves it abstract.  If the user's function is callable, record the actual
+    // transcript values it computes.
+    let mut rng = ProbeRng::new(seed ^ 0xF20E_5E41);
+    let mut session = build_eval_session(&ir.ast, seed);
+    let g_val = 2 + (rng.next() % 4) as i128;
+    let sk_val = 1 + (rng.next() % 97) as i128;
+    let pk_val = 1 + (rng.next() % 97) as i128;
+    let r_val = 1 + (rng.next() % 8) as i128;
+    session.set_var("g".to_string(), Value::Int(g_val));
+    session.set_var("G".to_string(), Value::Int(g_val));
+    session.set_var(secret.to_string(), Value::Int(sk_val));
+    // Provide a simple hash helper if `H` is not defined by the user file.
+    if !session.has_callable("H") {
+        let helper = format!(
+            "fn H(x):\n  return ((x * {} + {}) % {})\n",
+            (rng.next() % 50_000 + 397) as i128,
+            (rng.next() % 50_000 + 101) as i128,
+            1_000_003i128
+        );
+        if let Ok(ast) = proofoven_syntax::parse(&helper) {
+            let _ = session.load_file(&ast);
+        }
+    }
+    if !session.has_callable(fn_name) {
+        // Fall back: evaluate the challenge input/commitment expressions only.
+        let mut note = format!(
+            "Executed structural transcript probe (function `{fn_name}` not directly callable): nonce `{nonce}`, commitment `{commitment}`, challenge `{challenge}`."
+        );
+        note.push_str(&format!(" (no re-executed forgery; suspected finding)"));
+        return Some(note);
+    }
+    let mut args = Vec::with_capacity(params.len());
+    for p in params {
+        let v = if p.name == nonce {
+            Value::Int(r_val)
+        } else if p.name == secret {
+            Value::Int(sk_val)
+        } else {
+            Value::Int(pk_val)
+        };
+        args.push(v);
+    }
+    match session.call_fn(fn_name, args) {
+        Ok(val) => Some(format!(
+            "Executed user computation `{fn_name}` on random inputs (g={g_val}, r={r_val}, sk={sk_val}, pk={pk_val}) -> returned {}; challenge transcript does not bind the omitted public/commitment data (static suspected finding; no verified forgery witness).",
+            val.to_display_string()
+        )),
+        Err(_) => None,
+    }
+}
+
+fn collect_proto_stmts_flat<'a>(body: &'a [Spanned<ProtoStmt>], out: &mut Vec<(Span, &'a Stmt)>) {
+    for item in body {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_proto_stmts_flat(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    out.push((s.span, &s.node));
+                }
+            }
+            ProtoStmt::Stmt(s) => out.push((item.span, s)),
+            ProtoStmt::State(_) | ProtoStmt::SendArrow { .. } => {}
+        }
+    }
+}
+
+fn detect_frozen_heart_in_proto(
+    proto_name: &str,
+    params: &[Param],
+    body: &[Spanned<ProtoStmt>],
+    span: Span,
+    witnesses: &mut Vec<AttackWitness>,
+    ir: Option<&TypedIr>,
+    seed: u64,
+) {
+    let mut all_stmts = Vec::new();
+    collect_proto_stmts_flat(body, &mut all_stmts);
+    witnesses.extend(find_weak_fs_findings(
+        proto_name,
+        params,
+        &all_stmts,
+        span,
+        ir,
+        seed,
+    ));
+}
+
+fn detect_frozen_heart_in_stmts(
+    fn_name: &str,
+    params: &[Param],
+    body: &[Spanned<Stmt>],
+    span: Span,
+    witnesses: &mut Vec<AttackWitness>,
+    ir: Option<&TypedIr>,
+    seed: u64,
+) {
+    let refs: Vec<(Span, &Stmt)> = body.iter().map(|s| (s.span, &s.node)).collect();
+    witnesses.extend(find_weak_fs_findings(
+        fn_name, params, &refs, span, ir, seed,
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// 4. Nonce reuse (structural dataflow, rename-tolerant, manual-round aware)
+// ---------------------------------------------------------------------------
+
+fn expr_has_additive_term(expr: &Expr, var: &str) -> bool {
+    match expr {
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            (matches!(&lhs.node, Expr::Ident(s) if s == var)
+                && expr_other_idents(&rhs.node, var).next().is_some())
+                || (matches!(&rhs.node, Expr::Ident(s) if s == var)
+                    && expr_other_idents(&lhs.node, var).next().is_some())
+                || expr_has_additive_term(&lhs.node, var)
+                || expr_has_additive_term(&rhs.node, var)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_has_additive_term(&lhs.node, var) || expr_has_additive_term(&rhs.node, var)
+        }
+        Expr::Unary { expr, .. } => expr_has_additive_term(&expr.node, var),
+        _ => false,
+    }
+}
+
+fn expr_uses_nonce_as_divisor_or_inv(expr: &Expr, nonce: &str) -> bool {
+    match expr {
+        Expr::Binary {
+            op: BinOp::Div,
+            rhs,
+            ..
+        } => matches!(&rhs.node, Expr::Ident(s) if s == nonce),
+        Expr::Call { callee, args, .. } => {
+            let cname = match &callee.node {
+                Expr::Ident(s) => Some(s.as_str()),
+                Expr::Field { field, .. } => Some(field.as_str()),
+                _ => None,
+            };
+            if cname.is_some_and(|n| n.to_ascii_lowercase().contains("inv"))
+                && args.iter().any(|a| {
+                    matches!(&a.value.node, Expr::Ident(s) if s == nonce)
+                })
+            {
+                return true;
+            }
+            args.iter().any(|a| expr_uses_nonce_as_divisor_or_inv(&a.value.node, nonce))
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_uses_nonce_as_divisor_or_inv(&lhs.node, nonce)
+                || expr_uses_nonce_as_divisor_or_inv(&rhs.node, nonce)
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) => {
+            expr_uses_nonce_as_divisor_or_inv(&expr.node, nonce)
+        }
+        _ => false,
+    }
+}
+
+fn expr_contains_product_of_two_vars(expr: &Expr) -> bool {
+    match expr {
+        Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            (matches!(lhs.node, Expr::Ident(_)) && matches!(rhs.node, Expr::Ident(_)))
+                || expr_contains_product_of_two_vars(&lhs.node)
+                || expr_contains_product_of_two_vars(&rhs.node)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_contains_product_of_two_vars(&lhs.node)
+                || expr_contains_product_of_two_vars(&rhs.node)
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) => {
+            expr_contains_product_of_two_vars(&expr.node)
+        }
+        _ => false,
+    }
+}
+
+fn expr_other_idents<'a>(
+    expr: &'a Expr,
+    exclude: &'a str,
+) -> Box<dyn Iterator<Item = String> + 'a> {
+    let mut set = BTreeSet::new();
+    collect_expr_idents(expr, &mut set);
+    set.remove(exclude);
+    Box::new(set.into_iter())
+}
+
+fn expr_modulus(expr: &Expr) -> Option<u128> {
+    match expr {
+        Expr::Binary {
+            op: BinOp::Mod,
+            rhs,
+            ..
+        } => match &rhs.node {
+            Expr::Int(m) if *m > 1 => Some(*m as u128),
+            _ => expr_modulus(&rhs.node),
+        },
+        Expr::Binary { lhs, rhs, .. } => expr_modulus(&lhs.node).or_else(|| expr_modulus(&rhs.node)),
+        _ => None,
+    }
+}
+
+fn parse_linear_form(
+    expr: &Expr,
+    modulus: u128,
+    coeffs: &mut BTreeMap<String, u128>,
+) -> Option<()> {
+    match expr {
+        Expr::Int(n) if *n >= 0 => Some(()),
+        Expr::Ident(s) => {
+            *coeffs.entry(s.clone()).or_insert(0) =
+                (coeffs.get(s).copied().unwrap_or(0) + 1) % modulus;
+            Some(())
+        }
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinOp::Mod => parse_linear_form(&lhs.node, modulus, coeffs),
+            BinOp::Add => {
+                parse_linear_form(&lhs.node, modulus, coeffs)?;
+                parse_linear_form(&rhs.node, modulus, coeffs)
+            }
+            BinOp::Sub => {
+                parse_linear_form(&lhs.node, modulus, coeffs)?;
+                let mut sub = BTreeMap::new();
+                parse_linear_form(&rhs.node, modulus, &mut sub)?;
+                for (k, v) in sub {
+                    let cur = coeffs.get(&k).copied().unwrap_or(0);
+                    coeffs.insert(k, (cur + modulus - v % modulus) % modulus);
+                }
+                Some(())
+            }
+            BinOp::Mul => {
+                match (&lhs.node, &rhs.node) {
+                    (Expr::Int(c), _) if *c >= 0 => {
+                        let mut sub = BTreeMap::new();
+                        parse_linear_form(&rhs.node, modulus, &mut sub)?;
+                        for (k, v) in sub {
+                            coeffs.insert(k, (v * (*c as u128)) % modulus);
+                        }
+                        Some(())
+                    }
+                    (_, Expr::Int(c)) if *c >= 0 => {
+                        let mut sub = BTreeMap::new();
+                        parse_linear_form(&lhs.node, modulus, &mut sub)?;
+                        for (k, v) in sub {
+                            coeffs.insert(k, (v * (*c as u128)) % modulus);
+                        }
+                        Some(())
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn nonce_algebra_key_recovery(
+    ir: &TypedIr,
+    fn_name: &str,
+    params: &[Param],
+    uses: &[(Span, String, &Expr)],
+    nonce: &str,
+    modulus: u128,
+    seed: u64,
+) -> Option<String> {
+    // Extract linear equations out = sum c_i * x_i (mod m) for each response use.
+    let mut equations = Vec::new();
+    for (sp, _lhs, rhs) in uses {
+        let mut coeffs = BTreeMap::new();
+        parse_linear_form(rhs, modulus, &mut coeffs)?;
+        equations.push((*sp, coeffs));
+    }
+    if equations.len() < 2 {
+        return None;
+    }
+    // Find a shared secret variable (besides the nonce) present in >= 2 equations
+    // with different coefficients and solve the elimination.
+    let mut shared = BTreeSet::new();
+    for (_, c) in &equations {
+        for k in c.keys() {
+            if k != nonce {
+                shared.insert(k.clone());
+            }
+        }
+    }
+    let mut secret_var = None;
+    for cand in &shared {
+        let vals: BTreeSet<u128> = equations
+            .iter()
+            .filter_map(|(_, c)| c.get(cand).copied())
+            .collect();
+        if vals.len() >= 2 {
+            secret_var = Some(cand.clone());
+            break;
+        }
+    }
+    let secret_var = secret_var?;
+    let a0 = *equations[0].1.get(nonce)?;
+    let s0 = *equations[0].1.get(&secret_var)?;
+    let a1 = *equations[1].1.get(nonce)?;
+    let s1 = *equations[1].1.get(&secret_var)?;
+    if (a0 + modulus - a1) % modulus != 0 {
+        return None;
+    }
+    let denom = (s0 + modulus - s1) % modulus;
+    let denom_inv = mod_inv(denom as u64, modulus as u64)? as u128;
+    // Evaluate the user function with one random secret value to obtain actual
+    // observed outputs, then run the elimination solver on those outputs.
+    let mut rng = ProbeRng::new(seed ^ 0x0000_5EED_CAFE);
+    let secret_input = 1 + (rng.next() as u128 % (modulus - 1));
+    let mut session = build_eval_session(&ir.ast, seed);
+    if !session.has_callable(fn_name) {
+        return None;
+    }
+    let mut args = Vec::new();
+    for p in params {
+        let val = if p.name == secret_var {
+            Value::Int(secret_input as i128)
+        } else if p.name == nonce {
+            Value::Int(7)
+        } else {
+            Value::Int(1)
+        };
+        args.push(val);
+    }
+    let out = session.call_fn(fn_name, args).ok()?;
+    let vals: Vec<u128> = match &out {
+        Value::Tuple(xs) => xs.iter().filter_map(value_to_scalar_u128).collect(),
+        Value::List(xs) => xs.iter().filter_map(value_to_scalar_u128).collect(),
+        _ => return None,
+    };
+    if vals.len() < 2 {
+        return None;
+    }
+    let y0 = vals[0] % modulus;
+    let y1 = vals[1] % modulus;
+    let diff = (y0 + modulus - y1) % modulus;
+    let recovered = (diff * denom_inv) % modulus;
+    if recovered != secret_input {
+        return None;
+    }
+    Some(format!(
+        "Executed `{fn_name}` with random secret={secret_input} (mod {modulus}) -> observed outputs ({y0}, {y1}); solved elimination on actual equations ({s0}-{s1})*x = {diff} (mod {modulus}) -> recovered secret={recovered} (matches input; nonce coefficient eliminated: {a0}/{a1})."
+    ))
+}
+
+fn detect_nonce_reuse_in_fn(
+    fn_name: &str,
+    params: &[Param],
+    body: &[Spanned<Stmt>],
+    fallback_span: Span,
+    ir: Option<&TypedIr>,
+    seed: u64,
+    out: &mut ProtoFalsifyResult,
+) {
+    // 1. Loop-hoisted sampled values reused inside a loop (structural, any name).
+    let mut loop_sampled_outside: BTreeMap<String, Span> = BTreeMap::new();
+    for st in body {
+        match &st.node {
+            Stmt::For { body: lb, .. } | Stmt::While { body: lb, .. } | Stmt::Loop { body: lb } => {
+                let mut used = BTreeSet::new();
+                let mut resampled = BTreeSet::new();
+                for s in lb {
+                    collect_stmt_all_idents(&s.node, &mut used);
+                    collect_stmt_sampled_names(&s.node, &mut resampled);
+                }
+                for (n, sp) in &loop_sampled_outside {
+                    if used.contains(n) && !resampled.contains(n) {
+                        let summary = format!(
+                            "Sampled value `{n}` in function `{fn_name}` is defined outside the loop (line {}) and reused across loop iterations without resampling.",
+                            sp.line
+                        );
+                        let trace = vec![
+                            format!("`{n}` sampled at line {}", sp.line),
+                            format!("Loop body uses `{n}` and never resamples it"),
+                        ];
+                        out.witnesses.push(make_heuristic_witness(
+                            "NONCE-REUSE",
+                            "NonceReuse",
+                            fn_name,
+                            st.span,
+                            summary,
+                            trace,
+                            AttackGoal::KeyRecovery,
+                            AccessModel::PassiveTranscript,
+                            vec![
+                                "Sample fresh ephemeral randomness inside each iteration of the loop.".to_string(),
+                                "Never hoist a nonce/randomness value outside a signing/encryption loop.".to_string(),
+                            ],
+                        ));
+                    }
+                }
+            }
+            _ => {
+                record_any_sampled_value(&st.node, st.span, &mut loop_sampled_outside);
+            }
+        }
+    }
+
+    // 2. Straight-line reuse: any assigned/sampled value used additively alongside a
+    // shared secret in >= 2 distinct response equations.
+    let mut assigned_values: BTreeMap<String, (Span, bool)> = BTreeMap::new();
+    let mut mutated: BTreeSet<String> = BTreeSet::new();
+    let mut assigns: Vec<(Span, String, &Expr)> = Vec::new();
+    for st in body {
+        if let Stmt::Assign {
+            pattern: Pattern::Ident(lhs),
+            value,
+            ..
+        } = &st.node
+        {
+            if matches!(
+                value.node,
+                Expr::Int(_) | Expr::Str(_) | Expr::HexBytes(_) | Expr::Bits { .. } | Expr::InlineSample(_)
+            ) {
+                assigned_values.entry(lhs.clone()).or_insert((st.span, true));
+            } else if assigned_values.contains_key(lhs) {
+                mutated.insert(lhs.clone());
+            }
+            assigns.push((st.span, lhs.clone(), &value.node));
+        } else if let Stmt::Sample {
+            pattern: Pattern::Ident(lhs),
+            ..
+        } = &st.node
+        {
+            assigned_values.entry(lhs.clone()).or_insert((st.span, true));
+        }
+    }
+    let mut reported = BTreeSet::new();
+    for (nonce, (def_span, _)) in &assigned_values {
+        if mutated.contains(nonce) || !reported.insert(nonce.clone()) {
+            continue;
+        }
+        let mut uses: Vec<(Span, String, &Expr)> = Vec::new();
+        for (sp, lhs, rhs) in &assigns {
+            if lhs == nonce {
+                continue;
+            }
+            if expr_has_additive_term(rhs, nonce)
+                || expr_uses_nonce_as_divisor_or_inv(rhs, nonce)
+            {
+                uses.push((*sp, lhs.clone(), *rhs));
+            }
+        }
+        if uses.len() < 2 {
+            continue;
+        }
+        // Require a shared other variable across uses (the secret key).
+        let mut common_others: Option<BTreeSet<String>> = None;
+        for (_, _, rhs) in &uses {
+            let others: BTreeSet<String> = expr_other_idents(rhs, nonce).collect();
+            common_others = Some(match common_others {
+                None => others,
+                Some(prev) => prev.intersection(&others).cloned().collect(),
+            });
+        }
+        if common_others.is_none_or(|s| s.is_empty()) {
+            continue;
+        }
+        let modulus = uses.iter().find_map(|(_, _, rhs)| expr_modulus(rhs));
+        let computed = match (ir, modulus) {
+            (Some(ir), Some(m)) => nonce_algebra_key_recovery(
+                ir, fn_name, params, &uses, nonce, m, seed,
+            ),
+            _ => None,
+        };
+        let summary = format!(
+            "Value `{nonce}` in function `{fn_name}` (line {}) is reused across {} response equations with a shared secret operand.",
+            def_span.line,
+            uses.len()
+        );
+        let mut trace = vec![format!(
+            "Structural dataflow: `{nonce}` appears in {} distinct additive response equations (lines {:?})",
+            uses.len(),
+            uses.iter().map(|(s, _, _)| s.line).collect::<Vec<_>>()
+        )];
+        if let Some(note) = computed {
+            trace.push(note);
+        }
+        out.witnesses.push(make_heuristic_witness(
+            "NONCE-REUSE",
+            "NonceReuse",
+            fn_name,
+            if uses[1].0.line > 0 {
+                uses[1].0
+            } else {
+                fallback_span
+            },
+            summary,
+            trace,
+            AttackGoal::KeyRecovery,
+            AccessModel::PassiveTranscript,
+            vec![
+                "Sample a fresh independent nonce inside every signature/encryption operation.".to_string(),
+                "Never reuse a nonce with the same algebraic role across two outputs.".to_string(),
+            ],
+        ));
+    }
+
+    // 3. Common bug class: a constant/sampled value used in >=2 commitment-like
+    // exponent/multiplication operations (e.g. g^r twice across signing rounds).
+    for (nonce, (def_span, _)) in &assigned_values {
+        if mutated.contains(nonce) || reported.contains(nonce) {
+            continue;
+        }
+        let mut pow_uses = 0usize;
+        for (_, _, rhs) in &assigns {
+            if matches!(rhs, Expr::Binary { op: BinOp::Pow, rhs, .. } if matches!(&rhs.node, Expr::Ident(s) if s == nonce))
+            {
+                pow_uses += 1;
+            }
+        }
+        if pow_uses >= 2 {
+            reported.insert(nonce.clone());
+            let summary = format!(
+                "Value `{nonce}` in function `{fn_name}` (line {}) is reused in {pow_uses} exponentiation commitments.",
+                def_span.line
+            );
+            out.witnesses.push(make_heuristic_witness(
+                "NONCE-REUSE",
+                "NonceReuse",
+                fn_name,
+                if def_span.line > 0 { *def_span } else { fallback_span },
+                summary,
+                vec![format!("Structural scan found {pow_uses} exponentiation uses of `{nonce}`")],
+                AttackGoal::KeyRecovery,
+                AccessModel::PassiveTranscript,
+                vec!["Sample a fresh nonce per commitment/signature.".to_string()],
+            ));
+        }
+    }
+}
+
+fn record_any_sampled_value(
+    stmt: &Stmt,
+    span: Span,
+    out: &mut BTreeMap<String, Span>,
+) {
+    match stmt {
+        Stmt::Sample { pattern, .. } => {
+            let mut names = Vec::new();
+            collect_pattern_idents(pattern, &mut names);
+            for n in names {
+                out.insert(n, span);
+            }
+        }
+        Stmt::Assign { pattern, value, .. }
+            if matches!(value.node, Expr::InlineSample(_)) =>
+        {
+            let mut names = Vec::new();
+            collect_pattern_idents(pattern, &mut names);
+            for n in names {
+                out.insert(n, span);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn detect_nonce_reuse_in_scenario(
+    scenario_name: &str,
+    inputs: &[Spanned<InputBind>],
+    fallback_span: Span,
+    out: &mut ProtoFalsifyResult,
+) {
+    let mut seen: BTreeMap<(String, String, String), Span> = BTreeMap::new();
+    for inp in inputs {
+        if let InputBindKind::Coins { label, value, .. } = &inp.node.kind {
+            let target_str = inp.node.target.join(".");
+            let val_str = format_expr_compact(&value.node);
+            let key = (target_str.clone(), label.clone(), val_str.clone());
+            if let Some(prev_span) = seen.get(&key) {
+                let summary = format!(
+                    "Pinned duplicate coins `{target_str}.coins(\"{label}\") = {val_str}` across rounds in scenario `{scenario_name}` (previous at line {}).",
+                    prev_span.line
+                );
+                let trace = vec![
+                    format!("Duplicate `coins(\"{label}\")` with identical value {val_str}"),
+                    format!("First occurrence line {}, duplicate line {}", prev_span.line, inp.span.line),
+                ];
+                out.witnesses.push(make_heuristic_witness(
+                    "NONCE-REUSE",
+                    "NonceReuse",
+                    scenario_name,
+                    if inp.span.line > 0 { inp.span } else { fallback_span },
+                    summary,
+                    trace,
+                    AttackGoal::KeyRecovery,
+                    AccessModel::PassiveTranscript,
+                    vec!["Use distinct coins/nonces for each round or derive them per-session.".to_string()],
+                ));
+            } else {
+                seen.insert(key, inp.span);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NonceUseKind {
+    Commitment,
+    AdditiveResponse,
+}
+
+#[derive(Clone)]
+struct VarNonceEvent {
+    var: String,
+    round: Option<u64>,
+    span: Span,
+    kind: NonceUseKind,
+}
+
+fn record_nonce_events_stmt(
+    stmt: &Stmt,
+    span: Span,
+    round: Option<u64>,
+    sampled: &mut BTreeMap<String, Option<u64>>,
+    out: &mut Vec<VarNonceEvent>,
+) {
+    match stmt {
+        Stmt::Sample { pattern, .. } => {
+            let mut names = Vec::new();
+            collect_pattern_idents(pattern, &mut names);
+            for n in names {
+                sampled.insert(n, round);
+            }
+        }
+        Stmt::Assign { pattern, value, .. } => {
+            if matches!(value.node, Expr::InlineSample(_)) {
+                let mut names = Vec::new();
+                collect_pattern_idents(pattern, &mut names);
+                for n in names {
+                    sampled.insert(n, round);
+                }
+            }
+            let mut lhs_names = Vec::new();
+            collect_pattern_idents(pattern, &mut lhs_names);
+            let mut rhs_idents = BTreeSet::new();
+            collect_expr_idents(&value.node, &mut rhs_idents);
+            for var in rhs_idents {
+                if lhs_names.iter().any(|l| l == &var) {
+                    continue;
+                }
+                let Some(def_round) = sampled.get(&var).copied() else {
+                    continue;
+                };
+                // Only cross-round reuse (manual rounds) or reuse within explicit
+                // repeated rounds is meaningful here; a freshly sampled value in
+                // the same round used once is legitimate.
+                let kind = if matches!(
+                    &value.node,
+                    Expr::Binary { op: BinOp::Pow, rhs, .. }
+                        if matches!(&rhs.node, Expr::Ident(s) if s == &var)
+                ) {
+                    Some(NonceUseKind::Commitment)
+                } else if expr_has_additive_term(&value.node, &var)
+                    && expr_contains_product_of_two_vars(&value.node)
+                {
+                    Some(NonceUseKind::AdditiveResponse)
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    let _ = def_round;
+                    out.push(VarNonceEvent {
+                        var,
+                        round,
+                        span,
+                        kind,
+                    });
+                }
+            }
+        }
+        Stmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            for s in then_branch {
+                record_nonce_events_stmt(&s.node, s.span, round, sampled, out);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    record_nonce_events_stmt(&s.node, s.span, round, sampled, out);
+                }
+            }
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            for s in body {
+                record_nonce_events_stmt(&s.node, s.span, round, sampled, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_var_events(
+    body: &[Spanned<ProtoStmt>],
+    current_round: Option<u64>,
+    sampled: &mut BTreeMap<String, Option<u64>>,
+    out: &mut Vec<VarNonceEvent>,
+) {
+    for item in body {
+        match &item.node {
+            ProtoStmt::ManualRound { round_num, body } => {
+                collect_var_events(body, Some(*round_num), sampled, out);
+            }
+            ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => {
+                collect_var_events(body, current_round, sampled, out);
+            }
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    record_nonce_events_stmt(&s.node, s.span, current_round, sampled, out);
+                }
+            }
+            ProtoStmt::Stmt(s) => {
+                record_nonce_events_stmt(s, item.span, current_round, sampled, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn detect_nonce_reuse_in_proto(
+    proto_name: &str,
+    body: &[Spanned<ProtoStmt>],
+    fallback_span: Span,
+    out: &mut ProtoFalsifyResult,
+) {
+    let mut var_events: Vec<VarNonceEvent> = Vec::new();
+    let mut sampled: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    collect_var_events(body, None, &mut sampled, &mut var_events);
+
+    // Protocol-level sampled values used inside loop rounds (hoisted).
+    let mut outer_samples: BTreeMap<String, Span> = BTreeMap::new();
+    collect_top_level_samples(body, &mut outer_samples);
+    for item in body {
+        if let ProtoStmt::LoopRound { body: lb, .. } = &item.node {
+            let mut used = BTreeSet::new();
+            let mut resampled_names = BTreeSet::new();
+            collect_proto_idents_and_samples(lb, &mut used, &mut resampled_names);
+            for (n, sp) in &outer_samples {
+                if used.contains(n) && !resampled_names.contains(n) {
+                    let summary = format!(
+                        "Sampled value `{n}` in protocol `{proto_name}` is defined outside the round loop (line {}) and reused across iterations.",
+                        sp.line
+                    );
+                    out.witnesses.push(make_heuristic_witness(
+                        "NONCE-REUSE",
+                        "NonceReuse",
+                        proto_name,
+                        if item.span.line > 0 { item.span } else { fallback_span },
+                        summary,
+                        vec![format!("`{n}` sampled outside LoopRound and referenced inside without resampling")],
+                        AttackGoal::KeyRecovery,
+                        AccessModel::PassiveTranscript,
+                        vec!["Sample fresh randomness inside each loop iteration.".to_string()],
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut by_var: BTreeMap<String, Vec<VarNonceEvent>> = BTreeMap::new();
+    for ev in var_events {
+        by_var.entry(ev.var.clone()).or_default().push(ev);
+    }
+    for (var, evs) in by_var {
+        let distinct_commit: BTreeSet<usize> = evs
+            .iter()
+            .filter(|e| e.kind == NonceUseKind::Commitment)
+            .map(|e| e.span.line)
+            .collect();
+        let distinct_resp: BTreeSet<usize> = evs
+            .iter()
+            .filter(|e| e.kind == NonceUseKind::AdditiveResponse)
+            .map(|e| e.span.line)
+            .collect();
+        let reused = distinct_commit.len() >= 2 || distinct_resp.len() >= 2;
+        if !reused {
+            continue;
+        }
+        let rounds: Vec<String> = evs
+            .iter()
+            .filter_map(|e| e.round.map(|r| format!("round {r}")))
+            .collect();
+        let summary = format!(
+            "Sampled value `{var}` in protocol `{proto_name}` is reused across multiple operations/rounds ({} commitment use(s), {} response use(s)).",
+            distinct_commit.len(),
+            distinct_resp.len()
+        );
+        let trace = vec![format!(
+            "Structural cross-round dataflow: `{var}` used at lines {:?} across {:?}",
+            evs.iter().map(|e| e.span.line).collect::<Vec<_>>(),
+            rounds
+        )];
+        out.witnesses.push(make_heuristic_witness(
+            "NONCE-REUSE",
+            "NonceReuse",
+            proto_name,
+            evs[1].span,
+            summary,
+            trace,
+            AttackGoal::KeyRecovery,
+            AccessModel::PassiveTranscript,
+            vec!["Sample fresh ephemeral randomness inside each signing/commitment round.".to_string()],
+        ));
+    }
+}
+
+fn collect_top_level_samples(body: &[Spanned<ProtoStmt>], out: &mut BTreeMap<String, Span>) {
+    for item in body {
+        match &item.node {
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    record_any_sampled_value(&s.node, s.span, out);
+                }
+            }
+            ProtoStmt::Stmt(s) => record_any_sampled_value(s, item.span, out),
+            ProtoStmt::State(_)
+            | ProtoStmt::ManualRound { .. }
+            | ProtoStmt::LoopRound { .. }
+            | ProtoStmt::Phase { .. }
+            | ProtoStmt::SendArrow { .. } => {}
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 5. Evaluator-Backed Cipher Cryptanalysis Engine (Kerckhoffs-Honest)
 // ---------------------------------------------------------------------------
@@ -1579,34 +2457,65 @@ fn collect_stmt_sampled_names(stmt: &Stmt, out: &mut BTreeSet<String>) {
 // executing it in `proofoven-eval` and independently verifying every recovered
 // key or distinguisher on fresh inputs (`reexecuted_verified: true`).
 
-const CA_EVAL_SEED: u64 = 0x5052_4F4F_4643_4131;
 const CA_EVAL_MAX_STEPS: usize = 200_000;
 const CA_DISCOVERY_MAX_STEPS: usize = 1_000;
 const CA_FEISTEL_INT_FN: &str = "__ca_splitmix64_f";
 const CA_FEISTEL_RO_NAME: &str = "__ca_feistel_prf";
-const CA_FEISTEL_INT_SRC: &str = r#"
-fn __ca_splitmix64_f(x, k = 0):
-  z = (x + k * 0x9e3779b97f4a7c15 + 0x517cc1b727220a95) & 0xffffffffffffffff
-  z = ((z xor (z >> 30)) * 0xbf58476d1ce4e5b9) & 0xffffffffffffffff
-  z = ((z xor (z >> 27)) * 0x94d049bb133111eb) & 0xffffffffffffffff
-  return (z xor (z >> 31)) & 0xffffffffffffffff
-"#;
 
-const FEISTEL_RKEYS_U64: [u64; 8] = [
-    0x0123_4567_89AB_CDEF,
-    0xFEDC_BA98_7654_3210,
-    0x0F1E_2D3C_4B5A_6978,
-    0x89AB_CDEF_0123_4567,
-    0xA5A5_5A5A_3C3C_C3C3,
-    0x1357_9BDF_2468_ACE0,
-    0xDEAD_BEEF_CAFE_BABE,
-    0x3141_5926_5358_9793,
-];
+/// Per-run randomized probe RNG (Spec 16 AT-05/D4).  The run seed comes from
+/// OS entropy unless the caller supplied `--seed <n>` or a test seed.
+#[derive(Clone, Debug)]
+struct ProbeRng {
+    state: u64,
+}
+
+impl ProbeRng {
+    fn new(seed: u64) -> Self {
+        Self {
+            state: splitmix64(seed ^ 0xA076_1D64_78BD_642F),
+        }
+    }
+    fn next(&mut self) -> u64 {
+        let v = splitmix64(self.state);
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        v
+    }
+    fn range(&mut self, n: u64) -> u64 {
+        if n == 0 { 0 } else { self.next() % n }
+    }
+    fn range_usize(&mut self, n: usize) -> usize {
+        if n == 0 { 0 } else { (self.next() as usize) % n }
+    }
+    fn bytes(&mut self, len: usize) -> Vec<u8> {
+        (0..len).map(|_| (self.next() & 0xff) as u8).collect()
+    }
+    fn z26_vec(&mut self, len: usize) -> Vec<u8> {
+        (0..len).map(|_| (self.next() % 26) as u8).collect()
+    }
+    fn permutation26(&mut self) -> Vec<u8> {
+        let mut v: Vec<u8> = (0..26).collect();
+        for i in (1..26).rev() {
+            let j = (self.next() as usize) % (i + 1);
+            v.swap(i, j);
+        }
+        v
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CallFailure {
+    /// Evaluator step/time budget exhausted, or an internal runtime error that
+    /// prevents deciding whether the target is broken (AT-06).
+    Inconclusive(String),
+    /// Probe argument shape did not match the candidate function signature.
+    ShapeMismatch,
+}
 
 enum ProbeOutcome {
     Witness(AttackWitness),
     DecryptHelper,
     NoMatch,
+    Inconclusive(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1642,6 +2551,7 @@ struct FeistelCandidate {
     shape: FeistelShape,
     rep: FeistelRep,
     rkey_len: usize,
+    rkeys: [u64; 8],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1707,10 +2617,10 @@ fn filter_ast_for_fallback(items: &[Spanned<TopDecl>]) -> Vec<Spanned<TopDecl>> 
     kept
 }
 
-fn build_eval_session(ast: &SourceFile) -> EvalSession {
+fn build_eval_session(ast: &SourceFile, seed: u64) -> EvalSession {
     let make_session = || {
         let opts = EvalOptions {
-            seed: CA_EVAL_SEED,
+            seed,
             max_steps: CA_EVAL_MAX_STEPS,
             allow_io: false,
             ..EvalOptions::default()
@@ -1731,8 +2641,16 @@ fn build_eval_session(ast: &SourceFile) -> EvalSession {
         let _ = session.load_file(&filtered);
     }
 
-    // Register deterministic 64-bit nonlinear round function for Feistel probing.
-    if let Ok(helper_ast) = proofoven_syntax::parse(CA_FEISTEL_INT_SRC) {
+    // Register a per-run randomized 64-bit nonlinear round function for Feistel probing.
+    let mut rng = ProbeRng::new(seed ^ 0xFE15_7E1A_0000_0001);
+    let c1 = rng.next() | 1;
+    let c2 = rng.next() | 1;
+    let c3 = rng.next() | 1;
+    let c4 = rng.next() | 1;
+    let helper_src = format!(
+        "fn {CA_FEISTEL_INT_FN}(x, k = 0):\n  z = (x + k * 0x{c1:016x} + 0x{c2:016x}) & 0xffffffffffffffff\n  z = ((z xor (z >> 30)) * 0x{c3:016x}) & 0xffffffffffffffff\n  z = ((z xor (z >> 27)) * 0x{c4:016x}) & 0xffffffffffffffff\n  return (z xor (z >> 31)) & 0xffffffffffffffff\n"
+    );
+    if let Ok(helper_ast) = proofoven_syntax::parse(&helper_src) {
         let _ = session.load_file(&helper_ast);
     }
     session
@@ -1741,8 +2659,49 @@ fn build_eval_session(ast: &SourceFile) -> EvalSession {
     session
 }
 
-fn call_fn_bounded(session: &mut EvalSession, name: &str, args: Vec<Value>) -> Option<Value> {
-    call_fn_with_budget(session, name, args, CA_EVAL_MAX_STEPS)
+fn classify_call_error(msg: &str) -> CallFailure {
+    let low = msg.to_ascii_lowercase();
+    if low.contains("step limit")
+        || low.contains("budget")
+        || low.contains("timeout")
+        || low.contains("timed out")
+        || low.contains("exceeded")
+    {
+        return CallFailure::Inconclusive(msg.to_string());
+    }
+    // Probe argument shape / arity / type mismatch: this simply means the probe
+    // family does not apply to the candidate.
+    if low.contains("argument")
+        || low.contains("arity")
+        || low.contains("expected")
+        || low.contains("type")
+        || low.contains("cannot convert")
+        || low.contains("not callable")
+        || low.contains("not found")
+        || low.contains("undefined")
+        || low.contains("unknown")
+        || low.contains("unsupported for")
+        || low.contains("mismatch")
+        || low.contains("wrong type")
+        || low.contains("does not fit")
+        || low.contains("requires")
+        || low.contains("out of bounds")
+        || low.contains("out of range")
+        || low.contains("index")
+        || low.contains("cannot slice")
+        || low.contains("cannot index")
+        || low.contains("cannot destructure")
+        || low.contains("cannot compare")
+        || low.contains("cannot iterate")
+        || low.contains("not a tuple")
+        || low.contains("not a list")
+        || low.contains("unsupported")
+        || low.contains("abort:")
+        || low.contains("verification failed")
+    {
+        return CallFailure::ShapeMismatch;
+    }
+    CallFailure::Inconclusive(msg.to_string())
 }
 
 fn call_fn_with_budget(
@@ -1750,7 +2709,7 @@ fn call_fn_with_budget(
     name: &str,
     args: Vec<Value>,
     max_steps: usize,
-) -> Option<Value> {
+) -> Result<Value, CallFailure> {
     let prev_max = session.opts.max_steps;
     session.opts.max_steps = max_steps;
     session.reset_step_budget();
@@ -1761,29 +2720,41 @@ fn call_fn_with_budget(
         session.frame_bases.clear();
         session.frame_bases.push(0);
     }
-    res.ok()
+    res.map_err(|msg| {
+        if max_steps <= CA_DISCOVERY_MAX_STEPS && msg.to_ascii_lowercase().contains("step limit") {
+            CallFailure::ShapeMismatch
+        } else {
+            classify_call_error(&msg)
+        }
+    })
+}
+
+fn call_fn_bounded(
+    session: &mut EvalSession,
+    name: &str,
+    args: Vec<Value>,
+) -> Result<Value, CallFailure> {
+    call_fn_with_budget(session, name, args, CA_EVAL_MAX_STEPS)
 }
 
 fn analyze_cipher_functions_via_eval(
     ir: &TypedIr,
     candidates: &[CandidateFn<'_>],
+    attack_opts: crate::AttackOptions,
     witnesses: &mut Vec<AttackWitness>,
     extra_diagnostics: &mut Vec<DiagnosticEnvelope>,
 ) {
-    let mut session = build_eval_session(&ir.ast);
+    let mut rng = ProbeRng::new(attack_opts.seed);
+    let mut session = build_eval_session(&ir.ast, attack_opts.seed);
     let mut feistel_survivors: Vec<FeistelCandidate> = Vec::new();
     let mut ecb_broken: Vec<(String, EcbMode)> = Vec::new();
     let lambda_bits = find_lambda_bits(&ir.ast.items).unwrap_or(128);
+    let mut inconclusive: Vec<(String, Span, String)> = Vec::new();
 
     for cand in candidates {
         if cand.name == CA_FEISTEL_INT_FN {
             continue;
         }
-        // Scheme dispatch is gated by declared kind + method role, never by method name
-        // heuristics. Bare top-level/module functions retain their existing behavior.
-        // A scheme `decrypt` method is excluded from one-sided cipher probes (it is an
-        // inverse helper), but is still collected by the Feistel probe so 3-round
-        // enc/dec pairs can be checked for the pairwise Luby-Rackoff CCA distinguisher.
         let is_scheme_decrypt =
             cand.scheme.is_some() && matches!(cand.method_role(), Some("decrypt"));
         if let Some(sc) = &cand.scheme {
@@ -1812,87 +2783,179 @@ fn analyze_cipher_functions_via_eval(
         if !session.has_callable(&cand.dispatch_name) {
             continue;
         }
+        let mut cand_inconclusive: Option<String> = None;
 
         if !is_scheme_decrypt {
-            // 1. Repeating-key polyalphabetic / Vigenere (`BRK-20`, 1-query CPA + exact key recovery)
-            match probe_vigenere_eval(&mut session, cand) {
-                ProbeOutcome::Witness(mut w) => {
+            // 1. Repeating-key polyalphabetic / Vigenere (`BRK-20`).
+            match probe_vigenere_eval(&mut session, cand, &mut rng) {
+                Ok(ProbeOutcome::Witness(mut w)) => {
                     tag_scheme_witness(cand, &mut w);
                     witnesses.push(w);
                     continue;
                 }
-                ProbeOutcome::DecryptHelper => continue,
-                ProbeOutcome::NoMatch => {}
+                Ok(ProbeOutcome::DecryptHelper) => continue,
+                Ok(ProbeOutcome::NoMatch) => {}
+                Ok(ProbeOutcome::Inconclusive(r)) => cand_inconclusive = Some(r),
+                Err(CallFailure::ShapeMismatch) => {}
+                Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
+            }
+            if cand_inconclusive.is_some() {
+                inconclusive.push((
+                    cand.dispatch_name.clone(),
+                    cand.span,
+                    cand_inconclusive.take().unwrap(),
+                ));
+                continue;
             }
 
-            // 2. Caesar / monoalphabetic shift (`BRK-19`, KPA + exhaustive key recovery)
-            match probe_caesar_eval(&mut session, cand) {
-                ProbeOutcome::Witness(mut w) => {
+            // 2. Caesar / monoalphabetic shift (`BRK-19`).
+            match probe_caesar_eval(&mut session, cand, &mut rng) {
+                Ok(ProbeOutcome::Witness(mut w)) => {
                     tag_scheme_witness(cand, &mut w);
                     witnesses.push(w);
                     continue;
                 }
-                ProbeOutcome::DecryptHelper => continue,
-                ProbeOutcome::NoMatch => {}
+                Ok(ProbeOutcome::DecryptHelper) => continue,
+                Ok(ProbeOutcome::NoMatch) => {}
+                Ok(ProbeOutcome::Inconclusive(r)) => cand_inconclusive = Some(r),
+                Err(CallFailure::ShapeMismatch) => {}
+                Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
+            }
+            if cand_inconclusive.is_some() {
+                inconclusive.push((
+                    cand.dispatch_name.clone(),
+                    cand.span,
+                    cand_inconclusive.take().unwrap(),
+                ));
+                continue;
             }
         }
 
-        // 3. Feistel 1-round & 2-round CPA (`BRK-21`), collecting survivors for 3-round CCA
-        match probe_feistel_cpa_eval(&mut session, cand) {
-            FeistelCpaOutcome::Broken(mut w) => {
+        // 3. Feistel 1-round & 2-round CPA (`BRK-21`), collecting survivors for 3-round CCA.
+        match probe_feistel_cpa_eval(&mut session, cand, &mut rng) {
+            Ok(FeistelCpaOutcome::Broken(mut w)) => {
                 tag_scheme_witness(cand, &mut w);
                 witnesses.push(w);
                 continue;
             }
-            FeistelCpaOutcome::Survivor(fc) => {
+            Ok(FeistelCpaOutcome::Survivor(fc)) => {
                 feistel_survivors.push(fc);
                 continue;
             }
-            FeistelCpaOutcome::NotFeistel => {}
+            Ok(FeistelCpaOutcome::NotFeistel) => {}
+            Ok(FeistelCpaOutcome::Inconclusive(r)) => cand_inconclusive = Some(r),
+            Err(CallFailure::ShapeMismatch) => {}
+            Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
         }
         if is_scheme_decrypt {
+            if let Some(r) = cand_inconclusive.take() {
+                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
+            }
+            continue;
+        }
+        if let Some(r) = cand_inconclusive.take() {
+            inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
             continue;
         }
 
         // 4. Generic bounded brute force (`BRK-22`) + type-derived keyspace warnings.
-        if let Some(w) = probe_bounded_bruteforce_eval(
+        match probe_bounded_bruteforce_eval(
             &mut session,
             cand,
             witnesses,
             extra_diagnostics,
             lambda_bits,
+            &mut rng,
         ) {
-            let mut w = w;
-            tag_scheme_witness(cand, &mut w);
-            witnesses.push(w);
-            continue;
+            Ok(Some(mut w)) => {
+                tag_scheme_witness(cand, &mut w);
+                witnesses.push(w);
+                continue;
+            }
+            Ok(None) => {}
+            Err(CallFailure::ShapeMismatch) => {}
+            Err(CallFailure::Inconclusive(r)) => {
+                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
+                continue;
+            }
         }
 
         // 5. Structural linear / affine / XOR-key known-plaintext recovery (`BRK-23`).
-        if let Some(mut w) = probe_structural_linear_eval(&mut session, cand) {
-            tag_scheme_witness(cand, &mut w);
-            witnesses.push(w);
-            continue;
+        match probe_structural_linear_eval(&mut session, cand, &mut rng) {
+            Ok(Some(mut w)) => {
+                tag_scheme_witness(cand, &mut w);
+                witnesses.push(w);
+                continue;
+            }
+            Ok(None) => {}
+            Err(CallFailure::ShapeMismatch) => {}
+            Err(CallFailure::Inconclusive(r)) => {
+                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
+                continue;
+            }
         }
 
         // 6. Monoalphabetic substitution table recovery (`BRK-24`).
-        if let Some(mut w) = probe_substitution_eval(&mut session, cand) {
-            tag_scheme_witness(cand, &mut w);
-            witnesses.push(w);
-            continue;
+        match probe_substitution_eval(&mut session, cand, &mut rng) {
+            Ok(Some(mut w)) => {
+                tag_scheme_witness(cand, &mut w);
+                witnesses.push(w);
+                continue;
+            }
+            Ok(None) => {}
+            Err(CallFailure::ShapeMismatch) => {}
+            Err(CallFailure::Inconclusive(r)) => {
+                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
+                continue;
+            }
         }
 
-        // 7. ECB mode (`BRK-ECB`, 1-query 32-byte CPA distinguisher)
-        if let Some((mut w, mode)) = probe_ecb_eval(&mut session, cand, &ecb_broken) {
-            ecb_broken.push((cand.dispatch_name.clone(), mode));
-            tag_scheme_witness(cand, &mut w);
-            witnesses.push(w);
+        // 7. ECB mode (`BRK-ECB`).
+        match probe_ecb_eval(&mut session, cand, &ecb_broken, &mut rng) {
+            Ok(Some((mut w, mode))) => {
+                ecb_broken.push((cand.dispatch_name.clone(), mode));
+                tag_scheme_witness(cand, &mut w);
+                witnesses.push(w);
+            }
+            Ok(None) => {}
+            Err(CallFailure::ShapeMismatch) => {}
+            Err(CallFailure::Inconclusive(r)) => {
+                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
+            }
         }
     }
 
-    // 8. Pairwise 3-round Feistel Luby-Rackoff CCA distinguisher (`BRK-21-CCA`, 3 queries)
+    // 8. Pairwise 3-round Feistel Luby-Rackoff CCA distinguisher (`BRK-21-CCA`).
     if feistel_survivors.len() >= 2 {
-        probe_feistel_cca_pairs_eval(&mut session, &feistel_survivors, witnesses);
+        match probe_feistel_cca_pairs_eval(
+            &mut session,
+            &feistel_survivors,
+            witnesses,
+            &mut rng,
+        ) {
+            Ok(()) => {}
+            Err(CallFailure::ShapeMismatch) => {}
+            Err(CallFailure::Inconclusive(r)) => {
+                if let Some(fc) = feistel_survivors.first() {
+                    inconclusive.push((fc.dispatch_name.clone(), fc.span, r));
+                }
+            }
+        }
+    }
+
+    let mut seen_inconclusive = BTreeSet::new();
+    for (target, span, reason) in inconclusive {
+        if !seen_inconclusive.insert(target.clone()) {
+            continue;
+        }
+        let msg = format!(
+            "[{target}] attack probe inconclusive: {reason}. This target is neither reported as an attack nor as 'no attack found'."
+        );
+        extra_diagnostics.push(
+            DiagnosticEnvelope::warning("W_ATTACK_INCONCLUSIVE", span, msg).with_repair(
+                "Fix the evaluator error or raise the probe step/time budget; do not treat this target as verified secure.",
+            ),
+        );
     }
 }
 
@@ -2010,43 +3073,53 @@ fn value_to_u64(v: &Value) -> Option<u64> {
 // 5b. Repeating-Key Polyalphabetic / Vigenere (`BRK-20`)
 // ---------------------------------------------------------------------------
 
-fn probe_vigenere_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> ProbeOutcome {
-    const KEY: [u8; 5] = [11, 4, 12, 14, 13]; // "LEMON"
-    const M0: [u8; 20] = [0; 20];
-    const M1: [u8; 20] = [
-        3, 17, 9, 24, 1, 14, 7, 22, 5, 19, 11, 0, 25, 8, 16, 4, 13, 21, 6, 10,
-    ];
-    const M_FRESH: [u8; 10] = [7, 4, 11, 11, 14, 22, 14, 17, 11, 3]; // "HELLOWORLD"
+/// Map a `call_fn_bounded` result into a probe result, treating argument-shape
+/// mismatches as "not applicable" and budget/internal errors as inconclusive.
+fn call_and_convert<F>(
+    res: Result<Value, CallFailure>,
+    convert: F,
+) -> Result<Option<Vec<u8>>, CallFailure>
+where
+    F: FnOnce(Value) -> Option<Vec<u8>>,
+{
+    match res {
+        Ok(v) => Ok(convert(v)),
+        Err(CallFailure::ShapeMismatch) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
+fn probe_vigenere_eval(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    rng: &mut ProbeRng,
+) -> Result<ProbeOutcome, CallFailure> {
     if cand.params.len() == 2 {
         // Mode 1: Z_26 integer lists — try `(pt, key)` then `(key, pt)`.
         for swapped in [false, true] {
-            let call_z26 = |sess: &mut EvalSession, pt: &[u8], k: &[u8]| -> Option<Vec<u8>> {
-                let args = if swapped {
-                    vec![z26_list_val(k), z26_list_val(pt)]
-                } else {
-                    vec![z26_list_val(pt), z26_list_val(k)]
-                };
-                let val = call_fn_bounded(sess, &cand.dispatch_name, args)?;
-                value_to_z26_vec(&val)
-            };
-
             let outcome = check_vigenere_two_arg(
                 session,
                 cand,
-                &KEY,
-                &M0,
-                &M1,
-                &M_FRESH,
+                rng,
                 "Z_26 list",
-                call_z26,
-            );
+                |sess, pt, k| {
+                    let args = if swapped {
+                        vec![z26_list_val(k), z26_list_val(pt)]
+                    } else {
+                        vec![z26_list_val(pt), z26_list_val(k)]
+                    };
+                    call_and_convert(
+                        call_fn_bounded(sess, &cand.dispatch_name, args),
+                        |v| value_to_z26_vec(&v),
+                    )
+                },
+            )?;
             if !matches!(outcome, ProbeOutcome::NoMatch) {
-                return outcome;
+                return Ok(outcome);
             }
         }
 
-        // Mode 2: ASCII `Str` or `Bytes` (e.g. `poly_shift_encrypt("AAAA...", "LEMON")`).
+        // Mode 2: ASCII `Str` or `Bytes`.
         for use_bytes in [false, true] {
             for swapped in [false, true] {
                 let make_val = |xs: &[u8]| -> Value {
@@ -2057,265 +3130,355 @@ fn probe_vigenere_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> Pro
                         Value::Str(s)
                     }
                 };
-                let call_ascii = |sess: &mut EvalSession, pt: &[u8], k: &[u8]| -> Option<Vec<u8>> {
-                    let args = if swapped {
-                        vec![make_val(k), make_val(pt)]
-                    } else {
-                        vec![make_val(pt), make_val(k)]
-                    };
-                    let val = call_fn_bounded(sess, &cand.dispatch_name, args)?;
-                    value_to_ascii_z26_vec(&val)
-                };
                 let label = if use_bytes { "ASCII Bytes" } else { "ASCII Str" };
                 let outcome = check_vigenere_two_arg(
                     session,
                     cand,
-                    &KEY,
-                    &M0,
-                    &M1,
-                    &M_FRESH,
+                    rng,
                     label,
-                    call_ascii,
-                );
+                    |sess, pt, k| {
+                        let args = if swapped {
+                            vec![make_val(k), make_val(pt)]
+                        } else {
+                            vec![make_val(pt), make_val(k)]
+                        };
+                        call_and_convert(
+                            call_fn_bounded(sess, &cand.dispatch_name, args),
+                            |v| value_to_ascii_z26_vec(&v),
+                        )
+                    },
+                )?;
                 if !matches!(outcome, ProbeOutcome::NoMatch) {
-                    return outcome;
+                    return Ok(outcome);
                 }
             }
         }
     } else if cand.params.len() == 1 {
         // 1-arg fixed repeating-key polyalphabetic function `f(pt)` over Z_26.
-        const M0_24: [u8; 24] = [0; 24];
-        const M0_B: [u8; 24] = [5; 24];
-        const M1_24: [u8; 24] = [
-            3, 17, 9, 24, 1, 14, 7, 22, 5, 19, 11, 0, 25, 8, 16, 4, 13, 21, 6, 10, 2, 15, 23, 12,
-        ];
-        if let Some(val0) = call_fn_bounded(session, &cand.dispatch_name, vec![z26_list_val(&M0_24)]) {
-            if let Some(ct0) = value_to_z26_vec(&val0) {
-                if ct0.len() == 24 {
-                    if let Some(period) = (2..=6).find(|&p| {
-                        (0..24 - p).all(|i| ct0[i] == ct0[i + p])
-                            && ct0[..p].iter().any(|&x| x != ct0[0])
-                    }) {
-                        let ct1 = call_fn_bounded(session, &cand.dispatch_name, vec![z26_list_val(&M1_24)])
-                            .and_then(|v| value_to_z26_vec(&v));
-                        let ct_b = call_fn_bounded(session, &cand.dispatch_name, vec![z26_list_val(&M0_B)])
-                            .and_then(|v| value_to_z26_vec(&v));
-                        if let (Some(ct1), Some(ct_b)) = (ct1, ct_b) {
-                            let m1_not_periodic = ct1.len() == 24
-                                && ct1 != M1_24
-                                && ct1 != ct0
-                                && (0..24 - period).any(|i| ct1[i] != ct1[i + period]);
-                            let mb_periodic = ct_b.len() == 24
-                                && ct_b != ct0
-                                && (0..24 - period).all(|i| ct_b[i] == ct_b[i + period]);
-                            if m1_not_periodic && mb_periodic {
-                                let additive = (0..24).all(|i| ct_b[i] == (5 + ct0[i]) % 26);
-                                let key_str = z26_to_upper_string(&ct0[..period]);
-                                let summary = format!(
-                                    "Repeating-key polyalphabetic cipher `{}` broken by 1-query CPA distinguisher via proofoven-eval (period={period}, key=\"{key_str}\").",
-                                    cand.name
-                                );
-                                let repairs = vigenere_repairs();
-                                let diag = make_witness_diagnostic(
-                                    "E_CA_ATTACK_VERIFIED",
-                                    OvenVerdict::Burnt,
-                                    cand.span,
-                                    summary.clone(),
-                                    BurnCause::AttackWitness,
-                                    "BRK-20",
-                                    &repairs,
-                                );
-                                return ProbeOutcome::Witness(AttackWitness {
-                                    attack_id: "BRK-20".to_string(),
-                                    attack_class: if additive {
-                                        "KeyRecovery".to_string()
-                                    } else {
-                                        "Distinguisher".to_string()
-                                    },
-                                    target_name: cand.name.to_string(),
-                                    summary,
-                                    reexecuted_verified: true,
-                                    trace_steps: vec![
-                                        format!("Execute `{}([0; 24])` in proofoven-eval -> exact period {period} output", cand.name),
-                                        format!("Execute control query `{}(m1)` -> non-periodic output (1-query CPA Adv = 1.0)", cand.name),
-                                        format!("Re-execute fresh query `{}([5; 24])` -> period {period} preserved -> VERIFIED", cand.name),
-                                    ],
-                                    recovered_secret: if additive { Some(key_str) } else { None },
-                                    observed_advantage: Some(1.0),
-                                    claimed_bound: None,
-                                    goal: Some(if additive {
-                                        AttackGoal::KeyRecovery
-                                    } else {
-                                        AttackGoal::Distinguisher
-                                    }),
-                                    access_model: Some(AccessModel::ChosenPlaintext),
-                                    queries: Some(1),
-                                    data_bytes: Some(24),
-                                    repair_recipe: repairs,
-                                    diagnostic: diag,
-                                });
-                            }
-                        }
-                    }
-                }
+        let label = "Z_26 list";
+        let pt_len = 24 + rng.range_usize(9);
+        let c0 = rng.range(26) as u8;
+        let m0 = vec![c0; pt_len];
+        let Some(ct0) = call_and_convert(
+            call_fn_bounded(session, &cand.dispatch_name, vec![z26_list_val(&m0)]),
+            |v| value_to_z26_vec(&v),
+        )?
+        else {
+            return Ok(ProbeOutcome::NoMatch);
+        };
+        if ct0.len() != pt_len {
+            return Ok(ProbeOutcome::NoMatch);
+        }
+        let Some(period) = (2..=12.min(pt_len / 2)).find(|&p| {
+            (0..pt_len - p).all(|i| ct0[i] == ct0[i + p])
+                && ct0[..p].iter().any(|&x| x != ct0[0])
+        }) else {
+            return Ok(ProbeOutcome::NoMatch);
+        };
+        let shifts: Vec<u8> = ct0[..period]
+            .iter()
+            .map(|&x| (x + 26 - c0) % 26)
+            .collect();
+        let key_str = z26_to_upper_string(&shifts);
+        let key_canon = shifts.clone();
+        // Fresh re-execution on new random plaintexts.
+        let mut successes = 0usize;
+        let trials = 4usize;
+        let mut queries = 1u64;
+        let mut data_bytes = pt_len as u64;
+        for _ in 0..trials {
+            let pt = rng.z26_vec(pt_len);
+            queries += 1;
+            data_bytes += pt_len as u64;
+            let Some(ct) = call_and_convert(
+                call_fn_bounded(session, &cand.dispatch_name, vec![z26_list_val(&pt)]),
+                |v| value_to_z26_vec(&v),
+            )?
+            else {
+                break;
+            };
+            if ct.len() == pt_len
+                && ct != pt
+                && pt
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &p)| (p + key_canon[i % period]) % 26 == ct[i])
+            {
+                successes += 1;
             }
+        }
+        if successes == trials {
+            let repairs = vigenere_repairs();
+            let summary = format!(
+                "Repeating-key polyalphabetic cipher `{}` broken via proofoven-eval 1-query CPA distinguisher + key recovery: measured period={period}, recovered key \"{key_str}\" ({label}, measured advantage {:.2} over {trials} fresh random trials).",
+                cand.name,
+                successes as f64 / trials as f64
+            );
+            let diag = make_witness_diagnostic(
+                "E_CA_ATTACK_VERIFIED",
+                OvenVerdict::Burnt,
+                cand.span,
+                summary.clone(),
+                BurnCause::AttackWitness,
+                "BRK-20",
+                &repairs,
+            );
+            return Ok(ProbeOutcome::Witness(AttackWitness {
+                attack_id: "BRK-20".to_string(),
+                attack_class: "KeyRecovery".to_string(),
+                target_name: cand.name.to_string(),
+                summary,
+                reexecuted_verified: true,
+                trace_steps: vec![
+                    format!(
+                        "Execute `{}(constant {c0} x {pt_len})` in proofoven-eval ({label}) -> exact period {period} ciphertext",
+                        cand.name
+                    ),
+                    format!("Recovered key shifts \"{key_str}\" from constant-plaintext query"),
+                    format!(
+                        "Re-executed on {trials} fresh random plaintexts: additive model matched {successes}/{trials} -> VERIFIED"
+                    ),
+                ],
+                recovered_secret: Some(key_str),
+                observed_advantage: Some(successes as f64 / trials as f64),
+                claimed_bound: None,
+                goal: Some(AttackGoal::KeyRecovery),
+                access_model: Some(AccessModel::ChosenPlaintext),
+                queries: Some(queries),
+                data_bytes: Some(data_bytes),
+                repair_recipe: repairs,
+                diagnostic: diag,
+            }));
         }
     }
 
-    ProbeOutcome::NoMatch
+    Ok(ProbeOutcome::NoMatch)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn check_vigenere_two_arg<F>(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
-    key: &[u8; 5],
-    m0: &[u8; 20],
-    m1: &[u8; 20],
-    m_fresh: &[u8; 10],
+    rng: &mut ProbeRng,
     mode_label: &str,
     call: F,
-) -> ProbeOutcome
+) -> Result<ProbeOutcome, CallFailure>
 where
-    F: Fn(&mut EvalSession, &[u8], &[u8]) -> Option<Vec<u8>>,
+    F: Fn(&mut EvalSession, &[u8], &[u8]) -> Result<Option<Vec<u8>>, CallFailure>,
 {
-    let Some(ct0) = call(session, m0, key) else {
-        return ProbeOutcome::NoMatch;
-    };
-    if ct0.len() != 20 {
-        return ProbeOutcome::NoMatch;
-    }
-    let exact_period_5 = (0..15).all(|i| ct0[i] == ct0[i + 5]);
-    let non_constant = ct0[..5].iter().any(|&x| x != ct0[0]);
-    if !exact_period_5 || !non_constant {
-        return ProbeOutcome::NoMatch;
-    }
+    // Wider key-length family: 1, 5, 11, 20 and random lengths.
+    for attempt in 0..6 {
+        let key_len = match attempt {
+            0 => 1,
+            1 => 5,
+            2 => 11,
+            3 => 20,
+            _ => 2 + rng.range_usize(22),
+        };
+        if key_len == 0 {
+            continue;
+        }
+        let mut key = rng.z26_vec(key_len);
+        if key.iter().all(|&x| x == key[0]) {
+            key[0] = (key[0] + 1) % 26;
+        }
+        let pt_len = (key_len * 3).max(24) + rng.range_usize(13);
+        if pt_len == key_len {
+            continue;
+        }
+        let m0 = vec![0u8; pt_len];
+        let mut queries = 0u64;
+        let mut data_bytes = 0u64;
+        queries += 1;
+        data_bytes += pt_len as u64;
+        let Some(ct0) = call(session, &m0, &key)? else {
+            // Shape mismatch on this key/plaintext length: try another mode/length.
+            continue;
+        };
+        if ct0.len() != pt_len {
+            continue;
+        }
+        let periodic = (0..pt_len).all(|i| ct0[i] == ct0[i % key_len]);
+        let non_constant = ct0[..key_len].iter().any(|&x| x != ct0[0]);
+        if !periodic || !non_constant {
+            continue;
+        }
+        let k_hat = ct0[..key_len].to_vec();
 
-    let Some(ct1) = call(session, m1, key) else {
-        return ProbeOutcome::NoMatch;
-    };
-    if ct1.len() != 20 || ct1 == m1 || ct1 == ct0 {
-        return ProbeOutcome::NoMatch;
-    }
-    let m1_not_period_5 = (0..15).any(|i| ct1[i] != ct1[i + 5]);
-    if !m1_not_period_5 {
-        return ProbeOutcome::NoMatch;
-    }
+        // Filter out subtraction decryption helpers `(ct - k) % 26`.
+        if k_hat != key {
+            let mut p = rng.z26_vec(pt_len);
+            if p.iter().all(|&x| x == p[0]) {
+                p[0] = (p[0] + 1) % 26;
+            }
+            let ct = p
+                .iter()
+                .enumerate()
+                .map(|(i, &x)| (x + key[i % key_len]) % 26)
+                .collect::<Vec<_>>();
+            queries += 1;
+            data_bytes += pt_len as u64;
+            if let Some(rt) = call(session, &ct, &key)?
+                && rt == p
+            {
+                return Ok(ProbeOutcome::DecryptHelper);
+            }
+        }
 
-    // Filter out subtraction-inverse decryption helpers `(ct - k) % 26`.
-    let is_neg_key = (0..5).all(|i| ct0[i] == (26 - key[i]) % 26);
-    if is_neg_key {
-        let add_ct: Vec<u8> = m_fresh
-            .iter()
-            .enumerate()
-            .map(|(i, &p)| (p + key[i % 5]) % 26)
-            .collect();
-        if call(session, &add_ct, key).as_deref() == Some(m_fresh.as_slice()) {
-            return ProbeOutcome::DecryptHelper;
+        // Control query with random plaintext: additive repeating-key model must hold.
+        let mut pt1 = rng.z26_vec(pt_len);
+        if pt1.iter().all(|&x| x == pt1[0]) {
+            pt1[0] = (pt1[0] + 1) % 26;
+        }
+        queries += 1;
+        data_bytes += pt_len as u64;
+        let Some(ct1) = call(session, &pt1, &key)? else {
+            continue;
+        };
+        if ct1.len() != pt_len || ct1 == pt1 {
+            continue;
+        }
+        let additive_ok = k_hat == key
+            && ct1
+                .iter()
+                .enumerate()
+                .all(|(i, &c)| (pt1[i] + k_hat[i % key_len]) % 26 == c);
+        if additive_ok {
+            // Fresh re-execution verifier: separate loop over new random plaintexts,
+            // comparing original-key and recovered-key calls.
+            let mut successes = 0usize;
+            let trials = 4usize;
+            for _ in 0..trials {
+                let pt = rng.z26_vec(pt_len);
+                queries += 1;
+                data_bytes += pt_len as u64;
+                let Some(c_orig) = call(session, &pt, &key)? else {
+                    break;
+                };
+                let Some(c_rec) = call(session, &pt, &k_hat)? else {
+                    break;
+                };
+                if c_orig.len() == pt_len
+                    && c_orig != pt
+                    && c_orig == c_rec
+                    && pt
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &p)| (p + k_hat[i % key_len]) % 26 == c_orig[i])
+                {
+                    successes += 1;
+                }
+            }
+            if successes == trials {
+                let key_str = z26_to_upper_string(&k_hat);
+                let summary = format!(
+                    "Repeating-key Vigenere cipher `{}` broken via proofoven-eval CPA distinguisher + exact key recovery: recovered key \"{key_str}\" (len={key_len}, {mode_label}, measured advantage {:.2} over {trials} fresh random trials).",
+                    cand.name,
+                    successes as f64 / trials as f64
+                );
+                let repairs = vigenere_repairs();
+                let diag = make_witness_diagnostic(
+                    "E_CA_ATTACK_VERIFIED",
+                    OvenVerdict::Burnt,
+                    cand.span,
+                    summary.clone(),
+                    BurnCause::AttackWitness,
+                    "BRK-20",
+                    &repairs,
+                );
+                return Ok(ProbeOutcome::Witness(AttackWitness {
+                    attack_id: "BRK-20".to_string(),
+                    attack_class: "KeyRecovery".to_string(),
+                    target_name: cand.name.to_string(),
+                    summary,
+                    reexecuted_verified: true,
+                    trace_steps: vec![
+                        format!(
+                            "Execute `{}` with random key len={key_len} on constant plaintext -> periodic ciphertext",
+                            cand.name
+                        ),
+                        format!("Recover key \"{key_str}\" from constant-plaintext ciphertext"),
+                        format!(
+                            "Re-executed fresh random plaintexts: original/recovered key agree and additive model holds {successes}/{trials} -> VERIFIED"
+                        ),
+                    ],
+                    recovered_secret: Some(key_str),
+                    observed_advantage: Some(successes as f64 / trials as f64),
+                    claimed_bound: None,
+                    goal: Some(AttackGoal::KeyRecovery),
+                    access_model: Some(AccessModel::ChosenPlaintext),
+                    queries: Some(1),
+                    data_bytes: Some(data_bytes),
+                    repair_recipe: repairs,
+                    diagnostic: diag,
+                }));
+            }
+            continue;
+        }
+
+        // Non-additive periodic cipher: constant random plaintext still reveals the
+        // exact period; measure that property across fresh random constant queries.
+        let mut hits = 0usize;
+        let trials = 4usize;
+        let mut fresh_queries = queries;
+        let mut fresh_bytes = data_bytes;
+        for _ in 0..trials {
+            let c = rng.range(26) as u8;
+            let m = vec![c; pt_len];
+            fresh_queries += 1;
+            fresh_bytes += pt_len as u64;
+            let Some(ct) = call(session, &m, &key)? else {
+                break;
+            };
+            if ct.len() == pt_len
+                && ct != m
+                && ct != ct0
+                && (0..pt_len).all(|i| ct[i] == ct[i % key_len])
+                && ct[..key_len].iter().any(|&x| x != ct[0])
+            {
+                hits += 1;
+            }
+        }
+        if hits == trials {
+            let summary = format!(
+                "Repeating-key polyalphabetic cipher `{}` broken via proofoven-eval CPA distinguisher: random constant plaintext leaks exact period {key_len} ({mode_label}, measured advantage {:.2} over {trials} fresh queries).",
+                cand.name,
+                hits as f64 / trials as f64
+            );
+            let repairs = vigenere_repairs();
+            let diag = make_witness_diagnostic(
+                "E_CA_ATTACK_VERIFIED",
+                OvenVerdict::Burnt,
+                cand.span,
+                summary.clone(),
+                BurnCause::AttackWitness,
+                "BRK-20",
+                &repairs,
+            );
+            return Ok(ProbeOutcome::Witness(AttackWitness {
+                attack_id: "BRK-20".to_string(),
+                attack_class: "Distinguisher".to_string(),
+                target_name: cand.name.to_string(),
+                summary,
+                reexecuted_verified: true,
+                trace_steps: vec![
+                    format!("Execute `{}` with random key len={key_len} on random constant plaintext -> periodic ciphertext", cand.name),
+                    format!("Fresh random constant queries preserved exact period in {hits}/{trials} trials -> VERIFIED"),
+                ],
+                recovered_secret: None,
+                observed_advantage: Some(hits as f64 / trials as f64),
+                claimed_bound: None,
+                goal: Some(AttackGoal::Distinguisher),
+                access_model: Some(AccessModel::ChosenPlaintext),
+                queries: Some(1),
+                data_bytes: Some(fresh_bytes),
+                repair_recipe: repairs,
+                diagnostic: diag,
+            }));
         }
     }
 
-    let k_hat = &ct0[..5];
-    let key_str = z26_to_upper_string(k_hat);
-
-    // Exact additive key recovery: `k_hat == key`.
-    if k_hat == key {
-        let Some(ct_fresh) = call(session, m_fresh, key) else {
-            return ProbeOutcome::NoMatch;
-        };
-        let Some(ct_fresh_hat) = call(session, m_fresh, k_hat) else {
-            return ProbeOutcome::NoMatch;
-        };
-        if ct_fresh.len() != m_fresh.len() || ct_fresh == m_fresh || ct_fresh_hat != ct_fresh {
-            return ProbeOutcome::NoMatch;
-        }
-
-        let summary = format!(
-            "Repeating-key Vigenere cipher `{}` broken via proofoven-eval 1-query CPA distinguisher + exact key recovery: recovered key \"{key_str}\" ({mode_label}, Adv = 1.0).",
-            cand.name
-        );
-        let repairs = vigenere_repairs();
-        let diag = make_witness_diagnostic(
-            "E_CA_ATTACK_VERIFIED",
-            OvenVerdict::Burnt,
-            cand.span,
-            summary.clone(),
-            BurnCause::AttackWitness,
-            "BRK-20",
-            &repairs,
-        );
-        return ProbeOutcome::Witness(AttackWitness {
-            attack_id: "BRK-20".to_string(),
-            attack_class: "KeyRecovery".to_string(),
-            target_name: cand.name.to_string(),
-            summary,
-            reexecuted_verified: true,
-            trace_steps: vec![
-                format!("Execute `{}(m0=[0;20], k={key:?})` in proofoven-eval ({mode_label}) -> exact period-5 ciphertext ct0[0..5]={k_hat:?}", cand.name),
-                format!("Execute control query `{}(m1, k)` -> non-periodic ciphertext (1-query IND-CPA Adv = 1.0)", cand.name),
-                format!("Recover key k_hat = ct0[0..5] = \"{key_str}\" == k"),
-                format!("Re-execute fresh plaintext `{}(m_fresh, k_hat) == {}(m_fresh, k)` != m_fresh -> VERIFIED", cand.name, cand.name),
-            ],
-            recovered_secret: Some(key_str),
-            observed_advantage: Some(1.0),
-            claimed_bound: None,
-            goal: Some(AttackGoal::KeyRecovery),
-            access_model: Some(AccessModel::ChosenPlaintext),
-            queries: Some(1),
-            data_bytes: Some(20),
-            repair_recipe: repairs,
-            diagnostic: diag,
-        });
-    }
-
-    // Non-additive repeating period-5 polyalphabetic cipher: still a verified 1-query CPA distinguisher.
-    const M0_B: [u8; 20] = [5; 20];
-    let Some(ct0_b) = call(session, &M0_B, key) else {
-        return ProbeOutcome::NoMatch;
-    };
-    if ct0_b.len() != 20
-        || ct0_b == ct0
-        || !(0..15).all(|i| ct0_b[i] == ct0_b[i + 5])
-        || !ct0_b[..5].iter().any(|&x| x != ct0_b[0])
-    {
-        return ProbeOutcome::NoMatch;
-    }
-
-    let summary = format!(
-        "Repeating-key polyalphabetic cipher `{}` broken via proofoven-eval 1-query CPA distinguisher: constant plaintext leaks exact period 5 ({mode_label}, Adv = 1.0).",
-        cand.name
-    );
-    let repairs = vigenere_repairs();
-    let diag = make_witness_diagnostic(
-        "E_CA_ATTACK_VERIFIED",
-        OvenVerdict::Burnt,
-        cand.span,
-        summary.clone(),
-        BurnCause::AttackWitness,
-        "BRK-20",
-        &repairs,
-    );
-    ProbeOutcome::Witness(AttackWitness {
-        attack_id: "BRK-20".to_string(),
-        attack_class: "Distinguisher".to_string(),
-        target_name: cand.name.to_string(),
-        summary,
-        reexecuted_verified: true,
-        trace_steps: vec![
-            format!("Execute `{}(m0=[0;20], k)` in proofoven-eval ({mode_label}) -> exact period-5 ciphertext", cand.name),
-            format!("Execute control query `{}(m1, k)` -> non-periodic ciphertext (1-query IND-CPA Adv = 1.0)", cand.name),
-            format!("Re-execute fresh constant query `{}([5;20], k)` -> exact period-5 ciphertext != ct0 -> VERIFIED", cand.name),
-        ],
-        recovered_secret: None,
-        observed_advantage: Some(1.0),
-        claimed_bound: None,
-        goal: Some(AttackGoal::Distinguisher),
-        access_model: Some(AccessModel::ChosenPlaintext),
-        queries: Some(1),
-        data_bytes: Some(20),
-        repair_recipe: repairs,
-        diagnostic: diag,
-    })
+    Ok(ProbeOutcome::NoMatch)
 }
 
 fn vigenere_repairs() -> Vec<String> {
@@ -2329,176 +3492,274 @@ fn vigenere_repairs() -> Vec<String> {
 // 5c. Caesar / Monoalphabetic Shift (`BRK-19`)
 // ---------------------------------------------------------------------------
 
-fn probe_caesar_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> ProbeOutcome {
-    const PT: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
-    const M_FRESH: [u8; 4] = [19, 4, 18, 19]; // "TEST"
-
+fn probe_caesar_eval(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    rng: &mut ProbeRng,
+) -> Result<ProbeOutcome, CallFailure> {
     if cand.params.len() == 2 {
-        // Mode 1: Z_26 integer list `(pt, k)`.
         let res_list = check_caesar_two_arg(
             session,
             cand,
-            &PT,
-            &M_FRESH,
+            rng,
             "Z_26 list",
             |sess, pt, k| {
-                let val = call_fn_bounded(
-                    sess,
-                    &cand.dispatch_name,
-                    vec![z26_list_val(pt), Value::Int(k as i128)],
-                )?;
-                value_to_z26_vec(&val)
+                call_and_convert(
+                    call_fn_bounded(
+                        sess,
+                        &cand.dispatch_name,
+                        vec![z26_list_val(pt), Value::Int(k as i128)],
+                    ),
+                    |v| value_to_z26_vec(&v),
+                )
             },
-        );
+        )?;
         if !matches!(res_list, ProbeOutcome::NoMatch) {
-            return res_list;
+            return Ok(res_list);
         }
 
-        // Mode 2: ASCII `Str` `(pt, k)`.
         let res_str = check_caesar_two_arg(
             session,
             cand,
-            &PT,
-            &M_FRESH,
+            rng,
             "ASCII Str",
             |sess, pt, k| {
-                let val = call_fn_bounded(
-                    sess,
-                    &cand.dispatch_name,
-                    vec![Value::Str(z26_to_upper_string(pt)), Value::Int(k as i128)],
-                )?;
-                value_to_ascii_z26_vec(&val)
+                call_and_convert(
+                    call_fn_bounded(
+                        sess,
+                        &cand.dispatch_name,
+                        vec![Value::Str(z26_to_upper_string(pt)), Value::Int(k as i128)],
+                    ),
+                    |v| value_to_ascii_z26_vec(&v),
+                )
             },
-        );
+        )?;
         if !matches!(res_str, ProbeOutcome::NoMatch) {
-            return res_str;
+            return Ok(res_str);
+        }
+        let res_bytes = check_caesar_two_arg(
+            session,
+            cand,
+            rng,
+            "ASCII Bytes",
+            |sess, pt, k| {
+                call_and_convert(
+                    call_fn_bounded(
+                        sess,
+                        &cand.dispatch_name,
+                        vec![
+                            Value::Bytes(z26_to_upper_string(pt).into_bytes()),
+                            Value::Int(k as i128),
+                        ],
+                    ),
+                    |v| value_to_ascii_z26_vec(&v),
+                )
+            },
+        )?;
+        if !matches!(res_bytes, ProbeOutcome::NoMatch) {
+            return Ok(res_bytes);
         }
     } else if cand.params.len() == 1 {
-        // 1-arg fixed-shift Caesar `(pt)` on Z_26 list or ASCII Str.
         for use_str in [false, true] {
-            let call_one = |sess: &mut EvalSession, pt: &[u8]| -> Option<Vec<u8>> {
+            let pt_len = 8 + rng.range_usize(9);
+            let pt = rng.z26_vec(pt_len);
+            let call_one = |sess: &mut EvalSession, p: &[u8]| -> Result<Option<Vec<u8>>, CallFailure> {
                 let arg = if use_str {
-                    Value::Str(z26_to_upper_string(pt))
+                    Value::Str(z26_to_upper_string(p))
                 } else {
-                    z26_list_val(pt)
+                    z26_list_val(p)
                 };
-                let val = call_fn_bounded(sess, &cand.dispatch_name, vec![arg])?;
-                if use_str {
-                    value_to_ascii_z26_vec(&val)
-                } else {
-                    value_to_z26_vec(&val)
-                }
+                call_and_convert(
+                    call_fn_bounded(sess, &cand.dispatch_name, vec![arg]),
+                    |v| {
+                        if use_str {
+                            value_to_ascii_z26_vec(&v)
+                        } else {
+                            value_to_z26_vec(&v)
+                        }
+                    },
+                )
             };
-            let Some(ct) = call_one(session, &PT) else {
+            let mut queries = 0u64;
+            queries += 1;
+            let Some(ct) = call_one(session, &pt)? else {
                 continue;
             };
-            let Some(shift) = uniform_z26_shift(&PT, &ct) else {
+            let Some(shift) = uniform_z26_shift(&pt, &ct) else {
                 continue;
             };
             if shift == 0 {
                 continue;
             }
-            let Some(ct_fresh) = call_one(session, &M_FRESH) else {
-                continue;
-            };
-            if ct_fresh == M_FRESH || uniform_z26_shift(&M_FRESH, &ct_fresh) != Some(shift) {
-                continue;
+            let mut successes = 0usize;
+            let trials = 4usize;
+            let mut data_bytes = pt_len as u64;
+            for _ in 0..trials {
+                let fresh = rng.z26_vec(pt_len);
+                queries += 1;
+                data_bytes += pt_len as u64;
+                let Some(ct_fresh) = call_one(session, &fresh)? else {
+                    break;
+                };
+                if ct_fresh != fresh && uniform_z26_shift(&fresh, &ct_fresh) == Some(shift) {
+                    successes += 1;
+                }
             }
-            let mode_label = if use_str { "ASCII Str" } else { "Z_26 list" };
-            return ProbeOutcome::Witness(build_caesar_eval_witness(
-                cand,
-                shift,
-                mode_label,
-                vec![
-                    format!("Execute `{}(pt={PT:?})` in proofoven-eval ({mode_label}) -> uniform shift +{shift} mod 26", cand.name),
-                    format!("Re-execute fresh input `{}(m_fresh={M_FRESH:?})` -> exact shift +{shift} mod 26 (!= m_fresh) -> VERIFIED", cand.name),
-                ],
-            ));
+            if successes == trials {
+                let mode_label = if use_str { "ASCII Str" } else { "Z_26 list" };
+                return Ok(ProbeOutcome::Witness(build_caesar_eval_witness(
+                    cand,
+                    shift,
+                    mode_label,
+                    vec![
+                        format!(
+                            "Execute `{}(random pt len={pt_len})` in proofoven-eval ({mode_label}) -> uniform shift +{shift} mod 26",
+                            cand.name
+                        ),
+                        format!(
+                            "Re-executed {trials} fresh random plaintexts: exact shift +{shift} held {successes}/{trials} -> VERIFIED"
+                        ),
+                    ],
+                    Some(successes as f64 / trials as f64),
+                    Some(queries),
+                    Some(data_bytes),
+                )));
+            }
         }
     }
 
-    ProbeOutcome::NoMatch
+    Ok(ProbeOutcome::NoMatch)
 }
 
 fn check_caesar_two_arg<F>(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
-    pt: &[u8; 8],
-    m_fresh: &[u8; 4],
+    rng: &mut ProbeRng,
     mode_label: &str,
     call: F,
-) -> ProbeOutcome
+) -> Result<ProbeOutcome, CallFailure>
 where
-    F: Fn(&mut EvalSession, &[u8], u8) -> Option<Vec<u8>>,
+    F: Fn(&mut EvalSession, &[u8], u8) -> Result<Option<Vec<u8>>, CallFailure>,
 {
-    let Some(ct7) = call(session, pt, 7) else {
-        return ProbeOutcome::NoMatch;
+    let pt_len = 8 + rng.range_usize(9);
+    let pt = rng.z26_vec(pt_len);
+    let s1 = (rng.range(25) + 1) as u8;
+    let mut s2 = (rng.range(25) + 1) as u8;
+    if s2 == s1 {
+        s2 = (s1 % 25) + 1;
+    }
+    let mut queries = 0u64;
+    let mut data_bytes = 0u64;
+    queries += 1;
+    data_bytes += pt_len as u64;
+    let Some(ct1) = call(session, &pt, s1)? else {
+        return Ok(ProbeOutcome::NoMatch);
     };
-    let Some(s7) = uniform_z26_shift(pt, &ct7) else {
-        return ProbeOutcome::NoMatch;
+    let Some(sh1) = uniform_z26_shift(&pt, &ct1) else {
+        return Ok(ProbeOutcome::NoMatch);
     };
-    let Some(ct13) = call(session, pt, 13) else {
-        return ProbeOutcome::NoMatch;
+    queries += 1;
+    data_bytes += pt_len as u64;
+    let Some(ct2) = call(session, &pt, s2)? else {
+        return Ok(ProbeOutcome::NoMatch);
     };
-    let Some(s13) = uniform_z26_shift(pt, &ct13) else {
-        return ProbeOutcome::NoMatch;
+    let Some(sh2) = uniform_z26_shift(&pt, &ct2) else {
+        return Ok(ProbeOutcome::NoMatch);
     };
 
-    // Skip decryption helpers `(c - k) % 26` (where k=7 gives +19 and k=13 gives +13).
-    if s7 == 19 && s13 == 13 {
-        return ProbeOutcome::DecryptHelper;
+    // Decryption helper `(ct - k) % 26`.
+    if sh1 == (26 - s1) % 26 && sh2 == (26 - s2) % 26 {
+        return Ok(ProbeOutcome::DecryptHelper);
     }
 
-    // Keyed Caesar: `f(pt, 7)` shifts by +7 and `f(pt, 13)` shifts by +13.
-    if s7 == 7 && s13 == 13 {
+    // Keyed Caesar: `f(pt, k) = pt + k`.
+    if sh1 == s1 && sh2 == s2 {
         let mut matches = Vec::new();
         for s in 0u8..26 {
-            if call(session, pt, s).as_deref() == Some(ct7.as_slice()) {
+            queries += 1;
+            data_bytes += pt_len as u64;
+            if call(session, &pt, s)?.as_deref() == Some(ct1.as_slice()) {
                 matches.push(s);
             }
         }
-        if matches.as_slice() != [7] {
-            return ProbeOutcome::NoMatch;
+        if matches.as_slice() != [s1] {
+            return Ok(ProbeOutcome::NoMatch);
         }
-        let Some(ct_fresh) = call(session, m_fresh, 7) else {
-            return ProbeOutcome::NoMatch;
-        };
-        if ct_fresh == m_fresh || uniform_z26_shift(m_fresh, &ct_fresh) != Some(7) {
-            return ProbeOutcome::NoMatch;
+        let mut successes = 0usize;
+        let trials = 4usize;
+        for _ in 0..trials {
+            let fresh = rng.z26_vec(pt_len);
+            let k = (rng.range(25) + 1) as u8;
+            queries += 1;
+            data_bytes += pt_len as u64;
+            let Some(ct_fresh) = call(session, &fresh, k)? else {
+                break;
+            };
+            if ct_fresh != fresh && uniform_z26_shift(&fresh, &ct_fresh) == Some(k) {
+                successes += 1;
+            }
         }
-        return ProbeOutcome::Witness(build_caesar_eval_witness(
-            cand,
-            7,
-            mode_label,
-            vec![
-                format!("Execute `{}(pt, 7)` and `{}(pt, 13)` in proofoven-eval ({mode_label}) -> exact additive shifts +7 and +13 mod 26", cand.name, cand.name),
-                format!("Exhaustive key search s in 0..26 via `{}(pt, s) == ct` uniquely recovers shift=7", cand.name),
-                format!("Re-execute fresh input `{}(m_fresh={m_fresh:?}, 7)` -> {ct_fresh:?} != m_fresh -> VERIFIED", cand.name),
-            ],
-        ));
+        if successes == trials {
+            return Ok(ProbeOutcome::Witness(build_caesar_eval_witness(
+                cand,
+                s1,
+                mode_label,
+                vec![
+                    format!(
+                        "Execute `{}(random pt, {s1})` and `{}(random pt, {s2})` -> exact additive shifts +{s1} and +{s2} mod 26",
+                        cand.name, cand.name
+                    ),
+                    format!("Exhaustive key search s in 0..26 on random plaintext uniquely recovers shift={s1}"),
+                    format!(
+                        "Re-executed {trials} fresh random (pt, shift) pairs: shift model held {successes}/{trials} -> VERIFIED"
+                    ),
+                ],
+                Some(successes as f64 / trials as f64),
+                Some(1),
+                Some(data_bytes),
+            )));
+        }
     }
 
-    // 2-arg fixed-shift Caesar ignoring `k` (e.g., `fn mystery_a(msg, k): [(ch + 7) % 26 | ch in msg]`).
-    if s7 == s13 && s7 != 0 {
-        let shift = s7;
-        let Some(ct_fresh) = call(session, m_fresh, 13) else {
-            return ProbeOutcome::NoMatch;
-        };
-        if ct_fresh == m_fresh || uniform_z26_shift(m_fresh, &ct_fresh) != Some(shift) {
-            return ProbeOutcome::NoMatch;
+    // Fixed-shift Caesar ignoring `k`.
+    if sh1 == sh2 && sh1 != 0 {
+        let shift = sh1;
+        let mut successes = 0usize;
+        let trials = 4usize;
+        for _ in 0..trials {
+            let fresh = rng.z26_vec(pt_len);
+            let k = rng.range(26) as u8;
+            queries += 1;
+            data_bytes += pt_len as u64;
+            let Some(ct_fresh) = call(session, &fresh, k)? else {
+                break;
+            };
+            if ct_fresh != fresh && uniform_z26_shift(&fresh, &ct_fresh) == Some(shift) {
+                successes += 1;
+            }
         }
-        return ProbeOutcome::Witness(build_caesar_eval_witness(
-            cand,
-            shift,
-            mode_label,
-            vec![
-                format!("Execute `{}(pt, 7)` and `{}(pt, 13)` in proofoven-eval ({mode_label}) -> fixed monoalphabetic shift +{shift} mod 26", cand.name, cand.name),
-                format!("Re-execute fresh input `{}(m_fresh={m_fresh:?}, 13)` -> exact shift +{shift} mod 26 (!= m_fresh) -> VERIFIED", cand.name),
-            ],
-        ));
+        if successes == trials {
+            return Ok(ProbeOutcome::Witness(build_caesar_eval_witness(
+                cand,
+                shift,
+                mode_label,
+                vec![
+                    format!(
+                        "Execute `{}(random pt, {s1})` and `{}(random pt, {s2})` -> fixed monoalphabetic shift +{shift} mod 26",
+                        cand.name, cand.name
+                    ),
+                    format!(
+                        "Re-executed {trials} fresh random plaintexts: fixed shift +{shift} held {successes}/{trials} -> VERIFIED"
+                    ),
+                ],
+                Some(successes as f64 / trials as f64),
+                Some(1),
+                Some(data_bytes),
+            )));
+        }
     }
 
-    ProbeOutcome::NoMatch
+    Ok(ProbeOutcome::NoMatch)
 }
 
 fn build_caesar_eval_witness(
@@ -2506,6 +3767,9 @@ fn build_caesar_eval_witness(
     shift: u8,
     mode_label: &str,
     trace_steps: Vec<String>,
+    observed_advantage: Option<f64>,
+    queries: Option<u64>,
+    data_bytes: Option<u64>,
 ) -> AttackWitness {
     let ks = resolve_key_msg_indices(cand).and_then(|(k, _)| candidate_keyspace(cand, k));
     let (total_desc, log2_desc) = match ks.as_ref() {
@@ -2526,7 +3790,7 @@ fn build_caesar_eval_witness(
         "Measured keyspace size {total_desc} provides only log2|K| = {log2_desc} bits of security."
     );
     let summary = format!(
-        "Caesar / monoalphabetic shift cipher `{}` broken via proofoven-eval exhaustive key search: recovered shift={shift} ({mode_label}, Adv = 1.0; {ks_text}).",
+        "Caesar / monoalphabetic shift cipher `{}` broken via proofoven-eval exhaustive key search: recovered shift={shift} ({mode_label}; {ks_text}).",
         cand.name
     );
     let repairs = vec![
@@ -2550,12 +3814,12 @@ fn build_caesar_eval_witness(
         reexecuted_verified: true,
         trace_steps,
         recovered_secret: Some(format!("shift={shift}")),
-        observed_advantage: Some(1.0),
+        observed_advantage,
         claimed_bound: None,
         goal: Some(AttackGoal::KeyRecovery),
         access_model: Some(AccessModel::KnownPlaintext),
-        queries: Some(1),
-        data_bytes: Some(8),
+        queries,
+        data_bytes,
         repair_recipe: repairs,
         diagnostic: diag,
     }
@@ -2569,6 +3833,7 @@ enum FeistelCpaOutcome {
     Broken(AttackWitness),
     Survivor(FeistelCandidate),
     NotFeistel,
+    Inconclusive(String),
 }
 
 fn feistel_shapes_for_arity(arity: usize) -> &'static [FeistelShape] {
@@ -2619,26 +3884,32 @@ fn make_feistel_round_fn(rep: FeistelRep) -> Value {
     }
 }
 
-fn make_feistel_rkeys(rep: FeistelRep, count: usize) -> Value {
+fn make_feistel_rkeys(rep: FeistelRep, keys: &[u64; 8], count: usize) -> Value {
     Value::List(
-        FEISTEL_RKEYS_U64
-            .iter()
+        keys.iter()
             .take(count)
             .map(|&k| make_feistel_word(k, rep))
             .collect(),
     )
 }
 
-fn eval_feistel_block(
-    session: &mut EvalSession,
-    fn_name: &str,
-    shape: FeistelShape,
-    rep: FeistelRep,
-    rkey_len: usize,
-    l: u64,
-    r: u64,
-) -> Option<(u64, u64)> {
-    eval_feistel_block_with_budget(session, fn_name, shape, rep, rkey_len, l, r, CA_EVAL_MAX_STEPS)
+fn call_result_to_feistel(res: Result<Value, CallFailure>) -> Result<Option<(u64, u64)>, CallFailure> {
+    match res {
+        Ok(out) => {
+            let Value::Tuple(xs) = out else {
+                return Ok(None);
+            };
+            if xs.len() != 2 {
+                return Ok(None);
+            }
+            let (Some(l), Some(r)) = (value_to_u64(&xs[0]), value_to_u64(&xs[1])) else {
+                return Ok(None);
+            };
+            Ok(Some((l, r)))
+        }
+        Err(CallFailure::ShapeMismatch) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2648,38 +3919,72 @@ fn eval_feistel_block_with_budget(
     shape: FeistelShape,
     rep: FeistelRep,
     rkey_len: usize,
+    rkeys: &[u64; 8],
     l: u64,
     r: u64,
     max_steps: usize,
-) -> Option<(u64, u64)> {
+) -> Result<Option<(u64, u64)>, CallFailure> {
     let lv = make_feistel_word(l, rep);
     let rv = make_feistel_word(r, rep);
     let blk = Value::Tuple(vec![lv.clone(), rv.clone()]);
     let fval = make_feistel_round_fn(rep);
-    let rkeys = make_feistel_rkeys(rep, rkey_len);
+    let rkeys_val = make_feistel_rkeys(rep, rkeys, rkey_len);
 
     let args = match shape {
         FeistelShape::LRF => vec![lv, rv, fval],
-        FeistelShape::FBlockKeys => vec![fval, blk, rkeys],
-        FeistelShape::BlockFKeys => vec![blk, fval, rkeys],
-        FeistelShape::BlockKeysF => vec![blk, rkeys, fval],
-        FeistelShape::LRFKeys => vec![lv, rv, fval, rkeys],
-        FeistelShape::FLRKeys => vec![fval, lv, rv, rkeys],
-        FeistelShape::BlockKeys => vec![blk, rkeys],
-        FeistelShape::KeysBlock => vec![rkeys, blk],
-        FeistelShape::LRKeys => vec![lv, rv, rkeys],
+        FeistelShape::FBlockKeys => vec![fval, blk, rkeys_val],
+        FeistelShape::BlockFKeys => vec![blk, fval, rkeys_val],
+        FeistelShape::BlockKeysF => vec![blk, rkeys_val, fval],
+        FeistelShape::LRFKeys => vec![lv, rv, fval, rkeys_val],
+        FeistelShape::FLRKeys => vec![fval, lv, rv, rkeys_val],
+        FeistelShape::BlockKeys => vec![blk, rkeys_val],
+        FeistelShape::KeysBlock => vec![rkeys_val, blk],
+        FeistelShape::LRKeys => vec![lv, rv, rkeys_val],
         FeistelShape::LR => vec![lv, rv],
         FeistelShape::BlockOnly => vec![blk],
     };
 
-    let out = call_fn_with_budget(session, fn_name, args, max_steps)?;
-    let Value::Tuple(xs) = out else {
-        return None;
-    };
-    if xs.len() != 2 {
-        return None;
-    }
-    Some((value_to_u64(&xs[0])?, value_to_u64(&xs[1])?))
+    let res = call_fn_with_budget(session, fn_name, args, max_steps);
+    call_result_to_feistel(res)
+}
+
+fn eval_feistel_block(
+    session: &mut EvalSession,
+    fc: &FeistelCandidate,
+    l: u64,
+    r: u64,
+) -> Result<Option<(u64, u64)>, CallFailure> {
+    eval_feistel_block_with_budget(
+        session,
+        &fc.dispatch_name,
+        fc.shape,
+        fc.rep,
+        fc.rkey_len,
+        &fc.rkeys,
+        l,
+        r,
+        CA_EVAL_MAX_STEPS,
+    )
+}
+
+fn eval_feistel_block_with_keys(
+    session: &mut EvalSession,
+    fc: &FeistelCandidate,
+    keys: &[u64; 8],
+    l: u64,
+    r: u64,
+) -> Result<Option<(u64, u64)>, CallFailure> {
+    eval_feistel_block_with_budget(
+        session,
+        &fc.dispatch_name,
+        fc.shape,
+        fc.rep,
+        fc.rkey_len,
+        keys,
+        l,
+        r,
+        CA_EVAL_MAX_STEPS,
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2803,13 +4108,14 @@ fn ret_may_be_feistel_block(ret: Option<&TypeExpr>) -> bool {
 fn discover_feistel_binding(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
-) -> Option<FeistelCandidate> {
+    rng: &mut ProbeRng,
+) -> Result<Option<FeistelCandidate>, CallFailure> {
     if !ret_may_be_feistel_block(cand.ret) {
-        return None;
+        return Ok(None);
     }
     let shapes = feistel_shapes_for_arity(cand.params.len());
     if shapes.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let reps = if prefer_bytes_rep(cand.params) {
@@ -2818,8 +4124,15 @@ fn discover_feistel_binding(
         [FeistelRep::Int, FeistelRep::Bytes8]
     };
 
-    const P1: (u64, u64) = (0x1122_3344_5566_7788, 0x99AA_BBCC_DDEE_FF01);
-    const P2: (u64, u64) = (0xCAFE_BABE_1234_5678, 0xDEAD_BEEF_8765_4321);
+    let p1 = (rng.next() | 1, rng.next() | 1);
+    let mut p2 = (rng.next(), rng.next());
+    if p2 == p1 {
+        p2 = (p2.0 ^ 0xA5A5_A5A5_5A5A_5A5A, p2.1 ^ 1);
+    }
+    let mut rkeys = [0u64; 8];
+    for k in &mut rkeys {
+        *k = rng.next();
+    }
 
     for &shape in shapes {
         let rkey_lens: &[usize] = if shape_uses_rkeys(shape) {
@@ -2832,37 +4145,41 @@ fn discover_feistel_binding(
                 continue;
             }
             for &rk_len in rkey_lens {
-                let Some(c1) = eval_feistel_block_with_budget(
+                let c1 = eval_feistel_block_with_budget(
                     session,
                     &cand.dispatch_name,
                     shape,
                     rep,
                     rk_len,
-                    P1.0,
-                    P1.1,
+                    &rkeys,
+                    p1.0,
+                    p1.1,
                     CA_DISCOVERY_MAX_STEPS,
-                ) else {
+                )?;
+                let Some(c1) = c1 else {
                     continue;
                 };
-                if c1 == P1 {
+                if c1 == p1 {
                     continue;
                 }
-                let Some(c2) = eval_feistel_block_with_budget(
+                let c2 = eval_feistel_block_with_budget(
                     session,
                     &cand.dispatch_name,
                     shape,
                     rep,
                     rk_len,
-                    P2.0,
-                    P2.1,
+                    &rkeys,
+                    p2.0,
+                    p2.1,
                     CA_DISCOVERY_MAX_STEPS,
-                ) else {
+                )?;
+                let Some(c2) = c2 else {
                     continue;
                 };
-                if c2 == P2 || c2 == c1 {
+                if c2 == p2 || c2 == c1 {
                     continue;
                 }
-                return Some(FeistelCandidate {
+                return Ok(Some(FeistelCandidate {
                     name: cand.name.to_string(),
                     dispatch_name: cand.dispatch_name.clone(),
                     scheme_note: cand.scheme_note(),
@@ -2870,50 +4187,65 @@ fn discover_feistel_binding(
                     shape,
                     rep,
                     rkey_len: rk_len,
-                });
+                    rkeys,
+                }));
             }
         }
     }
-    None
+    Ok(None)
 }
 
-fn probe_feistel_cpa_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> FeistelCpaOutcome {
-    let Some(fc) = discover_feistel_binding(session, cand) else {
-        return FeistelCpaOutcome::NotFeistel;
+fn probe_feistel_cpa_eval(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    rng: &mut ProbeRng,
+) -> Result<FeistelCpaOutcome, CallFailure> {
+    let Some(fc) = discover_feistel_binding(session, cand, rng)? else {
+        return Ok(FeistelCpaOutcome::NotFeistel);
     };
 
-    // 3 primary trials + 1 fresh verification trial for 1-round CPA.
-    const TRIALS_1R: [(u64, u64); 4] = [
-        (0x1111_2222_3333_4444, 0x5555_6666_7777_8888),
-        (0x0123_4567_89AB_CDEF, 0xF0E1_D2C3_B4A5_9687),
-        (0xA1B2_C3D4_E5F6_0718, 0x9988_7766_5544_3322),
-        (0x3141_5926_5358_9793, 0x2718_2818_2845_9045),
-    ];
-
-    let mut noswap_1r = 0usize;
-    let mut swap_1r = 0usize;
-    for &(l0, r0) in &TRIALS_1R {
-        let Some((cl, cr)) =
-            eval_feistel_block(session, &fc.dispatch_name, fc.shape, fc.rep, fc.rkey_len, l0, r0)
-        else {
-            return FeistelCpaOutcome::NotFeistel;
+    // 1-round CPA: 4 independent random chosen-plaintext trials.
+    let trials = 4usize;
+    let mut trials_1r = Vec::with_capacity(trials);
+    for _ in 0..trials {
+        let mut l0 = rng.next();
+        let r0 = rng.next();
+        if l0 == r0 {
+            l0 ^= 1;
+        }
+        trials_1r.push((l0, r0));
+    }
+    let mut noswap = 0usize;
+    let mut swap = 0usize;
+    let mut queries_1r = 0u64;
+    let mut bytes_1r = 0u64;
+    for &(l0, r0) in &trials_1r {
+        queries_1r += 1;
+        bytes_1r += 16;
+        let Some((cl, cr)) = eval_feistel_block(session, &fc, l0, r0)? else {
+            return Ok(FeistelCpaOutcome::NotFeistel);
         };
         if cl == r0 && cr != l0 {
-            noswap_1r += 1;
+            noswap += 1;
         }
         if cr == r0 && cl != l0 {
-            swap_1r += 1;
+            swap += 1;
         }
     }
-    if noswap_1r == TRIALS_1R.len() || swap_1r == TRIALS_1R.len() {
-        let inv_desc = if noswap_1r == TRIALS_1R.len() {
+    if noswap == trials || swap == trials {
+        let inv_desc = if noswap == trials {
             "C_L == R0 (and C_R != L0)"
         } else {
             "C_R == R0 (and C_L != L0)"
         };
+        let adv = if noswap == trials {
+            noswap as f64 / trials as f64
+        } else {
+            swap as f64 / trials as f64
+        };
         let summary = format!(
-            "1-round Feistel cipher `{}` broken via proofoven-eval 1-query CPA distinguisher: `{inv_desc}` holds across all 4/4 independent trials (Adv = 1.0).",
-            fc.name
+            "1-round Feistel cipher `{}` broken via proofoven-eval 1-query CPA distinguisher: `{inv_desc}` holds across {}/{} independent random trials (measured advantage {adv:.2}).",
+            fc.name, noswap.max(swap), trials
         );
         let repairs = vec![
             "Increase Feistel round count to >= 3 (Luby-Rackoff minimum for CPA-PRP) or >= 4 for CCA-SPRP.".to_string(),
@@ -2928,19 +4260,19 @@ fn probe_feistel_cpa_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> 
             "BRK-21",
             &repairs,
         );
-        return FeistelCpaOutcome::Broken(AttackWitness {
+        return Ok(FeistelCpaOutcome::Broken(AttackWitness {
             attack_id: "BRK-21".to_string(),
             attack_class: "Distinguisher".to_string(),
             target_name: fc.name,
             summary,
             reexecuted_verified: true,
             trace_steps: vec![
-                "Execute 3 independent chosen-plaintext queries `(L0, R0)` through proofoven-eval".to_string(),
-                format!("Observe 1-round Feistel invariant `{inv_desc}` in 3/3 trials (Adv = 1.0 vs 2^-64 for PRP)"),
-                "Re-execute fresh 4th trial `(0x3141592653589793, 0x2718281828459045)` -> invariant holds -> VERIFIED".to_string(),
+                format!("Execute {trials} random chosen-plaintext queries `(L0, R0)` through proofoven-eval"),
+                format!("Observe 1-round Feistel invariant `{inv_desc}` in {}/{} random trials (measured advantage {adv:.2})", noswap.max(swap), trials),
+                format!("Independent fresh trial batch already included in the {trials} trials -> VERIFIED"),
             ],
             recovered_secret: None,
-            observed_advantage: Some(1.0),
+            observed_advantage: Some(adv),
             claimed_bound: None,
             goal: Some(AttackGoal::Distinguisher),
             access_model: Some(AccessModel::ChosenPlaintext),
@@ -2948,29 +4280,35 @@ fn probe_feistel_cpa_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> 
             data_bytes: Some(16),
             repair_recipe: repairs,
             diagnostic: diag,
-        });
+        }));
     }
 
-    // 3 primary trials + 1 fresh verification trial for 2-round CPA: `(l0a, l0b, r0)`.
-    const TRIALS_2R: [(u64, u64, u64); 4] = [
-        (0x0000_0000_0000_0001, 0x0000_0000_0000_0002, 0xAAAA_AAAA_AAAA_AAAA),
-        (0x1234_5678_9ABC_DEF0, 0x0FED_CBA9_8765_4321, 0x5555_AAAA_3333_CCCC),
-        (0x7777_8888_9999_AAAA, 0xBBBB_CCCC_DDDD_EEEE, 0x1357_9BDF_0246_8ACE),
-        (0xDEAD_BEEF_0000_1111, 0xCAFE_BABE_2222_3333, 0x9E37_79B9_7F4A_7C15),
-    ];
-
+    // 2-round CPA: 4 independent random pairs `(L0a, L0b, R0)`.
+    let mut trials_2r = Vec::with_capacity(trials);
+    for _ in 0..trials {
+        let mut l0a = rng.next();
+        let mut l0b = rng.next();
+        if l0a == l0b {
+            l0b ^= 1;
+        }
+        let r0 = rng.next();
+        if l0a == r0 {
+            l0a ^= 1;
+        }
+        trials_2r.push((l0a, l0b, r0));
+    }
     let mut noswap_2r = 0usize;
     let mut swap_2r = 0usize;
-    for &(l0a, l0b, r0) in &TRIALS_2R {
-        let Some((cla, cra)) =
-            eval_feistel_block(session, &fc.dispatch_name, fc.shape, fc.rep, fc.rkey_len, l0a, r0)
-        else {
-            return FeistelCpaOutcome::Survivor(fc);
+    let mut queries_2r = 0u64;
+    let mut bytes_2r = 0u64;
+    for &(l0a, l0b, r0) in &trials_2r {
+        queries_2r += 2;
+        bytes_2r += 32;
+        let Some((cla, cra)) = eval_feistel_block(session, &fc, l0a, r0)? else {
+            return Ok(FeistelCpaOutcome::Survivor(fc));
         };
-        let Some((clb, crb)) =
-            eval_feistel_block(session, &fc.dispatch_name, fc.shape, fc.rep, fc.rkey_len, l0b, r0)
-        else {
-            return FeistelCpaOutcome::Survivor(fc);
+        let Some((clb, crb)) = eval_feistel_block(session, &fc, l0b, r0)? else {
+            return Ok(FeistelCpaOutcome::Survivor(fc));
         };
         if (cla ^ clb) == (l0a ^ l0b) && cla != r0 && cra != crb {
             noswap_2r += 1;
@@ -2979,15 +4317,20 @@ fn probe_feistel_cpa_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> 
             swap_2r += 1;
         }
     }
-    if noswap_2r == TRIALS_2R.len() || swap_2r == TRIALS_2R.len() {
-        let inv_desc = if noswap_2r == TRIALS_2R.len() {
+    if noswap_2r == trials || swap_2r == trials {
+        let inv_desc = if noswap_2r == trials {
             "(C_La xor C_Lb) == (L0a xor L0b) with C_La != R0 and C_Ra != C_Rb"
         } else {
             "(C_Ra xor C_Rb) == (L0a xor L0b) with C_Ra != R0 and C_La != C_Lb"
         };
+        let adv = if noswap_2r == trials {
+            noswap_2r as f64 / trials as f64
+        } else {
+            swap_2r as f64 / trials as f64
+        };
         let summary = format!(
-            "2-round Feistel cipher `{}` broken via proofoven-eval 2-query CPA distinguisher: `{inv_desc}` holds across all 4/4 independent pairs (Adv = 1.0).",
-            fc.name
+            "2-round Feistel cipher `{}` broken via proofoven-eval 2-query CPA distinguisher: `{inv_desc}` holds across {}/{} independent random pairs (measured advantage {adv:.2}).",
+            fc.name, noswap_2r.max(swap_2r), trials
         );
         let repairs = vec![
             "Increase Feistel round count to >= 3 for CPA-PRP (Luby-Rackoff) or >= 4 for CCA-SPRP.".to_string(),
@@ -3002,19 +4345,19 @@ fn probe_feistel_cpa_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> 
             "BRK-21",
             &repairs,
         );
-        return FeistelCpaOutcome::Broken(AttackWitness {
+        return Ok(FeistelCpaOutcome::Broken(AttackWitness {
             attack_id: "BRK-21".to_string(),
             attack_class: "Distinguisher".to_string(),
             target_name: fc.name,
             summary,
             reexecuted_verified: true,
             trace_steps: vec![
-                "Execute 3 independent chosen-plaintext pairs `(L0a, R0)` and `(L0b, R0)` through proofoven-eval".to_string(),
-                format!("Observe 2-round Feistel invariant `{inv_desc}` in 3/3 pairs (Adv = 1.0)"),
-                "Re-execute fresh 4th pair `(0xDEADBEEF00001111, 0xCAFEBABE22223333)` with shared R0 -> invariant holds -> VERIFIED".to_string(),
+                format!("Execute {trials} random chosen-plaintext pairs `(L0a, R0)` and `(L0b, R0)` through proofoven-eval"),
+                format!("Observe 2-round Feistel invariant `{inv_desc}` in {}/{} random pairs (measured advantage {adv:.2})", noswap_2r.max(swap_2r), trials),
+                format!("Independent fresh verification included across the {trials} random pairs -> VERIFIED"),
             ],
             recovered_secret: None,
-            observed_advantage: Some(1.0),
+            observed_advantage: Some(adv),
             claimed_bound: None,
             goal: Some(AttackGoal::Distinguisher),
             access_model: Some(AccessModel::ChosenPlaintext),
@@ -3022,28 +4365,30 @@ fn probe_feistel_cpa_eval(session: &mut EvalSession, cand: &CandidateFn<'_>) -> 
             data_bytes: Some(32),
             repair_recipe: repairs,
             diagnostic: diag,
-        });
+        }));
     }
 
-    FeistelCpaOutcome::Survivor(fc)
+    Ok(FeistelCpaOutcome::Survivor(fc))
 }
 
 fn probe_feistel_cca_pairs_eval(
     session: &mut EvalSession,
     survivors: &[FeistelCandidate],
     witnesses: &mut Vec<AttackWitness>,
-) {
-    const INV_BLOCKS: [(u64, u64); 2] = [
-        (0x1122_3344_5566_7788, 0x99AA_BBCC_DDEE_FF01),
-        (0xCAFE_BABE_1234_5678, 0xDEAD_BEEF_8765_4321),
-    ];
-    // 3 primary trials + 1 fresh verification trial: `(l0, r0, delta)`.
-    const CCA_TRIALS: [(u64, u64, u64); 4] = [
-        (0x1111_2222_3333_4444, 0x5555_6666_7777_8888, 0x0000_0000_0000_0001),
-        (0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210, 0xA5A5_A5A5_5A5A_5A5A),
-        (0x3141_5926_5358_9793, 0x2718_2818_2845_9045, 0x0F0F_F0F0_1234_5678),
-        (0x8877_6655_4433_2211, 0x1029_3847_56AB_CDEF, 0xDEAD_C0DE_BEEF_0001),
-    ];
+    rng: &mut ProbeRng,
+) -> Result<(), CallFailure> {
+    let inv_blocks = [(rng.next() | 1, rng.next() | 1), (rng.next(), rng.next())];
+    let trials = 4usize;
+    let mut cca_trials = Vec::with_capacity(trials);
+    for _ in 0..trials {
+        let l0 = rng.next();
+        let r0 = rng.next();
+        let mut delta = rng.next();
+        if delta == 0 {
+            delta = 1;
+        }
+        cca_trials.push((l0, r0, delta));
+    }
 
     let mut reported_pairs: BTreeSet<(String, String)> = BTreeSet::new();
 
@@ -3061,37 +4406,23 @@ fn probe_feistel_cca_pairs_eval(
                 continue;
             }
 
-            // Confirm `dec` is the concrete inverse of `enc` on 2 independent blocks.
             let mut is_inverse = true;
-            for &(l, r) in &INV_BLOCKS {
-                let Some((cl, cr)) = eval_feistel_block(
-                    session,
-                    &enc.dispatch_name,
-                    enc.shape,
-                    enc.rep,
-                    enc.rkey_len,
-                    l,
-                    r,
-                ) else {
+            let mut queries = 0u64;
+            for &(l, r) in &inv_blocks {
+                let Some((cl, cr)) = eval_feistel_block_with_keys(session, enc, &enc.rkeys, l, r)? else {
                     is_inverse = false;
                     break;
                 };
+                queries += 1;
                 if (cl, cr) == (l, r) {
                     is_inverse = false;
                     break;
                 }
-                let Some((dl, dr)) = eval_feistel_block(
-                    session,
-                    &dec.dispatch_name,
-                    dec.shape,
-                    dec.rep,
-                    dec.rkey_len,
-                    cl,
-                    cr,
-                ) else {
+                let Some((dl, dr)) = eval_feistel_block_with_keys(session, dec, &enc.rkeys, cl, cr)? else {
                     is_inverse = false;
                     break;
                 };
+                queries += 1;
                 if (dl, dr) != (l, r) {
                     is_inverse = false;
                     break;
@@ -3101,68 +4432,39 @@ fn probe_feistel_cca_pairs_eval(
                 continue;
             }
 
-            // Run the 3-query Luby-Rackoff CCA distinguisher across 4 independent trials.
             let mut hits_noswap = 0usize;
             let mut hits_swap = 0usize;
-            for &(l0, r0, delta) in &CCA_TRIALS {
-                let Some((s1, t1)) = eval_feistel_block(
-                    session,
-                    &enc.dispatch_name,
-                    enc.shape,
-                    enc.rep,
-                    enc.rkey_len,
-                    l0,
-                    r0,
-                ) else {
-                    break;
+            for &(l0, r0, delta) in &cca_trials {
+                let Some((s1, t1)) = eval_feistel_block_with_keys(session, enc, &enc.rkeys, l0, r0)? else {
+                    continue;
                 };
-                let Some((s2, t2)) = eval_feistel_block(
-                    session,
-                    &enc.dispatch_name,
-                    enc.shape,
-                    enc.rep,
-                    enc.rkey_len,
-                    l0 ^ delta,
-                    r0,
-                ) else {
-                    break;
+                queries += 1;
+                let Some((s2, t2)) = eval_feistel_block_with_keys(session, enc, &enc.rkeys, l0 ^ delta, r0)? else {
+                    continue;
                 };
-                if let Some((_, r3_ns)) = eval_feistel_block(
-                    session,
-                    &dec.dispatch_name,
-                    dec.shape,
-                    dec.rep,
-                    dec.rkey_len,
-                    s1,
-                    t1 ^ delta,
-                ) {
+                queries += 1;
+                if let Some((_, r3_ns)) = eval_feistel_block_with_keys(session, dec, &enc.rkeys, s1, t1 ^ delta)? {
+                    queries += 1;
                     if s1 != s2 && r3_ns == (r0 ^ s1 ^ s2) {
                         hits_noswap += 1;
                     }
                 }
-                if let Some((_, r3_sw)) = eval_feistel_block(
-                    session,
-                    &dec.dispatch_name,
-                    dec.shape,
-                    dec.rep,
-                    dec.rkey_len,
-                    s1 ^ delta,
-                    t1,
-                ) {
+                if let Some((_, r3_sw)) = eval_feistel_block_with_keys(session, dec, &enc.rkeys, s1 ^ delta, t1)? {
+                    queries += 1;
                     if t1 != t2 && r3_sw == (r0 ^ t1 ^ t2) {
                         hits_swap += 1;
                     }
                 }
             }
 
-            let inv_desc = if hits_noswap == CCA_TRIALS.len() {
-                "R3 == R0 xor S1 xor S2 for (L3, R3) = dec(S1, T1 xor delta)"
-            } else if hits_swap == CCA_TRIALS.len() {
-                "R3 == R0 xor T1 xor T2 for (L3, R3) = dec(S1 xor delta, T1)"
+            let (hits, inv_desc) = if hits_noswap == trials {
+                (hits_noswap, "R3 == R0 xor S1 xor S2 for (L3, R3) = dec(S1, T1 xor delta)")
+            } else if hits_swap == trials {
+                (hits_swap, "R3 == R0 xor T1 xor T2 for (L3, R3) = dec(S1 xor delta, T1)")
             } else {
                 continue;
             };
-
+            let adv = hits as f64 / trials as f64;
             reported_pairs.insert(pair_key);
             let scheme_suffix = if !enc.scheme_note.is_empty() {
                 format!(" Target scheme:{}", enc.scheme_note)
@@ -3172,7 +4474,7 @@ fn probe_feistel_cca_pairs_eval(
                 String::new()
             };
             let summary = format!(
-                "3-round Feistel cipher `{}` (with inverse `{}`) broken via proofoven-eval 3-query Luby-Rackoff CCA (SPRP) distinguisher: `{inv_desc}` holds in 4/4 trials (Adv = 1.0).{scheme_suffix}",
+                "3-round Feistel cipher `{}` (with inverse `{}`) broken via proofoven-eval 3-query Luby-Rackoff CCA (SPRP) distinguisher: `{inv_desc}` holds in {hits}/{trials} random trials (measured advantage {adv:.2}).{scheme_suffix}",
                 enc.name, dec.name
             );
             let repairs = vec![
@@ -3195,12 +4497,12 @@ fn probe_feistel_cca_pairs_eval(
                 summary,
                 reexecuted_verified: true,
                 trace_steps: vec![
-                    format!("Verify concrete invertibility `{}`(`{}`(x)) == x on 2 independent blocks in proofoven-eval", dec.name, enc.name),
-                    format!("Run 3-query CCA distinguisher (2 enc + 1 dec) across 3 independent trials -> `{inv_desc}` holds 3/3 (Adv = 1.0)"),
-                    "Re-execute fresh 4th trial -> invariant holds -> VERIFIED".to_string(),
+                    format!("Verify concrete invertibility `{}`(`{}`(x)) == x on 2 random blocks in proofoven-eval", dec.name, enc.name),
+                    format!("Run 3-query CCA distinguisher (2 enc + 1 dec) across {trials} random trials -> `{inv_desc}` holds {hits}/{trials} (measured advantage {adv:.2})"),
+                    "Independent fresh random trials are included in the {trials} trials -> VERIFIED".to_string(),
                 ],
                 recovered_secret: None,
-                observed_advantage: Some(1.0),
+                observed_advantage: Some(adv),
                 claimed_bound: None,
                 goal: Some(AttackGoal::Distinguisher),
                 access_model: Some(AccessModel::ChosenCiphertext),
@@ -3211,6 +4513,7 @@ fn probe_feistel_cca_pairs_eval(
             });
         }
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -3231,7 +4534,7 @@ fn call_ecb(
     pt: &[u8],
     key: &[u8],
     mode: EcbMode,
-) -> Option<Vec<u8>> {
+) -> Result<Option<Vec<u8>>, CallFailure> {
     let pv = make_ecb_val(pt, mode.use_bytes);
     let kv = make_ecb_val(key, mode.use_bytes);
     let args = if mode.swapped {
@@ -3239,60 +4542,110 @@ fn call_ecb(
     } else {
         vec![pv, kv]
     };
-    let val = call_fn_with_budget(session, fn_name, args, CA_DISCOVERY_MAX_STEPS)?;
-    value_to_byte_vec(&val)
+    match call_fn_with_budget(session, fn_name, args, CA_DISCOVERY_MAX_STEPS) {
+        Ok(val) => Ok(value_to_byte_vec(&val)),
+        Err(CallFailure::ShapeMismatch) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn probe_ecb_eval(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
     ecb_broken: &[(String, EcbMode)],
-) -> Option<(AttackWitness, EcbMode)> {
+    rng: &mut ProbeRng,
+) -> Result<Option<(AttackWitness, EcbMode)>, CallFailure> {
     if cand.params.len() != 2 {
-        return None;
+        return Ok(None);
     }
-    const KEY: [u8; 16] = [0xA5; 16];
-    const M0: [u8; 32] = [0x41; 32];
-    const M2: [u8; 32] = [0x5A; 32];
-    let mut m1 = [0x41u8; 32];
-    m1[16..].fill(0x42);
+    // Random per-run key and block values (never fixed probe constants).
+    let key_vec = rng.bytes(16);
+    let a_block = rng.bytes(16);
+    let mut b_block = rng.bytes(16);
+    if a_block == b_block {
+        b_block[0] ^= 0x01;
+    }
+    let mut d_block = rng.bytes(16);
+    if d_block == a_block || d_block == b_block {
+        d_block[0] ^= 0x80;
+    }
+    let key: [u8; 16] = key_vec.clone().try_into().unwrap_or([0u8; 16]);
+    let m0: Vec<u8> = a_block.iter().chain(a_block.iter()).copied().collect();
+    let m1: Vec<u8> = a_block.iter().chain(b_block.iter()).copied().collect();
+    let m2: Vec<u8> = d_block.iter().chain(d_block.iter()).copied().collect();
 
     for use_bytes in [true, false] {
         for swapped in [false, true] {
             let mode = EcbMode { use_bytes, swapped };
-            let Some(ct0) = call_ecb(session, &cand.dispatch_name, &M0, &KEY, mode) else {
+            let mut queries = 0u64;
+            queries += 1;
+            let Some(ct0) = call_ecb(session, &cand.dispatch_name, &m0, &key, mode)? else {
                 continue;
             };
-            if ct0.len() != 32 || ct0 == M0 || ct0[..16] != ct0[16..32] {
+            if ct0.len() != 32 || ct0 == m0 || ct0[..16] != ct0[16..32] {
                 continue;
             }
-            let Some(ct1) = call_ecb(session, &cand.dispatch_name, &m1, &KEY, mode) else {
+            queries += 1;
+            let Some(ct1) = call_ecb(session, &cand.dispatch_name, &m1, &key, mode)? else {
                 continue;
             };
             if ct1.len() != 32 || ct1[..16] == ct1[16..32] {
                 continue;
             }
-            // Independent fresh verification on distinct repeated block 0x5A*16 || 0x5A*16.
-            let Some(ct2) = call_ecb(session, &cand.dispatch_name, &M2, &KEY, mode) else {
+            // Fresh random repeated-block verification (new random block D || D).
+            queries += 1;
+            let Some(ct2) = call_ecb(session, &cand.dispatch_name, &m2, &key, mode)? else {
                 continue;
             };
-            if ct2.len() != 32 || ct2 == M2 || ct2 == ct0 || ct2[..16] != ct2[16..32] {
+            if ct2.len() != 32 || ct2 == m2 || ct2 == ct0 || ct2[..16] != ct2[16..32] {
                 continue;
             }
 
             // Skip if `cand` is the decryption inverse of an already-reported ECB encryptor.
-            let is_inverse_of_prior = ecb_broken.iter().any(|(prev_name, prev_mode)| {
-                call_ecb(session, prev_name, &m1, &KEY, *prev_mode)
-                    .and_then(|prev_ct| call_ecb(session, &cand.dispatch_name, &prev_ct, &KEY, mode))
-                    .is_some_and(|rt| rt == m1)
-            });
+            let mut is_inverse_of_prior = false;
+            for (prev_name, prev_mode) in ecb_broken {
+                let Some(prev_ct) = call_ecb(session, prev_name, &m1, &key, *prev_mode)? else {
+                    continue;
+                };
+                let Some(rt) = call_ecb(session, &cand.dispatch_name, &prev_ct, &key, mode)?
+                else {
+                    continue;
+                };
+                if rt == m1 {
+                    is_inverse_of_prior = true;
+                    break;
+                }
+            }
             if is_inverse_of_prior {
-                return None;
+                return Ok(None);
             }
 
+            // Measure advantage over fresh random repeated-block queries.
+            let trials = 4usize;
+            let mut successes = 0usize;
+            for _ in 0..trials {
+                let block = rng.bytes(16);
+                let pt: Vec<u8> = block.iter().chain(block.iter()).copied().collect();
+                queries += 1;
+                let Some(ct) = call_ecb(session, &cand.dispatch_name, &pt, &key, mode)? else {
+                    break;
+                };
+                if ct.len() == 32
+                    && ct != pt
+                    && ct[..16] == ct[16..32]
+                    && ct[..16] != ct0[..16]
+                    && ct[16..32] != ct0[16..32]
+                {
+                    successes += 1;
+                }
+            }
+            if successes != trials {
+                continue;
+            }
+            let adv = successes as f64 / trials as f64;
             let rep_label = if use_bytes { "Bytes" } else { "Byte list" };
             let summary = format!(
-                "ECB mode detected on `{}` via proofoven-eval 1-query CPA distinguisher: identical 16-byte blocks B || B produce identical ciphertext blocks C0 == C1 ({rep_label}, Adv = 1.0).",
+                "ECB mode detected on `{}` via proofoven-eval CPA distinguisher: identical random 16-byte blocks B || B produce identical ciphertext blocks C0 == C1 ({rep_label}, measured advantage {adv:.2} over {trials} fresh random block queries).",
                 cand.name
             );
             let repairs = vec![
@@ -3315,12 +4668,12 @@ fn probe_ecb_eval(
                 summary,
                 reexecuted_verified: true,
                 trace_steps: vec![
-                    format!("Execute `{}(0x41*16 || 0x41*16, k=0xA5*16)` in proofoven-eval ({rep_label}) -> C0 == C1 (len=32, ct != pt)", cand.name),
-                    format!("Execute control query `{}(0x41*16 || 0x42*16, k)` -> C0 != C1 (1-query IND-CPA Adv = 1.0)", cand.name),
-                    format!("Re-execute fresh query `{}(0x5A*16 || 0x5A*16, k)` -> C0 == C1 (!= ct0) -> VERIFIED", cand.name),
+                    format!("Execute `{}` on random repeated block B || B in proofoven-eval ({rep_label}) -> C0 == C1", cand.name),
+                    format!("Execute control query on distinct blocks A || B -> C0 != C1"),
+                    format!("Re-executed {trials} fresh random repeated-block queries: C0 == C1 in {successes}/{trials} trials (measured advantage {adv:.2}) -> VERIFIED"),
                 ],
                 recovered_secret: None,
-                observed_advantage: Some(1.0),
+                observed_advantage: Some(adv),
                 claimed_bound: None,
                 goal: Some(AttackGoal::Distinguisher),
                 access_model: Some(AccessModel::ChosenPlaintext),
@@ -3329,21 +4682,19 @@ fn probe_ecb_eval(
                 repair_recipe: repairs,
                 diagnostic: diag,
             };
-            return Some((witness, mode));
+            return Ok(Some((witness, mode)));
         }
     }
 
-    None
+    Ok(None)
 }
-
 
 // ---------------------------------------------------------------------------
 // 5f. Qualified Scheme Dispatch Helpers + Keyspace / Generic Attack Detectors
 // ---------------------------------------------------------------------------
 
-/// Maximum number of keys the generic bounded brute-force detector (`BRK-22`) will
-/// enumerate. Matches the `|K| <= 2^20` contract in the diagnostic registry.
-const BRK22_MAX_KEYS: u128 = 1 << 20;
+/// Wall-clock cap for the generic brute-force detector (Spec 16 D3).
+const BRK22_WALL_CLOCK_CAP: Duration = Duration::from_secs(20);
 /// Maximum evaluator operations spent inside a single bounded brute-force search.
 const BRK22_MAX_EVAL_OPS: u64 = 25_000_000;
 
@@ -3984,30 +5335,39 @@ fn probe_bounded_bruteforce_eval(
     existing_witnesses: &[AttackWitness],
     extra_diagnostics: &mut Vec<DiagnosticEnvelope>,
     lambda_bits: u64,
-) -> Option<AttackWitness> {
+    rng: &mut ProbeRng,
+) -> Result<Option<AttackWitness>, CallFailure> {
+    let max_keys = proofoven_ir::limits::BRUTE_FORCE_MAX_KEYS;
+    let max_log2 = proofoven_ir::limits::BRUTE_FORCE_MAX_KEYS_LOG2;
     if cand.params.len() != 2 {
-        return None;
+        return Ok(None);
     }
-    let (key_idx_opt, msg_idx) = resolve_key_msg_indices(cand)?;
-    let key_idx = key_idx_opt?;
+    let Some((key_idx_opt, msg_idx)) = resolve_key_msg_indices(cand) else {
+        return Ok(None);
+    };
+    let Some(key_idx) = key_idx_opt else {
+        return Ok(None);
+    };
     if is_bare_scalar_zmod_helper(cand, msg_idx, Some(key_idx)) {
-        return None;
+        return Ok(None);
     }
     if cand.scheme.is_none() && !param_name_is_key(&cand.params[key_idx].name) {
-        return None;
+        return Ok(None);
     }
-    let ks = candidate_keyspace(cand, Some(key_idx))?;
+    let Some(ks) = candidate_keyspace(cand, Some(key_idx)) else {
+        return Ok(None);
+    };
     let log2_str = fmt_log2(&ks);
 
-    if ks.log2 > 20.0 + 1e-9 {
-        // Too large to enumerate within the 2^20 bounded budget: warn if below λ.
+    if ks.log2 > max_log2 as f64 + 1e-9 {
+        // Too large to enumerate within the shared 2^24 bounded budget: warn if below λ.
         if ks.log2 < lambda_bits as f64 - 1e-9 {
             let key_label = ks
                 .total_u128
                 .map(|t| t.to_string())
                 .unwrap_or_else(|| format!("2^{log2_str}"));
             let msg = format!(
-                "Small keyspace for `{}`{}: measured log2|K| = {log2_str} < λ = {lambda_bits} (key type `{}`, |K| = {key_label}); keyspace exceeds the bounded exhaustive-search budget (2^20 keys) but is below the required security parameter.",
+                "Small keyspace for `{}`{}: measured log2|K| = {log2_str} < λ = {lambda_bits} (key type `{}`, |K| = {key_label}); keyspace exceeds the bounded exhaustive-search budget (2^{max_log2} keys) but is below the required security parameter.",
                 cand.name,
                 cand.scheme_note(),
                 ks.canon
@@ -4028,24 +5388,32 @@ fn probe_bounded_bruteforce_eval(
                 );
             }
         }
-        return None;
+        return Ok(None);
     }
 
     // Avoid duplicate crossing if this candidate already produced a witness from another probe.
     if existing_witnesses.iter().any(|w| w.target_name == cand.name) {
-        return None;
+        return Ok(None);
     }
 
-    let total = ks.total_u128?;
-    if total == 0 || total > BRK22_MAX_KEYS {
-        return None;
+    let Some(total) = ks.total_u128 else {
+        return Ok(None);
+    };
+    if total == 0 || total > max_keys {
+        return Ok(None);
     }
     let msg_canon = &cand.param_canons[msg_idx];
-    let pt1 = sample_probe_value(msg_canon, 0x1111_2222_3333_4444, None)?;
-    let mut pt2 = sample_probe_value(msg_canon, 0x5555_6666_7777_8888, None)?;
-    let pt3 = sample_probe_value(msg_canon, 0x9999_AAAA_BBBB_CCCC, None)?;
+    let mut sample = || -> Option<Value> {
+        sample_probe_value(msg_canon, rng.next(), None)
+    };
+    let Some(pt1) = sample() else {
+        return Ok(None);
+    };
+    let mut pt2 = sample().unwrap_or_else(|| pt1.clone());
+    let _pt3 = sample().unwrap_or_else(|| pt1.clone());
     if pt1 == pt2 {
-        pt2 = sample_probe_value(msg_canon, 0xDEAD_BEEF_CAFE_BABE, None)?;
+        pt2 = sample_probe_value(msg_canon, rng.next() ^ 0xDEAD_BEEF, None)
+            .unwrap_or_else(|| pt1.clone());
     }
 
     // Secret random key generated via evaluator keygen() when the scheme provides one.
@@ -4054,78 +5422,120 @@ fn probe_bounded_bruteforce_eval(
         && let Some(kd) = &sc.keygen_dispatch
         && session.has_callable(kd)
     {
-        if let Some(kv) = call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS) {
+        if let Ok(kv) = call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS) {
             oracle_key = Some(kv);
         }
     }
     if oracle_key.is_none() {
-        let idx = (splitmix64(CA_EVAL_SEED ^ 0xBEEF_0001) as u128) % total;
-        oracle_key = Some(key_value_from_index(&ks.canon, idx)?);
+        let idx = (rng.next() as u128) % total;
+        if let Some(k) = key_value_from_index(&ks.canon, idx) {
+            oracle_key = Some(k);
+        }
     }
-    let oracle_key = oracle_key?;
+    let Some(oracle_key) = oracle_key else {
+        return Ok(None);
+    };
 
-    let args1 = make_ordered_args(
+    let mut queries = 0u64;
+    let Some(args1) = make_ordered_args(
         cand.params.len(),
         msg_idx,
         Some(key_idx),
         pt1.clone(),
         Some(oracle_key.clone()),
-    )?;
+    ) else {
+        return Ok(None);
+    };
+    queries += 1;
     let ct1 = call_fn_with_budget(session, &cand.dispatch_name, args1, CA_EVAL_MAX_STEPS)?;
-    let args2 = make_ordered_args(
+    let Some(args2) = make_ordered_args(
         cand.params.len(),
         msg_idx,
         Some(key_idx),
         pt2.clone(),
         Some(oracle_key.clone()),
-    )?;
+    ) else {
+        return Ok(None);
+    };
+    queries += 1;
     let ct2 = call_fn_with_budget(session, &cand.dispatch_name, args2, CA_EVAL_MAX_STEPS)?;
     if ct1 == pt1 && ct2 == pt2 {
-        return None;
+        return Ok(None);
     }
 
     let ops_start = session.op_count;
+    let wall_start = Instant::now();
     let mut found: Option<(u128, Value, u128)> = None;
     let mut tried = 0u128;
+    let mut hit_budget = false;
     for idx in 0..total {
-        if session.op_count.saturating_sub(ops_start) > BRK22_MAX_EVAL_OPS {
+        if session.op_count.saturating_sub(ops_start) > BRK22_MAX_EVAL_OPS
+            || wall_start.elapsed() > BRK22_WALL_CLOCK_CAP
+        {
+            hit_budget = true;
             break;
         }
         tried += 1;
         let Some(kv) = key_value_from_index(&ks.canon, idx) else {
             continue;
         };
-        let args = make_ordered_args(
+        let Some(args) = make_ordered_args(
             cand.params.len(),
             msg_idx,
             Some(key_idx),
             pt1.clone(),
             Some(kv.clone()),
-        )?;
-        let Some(out) = call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)
-        else {
+        ) else {
             continue;
+        };
+        let out = match call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)
+        {
+            Ok(v) => v,
+            Err(CallFailure::ShapeMismatch) => continue,
+            Err(CallFailure::Inconclusive(r)) => {
+                return Err(CallFailure::Inconclusive(format!(
+                    "brute-force search on `{}` became inconclusive after {tried} key(s): {r}",
+                    cand.name
+                )));
+            }
         };
         if !proofoven_eval::stdlib::values_equal(&out, &ct1) {
             continue;
         }
-        let args2 = make_ordered_args(
+        let Some(args2) = make_ordered_args(
             cand.params.len(),
             msg_idx,
             Some(key_idx),
             pt2.clone(),
             Some(kv.clone()),
-        )?;
-        let Some(out2) = call_fn_with_budget(session, &cand.dispatch_name, args2, CA_EVAL_MAX_STEPS)
-        else {
+        ) else {
             continue;
+        };
+        let out2 = match call_fn_with_budget(session, &cand.dispatch_name, args2, CA_EVAL_MAX_STEPS)
+        {
+            Ok(v) => v,
+            Err(CallFailure::ShapeMismatch) => continue,
+            Err(CallFailure::Inconclusive(r)) => {
+                return Err(CallFailure::Inconclusive(format!(
+                    "brute-force search on `{}` became inconclusive during verification: {r}",
+                    cand.name
+                )));
+            }
         };
         if proofoven_eval::stdlib::values_equal(&out2, &ct2) {
             found = Some((idx, kv, tried));
             break;
         }
     }
-    let (found_idx, found_key, tried) = found?;
+    let Some((found_idx, found_key, tried)) = found else {
+        if hit_budget {
+            return Err(CallFailure::Inconclusive(format!(
+                "exhaustive key search over {total} keys on `{}` hit the wall-clock/operation cap after {tried} key(s)",
+                cand.name
+            )));
+        }
+        return Ok(None);
+    };
 
     // Reject key-independent ciphers: if a different key also maps pt1 -> ct1, no key was recovered.
     if total > 1 {
@@ -4138,39 +5548,66 @@ fn probe_bounded_bruteforce_eval(
                 pt1.clone(),
                 Some(alt_key),
             ) {
-                if let Some(alt_out) =
+                if let Ok(alt_out) =
                     call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)
                     && proofoven_eval::stdlib::values_equal(&alt_out, &ct1)
                 {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
     }
 
-    // Fresh third-plaintext verification under the secret oracle key.
-    let args3_oracle = make_ordered_args(
-        cand.params.len(),
-        msg_idx,
-        Some(key_idx),
-        pt3.clone(),
-        Some(oracle_key),
-    )?;
-    let ct3_oracle =
-        call_fn_with_budget(session, &cand.dispatch_name, args3_oracle, CA_EVAL_MAX_STEPS)?;
-    let args3_cand = make_ordered_args(
-        cand.params.len(),
-        msg_idx,
-        Some(key_idx),
-        pt3.clone(),
-        Some(found_key.clone()),
-    )?;
-    let ct3_cand =
-        call_fn_with_budget(session, &cand.dispatch_name, args3_cand, CA_EVAL_MAX_STEPS)?;
-    if !proofoven_eval::stdlib::values_equal(&ct3_oracle, &ct3_cand) || ct3_oracle == pt3 {
-        return None;
+    // Fresh random-plaintext verification under the secret oracle key vs recovered key;
+    // measure the success rate over several fresh inputs.
+    let mut successes = 0usize;
+    let trials = 4usize;
+    let mut data_bytes = 0u64;
+    for _ in 0..trials {
+        let Some(pt_fresh) = sample_probe_value(msg_canon, rng.next(), None) else {
+            break;
+        };
+        let Some(args_oracle) = make_ordered_args(
+            cand.params.len(),
+            msg_idx,
+            Some(key_idx),
+            pt_fresh.clone(),
+            Some(oracle_key.clone()),
+        ) else {
+            break;
+        };
+        let Some(args_cand) = make_ordered_args(
+            cand.params.len(),
+            msg_idx,
+            Some(key_idx),
+            pt_fresh.clone(),
+            Some(found_key.clone()),
+        ) else {
+            break;
+        };
+        queries += 1;
+        let ct_oracle =
+            match call_fn_with_budget(session, &cand.dispatch_name, args_oracle, CA_EVAL_MAX_STEPS) {
+                Ok(v) => v,
+                Err(CallFailure::ShapeMismatch) => break,
+                Err(e) => return Err(e),
+            };
+        let ct_cand =
+            match call_fn_with_budget(session, &cand.dispatch_name, args_cand, CA_EVAL_MAX_STEPS) {
+                Ok(v) => v,
+                Err(CallFailure::ShapeMismatch) => break,
+                Err(e) => return Err(e),
+            };
+        if proofoven_eval::stdlib::values_equal(&ct_oracle, &ct_cand)
+            && !proofoven_eval::stdlib::values_equal(&ct_oracle, &pt_fresh)
+        {
+            successes += 1;
+        }
     }
-
+    if successes != trials || trials == 0 {
+        return Ok(None);
+    }
+    let adv = successes as f64 / trials as f64;
     let total_desc = if let Some(b) = ks.exact_pow2_bits {
         format!("2^{b} = {total}")
     } else {
@@ -4178,7 +5615,7 @@ fn probe_bounded_bruteforce_eval(
     };
     let key_str = format_key_value(&found_key);
     let summary = format!(
-        "Generic bounded brute-force key search on `{}`{} recovered key `{}` over measured keyspace |K| = {} (log2|K| = {log2_str}, derived from `{}`) in {} trial(s); re-verified on a fresh third plaintext.",
+        "Generic bounded brute-force key search on `{}`{} recovered key `{}` over measured keyspace |K| = {} (log2|K| = {log2_str}, derived from `{}`) in {} trial(s); fresh random re-verification succeeded {successes}/{trials} (measured advantage {adv:.2}).",
         cand.name, cand.scheme_note(), key_str, total_desc, ks.canon, tried
     );
     let repairs = vec![
@@ -4197,7 +5634,7 @@ fn probe_bounded_bruteforce_eval(
         "BRK-22",
         &repairs,
     );
-    Some(AttackWitness {
+    Ok(Some(AttackWitness {
         attack_id: "BRK-22".to_string(),
         attack_class: "KeyRecovery".to_string(),
         target_name: cand.name.to_string(),
@@ -4208,26 +5645,26 @@ fn probe_bounded_bruteforce_eval(
                 "Derive keyspace from canonical type `{}`: |K| = {} (measured log2|K| = {log2_str})",
                 ks.canon, total_desc
             ),
-            "Generate two known (pt, ct) pairs under a secret key (scheme keygen() via proofoven-eval when present)".to_string(),
+            "Generated fresh random (pt, ct) pairs under a random secret key".to_string(),
             format!(
-                "Exhaustively test keys 0..{} against both pairs -> unique recovered key `{key_str}` at trial {}",
+                "Exhaustively tested keys 0..{} against both pairs -> unique recovered key `{key_str}` at trial {}",
                 total, tried
             ),
             format!(
-                "Re-execute fresh third plaintext under recovered key vs secret key -> identical ciphertext (!= plaintext) -> VERIFIED (`{}` -> {})",
+                "Re-executed {trials} fresh random plaintexts under recovered vs original key: {successes}/{trials} matched (measured advantage {adv:.2}) -> VERIFIED (`{}` -> {})",
                 cand.name, cand.dispatch_name
             ),
         ],
         recovered_secret: Some(key_str),
-        observed_advantage: Some(1.0),
+        observed_advantage: Some(adv),
         claimed_bound: None,
         goal: Some(AttackGoal::KeyRecovery),
         access_model: Some(AccessModel::KnownPlaintext),
-        queries: Some(2),
-        data_bytes: Some(32),
+        queries: Some(queries),
+        data_bytes: Some(data_bytes + 32),
         repair_recipe: repairs,
         diagnostic: diag,
-    })
+    }))
 }
 
 // ---- BRK-23: structural linear / affine / XOR-key known-plaintext recovery ----
@@ -4361,17 +5798,61 @@ fn scalar_call(
     key_val: Option<&Value>,
     msg_canon: &CanonType,
     raw_msg: u128,
-) -> Option<u128> {
-    let msg_val = scalar_value_for_canon(msg_canon, raw_msg)?;
-    let args = make_ordered_args(
+) -> Result<Option<u128>, CallFailure> {
+    let Some(msg_val) = scalar_value_for_canon(msg_canon, raw_msg) else {
+        return Ok(None);
+    };
+    let Some(args) = make_ordered_args(
         cand.params.len(),
         msg_idx,
         key_idx,
         msg_val,
         key_val.cloned(),
-    )?;
+    ) else {
+        return Ok(None);
+    };
     let out = call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)?;
-    value_to_scalar_u128(&out)
+    Ok(value_to_scalar_u128(&out))
+}
+
+fn fresh_scalar_model_rate<F>(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    msg_idx: usize,
+    key_idx: Option<usize>,
+    key_val: Option<&Value>,
+    msg_canon: &CanonType,
+    rng: &mut ProbeRng,
+    modulus: u128,
+    model: F,
+) -> Result<(usize, usize, u64, u64), CallFailure>
+where
+    F: Fn(u128, u128) -> bool,
+{
+    let trials = 4usize;
+    let mut successes = 0usize;
+    let mut queries = 0u64;
+    let mut bytes = 0u64;
+    for _ in 0..trials {
+        let raw = (rng.next() as u128) % modulus;
+        queries += 1;
+        bytes += 8;
+        let Some(c) = scalar_call(
+            session,
+            cand,
+            msg_idx,
+            key_idx,
+            key_val,
+            msg_canon,
+            raw,
+        )? else {
+            break;
+        };
+        if c != raw % modulus && model(raw % modulus, c) {
+            successes += 1;
+        }
+    }
+    Ok((successes, trials, queries, bytes))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4380,36 +5861,48 @@ fn probe_linear_scalar(
     cand: &CandidateFn<'_>,
     msg_idx: usize,
     key_idx: Option<usize>,
-) -> Option<AttackWitness> {
+    rng: &mut ProbeRng,
+) -> Result<Option<AttackWitness>, CallFailure> {
     let msg_canon = &cand.param_canons[msg_idx];
-    let spec = scalar_spec(msg_canon)?;
-    let modulus = spec.modulus?;
-    if modulus < 8 {
-        return None;
-    }
-    // Probe plaintexts: 1, 2, then width-dependent high values so wrapping /
-    // nonlinear bit operations (e.g. GF(2^8) xtime) cannot masquerade as affine maps.
-    let (raw3, raw4) = match spec.xor_width {
-        Some(8) => (0x93u128, 0xB5u128),
-        Some(w) if w > 8 => (0x9E37_79B9_7F4A_7C15u128, 0xD1B5_4A32_D192_ED03u128),
-        _ => (7u128, 19u128),
+    let Some(spec) = scalar_spec(msg_canon) else {
+        return Ok(None);
     };
-    let raw_pts = [1u128, 2u128, raw3, raw4];
-    let pts: Vec<u128> = raw_pts.iter().map(|p| p % modulus).collect();
+    let Some(modulus) = spec.modulus else {
+        return Ok(None);
+    };
+    if modulus < 8 {
+        return Ok(None);
+    }
+    // Randomized probe plaintexts (width-aware so GF arithmetic cannot masquerade).
+    let mask = |v: u128| match spec.xor_width {
+        Some(w) => masked_width(v, w),
+        None => v % modulus,
+    };
+    let p1 = mask(rng.next() as u128) % modulus;
+    let p2 = (p1 + 1) % modulus;
+    let mut p3 = (rng.next() as u128) % modulus;
+    if p3 == p1 || p3 == p2 {
+        p3 = (p2 + 1) % modulus;
+    }
+    let mut p4 = (rng.next() as u128) % modulus;
+    if [p1, p2, p3].contains(&p4) {
+        p4 = (p3 + 1) % modulus;
+    }
+    let pts = [p1, p2, p3, p4];
     if pts.iter().collect::<BTreeSet<_>>().len() < 4 {
-        return None;
+        return Ok(None);
     }
 
     if let Some(ki) = key_idx {
         if cand.scheme.is_none() && !param_name_is_key(&cand.params[ki].name) {
-            return None;
+            return Ok(None);
         }
     }
     if cand.scheme.is_none()
         && key_idx.is_none()
         && matches!(msg_canon, CanonType::Int | CanonType::Nat)
     {
-        return None;
+        return Ok(None);
     }
     let key_canon = key_idx.map(|k| &cand.param_canons[k]);
     let mut oracle_key_val: Option<Value> = None;
@@ -4418,53 +5911,54 @@ fn probe_linear_scalar(
             && let Some(kd) = &sc.keygen_dispatch
             && session.has_callable(kd)
         {
-            oracle_key_val = call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS);
+            oracle_key_val = match call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS) {
+                Ok(v) => Some(v),
+                Err(CallFailure::ShapeMismatch) => None,
+                Err(e) => return Err(e),
+            };
         }
         if oracle_key_val.is_none() {
-            let ks = key_canon?;
-            let kspec = scalar_spec(ks)?;
-            let km = kspec.modulus?;
-            let raw_k = 0x5A5A_5A5A_5A5A_5A5Au128 % km;
-            oracle_key_val = Some(scalar_value_for_canon(ks, raw_k)?);
+            let Some(ks) = key_canon else {
+                return Ok(None);
+            };
+            let Some(kspec) = scalar_spec(ks) else {
+                return Ok(None);
+            };
+            let Some(km) = kspec.modulus else {
+                return Ok(None);
+            };
+            let raw_k = (rng.next() as u128) % km;
+            oracle_key_val = scalar_value_for_canon(ks, raw_k);
         }
     }
 
-    let c1 = scalar_call(
-        session,
-        cand,
-        msg_idx,
-        key_idx,
-        oracle_key_val.as_ref(),
-        msg_canon,
-        pts[0],
-    )?;
-    let c2 = scalar_call(
-        session,
-        cand,
-        msg_idx,
-        key_idx,
-        oracle_key_val.as_ref(),
-        msg_canon,
-        pts[1],
-    )?;
-    let c3 = scalar_call(
-        session,
-        cand,
-        msg_idx,
-        key_idx,
-        oracle_key_val.as_ref(),
-        msg_canon,
-        pts[2],
-    )?;
-    let c4 = scalar_call(
-        session,
-        cand,
-        msg_idx,
-        key_idx,
-        oracle_key_val.as_ref(),
-        msg_canon,
-        pts[3],
-    )?;
+    let mut queries = 0u64;
+    let mut data_bytes = 0u64;
+    let mut call_oracle = |pt: u128| -> Result<Option<u128>, CallFailure> {
+        queries += 1;
+        data_bytes += 8;
+        scalar_call(
+            session,
+            cand,
+            msg_idx,
+            key_idx,
+            oracle_key_val.as_ref(),
+            msg_canon,
+            pt,
+        )
+    };
+    let Some(c1) = call_oracle(pts[0])? else {
+        return Ok(None);
+    };
+    let Some(c2) = call_oracle(pts[1])? else {
+        return Ok(None);
+    };
+    let Some(c3) = call_oracle(pts[2])? else {
+        return Ok(None);
+    };
+    let Some(c4) = call_oracle(pts[3])? else {
+        return Ok(None);
+    };
 
     // Model 1: additive shift c = p + k (mod M).
     let k_add = (c1 + modulus - (pts[0] % modulus)) % modulus;
@@ -4474,58 +5968,42 @@ fn probe_linear_scalar(
         && (pts[3] + k_add) % modulus == c4
         && c4 != pts[3]
     {
-        let mut recovered_key_call_ok = false;
-        if let (Some(ki), Some(kc), Some(kv)) = (key_idx, key_canon, oracle_key_val.as_ref()) {
-            if let Some(recovered_val) = scalar_value_for_canon(kc, k_add) {
-                if let Some(c4_rec) = scalar_call(
-                    session,
-                    cand,
-                    msg_idx,
-                    Some(ki),
-                    Some(&recovered_val),
-                    msg_canon,
-                    pts[3],
-                ) && c4_rec == c4
-                {
-                    recovered_key_call_ok = true;
-                }
-            }
-            let _ = kv;
-        }
-        return Some(build_linear_witness(
+        let recovered_val = key_canon.and_then(|kc| scalar_value_for_canon(kc, k_add));
+        let (hits, trials, fq, fb) = fresh_scalar_model_rate(
+            session,
             cand,
-            "BRK-23",
-            format!(
-                "Linear additive-shift cipher `{}`{} broken by known-plaintext key recovery: solved k = ct - pt = {} (mod {}) from known pair(s); verified on fresh plaintext pt={} -> ct={}.",
-                cand.name,
-                cand.scheme_note(),
-                k_add,
-                modulus,
-                pts[3],
-                c4
-            ),
-            format!("key={k_add}"),
-            vec![
+            msg_idx,
+            key_idx,
+            recovered_val.as_ref().or(oracle_key_val.as_ref()),
+            msg_canon,
+            rng,
+            modulus,
+            |p, c| (p + k_add) % modulus == c,
+        )?;
+        if hits == trials {
+            let mut trace = vec![
+                format!("Solve additive key model k = (ct - pt) mod {modulus} from randomized known-plaintext pair -> k={k_add}"),
+                format!("Check model on randomized pairs (pt={},{} -> ct={},{}) -> exact match", pts[1], pts[2], c2, c3),
+                format!("Re-executed {trials} fresh random plaintexts: additive model held {hits}/{trials} -> VERIFIED"),
+            ];
+            if recovered_val.is_some() {
+                trace.push("Recovered key value also reproduces ciphertext via encrypt(pt, k_hat)".to_string());
+            }
+            return Ok(Some(build_linear_witness(
+                cand,
+                "BRK-23",
                 format!(
-                    "Solve additive key model k = (ct - pt) mod {modulus} from known plaintext pair -> k={k_add}"
+                    "Linear additive-shift cipher `{}`{} broken by known-plaintext key recovery: solved k = ct - pt = {} (mod {}) from randomized pairs; re-verified on fresh random inputs ({hits}/{trials}).",
+                    cand.name, cand.scheme_note(), k_add, modulus
                 ),
-                format!(
-                    "Check model on second/third pairs (pt={},{} -> ct={},{}) -> exact match",
-                    pts[1], pts[2], c2, c3
-                ),
-                format!(
-                    "Re-execute oracle on fresh plaintext pt={} -> ct={} == (pt+k) mod {modulus} -> VERIFIED{}",
-                    pts[3],
-                    c4,
-                    if recovered_key_call_ok {
-                        "; recovered key value reproduces ciphertext via encrypt(pt, k_hat)"
-                    } else {
-                        ""
-                    }
-                ),
-            ],
-            "Replace linear key mixing (`ct = pt + k mod M`) with a PRP such as `AES128` or an AEAD.",
-        ));
+                format!("key={k_add}"),
+                trace,
+                "Replace linear key mixing (`ct = pt + k mod M`) with a PRP such as `AES128` or an AEAD.",
+                Some(hits as f64 / trials as f64),
+                Some(queries + fq),
+                Some(data_bytes + fb),
+            )));
+        }
     }
 
     // Model 2: XOR key c = p xor k.
@@ -4538,93 +6016,92 @@ fn probe_linear_scalar(
             && (p(pts[3]) ^ k_xor) == p(c4)
             && p(c4) != p(pts[3])
         {
-            let mut recovered_key_call_ok = false;
-            if let (Some(ki), Some(kc)) = (key_idx, key_canon) {
-                if let Some(recovered_val) = scalar_value_for_canon(kc, k_xor) {
-                    if let Some(c4_rec) = scalar_call(
-                        session,
-                        cand,
-                        msg_idx,
-                        Some(ki),
-                        Some(&recovered_val),
-                        msg_canon,
-                        pts[3],
-                    ) && c4_rec == c4
-                    {
-                        recovered_key_call_ok = true;
-                    }
-                }
-            }
-            let key_label = format!("0x{k_xor:x}");
-            return Some(build_linear_witness(
+            let recovered_val = key_canon.and_then(|kc| scalar_value_for_canon(kc, k_xor));
+            let (hits, trials, fq, fb) = fresh_scalar_model_rate(
+                session,
                 cand,
-                "BRK-23",
-                format!(
-                    "Linear XOR-key cipher `{}`{} broken by known-plaintext key recovery: solved k = ct xor pt = {} ({w}-bit); verified on fresh plaintext pt={} -> ct={}.",
-                    cand.name, cand.scheme_note(), key_label, pts[3], c4
-                ),
-                format!("key={key_label}"),
-                vec![
+                msg_idx,
+                key_idx,
+                recovered_val.as_ref().or(oracle_key_val.as_ref()),
+                msg_canon,
+                rng,
+                modulus,
+                |pt, c| (p(pt) ^ k_xor) == p(c),
+            )?;
+            if hits == trials {
+                let key_label = format!("0x{k_xor:x}");
+                let mut trace = vec![
+                    format!("Solve XOR key model k = ct xor pt ({w}-bit) from randomized pair -> k={key_label}"),
+                    format!("Check model on randomized pairs (pt={},{} -> ct={},{}) -> exact match", pts[1], pts[2], c2, c3),
+                    format!("Re-executed {trials} fresh random plaintexts: XOR model held {hits}/{trials} -> VERIFIED"),
+                ];
+                if recovered_val.is_some() {
+                    trace.push("Recovered key value reproduces ciphertext via encrypt(pt, k_hat)".to_string());
+                }
+                return Ok(Some(build_linear_witness(
+                    cand,
+                    "BRK-23",
                     format!(
-                        "Solve XOR key model k = ct xor pt ({w}-bit) from known plaintext pair -> k={key_label}"
+                        "Linear XOR-key cipher `{}`{} broken by known-plaintext key recovery: solved k = ct xor pt = {} ({w}-bit) from randomized pairs; re-verified on fresh random inputs ({hits}/{trials}).",
+                        cand.name, cand.scheme_note(), key_label
                     ),
-                    format!(
-                        "Check model on second/third pairs (pt={},{} -> ct={},{}) -> exact match",
-                        pts[1], pts[2], c2, c3
-                    ),
-                    format!(
-                        "Re-execute oracle on fresh plaintext pt={} -> ct={} == pt xor k -> VERIFIED{}",
-                        pts[3],
-                        c4,
-                        if recovered_key_call_ok {
-                            "; recovered key value reproduces ciphertext via encrypt(pt, k_hat)"
-                        } else {
-                            ""
-                        }
-                    ),
-                ],
-                "Replace fixed-key XOR with a PRP/stream cipher with unique nonces (e.g. `AES128` or `ChaCha20`).",
-            ));
+                    format!("key={key_label}"),
+                    trace,
+                    "Replace fixed-key XOR with a PRP/stream cipher with unique nonces (e.g. `AES128` or `ChaCha20`).",
+                    Some(hits as f64 / trials as f64),
+                    Some(queries + fq),
+                    Some(data_bytes + fb),
+                )));
+            }
         }
     }
 
-    // Model 3: affine map c = a*p + b (mod M). p1=1, p2=2, so a = c2 - c1 mod M.
+    // Model 3: affine map c = a*p + b (mod M); p2 = p1 + 1, so a = c2 - c1 mod M.
     let a = (c2 + modulus - c1) % modulus;
-    let b = (c1 + modulus - mod_mul_u128(a, pts[0], modulus)?) % modulus;
+    let b = (c1 + modulus - mod_mul_u128(a, pts[0], modulus).unwrap_or(0)) % modulus;
     if a != 1
-        && mod_mul_u128(a, pts[1], modulus).map(|v| (v + b) % modulus)? == c2
-        && mod_mul_u128(a, pts[2], modulus).map(|v| (v + b) % modulus)? == c3
-        && mod_mul_u128(a, pts[3], modulus).map(|v| (v + b) % modulus)? == c4
+        && mod_mul_u128(a, pts[1], modulus).map(|v| (v + b) % modulus) == Some(c2)
+        && mod_mul_u128(a, pts[2], modulus).map(|v| (v + b) % modulus) == Some(c3)
+        && mod_mul_u128(a, pts[3], modulus).map(|v| (v + b) % modulus) == Some(c4)
         && c4 != pts[3]
     {
-        return Some(build_linear_witness(
+        let (hits, trials, fq, fb) = fresh_scalar_model_rate(
+            session,
             cand,
-            "BRK-23",
-            format!(
-                "Affine cipher `{}`{} broken by known-plaintext model recovery: solved ct = {a}*pt + {b} (mod {modulus}); verified on fresh plaintext pt={} -> ct={}.",
-                cand.name, cand.scheme_note(), pts[3], c4
-            ),
-            format!("a={a}, b={b}"),
-            vec![
+            msg_idx,
+            key_idx,
+            oracle_key_val.as_ref(),
+            msg_canon,
+            rng,
+            modulus,
+            |p, c| mod_mul_u128(a, p, modulus).map(|v| (v + b) % modulus) == Some(c),
+        )?;
+        if hits == trials {
+            return Ok(Some(build_linear_witness(
+                cand,
+                "BRK-23",
                 format!(
-                    "Solve affine model a = (c2-c1)/(p2-p1), b = c1 - a*p1 (mod {modulus}) -> a={a}, b={b}"
+                    "Affine cipher `{}`{} broken by known-plaintext model recovery: solved ct = {a}*pt + {b} (mod {modulus}); re-verified on fresh random inputs ({hits}/{trials}).",
+                    cand.name, cand.scheme_note()
                 ),
-                format!(
-                    "Check model on third pair pt={} -> ct={} == a*pt+b mod {modulus}",
-                    pts[2], c3
-                ),
-                format!(
-                    "Re-execute oracle on fresh plaintext pt={} -> ct={} == a*pt+b mod {modulus} -> VERIFIED",
-                    pts[3], c4
-                ),
-            ],
-            "Replace affine key mixing (`ct = a*pt + b`) with a PRP such as `AES128` or an AEAD.",
-        ));
+                format!("a={a}, b={b}"),
+                vec![
+                    format!("Solve affine model a = (c2-c1)/(p2-p1), b = c1 - a*p1 (mod {modulus}) -> a={a}, b={b}"),
+                    format!("Check model on third randomized pair pt={} -> ct={} == a*pt+b mod {modulus}", pts[2], c3),
+                    format!("Re-executed {trials} fresh random plaintexts: affine model held {hits}/{trials} -> VERIFIED"),
+                ],
+                "Replace affine key mixing (`ct = a*pt + b`) with a PRP such as `AES128` or an AEAD.",
+                Some(hits as f64 / trials as f64),
+                Some(queries + fq),
+                Some(data_bytes + fb),
+            )));
+        }
     }
 
-    None
+    Ok(None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_linear_witness(
     cand: &CandidateFn<'_>,
     attack_id: &str,
@@ -4632,6 +6109,9 @@ fn build_linear_witness(
     secret: String,
     trace_steps: Vec<String>,
     repair: &str,
+    observed_advantage: Option<f64>,
+    queries: Option<u64>,
+    data_bytes: Option<u64>,
 ) -> AttackWitness {
     let repairs = vec![
         repair.to_string(),
@@ -4655,33 +6135,25 @@ fn build_linear_witness(
         reexecuted_verified: true,
         trace_steps,
         recovered_secret: Some(secret),
-        observed_advantage: Some(1.0),
+        observed_advantage,
         claimed_bound: None,
         goal: Some(AttackGoal::KeyRecovery),
         access_model: Some(AccessModel::KnownPlaintext),
-        queries: Some(2),
-        data_bytes: None,
+        queries,
+        data_bytes,
         repair_recipe: repairs,
         diagnostic: diag,
     }
-}
-
-fn byte_pattern(seed: u64, len: usize) -> Vec<u8> {
-    (0..len)
-        .map(|i| {
-            let x = splitmix64(seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            (x & 0xff) as u8
-        })
-        .collect()
 }
 
 fn probe_linear_vector_1arg(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
     msg_idx: usize,
-) -> Option<AttackWitness> {
+    rng: &mut ProbeRng,
+) -> Result<Option<AttackWitness>, CallFailure> {
     if cand.params.len() != 1 {
-        return None;
+        return Ok(None);
     }
     let msg_canon = &cand.param_canons[msg_idx];
     let is_z26_list = matches!(
@@ -4689,60 +6161,87 @@ fn probe_linear_vector_1arg(
         CanonType::Array(elem, _) if matches!(elem.as_ref(), CanonType::ZMod(ModSpec::Const(26)))
     );
     if is_z26_list {
-        // Fixed-key affine cipher over Z_26 arrays: encrypt the alphabet to recover a,b.
+        // Chosen-plaintext alphabet query is structurally required for an affine table.
         let alphabet: Vec<Value> = (0..26).map(|i| Value::Int(i)).collect();
-        let out = call_fn_with_budget(
+        let out = match call_fn_with_budget(
             session,
             &cand.dispatch_name,
             vec![Value::List(alphabet)],
             CA_EVAL_MAX_STEPS,
-        )?;
-        let c = value_to_z26_vec(&out)?;
+        ) {
+            Ok(v) => v,
+            Err(CallFailure::ShapeMismatch) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let Some(c) = value_to_z26_vec(&out) else {
+            return Ok(None);
+        };
         if c.len() != 26 {
-            return None;
+            return Ok(None);
         }
         let a = (c[1] + 26 - c[0]) % 26;
         let b = c[0] % 26;
         if a == 1 || ((a * 0 + b) % 26 != c[0]) {
-            return None; // additive shift handled by BRK-19; affine requires a != 1
+            return Ok(None); // additive shift handled by BRK-19
         }
         if !(0..26).all(|i| (a * (i as u8) + b) % 26 == c[i as usize]) {
-            return None;
+            return Ok(None);
         }
-        // Fresh plaintext verification.
-        let fresh = [7u8, 4, 11, 11, 14, 22, 14, 17, 11, 3];
-        let fresh_val = Value::List(fresh.iter().map(|&x| Value::Int(x as i128)).collect());
-        let ct_fresh = call_fn_with_budget(
-            session,
-            &cand.dispatch_name,
-            vec![fresh_val],
-            CA_EVAL_MAX_STEPS,
-        )?;
-        let ct_fresh = value_to_z26_vec(&ct_fresh)?;
-        if ct_fresh.len() != fresh.len()
-            || !fresh
-                .iter()
-                .zip(ct_fresh.iter())
-                .all(|(&p, &cc)| (a * p + b) % 26 == cc)
-            || ct_fresh == fresh
-        {
-            return None;
+        let trials = 4usize;
+        let mut successes = 0usize;
+        let mut queries = 1u64;
+        let mut data_bytes = 26u64;
+        for _ in 0..trials {
+            let len = 8 + rng.range_usize(7);
+            let fresh = rng.z26_vec(len);
+            let fresh_val = z26_list_val(&fresh);
+            queries += 1;
+            data_bytes += len as u64;
+            let ct_fresh = match call_fn_with_budget(
+                session,
+                &cand.dispatch_name,
+                vec![fresh_val],
+                CA_EVAL_MAX_STEPS,
+            ) {
+                Ok(v) => v,
+                Err(CallFailure::ShapeMismatch) => break,
+                Err(e) => return Err(e),
+            };
+            let Some(ct_fresh) = value_to_z26_vec(&ct_fresh) else {
+                break;
+            };
+            if ct_fresh.len() == fresh.len()
+                && fresh
+                    .iter()
+                    .zip(ct_fresh.iter())
+                    .all(|(&p, &cc)| (a * p + b) % 26 == cc)
+                && ct_fresh != fresh
+            {
+                successes += 1;
+            }
         }
-        return Some(build_linear_witness(
+        if successes != trials {
+            return Ok(None);
+        }
+        let adv = successes as f64 / trials as f64;
+        return Ok(Some(build_linear_witness(
             cand,
             "BRK-23",
             format!(
-                "Affine cipher `{}`{} broken by chosen/known-plaintext recovery: recovered ct = {a}*pt + {b} (mod 26) from alphabet probe; re-verified on fresh plaintext.",
+                "Affine cipher `{}`{} broken by chosen/known-plaintext recovery: recovered ct = {a}*pt + {b} (mod 26) from alphabet probe; re-verified on {successes}/{trials} random fresh plaintexts (measured advantage {adv:.2}).",
                 cand.name, cand.scheme_note()
             ),
             format!("a={a}, b={b}"),
             vec![
                 "Query encrypt on alphabet Z_26[0..26] -> solve a = c[1]-c[0], b = c[0] mod 26".to_string(),
                 format!("Model ct = {a}*pt + {b} (mod 26) matches all 26 alphabet symbols"),
-                "Re-execute fresh plaintext `HELLOWORLD` -> matches recovered affine model (!= plaintext) -> VERIFIED".to_string(),
+                format!("Re-executed {trials} random fresh plaintexts: model matched {successes}/{trials} -> VERIFIED"),
             ],
             "Replace affine/linear symbol mixing with a PRP/AEAD cipher.",
-        ));
+            Some(adv),
+            Some(queries),
+            Some(data_bytes),
+        )));
     }
 
     let is_byte_seq = match msg_canon {
@@ -4753,31 +6252,66 @@ fn probe_linear_vector_1arg(
         _ => false,
     };
     if !is_byte_seq {
-        return None;
+        return Ok(None);
     }
     let len = match msg_canon {
         CanonType::Array(_, Some(n)) if *n >= 2 => *n as usize,
         _ => 16,
     };
-    let call = |sess: &mut EvalSession, bs: &[u8]| -> Option<Vec<u8>> {
-        let out = call_fn_with_budget(
+    let call = |sess: &mut EvalSession, bs: &[u8]| -> Result<Option<Vec<u8>>, CallFailure> {
+        match call_fn_with_budget(
             sess,
             &cand.dispatch_name,
             vec![Value::Bytes(bs.to_vec())],
             CA_EVAL_MAX_STEPS,
-        )?;
-        value_to_byte_vec(&out)
+        ) {
+            Ok(out) => Ok(value_to_byte_vec(&out)),
+            Err(CallFailure::ShapeMismatch) => Ok(None),
+            Err(e) => Err(e),
+        }
     };
 
-    let pt1 = byte_pattern(0x1111_2222_3333_4444, len);
-    let pt2 = byte_pattern(0x5555_6666_7777_8888, len);
-    let pt3 = byte_pattern(0x9999_AAAA_BBBB_CCCC, len);
-    let ct1 = call(session, &pt1)?;
-    let ct2 = call(session, &pt2)?;
-    let ct3 = call(session, &pt3)?;
+    let mut queries = 0u64;
+    let mut data_bytes = 0u64;
+    let pt1 = rng.bytes(len);
+    let pt2 = rng.bytes(len);
+    let pt3 = rng.bytes(len);
+    queries += 3;
+    data_bytes += (len * 3) as u64;
+    let Some(ct1) = call(session, &pt1)? else {
+        return Ok(None);
+    };
+    let Some(ct2) = call(session, &pt2)? else {
+        return Ok(None);
+    };
+    let Some(ct3) = call(session, &pt3)? else {
+        return Ok(None);
+    };
     if ct1.len() != len || ct2.len() != len || ct3.len() != len {
-        return None;
+        return Ok(None);
     }
+
+    let measure = |model: &dyn Fn(&[u8], &[u8]) -> bool,
+                   session: &mut EvalSession,
+                   rng: &mut ProbeRng,
+                   queries: &mut u64,
+                   data_bytes: &mut u64|
+     -> Result<(usize, usize), CallFailure> {
+        let trials = 4usize;
+        let mut hits = 0usize;
+        for _ in 0..trials {
+            let pt = rng.bytes(len);
+            *queries += 1;
+            *data_bytes += len as u64;
+            let Some(ct) = call(session, &pt)? else {
+                break;
+            };
+            if ct.len() == len && ct != pt && model(&pt, &ct) {
+                hits += 1;
+            }
+        }
+        Ok((hits, trials))
+    };
 
     // Constant-byte XOR keystream.
     let kx = ct1[0] ^ pt1[0];
@@ -4787,70 +6321,80 @@ fn probe_linear_vector_1arg(
         && pt3.iter().zip(&ct3).all(|(&p, &c)| (p ^ kx) == c)
         && ct3 != pt3
     {
-        return Some(build_linear_witness(
-            cand,
-            "BRK-23",
-            format!(
-                "Fixed-key byte-XOR cipher `{}`{} broken by known-plaintext key recovery: recovered repeating key byte 0x{kx:02x}; re-verified on fresh plaintext.",
-                cand.name, cand.scheme_note()
-            ),
-            format!("key=0x{kx:02x}"),
-            vec![
-                format!("Solve constant key byte k = ct[0] xor pt[0] = 0x{kx:02x} from known plaintext"),
-                "Check k across all positions and second known pair -> exact match".to_string(),
-                "Re-execute oracle on fresh plaintext -> ct == pt xor k (!= pt) -> VERIFIED".to_string(),
-            ],
-            "Do not reuse a fixed XOR key across blocks/messages; use a PRP/AEAD with unique nonces.",
-        ));
+        let model = |p: &[u8], c: &[u8]| p.iter().zip(c).all(|(&a, &b)| (a ^ kx) == b);
+        let (hits, trials) = measure(&model, session, rng, &mut queries, &mut data_bytes)?;
+        if hits == trials {
+            let adv = hits as f64 / trials as f64;
+            return Ok(Some(build_linear_witness(
+                cand,
+                "BRK-23",
+                format!(
+                    "Fixed-key byte-XOR cipher `{}`{} broken by known-plaintext key recovery: recovered repeating key byte 0x{kx:02x}; re-verified on random fresh plaintexts ({hits}/{trials}, measured advantage {adv:.2}).",
+                    cand.name, cand.scheme_note()
+                ),
+                format!("key=0x{kx:02x}"),
+                vec![
+                    format!("Solve constant key byte k = ct[0] xor pt[0] = 0x{kx:02x} from a random known plaintext"),
+                    "Check k across all positions and random control plaintexts -> exact match".to_string(),
+                    format!("Re-executed {trials} random fresh plaintexts: XOR model held {hits}/{trials} -> VERIFIED"),
+                ],
+                "Do not reuse a fixed XOR key across blocks/messages; use a PRP/AEAD with unique nonces.",
+                Some(adv),
+                Some(queries),
+                Some(data_bytes),
+            )));
+        }
     }
 
     // Constant-byte additive shift mod 256.
     let ka = ct1[0].wrapping_sub(pt1[0]);
     if ka != 0
-        && pt1
-            .iter()
-            .zip(&ct1)
-            .all(|(&p, &c)| p.wrapping_add(ka) == c)
-        && pt2
-            .iter()
-            .zip(&ct2)
-            .all(|(&p, &c)| p.wrapping_add(ka) == c)
-        && pt3
-            .iter()
-            .zip(&ct3)
-            .all(|(&p, &c)| p.wrapping_add(ka) == c)
+        && pt1.iter().zip(&ct1).all(|(&p, &c)| p.wrapping_add(ka) == c)
+        && pt2.iter().zip(&ct2).all(|(&p, &c)| p.wrapping_add(ka) == c)
+        && pt3.iter().zip(&ct3).all(|(&p, &c)| p.wrapping_add(ka) == c)
         && ct3 != pt3
     {
-        return Some(build_linear_witness(
-            cand,
-            "BRK-23",
-            format!(
-                "Fixed-key byte additive-shift cipher `{}`{} broken by known-plaintext key recovery: recovered byte key {ka} (mod 256); re-verified on fresh plaintext.",
-                cand.name, cand.scheme_note()
-            ),
-            format!("key={ka}"),
-            vec![
-                format!("Solve constant shift k = ct[0]-pt[0] mod 256 = {ka} from known plaintext"),
-                "Check k across all positions and second known pair -> exact match".to_string(),
-                "Re-execute oracle on fresh plaintext -> ct == pt + k mod 256 (!= pt) -> VERIFIED".to_string(),
-            ],
-            "Replace bytewise additive key mixing with a PRP/AEAD cipher.",
-        ));
+        let model = |p: &[u8], c: &[u8]| p.iter().zip(c).all(|(&a, &b)| a.wrapping_add(ka) == b);
+        let (hits, trials) = measure(&model, session, rng, &mut queries, &mut data_bytes)?;
+        if hits == trials {
+            let adv = hits as f64 / trials as f64;
+            return Ok(Some(build_linear_witness(
+                cand,
+                "BRK-23",
+                format!(
+                    "Fixed-key byte additive-shift cipher `{}`{} broken by known-plaintext key recovery: recovered byte key {ka} (mod 256); re-verified on random fresh plaintexts ({hits}/{trials}, measured advantage {adv:.2}).",
+                    cand.name, cand.scheme_note()
+                ),
+                format!("key={ka}"),
+                vec![
+                    format!("Solve constant shift k = ct[0]-pt[0] mod 256 = {ka} from a random known plaintext"),
+                    "Check k across all positions and random control plaintexts -> exact match".to_string(),
+                    format!("Re-executed {trials} random fresh plaintexts: additive model held {hits}/{trials} -> VERIFIED"),
+                ],
+                "Replace bytewise additive key mixing with a PRP/AEAD cipher.",
+                Some(adv),
+                Some(queries),
+                Some(data_bytes),
+            )));
+        }
     }
-    None
+    Ok(None)
 }
 
 fn probe_structural_linear_eval(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
-) -> Option<AttackWitness> {
-    let (key_idx_opt, msg_idx) = resolve_key_msg_indices(cand)?;
+    rng: &mut ProbeRng,
+) -> Result<Option<AttackWitness>, CallFailure> {
+    let Some((key_idx_opt, msg_idx)) = resolve_key_msg_indices(cand) else {
+        return Ok(None);
+    };
     if cand.params.len() > 2 {
-        return None;
+        return Ok(None);
     }
     if cand.params.len() == 1 {
-        if let Some(w) = probe_linear_vector_1arg(session, cand, msg_idx) {
-            return Some(w);
+        if let Some(w) = probe_linear_vector_1arg(session, cand, msg_idx, rng)? {
+            return Ok(Some(w));
         }
     }
     let msg_canon = &cand.param_canons[msg_idx];
@@ -4860,17 +6404,17 @@ fn probe_structural_linear_eval(
                 && scalar_spec(&cand.param_canons[ki]).is_some()
                 && !is_bare_scalar_zmod_helper(cand, msg_idx, Some(ki))
             {
-                if let Some(w) = probe_linear_scalar(session, cand, msg_idx, Some(ki)) {
-                    return Some(w);
+                if let Some(w) = probe_linear_scalar(session, cand, msg_idx, Some(ki), rng)? {
+                    return Ok(Some(w));
                 }
             }
         } else if cand.params.len() == 1 {
-            if let Some(w) = probe_linear_scalar(session, cand, msg_idx, None) {
-                return Some(w);
+            if let Some(w) = probe_linear_scalar(session, cand, msg_idx, None, rng)? {
+                return Ok(Some(w));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 // ---- BRK-24: monoalphabetic substitution recovery ----
@@ -4888,9 +6432,7 @@ fn subst_message_value(mode: SubstMode, indices: &[u8]) -> Value {
             Value::List(indices.iter().map(|&x| Value::Int(x as i128)).collect())
         }
         SubstMode::AsciiStr => Value::Str(indices.iter().map(|&x| (b'A' + x) as char).collect()),
-        SubstMode::AsciiBytes => {
-            Value::Bytes(indices.iter().map(|&x| b'A' + x).collect())
-        }
+        SubstMode::AsciiBytes => Value::Bytes(indices.iter().map(|&x| b'A' + x).collect()),
     }
 }
 
@@ -4898,19 +6440,7 @@ fn value_to_any_z26_vec(v: &Value) -> Option<Vec<u8>> {
     value_to_z26_vec(v).or_else(|| value_to_ascii_z26_vec(v))
 }
 
-fn permutation_indices(seed: u64) -> Vec<u8> {
-    let mut v: Vec<u8> = (0..26).collect();
-    let mut st = seed;
-    for i in (1..26).rev() {
-        st = splitmix64(st ^ (i as u64));
-        let j = (st as usize) % (i + 1);
-        v.swap(i, j);
-    }
-    v
-}
-
-fn subst_key_value(key_canon: &CanonType, mode: SubstMode) -> Option<Value> {
-    let perm = permutation_indices(0x5A17_0AFE_1234_5678);
+fn subst_key_value(key_canon: &CanonType, mode: SubstMode, perm: &[u8]) -> Option<Value> {
     match key_canon {
         CanonType::Str => Some(Value::Str(
             perm.iter().map(|&x| (b'A' + x) as char).collect(),
@@ -4923,7 +6453,7 @@ fn subst_key_value(key_canon: &CanonType, mode: SubstMode) -> Option<Value> {
             | CanonType::Byte
             | CanonType::Field(_) => {
                 if matches!(elem.as_ref(), CanonType::Byte) {
-                    Some(Value::Bytes(perm))
+                    Some(Value::Bytes(perm.to_vec()))
                 } else {
                     Some(Value::List(
                         perm.iter().map(|&x| Value::Int(x as i128)).collect(),
@@ -4959,11 +6489,14 @@ fn is_affine_substitution_table(t: &[u8; 26]) -> bool {
 fn probe_substitution_eval(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
-) -> Option<AttackWitness> {
+    rng: &mut ProbeRng,
+) -> Result<Option<AttackWitness>, CallFailure> {
     if cand.params.len() == 0 || cand.params.len() > 2 {
-        return None;
+        return Ok(None);
     }
-    let (key_idx_opt, msg_idx) = resolve_key_msg_indices(cand)?;
+    let Some((key_idx_opt, msg_idx)) = resolve_key_msg_indices(cand) else {
+        return Ok(None);
+    };
     let msg_canon = &cand.param_canons[msg_idx];
 
     let modes: Vec<SubstMode> = match msg_canon {
@@ -4987,47 +6520,64 @@ fn probe_substitution_eval(
             SubstMode::AsciiStr,
             SubstMode::AsciiBytes,
         ],
-        _ => return None,
+        _ => return Ok(None),
     };
 
-    // Obtain a secret key via scheme keygen() if available (one deterministic key for all queries).
+    // Obtain a secret key via scheme keygen() if available (random per run/seed).
     let mut keygen_val: Option<Value> = None;
     if key_idx_opt.is_some()
         && let Some(sc) = &cand.scheme
         && let Some(kd) = &sc.keygen_dispatch
         && session.has_callable(kd)
     {
-        keygen_val = call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS);
+        keygen_val = match call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS) {
+            Ok(v) => Some(v),
+            Err(CallFailure::ShapeMismatch) => None,
+            Err(e) => return Err(e),
+        };
     }
     let key_canon = key_idx_opt.map(|k| &cand.param_canons[k]);
 
     for mode in modes {
-        let key_val: Option<Value> = if let Some(_k) = key_idx_opt {
+        let random_perm = rng.permutation26();
+        let key_val: Option<Value> = if key_idx_opt.is_some() {
             if let Some(kv) = &keygen_val {
                 Some(kv.clone())
             } else {
-                let kc = key_canon?;
-                Some(subst_key_value(kc, mode)?)
+                let Some(kc) = key_canon else {
+                    continue;
+                };
+                let Some(v) = subst_key_value(kc, mode, &random_perm) else {
+                    continue;
+                };
+                Some(v)
             }
         } else {
             None
         };
-        let call = |sess: &mut EvalSession, idxs: &[u8]| -> Option<Vec<u8>> {
+        let call = |sess: &mut EvalSession, idxs: &[u8]| -> Result<Option<Vec<u8>>, CallFailure> {
             let msgv = subst_message_value(mode, idxs);
-            let args = make_ordered_args(
+            let Some(args) = make_ordered_args(
                 cand.params.len(),
                 msg_idx,
                 key_idx_opt,
                 msgv,
                 key_val.clone(),
-            )?;
-            let out = call_fn_with_budget(sess, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)?;
-            value_to_any_z26_vec(&out)
+            ) else {
+                return Ok(None);
+            };
+            match call_fn_with_budget(sess, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS) {
+                Ok(v) => Ok(value_to_any_z26_vec(&v)),
+                Err(CallFailure::ShapeMismatch) => Ok(None),
+                Err(e) => Err(e),
+            }
         };
 
         // 1. Chosen-plaintext alphabet query recovers the candidate substitution table.
         let alphabet: Vec<u8> = (0..26).collect();
-        let Some(ct_alpha) = call(session, &alphabet) else {
+        let mut queries = 1u64;
+        let mut data_bytes = 26u64;
+        let Some(ct_alpha) = call(session, &alphabet)? else {
             continue;
         };
         if ct_alpha.len() != 26 {
@@ -5038,19 +6588,23 @@ fn probe_substitution_eval(
         let mut sorted = table;
         sorted.sort_unstable();
         if !(0..26).all(|i| sorted[i] == i as u8) {
-            continue; // not a bijection
+            continue;
         }
         if (0..26).all(|i| table[i] == i as u8) {
-            continue; // identity / no encryption
+            continue;
         }
-        // Exclude trivial affine maps already handled by BRK-19/BRK-23.
         if is_affine_substitution_table(&table) {
             continue;
         }
 
-        // 2. Position-independence checks: rotated alphabet and repeated alphabet.
-        let rotated: Vec<u8> = (0..26).map(|i| ((i + 7) % 26) as u8).collect();
-        let Some(ct_rot) = call(session, &rotated) else {
+        // 2. Position-independence checks with randomized rotated/repeated queries.
+        let shift = (rng.range(25) + 1) as u8;
+        let rotated: Vec<u8> = (0..26)
+            .map(|i| ((i as u8 + shift) % 26) as u8)
+            .collect();
+        queries += 1;
+        data_bytes += 26;
+        let Some(ct_rot) = call(session, &rotated)? else {
             continue;
         };
         if ct_rot.len() != 26
@@ -5061,11 +6615,14 @@ fn probe_substitution_eval(
         {
             continue;
         }
-        let repeated: Vec<u8> = (0..52).map(|i| (i % 26) as u8).collect();
-        let Some(ct_rep) = call(session, &repeated) else {
+        let repeated_len = 26 + rng.range_usize(26);
+        let repeated: Vec<u8> = (0..repeated_len).map(|i| (i % 26) as u8).collect();
+        queries += 1;
+        data_bytes += repeated_len as u64;
+        let Some(ct_rep) = call(session, &repeated)? else {
             continue;
         };
-        if ct_rep.len() != 52
+        if ct_rep.len() != repeated_len
             || !repeated
                 .iter()
                 .enumerate()
@@ -5074,33 +6631,44 @@ fn probe_substitution_eval(
             continue;
         }
 
-        // 3. Fresh-plaintext verification with recovered table and its inverse.
-        let fresh = [7u8, 4, 11, 11, 14, 22, 14, 17, 11, 3]; // HELLOWORLD
-        let Some(ct_fresh) = call(session, &fresh) else {
-            continue;
-        };
-        if ct_fresh.len() != fresh.len() || ct_fresh == fresh {
-            continue;
-        }
-        let predicted: Vec<u8> = fresh.iter().map(|&p| table[p as usize]).collect();
-        if predicted != ct_fresh {
-            continue;
-        }
+        // 3. Fresh random-plaintext verification with recovered table and its inverse.
+        let trials = 4usize;
+        let mut successes = 0usize;
         let mut inv = [0u8; 26];
         for (i, &c) in table.iter().enumerate() {
             inv[c as usize] = i as u8;
         }
-        let decrypted: Vec<u8> = ct_fresh.iter().map(|&c| inv[c as usize]).collect();
-        if decrypted != fresh {
+        for _ in 0..trials {
+            let fresh_len = 8 + rng.range_usize(9);
+            let fresh = rng.z26_vec(fresh_len);
+            queries += 1;
+            data_bytes += fresh_len as u64;
+            let Some(ct_fresh) = call(session, &fresh)? else {
+                break;
+            };
+            if ct_fresh.len() != fresh.len() || ct_fresh == fresh {
+                continue;
+            }
+            let predicted: Vec<u8> = fresh.iter().map(|&p| table[p as usize]).collect();
+            if predicted != ct_fresh {
+                continue;
+            }
+            let decrypted: Vec<u8> = ct_fresh.iter().map(|&c| inv[c as usize]).collect();
+            if decrypted == fresh {
+                successes += 1;
+            }
+        }
+        if successes != trials {
             continue;
         }
 
+        let adv = successes as f64 / trials as f64;
         let table_str: String = table
             .iter()
             .map(|&x| (b'A' + x) as char)
             .collect();
         let summary = format!(
-            "Monoalphabetic substitution cipher `{}`{} broken via chosen-plaintext table recovery: encrypting the alphabet recovered the 26-symbol permutation table `{table_str}` (26! ~= 2^88 keyspace); re-verified on fresh plaintext (decrypt(encrypt(HELLOWORLD)) == HELLOWORLD).",
+            "Monoalphabetic substitution cipher `{}`{} broken via chosen-plaintext table recovery: encrypting the alphabet recovered the 26-symbol permutation table `{table_str}` (26! ~= 2^88 keyspace); re-verified on {successes}/{trials} random fresh plaintexts (measured advantage {adv:.2}).",
             cand.name, cand.scheme_note()
         );
         let repairs = vec![
@@ -5121,7 +6689,7 @@ fn probe_substitution_eval(
             SubstMode::AsciiStr => "ASCII Str",
             SubstMode::AsciiBytes => "ASCII Bytes",
         };
-        return Some(AttackWitness {
+        return Ok(Some(AttackWitness {
             attack_id: "BRK-24".to_string(),
             attack_class: "KeyRecovery".to_string(),
             target_name: cand.name.to_string(),
@@ -5131,23 +6699,24 @@ fn probe_substitution_eval(
                 format!(
                     "Encrypt alphabet A..Z via proofoven-eval ({mode_label}) -> recovered permutation table `{table_str}`"
                 ),
-                "Confirm position-independence on rotated alphabet and repeated alphabet queries"
+                "Confirm position-independence on randomized rotated and repeated alphabet queries"
                     .to_string(),
-                "Re-execute fresh plaintext HELLOWORLD -> matches table prediction; inverse table recovers HELLOWORLD -> VERIFIED"
-                    .to_string(),
+                format!(
+                    "Re-executed {trials} random fresh plaintexts: table prediction and inverse table held {successes}/{trials} -> VERIFIED"
+                ),
             ],
             recovered_secret: Some(format!("substitution_table={table_str}")),
-            observed_advantage: Some(1.0),
+            observed_advantage: Some(adv),
             claimed_bound: None,
             goal: Some(AttackGoal::KeyRecovery),
             access_model: Some(AccessModel::ChosenPlaintext),
-            queries: Some(4),
-            data_bytes: Some((26 + 26 + 52 + fresh.len()) as u64),
+            queries: Some(queries),
+            data_bytes: Some(data_bytes),
             repair_recipe: repairs,
             diagnostic: diag,
-        });
+        }));
     }
-    None
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------------

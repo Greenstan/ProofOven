@@ -903,6 +903,7 @@ where
             let eff_target_bits = target_bits.unwrap_or(resolved.target_bits as f64);
             let bake_opts = bake::BakeOptions {
                 level: eff_level,
+                seed,
                 strict: strict || resolved.strict,
                 target_bits: eff_target_bits,
                 metric: eff_metric,

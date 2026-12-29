@@ -17,7 +17,8 @@ strict = false
 falsify_budget_secs = 15
 
 [exec]
-seed = "0x50524F4F46303031"
+# seed is opt-in per invocation via `--seed <n>` or `--seed os`; security-relevant
+# commands default to OS entropy (Spec 16 D4 / SC-06).
 device = "auto"
 threads = 0
 max_steps = 0

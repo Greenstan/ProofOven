@@ -43,13 +43,61 @@ pub use targeted::{
 
 use proofoven_ir::{OvenVerdict, TypedIr};
 
+/// Attack-probe RNG policy (Spec 16 D4).
+///
+/// By default every run draws a fresh seed from OS entropy.  Callers that need
+/// reproducibility (CLI `--seed <n>`, tests) use `AttackOptions::with_seed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttackOptions {
+    pub seed: u64,
+    /// `true` only when the seed was explicitly chosen by the caller, never for
+    /// the default OS-entropy draw.
+    pub deterministic: bool,
+}
+
+impl AttackOptions {
+    /// Draw a fresh 64-bit seed from OS entropy (default for `oven attack`/`bake`).
+    pub fn os_entropy() -> Self {
+        let opts = proofoven_eval::EvalOptions::default().with_os_entropy();
+        let seed = match opts.seed_bytes {
+            Some(bytes) => u64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]),
+            None => opts.seed,
+        };
+        Self {
+            seed,
+            deterministic: false,
+        }
+    }
+
+    /// Reproducible mode with an explicit seed (`--seed <n>` or unit tests).
+    pub fn with_seed(seed: u64) -> Self {
+        Self {
+            seed,
+            deterministic: true,
+        }
+    }
+}
+
+impl Default for AttackOptions {
+    fn default() -> Self {
+        Self::os_entropy()
+    }
+}
+
 /// Run the Phase 1 L1 falsifier, classical cryptanalysis triggers, protocol/ZKP detectors,
 /// and exact-rational finite-domain reduction falsifier over a lowered `TypedIr`.
 pub fn run_l1_falsifier(ir: &TypedIr) -> AnalysisReport {
+    run_l1_falsifier_with_options(ir, AttackOptions::default())
+}
+
+/// Run the L1 falsifier with an explicit attack-probe RNG policy.
+pub fn run_l1_falsifier_with_options(ir: &TypedIr, attack_opts: AttackOptions) -> AnalysisReport {
     let mut witnesses = Vec::new();
     let mut diagnostics = Vec::new();
 
-    let proto_res = proto_falsify::falsify_protocols(ir);
+    let proto_res = proto_falsify::falsify_protocols_with_options(ir, attack_opts);
     witnesses.extend(proto_res.witnesses);
     diagnostics.extend(proto_res.extra_diagnostics);
 
@@ -96,8 +144,15 @@ pub fn run_l1_falsifier(ir: &TypedIr) -> AnalysisReport {
     };
 
     let cipher_count = ir.bitword_items.len() + ir.alglatq_items.len();
-    let horizon = EpistemicHorizonReceipt::for_l1(
-        !witnesses.is_empty(),
+    let has_verified = witnesses.iter().any(|w| w.reexecuted_verified);
+    let has_suspected = witnesses.iter().any(|w| !w.reexecuted_verified);
+    let has_inconclusive = all_diags
+        .iter()
+        .any(|d| d.code == "W_ATTACK_INCONCLUSIVE");
+    let horizon = EpistemicHorizonReceipt::for_l1_with_status(
+        has_verified,
+        has_suspected,
+        has_inconclusive,
         ir.proto_items.len(),
         ir.theorem_items.len(),
         cipher_count,

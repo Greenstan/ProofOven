@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use crate::proto_falsify;
+use crate::AttackOptions;
 use crate::symmetric_trails::{analyze_sbox, certify_aes_4round_active_sboxes};
 use crate::witness::{
     EpistemicHorizonReceipt, ATTACK_FOUND_VERDICT_LABEL, NO_ATTACK_VERDICT_LABEL,
@@ -51,6 +52,15 @@ pub trait AttackStrategy: Send + Sync {
     fn pillar(&self) -> &str;
     fn description(&self) -> &str;
     fn run(&self, source: &SourceFile, ir: &TypedIr) -> Vec<PluginFinding>;
+    /// Seed-aware entry point used by `oven attack` for reproducible `--seed`.
+    fn run_with_attack_options(
+        &self,
+        source: &SourceFile,
+        ir: &TypedIr,
+        _opts: Option<AttackOptions>,
+    ) -> Vec<PluginFinding> {
+        self.run(source, ir)
+    }
 }
 
 /// Registry managing built-in and dynamically loaded `.oven` attack/detector strategies.
@@ -217,6 +227,19 @@ impl DetectorRegistry {
         pillar: Option<&str>,
         plugin_ids: &[String],
     ) -> PluginAuditReport {
+        self.run_filtered_many_with_options(source, ir, pillar, plugin_ids, None)
+    }
+
+    /// Seed-aware plugin audit runner: `Some(AttackOptions::with_seed(n))` makes
+    /// all static-detector re-executions reproducible under CLI `--seed`.
+    pub fn run_filtered_many_with_options(
+        &self,
+        source: &SourceFile,
+        ir: &TypedIr,
+        pillar: Option<&str>,
+        plugin_ids: &[String],
+        attack_opts: Option<AttackOptions>,
+    ) -> PluginAuditReport {
         let mut findings = Vec::new();
         let mut executed_strategies = Vec::new();
         let mut searched_attacks = Vec::new();
@@ -245,7 +268,7 @@ impl DetectorRegistry {
                 strategy.pillar(),
                 strategy.description()
             ));
-            findings.extend(strategy.run(source, ir));
+            findings.extend(strategy.run_with_attack_options(source, ir, attack_opts));
         }
 
         let has_reexecuted = findings.iter().any(|f| f.reexecuted_verified);
@@ -481,8 +504,20 @@ impl AttackStrategy for ProtocolFalsifierStrategy {
         "L1 protocol & ZKP falsifier (replay, missing zkpVfy, Frozen Heart Fiat-Shamir, nonce reuse)"
     }
 
-    fn run(&self, _source: &SourceFile, ir: &TypedIr) -> Vec<PluginFinding> {
-        let res = proto_falsify::falsify_protocols(ir);
+    fn run(&self, source: &SourceFile, ir: &TypedIr) -> Vec<PluginFinding> {
+        self.run_with_attack_options(source, ir, None)
+    }
+
+    fn run_with_attack_options(
+        &self,
+        _source: &SourceFile,
+        ir: &TypedIr,
+        attack_opts: Option<AttackOptions>,
+    ) -> Vec<PluginFinding> {
+        let res = proto_falsify::falsify_protocols_with_options(
+            ir,
+            attack_opts.unwrap_or_default(),
+        );
         res.witnesses
             .into_iter()
             .filter(|w| {
@@ -490,24 +525,36 @@ impl AttackStrategy for ProtocolFalsifierStrategy {
                     || w.attack_id.starts_with("PROTO-")
                     || w.attack_id == "NONCE-REUSE"
             })
-            .map(|w| PluginFinding {
-                strategy_id: self.id().to_string(),
-                pillar: self.pillar().to_string(),
-                code: w.diagnostic.code,
-                severity: "error".to_string(),
-                target: w.target_name,
-                message: w.summary,
-                witness: if w.trace_steps.is_empty() {
-                    w.recovered_secret
+            .map(|w| {
+                let severity = if w.reexecuted_verified {
+                    "error"
                 } else {
-                    Some(w.trace_steps.join(" | "))
-                },
-                repair_hint: if w.repair_recipe.is_empty() {
-                    None
+                    "warning"
+                };
+                let code = if w.reexecuted_verified {
+                    w.diagnostic.code.clone()
                 } else {
-                    Some(w.repair_recipe.join("; "))
-                },
-                reexecuted_verified: w.reexecuted_verified,
+                    "W_HEURISTIC_FINDING".to_string()
+                };
+                PluginFinding {
+                    strategy_id: self.id().to_string(),
+                    pillar: self.pillar().to_string(),
+                    code,
+                    severity: severity.to_string(),
+                    target: w.target_name,
+                    message: format!("[{}] {}", w.attack_id, w.summary),
+                    witness: if w.trace_steps.is_empty() {
+                        w.recovered_secret
+                    } else {
+                        Some(w.trace_steps.join(" | "))
+                    },
+                    repair_hint: if w.repair_recipe.is_empty() {
+                        None
+                    } else {
+                        Some(w.repair_recipe.join("; "))
+                    },
+                    reexecuted_verified: w.reexecuted_verified,
+                }
             })
             .collect()
     }

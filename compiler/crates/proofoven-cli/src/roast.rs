@@ -254,7 +254,7 @@ pub fn cmd_roast(
     let seed_label = if used_os_entropy {
         format!("os-entropy 256-bit (0x{used_seed:016x})")
     } else {
-        format!("0x{used_seed:016x}")
+        format!("deterministic 0x{used_seed:016x}")
     };
     let mut sections = vec![vec![
         format!(
@@ -534,7 +534,7 @@ pub fn cmd_sweep(
         cfg.crimson(&format!("✗ {} FAILED", report.failed))
     };
     let sec = vec![
-        format!("File        {}  (seed: 0x{used_seed:016x})", cfg.bold(&display)),
+        format!("File        {}  (seed: deterministic 0x{used_seed:016x})", cfg.bold(&display)),
         format!("Expression  {}", expr_str.unwrap_or("<top-level>")),
         format!("Runs        {}", report.runs),
         format!(
@@ -1580,7 +1580,7 @@ pub fn cmd_test(
         emit_io_error("test", "no `.oven` files specified", cfg);
         return 1;
     }
-    let base_opts = match build_eval_options(seed, device, &[]) {
+    let base_opts = match crate::common::build_eval_options_fixed(seed, device, &[]) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error("test", &e, cfg);
@@ -1670,6 +1670,9 @@ pub fn cmd_test(
             "ok": failed == 0,
             "passed": passed,
             "failed": failed,
+            "seed": format!("0x{:016x}", base_opts.seed),
+            "seed_source": if base_opts.seed_bytes.is_some() { "os" } else { "deterministic" },
+            "seed_notice": "test/property blocks keep a fixed deterministic seed by default; pass `--seed os` for real randomness",
             "file_errors": file_errors,
             "diagnostics": static_diags,
             "results": json_rows,
@@ -1688,6 +1691,15 @@ pub fn cmd_test(
         passed,
         failed
     )]];
+    let test_seed_label = if base_opts.seed_bytes.is_some() {
+        format!("os-entropy (0x{:016x})", base_opts.seed)
+    } else {
+        format!(
+            "deterministic 0x{:016x} (pass `--seed os` for real randomness)",
+            base_opts.seed
+        )
+    };
+    sections[0].push(format!("Seed   {test_seed_label}"));
     if !all_rows.is_empty() {
         sections.push(
             render_test_table(&all_rows, cfg)

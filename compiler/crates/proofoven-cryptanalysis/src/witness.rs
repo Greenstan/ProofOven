@@ -5,6 +5,9 @@ use std::fmt;
 
 pub const NO_ATTACK_VERDICT_LABEL: &str = "NO ATTACK FOUND WITHIN MODEL";
 pub const ATTACK_FOUND_VERDICT_LABEL: &str = "ATTACK FOUND & RE-EXECUTED WITHIN MODEL";
+pub const SUSPECTED_FINDING_VERDICT_LABEL: &str =
+    "SUSPECTED STATIC FINDING(S) (NOT RE-EXECUTED)";
+pub const INCONCLUSIVE_VERDICT_LABEL: &str = "INCONCLUSIVE (BUDGET / EVALUATOR LIMIT)";
 
 /// Cryptographic security goal broken by an attack witness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,8 +311,30 @@ impl EpistemicHorizonReceipt {
         theorem_count: usize,
         cipher_count: usize,
     ) -> Self {
-        let verdict_label = if has_witness {
+        Self::for_l1_with_status(
+            has_witness,
+            false,
+            false,
+            proto_count,
+            theorem_count,
+            cipher_count,
+        )
+    }
+
+    pub fn for_l1_with_status(
+        has_verified_witness: bool,
+        has_suspected_finding: bool,
+        has_inconclusive: bool,
+        proto_count: usize,
+        theorem_count: usize,
+        cipher_count: usize,
+    ) -> Self {
+        let verdict_label = if has_verified_witness {
             ATTACK_FOUND_VERDICT_LABEL.to_string()
+        } else if has_inconclusive {
+            INCONCLUSIVE_VERDICT_LABEL.to_string()
+        } else if has_suspected_finding {
+            SUSPECTED_FINDING_VERDICT_LABEL.to_string()
         } else {
             NO_ATTACK_VERDICT_LABEL.to_string()
         };
