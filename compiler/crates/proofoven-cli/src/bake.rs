@@ -63,7 +63,7 @@ use proofoven_lean_bridge::{
 };
 use proofoven_prover::{
     check_infoflow, lookup_std_notion, prove_ir, synthesize_simulator, CegisResult, HopStatus,
-    InfoFlowReport, ProverConfig, SecurityMetric, STD_NOTIONS_V1,
+    InfoFlowReport, ProverConfig, ProverReport, SecurityMetric, SecurityRegime, STD_NOTIONS_V1,
 };
 use proofoven_solver::{
     bitblast, solve_ac4_linear_first, solve_bv, verify_lrat, Ac4Result, BvConstraint, BvExpr,
@@ -1125,7 +1125,7 @@ fn collect_notion_claims_in_ast(
 
 /// Strictly resolve every `claim: S is N` notion and scheme name against
 /// `std.notions` / declared games and declared schemes.
-fn validate_claim_notion_resolution(ast: &SourceFile, ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
+pub(crate) fn validate_claim_notion_resolution(ast: &SourceFile, ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
     let mut locs = BTreeMap::new();
     collect_notion_claims_in_ast(&ast.items, &mut locs);
     if locs.is_empty() {
@@ -3168,6 +3168,54 @@ pub(crate) fn certify_prover_report(
     })
 }
 
+/// Apply D2/ES-10 honesty rules to theorem complexity estimates after Stage 4
+/// certification. Certified L3 theorems keep their estimates (and lose the
+/// provisional Stage-3 `inconclusive hop` condition); rejected or uncertified
+/// L3 theorems are marked conditional and never claim `∞ (IT)`.
+pub(crate) fn apply_l3_cert_conditional_estimates(
+    eff_level: Level,
+    no_lean: bool,
+    prover_report: &mut ProverReport,
+    v3_outcomes: &[V3TheoremOutcome],
+    v3_failed_theorems: &BTreeSet<String>,
+) {
+    if eff_level != Level::L3 {
+        return;
+    }
+    let certified_names: BTreeSet<String> = v3_outcomes
+        .iter()
+        .filter(|o| o.outcome.rust_accepted && o.outcome.certificate.is_some())
+        .map(|o| o.theorem_name.clone())
+        .collect();
+    for thm in &mut prover_report.theorems {
+        if certified_names.contains(&thm.theorem_name) {
+            if let Some(est) = thm.complexity.as_mut() {
+                est.conditional_on
+                    .retain(|c| !c.starts_with("inconclusive hop "));
+            }
+            continue;
+        }
+        let label = if v3_failed_theorems.contains(&thm.theorem_name) {
+            "V3 semantic certification rejected".to_string()
+        } else if no_lean {
+            "V3 semantic certification skipped (--no-lean)".to_string()
+        } else {
+            "V3 semantic certificate not verified".to_string()
+        };
+        if let Some(est) = thm.complexity.as_mut() {
+            if !est.conditional_on.iter().any(|x| x == &label) {
+                est.conditional_on.push(label);
+            }
+            if est.regime == SecurityRegime::PerfectIT {
+                est.regime = SecurityRegime::StatisticalIT;
+                est.overall_provable_bits = 0.0;
+                est.tightness_gap_bits = 0.0;
+                est.bottleneck = "Unestablished (uncertified V3 theorem)".to_string();
+            }
+        }
+    }
+}
+
 pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 {
     let start = Instant::now();
     let requested_level = match opts.level {
@@ -3771,6 +3819,15 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         }
         prover_report.verdict = combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
     }
+    // Spec 16 D2 / ES-10: a rejected or uncertified L3 theorem must not report
+    // an information-theoretic `∞ (IT)` estimate or `✓ MEETS TARGET`.
+    apply_l3_cert_conditional_estimates(
+        eff_level,
+        opts.no_lean,
+        &mut prover_report,
+        &stage4.v3_outcomes,
+        &stage4.v3_failed_theorems,
+    );
     all_diags.extend(stage4.diagnostics);
     if let Some(impact) = stage4.verdict_impact {
         final_verdict = combine_verdict(final_verdict, impact);

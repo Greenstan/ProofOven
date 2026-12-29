@@ -302,6 +302,21 @@ theorem lattice_tlp_qpt_thm
   bound: Adv(LatticeTLP)
 proof:
   Real_Ltlp ~> Ideal_Ltlp by reduce LatticeTLP using Red_Ltlp | loss: Adv(LatticeTLP)
+
+refine sis_qpt_thm:
+  params: n=256, k=6, q=8380417, beta_sis=262144
+
+refine msis_qpt_thm:
+  params: n=256, k=6, q=8380417, beta_sis=262144
+
+refine ntcf_qpt_thm:
+  params: n=256, k=3, q=3329, eta=2
+
+refine circ_lwe_qpt_thm:
+  params: n=256, k=3, q=3329, eta=2
+
+refine lattice_tlp_qpt_thm:
+  params: n=256, k=3, q=3329, eta=2
 "#;
 
     // 1. Plain `prove_ir` (cfg.quantum == false, auto-propagated from `threat: malicious (QPT)`)
@@ -447,7 +462,7 @@ refine rsw_cheat_attempt:
     let ntcf = find_thm(&rep, "ntcf_custom_preset");
     assert_eq!(ntcf.verdict, OvenVerdict::ParBaked, "{:?}", ntcf.diagnostics);
     let ntcf_est = ntcf.complexity.as_ref().unwrap();
-    assert!((ntcf_est.overall_provable_bits - 232.0).abs() <= 0.5, "{ntcf_est:?}");
+    assert!((ntcf_est.overall_provable_bits - 230.0).abs() <= 0.5, "{ntcf_est:?}");
     assert!(ntcf_est.components[0].estimator.contains("ML-KEM-1024"));
 
     let lwe = find_thm(&rep, "lwe_inline_override");
@@ -523,6 +538,14 @@ assumption SecretPRF:
     return x
 
 assumption DirectH:
+  game Real:
+    x <-$ Z_q
+    return x
+  game Ideal:
+    x <-$ Z_q
+    return x
+
+assumption Correctness:
   game Real:
     x <-$ Z_q
     return x
@@ -628,6 +651,9 @@ theorem rsw_3072_classical_ok
 proof:
   Real_RSW_C ~> Ideal_RSW_C by reduce RSW using Red_RSW_C | loss: Adv(RSW)
 
+refine x25519_mlkem_hybrid_kem:
+  params: n=256, k=3, q=3329, eta=2
+
 refine rsw_3072_classical_ok:
   target: classical 128 bits
   params: modulus = 3072
@@ -711,6 +737,7 @@ refine dir_gnfs_3072:
     RSA = GNFS(3072)
 
 refine dir_pollard_p384:
+  params: G = P384
   estimators:
     DDH(G) = PollardRho(P-384)
 

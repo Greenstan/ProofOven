@@ -49,16 +49,20 @@ pub fn bkw_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstimate 
             0.0
         };
 
-        let table_ops = ((a * b).max(2) as f64).log2();
+        // BKW stores a table of ~2^b entries, so log2(table work) is b bits
+        // (not log2(a*b)).
+        let table_ops = b as f64;
         let c = samples_needed + table_ops + sample_penalty + extra;
         // Quantum BKW: Grover speedup on hypothesis testing / matching.
         let q = (b as f64).max(0.5 * log2_inv_eps2) + table_ops + sample_penalty + extra;
 
         if c < best_c {
             best_c = c;
-            best_q = q;
             best_a = a;
             best_b = b;
+        }
+        if q < best_q {
+            best_q = q;
         }
     }
 
@@ -129,9 +133,11 @@ pub fn isd_lpn_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstim
         let est = estimate_sd(&sd_params, 128.0, metric, false);
         if est.classical_bits < best_c {
             best_c = est.classical_bits;
-            best_q = est.quantum_bits;
             best_n = n_use;
             best_w = w;
+        }
+        if est.quantum_bits < best_q {
+            best_q = est.quantum_bits;
         }
     }
 

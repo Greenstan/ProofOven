@@ -5,7 +5,7 @@
 level L3
 import std.zk.SigmaBullets
 
-module EX23_Nova_IVC_Folding(secparam lambda = 128, steps = 3):
+module EX23_Nova_IVC_Folding(secparam lambda = 128, q_H = 3):
   algebra G : PrimeOrderGroup(lambda)
 
   @latex(fig = "fig:ex23-nova-ivc", style = "cryptocode")
@@ -16,7 +16,7 @@ module EX23_Nova_IVC_Folding(secparam lambda = 128, steps = 3):
     parties: [Prover, Verifier]
     state: last_round = 0
 
-    round r in 1..=steps:
+    round r in 1..=q_H:
       Prover:
         C_W = SigmaBullets.pedersen_commit(w_step, r_w)
         C_T = SigmaBullets.pedersen_commit(t_cross, r_t)
@@ -74,14 +74,14 @@ module EX23_Nova_IVC_Folding(secparam lambda = 128, steps = 3):
     assuming DLOG(G), KnowledgeSoundness(SigmaBullets)
     threat malicious static (1-of-2, PPT)
     claim: Real_Nova_IVC ~= Ideal_IVC_Extractor
-    bound: steps * Adv(DLOG(G)) + Adv(KnowledgeSoundness(SigmaBullets))
+    bound: q_H * Adv(DLOG(G)) + Adv(KnowledgeSoundness(SigmaBullets))
   proof:
     Real_Nova_IVC
-      ~> H_PedersenBind      by reduce DLOG(G) using Red_Nova_Binding                     | loss: steps * Adv(DLOG(G))
+      ~> H_PedersenBind      by reduce DLOG(G) using Red_Nova_Binding                     | loss: q_H * Adv(DLOG(G))
       ~> Ideal_IVC_Extractor by reduce KnowledgeSoundness(SigmaBullets) using Red_Nova_IVC | loss: Adv(KnowledgeSoundness(SigmaBullets))
 
   refine nova_ivc_folding_soundness:
-    profile: delta = 3, metric = br-fixed
+    profile: delta = 3, metric = br-fixed, q_H = 1024
     target:  classical 128 bits
     params:  G = P384
 

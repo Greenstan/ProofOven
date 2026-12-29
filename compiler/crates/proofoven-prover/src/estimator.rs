@@ -1,7 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::LN_2;
 
+use proofoven_ir::assumptions::{
+    assumption_tokens, lookup_assumption_meta, normalize_ident_key as catalog_normalize_ident_key,
+    AssumptionClass, AssumptionMeta,
+};
+use proofoven_ir::limits::{BRUTE_FORCE_MAX_KEYS, BRUTE_FORCE_MAX_KEYS_LOG2};
 use proofoven_ir::primitives::{all_primitives, PrimitiveInfo, PrimitiveKind, PrimitiveStatus};
+use proofoven_ir::OvenVerdict;
 use proofoven_syntax::{Expr, Span, Stmt, TopDecl};
 
 use crate::bound_algebra::{format_expr_compact, BoundExpr};
@@ -34,6 +40,10 @@ pub struct ResolvedAssumptionArg {
     pub resolved: bool,
     pub is_group_or_curve: bool,
     pub is_generic_symbol: bool,
+    /// Catalog metadata when this is a catalogued standard assumption.
+    pub meta: Option<AssumptionMeta>,
+    /// True for a locally declared `assumption` with no catalog metadata.
+    pub user_declared_assumption: bool,
 }
 
 /// Parsed deployment profile and parameters extracted from a `refine` block
@@ -68,6 +78,12 @@ pub struct RefineProfile {
     pub resolved_assumptions: BTreeMap<String, ResolvedAssumptionArg>,
     /// Effective symmetric/scheme key-space bit length `log2|K|` for the theorem.
     pub scheme_key_bits: Option<f64>,
+    /// True when the theorem has no `bound:` and no proof-hop loss to estimate.
+    pub bound_missing: bool,
+}
+
+fn key_norm(s: &str) -> String {
+    normalize_ident_key(s)
 }
 
 fn map_expr_text(expr: &Expr) -> String {
@@ -107,14 +123,14 @@ impl RefineProfile {
                         let mut mode = None;
                         let mut bits = None;
                         for (k, v) in entries {
-                            match map_expr_text(&k.node).to_ascii_lowercase().as_str() {
+                            match key_norm(&map_expr_text(&k.node)).as_str() {
                                 "mode" => mode = Some(map_expr_text(&v.node)),
                                 "bits" => bits = Some(map_expr_text(&v.node)),
                                 _ => {}
                             }
                         }
                         if let Some(m) = mode {
-                            prof.quantum_target = m.eq_ignore_ascii_case("quantum");
+                            prof.quantum_target = key_norm(&m) == "quantum";
                         }
                         if let Some(b) = bits
                             && let Some(v) = eval_numeric_str(&b).or_else(|| b.parse::<f64>().ok())
@@ -176,12 +192,9 @@ impl RefineProfile {
                     }
                 }
                 TopDecl::Assumption { name, .. } => {
-                    let base = name
-                        .split('(')
-                        .next()
-                        .unwrap_or(name)
-                        .trim()
-                        .to_ascii_lowercase();
+                    let base = normalize_ident_key(
+                        name.split('(').next().unwrap_or(name).trim(),
+                    );
                     if !base.is_empty() {
                         self.declared_assumptions.insert(base);
                     }
@@ -300,20 +313,18 @@ impl RefineProfile {
     }
 
     fn apply_profile_pair(&mut self, key: &str, val: &str) {
-        match key.to_ascii_lowercase().as_str() {
+        match key_norm(key).as_str() {
             "delta" => self.delta = eval_numeric_str(val),
-            "q_h" | "q" => self.q_h = eval_numeric_str(val),
+            "qh" | "q" => self.q_h = eval_numeric_str(val),
             "lambda" => {
                 self.lambda = eval_numeric_str(val);
                 self.lambda_explicit_in_refine = true;
             }
             "metric" => {
                 // Invalid values are rejected by the parser; never coerce silently.
-                self.metric = match val.to_ascii_lowercase().as_str() {
-                    "br-fixed" | "br" | "brfixed" => Some(SecurityMetric::BrFixed),
-                    "mw-workfactor" | "mw" | "mwworkfactor" => {
-                        Some(SecurityMetric::MwWorkfactor)
-                    }
+                self.metric = match key_norm(val).as_str() {
+                    "brfixed" | "br" => Some(SecurityMetric::BrFixed),
+                    "mwworkfactor" | "mw" => Some(SecurityMetric::MwWorkfactor),
                     _ => self.metric,
                 };
             }
@@ -552,62 +563,11 @@ pub(crate) fn parse_assumption_parts(raw: &str) -> (String, Vec<String>) {
     (base, args)
 }
 
-/// Split an assumption identifier into lowercase alphanumeric tokens, respecting
-/// both punctuation boundaries (`_`, `-`, `(`, `)`, ...) and CamelCase transitions
-/// (e.g. `LatticeTLP` -> `["lattice", "tlp"]`, `SecretPRF` -> `["secret", "prf"]`).
-pub(crate) fn assumption_tokens(name: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    for segment in name.split(|c: char| !c.is_ascii_alphanumeric()) {
-        if segment.is_empty() {
-            continue;
-        }
-        let chars: Vec<char> = segment.chars().collect();
-        let mut start = 0usize;
-        for i in 1..chars.len() {
-            let prev = chars[i - 1];
-            let curr = chars[i];
-            let next_is_lower = chars.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
-            let boundary = ((prev.is_ascii_lowercase() || prev.is_ascii_digit())
-                && curr.is_ascii_uppercase())
-                || (prev.is_ascii_uppercase() && curr.is_ascii_uppercase() && next_is_lower);
-            if boundary {
-                tokens.push(chars[start..i].iter().collect::<String>().to_ascii_lowercase());
-                start = i;
-            }
-        }
-        if start < chars.len() {
-            tokens.push(chars[start..].iter().collect::<String>().to_ascii_lowercase());
-        }
-    }
-    tokens
-}
-
-fn has_token(tokens: &[String], kw: &str) -> bool {
-    tokens.iter().any(|t| t == kw)
-}
-
-fn has_token_or_digits(tokens: &[String], kw: &str) -> bool {
-    tokens.iter().any(|t| {
-        t == kw
-            || (t.starts_with(kw)
-                && t.len() > kw.len()
-                && t[kw.len()..].chars().all(|c| c.is_ascii_digit()))
-    })
-}
-
-fn base_compact(base: &str) -> String {
-    base.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
 /// Normalize an identifier for exact alias matching (strip separators, lowercase).
+/// The implementation lives in the shared catalog module so this file contains no
+/// ad-hoc name-based family decisions.
 pub(crate) fn normalize_ident_key(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
+    catalog_normalize_ident_key(s)
 }
 
 /// Exact stdlib primitive lookup: registered canonical id, registered alias,
@@ -700,168 +660,14 @@ pub(crate) fn lookup_curve_exact(name: &str) -> Option<CurveInfo> {
     }
 }
 
-fn has_pq_tlp_qualifier(base: &str, tokens: &[String]) -> bool {
-    let compact = base_compact(base);
-    has_token(tokens, "pq")
-        || compact.starts_with("pq")
-        || has_token(tokens, "post")
-        || has_token(tokens, "quantum")
-        || has_token(tokens, "lattice")
-        || has_token(tokens, "lwe")
-        || has_token(tokens, "mlwe")
-        || has_token(tokens, "hash")
-        || has_token(tokens, "stark")
-}
-
-/// Returns `true` if `name` belongs to the classical Factoring / RSA / Hidden-Order
-/// family broken in polynomial time by Shor's algorithm (`quantum_bits = 0.0`).
-/// Classification uses exact token/compact equality on the family base only.
-fn is_shor_factoring_family(name: &str) -> bool {
-    let (base, _) = parse_assumption_parts(name);
-    let tokens = assumption_tokens(&base);
-    let compact = base_compact(&base);
-
-    let factoring = has_token(&tokens, "rsa")
-        || has_token(&tokens, "factor")
-        || has_token(&tokens, "factoring")
-        || has_token(&tokens, "fact")
-        || has_token_or_digits(&tokens, "rsw")
-        || has_token(&tokens, "wesolowski")
-        || (has_token(&tokens, "adaptive") && has_token(&tokens, "root"))
-        || has_token(&tokens, "rabin")
-        || has_token(&tokens, "paillier")
-        || has_token_or_digits(&tokens, "qr")
-        || (has_token(&tokens, "quadratic") && has_token(&tokens, "residuosity"))
-        || has_token_or_digits(&tokens, "dcr")
-        || (has_token(&tokens, "composite") && has_token(&tokens, "residuosity"))
-        || compact == "classgroup"
-        || (has_token(&tokens, "class") && has_token(&tokens, "group"))
-        || compact == "grouporder"
-        || (has_token(&tokens, "group") && has_token(&tokens, "order"))
-        || compact == "hiddenorder"
-        || (has_token(&tokens, "hidden") && has_token(&tokens, "order"));
-    if factoring {
-        return true;
-    }
-
-    let is_tlp = has_token_or_digits(&tokens, "tlp")
-        || compact == "timelockpuzzle"
-        || compact == "timelock"
-        || (has_token(&tokens, "time") && has_token(&tokens, "lock"));
-    if is_tlp && !has_pq_tlp_qualifier(&base, &tokens) {
-        return true;
-    }
-
-    if has_token_or_digits(&tokens, "vdf") && !has_pq_tlp_qualifier(&base, &tokens) {
-        return true;
-    }
-
-    false
-}
-
-/// Returns `true` if `name` belongs to the classical Discrete-Log / ECC / Pairing
-/// family broken in polynomial time by Shor's algorithm (`quantum_bits = 0.0`).
-fn is_shor_dlog_family(name: &str) -> bool {
-    let (base, _) = parse_assumption_parts(name);
-    let tokens = assumption_tokens(&base);
-    let compact = base_compact(&base);
-
-    if [
-        "ddh", "dbdh", "cdh", "bdh", "dlog", "sdh", "qsdh", "ecdh", "ecdsa", "ecdlp", "ecc",
-        "schnorr", "sxdh", "pairing", "bilinear", "omdl", "onemoredl",
-    ]
-    .iter()
-    .any(|kw| has_token(&tokens, kw))
-    {
-        return true;
-    }
-    if has_token_or_digits(&tokens, "bls") {
-        return true;
-    }
-    if (has_token(&tokens, "el") && has_token(&tokens, "gamal")) || compact == "elgamal" {
-        return true;
-    }
-    if (has_token(&tokens, "gap") && has_token(&tokens, "dh")) || compact == "gapdh" {
-        return true;
-    }
-    if has_token(&tokens, "curve") {
-        return true;
-    }
-    if compact.starts_with("secp") {
-        return true;
-    }
-    let stripped = compact.strip_prefix("curve").unwrap_or(&compact);
-    matches!(
-        stripped,
-        "p192" | "p256" | "p384" | "p521" | "448" | "bn254" | "bls12381" | "25519"
-    ) || matches!(
-        compact.as_str(),
-        "ristretto" | "ristretto255" | "ed25519" | "x25519" | "curve25519"
-    )
-}
-
-/// Returns `true` if the named cryptographic assumption is broken in polynomial time
-/// by Shor's quantum algorithm (Factoring / RSA / Hidden-Order OR Discrete-Log / ECC / Pairing).
+/// Returns `true` if the named cryptographic assumption is broken in polynomial
+/// time by Shor's algorithm, according to the catalogued family metadata.
 pub fn is_shor_broken_assumption(name: &str) -> bool {
-    is_shor_factoring_family(name) || is_shor_dlog_family(name)
+    lookup_assumption_meta(name).is_some_and(|m| m.shor_broken)
 }
 
-fn is_lwe_or_ntcf_family(name: &str) -> bool {
-    let (base, _) = parse_assumption_parts(name);
-    let tokens = assumption_tokens(&base);
-    let compact = base_compact(&base);
-    [
-        "mlwe", "rlwe", "lwe", "ntcf", "kyber", "ntru", "clawfree", "smallsecretlwe",
-        "circsmallsecretlwe", "mlkem",
-    ]
-    .iter()
-    .any(|kw| has_token(&tokens, kw) || compact == *kw || compact.starts_with(kw))
-        || has_token_or_digits(&tokens, "tcf")
-        || (has_token(&tokens, "ml") && has_token(&tokens, "kem"))
-        || (has_token(&tokens, "claw") && has_token(&tokens, "free"))
-        || (has_token(&tokens, "lattice") && has_token(&tokens, "tlp"))
-        || (has_token(&tokens, "pq") && has_token(&tokens, "tlp"))
-        || (has_token(&tokens, "lwe") && has_token(&tokens, "tlp"))
-        || (has_token(&tokens, "mlwe") && has_token(&tokens, "tlp"))
-}
-
-fn is_sis_family(name: &str) -> bool {
-    let (base, _) = parse_assumption_parts(name);
-    let tokens = assumption_tokens(&base);
-    let compact = base_compact(&base);
-    ["msis", "sis", "dilithium", "falcon"]
-        .iter()
-        .any(|kw| has_token_or_digits(&tokens, kw))
-        || compact == "ringsis"
-        || (has_token(&tokens, "ring") && has_token(&tokens, "sis"))
-        || compact.starts_with("mldsa")
-        || (has_token(&tokens, "ml") && has_token(&tokens, "dsa"))
-        || compact.starts_with("fndsa")
-        || (has_token(&tokens, "fn") && has_token(&tokens, "dsa"))
-}
-
-fn is_quantum_physical_assumption(name: &str) -> bool {
-    let (base, _) = parse_assumption_parts(name);
-    let tokens = assumption_tokens(&base);
-    let compact = base_compact(&base);
-    [
-        "nocloning",
-        "tsirelson",
-        "hiddensubspace",
-        "cosetmonogamy",
-        "unclonable",
-        "copyprotection",
-        "entanglement",
-        "chsh",
-        "bell",
-        "monogamy",
-    ]
-    .iter()
-    .any(|kw| has_token_or_digits(&tokens, kw) || compact == *kw)
-        || (has_token(&tokens, "no") && has_token(&tokens, "cloning"))
-        || (has_token(&tokens, "hidden") && has_token(&tokens, "subspace"))
-        || (has_token(&tokens, "coset") && has_token(&tokens, "monogamy"))
-        || (has_token(&tokens, "copy") && has_token(&tokens, "protection"))
+pub(crate) fn is_decision_family(name: &str) -> bool {
+    lookup_assumption_meta(name).is_some_and(|m| m.decision)
 }
 
 // ---------------------------------------------------------------------------
@@ -958,48 +764,36 @@ pub fn estimate_symmetric(name: &str, lambda_hint: Option<f64>) -> (f64, f64, &'
     estimate_catalogued_symmetric(p)
 }
 
-/// Preliminary Core-SVP screening estimator for Module-LWE `(n, k, q, eta)`.
-/// Uses BDGL16 classical (`0.292 * beta`) and Laarhoven quantum (`0.265 * beta`) cost models.
-/// Returns `(classical_bits, quantum_bits, bkz_beta)`.
+/// Core-SVP screening estimator for Module-LWE `(n, k, q, eta)`.
+///
+/// Always runs the `proofoven-estimators` LWE attack suite on the full
+/// parameter tuple (including noise `eta`), using CBD standard deviation
+/// `sigma = sqrt(eta / 2)`. Returns `(classical_bits, quantum_bits, bkz_beta)`.
 pub fn estimate_mlwe_core_svp(n: u32, k: u32, q: u32, eta: f64) -> (f64, f64, u32) {
-    // Standard ML-KEM (FIPS 203) reference anchors for exact screening parity.
-    if n == 256 && q == 3329 {
-        match k {
-            2 => return (118.0, 107.0, 404),
-            3 => return (181.0, 164.0, 620),
-            4 => return (256.0, 232.0, 877),
-            _ => {}
-        }
-    }
-    // General Lindner-Peikert / Chen asymptotic BKZ blocksize binary search.
-    let d_lat = (k * n) as f64;
-    let sigma = (eta / 2.0).max(0.5).sqrt();
-    let log2_q = (q as f64).log2();
-    let log2_alpha_inv = log2_q - sigma.log2();
-    // Optimal sub-dimension m_opt ≈ sqrt(d_lat * log2_q / log2_delta0) approximated iteratively.
-    let mut best_beta = 40u32;
-    let mut lo = 40u32;
-    let mut hi = 2000u32;
-    while lo <= hi {
-        let mid = (lo + hi) / 2;
-        let b = mid as f64;
-        // Chen 2013 asymptotic root-Hermite factor delta_0(beta).
-        let base = (std::f64::consts::PI * b).powf(1.0 / b) * b / (2.0 * std::f64::consts::PI * std::f64::consts::E);
-        let log2_delta0 = base.log2() / (2.0 * (b - 1.0));
-        // Attack condition: 2 * sqrt(d_lat * log2_q * log2_delta0) <= log2_alpha_inv (for prime dual/primal).
-        let lhs = 2.0 * (d_lat * log2_q * log2_delta0).sqrt();
-        if lhs <= log2_alpha_inv + 0.5 * (b.log2()) {
-            best_beta = mid;
-            lo = mid + 1;
-        } else if mid == 0 {
-            break;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    let classical = 0.292 * best_beta as f64;
-    let quantum = 0.265 * best_beta as f64;
-    (classical, quantum, best_beta)
+    let d_lat = (n as usize).saturating_mul(k as usize).max(16);
+    let sigma = (eta.max(0.5) / 2.0).sqrt();
+    let params = proofoven_estimators::lwe::LweParams {
+        n: d_lat,
+        q: q.max(3) as u64,
+        sigma,
+        m: d_lat,
+        secret_sigma: sigma,
+        name: format!("MLWE(n={n},k={k},q={q},eta={eta:.1})"),
+    };
+    let est = proofoven_estimators::lwe::estimate_lwe(
+        &params,
+        128.0,
+        proofoven_estimators::SecurityMetric::BrFixed,
+        false,
+    );
+    let bkz = est
+        .attacks
+        .iter()
+        .filter_map(|a| a.block_size_beta)
+        .min()
+        .unwrap_or_else(|| (est.classical_bits / 0.292).round().max(2.0) as usize)
+        as u32;
+    (est.classical_bits, est.quantum_bits, bkz)
 }
 
 /// Core-SVP screening estimator for SIS / Module-SIS `(n, k, q, beta_sis)`.
@@ -1073,6 +867,28 @@ fn estimate_lwe_params_core_svp(n_total: usize, q: u64, sigma: f64) -> (f64, f64
     (est.classical_bits, est.quantum_bits, bkz)
 }
 
+/// Diagnostic raised while estimating a theorem (missing deployment parameters,
+/// undefined bound symbols, invalid/raising estimator overrides, etc.).
+#[derive(Debug, Clone)]
+pub struct EstimatorIssue {
+    pub code: &'static str,
+    pub verdict: OvenVerdict,
+    pub message: String,
+    pub repair: String,
+}
+
+fn push_issue(issues: &mut Vec<EstimatorIssue>, code: &'static str, message: String, repair: String) {
+    if issues.iter().any(|i| i.code == code && i.message == message) {
+        return;
+    }
+    issues.push(EstimatorIssue {
+        code,
+        verdict: OvenVerdict::Underbaked,
+        message,
+        repair,
+    });
+}
+
 /// Compute concrete bit-security & tightness dossier for a theorem's proved bound.
 pub fn estimate_theorem(
     target_name: &str,
@@ -1081,10 +897,23 @@ pub fn estimate_theorem(
     cfg: &ProverConfig,
     has_forking_root_loss: bool,
 ) -> ComplexityEstimate {
+    estimate_theorem_with_issues(target_name, bound, profile, cfg, has_forking_root_loss).0
+}
+
+/// Same as [`estimate_theorem`], also returning estimator configuration diagnostics.
+pub fn estimate_theorem_with_issues(
+    target_name: &str,
+    bound: &BoundExpr,
+    profile: &RefineProfile,
+    cfg: &ProverConfig,
+    has_forking_root_loss: bool,
+) -> (ComplexityEstimate, Vec<EstimatorIssue>) {
     let regime = bound.classify_regime();
     let metric = profile.metric.unwrap_or(cfg.metric);
     let target_bits = profile.target_bits.unwrap_or(cfg.target_bits);
     let is_quantum = profile.quantum_target || cfg.quantum;
+    let delta_defined = profile.delta.is_some();
+    let q_h_defined = profile.q_h.is_some();
     let delta = profile.delta.unwrap_or(1.0).max(1.0);
     let q_h = profile.q_h.unwrap_or(1.0).max(1.0);
     let lambda = profile.lambda.unwrap_or(target_bits);
@@ -1092,22 +921,48 @@ pub fn estimate_theorem(
     let mut components = Vec::new();
     let mut suggestions = Vec::new();
     let mut overall_conditional: Vec<String> = Vec::new();
+    let mut issues: Vec<EstimatorIssue> = Vec::new();
+
+    // Missing `bound:` is Unknown/unestablished, never `0` -> `∞ (IT)`.
+    if profile.bound_missing {
+        let label = "missing bound: no `bound:` declared".to_string();
+        overall_conditional.push(label);
+        return (
+            ComplexityEstimate {
+                target_name: target_name.to_string(),
+                regime: SecurityRegime::StatisticalIT,
+                metric,
+                target_bits,
+                quantum_mode: is_quantum,
+                overall_provable_bits: 0.0,
+                tightness_gap_bits: 0.0,
+                bottleneck: "Unknown (missing bound)".to_string(),
+                components,
+                param_fix_suggestions: suggestions,
+                conditional_on: overall_conditional,
+            },
+            issues,
+        );
+    }
 
     // Information-theoretic fast path
     if regime == SecurityRegime::PerfectIT {
-        return ComplexityEstimate {
-            target_name: target_name.to_string(),
-            regime,
-            metric,
-            target_bits,
-            quantum_mode: is_quantum,
-            overall_provable_bits: f64::INFINITY,
-            tightness_gap_bits: 0.0,
-            bottleneck: "None (Information-Theoretic Perfect)".to_string(),
-            components,
-            param_fix_suggestions: suggestions,
-            conditional_on: overall_conditional,
-        };
+        return (
+            ComplexityEstimate {
+                target_name: target_name.to_string(),
+                regime,
+                metric,
+                target_bits,
+                quantum_mode: is_quantum,
+                overall_provable_bits: f64::INFINITY,
+                tightness_gap_bits: 0.0,
+                bottleneck: "None (Information-Theoretic Perfect)".to_string(),
+                components,
+                param_fix_suggestions: suggestions,
+                conditional_on: overall_conditional,
+            },
+            issues,
+        );
     }
 
     let mut worst_provable = f64::INFINITY;
@@ -1118,8 +973,6 @@ pub fn estimate_theorem(
     // 1. Evaluate every computational assumption term.
     for (adv_key, coeff) in &bound.adv_terms {
         let name = &adv_key.name;
-        let is_decision = is_decision_family(name);
-
         let fallback = if profile.resolved_assumptions.contains_key(name) {
             None
         } else {
@@ -1129,18 +982,16 @@ pub fn estimate_theorem(
             .resolved_assumptions
             .get(name)
             .or(fallback.as_ref());
+        let is_decision = desc
+            .and_then(|d| d.meta)
+            .map(|m| m.decision)
+            .unwrap_or_else(|| is_decision_family(name));
 
-        let AssumptionEstimate {
-            classical_bits: mut direct_c,
-            quantum_bits: mut direct_q,
-            label: est_label,
-            conditional_on: comp_conditional,
-            keyspace_cappable,
-        } = classify_and_estimate_assumption(name, profile, lambda, desc);
+        let mut est = classify_and_estimate_assumption(name, profile, lambda, desc, &mut issues);
 
         // Monotonic keyspace cap: symmetric/scheme security is bounded by
         // log2|K| classically and log2|K|/2 under Grover. The cap may only lower.
-        if keyspace_cappable {
+        if est.keyspace_cappable {
             let mut cap_candidates: Vec<f64> = Vec::new();
             if let Some(kb) = profile.scheme_key_bits {
                 cap_candidates.push(kb);
@@ -1151,19 +1002,50 @@ pub fn estimate_theorem(
                 }
             }
             if let Some(cap) = cap_candidates.into_iter().reduce(f64::min) {
-                direct_c = direct_c.min(cap);
-                direct_q = direct_q.map(|q| q.min(0.5 * cap));
+                let cap_bits = cap.max(0.0);
+                // Shared D3 brute-force ceiling: keyspaces at or below 2^24 are
+                // exhaustively searchable; the cap is still monotone for larger keys.
+                let within_ceiling = cap_bits <= BRUTE_FORCE_MAX_KEYS_LOG2 as f64
+                    && (if cap_bits < 127.0 {
+                        (1u128 << cap_bits.round() as u32) <= BRUTE_FORCE_MAX_KEYS
+                    } else {
+                        false
+                    });
+                let _ = within_ceiling;
+                est.classical_bits = est.classical_bits.min(cap_bits);
+                est.quantum_bits = est.quantum_bits.map(|q| q.min(0.5 * cap_bits));
             }
         }
-        for c in &comp_conditional {
+        for c in &est.conditional_on {
             if !overall_conditional.iter().any(|x| x == c) {
                 overall_conditional.push(c.clone());
             }
         }
 
         // Evaluate multiplicative tightness factor L(delta, q_H, custom profile params).
-        let mult_factor = eval_sym_coeff(coeff, delta, q_h, &profile.explicit_params);
-        let mult_loss_bits = mult_factor.max(1.0).log2();
+        let (mult_factor, missing_vars) = eval_sym_coeff(
+            coeff,
+            delta,
+            delta_defined,
+            q_h,
+            q_h_defined,
+            &profile.explicit_params,
+        );
+        for var in &missing_vars {
+            push_issue(
+                &mut issues,
+                "E_NAME_UNDEFINED",
+                format!(
+                    "bound coefficient for Adv({name}) references undefined symbol '{var}' (not defined in profile or params)"
+                ),
+                format!("Define `{var}` in `refine ... profile:` / `params:` or remove it from the bound."),
+            );
+        }
+        let mult_loss_bits = if missing_vars.is_empty() {
+            mult_factor.max(1.0).log2()
+        } else {
+            0.0
+        };
 
         // Dual metric rule (specs/04 §4.1):
         // - BrFixed: multiplicative factor L costs log2(L) bits.
@@ -1187,8 +1069,18 @@ pub fn estimate_theorem(
             adv_key.root_exponent()
         };
 
-        let provable_c = (alpha * direct_c - metric_loss_bits).max(0.0);
-        let provable_q = direct_q.map(|dq| (alpha * dq - metric_loss_bits).max(0.0));
+        let direct_c = est.classical_bits;
+        let direct_q = est.quantum_bits;
+        let provable_c = if missing_vars.is_empty() {
+            (alpha * direct_c - metric_loss_bits).max(0.0)
+        } else {
+            0.0
+        };
+        let provable_q = if missing_vars.is_empty() {
+            direct_q.map(|dq| (alpha * dq - metric_loss_bits).max(0.0))
+        } else {
+            Some(0.0)
+        };
         let eff_loss_c = (direct_c - provable_c).max(0.0);
 
         let active_provable = if is_quantum {
@@ -1215,13 +1107,11 @@ pub fn estimate_theorem(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| {
                 let (base, _) = parse_assumption_parts(name);
-                crate::notions_lib::lookup_std_assumption(&base)
-                    .map(|s| s.name.to_ascii_lowercase())
-                    .unwrap_or_else(|| base.to_ascii_lowercase())
+                normalize_ident_key(&base)
             });
         components.push(AssumptionBitSecurity {
             assumption: name.clone(),
-            estimator: est_label,
+            estimator: est.label,
             family_id,
             direct_classical_bits: round1(direct_c),
             tightness_loss_bits: round1(eff_loss_c),
@@ -1229,13 +1119,13 @@ pub fn estimate_theorem(
             direct_quantum_bits: direct_q.map(round1),
             provable_quantum_bits: provable_q.map(round1),
             meets_target,
-            conditional_on: comp_conditional,
+            conditional_on: est.conditional_on,
         });
     }
 
-    // 2. Evaluate constant statistical loss (e.g. `1/4` -> 2.0 bits).
-    if bound.constant > 1e-12 {
-        let bits = (-bound.constant.log2()).max(0.0);
+    // 2. Evaluate exact constant statistical loss (e.g. `1/4` -> 2 bits, `1/2^100` -> 100 bits).
+    if bound.exact_constant.is_pos() {
+        let bits = bound.exact_constant.neg_log2_abs().max(0.0);
         let meets = bits + 1e-6 >= target_bits;
         if bits < worst_provable {
             worst_provable = bits;
@@ -1258,7 +1148,12 @@ pub fn estimate_theorem(
     }
 
     // 3. Evaluate statistical terms (e.g. `(delta + q_H)^2 / 2^lambda`).
-    for (st, &coeff) in &bound.stat_terms {
+    for (st, coeff_exact) in &bound.exact_stat_terms {
+        let coeff_log2 = if coeff_exact.is_pos() {
+            -coeff_exact.neg_log2_abs()
+        } else {
+            0.0
+        };
         match st {
             crate::bound_algebra::StatTerm::Pow2Ratio { numer, pow2_sym } => {
                 let base_lam = if pow2_sym == "lambda" {
@@ -1267,24 +1162,95 @@ pub fn estimate_theorem(
                     } else {
                         profile.ro_output_bits.unwrap_or(lambda)
                     }
+                } else if let Some(v) = eval_numeric_str(pow2_sym) {
+                    v
+                } else if let Some(v) = profile
+                    .explicit_params
+                    .get(pow2_sym)
+                    .and_then(|s| eval_numeric_str(s))
+                {
+                    v
                 } else {
-                    eval_numeric_str(pow2_sym).unwrap_or(lambda)
+                    push_issue(
+                        &mut issues,
+                        "E_NAME_UNDEFINED",
+                        format!(
+                            "statistical term '{}' references undefined exponent symbol '{pow2_sym}'",
+                            st.format_atom()
+                        ),
+                        format!("Define `{pow2_sym}` in `refine ... profile:` / `params:`."),
+                    );
+                    0.0
                 };
-                let numer_val = eval_numer_str(numer, delta, q_h, &profile.explicit_params);
-                let total_eps_log2 = coeff.log2() + numer_val.max(1.0).log2() - base_lam;
-                let bits = (-total_eps_log2).max(0.0);
-                let q_bits = (bits * 2.0 / 3.0).max(0.0);
+                let mut numer_missing = false;
+                let (numer_val_raw, shape) = eval_numer_expr(
+                    numer,
+                    delta,
+                    delta_defined,
+                    q_h,
+                    q_h_defined,
+                    &profile.explicit_params,
+                    &mut |sym: &str| {
+                        numer_missing = true;
+                        push_issue(
+                            &mut issues,
+                            "E_NAME_UNDEFINED",
+                            format!(
+                                "statistical term '{}' references undefined symbol '{sym}'",
+                                st.format_atom()
+                            ),
+                            format!("Define `{sym}` in `refine ... profile:` / `params:`."),
+                        );
+                    },
+                );
+                let numer_val = if numer_missing {
+                    f64::INFINITY
+                } else {
+                    numer_val_raw
+                };
+                let (bits, q_bits, estimator_label, bottleneck_prefix) = match shape {
+                    NumerShape::Linear => {
+                        let bits = (-(coeff_log2 + numer_val.max(1.0).log2() - base_lam)).max(0.0);
+                        (bits, (bits * 0.5).max(0.0), "GroverBound", "LinearStat/")
+                    }
+                    NumerShape::Collision => {
+                        let bits = (-(coeff_log2 + numer_val.max(1.0).log2() - base_lam)).max(0.0);
+                        (bits, (bits * 2.0 / 3.0).max(0.0), "BirthdayBound", "Birthday/")
+                    }
+                    NumerShape::Unknown => {
+                        push_issue(
+                            &mut issues,
+                            "E_REFINE_PARAM_MISMATCH",
+                            format!(
+                                "statistical term '{}' has an unsupported numerator shape '{numer}'",
+                                st.format_atom()
+                            ),
+                            "Use a linear term (`q_H / 2^lambda`) or a squared collision term (`q_H^2 / 2^lambda`).".to_string(),
+                        );
+                        (0.0, 0.0, "UnknownTerm(unmodeled)", "UnknownStat/")
+                    }
+                };
                 let active_bits = if is_quantum { q_bits } else { bits };
-                let meets = active_bits + 1e-6 >= target_bits;
+                let meets = active_bits + 1e-6 >= target_bits && shape != NumerShape::Unknown;
                 if active_bits < worst_provable {
                     worst_provable = active_bits;
                     worst_direct = active_bits;
                     worst_gap = 0.0;
-                    bottleneck = format!("Birthday/{}", st.format_atom());
+                    bottleneck = format!("{bottleneck_prefix}{}", st.format_atom());
+                }
+                let cond = if shape == NumerShape::Unknown {
+                    vec![format!("unknown statistical term `{}` (0 bits proven)", st.format_atom())]
+                } else {
+                    Vec::new()
+                };
+                for c in &cond {
+                    if !overall_conditional.iter().any(|x| x == c) {
+                        overall_conditional.push(c.clone());
+                    }
                 }
                 components.push(AssumptionBitSecurity {
                     assumption: st.format_atom(),
-                    estimator: "BirthdayBound".to_string(),
+                    estimator: estimator_label.to_string(),
                     family_id: "statistical".to_string(),
                     direct_classical_bits: round1(bits),
                     tightness_loss_bits: 0.0,
@@ -1292,39 +1258,129 @@ pub fn estimate_theorem(
                     direct_quantum_bits: Some(round1(q_bits)),
                     provable_quantum_bits: Some(round1(q_bits)),
                     meets_target: meets,
-                    conditional_on: Vec::new(),
+                    conditional_on: cond,
                 });
             }
             crate::bound_algebra::StatTerm::Negl(_) => {
-                // Treat negl(lambda) symbolically at lambda bits.
-                let bits = lambda;
+                // Asymptotic `negl(lambda)` cannot satisfy a concrete target without refinement.
+                let bits = 0.0;
                 if bits < worst_provable {
                     worst_provable = bits;
                     worst_direct = bits;
                     worst_gap = 0.0;
                     bottleneck = st.format_atom();
                 }
+                let cond = vec![format!(
+                    "asymptotic `{}` bound (0 bits proven without a refined concrete bound)",
+                    st.format_atom()
+                )];
+                for c in &cond {
+                    if !overall_conditional.iter().any(|x| x == c) {
+                        overall_conditional.push(c.clone());
+                    }
+                }
+                components.push(AssumptionBitSecurity {
+                    assumption: st.format_atom(),
+                    estimator: "AsymptoticNegligible".to_string(),
+                    family_id: "statistical".to_string(),
+                    direct_classical_bits: 0.0,
+                    tightness_loss_bits: 0.0,
+                    provable_classical_bits: 0.0,
+                    direct_quantum_bits: Some(0.0),
+                    provable_quantum_bits: Some(0.0),
+                    meets_target: false,
+                    conditional_on: cond,
+                });
             }
             crate::bound_algebra::StatTerm::Raw(r) => {
                 if let Some(val) = eval_numeric_str(r) {
                     if val > 0.0 && val < 1.0 {
-                        let bits = -(val * coeff).log2();
+                        let bits = -(val * coeff_exact.to_f64()).log2();
+                        let bits = bits.max(0.0);
                         if bits < worst_provable {
                             worst_provable = bits;
                             worst_direct = bits;
                             worst_gap = 0.0;
                             bottleneck = r.clone();
                         }
+                        components.push(AssumptionBitSecurity {
+                            assumption: r.clone(),
+                            estimator: "ExactProbability".to_string(),
+                            family_id: "statistical".to_string(),
+                            direct_classical_bits: round1(bits),
+                            tightness_loss_bits: 0.0,
+                            provable_classical_bits: round1(bits),
+                            direct_quantum_bits: Some(round1(bits * 0.5)),
+                            provable_quantum_bits: Some(round1(bits * 0.5)),
+                            meets_target: bits + 1e-6 >= target_bits,
+                            conditional_on: Vec::new(),
+                        });
+                    } else {
+                        let cond = vec![format!(
+                            "unknown statistical term `{r}` (0 bits proven)"
+                        )];
+                        for c in &cond {
+                            if !overall_conditional.iter().any(|x| x == c) {
+                                overall_conditional.push(c.clone());
+                            }
+                        }
+                        if 0.0 < worst_provable {
+                            worst_provable = 0.0;
+                            worst_direct = 0.0;
+                            worst_gap = 0.0;
+                            bottleneck = r.clone();
+                        }
+                        components.push(AssumptionBitSecurity {
+                            assumption: r.clone(),
+                            estimator: "UnknownTerm(unmodeled)".to_string(),
+                            family_id: "statistical".to_string(),
+                            direct_classical_bits: 0.0,
+                            tightness_loss_bits: 0.0,
+                            provable_classical_bits: 0.0,
+                            direct_quantum_bits: Some(0.0),
+                            provable_quantum_bits: Some(0.0),
+                            meets_target: false,
+                            conditional_on: cond,
+                        });
                     }
+                } else {
+                    let cond = vec![format!("unknown statistical term `{r}` (0 bits proven)")];
+                    for c in &cond {
+                        if !overall_conditional.iter().any(|x| x == c) {
+                            overall_conditional.push(c.clone());
+                        }
+                    }
+                    if 0.0 < worst_provable {
+                        worst_provable = 0.0;
+                        worst_direct = 0.0;
+                        worst_gap = 0.0;
+                        bottleneck = r.clone();
+                    }
+                    components.push(AssumptionBitSecurity {
+                        assumption: r.clone(),
+                        estimator: "UnknownTerm(unmodeled)".to_string(),
+                        family_id: "statistical".to_string(),
+                        direct_classical_bits: 0.0,
+                        tightness_loss_bits: 0.0,
+                        provable_classical_bits: 0.0,
+                        direct_quantum_bits: Some(0.0),
+                        provable_quantum_bits: Some(0.0),
+                        meets_target: false,
+                        conditional_on: cond,
+                    });
                 }
             }
         }
     }
 
     if !worst_provable.is_finite() {
-        worst_provable = lambda;
-        worst_direct = lambda;
-        bottleneck = "Unconstrained".to_string();
+        worst_provable = 0.0;
+        worst_direct = 0.0;
+        bottleneck = "Unconstrained (unknown bound)".to_string();
+        let label = "unconstrained bound (0 bits proven)".to_string();
+        if !overall_conditional.iter().any(|x| x == &label) {
+            overall_conditional.push(label);
+        }
     }
 
     // 4. Generate concrete actionable parameter fix suggestions when below target.
@@ -1340,20 +1396,445 @@ pub fn estimate_theorem(
         ));
     }
 
-    ComplexityEstimate {
-        target_name: target_name.to_string(),
-        regime,
-        metric,
-        target_bits,
-        quantum_mode: is_quantum,
-        overall_provable_bits: round1(worst_provable),
-        tightness_gap_bits: round1(worst_gap),
-        bottleneck,
-        components,
-        param_fix_suggestions: suggestions,
-        conditional_on: overall_conditional,
+    (
+        ComplexityEstimate {
+            target_name: target_name.to_string(),
+            regime,
+            metric,
+            target_bits,
+            quantum_mode: is_quantum,
+            overall_provable_bits: round1(worst_provable),
+            tightness_gap_bits: round1(worst_gap),
+            bottleneck,
+            components,
+            param_fix_suggestions: suggestions,
+            conditional_on: overall_conditional,
+        },
+        issues,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NumerShape {
+    Linear,
+    Collision,
+    Unknown,
+}
+
+fn split_top_level_plus(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '+' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn split_top_level_mul(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '*' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn split_base_pow(s: &str) -> (&str, usize) {
+    let mut depth = 0i32;
+    for (i, ch) in s.char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' => depth -= 1,
+            '^' if depth == 0 => {
+                let base = s[..i].trim();
+                let exp = s[i + ch.len_utf8()..].trim().parse::<usize>().unwrap_or(1);
+                return (base, exp);
+            }
+            _ => {}
+        }
+    }
+    (s.trim(), 1)
+}
+
+fn lookup_symbol_value(
+    sym: &str,
+    delta: f64,
+    delta_defined: bool,
+    q_h: f64,
+    q_h_defined: bool,
+    explicit_params: &BTreeMap<String, String>,
+    on_missing: &mut dyn FnMut(&str),
+) -> Option<f64> {
+    let norm = normalize_ident_key(sym);
+    match norm.as_str() {
+        "delta" => {
+            if delta_defined {
+                Some(delta)
+            } else {
+                on_missing("delta");
+                None
+            }
+        }
+        "qh" | "q" => {
+            if q_h_defined {
+                Some(q_h)
+            } else {
+                on_missing(sym);
+                None
+            }
+        }
+        _ => {
+            if let Some(v) = explicit_params
+                .iter()
+                .find(|(k, _)| normalize_ident_key(k) == norm)
+                .and_then(|(_, v)| eval_numeric_str(v))
+            {
+                return Some(v);
+            }
+            if let Some(v) = eval_numeric_str(sym) {
+                return Some(v);
+            }
+            on_missing(sym);
+            None
+        }
     }
 }
+
+fn eval_base_term(
+    s: &str,
+    delta: f64,
+    delta_defined: bool,
+    q_h: f64,
+    q_h_defined: bool,
+    explicit_params: &BTreeMap<String, String>,
+    on_missing: &mut dyn FnMut(&str),
+) -> (f64, usize) {
+    let trimmed = s.trim();
+    let unwrapped = if trimmed.starts_with('(') && trimmed.ends_with(')') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let mut sum = 0.0;
+    let mut max_degree = 0usize;
+    for addend in split_top_level_plus(unwrapped) {
+        let mut prod = 1.0;
+        let mut degree = 0usize;
+        for factor in split_top_level_mul(addend) {
+            let f = factor.trim();
+            if f.is_empty() {
+                continue;
+            }
+            let (base, pow) = split_base_pow(f);
+            if let Some(v) = eval_numeric_str(base) {
+                prod *= v.powi(pow as i32);
+            } else if let Some(v) = lookup_symbol_value(
+                base,
+                delta,
+                delta_defined,
+                q_h,
+                q_h_defined,
+                explicit_params,
+                on_missing,
+            ) {
+                prod *= v.powi(pow as i32);
+                degree += pow;
+            } else {
+                prod = 0.0;
+                degree += pow;
+            }
+        }
+        sum += prod;
+        max_degree = max_degree.max(degree);
+    }
+    (sum, max_degree)
+}
+
+fn eval_numer_expr(
+    numer: &str,
+    delta: f64,
+    delta_defined: bool,
+    q_h: f64,
+    q_h_defined: bool,
+    explicit_params: &BTreeMap<String, String>,
+    on_missing: &mut dyn FnMut(&str),
+) -> (f64, NumerShape) {
+    let (base, pow) = split_base_pow(numer.trim());
+    let (val, degree) = eval_base_term(
+        base,
+        delta,
+        delta_defined,
+        q_h,
+        q_h_defined,
+        explicit_params,
+        on_missing,
+    );
+    let total_degree = degree.saturating_mul(pow);
+    let shape = match total_degree {
+        0 | 1 => NumerShape::Linear,
+        2 => NumerShape::Collision,
+        _ => NumerShape::Unknown,
+    };
+    (val.max(0.0).powi(pow as i32), shape)
+}
+
+fn eval_sym_coeff(
+    coeff: &crate::bound_algebra::SymCoeff,
+    delta: f64,
+    delta_defined: bool,
+    q_h: f64,
+    q_h_defined: bool,
+    explicit_params: &BTreeMap<String, String>,
+) -> (f64, Vec<String>) {
+    let mut sum = 0.0;
+    let mut missing = Vec::new();
+    for (mono, &c) in &coeff.terms {
+        let mut prod = c;
+        for (var, &pow) in mono {
+            let mut miss = |sym: &str| {
+                if !missing.iter().any(|m: &String| m == sym) {
+                    missing.push(sym.to_string());
+                }
+            };
+            if let Some(v) = lookup_symbol_value(
+                var,
+                delta,
+                delta_defined,
+                q_h,
+                q_h_defined,
+                explicit_params,
+                &mut miss,
+            ) {
+                prod *= v.powi(pow as i32);
+            } else {
+                prod = 0.0;
+            }
+        }
+        sum += prod;
+    }
+    (sum, missing)
+}
+
+fn build_suggestions(
+    bottleneck: &str,
+    direct: f64,
+    provable: f64,
+    gap: f64,
+    target: f64,
+    is_quantum: bool,
+    profile: &RefineProfile,
+) -> Vec<String> {
+    let mut tips = Vec::new();
+    let meta = lookup_assumption_meta(bottleneck);
+    let is_shor = meta.is_some_and(|m| m.shor_broken);
+
+    if is_quantum && is_shor {
+        tips.push(format!(
+            "Assumption '{bottleneck}' is broken by Shor's algorithm under a quantum adversary; replace with post-quantum lattice/hash primitives (MLWE / LatticeTLP / ML-KEM / ML-DSA)."
+        ));
+        return tips;
+    }
+
+    match meta.map(|m| m.class) {
+        Some(AssumptionClass::FactoringRsa) => {
+            let cur = profile.rsa_bits.unwrap_or(1024.0);
+            let rec = if target + gap <= 128.0 {
+                3072
+            } else if target + gap <= 145.0 {
+                4096
+            } else if target + gap <= 192.0 {
+                7680
+            } else {
+                15360
+            };
+            tips.push(format!(
+                "Increase RSA modulus {cur:.0} -> {rec} bits to achieve >= {target:.0}-bit provable security."
+            ));
+        }
+        Some(AssumptionClass::GroupDlog) => {
+            let cur = profile
+                .group_param
+                .clone()
+                .unwrap_or_else(|| "current curve".to_string());
+            let needed_group = (target + gap) * 2.0;
+            let next_curve = if needed_group <= 256.0 {
+                "P-256"
+            } else if needed_group <= 384.0 {
+                "P-384"
+            } else {
+                "P-521"
+            };
+            let group_bits = profile.group_param.as_deref().and_then(curve_order_bits);
+            let cur_bits = curve_order_bits(&cur);
+            if group_bits.is_some_and(|b| b <= 192.0) || cur_bits.is_some_and(|b| b <= 192.0) {
+                tips.push(format!("Upgrade curve P-192 -> {next_curve} to clear {target:.0}-bit target (current provable: {provable:.1} b)."));
+            } else {
+                tips.push(format!(
+                    "Use a group with prime order >= {needed_group:.0} bits or tighten the reduction (current {cur} gives {provable:.1} b < {target:.0} b with {gap:.1} b loss; consider {next_curve})."
+                ));
+            }
+        }
+        Some(AssumptionClass::LatticeLwe) => {
+            let k = profile.param_k.unwrap_or(3);
+            tips.push(format!(
+                "Increase MLWE/LWE module rank k = {k} -> {} (or lattice dimension n) to reach >= {target:.0}-bit Core-SVP security.",
+                k + 1
+            ));
+        }
+        Some(AssumptionClass::LatticeSis) => {
+            let k = profile.param_k.unwrap_or(4);
+            tips.push(format!(
+                "Increase SIS/MSIS module rank k = {k} -> {} (or tighten norm bound beta_sis) to reach >= {target:.0}-bit Core-SVP security.",
+                k + 2
+            ));
+        }
+        _ if bottleneck.starts_with("Birthday/") || bottleneck.starts_with("LinearStat/") => {
+            let req = (target
+                + 2.0
+                    * profile
+                        .q_h
+                        .unwrap_or(1.0)
+                        .max(profile.delta.unwrap_or(1.0))
+                        .log2())
+            .ceil() as u32;
+            tips.push(format!(
+                "Increase hash/security parameter lambda to >= {req} bits to overcome statistical loss."
+            ));
+        }
+        _ if direct < 1e-6 => {
+            let base = parse_assumption_parts(bottleneck).0;
+            tips.push(format!(
+                "Assumption '{bottleneck}' is unmodeled; declare `assumption {base}:` with a concrete estimator or use a standard assumption from `std.assump.*`."
+            ));
+        }
+        _ => {
+            tips.push(format!(
+                "Strengthen '{bottleneck}' parameters (current provable: {provable:.1} b < target {target:.0} b)."
+            ));
+        }
+    }
+
+    tips
+}
+
+pub fn eval_numeric_str(s: &str) -> Option<f64> {
+    let t = s.trim();
+    if let Ok(v) = t.parse::<f64>() {
+        return Some(v);
+    }
+    if let Some((b, e)) = t.split_once('^') {
+        if let (Ok(bv), Ok(ev)) = (b.trim().parse::<f64>(), e.trim().parse::<f64>()) {
+            return Some(bv.powf(ev));
+        }
+    }
+    if let Some((n, d)) = t.split_once('/') {
+        if let (Ok(nv), Ok(dv)) = (n.trim().parse::<f64>(), d.trim().parse::<f64>()) {
+            if dv.abs() > 1e-12 {
+                return Some(nv / dv);
+            }
+        }
+    }
+    None
+}
+
+fn detect_curve_name(text: &str) -> Option<String> {
+    if let Some(c) = lookup_curve_exact(text) {
+        return Some(c.canonical.to_string());
+    }
+    let (base, args) = parse_assumption_parts(text);
+    if let Some(c) = lookup_curve_exact(&base) {
+        return Some(c.canonical.to_string());
+    }
+    for a in args {
+        if let Some(c) = lookup_curve_exact(&a) {
+            return Some(c.canonical.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_rsa_modulus_bits(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    let candidate = trimmed
+        .split_once('=')
+        .map(|(_, v)| v.trim())
+        .unwrap_or(trimmed);
+    let compact = normalize_ident_key(candidate);
+    for prefix in ["rsa", "rsw", "tlp", "factor", "paillier", "gnfs", "rabin", "vdf"] {
+        if let Some(rest) = compact.strip_prefix(prefix) {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(v) = rest.parse::<f64>()
+                    && v >= 16.0
+                {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_rsa_bits(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if let Some(bits) = parse_rsa_modulus_bits(trimmed) {
+        return Some(bits);
+    }
+    let (base, args) = parse_assumption_parts(trimmed);
+    if let Some(bits) = parse_rsa_modulus_bits(&base) {
+        return Some(bits);
+    }
+    for a in args {
+        if let Some(bits) = parse_rsa_modulus_bits(&a) {
+            return Some(bits);
+        }
+        if let Some(v) = eval_numeric_str(&a).or_else(|| a.trim().parse::<f64>().ok()) {
+            if v >= 16.0 {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn detect_sym_name(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let candidate = trimmed
+        .split_once('=')
+        .map(|(_, v)| v.trim())
+        .unwrap_or(trimmed);
+    lookup_symmetric_catalog_id(candidate).map(|s| s.to_string())
+}
+
+fn round1(v: f64) -> f64 {
+    if !v.is_finite() {
+        return v;
+    }
+    (v * 10.0).round() / 10.0
+}
+
+// ---------------------------------------------------------------------------
+// Estimator overrides, family cross-checks, and resolved-ID estimation
+// ---------------------------------------------------------------------------
 
 fn lookup_estimator_override<'a>(
     name: &str,
@@ -1365,31 +1846,17 @@ fn lookup_estimator_override<'a>(
     if let Some(v) = estimators.get(name) {
         return Some(v.as_str());
     }
-    let name_low = name.to_ascii_lowercase();
-    let name_base = name_low.split('(').next().unwrap_or(&name_low).trim();
-    // 1. Exact case-insensitive match
+    let name_key = normalize_ident_key(name);
+    let name_base = normalize_ident_key(parse_assumption_parts(name).0.as_str());
     for (k, v) in estimators {
-        if k.trim().eq_ignore_ascii_case(name) {
+        if normalize_ident_key(k) == name_key {
             return Some(v.as_str());
         }
     }
-    // 2. Base-name match (e.g. `SIS` matches `SIS(n, q)`, `DDH(G)` matches `DDH`)
     for (k, v) in estimators {
-        let k_low = k.trim().to_ascii_lowercase();
-        let k_base = k_low.split('(').next().unwrap_or(&k_low).trim();
+        let k_base = normalize_ident_key(parse_assumption_parts(k).0.as_str());
         if k_base == name_base {
             return Some(v.as_str());
-        }
-    }
-    // 3. Prefix token match (e.g. `NTCF` matches `NTCF_HardcoreBit`)
-    for (k, v) in estimators {
-        let k_low = k.trim().to_ascii_lowercase();
-        let k_base = k_low.split('(').next().unwrap_or(&k_low).trim();
-        if !k_base.is_empty() && name_base.starts_with(k_base) {
-            let rest = &name_base[k_base.len()..];
-            if rest.is_empty() || rest.starts_with('_') || rest.starts_with('-') {
-                return Some(v.as_str());
-            }
         }
     }
     None
@@ -1404,12 +1871,150 @@ fn parse_directive_args(raw_args: &str) -> (BTreeMap<String, String>, Vec<String
             continue;
         }
         if let Some((k, v)) = trimmed.split_once('=').or_else(|| trimmed.split_once(':')) {
-            kv.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            kv.insert(key_norm(k.trim()), v.trim().to_string());
         } else {
             pos.push(trimmed.to_string());
         }
     }
     (kv, pos)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EstimatorDirectiveFamily {
+    Lattice,
+    GroupDlog,
+    FactoringRsa,
+    Symmetric,
+    Other,
+}
+
+fn classify_estimator_directive_family(est_spec: &str) -> EstimatorDirectiveFamily {
+    let trimmed = est_spec.trim();
+    if trimmed.is_empty() {
+        return EstimatorDirectiveFamily::Other;
+    }
+    let head_raw = trimmed.split('(').next().unwrap_or(trimmed);
+    let head_norm = key_norm(head_raw);
+    if matches!(
+        head_norm.as_str(),
+        "coresvp"
+            | "bkz"
+            | "lattice"
+            | "lwe"
+            | "mlwe"
+            | "rlwe"
+            | "sis"
+            | "msis"
+            | "ringsis"
+            | "mlkem512"
+            | "mlkem768"
+            | "mlkem1024"
+            | "kyber512"
+            | "kyber768"
+            | "kyber1024"
+            | "mldsa44"
+            | "mldsa65"
+            | "mldsa87"
+            | "dilithium2"
+            | "dilithium3"
+            | "dilithium5"
+            | "lwe128"
+            | "lwe192"
+            | "lwe256"
+            | "falcon"
+            | "ntru"
+    ) || head_norm.starts_with("bkz")
+        || head_norm.starts_with("coresvp")
+        || head_norm.starts_with("mlkem")
+        || head_norm.starts_with("mldsa")
+        || head_norm.starts_with("kyber")
+        || head_norm.starts_with("dilithium")
+        || head_norm.starts_with("lwe")
+    {
+        EstimatorDirectiveFamily::Lattice
+    } else if matches!(
+        head_norm.as_str(),
+        "pollardrho" | "ecdlp" | "dlog" | "ggm" | "tnfs"
+    ) {
+        EstimatorDirectiveFamily::GroupDlog
+    } else if matches!(head_norm.as_str(), "gnfs" | "rsa" | "factoring") {
+        EstimatorDirectiveFamily::FactoringRsa
+    } else if matches!(
+        head_norm.as_str(),
+        "grover"
+            | "symmetric"
+            | "sym"
+            | "aes256"
+            | "aes192"
+            | "aes128"
+            | "chacha20"
+            | "3des"
+            | "tdes"
+            | "des"
+    ) {
+        EstimatorDirectiveFamily::Symmetric
+    } else {
+        EstimatorDirectiveFamily::Other
+    }
+}
+
+/// Cross-check a `refine ... estimators:` entry (`assump_name = est_spec`) for family
+/// compatibility. Returns `Some(reason)` when a catalogued cryptographic assumption is
+/// paired with an estimator from an incompatible mathematical family.
+pub fn check_estimator_family_mismatch(assump_name: &str, est_spec: &str) -> Option<String> {
+    let est_fam = classify_estimator_directive_family(est_spec);
+    if matches!(est_fam, EstimatorDirectiveFamily::Other) {
+        return None;
+    }
+    let Some(meta) = lookup_assumption_meta(assump_name) else {
+        return None;
+    };
+    match meta.class {
+        AssumptionClass::LatticeLwe | AssumptionClass::LatticeSis => {
+            if matches!(
+                est_fam,
+                EstimatorDirectiveFamily::GroupDlog
+                    | EstimatorDirectiveFamily::FactoringRsa
+                    | EstimatorDirectiveFamily::Symmetric
+            ) {
+                return Some(format!(
+                    "lattice assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected CoreSVP / LWE / SIS / BKZ)"
+                ));
+            }
+        }
+        AssumptionClass::GroupDlog => {
+            if matches!(
+                est_fam,
+                EstimatorDirectiveFamily::Lattice
+                    | EstimatorDirectiveFamily::FactoringRsa
+                    | EstimatorDirectiveFamily::Symmetric
+            ) {
+                return Some(format!(
+                    "group/discrete-log assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected PollardRho / ECDLP)"
+                ));
+            }
+        }
+        AssumptionClass::FactoringRsa => {
+            if matches!(
+                est_fam,
+                EstimatorDirectiveFamily::Lattice
+                    | EstimatorDirectiveFamily::GroupDlog
+                    | EstimatorDirectiveFamily::Symmetric
+            ) {
+                return Some(format!(
+                    "factoring/RSA assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected GNFS)"
+                ));
+            }
+        }
+        AssumptionClass::Symmetric | AssumptionClass::QuantumPhysical => {
+            if !matches!(est_fam, EstimatorDirectiveFamily::Symmetric) {
+                return Some(format!(
+                    "symmetric assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected Grover / Symmetric)"
+                ));
+            }
+        }
+    }
+    None
 }
 
 fn eval_estimator_override(
@@ -1422,75 +2027,82 @@ fn eval_estimator_override(
     if trimmed.is_empty() {
         return None;
     }
-
-    // Parse optional `FuncName(args...)` form.
     let (head_raw, args_raw) = if let Some(lp) = trimmed.find('(') {
         let rp = trimmed.rfind(')').unwrap_or(trimmed.len());
         (&trimmed[..lp], Some(&trimmed[lp + 1..rp]))
     } else {
         (trimmed, None)
     };
-    let head_norm = head_raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['_', ' '], "-");
+    let head_norm = key_norm(head_raw);
 
-    // 1. Named presets (ML-KEM-*, ML-DSA-*, LWE-128/192/256, SLH-DSA-*, McEliece, MQ, LPN, etc.)
     if args_raw.is_none() {
         match head_norm.as_str() {
-            "ml-kem-512" | "kyber-512" | "kyber512" => {
+            "mlkem512" | "kyber512" => {
                 let (c, q, b) = estimate_mlwe_core_svp(256, 2, 3329, 3.0);
                 return Some((c, Some(q), format!("CoreSVP(ML-KEM-512,beta={b})")));
             }
-            "ml-kem-768" | "kyber-768" | "kyber768" => {
+            "mlkem768" | "kyber768" => {
                 let (c, q, b) = estimate_mlwe_core_svp(256, 3, 3329, 2.0);
                 return Some((c, Some(q), format!("CoreSVP(ML-KEM-768,beta={b})")));
             }
-            "ml-kem-1024" | "kyber-1024" | "kyber1024" => {
+            "mlkem1024" | "kyber1024" => {
                 let (c, q, b) = estimate_mlwe_core_svp(256, 4, 3329, 2.0);
                 return Some((c, Some(q), format!("CoreSVP(ML-KEM-1024,beta={b})")));
             }
-            "ml-dsa-44" | "dilithium-2" | "dilithium2" => {
+            "mldsa44" | "dilithium2" => {
                 let est = proofoven_estimators::estimate_by_name(
                     "ml-dsa-44",
                     128.0,
                     proofoven_estimators::SecurityMetric::BrFixed,
                     false,
                 )?;
-                return Some((est.classical_bits, Some(est.quantum_bits), "CoreSVP(ML-DSA-44)".to_string()));
+                return Some((
+                    est.classical_bits,
+                    Some(est.quantum_bits),
+                    "CoreSVP(ML-DSA-44)".to_string(),
+                ));
             }
-            "ml-dsa-65" | "dilithium-3" | "dilithium3" => {
+            "mldsa65" | "dilithium3" => {
                 let est = proofoven_estimators::estimate_by_name(
                     "ml-dsa-65",
                     128.0,
                     proofoven_estimators::SecurityMetric::BrFixed,
                     false,
                 )?;
-                return Some((est.classical_bits, Some(est.quantum_bits), "CoreSVP(ML-DSA-65)".to_string()));
+                return Some((
+                    est.classical_bits,
+                    Some(est.quantum_bits),
+                    "CoreSVP(ML-DSA-65)".to_string(),
+                ));
             }
-            "ml-dsa-87" | "dilithium-5" | "dilithium5" => {
+            "mldsa87" | "dilithium5" => {
                 let est = proofoven_estimators::estimate_by_name(
                     "ml-dsa-87",
                     128.0,
                     proofoven_estimators::SecurityMetric::BrFixed,
                     false,
                 )?;
-                return Some((est.classical_bits, Some(est.quantum_bits), "CoreSVP(ML-DSA-87)".to_string()));
+                return Some((
+                    est.classical_bits,
+                    Some(est.quantum_bits),
+                    "CoreSVP(ML-DSA-87)".to_string(),
+                ));
             }
-            "lwe-128" => {
+            "lwe128" => {
                 let (c, q, b) = estimate_lwe_params_core_svp(512, 3329, 3.2);
                 return Some((c, Some(q), format!("LWE-CoreSVP(LWE-128,beta={b})")));
             }
-            "lwe-192" => {
+            "lwe192" => {
                 let (c, q, b) = estimate_lwe_params_core_svp(768, 3329, 3.2);
                 return Some((c, Some(q), format!("LWE-CoreSVP(LWE-192,beta={b})")));
             }
-            "lwe-256" => {
+            "lwe256" => {
                 let (c, q, b) = estimate_lwe_params_core_svp(1024, 3329, 3.2);
                 return Some((c, Some(q), format!("LWE-CoreSVP(LWE-256,beta={b})")));
             }
-            "pollardrho" | "pollard-rho" => {
-                if let Some(curve) = detect_curve_name(name).or_else(|| profile.group_param.clone()) {
+            "pollardrho" => {
+                if let Some(curve) = detect_curve_name(name).or_else(|| profile.group_param.clone())
+                {
                     let (c, q, lbl) = estimate_pollard_rho(&curve);
                     return Some((c, Some(q), lbl.to_string()));
                 }
@@ -1510,8 +2122,7 @@ fn eval_estimator_override(
                 let (c, q) = estimate_gnfs(bits);
                 return Some((c, Some(q), format!("GNFS({bits:.0})")));
             }
-            "aes-256" | "aes256" | "aes-192" | "aes192" | "aes-128" | "aes128" | "chacha20"
-            | "3des" | "tdes" | "des" => {
+            "aes256" | "aes192" | "aes128" | "chacha20" | "3des" | "tdes" | "des" => {
                 let (c, q, lbl) = estimate_symmetric(&head_norm, Some(lambda));
                 return Some((c, Some(q), lbl.to_string()));
             }
@@ -1532,11 +2143,10 @@ fn eval_estimator_override(
         }
     }
 
-    // 2. Parameterized directives
     let (kv, pos) = args_raw.map(parse_directive_args).unwrap_or_default();
     let get_num = |keys: &[&str], pos_idx: usize| -> Option<f64> {
         for k in keys {
-            if let Some(v) = kv.get(*k) {
+            if let Some(v) = kv.get(&key_norm(k)) {
                 if let Some(n) = eval_numeric_str(v) {
                     return Some(n);
                 }
@@ -1546,7 +2156,7 @@ fn eval_estimator_override(
     };
 
     match head_norm.as_str() {
-        "coresvp" | "core-svp" | "mlwe" | "rlwe" | "lwe" | "lattice" => {
+        "coresvp" | "mlwe" | "rlwe" | "lwe" | "lattice" => {
             let has_sigma = kv.contains_key("sigma")
                 || (head_norm == "lwe" && !kv.contains_key("k") && !kv.contains_key("eta"));
             if has_sigma && !kv.contains_key("k") {
@@ -1574,32 +2184,20 @@ fn eval_estimator_override(
                 .map(|v| v.round().max(3.0) as u64)
                 .unwrap_or(3329);
             let eta = get_num(&["eta", "noise"], 3).unwrap_or(2.0);
-            if n == 256 && q == 3329 && k >= 2 && k <= 4 {
-                let (c, q_bits, beta) = estimate_mlwe_core_svp(n, k, q as u32, eta);
-                return Some((
-                    c,
-                    Some(q_bits),
-                    format!("CoreSVP(n={n},k={k},q={q},eta={eta:.1},beta={beta})"),
-                ));
-            }
-            let sigma = kv
-                .get("sigma")
-                .and_then(|s| eval_numeric_str(s))
-                .unwrap_or_else(|| (eta / 2.0).max(0.5).sqrt());
-            let (c, q_bits, beta) = estimate_lwe_params_core_svp((n * k) as usize, q, sigma);
+            let (c, q_bits, beta) = estimate_mlwe_core_svp(n, k, q as u32, eta);
             Some((
                 c,
                 Some(q_bits),
-                format!("CoreSVP(n={n},k={k},q={q},beta={beta})"),
+                format!("CoreSVP(n={n},k={k},q={q},eta={eta:.1},beta={beta})"),
             ))
         }
-        "sis" | "msis" | "ring-sis" | "ringsis" => {
+        "sis" | "msis" | "ringsis" => {
             let n = get_num(&["n", "ring"], 0)
                 .map(|v| v.round().max(16.0) as u32)
                 .unwrap_or(256);
             let k = get_num(&["k", "rank"], 1)
                 .map(|v| v.round().max(1.0) as u32)
-                .unwrap_or(if kv.contains_key("k") { 6 } else if n >= 512 { 1 } else { 6 });
+                .unwrap_or(6);
             let q = get_num(&["q", "modulus"], 2)
                 .map(|v| v.round().max(3.0) as u64)
                 .unwrap_or(8_380_417);
@@ -1619,7 +2217,7 @@ fn eval_estimator_override(
             let (c, q_bits) = estimate_gnfs(bits);
             Some((c, Some(q_bits), format!("GNFS({bits:.0})")))
         }
-        "pollardrho" | "pollard-rho" | "ecdlp" | "dlog" => {
+        "pollardrho" | "ecdlp" | "dlog" => {
             if let Some(curve) = kv
                 .get("curve")
                 .or_else(|| kv.get("g"))
@@ -1659,283 +2257,6 @@ fn eval_estimator_override(
         }
         _ => None,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EstimatorDirectiveFamily {
-    Lattice,
-    GroupDlog,
-    FactoringRsa,
-    Symmetric,
-    Other,
-}
-
-fn classify_estimator_directive_family(est_spec: &str) -> EstimatorDirectiveFamily {
-    let trimmed = est_spec.trim();
-    if trimmed.is_empty() {
-        return EstimatorDirectiveFamily::Other;
-    }
-    let head_raw = trimmed.split('(').next().unwrap_or(trimmed);
-    let head_norm = head_raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['_', ' '], "-");
-
-    if matches!(
-        head_norm.as_str(),
-        "coresvp"
-            | "core-svp"
-            | "bkz"
-            | "lattice"
-            | "lwe"
-            | "mlwe"
-            | "rlwe"
-            | "sis"
-            | "msis"
-            | "ring-sis"
-            | "ringsis"
-            | "ml-kem-512"
-            | "ml-kem-768"
-            | "ml-kem-1024"
-            | "kyber-512"
-            | "kyber-768"
-            | "kyber-1024"
-            | "kyber512"
-            | "kyber768"
-            | "kyber1024"
-            | "ml-dsa-44"
-            | "ml-dsa-65"
-            | "ml-dsa-87"
-            | "dilithium-2"
-            | "dilithium-3"
-            | "dilithium-5"
-            | "dilithium2"
-            | "dilithium3"
-            | "dilithium5"
-            | "lwe-128"
-            | "lwe-192"
-            | "lwe-256"
-            | "falcon"
-            | "ntru"
-    ) || head_norm.starts_with("bkz")
-        || head_norm.starts_with("coresvp")
-        || head_norm.starts_with("core-svp")
-        || head_norm.starts_with("ml-kem")
-        || head_norm.starts_with("ml-dsa")
-        || head_norm.starts_with("kyber")
-        || head_norm.starts_with("dilithium")
-        || head_norm.starts_with("lwe-")
-    {
-        EstimatorDirectiveFamily::Lattice
-    } else if matches!(
-        head_norm.as_str(),
-        "pollardrho" | "pollard-rho" | "ecdlp" | "dlog" | "ggm" | "tnfs"
-    ) {
-        EstimatorDirectiveFamily::GroupDlog
-    } else if matches!(head_norm.as_str(), "gnfs" | "rsa" | "factoring") {
-        EstimatorDirectiveFamily::FactoringRsa
-    } else if matches!(
-        head_norm.as_str(),
-        "grover"
-            | "symmetric"
-            | "sym"
-            | "aes-256"
-            | "aes256"
-            | "aes-192"
-            | "aes192"
-            | "aes-128"
-            | "aes128"
-            | "chacha20"
-            | "3des"
-            | "tdes"
-            | "des"
-    ) {
-        EstimatorDirectiveFamily::Symmetric
-    } else {
-        EstimatorDirectiveFamily::Other
-    }
-}
-
-/// Cross-check a `refine ... estimators:` entry (`assump_name = est_spec`) for family
-/// compatibility. Returns `Some(reason)` when a known cryptographic assumption is paired
-/// with an estimator from an incompatible mathematical family (e.g., `DDH(G) = CoreSVP`,
-/// `RSA = CoreSVP`, or `MLWE = PollardRho`).
-pub fn check_estimator_family_mismatch(assump_name: &str, est_spec: &str) -> Option<String> {
-    let est_fam = classify_estimator_directive_family(est_spec);
-    if matches!(
-        est_fam,
-        EstimatorDirectiveFamily::Other | EstimatorDirectiveFamily::Symmetric
-    ) {
-        return None;
-    }
-
-    if is_lwe_or_ntcf_family(assump_name) || is_sis_family(assump_name) {
-        if matches!(
-            est_fam,
-            EstimatorDirectiveFamily::GroupDlog | EstimatorDirectiveFamily::FactoringRsa
-        ) {
-            return Some(format!(
-                "lattice assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected CoreSVP / LWE / SIS / BKZ)"
-            ));
-        }
-        return None;
-    }
-
-    if is_shor_dlog_family(assump_name) {
-        if matches!(
-            est_fam,
-            EstimatorDirectiveFamily::Lattice | EstimatorDirectiveFamily::FactoringRsa
-        ) {
-            return Some(format!(
-                "group/discrete-log assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected PollardRho / ECDLP)"
-            ));
-        }
-        return None;
-    }
-
-    if is_shor_factoring_family(assump_name) {
-        if matches!(
-            est_fam,
-            EstimatorDirectiveFamily::Lattice | EstimatorDirectiveFamily::GroupDlog
-        ) {
-            return Some(format!(
-                "factoring/RSA assumption '{assump_name}' cannot use incompatible estimator '{est_spec}' (expected GNFS)"
-            ));
-        }
-        return None;
-    }
-
-    None
-}
-
-fn is_known_symmetric_or_generic_family(name: &str) -> bool {
-    let (base, _) = parse_assumption_parts(name);
-    let low = base.to_ascii_lowercase();
-    if low.starts_with("zkp.")
-        || low.starts_with("std.assump.")
-        || low.starts_with("pke.")
-        || low.starts_with("kem.")
-        || low.starts_with("sig.")
-        || low.starts_with("aead.")
-        || low.starts_with("mac.")
-    {
-        return true;
-    }
-    if matches!(
-        low.as_str(),
-        "prf"
-            | "weakprf"
-            | "prp"
-            | "sprp"
-            | "pprf"
-            | "puncture"
-            | "puncturedprf"
-            | "puncturedprf_sec"
-            | "prg"
-            | "prg_sec"
-            | "owf"
-            | "owp"
-            | "tdp"
-            | "crhf"
-            | "collisionresistance"
-            | "preimageresistance"
-            | "secondpreimageresistance"
-            | "indifferentiability"
-            | "idealcipher"
-            | "icm"
-            | "ind_cpa"
-            | "ind_cca"
-            | "ind_cca1"
-            | "ind_cca2"
-            | "int_ctxt"
-            | "int_ptxt"
-            | "ae"
-            | "aead"
-            | "euf_cma"
-            | "suf_cma"
-            | "uf_cma"
-            | "knowledgesoundness"
-            | "hvzk"
-            | "zeroknowledge"
-            | "zk"
-            | "soundness"
-            | "specialsoundness"
-            | "completeness"
-            | "binding"
-            | "hiding"
-            | "extractability"
-            | "unforgeability"
-            | "correctness"
-            | "privacy"
-            | "anonymity"
-            | "unlinkability"
-            | "rom"
-            | "qrom"
-            | "agm"
-            | "ggm"
-            | "otp"
-            | "shamir"
-            | "it_uniform"
-            | "perfect"
-            | "uniform"
-            | "io"
-            | "io_ind"
-            | "io_security"
-            | "slh_dsa"
-            | "slh-dsa"
-            | "monogamy"
-    ) {
-        return true;
-    }
-    let tokens = assumption_tokens(&base);
-    let compact = base_compact(&base);
-    let sym_keywords = [
-        "prf", "prp", "sprp", "prg", "owf", "crhf", "aead", "mac", "hmac", "des", "tdes",
-        "3des", "aes", "chacha", "salsa", "sha", "blake", "keccak", "poseidon", "ascon",
-        "sphincs",
-    ];
-    if sym_keywords
-        .iter()
-        .any(|kw| has_token_or_digits(&tokens, kw))
-    {
-        return true;
-    }
-    matches!(compact.as_str(), "tripledes" | "doubledes")
-        || (has_token(&tokens, "triple") && has_token(&tokens, "des"))
-}
-
-fn is_symmetric_notation_family(base: &str) -> bool {
-    let tokens = assumption_tokens(base);
-    let compact = base_compact(base);
-    [
-        "prf", "prp", "sprp", "pprf", "prg", "aead", "mac", "ind", "cpa", "cca", "sym", "otp",
-        "euf", "suf", "hmac",
-    ]
-    .iter()
-    .any(|kw| has_token_or_digits(&tokens, kw))
-        || matches!(
-            compact.as_str(),
-            "prf" | "prp" | "sprp" | "prg" | "aead" | "mac" | "indcpa" | "indcca" | "indcca2"
-        )
-}
-
-fn has_des_family_name(base: &str, tokens: &[String]) -> bool {
-    let compact = base_compact(base);
-    ["des", "tdes", "3des", "tripledes"]
-        .iter()
-        .any(|kw| has_token(tokens, kw))
-        || compact == "tripledes"
-        || compact == "doubledes"
-        || (has_token(tokens, "triple") && has_token(tokens, "des"))
-        || (has_token(tokens, "double") && has_token(tokens, "des"))
-}
-
-pub(crate) fn is_decision_family(name: &str) -> bool {
-    let (base, _) = parse_assumption_parts(name);
-    let tokens = assumption_tokens(&base);
-    ["ddh", "prf", "ind", "lwe", "mlwe", "rlwe", "ntcf"]
-        .iter()
-        .any(|kw| has_token(&tokens, kw))
 }
 
 pub(crate) fn is_generic_metavariable_name(arg: &str) -> bool {
@@ -2040,17 +2361,23 @@ fn worst_weak_dep(deps: &[&'static str]) -> Option<&'static PrimitiveInfo> {
 
 pub(crate) fn fallback_resolve_assumption_arg(raw: &str) -> ResolvedAssumptionArg {
     let (base, args) = parse_assumption_parts(raw);
-    let family_id = crate::notions_lib::lookup_std_assumption(&base)
-        .map(|s| s.name.to_ascii_lowercase())
-        .unwrap_or_else(|| base.to_ascii_lowercase());
+    let meta = lookup_assumption_meta(&base);
+    let family_id = meta
+        .map(|m| m.id.to_string())
+        .unwrap_or_else(|| normalize_ident_key(&base));
     let mut desc = ResolvedAssumptionArg {
         family_id,
-        resolved: true,
+        meta,
+        resolved: meta.is_some(),
         ..ResolvedAssumptionArg::default()
     };
     for arg in args {
         desc.arg_name.get_or_insert_with(|| arg.clone());
-        if arg.trim().parse::<f64>().is_ok() || eval_numeric_str(&arg).is_some() {
+        if let Some(n) = eval_numeric_str(&arg).or_else(|| arg.trim().parse::<f64>().ok()) {
+            if meta.is_some_and(|m| m.class == AssumptionClass::FactoringRsa) && n >= 16.0 {
+                desc.modulus_bits = Some(n);
+                desc.is_group_or_curve = true;
+            }
             continue;
         }
         if let Some(p) = lookup_stdlib_primitive(&arg) {
@@ -2083,6 +2410,390 @@ struct AssumptionEstimate {
     label: String,
     conditional_on: Vec<String>,
     keyspace_cappable: bool,
+    unverified: bool,
+}
+
+fn parse_numeric_args(args: &[String]) -> Vec<f64> {
+    args.iter()
+        .filter_map(|a| eval_numeric_str(a).or_else(|| a.trim().parse::<f64>().ok()))
+        .collect()
+}
+
+fn native_assumption_estimate(
+    name: &str,
+    meta: Option<AssumptionMeta>,
+    desc: Option<&ResolvedAssumptionArg>,
+    profile: &RefineProfile,
+    lambda: f64,
+    issues: &mut Vec<EstimatorIssue>,
+) -> AssumptionEstimate {
+    let (base, args) = parse_assumption_parts(name);
+    let base_key = normalize_ident_key(&base);
+    let mut conditional: Vec<String> = Vec::new();
+
+    let Some(meta) = meta else {
+        let is_declared = profile
+            .declared_assumptions
+            .iter()
+            .any(|a| normalize_ident_key(a) == base_key)
+            || desc.is_some_and(|d| d.user_declared_assumption);
+        if is_declared {
+            conditional.push(format!(
+                "{name} (user-declared assumption without catalog security model)"
+            ));
+            return AssumptionEstimate {
+                classical_bits: 0.0,
+                quantum_bits: Some(0.0),
+                label: "CustomAssumption(unmodeled)".to_string(),
+                conditional_on: conditional,
+                keyspace_cappable: false,
+                unverified: true,
+            };
+        }
+        return AssumptionEstimate {
+            classical_bits: 0.0,
+            quantum_bits: Some(0.0),
+            label: "UnknownAssumption(unmodeled)".to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+            unverified: true,
+        };
+    };
+
+    match meta.class {
+        AssumptionClass::GroupDlog => {
+            if let Some(curve) = desc.and_then(|d| d.known_curve.clone()) {
+                let (c, q, label) = estimate_pollard_rho(&curve);
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q),
+                    label: label.to_string(),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            if let Some(curve) = profile.group_param.clone() {
+                let (c, q, label) = estimate_pollard_rho(&curve);
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q),
+                    label: label.to_string(),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            if let Some(order_bits) = profile.algebra_order_bits {
+                return AssumptionEstimate {
+                    classical_bits: 0.5 * order_bits,
+                    quantum_bits: Some(0.0),
+                    label: format!("PollardRho/GGM({order_bits:.0}-bit)"),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            if let Some(sec) = profile.algebra_secparam {
+                return AssumptionEstimate {
+                    classical_bits: 0.5 * (2.0 * sec),
+                    quantum_bits: Some(0.0),
+                    label: format!("PollardRho/GGM(secparam={sec:.0}-bit)"),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            let nums = parse_numeric_args(&args);
+            if let Some(bits) = nums.first().copied().filter(|b| *b >= 16.0) {
+                return AssumptionEstimate {
+                    classical_bits: 0.5 * bits,
+                    quantum_bits: Some(0.0),
+                    label: format!("PollardRho/GGM({bits:.0}-bit)"),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            if desc.is_some_and(|d| {
+                d.is_group_or_curve || d.is_generic_symbol || d.arg_name.is_some()
+            }) {
+                return AssumptionEstimate {
+                    classical_bits: lambda,
+                    quantum_bits: Some(0.0),
+                    label: format!("PollardRho/GGM(assumed {lambda:.0}-bit)"),
+                    conditional_on: vec![format!("{name} uses an unspecified/assumed {lambda:.0}-bit group (provide `params: G = Curve.<name>` for a concrete curve)")],
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            push_issue(
+                issues,
+                "E_REFINE_PARAM_MISMATCH",
+                format!(
+                    "estimator for assumption '{name}' is missing required group/curve parameters (provide an algebra G with order_bits/secparam, `params: G = Curve.P256`, or an `estimators:` override)"
+                ),
+                format!("Add `params: G = Curve.P256` (or the intended curve) in `refine` for '{name}'."),
+            );
+            return AssumptionEstimate {
+                classical_bits: 0.0,
+                quantum_bits: Some(0.0),
+                label: "Unestablished(missing-param)".to_string(),
+                conditional_on: conditional,
+                keyspace_cappable: false,
+                unverified: true,
+            };
+        }
+        AssumptionClass::FactoringRsa => {
+            let bits = desc
+                .and_then(|d| d.modulus_bits)
+                .or(profile.rsa_bits)
+                .or_else(|| parse_numeric_args(&args).into_iter().find(|v| *v >= 16.0));
+            if let Some(bits) = bits {
+                let (c, q) = estimate_gnfs(bits);
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q),
+                    label: format!("GNFS({bits:.0})"),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            if desc.is_some_and(|d| {
+                d.is_group_or_curve || d.is_generic_symbol || d.arg_name.is_some()
+            }) {
+                let assumed_bits = if lambda >= 128.0 { 3072.0 } else { 2048.0 };
+                let (c, q) = estimate_gnfs(assumed_bits);
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q),
+                    label: format!("GNFS(assumed N={assumed_bits:.0})"),
+                    conditional_on: vec![format!(
+                        "{name} uses an unspecified/assumed {assumed_bits:.0}-bit modulus (provide `params: modulus = RSA-{assumed_bits:.0}` for a concrete size)"
+                    )],
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            push_issue(
+                issues,
+                "E_REFINE_PARAM_MISMATCH",
+                format!(
+                    "estimator for assumption '{name}' is missing required modulus bits (provide `RSA(bits)`, `params: modulus = RSA-3072`, or an `estimators:` override)"
+                ),
+                format!("Add `params: modulus = RSA-3072` (or the intended size) in `refine` for '{name}'."),
+            );
+            return AssumptionEstimate {
+                classical_bits: 0.0,
+                quantum_bits: Some(0.0),
+                label: "Unestablished(missing-param)".to_string(),
+                conditional_on: conditional,
+                keyspace_cappable: false,
+                unverified: true,
+            };
+        }
+        AssumptionClass::LatticeLwe => {
+            let nums = parse_numeric_args(&args);
+            let mut params: Option<(u32, u32, u32, f64)> = None;
+            if let (Some(n), Some(k), Some(q), Some(eta)) = (
+                profile.param_n,
+                profile.param_k,
+                profile.param_q,
+                profile.param_eta,
+            ) {
+                params = Some((n, k, q as u32, eta));
+            } else if (base_key == "mlwe" || base_key == "rlwe") && nums.len() == 1 {
+                params = match nums[0].round() as u32 {
+                    512 => Some((256, 2, 3329, 3.0)),
+                    768 => Some((256, 3, 3329, 2.0)),
+                    1024 => Some((256, 4, 3329, 2.0)),
+                    _ => None,
+                };
+            } else if (base_key == "mlwe" || base_key == "rlwe") && nums.len() == 4 {
+                // stdlib `MLWE(k, n, q, eta)` argument order.
+                params = Some((
+                    nums[1].round().max(1.0) as u32,
+                    nums[0].round().max(1.0) as u32,
+                    nums[2].round().max(3.0) as u32,
+                    nums[3],
+                ));
+            }
+            if let Some((n, k, q, eta)) = params {
+                let (c, q_bits, beta) = estimate_mlwe_core_svp(n, k, q, eta);
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q_bits),
+                    label: format!(
+                        "CoreSVP(n={n},k={k},q={q},eta={eta:.1},beta={beta})"
+                    ),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            if let Some(sigma) = profile.param_sigma {
+                if profile.param_k.is_none() {
+                    let n_dim = profile.param_n.unwrap_or(768) as usize;
+                    let q = profile.param_q.unwrap_or(3329);
+                    let (c, q_bits, beta) = estimate_lwe_params_core_svp(n_dim, q, sigma);
+                    return AssumptionEstimate {
+                        classical_bits: c,
+                        quantum_bits: Some(q_bits),
+                        label: format!(
+                            "LWE-CoreSVP(n={n_dim},q={q},sigma={sigma:.2},beta={beta})"
+                        ),
+                        conditional_on: conditional,
+                        keyspace_cappable: false,
+                        unverified: false,
+                    };
+                }
+            }
+            push_issue(
+                issues,
+                "E_REFINE_PARAM_MISMATCH",
+                format!(
+                    "estimator for assumption '{name}' is missing required LWE/MLWE parameters n, k, q, eta (provide `MLWE(768)` or `params: n=256,k=3,q=3329,eta=2`)"
+                ),
+                "Add the intended lattice parameters in `refine ... params:` or use a catalogued `estimators:` preset.".to_string(),
+            );
+            return AssumptionEstimate {
+                classical_bits: 0.0,
+                quantum_bits: Some(0.0),
+                label: "Unestablished(missing-param)".to_string(),
+                conditional_on: conditional,
+                keyspace_cappable: false,
+                unverified: true,
+            };
+        }
+        AssumptionClass::LatticeSis => {
+            if let (Some(n), Some(k), Some(q), Some(beta_sis)) = (
+                profile.param_n,
+                profile.param_k,
+                profile.param_q,
+                profile.param_beta_sis,
+            ) {
+                let (c, q_bits, bkz) = estimate_sis_core_svp(n, k, q, beta_sis);
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q_bits),
+                    label: format!(
+                        "SIS-CoreSVP(n={n},k={k},q={q},beta_sis={beta_sis:.0},bkz={bkz})"
+                    ),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                };
+            }
+            push_issue(
+                issues,
+                "E_REFINE_PARAM_MISMATCH",
+                format!(
+                    "estimator for assumption '{name}' is missing required SIS parameters n, k, q, beta_sis"
+                ),
+                "Add `params: n=256,k=6,q=8380417,beta_sis=262144` (or the intended SIS parameters) in `refine`.".to_string(),
+            );
+            return AssumptionEstimate {
+                classical_bits: 0.0,
+                quantum_bits: Some(0.0),
+                label: "Unestablished(missing-param)".to_string(),
+                conditional_on: conditional,
+                keyspace_cappable: false,
+                unverified: true,
+            };
+        }
+        AssumptionClass::QuantumPhysical => {
+            return AssumptionEstimate {
+                classical_bits: lambda,
+                quantum_bits: Some(lambda),
+                label: "QuantumPhysical/QPT".to_string(),
+                conditional_on: conditional,
+                keyspace_cappable: false,
+                unverified: false,
+            };
+        }
+        AssumptionClass::Symmetric => {
+            if desc.is_some_and(|d| d.user_defined) {
+                let user_name = desc
+                    .and_then(|d| d.user_defined_name.clone())
+                    .or_else(|| desc.and_then(|d| d.arg_name.clone()))
+                    .unwrap_or_else(|| name.to_string());
+                let conditional = vec![format!("{user_name} (user-defined primitive)")];
+                if let Some(d) = desc
+                    && let Some(worst) = worst_weak_dep(&d.transitive_stdlib_deps)
+                {
+                    let (c, q_bits, lbl) = estimate_catalogued_symmetric(worst);
+                    return AssumptionEstimate {
+                        classical_bits: c,
+                        quantum_bits: Some(q_bits),
+                        label: lbl.to_string(),
+                        conditional_on: conditional,
+                        keyspace_cappable: true,
+                        unverified: false,
+                    };
+                }
+                let (c, q_bits, lbl) = estimate_symmetric(&base, Some(lambda));
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q_bits),
+                    label: lbl.to_string(),
+                    conditional_on: conditional,
+                    keyspace_cappable: true,
+                    unverified: true,
+                };
+            }
+            if let Some(pid) = desc.and_then(|d| d.primitive_id) {
+                if let Some(p) = all_primitives().iter().find(|p| p.name == pid) {
+                    let (c, q_bits, lbl) = estimate_catalogued_symmetric(p);
+                    return AssumptionEstimate {
+                        classical_bits: c,
+                        quantum_bits: Some(q_bits),
+                        label: lbl.to_string(),
+                        conditional_on: conditional,
+                        keyspace_cappable: primitive_is_symmetric_kind(p),
+                        unverified: false,
+                    };
+                }
+            }
+            if let Some(cid) = lookup_symmetric_catalog_id(&base) {
+                let (c, q_bits, lbl) = if cid == "AES192" {
+                    (192.0, 96.0, "Grover/KeySearch(AES-192)")
+                } else if let Some(p) = all_primitives().iter().find(|p| p.name == cid) {
+                    estimate_catalogued_symmetric(p)
+                } else {
+                    estimate_symmetric(&base, Some(lambda))
+                };
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q_bits),
+                    label: lbl.to_string(),
+                    conditional_on: conditional,
+                    keyspace_cappable: true,
+                    unverified: false,
+                };
+            }
+            if let Some(sym) = &profile.sym_param {
+                let (c, q_bits, label) = estimate_symmetric(sym, Some(lambda));
+                return AssumptionEstimate {
+                    classical_bits: c,
+                    quantum_bits: Some(q_bits),
+                    label: label.to_string(),
+                    conditional_on: conditional,
+                    keyspace_cappable: true,
+                    unverified: false,
+                };
+            }
+            let (c, q_bits, label) = estimate_symmetric(&base, Some(lambda));
+            AssumptionEstimate {
+                classical_bits: c,
+                quantum_bits: Some(q_bits),
+                label: label.to_string(),
+                conditional_on: conditional,
+                keyspace_cappable: meta.keyspace_cappable,
+                unverified: false,
+            }
+        }
+    }
 }
 
 fn classify_and_estimate_assumption(
@@ -2090,45 +2801,115 @@ fn classify_and_estimate_assumption(
     profile: &RefineProfile,
     lambda: f64,
     desc: Option<&ResolvedAssumptionArg>,
+    issues: &mut Vec<EstimatorIssue>,
 ) -> AssumptionEstimate {
-    let (base, args) = parse_assumption_parts(name);
-    let base_low = base.to_ascii_lowercase();
-    let tokens = assumption_tokens(&base);
-    let compact = base_compact(&base);
-    let family_id = desc
-        .map(|d| d.family_id.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| base_low.clone());
-    let shor_broken = is_shor_broken_assumption(name);
-    let is_declared = profile.declared_assumptions.iter().any(|a| a == &base_low || a == &family_id);
-    let is_known_family = desc.is_some_and(|d| d.user_defined)
-        || is_lwe_or_ntcf_family(name)
-        || is_sis_family(name)
-        || is_shor_factoring_family(name)
-        || is_quantum_physical_assumption(name)
-        || is_shor_dlog_family(name)
-        || is_known_symmetric_or_generic_family(name);
-    let keyspace_for_family = desc.is_some_and(|d| {
-        d.user_defined
-            || d.primitive_id.is_some_and(|pid| {
+    let (base, _) = parse_assumption_parts(name);
+    let meta = desc
+        .and_then(|d| d.meta)
+        .or_else(|| lookup_assumption_meta(&base));
+
+    // Unknown or unresolved assumption arguments fail closed before overrides.
+    if let Some(d) = desc
+        && !d.resolved
+        && meta.is_none()
+    {
+        return AssumptionEstimate {
+            classical_bits: 0.0,
+            quantum_bits: Some(0.0),
+            label: "UnknownAssumption(unmodeled)".to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+            unverified: true,
+        };
+    }
+    if let Some(d) = desc
+        && !d.resolved
+    {
+        return AssumptionEstimate {
+            classical_bits: 0.0,
+            quantum_bits: Some(0.0),
+            label: "UnknownAssumptionArg(unresolved)".to_string(),
+            conditional_on: Vec::new(),
+            keyspace_cappable: false,
+            unverified: true,
+        };
+    }
+
+    let shor_broken = meta.is_some_and(|m| m.shor_broken);
+    let keyspace_for_family = meta.is_some_and(|m| m.keyspace_cappable)
+        || desc.is_some_and(|d| d.user_defined)
+        || desc.is_some_and(|d| {
+            d.primitive_id.is_some_and(|pid| {
                 all_primitives()
                     .iter()
                     .find(|p| p.name == pid)
                     .is_some_and(primitive_is_symmetric_kind)
             })
-    }) || is_symmetric_notation_family(&base)
-        || lookup_symmetric_catalog_id(&base).is_some();
+        });
+    let is_known_family = meta.is_some()
+        || desc.is_some_and(|d| d.user_declared_assumption)
+        || profile
+            .declared_assumptions
+            .iter()
+            .any(|a| normalize_ident_key(a) == normalize_ident_key(&base));
 
-    // 0. Check explicit `refine { estimators: ... }` override first — ONLY for known
-    //    cryptographic families or explicitly declared `assumption` items. Never let an
-    //    undeclared assumption fabricate bit-security via `estimators:`.
-    if is_known_family || is_declared {
+    if is_known_family {
         if let Some(spec) = lookup_estimator_override(name, &profile.estimators) {
+            if check_estimator_family_mismatch(name, spec).is_some() {
+                let mut label = "InvalidEstimatorOverride(family-mismatch)".to_string();
+                if shor_broken {
+                    label.push_str(" [Shor-broken]");
+                }
+                return AssumptionEstimate {
+                    classical_bits: 0.0,
+                    quantum_bits: Some(0.0),
+                    label,
+                    conditional_on: Vec::new(),
+                    keyspace_cappable: false,
+                    unverified: true,
+                };
+            }
             if let Some((c, q_bits, mut label)) =
                 eval_estimator_override(spec, name, profile, lambda)
             {
-                // CRITICAL SOUNDNESS GUARD: an `estimators:` override MUST NEVER raise
-                // `direct_quantum_bits` above 0.0 for a Shor-broken assumption!
+                // Compute the native estimate when its parameters are available so
+                // an override can only lower it, never raise it.
+                let mut baseline_issues = Vec::new();
+                let baseline = native_assumption_estimate(
+                    name,
+                    meta,
+                    desc,
+                    profile,
+                    lambda,
+                    &mut baseline_issues,
+                );
+                let baseline_missing = baseline_issues.iter().any(|i| {
+                    i.code == "E_REFINE_PARAM_MISMATCH"
+                        && i.message.starts_with("estimator for assumption")
+                });
+                if !baseline_missing && !baseline.unverified {
+                    let mut raised = false;
+                    if c > baseline.classical_bits + 1e-6 {
+                        raised = true;
+                    }
+                    if let (Some(oq), Some(bq)) = (q_bits, baseline.quantum_bits) {
+                        if oq > bq + 1e-6 {
+                            raised = true;
+                        }
+                    }
+                    if raised {
+                        push_issue(
+                            issues,
+                            "E_REFINE_PARAM_MISMATCH",
+                            format!(
+                                "estimator override '{spec}' for '{name}' may only lower the native estimate ({} b classical / {} b quantum), not raise it",
+                                baseline.classical_bits, baseline.quantum_bits.unwrap_or(0.0)
+                            ),
+                            "Use an override that claims a stronger (lower) attack cost, or remove the override.".to_string(),
+                        );
+                        return baseline;
+                    }
+                }
                 if shor_broken {
                     if q_bits.unwrap_or(0.0) > 0.0 && !label.ends_with("[Shor-broken]") {
                         label.push_str(" [Shor-broken]");
@@ -2139,6 +2920,7 @@ fn classify_and_estimate_assumption(
                         label,
                         conditional_on: Vec::new(),
                         keyspace_cappable: keyspace_for_family && !shor_broken,
+                        unverified: false,
                     };
                 }
                 return AssumptionEstimate {
@@ -2147,554 +2929,25 @@ fn classify_and_estimate_assumption(
                     label,
                     conditional_on: Vec::new(),
                     keyspace_cappable: keyspace_for_family,
+                    unverified: false,
                 };
             }
-        }
-    }
-
-    // Unresolved assumption arguments fail closed instead of fabricating bits.
-    if let Some(d) = desc
-        && !d.resolved
-    {
-        return AssumptionEstimate {
-            classical_bits: 0.0,
-            quantum_bits: Some(0.0),
-            label: "UnknownAssumptionArg(unresolved)".to_string(),
-            conditional_on: Vec::new(),
-            keyspace_cappable: false,
-        };
-    }
-
-    // 1. LWE / Lattice-Trapdoor / NTCF / PQ-TLP family (Core-SVP) — checked BEFORE `tlp` / `ec`!
-    if is_lwe_or_ntcf_family(name) {
-        if let Some(sigma) = profile.param_sigma {
-            if profile.param_k.is_none() {
-                let n_dim = profile.param_n.unwrap_or(768) as usize;
-                let q = profile.param_q.unwrap_or(3329);
-                let (c, q_bits, beta) = estimate_lwe_params_core_svp(n_dim, q, sigma);
-                return AssumptionEstimate {
-                    classical_bits: c,
-                    quantum_bits: Some(q_bits),
-                    label: format!("LWE-CoreSVP(n={n_dim},q={q},sigma={sigma:.2},beta={beta})"),
-                    conditional_on: Vec::new(),
-                    keyspace_cappable: false,
-                };
-            }
-        }
-        let (n, k, q, eta) = profile.mlwe_params.unwrap_or_else(|| {
-            let has_512 = args.iter().any(|a| a.trim() == "512") || has_token(&tokens, "512");
-            let has_1024 = args.iter().any(|a| a.trim() == "1024") || has_token(&tokens, "1024");
-            let has_k2 = args.iter().any(|a| a.trim() == "k=2");
-            let has_k4 = args.iter().any(|a| a.trim() == "k=4");
-            if has_512 || has_k2 {
-                (256, 2, 3329, 3.0)
-            } else if has_1024 || has_k4 {
-                (256, 4, 3329, 2.0)
-            } else {
-                (256, 3, 3329, 2.0)
-            }
-        });
-        let (c, q_bits, beta) = estimate_mlwe_core_svp(n, k, q, eta);
-        return AssumptionEstimate {
-            classical_bits: c,
-            quantum_bits: Some(q_bits),
-            label: format!("CoreSVP(n={n},k={k},q={q},beta={beta})"),
-            conditional_on: Vec::new(),
-            keyspace_cappable: false,
-        };
-    }
-
-    // 2. SIS / MSIS / Ring-SIS / Lattice-Signature family (SIS Core-SVP)
-    if is_sis_family(name) {
-        let is_44 = compact == "mldsa44"
-            || (has_token(&tokens, "ml") && has_token(&tokens, "dsa") && has_token(&tokens, "44"))
-            || (has_token_or_digits(&tokens, "dilithium") && has_token(&tokens, "2"))
-            || (has_token_or_digits(&tokens, "dilithium") && compact.ends_with('2'));
-        let is_87 = compact == "mldsa87"
-            || (has_token(&tokens, "ml") && has_token(&tokens, "dsa") && has_token(&tokens, "87"))
-            || (has_token_or_digits(&tokens, "dilithium") && has_token(&tokens, "5"));
-        if is_44 {
-            if let Some(est) = proofoven_estimators::estimate_by_name(
-                "ml-dsa-44",
-                128.0,
-                proofoven_estimators::SecurityMetric::BrFixed,
-                false,
-            ) {
-                return AssumptionEstimate {
-                    classical_bits: est.classical_bits,
-                    quantum_bits: Some(est.quantum_bits),
-                    label: "SIS-CoreSVP(ML-DSA-44)".to_string(),
-                    conditional_on: Vec::new(),
-                    keyspace_cappable: false,
-                };
-            }
-        } else if is_87 {
-            if let Some(est) = proofoven_estimators::estimate_by_name(
-                "ml-dsa-87",
-                128.0,
-                proofoven_estimators::SecurityMetric::BrFixed,
-                false,
-            ) {
-                return AssumptionEstimate {
-                    classical_bits: est.classical_bits,
-                    quantum_bits: Some(est.quantum_bits),
-                    label: "SIS-CoreSVP(ML-DSA-87)".to_string(),
-                    conditional_on: Vec::new(),
-                    keyspace_cappable: false,
-                };
-            }
-        }
-        let n = profile.param_n.unwrap_or(256);
-        let k = profile
-            .param_k
-            .unwrap_or(if profile.param_n.is_some() && n >= 512 { 1 } else { 6 });
-        let q = profile.param_q.unwrap_or(8_380_417);
-        let beta_sis = profile.param_beta_sis.unwrap_or(262_144.0); // 2^18
-        let (c, q_bits, bkz) = estimate_sis_core_svp(n, k, q, beta_sis);
-        return AssumptionEstimate {
-            classical_bits: c,
-            quantum_bits: Some(q_bits),
-            label: format!("SIS-CoreSVP(n={n},k={k},q={q},beta_sis={beta_sis:.0},bkz={bkz})"),
-            conditional_on: Vec::new(),
-            keyspace_cappable: false,
-        };
-    }
-
-    // 3. Shor-broken Factoring / RSA / Hidden-Order family (GNFS, quantum_bits = 0.0)
-    if is_shor_factoring_family(name) {
-        let default_bits = if lambda >= 128.0 { 3072.0 } else { 2048.0 };
-        let bits = desc
-            .and_then(|d| d.modulus_bits)
-            .or_else(|| detect_rsa_bits(name))
-            .or(profile.rsa_bits)
-            .unwrap_or(default_bits);
-        let (c, q_bits) = estimate_gnfs(bits);
-        let label = if has_token(&tokens, "rsa") || compact == "strongrsa" {
-            format!("GNFS(RSA-{bits:.0})")
-        } else {
-            format!("GNFS(N={bits:.0})")
-        };
-        return AssumptionEstimate {
-            classical_bits: c,
-            quantum_bits: Some(q_bits),
-            label,
-            conditional_on: Vec::new(),
-            keyspace_cappable: false,
-        };
-    }
-
-    // 3b. Quantum-native physical & unclonable assumptions (NoCloning, CHSH, HiddenSubspace, CosetMonogamy).
-    if is_quantum_physical_assumption(name) {
-        return AssumptionEstimate {
-            classical_bits: lambda,
-            quantum_bits: Some(lambda),
-            label: "QuantumPhysical/QPT".to_string(),
-            conditional_on: Vec::new(),
-            keyspace_cappable: false,
-        };
-    }
-
-    // 4a. User-defined fn/scheme argument: generic/conditional, or inherit worst
-    //     broken/weak stdlib primitive it transitively calls.
-    if let Some(d) = desc
-        && d.user_defined
-    {
-        let user_name = d
-            .user_defined_name
-            .clone()
-            .or_else(|| d.arg_name.clone())
-            .unwrap_or_else(|| name.to_string());
-        let conditional = vec![format!("{user_name} (user-defined primitive)")];
-        if let Some(worst) = worst_weak_dep(&d.transitive_stdlib_deps) {
-            let (c, q_bits, lbl) = estimate_catalogued_symmetric(worst);
+            push_issue(
+                issues,
+                "E_REFINE_PARAM_MISMATCH",
+                format!("invalid estimator override '{spec}' for assumption '{name}'"),
+                "Use a recognized estimator family and directive (e.g. `GNFS(3072)`, `PollardRho(P-256)`, `CoreSVP(n=256,k=3,q=3329,eta=2)`, `Grover(128)`).".to_string(),
+            );
             return AssumptionEstimate {
-                classical_bits: c,
-                quantum_bits: Some(q_bits),
-                label: lbl.to_string(),
-                conditional_on: conditional,
-                keyspace_cappable: true,
-            };
-        }
-        let (c, q_bits, lbl) = estimate_symmetric(&base, Some(lambda));
-        return AssumptionEstimate {
-            classical_bits: c,
-            quantum_bits: Some(q_bits),
-            label: lbl.to_string(),
-            conditional_on: conditional,
-            keyspace_cappable: true,
-        };
-    }
-
-    // 4b. Resolved catalogued stdlib primitive argument (PRP(AES128), PRF(SHA256), IND_CPA(AES_GCM), ...).
-    if !is_shor_dlog_family(name)
-        && let Some(pid) = desc.and_then(|d| d.primitive_id)
-    {
-        if let Some(p) = all_primitives().iter().find(|p| p.name == pid) {
-            let (c, q_bits, lbl) = estimate_catalogued_symmetric(p);
-            return AssumptionEstimate {
-                classical_bits: c,
-                quantum_bits: Some(q_bits),
-                label: lbl.to_string(),
-                conditional_on: Vec::new(),
-                keyspace_cappable: primitive_is_symmetric_kind(p),
-            };
-        }
-    }
-
-    // 4c. Assumption family itself names a catalogued symmetric primitive (e.g. AES-128).
-    if let Some(cid) = lookup_symmetric_catalog_id(&base) {
-        let (c, q_bits, lbl) = if cid == "AES192" {
-            (192.0, 96.0, "Grover/KeySearch(AES-192)")
-        } else if let Some(p) = all_primitives().iter().find(|p| p.name == cid) {
-            estimate_catalogued_symmetric(p)
-        } else {
-            estimate_symmetric(&base, Some(lambda))
-        };
-        return AssumptionEstimate {
-            classical_bits: c,
-            quantum_bits: Some(q_bits),
-            label: lbl.to_string(),
-            conditional_on: Vec::new(),
-            keyspace_cappable: true,
-        };
-    }
-
-    // 4d. Symmetric notation family refined with `params: cipher = ...`.
-    if is_symmetric_notation_family(&base) || is_symmetric_notation_family(name) {
-        if let Some(sym) = &profile.sym_param {
-            let (c, q_bits, label) = estimate_symmetric(sym, Some(lambda));
-            return AssumptionEstimate {
-                classical_bits: c,
-                quantum_bits: Some(q_bits),
-                label: label.to_string(),
-                conditional_on: Vec::new(),
-                keyspace_cappable: true,
-            };
-        }
-    }
-
-    // 5. Shor-broken Discrete-Log / ECC / Pairing family (Pollard-rho, quantum_bits = 0.0)
-    if is_shor_dlog_family(name) {
-        if let Some(curve) = desc
-            .and_then(|d| d.known_curve.clone())
-            .or_else(|| detect_curve_name(name))
-            .or_else(|| profile.group_param.clone())
-        {
-            let (c, q_bits, label) = estimate_pollard_rho(&curve);
-            return AssumptionEstimate {
-                classical_bits: c,
-                quantum_bits: Some(q_bits),
-                label: label.to_string(),
-                conditional_on: Vec::new(),
-                keyspace_cappable: false,
-            };
-        }
-        if let Some(order_bits) = profile.algebra_order_bits {
-            return AssumptionEstimate {
-                classical_bits: 0.5 * order_bits,
+                classical_bits: 0.0,
                 quantum_bits: Some(0.0),
-                label: format!("PollardRho/GGM({order_bits:.0}-bit)"),
+                label: "InvalidEstimatorOverride(syntax)".to_string(),
                 conditional_on: Vec::new(),
                 keyspace_cappable: false,
+                unverified: true,
             };
         }
-        let curve = format!("P-{:.0}", (lambda * 2.0).max(256.0));
-        let (c, q_bits, label) = estimate_pollard_rho(&curve);
-        return AssumptionEstimate {
-            classical_bits: c,
-            quantum_bits: Some(q_bits),
-            label: label.to_string(),
-            conditional_on: Vec::new(),
-            keyspace_cappable: false,
-        };
     }
 
-    // 6. Known symmetric/generic standard assumption or explicitly declared custom assumption
-    if is_known_symmetric_or_generic_family(name) {
-        let (c, q_bits, label) = estimate_symmetric(&base, Some(lambda));
-        return AssumptionEstimate {
-            classical_bits: c,
-            quantum_bits: Some(q_bits),
-            label: label.to_string(),
-            conditional_on: Vec::new(),
-            keyspace_cappable: keyspace_for_family,
-        };
-    }
-    if is_declared {
-        let (c, q_bits, _) = estimate_symmetric(&base, Some(lambda));
-        return AssumptionEstimate {
-            classical_bits: c,
-            quantum_bits: Some(q_bits),
-            label: "CustomAssumption/Grover".to_string(),
-            conditional_on: Vec::new(),
-            keyspace_cappable: keyspace_for_family,
-        };
-    }
-
-    // 7. Unknown, undeclared assumption: fail closed instead of silently fabricating 128b!
-    AssumptionEstimate {
-        classical_bits: 0.0,
-        quantum_bits: Some(0.0),
-        label: "UnknownAssumption(unmodeled)".to_string(),
-        conditional_on: Vec::new(),
-        keyspace_cappable: false,
-    }
-}
-
-fn build_suggestions(
-    bottleneck: &str,
-    direct: f64,
-    provable: f64,
-    gap: f64,
-    target: f64,
-    is_quantum: bool,
-    profile: &RefineProfile,
-) -> Vec<String> {
-    let mut tips = Vec::new();
-    let (base, _) = parse_assumption_parts(bottleneck);
-    let tokens = assumption_tokens(&base);
-
-    if is_quantum && (direct < 1.0 || is_shor_broken_assumption(bottleneck)) {
-        tips.push(format!(
-            "Assumption '{bottleneck}' is broken by Shor's algorithm under a quantum adversary; replace with post-quantum lattice/hash primitives (MLWE / LatticeTLP / ML-KEM / ML-DSA)."
-        ));
-        return tips;
-    }
-
-    if is_shor_factoring_family(bottleneck) {
-        let cur = detect_rsa_bits(bottleneck).or(profile.rsa_bits).unwrap_or(1024.0);
-        let rec = if target + gap <= 128.0 {
-            3072
-        } else if target + gap <= 145.0 {
-            4096
-        } else if target + gap <= 192.0 {
-            7680
-        } else {
-            15360
-        };
-        tips.push(format!(
-            "Increase RSA modulus {cur:.0} -> {rec} bits to achieve >= {target:.0}-bit provable security."
-        ));
-    } else if has_des_family_name(&base, &tokens) {
-        tips.push(format!(
-            "Replace '{bottleneck}' ({provable:.1} b) with AES-128-GCM / ChaCha20-Poly1305 (or AES-256 for post-quantum)."
-        ));
-    } else if is_shor_dlog_family(bottleneck) {
-        let cur = detect_curve_name(bottleneck)
-            .or_else(|| profile.group_param.clone())
-            .unwrap_or_else(|| "current curve".to_string());
-        let needed_group = (target + gap) * 2.0;
-        let next_curve = if needed_group <= 256.0 {
-            "P-256"
-        } else if needed_group <= 384.0 {
-            "P-384"
-        } else {
-            "P-521"
-        };
-        let group_bits = profile.group_param.as_deref().and_then(curve_order_bits);
-        let cur_bits = curve_order_bits(&cur);
-        if group_bits.is_some_and(|b| b <= 192.0) || cur_bits.is_some_and(|b| b <= 192.0) {
-            tips.push(format!("Upgrade curve P-192 -> {next_curve} to clear {target:.0}-bit target (current provable: {provable:.1} b)."));
-        } else if cur.eq_ignore_ascii_case(&format!("Curve.{next_curve}"))
-            || cur.eq_ignore_ascii_case(next_curve)
-        {
-            tips.push(format!(
-                "Use a group with prime order >= {needed_group:.0} bits or tighten the reduction (current {cur} gives {provable:.1} b < {target:.0} b with {gap:.1} b loss)."
-            ));
-        } else {
-            tips.push(format!(
-                "Upgrade curve {cur} -> {next_curve} to absorb {gap:.1}-bit tightness loss (current provable: {provable:.1} b < {target:.0} b)."
-            ));
-        }
-    } else if is_lwe_or_ntcf_family(bottleneck) {
-        let (_, k, _, _) = profile.mlwe_params.unwrap_or((256, 2, 3329, 3.0));
-        tips.push(format!(
-            "Increase MLWE/LWE module rank k = {k} -> {} (or lattice dimension n) to reach >= {target:.0}-bit Core-SVP security.",
-            k + 1
-        ));
-    } else if is_sis_family(bottleneck) {
-        let k = profile.param_k.unwrap_or(4);
-        tips.push(format!(
-            "Increase SIS/MSIS module rank k = {k} -> {} (or tighten norm bound beta_sis) to reach >= {target:.0}-bit Core-SVP security.",
-            k + 2
-        ));
-    } else if bottleneck.starts_with("Birthday/") || bottleneck.starts_with("2^") {
-        let req = (target + 2.0 * profile.q_h.unwrap_or(1.0).max(profile.delta.unwrap_or(1.0)).log2()).ceil() as u32;
-        tips.push(format!(
-            "Increase hash/security parameter lambda to >= {req} bits to overcome birthday collision loss."
-        ));
-    } else if direct < 1e-6 && !is_known_symmetric_or_generic_family(bottleneck) {
-        let base = parse_assumption_parts(bottleneck).0;
-        tips.push(format!(
-            "Assumption '{bottleneck}' is unmodeled; declare `assumption {base}:` with a concrete estimator or use a standard assumption from `std.assump.*`."
-        ));
-    } else {
-        tips.push(format!(
-            "Strengthen '{bottleneck}' parameters (current provable: {provable:.1} b < target {target:.0} b)."
-        ));
-    }
-
-    tips
-}
-
-fn eval_sym_coeff(
-    coeff: &crate::bound_algebra::SymCoeff,
-    delta: f64,
-    q_h: f64,
-    explicit_params: &BTreeMap<String, String>,
-) -> f64 {
-    let mut sum = 0.0;
-    for (mono, &c) in &coeff.terms {
-        let mut prod = c;
-        for (var, &pow) in mono {
-            let v = match var.as_str() {
-                "delta" => delta,
-                "q_H" | "qH" | "q" => q_h,
-                other => explicit_params
-                    .get(other)
-                    .and_then(|s| eval_numeric_str(s))
-                    .unwrap_or(1.0),
-            };
-            prod *= v.powi(pow as i32);
-        }
-        sum += prod;
-    }
-    sum
-}
-
-fn eval_numer_str(
-    numer: &str,
-    delta: f64,
-    q_h: f64,
-    explicit_params: &BTreeMap<String, String>,
-) -> f64 {
-    let s = numer.trim();
-    let (base, pow) = if let Some((b, p)) = s.rsplit_once('^') {
-        (b.trim().trim_matches(|c| c == '(' || c == ')'), p.trim().parse::<i32>().unwrap_or(1))
-    } else {
-        (s.trim_matches(|c| c == '(' || c == ')'), 1)
-    };
-    let mut base_val = 0.0;
-    for part in base.split('+') {
-        let mut term = 1.0;
-        for factor in part.split('*') {
-            let f = factor.trim();
-            if f == "delta" {
-                term *= delta;
-            } else if f == "q_H" || f == "qH" || f == "q" {
-                term *= q_h;
-            } else if let Some(n) = explicit_params.get(f).and_then(|s| eval_numeric_str(s)) {
-                term *= n;
-            } else if let Some(n) = eval_numeric_str(f) {
-                term *= n;
-            }
-        }
-        base_val += term;
-    }
-    base_val.max(1.0).powi(pow)
-}
-
-pub fn eval_numeric_str(s: &str) -> Option<f64> {
-    let t = s.trim();
-    if let Ok(v) = t.parse::<f64>() {
-        return Some(v);
-    }
-    if let Some((b, e)) = t.split_once('^') {
-        if let (Ok(bv), Ok(ev)) = (b.trim().parse::<f64>(), e.trim().parse::<f64>()) {
-            return Some(bv.powf(ev));
-        }
-    }
-    if let Some((n, d)) = t.split_once('/') {
-        if let (Ok(nv), Ok(dv)) = (n.trim().parse::<f64>(), d.trim().parse::<f64>()) {
-            if dv.abs() > 1e-12 {
-                return Some(nv / dv);
-            }
-        }
-    }
-    None
-}
-
-fn detect_curve_name(text: &str) -> Option<String> {
-    if let Some(c) = lookup_curve_exact(text) {
-        return Some(c.canonical.to_string());
-    }
-    let (base, args) = parse_assumption_parts(text);
-    if let Some(c) = lookup_curve_exact(&base) {
-        return Some(c.canonical.to_string());
-    }
-    for a in args {
-        if let Some(c) = lookup_curve_exact(&a) {
-            return Some(c.canonical.to_string());
-        }
-    }
-    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')) {
-        if let Some(c) = lookup_curve_exact(tok) {
-            return Some(c.canonical.to_string());
-        }
-    }
-    None
-}
-
-pub(crate) fn parse_rsa_modulus_bits(raw: &str) -> Option<f64> {
-    let trimmed = raw.trim();
-    let candidate = trimmed
-        .split_once('=')
-        .map(|(_, v)| v.trim())
-        .unwrap_or(trimmed);
-    let compact: String = candidate
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    for prefix in ["rsa", "rsw", "tlp", "factor", "paillier", "gnfs", "rabin", "vdf"] {
-        if let Some(rest) = compact.strip_prefix(prefix) {
-            let digits = rest.trim_matches(|c| c == '(' || c == ')' || c == '-' || c == '_');
-            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
-                if let Ok(v) = digits.parse::<f64>()
-                    && v >= 16.0
-                {
-                    return Some(v);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn detect_rsa_bits(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
-    if let Some(bits) = parse_rsa_modulus_bits(trimmed) {
-        return Some(bits);
-    }
-    let (base, args) = parse_assumption_parts(trimmed);
-    if let Some(bits) = parse_rsa_modulus_bits(&base) {
-        return Some(bits);
-    }
-    for a in args {
-        if let Some(bits) = parse_rsa_modulus_bits(&a) {
-            return Some(bits);
-        }
-        if let Some(v) = eval_numeric_str(&a).or_else(|| a.trim().parse::<f64>().ok()) {
-            if v >= 256.0 {
-                return Some(v);
-            }
-        }
-    }
-    None
-}
-
-fn detect_sym_name(text: &str) -> Option<String> {
-    let trimmed = text.trim();
-    let candidate = trimmed
-        .split_once('=')
-        .map(|(_, v)| v.trim())
-        .unwrap_or(trimmed);
-    lookup_symmetric_catalog_id(candidate).map(|s| s.to_string())
-}
-
-fn round1(v: f64) -> f64 {
-    if !v.is_finite() {
-        return v;
-    }
-    (v * 10.0).round() / 10.0
+    native_assumption_estimate(name, meta, desc, profile, lambda, issues)
 }

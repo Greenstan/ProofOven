@@ -15,8 +15,8 @@ use crate::bound_algebra::{
     parse_bound_str, BoundExpr, ExactRat, SymCoeff,
 };
 use crate::estimator::{
-    check_estimator_family_mismatch, curve_order_bits, estimate_theorem, is_shor_broken_assumption,
-    RefineProfile,
+    check_estimator_family_mismatch, curve_order_bits, estimate_theorem_with_issues,
+    is_shor_broken_assumption, RefineProfile,
 };
 use crate::game_lower::{
     check_adjacent_games_equiv_with_params, check_reduction_hop, collect_resolved_games,
@@ -582,74 +582,13 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
 }
 
 pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> {
-    let ctx = ProofContext::build(ir, cfg);
-    let mut estimates = Vec::new();
-
-    for decl in &ctx.all_decls {
-        match &decl.node {
-            TopDecl::Theorem {
-                name,
-                headers,
-                proof,
-                refine,
-                ..
-            } => {
-                let bound = headers
-                    .bound
-                    .as_ref()
-                    .map(|b| parse_bound_ast(&b.node))
-                    .unwrap_or_else(BoundExpr::zero);
-                let mut profile = ctx.refine_map.get(name).cloned().unwrap_or_default();
-                if !refine.is_empty() {
-                    profile = RefineProfile::from_refine_stmts(refine, &ir.ast.source);
-                }
-                profile.merge_from_decl_defaults(&ctx.all_decls);
-                ctx.register_resolved_notion_assumptions_in_profile(headers, &mut profile);
-                if ctx.has_quantum_threat_in_scope(headers) {
-                    profile.quantum_target = true;
-                }
-                let resolution = crate::assumption_resolve::resolve_assumptions(
-                    &ir.ast.items,
-                    headers,
-                    &profile,
-                );
-                profile.resolved_assumptions = resolution.resolved;
-                profile.scheme_key_bits = resolution.scheme_key_bits;
-                let has_forking = proof_contains_forking(proof);
-                estimates.push(estimate_theorem(name, &bound, &profile, cfg, has_forking));
-            }
-            TopDecl::Lemma {
-                name,
-                headers,
-                proof,
-                ..
-            } if ctx.refine_map.contains_key(name) => {
-                let bound = headers
-                    .bound
-                    .as_ref()
-                    .map(|b| parse_bound_ast(&b.node))
-                    .unwrap_or_else(BoundExpr::zero);
-                let mut profile = ctx.refine_map.get(name).cloned().unwrap_or_default();
-                profile.merge_from_decl_defaults(&ctx.all_decls);
-                ctx.register_resolved_notion_assumptions_in_profile(headers, &mut profile);
-                if ctx.has_quantum_threat_in_scope(headers) {
-                    profile.quantum_target = true;
-                }
-                let resolution = crate::assumption_resolve::resolve_assumptions(
-                    &ir.ast.items,
-                    headers,
-                    &profile,
-                );
-                profile.resolved_assumptions = resolution.resolved;
-                profile.scheme_key_bits = resolution.scheme_key_bits;
-                let has_forking = proof_contains_forking(proof);
-                estimates.push(estimate_theorem(name, &bound, &profile, cfg, has_forking));
-            }
-            _ => {}
-        }
-    }
-
-    estimates
+    // Use the exact same verification/estimation path as `oven bake` so the CLI
+    // commands always agree on values and `conditional_on` dependencies.
+    prove_ir(ir, cfg)
+        .theorems
+        .into_iter()
+        .filter_map(|t| t.complexity)
+        .collect()
 }
 
 impl<'a> ProofContext<'a> {
@@ -2394,13 +2333,36 @@ impl<'a> ProofContext<'a> {
                 }
             }
 
-            let mut est = estimate_theorem(
+            profile.bound_missing = headers.bound.is_none() && summed_bound.is_zero();
+            let (mut est, est_issues) = estimate_theorem_with_issues(
                 name,
                 &effective_bound,
                 &profile,
                 self.cfg,
                 has_forking,
             );
+            let issue_span = headers
+                .bound
+                .as_ref()
+                .map(|b| b.span)
+                .unwrap_or(span);
+            for issue in est_issues {
+                if issue.verdict == OvenVerdict::Burnt {
+                    has_failure = true;
+                } else if issue.verdict == OvenVerdict::Underbaked {
+                    has_underbaked = true;
+                }
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        issue.code,
+                        issue.verdict,
+                        issue_span,
+                        issue.message,
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair(issue.repair),
+                );
+            }
             for hop in &hops {
                 let label = match hop.status {
                     HopStatus::Admitted => Some(format!(
@@ -2427,6 +2389,12 @@ impl<'a> ProofContext<'a> {
                     }
                 }
             }
+            if (has_failure || has_underbaked || admit_count > 0)
+                && est.conditional_on.is_empty()
+            {
+                est.conditional_on
+                    .push("unverified proof step(s): admitted or unchecked tactics".to_string());
+            }
             Some(est)
         } else {
             None
@@ -2434,7 +2402,13 @@ impl<'a> ProofContext<'a> {
 
         let mut has_weak = has_weak_hop;
         if let Some(est) = &complexity {
+            let all_unestablished = !est.components.is_empty()
+                && est
+                    .components
+                    .iter()
+                    .all(|c| !c.conditional_on.is_empty());
             if est.regime != SecurityRegime::PerfectIT
+                && !all_unestablished
                 && est.overall_provable_bits + 1e-6 < est.target_bits
             {
                 has_weak = true;
@@ -3669,25 +3643,66 @@ impl<'a> ProofContext<'a> {
                                 && matches!(scheme_notion_ctx, Some((_, _, true)))
                             {
                                 if let Some((sname, nname, true)) = scheme_notion_ctx {
-                                    // Spec 15 Slices 1 & 2: Well-formed `claim: S is N` + `by reduce A using R`
-                                    // linkage handoff. Do NOT fabricate V1/V2 traces; `bake.rs` STILL caps
-                                    // to `Proofed` until the V3 semantic certificate engine verifies it.
-                                    *scheme_notion_claim = Some(SchemeNotionClaimInfo {
-                                        scheme_name: sname.to_string(),
-                                        notion_name: nname.to_string(),
-                                        assumption_name: target_assump.clone(),
-                                        reduction_name: rname.to_string(),
-                                        assumptions: assuming_only.to_vec(),
-                                        has_bad_event_hop: *saw_bad_event_hop,
-                                        is_hybrid_kem_dem: self
-                                            .defined_functor_schemes
-                                            .contains(sname),
-                                        claimed_bound: claimed_bound_str.to_string(),
+                                    // Spec 16 VD-06 / D8: a scheme-notion reduction cannot be
+                                    // marked mechanically verified at Stage 3: there are no
+                                    // concrete game endpoints for `check_reduction_hop` here,
+                                    // and Stage 4's V3 semantic certificate is the verifier.
+                                    let has_adversary_method = rdecl.methods.iter().any(|m| {
+                                        match &m.node {
+                                            TopDecl::Fn { body, .. } => !body.is_empty(),
+                                            TopDecl::Stmt(_) => true,
+                                            _ => false,
+                                        }
                                     });
-                                    mechanically_verified = true;
-                                    detail = format!(
-                                        "scheme-notion reduction '{rname}' for '{sname} is {nname}' to '{target_assump}' (ready for V3 semantic certificate)"
-                                    );
+                                    let non_trivial_body = rdecl.body.iter().any(|st| match &st.node {
+                                        Stmt::Return(None) => false,
+                                        Stmt::Return(Some(e)) => !matches!(
+                                            e.node,
+                                            Expr::Int(_)
+                                                | Expr::BigInt(_)
+                                                | Expr::Float(_)
+                                                | Expr::Bool(_)
+                                                | Expr::Bits { .. }
+                                                | Expr::Str(_)
+                                        ),
+                                        _ => true,
+                                    });
+                                    if !has_adversary_method && !non_trivial_body {
+                                        status = HopStatus::Failed;
+                                        *has_underbaked = true;
+                                        detail = format!(
+                                            "unchecked scheme-notion reduction '{rname}' for '{sname} is {nname}' has no adversary method or implementation"
+                                        );
+                                        diags.push(
+                                            DiagnosticEnvelope::error(
+                                                "E_PROVER_OPAQUE_REDUCTION",
+                                                OvenVerdict::Underbaked,
+                                                span,
+                                                detail.clone(),
+                                            )
+                                            .with_cause(BurnCause::CapabilityGap)
+                                            .with_repair(format!(
+                                                "Implement the reduction's adversary method (e.g. `distinguish(...)`) mapping scheme '{sname}' to assumption '{target_assump}', or remove the unsupported reduction."
+                                            )),
+                                        );
+                                    } else {
+                                        *scheme_notion_claim = Some(SchemeNotionClaimInfo {
+                                            scheme_name: sname.to_string(),
+                                            notion_name: nname.to_string(),
+                                            assumption_name: target_assump.clone(),
+                                            reduction_name: rname.to_string(),
+                                            assumptions: assuming_only.to_vec(),
+                                            has_bad_event_hop: *saw_bad_event_hop,
+                                            is_hybrid_kem_dem: self
+                                                .defined_functor_schemes
+                                                .contains(sname),
+                                            claimed_bound: claimed_bound_str.to_string(),
+                                        });
+                                        status = HopStatus::Inconclusive;
+                                        detail = format!(
+                                            "scheme-notion reduction '{rname}' for '{sname} is {nname}' to '{target_assump}' is structurally linked; endpoint equivalence deferred to Stage 4 V3 semantic certification"
+                                        );
+                                    }
                                 }
                             } else if let (Some(from_stmts), Some(to_stmts)) = (g_from, g_to) {
                                 if !rdecl.body.is_empty() {
@@ -5392,10 +5407,14 @@ impl<'a> ProofContext<'a> {
         if base.is_empty() {
             return false;
         }
-        let low = base.to_ascii_lowercase();
-        if self.declared_assumptions.contains(&low)
-            || self.imported_assumptions.contains(&low)
-            || self.imported_notions.contains(&low)
+        let key = proofoven_ir::assumptions::normalize_ident_key(base);
+        let set_has_key = |set: &BTreeSet<String>| {
+            set.iter()
+                .any(|x| proofoven_ir::assumptions::normalize_ident_key(x) == key)
+        };
+        if set_has_key(&self.declared_assumptions)
+            || set_has_key(&self.imported_assumptions)
+            || set_has_key(&self.imported_notions)
             || is_known_std_assumption(base)
             || crate::notions_lib::lookup_std_notion(base).is_some()
         {
@@ -5407,12 +5426,17 @@ impl<'a> ProofContext<'a> {
             let prefix_in_scope = self.defined_schemes.contains(prefix)
                 || self.declared_scheme_params.contains(prefix)
                 || self.defined_stubs.contains(prefix)
-                || self.defined_modules.contains(prefix);
+                || self.defined_modules.contains(prefix)
+                || prefix.eq_ignore_ascii_case("ZKP");
             if prefix_in_scope {
-                let suf_low = suffix.to_ascii_lowercase();
-                if self.declared_assumptions.contains(&suf_low)
-                    || self.imported_assumptions.contains(&suf_low)
-                    || self.imported_notions.contains(&suf_low)
+                let suf_key = proofoven_ir::assumptions::normalize_ident_key(suffix);
+                let suf_in_set = |set: &BTreeSet<String>| {
+                    set.iter()
+                        .any(|x| proofoven_ir::assumptions::normalize_ident_key(x) == suf_key)
+                };
+                if suf_in_set(&self.declared_assumptions)
+                    || suf_in_set(&self.imported_assumptions)
+                    || suf_in_set(&self.imported_notions)
                     || is_known_std_assumption(suffix)
                     || crate::notions_lib::lookup_std_notion(suffix).is_some()
                 {
@@ -6879,26 +6903,6 @@ fn is_it_assumption_name(name: &str) -> bool {
         || low == "perfect"
 }
 
-fn proof_contains_forking(items: &[Spanned<ProofItem>]) -> bool {
-    for item in items {
-        match &item.node {
-            ProofItem::ByStrategy(s) if s.kind == "forking" => return true,
-            ProofItem::HopChain { hops, .. } => {
-                if hops.iter().any(|h| h.strategy.kind == "forking") {
-                    return true;
-                }
-            }
-            ProofItem::Case { body, .. } => {
-                if proof_contains_forking(body) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 /// Verdict precedence: Raw > Burnt > Underbaked > BurntWeak > ParBaked > NoClaims > Proofed > Baked.
 fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
     fn rank(v: OvenVerdict) -> u8 {
@@ -6965,7 +6969,7 @@ fn looks_like_bound_expr(s: &str) -> bool {
 }
 
 fn is_unchopped_merkle_damgard(name: &str) -> bool {
-    let tokens = crate::estimator::assumption_tokens(name);
+    let tokens = proofoven_ir::assumptions::assumption_tokens(name);
     let base_compact = crate::estimator::normalize_ident_key(
         name.split('(').next().unwrap_or(name).trim(),
     );
@@ -6997,7 +7001,7 @@ fn is_unchopped_merkle_damgard(name: &str) -> bool {
 }
 
 fn is_ideal_ro_target(name: &str) -> bool {
-    let tokens = crate::estimator::assumption_tokens(name);
+    let tokens = proofoven_ir::assumptions::assumption_tokens(name);
     let base_compact = crate::estimator::normalize_ident_key(
         name.split('(').next().unwrap_or(name).trim(),
     );
@@ -7305,6 +7309,8 @@ module PrfMacDemo(secparam lambda = 128):
   proof:
     by reduce PRF(F) using R
     by bad_event(guess) | loss: q_V / 2^128
+  refine prf_mac_euf_cma:
+    profile: q_V = 1
 "#;
         let rep = prove_strict(src);
         assert_eq!(
@@ -7359,6 +7365,8 @@ module PrfMacSolo(secparam lambda = 128):
     bound: Adv(PRF(F)) + q_V / 2^128
   proof:
     by reduce PRF(F) using R
+  refine prf_mac_solo:
+    profile: q_V = 1
 "#;
         let rep_solo = prove_strict(standalone);
         assert_eq!(rep_solo.verdict, OvenVerdict::Baked, "{:?}", rep_solo.diagnostics);

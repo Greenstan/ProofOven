@@ -7,7 +7,7 @@ import std.bytes.{from_bytes_be, to_bytes_be}
 import std.math.mod_pow
 import std.assump.{LowOrder, RSW}
 
-module EX03_Pietrzak_VDF(secparam lambda = 128, log_T = 4):
+module EX03_Pietrzak_VDF(secparam lambda = 128, delta = 4):
 
   @latex(fig = "fig:ex03-pietrzak-vdf", style = "cryptocode")
   protocol PietrzakVDF
@@ -96,11 +96,16 @@ module EX03_Pietrzak_VDF(secparam lambda = 128, log_T = 4):
     assuming LowOrder(N), RSW(N, T)
     threat   malicious evaluator (PPT) in ROM(H_halve)
     claim:   Real_PietrzakVDF ~= Ideal_UniqueHalvingVDF
-    bound:   log_T * Adv(LowOrder(N)) + Adv(RSW(N, T))
+    bound:   delta * Adv(LowOrder(N)) + Adv(RSW(N, T))
   proof:
     Real_PietrzakVDF
-      ~> H_halving_sound       by reduce LowOrder(N) using Red_PietrzakHalving | loss: log_T * Adv(LowOrder(N))
+      ~> H_halving_sound       by reduce LowOrder(N) using Red_PietrzakHalving | loss: delta * Adv(LowOrder(N))
       ~> Ideal_UniqueHalvingVDF by reduce RSW(N, T) using Red_RepeatedSquaring | loss: Adv(RSW(N, T))
+
+  refine pietrzak_vdf_halving_security:
+    profile: delta = 1, metric = br-fixed
+    target: classical 128 bits
+    params: modulus = RSA-3072
 
 test "ex03_pietrzak_vdf_4_round_halving_and_tamper_rejection":
   // Setup 128-bit RSA modulus N = p * q

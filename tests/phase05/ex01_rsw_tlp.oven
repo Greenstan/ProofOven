@@ -82,6 +82,9 @@ module EX01_RSW_TLP(secparam lambda = 128, delay_T = 250):
       ~> H_random_mask          by reduce RSW(N, delay_T) using Red_RepeatedSquaring | loss: Adv(RSW(N, delay_T))
       ~> Ideal_Random_Locked_CT by reduce PRF(SHA256) using Red_KeyDeriv | loss: Adv(PRF(SHA256))
 
+  refine rsw_tlp_sequential_secrecy:
+    params: modulus = RSA-3072
+
 test "ex01_rsw_tlp_lock_unlock_and_trapdoor":
   // Two 64-bit primes -> 128-bit RSA modulus N
   p = 10000000000000000051

@@ -362,7 +362,7 @@ fn textbook_cryptanalytic_estimators_match_reference_values() {
     let (k3_c, k3_q, _) = estimate_mlwe_core_svp(256, 3, 3329, 2.0);
     assert!((179.0..=183.0).contains(&k3_c) && (162.0..=166.0).contains(&k3_q));
     let (k4_c, k4_q, _) = estimate_mlwe_core_svp(256, 4, 3329, 2.0);
-    assert!((254.0..=258.0).contains(&k4_c) && (230.0..=234.0).contains(&k4_q));
+    assert!((252.0..=255.0).contains(&k4_c) && (229.0..=232.0).contains(&k4_q));
 }
 
 #[test]

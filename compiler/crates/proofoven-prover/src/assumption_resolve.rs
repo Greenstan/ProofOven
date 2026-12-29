@@ -5,8 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use proofoven_ir::assumptions::lookup_assumption_meta;
 use proofoven_syntax::{
-    BinOp, Expr, LambdaBody, Spanned, Stmt, TheoremHeaders, TopDecl, TypeArg, TypeExpr,
+    BinOp, Expr, LambdaBody, Spanned, Stmt, TheoremHeaders, TopDecl, TypeExpr,
 };
 
 use crate::bound_algebra::{canonical_assump_name, format_expr_compact};
@@ -14,6 +15,9 @@ use crate::estimator::{
     eval_numeric_str, fallback_resolve_assumption_arg, is_generic_metavariable_name,
     lookup_curve_exact, lookup_stdlib_primitive, normalize_ident_key, parse_assumption_parts,
     parse_rsa_modulus_bits, symmetric_primitive_key_bits, ResolvedAssumptionArg,
+};
+use crate::keyspace::{
+    eval_expr_numeric, eval_type_bits, game_keyspace_bits, is_key_param_name, NumericEnv,
 };
 use crate::notions_lib::lookup_std_assumption;
 use crate::RefineProfile;
@@ -67,7 +71,9 @@ struct UserIndex {
     entities: BTreeMap<String, Entity>,
     schemes: BTreeMap<String, SchemeEntity>,
     declared: BTreeSet<String>,
+    assumption_decls: BTreeSet<String>,
     algebras: BTreeSet<String>,
+    games: BTreeMap<String, Vec<Spanned<Stmt>>>,
 }
 
 impl UserIndex {
@@ -207,8 +213,23 @@ fn collect_top(items: &[Spanned<TopDecl>], prefix: &str, idx: &mut UserIndex) {
             TopDecl::Assumption { name, params, .. } => {
                 let base = name.split('(').next().unwrap_or(name).trim();
                 add_declared_name(idx, prefix, base);
+                idx.assumption_decls.insert(base.to_string());
+                idx.assumption_decls.insert(normalize_ident_key(base));
+                if !prefix.is_empty() {
+                    idx.assumption_decls.insert(format!("{prefix}.{base}"));
+                }
                 for p in params {
                     idx.declared.insert(p.name.clone());
+                }
+            }
+            TopDecl::Game { name, body, .. } => {
+                add_declared_name(idx, prefix, name);
+                idx.games.insert(name.clone(), body.clone());
+                if !prefix.is_empty() {
+                    idx.games.insert(format!("{prefix}.{name}"), body.clone());
+                    if let Some((_, tail)) = prefix.rsplit_once('.') {
+                        idx.games.insert(format!("{tail}.{name}"), body.clone());
+                    }
                 }
             }
             TopDecl::Theorem { params, .. } | TopDecl::Lemma { params, .. } => {
@@ -242,7 +263,6 @@ fn collect_top(items: &[Spanned<TopDecl>], prefix: &str, idx: &mut UserIndex) {
             | TopDecl::ZkTx { name, .. }
             | TopDecl::Functionality { name, .. }
             | TopDecl::Protocol { name, .. }
-            | TopDecl::Game { name, .. }
             | TopDecl::Reduction { name, .. }
             | TopDecl::Simulator { name, .. } => {
                 add_declared_name(idx, prefix, name);
@@ -258,16 +278,6 @@ fn join_qual(prefix: &str, name: &str) -> String {
     } else {
         format!("{prefix}.{name}")
     }
-}
-
-fn is_key_param_name(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    matches!(
-        low.as_str(),
-        "key" | "k" | "sk" | "secret" | "secret_key" | "key_bytes" | "keybits" | "seed"
-    ) || low.starts_with("key_")
-        || low.ends_with("_key")
-        || low.starts_with("sk_")
 }
 
 fn collect_scheme_methods(body: &[Spanned<TopDecl>], scheme: &mut SchemeEntity) {
@@ -623,8 +633,6 @@ fn resolve_one_arg(arg: &str, idx: &UserIndex, env: &NumericEnv) -> ArgResolutio
     ArgResolution::default()
 }
 
-type NumericEnv = BTreeMap<String, f64>;
-
 fn build_numeric_env(items: &[Spanned<TopDecl>]) -> NumericEnv {
     let mut env = NumericEnv::new();
     collect_numeric_env(items, &mut env);
@@ -666,106 +674,6 @@ fn collect_numeric_env(items: &[Spanned<TopDecl>], env: &mut NumericEnv) {
             }
             _ => {}
         }
-    }
-}
-
-fn eval_expr_numeric(expr: &Expr, env: &NumericEnv) -> Option<f64> {
-    match expr {
-        Expr::Int(n) => Some(*n as f64),
-        Expr::BigInt(s) => s.trim().parse::<f64>().ok(),
-        Expr::Float(x) => Some(*x),
-        Expr::Ident(id) => env.get(id).copied(),
-        Expr::Unary { expr, .. } => eval_expr_numeric(&expr.node, env).map(|v| -v),
-        Expr::Binary { op, lhs, rhs } => {
-            let l = eval_expr_numeric(&lhs.node, env)?;
-            let r = eval_expr_numeric(&rhs.node, env)?;
-            match op {
-                BinOp::Add => Some(l + r),
-                BinOp::Sub => Some(l - r),
-                BinOp::Mul => Some(l * r),
-                BinOp::Div if r.abs() > 1e-12 => Some(l / r),
-                BinOp::Pow => Some(l.powf(r)),
-                BinOp::Mod if r.abs() > 1e-12 => Some(l % r),
-                BinOp::Shl => Some(l * (2.0_f64).powf(r)),
-                BinOp::Shr => Some(l / (2.0_f64).powf(r)),
-                _ => None,
-            }
-        }
-        _ => eval_numeric_str(&format_expr_compact(expr)),
-    }
-}
-
-fn type_arg_numeric(arg: &TypeArg, env: &NumericEnv) -> Option<f64> {
-    match arg {
-        TypeArg::Expr(e) => eval_expr_numeric(&e.node, env),
-        TypeArg::Type(TypeExpr::Named { path, .. }) if path.len() == 1 => {
-            let name = &path[0];
-            name.parse::<f64>()
-                .ok()
-                .or_else(|| env.get(name).copied())
-        }
-        TypeArg::Named { value, .. } => type_arg_numeric(value, env),
-        _ => None,
-    }
-}
-
-fn eval_type_bits(ty: &TypeExpr, env: &NumericEnv) -> Option<f64> {
-    match ty {
-        TypeExpr::Bits(Some(e)) => eval_expr_numeric(&e.node, env),
-        TypeExpr::Bits(None) => None,
-        TypeExpr::Word(e) => eval_expr_numeric(&e.node, env),
-        TypeExpr::Array { elem, len } => {
-            let l = len.as_ref().and_then(|e| eval_expr_numeric(&e.node, env))?;
-            let eb = eval_type_bits(elem, env)?;
-            Some(l * eb)
-        }
-        TypeExpr::Tuple(ts) => {
-            if ts.is_empty() {
-                return Some(0.0);
-            }
-            let mut sum = 0.0;
-            for t in ts {
-                sum += eval_type_bits(t, env)?;
-            }
-            Some(sum)
-        }
-        TypeExpr::Named { path, args } => {
-            let last = path.last()?.to_ascii_lowercase();
-            match last.as_str() {
-                "bool" => Some(1.0),
-                "byte" | "u8" => Some(8.0),
-                "u16" => Some(16.0),
-                "u32" => Some(32.0),
-                "u64" => Some(64.0),
-                "word" => type_arg_numeric(args.first()?, env),
-                "bits" | "bitvec" => type_arg_numeric(args.first()?, env),
-                "bytes" => type_arg_numeric(args.first()?, env).map(|n| 8.0 * n),
-                "z" => {
-                    let q = type_arg_numeric(args.first()?, env)?;
-                    if q > 1.0 {
-                        Some(q.log2())
-                    } else {
-                        None
-                    }
-                }
-                _ => {
-                    if let Some(suffix) = last.strip_prefix("z_") {
-                        if let Ok(q) = suffix.parse::<f64>() {
-                            if q > 1.0 {
-                                return Some(q.log2());
-                            }
-                        }
-                        if let Some(q) = env.get(suffix) {
-                            if *q > 1.0 {
-                                return Some(q.log2());
-                            }
-                        }
-                    }
-                    None
-                }
-            }
-        }
-        TypeExpr::Fn { .. } | TypeExpr::Circuit { .. } | TypeExpr::Share { .. } => None,
     }
 }
 
@@ -830,7 +738,7 @@ fn compute_scheme_keyspace(
             ref_targets.iter().any(|t| {
                 normalize_ident_key(t) == norm
                     || lookup_stdlib_primitive(r)
-                        .is_some_and(|p| p.name.eq_ignore_ascii_case(t) || normalize_ident_key(p.name) == normalize_ident_key(t))
+                        .is_some_and(|p| normalize_ident_key(p.name) == normalize_ident_key(t))
             })
         });
         if mentions
@@ -839,7 +747,41 @@ fn compute_scheme_keyspace(
             ref_candidates.push(bits);
         }
     }
-    ref_candidates.into_iter().reduce(f64::min)
+    if let Some(bits) = ref_candidates.into_iter().reduce(f64::min) {
+        return Some(bits);
+    }
+
+    // Theorem-game key samples: trace `key:` arguments on catalogued keyed
+    // primitives back to sampled variables in the claimed games.
+    let mut game_candidates: Vec<f64> = Vec::new();
+    if let Some(claim) = &headers.claim {
+        let mut endpoint_names = Vec::new();
+        if let Expr::Binary { lhs, rhs, .. } = &claim.node {
+            for side in [lhs, rhs] {
+                let txt = format_expr_compact(&side.node);
+                let base = txt.split('(').next().unwrap_or(&txt).trim().to_string();
+                endpoint_names.push(base);
+            }
+        }
+        for name in endpoint_names {
+            let body = idx
+                .games
+                .get(&name)
+                .or_else(|| {
+                    let key = normalize_ident_key(&name);
+                    idx.games
+                        .iter()
+                        .find(|(k, _)| normalize_ident_key(k) == key)
+                        .map(|(_, v)| v)
+                });
+            if let Some(body) = body
+                && let Some(bits) = game_keyspace_bits(body, env)
+            {
+                game_candidates.push(bits);
+            }
+        }
+    }
+    game_candidates.into_iter().reduce(f64::min)
 }
 
 pub(crate) fn resolve_assumptions(
@@ -875,12 +817,36 @@ pub(crate) fn resolve_assumptions(
             continue;
         }
         let (base, args) = parse_assumption_parts(&cname);
-        let family_id = lookup_std_assumption(&base)
-            .map(|s| s.name.to_ascii_lowercase())
-            .unwrap_or_else(|| base.to_ascii_lowercase());
+        let meta = lookup_assumption_meta(&base);
+        let base_key = normalize_ident_key(&base);
+        let is_declared = idx.assumption_decls.contains(&base)
+            || idx.assumption_decls.contains(&base_key)
+            || idx
+                .assumption_decls
+                .iter()
+                .any(|d| normalize_ident_key(d) == base_key)
+            || profile
+                .declared_assumptions
+                .iter()
+                .any(|d| normalize_ident_key(d) == base_key);
+        let base_known = meta.is_some()
+            || is_declared
+            || lookup_std_assumption(&base).is_some();
+        let family_id = meta
+            .map(|m| m.id.to_string())
+            .or_else(|| lookup_std_assumption(&base).map(|s| s.name.to_string()))
+            .unwrap_or_else(|| {
+                if base_known {
+                    "custom".to_string()
+                } else {
+                    "unknown".to_string()
+                }
+            });
         let mut desc = ResolvedAssumptionArg {
             family_id,
-            resolved: true,
+            resolved: base_known,
+            meta,
+            user_declared_assumption: is_declared && meta.is_none(),
             ..ResolvedAssumptionArg::default()
         };
         let _ = lambda_default;
@@ -914,6 +880,13 @@ pub(crate) fn resolve_assumptions(
             if let Some(mb) = res.modulus_bits {
                 desc.modulus_bits = Some(mb);
                 desc.is_group_or_curve = true;
+            }
+            if let Some(m) = desc.meta
+                && m.class == proofoven_ir::assumptions::AssumptionClass::FactoringRsa
+                && let Some(n) = eval_numeric_str(arg).or_else(|| arg.trim().parse::<f64>().ok())
+                && n >= 16.0
+            {
+                desc.modulus_bits = Some(n);
             }
             if res.is_generic {
                 desc.is_generic_symbol = true;

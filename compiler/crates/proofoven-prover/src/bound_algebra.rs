@@ -734,6 +734,19 @@ impl ExactRat {
         }
     }
 
+    /// `-log2(|self|)` computed from the exact numerator/denominator bit lengths.
+    /// Used by the estimator for tiny exact constants (e.g. `1 / 2^10000`)
+    /// that would underflow `f64`.
+    pub fn neg_log2_abs(&self) -> f64 {
+        if self.is_zero() {
+            return f64::INFINITY;
+        }
+        let (nm, ns) = self.num.top_bits_f64();
+        let (dm, ds) = self.den.top_bits_f64();
+        let log2_abs = (nm.max(1.0).log2() + ns as f64) - (dm.max(1.0).log2() + ds as f64);
+        -log2_abs
+    }
+
     /// Approximate `f64` conversion for display/logging/estimator heuristics ONLY.
     /// NEVER use `to_f64()` for `<=`, `==`, or `is_zero()` soundness checks!
     pub fn to_f64(&self) -> f64 {

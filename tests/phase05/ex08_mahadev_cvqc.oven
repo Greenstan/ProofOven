@@ -108,6 +108,10 @@ module EX08_Mahadev_CVQC(secparam lambda = 128):
       ~> H_claw_binding    by reduce NTCF_HardcoreBit using Red_AdaptiveHardcoreBit | loss: Adv(NTCF_HardcoreBit)
       ~> Ideal_VerifiedBQP by reduce LWE(n, q) using Red_LWE_NTCF_Trapdoor | loss: Adv(LWE(n, q))
 
+  refine mahadev_cvqc_soundness:
+    target: quantum 128 bits
+    params: n = 256, k = 3, q = 3329, eta = 2
+
 test "ex08_mahadev_cvqc_claw_free_test_and_hadamard_rounds":
   // Concrete 2-to-1 trapdoor claw-free function f(b, x) = x^2 mod N over Blum integer N = p * q
   // p = 3 mod 4, q = 3 mod 4 -> every QR has claw pair (x0, x1 = N - x0) with f(0, x0) == f(1, x1)

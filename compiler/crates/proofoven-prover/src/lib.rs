@@ -2,6 +2,7 @@
 
 pub mod bound_algebra;
 mod assumption_resolve;
+pub mod keyspace;
 pub mod cegis;
 pub mod estimator;
 pub mod game_lower;
@@ -16,8 +17,8 @@ pub use bound_algebra::{parse_bound_ast, parse_bound_str, AdvKey, BoundExpr, Bou
 pub use cegis::{synthesize_simulator, CegisResult, SimTemplate};
 pub use estimator::{
     curve_order_bits, estimate_gnfs, estimate_mlwe_core_svp, estimate_pollard_rho,
-    estimate_sis_core_svp, estimate_symmetric, estimate_theorem, is_shor_broken_assumption,
-    RefineProfile,
+    estimate_sis_core_svp, estimate_symmetric, estimate_theorem, estimate_theorem_with_issues,
+    is_shor_broken_assumption, EstimatorIssue, RefineProfile,
 };
 pub use game_lower::{
     builtin_assumption_games, canonicalize_canon_stmts, canonicalize_game_decl,

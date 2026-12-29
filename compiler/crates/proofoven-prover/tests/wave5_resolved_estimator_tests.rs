@@ -5,7 +5,10 @@
 use std::path::PathBuf;
 
 use proofoven_ir::{lower_and_check, OvenVerdict, Severity};
-use proofoven_prover::{estimate_symmetric, prove_ir, ProverConfig, ProverReport};
+use proofoven_prover::{
+    estimate_symmetric, estimate_theorem, parse_bound_str, prove_ir, ProverConfig, ProverReport,
+    RefineProfile,
+};
 
 fn fixture(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -246,4 +249,83 @@ module GenericArgsDemo(secparam lambda = 128):
             .any(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION_ARG"),
         "declared stub / generic group / GGM must resolve: {diags:?}"
     );
+}
+
+#[test]
+fn estimator_and_assumption_resolver_contain_no_name_based_family_matches() {
+    // Spec 16 §J.3 / Wave S3 exit gate: family decisions must go through
+    // resolved catalog IDs/metadata, never lowercase substring matching.
+    for (name, src) in [
+        ("estimator.rs", include_str!("../src/estimator.rs")),
+        ("assumption_resolve.rs", include_str!("../src/assumption_resolve.rs")),
+    ] {
+        assert!(
+            !src.contains("to_ascii_lowercase"),
+            "{name} must not contain lowercase name-based classification"
+        );
+        assert!(
+            !src.contains("contains(\""),
+            "{name} must not contain substring family matching"
+        );
+    }
+}
+
+#[test]
+fn statistical_shape_constant_and_negl_estimation_rules() {
+    // ES-01: tiny exact constants cost -log2(c) bits, never lambda.
+    let mut p = RefineProfile::default();
+    p.target_bits = Some(256.0);
+    p.lambda = Some(256.0);
+    let est = estimate_theorem(
+        "tiny",
+        &parse_bound_str("1 / 2^100"),
+        &p,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est.overall_provable_bits, 100.0);
+
+    // ES-12: linear statistical terms use the Grover factor, not BirthdayBound.
+    let mut p = RefineProfile::default();
+    p.target_bits = Some(128.0);
+    p.lambda = Some(224.0);
+    p.lambda_explicit_in_refine = true;
+    p.explicit_params.insert("q_D".to_string(), "2^20".to_string());
+    let est = estimate_theorem(
+        "linear",
+        &parse_bound_str("q_D / 2^224"),
+        &p,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est.components[0].estimator, "GroverBound");
+    assert_eq!(est.components[0].direct_quantum_bits, Some(102.0));
+
+    let mut p = RefineProfile::default();
+    p.target_bits = Some(128.0);
+    p.lambda = Some(256.0);
+    p.lambda_explicit_in_refine = true;
+    p.q_h = Some(2f64.powi(40));
+    let est = estimate_theorem(
+        "collision",
+        &parse_bound_str("q_H^2 / 2^lambda"),
+        &p,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est.components[0].estimator, "BirthdayBound");
+    assert_eq!(est.components[0].direct_classical_bits, 176.0);
+
+    // ES-14: negl(lambda) is asymptotic (0 concrete bits), not lambda bits.
+    let mut p = RefineProfile::default();
+    p.target_bits = Some(128.0);
+    p.lambda = Some(128.0);
+    let est = estimate_theorem(
+        "negl",
+        &parse_bound_str("negl(lambda)"),
+        &p,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est.overall_provable_bits, 0.0);
 }

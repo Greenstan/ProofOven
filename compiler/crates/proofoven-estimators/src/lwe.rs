@@ -237,9 +237,11 @@ pub fn dual_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate
             let (c, q_cost) = eval_dual(m, beta);
             if c < best_classical {
                 best_classical = c;
-                best_quantum = q_cost;
                 best_beta = beta;
                 best_m = m;
+            }
+            if q_cost < best_quantum {
+                best_quantum = q_cost;
             }
         }
         if m >= m_max {
@@ -297,9 +299,11 @@ pub fn hybrid_mitm_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
 
         if total_c < best_classical {
             best_classical = total_c;
-            best_quantum = total_q;
             best_beta = sub.block_size_beta.unwrap_or(2);
             best_guess = k_guess;
+        }
+        if total_q < best_quantum {
+            best_quantum = total_q;
         }
 
         if k_guess >= max_guess {
@@ -494,15 +498,15 @@ pub fn synthesize_mlwe_params(target_bits: f64, quantum: bool) -> ParamRecommend
         (ml_kem_1024(), "n=1024, q=3329, eta=2 (k=4, N=256)", 256.0, 235.0),
     ];
 
-    for (params, desc, nist_cat_c, nist_cat_q) in presets {
+    for (params, desc, _nist_cat_c, _nist_cat_q) in presets {
         let est = estimate_lwe(&params, target_bits, SecurityMetric::BrFixed, quantum);
         let achieved = if quantum {
             est.quantum_bits
         } else {
             est.classical_bits
         };
-        let cat_limit = if quantum { nist_cat_q } else { nist_cat_c };
-        if achieved >= target_bits || target_bits <= cat_limit {
+        // Hard filter (ES-15): never recommend a preset below its own target.
+        if achieved >= target_bits {
             return ParamRecommendation {
                 scheme: params.name,
                 target_bits,
