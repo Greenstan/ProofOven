@@ -17,12 +17,16 @@ fn ev01_pr_and_tvd_report_confidence_intervals_and_insufficient_samples() {
     let mut opts = EvalOptions::default();
     opts.seed = 7;
     opts.default_property_trials = Some(4_000);
-    let v = eval_expr_src("Pr[uniform(0..2) == 0]", opts);
+    let v = eval_expr_src("Pr[(<-$ uniform(0..2)) == 0]", opts);
     let iv = dist::statistical_interval(&v).expect("Pr must return a statistical interval");
     assert_eq!(iv.kind, "probability");
     assert_eq!(iv.trials, 4_000);
     assert!((iv.confidence - 0.95).abs() < 1e-9);
     assert!(iv.lower <= iv.estimate && iv.estimate <= iv.upper, "{iv:?}");
+    // A fair coin must be estimated near 1/2 (it silently reported 0 before CHK-07, when
+    // the event compared the distribution object itself with 0).
+    assert!(iv.lower < 0.5 && 0.5 < iv.upper, "fair coin CI must contain 1/2: {iv:?}");
+    assert!((iv.estimate - 0.5).abs() < 0.05, "{iv:?}");
 
     // Exact small-domain Bernoulli event must not collapse to 0 because p < 1/trials.
     let exact = eval_expr_src("Pr[bernoulli(0.000001)]", EvalOptions::default());
@@ -36,7 +40,7 @@ fn ev01_pr_and_tvd_report_confidence_intervals_and_insufficient_samples() {
     let mut rare_opts = EvalOptions::default();
     rare_opts.seed = 11;
     rare_opts.default_property_trials = Some(50);
-    let rare = eval_expr_src("Pr[uniform(1..1000000) == 1]", rare_opts);
+    let rare = eval_expr_src("Pr[(<-$ uniform(1..1000000)) == 1]", rare_opts);
     let riv = dist::statistical_interval(&rare).expect("rare interval");
     assert!(!riv.sufficient, "0 hits in 50 trials must be insufficient samples");
     assert!(riv.upper > 0.0);

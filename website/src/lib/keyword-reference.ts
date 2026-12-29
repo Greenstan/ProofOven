@@ -1911,7 +1911,7 @@ proof:
   r = 0
   while not ok (@ expected_iters(2)):
     r <-$ uniform(Bits(8))
-    if r < limit:
+    if int(r) < limit:
       ok = true
   return r`,
     guidePath: '/guide/02-functions-and-pipelines',

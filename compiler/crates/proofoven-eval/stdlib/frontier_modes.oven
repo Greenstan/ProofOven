@@ -513,7 +513,7 @@ fn tt_pirate_succeeds_at(pk, keys: List, cutoff: Int) -> Bool:
   i = 0
   while i < len(keys) @ expected_iters(len(keys)):
     dec = tt_decrypt(keys[i], ct)
-    if dec == probe:
+    if not __l0_is_unit(dec) and dec == probe:
       return true
     i = i + 1
   return false

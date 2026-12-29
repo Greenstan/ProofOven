@@ -29,6 +29,7 @@ ProofOven provides exact arbitrary-precision integer number theory, finite exten
 - `find_generator(p: Int) -> Int` : returns the smallest primitive root modulo prime $p \ge 2$
 - `min(a, b, ...)` / `min(xs)`, `max(a, b, ...)` / `max(xs)` : exact arbitrary-precision `BigInt` comparison (`STD-03`) with no 53-bit IEEE-754 `f64` truncation (falls back to float comparison when float operands are supplied)
 - `sum(xs)`, `prod(xs)`, `zip(a, b)`, `len(xs)`, `abs(x)`
+- `int(b)` / `bits(x, n)` — explicit unsigned big-endian conversions between `Bits(n)`/`Bytes` and `Int` (`Bits(n)` and `Int` are distinct types; only fitting `Int` literals may be compared directly with `Bits(n)`)
 
 #### Runnable Examples (CRT, Extended GCD, Totient & Primitive Roots)
 

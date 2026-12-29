@@ -131,7 +131,7 @@ Literals infer their numeric, field, or bitvector type from context — eliminat
 | Literal / Type | Examples | Notes |
 | :--- | :--- | :--- |
 | **Integers & Modular Rings** | `Nat`, `Int`, `Z_26`, `Z_q`, `Z(n)`, `Z_p^*`, `F_p` | `0`, `1`, `0x63`, `3329` infer width/modulus from surrounding type; `Z(n)` creates a modular ring |
-| **Bitvectors, Bytes & Hex Literals** | `Bits(n)`, `Bits(*)`, `Byte`, `Word(32)`, `hex"..."` | Explicit width suffix (`0x1b:8`, `0b10110:5`, `0:128`); `hex"0011 22_33"` / `HEX"..."` byte literals |
+| **Bitvectors, Bytes & Hex Literals** | `Bits(n)`, `Bits(*)`, `Byte`, `Word(32)`, `hex"..."` | Explicit width suffix (`0x1b:8`, `0b10110:5`, `0:128`); `hex"0011 22_33"` / `HEX"..."` byte literals. `Bits(n)` and `Int` are distinct types (literal-only comparison; use `int(b)` / `bits(x, n)` conversions) |
 | **Extension, Poly & Lattice Types** | `GF(2^k, poly)`, `PolyRing(Z_q, X^256 + 1)`, `Matrix(F, rows)`, `Lattice(rows)` | Integer (`0x11B`) or polynomial (`X^8 + X^4 + X^3 + X + 1`) modulus; exact `BigInt` lattices via `std.lattice.Lattice` with `L1 == L2` (HNF) and `v in L` |
 | **Reals & Probabilities** | `Real`, `Rat`, `Float`, `FixedPoint` | Exact rationals (`1/4`, `2^-128`) for bounds & TVD |
 | **Collections & Records** | `T[n]`, `T[*]`, `Set(T)`, `Map(K, V)`, `struct`, `enum` | Fixed-length arrays, dynamic lists, finite sets, maps |
@@ -165,6 +165,28 @@ enum Mode:
 - **Division / modulo pairing (floor semantics):** `/` and `%` use floor division and floored modulo, so `(a / b) * b + a % b == a` for all non-zero `b`, and the remainder has the sign of the divisor (e.g. `-7 / 2 == -4`, `-7 % 2 == 1`, `-3 % -5 == -3`). On typed rings (`Z(n)`, `Word(w)`, `GF`), `% n` normalizes within the ring.
 - **Width-bounded shifts & rotates:** `<<`, `>>`, `<<<`, `>>>` require a non-negative count no larger than the operand width (`Byte`: 8, `Int`: 128, `Bytes`: `8 * len`, `Word(w)`: `w`); out-of-range counts raise `E_SHIFT_INVALID_COUNT`. Rotating an `Int` uses its full 128-bit width. For unbounded `BigInt` values any non-negative count (up to 1,000,000) is accepted.
 - **Explicit byte vs bit slicing:** `a[lo..hi]` is always element/byte slicing (`hex"0102"[0..1] == hex"01"`), never a bit slice. Use the explicit bit-range form `a[i : w]` (start bit `i`, width `w` bits, MSB-first) for bit slices, e.g. `SHA256(x)[0 : 64]` or `block[32 : 32]`.
+
+### Bitvectors vs Integers (`CHK-07`)
+
+`Bits(n)` and `Int` are **distinct types**. A `Bits(n)` value may be compared (`==`, `!=`, `<`, `<=`, `>`, `>=`) with an `Int` literal only when the literal fits in `n` bits; that fit is checked at compile time (too-wide literals are `E_TYPE_MISMATCH`). Everything else is an `E_TYPE_MISMATCH` and needs an explicit conversion:
+
+- `int(b)` — decode a bitvector/byte sequence as an unsigned big-endian integer (matching how `hex"..."` prints; `int(hex"0102") == 0x0102`).
+- `bits(x, n)` — encode a non-negative integer as an `n`-bit unsigned big-endian bitvector (zero-padded on the left to `ceil(n/8)` bytes; `bits(0x0102, 16) == hex"0102"`). A value that does not fit, such as `bits(300, 8)`, is an error rather than being silently truncated.
+
+```oven
+fn coin() -> Bits(1):
+  b <-$ Bits(1)
+  return b
+
+// Literal comparison allowed (1 fits in 1 bit) and measured correctly:
+p = Pr[coin() == 1]          // ~0.5, never silently 0
+
+// Non-literal comparisons require explicit conversion:
+fn is_one(b: Bits(1), x: Int) -> Bool:
+  return int(b) == x         // `b == x` is E_TYPE_MISMATCH
+```
+
+A function declared `-> Int` cannot return a `Bits` value (nor can `-> Bits(n)` return an `Int` without `bits(x, n)` or a width-suffixed literal). At runtime, `==` / `!=` across incomparable families (for example `Bytes` vs `Int`, `Int` vs `Str`, `Bool` vs `Int`) raises a clear `cannot compare X and Y` error instead of silently returning `false`; this also applies in the VM. Comparing a distribution with a value is the same error: write `Pr[(<-$ uniform(0..2)) == 0]`, not `Pr[uniform(0..2) == 0]`, which compares the distribution object itself. Container operations (`Set`, `Map`, `in`) keep structural inequality across families and do not raise.
 
 ### `hex"..."` Byte Literals & Width-Aware `Byte`
 

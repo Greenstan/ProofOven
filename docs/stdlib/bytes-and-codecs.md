@@ -20,6 +20,8 @@ Deterministic byte manipulation, array reshaping, canonical transcript framing, 
 
 - `hex"..."` / `HEX"..."` — inline byte-array literal ignoring spaces and `_` separators
 - `bytes(x)` — converts a byte list, string, or byte value to `Byte[*]`
+- `int(b)` — decodes `Bits(n)` / `Bytes` / `Byte[*]` as an unsigned big-endian integer (big-endian, matching `hex"..."` printing); also converts numeric scalars/strings
+- `bits(x, n)` — encodes a non-negative integer `x` as an `n`-bit unsigned big-endian bitvector (`1 <= n <= 65536`; left-zero-padded to `ceil(n/8)` bytes; an `x` that does not fit in `n` bits is an error, never silently truncated; `n == 8` yields a scalar-width bitvector). `Bits(n)` and `Int` are distinct: only fitting `Int` literals may be compared with `Bits(n)` directly; otherwise use `int(b)` or `bits(x, n)`.
 - `x.to_hex` / `x.to_hex()` — built-in method encoding `Bytes`, `Str`, or elliptic-curve points to lowercase hex (`x.len` / `x.len()` returns byte length)
 - `Byte(x)` — width-aware 8-bit byte (`<<`, `>>`, `<<<`, `>>>`, `xor`, `&`, `|`, `~` stay in `0..256`)
 - `chunks(xs, n)` — splits list or `Byte[*]` into chunks of size `n` (`n > 0`)

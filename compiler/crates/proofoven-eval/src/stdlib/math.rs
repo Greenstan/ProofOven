@@ -1,5 +1,8 @@
 use crate::eval::EvalSession;
-use crate::stdlib::{bigint_to_value, default_field_prime, dist, value_to_bigint, value_to_f64};
+use crate::stdlib::{
+    bigint_to_be_bytes_fixed, bigint_to_value, default_field_prime, dist, value_to_bigint,
+    value_to_f64,
+};
 use crate::value::Value;
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -2484,17 +2487,22 @@ pub fn call(
                 Some(Value::List(xs)) => xs.clone(),
                 _ => return Err("sort expects a list".to_string()),
             };
+            let mut sort_err: Option<String> = None;
             xs.sort_by(|a, b| {
-                match (a, b) {
-                    (Value::Int(x), Value::Int(y)) => x.cmp(y),
-                    (Value::Str(x), Value::Str(y)) => x.cmp(y),
-                    _ => {
-                        let fx = value_to_f64(a).unwrap_or(0.0);
-                        let fy = value_to_f64(b).unwrap_or(0.0);
-                        fx.partial_cmp(&fy).unwrap_or(std::cmp::Ordering::Equal)
+                if sort_err.is_some() {
+                    return std::cmp::Ordering::Equal;
+                }
+                match crate::eval::compare_values(a, b) {
+                    Ok(ord) => ord,
+                    Err(e) => {
+                        sort_err = Some(format!("sort cannot order values: {e}"));
+                        std::cmp::Ordering::Equal
                     }
                 }
             });
+            if let Some(e) = sort_err {
+                return Err(e);
+            }
             Ok(Value::List(xs))
         })(),
         "keys" => (|| match pos_args.first() {
@@ -2536,6 +2544,34 @@ pub fn call(
         "bytes" => (|| match pos_args.first() {
             Some(v) => Ok(Value::Bytes(v.as_bytes()?)),
             None => Err("bytes expects 1 argument".to_string()),
+        })(),
+        "bits" => (|| {
+            if pos_args.len() < 2 {
+                return Err("bits(x, n) expects 2 arguments".to_string());
+            }
+            let n_i = pos_args[1].as_i128()?;
+            if n_i <= 0 || n_i > 65_536 {
+                return Err(format!("bits(x, n) width must be in 1..=65536, got {n_i}"));
+            }
+            let n = n_i as usize;
+            let b = value_to_bigint(&pos_args[0])?;
+            if b.is_negative() {
+                return Err("bits(x, n) expects a non-negative integer".to_string());
+            }
+            if b.bits() > n as u64 {
+                return Err(format!(
+                    "bits(x, n): {b} does not fit in {n} bits (no silent truncation; reduce x modulo 2^{n} first if truncation is intended)"
+                ));
+            }
+            let masked = b;
+            if n == 8 {
+                Ok(Value::Int(masked.to_i128().unwrap_or(0)))
+            } else {
+                Ok(Value::Bytes(bigint_to_be_bytes_fixed(
+                    &masked,
+                    (n + 7) / 8,
+                )))
+            }
         })(),
         "set" => (|| match pos_args.first() {
             Some(Value::List(xs) | Value::Tuple(xs) | Value::Set(xs)) => {

@@ -1011,9 +1011,13 @@ scheme WeakKey is SymEnc:
 "#,
     );
 
-    assert!(
-        error_codes(&res).is_empty(),
-        "body-level warnings must NEVER become errors under `is SymEnc`, got: {:?}",
+    // CHK-07 makes `Bits(128)` and `Int` distinct, so the `WeakKey` keygen/key-param
+    // mismatch is now a contract error; all body warnings still remain warnings.
+    let errs = error_codes(&res);
+    assert_eq!(
+        errs,
+        vec!["E_SCHEME_CONTRACT_TYPE_MISMATCH"],
+        "only the strict Bits/Int scheme contract mismatch may be an error, got: {:?}",
         res.diagnostics
     );
 

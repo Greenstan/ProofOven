@@ -11,8 +11,8 @@ use crate::lower::{
 use crate::primitives::{lookup_primitive_or_alias, scan_legacy_primitives, PrimitiveKind, PrimitiveStatus};
 use crate::schemes::{canonical_method_role, SchemeKind};
 use crate::type_canon::{
-    canonicalize_type, eval_const_u128, types_compatible, CanonType, FnSig, ModSpec,
-    TypeAliasTable,
+    canonicalize_type, comparison_rule, eval_const_u128, types_compatible, CanonType, FnSig,
+    ModSpec, TypeAliasTable,
 };
 use crate::types::TypedIr;
 
@@ -8099,6 +8099,7 @@ const PRELUDE_BUILTINS: &[&str] = &[
     "int",
     "float",
     "bytes",
+    "bits",
     "set",
     "list",
     "diff",
@@ -8273,6 +8274,7 @@ const PRELUDE_BUILTINS: &[&str] = &[
     "__l0_encode_typed_msg",
     "__l0_decode_typed_msg",
     "__l0_is_unit",
+    "__l0_is_bool",
     "__l0_is_map",
     "__l0_is_list",
     "__l0_has_key",
@@ -10568,6 +10570,7 @@ fn check_types_in_scope(
     }
 }
 
+
 fn check_value_against_expected(
     expr: &Expr,
     span: Span,
@@ -10659,6 +10662,23 @@ fn check_value_against_expected(
     }
 
     if !types_compatible(actual, expected) {
+        let mixes_bits_int = matches!(actual, CanonType::Bits(_))
+            && matches!(
+                expected,
+                CanonType::Int | CanonType::Nat | CanonType::ZMod(_) | CanonType::Field(_)
+            )
+            || matches!(expected, CanonType::Bits(_))
+                && matches!(
+                    actual,
+                    CanonType::Int | CanonType::Nat | CanonType::ZMod(_) | CanonType::Field(_)
+                );
+        let repair = if mixes_bits_int {
+            "`Bits(n)` and `Int` are distinct types; convert explicitly with `int(x)` or `bits(x, n)` (or use a width-suffixed bitvector literal such as `0x1b:8`).".to_string()
+        } else {
+            format!(
+                "Ensure the expression evaluates to `{expected}` or update the type annotation."
+            )
+        };
         diags.push(
             DiagnosticEnvelope::error(
                 "E_TYPE_MISMATCH",
@@ -10667,9 +10687,7 @@ fn check_value_against_expected(
                 format!("{context} expects `{expected}`, got `{actual}`"),
             )
             .with_cause(BurnCause::SyntaxOrTypeError)
-            .with_repair(format!(
-                "Ensure the expression evaluates to `{expected}` or update the type annotation."
-            )),
+            .with_repair(repair),
         );
     }
 }
@@ -11094,6 +11112,20 @@ fn check_and_infer_expr(
         Expr::Binary { op, lhs, rhs } => {
             let l_ty = check_and_infer_expr(&lhs.node, lhs.span, env, aliases, sigs, diags);
             let r_ty = check_and_infer_expr(&rhs.node, rhs.span, env, aliases, sigs, diags);
+            if let Some((message, repair)) =
+                comparison_rule(*op, &l_ty, &r_ty, &lhs.node, &rhs.node)
+            {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_TYPE_MISMATCH",
+                        OvenVerdict::Raw,
+                        span,
+                        message,
+                    )
+                    .with_cause(BurnCause::SyntaxOrTypeError)
+                    .with_repair(repair),
+                );
+            }
             check_binary_op(*op, span, &l_ty, &r_ty, diags)
         }
         Expr::Call {
@@ -11127,6 +11159,13 @@ fn check_and_infer_expr(
                 }
             }
 
+            if callee_base_name(&callee.node) == Some("bits") {
+                let w = args
+                    .get(1)
+                    .and_then(|a| eval_const_u128(&a.value.node))
+                    .and_then(|v| u64::try_from(v).ok());
+                return CanonType::Bits(w);
+            }
             infer_builtin_call_ret(&callee.node)
         }
         Expr::Field { base, .. } => {
@@ -11494,34 +11533,7 @@ fn check_binary_op(
                 CanonType::Any
             }
         }
-        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            let sym = match op {
-                BinOp::Lt => "<",
-                BinOp::Le => "<=",
-                BinOp::Gt => ">",
-                BinOp::Ge => ">=",
-                _ => unreachable!(),
-            };
-            let invalid = matches!(lhs, CanonType::Bool)
-                || matches!(rhs, CanonType::Bool)
-                || (matches!(lhs, CanonType::Str) && rhs.is_concrete_numeric())
-                || (matches!(rhs, CanonType::Str) && lhs.is_concrete_numeric());
-            if invalid {
-                diags.push(
-                    DiagnosticEnvelope::error(
-                        "E_TYPE_MISMATCH",
-                        OvenVerdict::Raw,
-                        span,
-                        format!(
-                            "ordered comparison `{sym}` cannot compare `{lhs}` with `{rhs}`"
-                        ),
-                    )
-                    .with_cause(BurnCause::SyntaxOrTypeError)
-                    .with_repair("Compare values of compatible ordered types (both numeric or both `Str`)."),
-                );
-            }
-            CanonType::Bool
-        }
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => CanonType::Bool,
         BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Iff => {
             let sym = match op {
                 BinOp::And => "and",
