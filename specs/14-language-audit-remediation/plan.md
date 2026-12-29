@@ -733,6 +733,31 @@ Track A is the critical path; Track B runs in parallel from Wave 2 onward.
 
 The following items remain uncheckmarked in §A–I pending a user/product decision; none is silently accepted as done.
 
+**Decided 2026-12-29 (user).** Each syntax change ships with a re-runnable codemod and a reviewed corpus-baseline diff (§K rule). Items stay unchecked until implemented.
+
+| Item | Decision |
+|---|---|
+| SYN-11 | Small truly-reserved keyword set; all other heads are contextual and grammar-validated (usable as identifiers elsewhere). |
+| SYN-15 | `{:}` is the empty Map literal; `{}` stays the empty Set. |
+| SYN-21, RED-10 | Canonical `while c @ expected_iters(e)` and `[x \| x in xs if cond]`; the other spellings are errors with a codemod. |
+| RED-01 | Top-level `field F = …` only declares a finite field; scalar constants use `const`; statement-level `field x =` removed. |
+| RED-02 | `zk_tx` canonical; `contract` is a deprecated alias (warning), removed later. |
+| RED-04 | Bare `x =` is the only binding form; `let`/`let mut` removed. |
+| RED-05 | `T[*]` only; `T[]` is an error. |
+| RED-07, RED-08 | `A -> B: e` and `<- ch` canonical; `recv` and `send … to` removed. |
+| RED-11 | `detector` merged into `attack_model` with explicit `kind:`; `detector` is a deprecated alias. |
+| RED-16 | `oracle` is a distinct, callable, query-counted declaration (counts feed `q_H`); `stub` stays uninterpreted-with-laws (DCL-20). |
+| REM-01 | **Implement** bounded quantifiers `forall x in S: p` / `exists x in S: p` (and `∀`/`∃`) in predicates, `where` clauses and laws. |
+| REM-03 | Scenario `network:` rejected (done, PRO-09 branch); protocol `channels` follow PRO-19. |
+| REM-04 | Scenario `attack`/`steps`/`parties` execute (PRO-09). |
+| REM-05, DEM-06 | **Wire** CEGIS simulator synthesis into proofs: `simulator … by synthesize` / `by sim_synth` synthesise a simulator during bake and the result is checked like a hand-written one (never trusted unchecked). |
+| REM-09 | Backend probes (`--pillar sym\|nt\|bv`, `--sym-mode`) move to `oven doctor`; file commands deprecate the flags. |
+| DEM-01 | Keep runtime Monte Carlo `Pr[...]` with a Bool event (done); confidence bounds/trial count under spec 16 EV-01. |
+| DEM-02, DEM-03 | Keep as implemented: proof-only operators are runtime errors; `time`/`bigo`/`plot` are `bench`-only. |
+| DEM-04 | Opt-in packs: frontier done (`import std.adv.<Name>`, STD-31); legacy and classical primitives move to `std.legacy.*` / `std.classical.*` imports likewise. |
+| DEM-05 | `zk_tx` stays first-class; circuit lowering remains on the roadmap. |
+| DEM-07 | Finish typed `struct`/`enum` constructors, field type checks and exhaustive patterns (DCL-05/06). |
+
 - **SYN-11** — Contextual-keyword leakage into ordinary positions: adopt a smaller reserved-keyword set and grammar-validated contextual heads, or keep the current lenient contextual parsing.
 - **SYN-15** — `{}` and lambda-body ambiguity (`{}` is always an empty Set; lambda block-vs-map heuristic): keep the heuristic, introduce an explicit empty-map literal, or restrict empty `{}` contexts.
 - **SYN-21** — Two accepted `while` annotation spellings (`while c @ expected_iters(e)` vs `while c (@ expected_iters(e))`): pick one canonical spelling and migrate or reject the other.
