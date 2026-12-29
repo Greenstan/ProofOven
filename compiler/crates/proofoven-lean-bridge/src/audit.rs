@@ -233,6 +233,102 @@ pub fn extract_qualified_theorems(lean_source: &str) -> Vec<String> {
     theorems
 }
 
+/// Extract all top-level/namespace-qualified `axiom` declarations from Lean source,
+/// skipping comments and string literals. Used to audit every `ProofOven` module so an
+/// unused custom axiom cannot hide from `#print axioms` on theorems.
+pub fn extract_declared_axioms(lean_source: &str) -> Vec<String> {
+    enum Scope {
+        Namespace(String),
+        Section(Option<String>),
+        Mutual,
+    }
+    let cleaned = strip_comments_and_strings(lean_source);
+    let mut scopes: Vec<Scope> = Vec::new();
+    let mut axioms = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if tokens.first() == Some(&"namespace") {
+            if let Some(name) = tokens.get(1) {
+                let clean = name.chars().take_while(|&c| is_ident_char(c)).collect::<String>();
+                if !clean.is_empty() {
+                    scopes.push(Scope::Namespace(clean));
+                }
+            }
+            continue;
+        }
+        if tokens.first() == Some(&"section") {
+            let name = tokens
+                .get(1)
+                .map(|n| n.chars().take_while(|&c| is_ident_char(c)).collect::<String>())
+                .filter(|s| !s.is_empty());
+            scopes.push(Scope::Section(name));
+            continue;
+        }
+        if tokens.first() == Some(&"mutual") {
+            scopes.push(Scope::Mutual);
+            continue;
+        }
+        if tokens.first() == Some(&"end") {
+            if let Some(name) = tokens.get(1) {
+                let clean = name.chars().take_while(|&c| is_ident_char(c)).collect::<String>();
+                if let Some(top) = scopes.last() {
+                    let matches_top = match top {
+                        Scope::Namespace(ns) => {
+                            ns == &clean || (clean.contains('.') && ns.ends_with(&clean))
+                        }
+                        Scope::Section(Some(sec)) => sec == &clean,
+                        _ => false,
+                    };
+                    if matches_top {
+                        scopes.pop();
+                    }
+                }
+            } else {
+                scopes.pop();
+            }
+            continue;
+        }
+        let mut idx = 0usize;
+        while idx < tokens.len()
+            && matches!(
+                tokens[idx],
+                "private" | "protected" | "noncomputable" | "@[simp]" | "@[inline]"
+            )
+        {
+            idx += 1;
+        }
+        if tokens.get(idx) == Some(&"axiom") {
+            if let Some(name_tok) = tokens.get(idx + 1) {
+                let name = name_tok
+                    .chars()
+                    .take_while(|&c| is_ident_char(c))
+                    .collect::<String>();
+                if !name.is_empty() {
+                    let ns_parts: Vec<&str> = scopes
+                        .iter()
+                        .filter_map(|s| match s {
+                            Scope::Namespace(ns) => Some(ns.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if ns_parts.is_empty() {
+                        axioms.push(name);
+                    } else {
+                        axioms.push(format!("{}.{}", ns_parts.join("."), name));
+                    }
+                }
+            }
+        }
+    }
+    axioms.sort();
+    axioms.dedup();
+    axioms
+}
+
 fn collect_lean_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -312,16 +408,29 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
     // Ensure Lake build artifacts are up to date before running `#print axioms`.
     run_lake_build(lean_root)?;
 
-    let mut imports = vec!["ProofOven.Kernel".to_string()];
+    // PC-06: scan EVERY ProofOven module (Kernel, Metatheory, Measure, Quantum,
+    // DensitySem, Interop and root modules), not just Kernel/Metatheory.
     let mut theorem_files = Vec::new();
-    collect_lean_files(&lean_root.join("ProofOven/Kernel"), &mut theorem_files);
+    collect_lean_files(&lean_root.join("ProofOven"), &mut theorem_files);
 
-    let metatheory_dir = lean_root.join("ProofOven/Metatheory");
-    let metatheory_root = lean_root.join("ProofOven/Metatheory.lean");
-    if metatheory_root.is_file() {
-        imports.push("ProofOven.Metatheory".to_string());
-        collect_lean_files(&metatheory_dir, &mut theorem_files);
+    let mut module_imports = BTreeSet::new();
+    let root_bfs = [
+        ("ProofOven/Kernel.lean", "ProofOven.Kernel"),
+        ("ProofOven/Metatheory.lean", "ProofOven.Metatheory"),
+        ("ProofOven/Measure.lean", "ProofOven.Measure"),
+        ("ProofOven/Quantum.lean", "ProofOven.Quantum"),
+        ("ProofOven/DensitySem.lean", "ProofOven.DensitySem"),
+        ("ProofOven/Interop.lean", "ProofOven.Interop"),
+    ];
+    for (rel, module_name) in root_bfs {
+        if lean_root.join(rel).is_file() {
+            module_imports.insert(module_name.to_string());
+        }
     }
+    if module_imports.is_empty() {
+        module_imports.insert("ProofOven.Kernel".to_string());
+    }
+    let imports: Vec<String> = module_imports.into_iter().collect();
 
     let mut checked_theorems = Vec::new();
     let mut seen_theorems = BTreeSet::new();
@@ -330,6 +439,11 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
             .map_err(|e| format!("failed reading {}: {e}", file.display()))?;
         if contains_sorry_token(&src) {
             forbidden_axioms.insert("sorryAx".to_string());
+        }
+        for ax in extract_declared_axioms(&src) {
+            // Declared custom axioms are forbidden regardless of whether any theorem
+            // currently references them; report them by qualified name.
+            forbidden_axioms.insert(ax);
         }
         for thm in extract_qualified_theorems(&src) {
             if seen_theorems.insert(thm.clone()) {

@@ -223,7 +223,7 @@ theorem merkle_damgard_chop_indiff_bound {I E_const E_prim E_game : Interface}
 theorem indiff_evidence_bound_sound (ev : IndiffEvidence) (hopLoss : RatBound)
     (h : (HopEvidence.indiff ev).isValidFor hopLoss = true) :
     ev.queryBudget > 0 ∧ ev.capacityBits > 0 ∧ ev.indiffBound ≤ hopLoss := by
-  simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact ⟨h.1.1.2, h.1.2, RatBound.leBool_sound _ _ h.2⟩
+  simp only [HopEvidence.isValidFor] at h
+  cases h
 
 end ProofOven.Kernel.Indiff

@@ -241,10 +241,13 @@ fn make_valid_hybrid_cert() -> ProofCertificateV2 {
             start_steps: vec![],
             end_steps: vec![],
             step_loss: step_loss.clone(),
-            step_evidence: Box::new(HopEvidenceV2::BadEventV2 {
-                bad_flag: "bad_hyb".to_string(),
-                pr_bad_proof: PrBadProof::DomainGuess { domain_bits: 128 },
-                pr_bad_bound: step_loss,
+            step_evidence: Box::new(HopEvidenceV2::LratUnsatV2 {
+                cnf: vec![vec![1], vec![-1]],
+                steps: vec![LratStep::Add {
+                    cid: 3,
+                    lits: vec![],
+                    hints: vec![1, 2],
+                }],
             }),
         },
     };
@@ -640,10 +643,15 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
         assert!(check_certificate_v2(&cert, &lim).accepted);
     }
 
-    // 2. BadEventV2 (all 4 PrBadProof variants)
+    // 2. BadEventV2 (PC-03 S1: arithmetic-only PrBadProof forms fail closed)
     {
         let cert = make_valid_bad_event_cert();
-        assert!(check_certificate_v2(&cert, &lim).accepted);
+        let res = check_certificate_v2(&cert, &lim);
+        assert!(!res.accepted);
+        assert_eq!(
+            res.diagnostic_code.as_deref(),
+            Some("E_CERT_V2_PR_BAD_PROOF_FAILED")
+        );
 
         for (proof, bound) in [
             (
@@ -678,7 +686,12 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
             };
             c.claimed_bound = bound;
             c.seal_pure_digest();
-            assert!(check_certificate_v2(&c, &lim).accepted);
+            let res = check_certificate_v2(&c, &lim);
+            assert!(!res.accepted);
+            assert_eq!(
+                res.diagnostic_code.as_deref(),
+                Some("E_CERT_V2_PR_BAD_PROOF_FAILED")
+            );
         }
     }
 
@@ -774,7 +787,20 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
                 }],
                 bound,
             );
-            assert!(check_certificate_v2(&cert, &lim).accepted);
+            let res = check_certificate_v2(&cert, &lim);
+            match &cert.hops[0].evidence {
+                HopEvidenceV2::StatisticalV2 {
+                    rule: StatRuleV2::UniformBijection { .. },
+                    ..
+                } => assert!(res.accepted, "UniformBijection should accept: {res:?}"),
+                _ => {
+                    assert!(!res.accepted);
+                    assert_eq!(
+                        res.diagnostic_code.as_deref(),
+                        Some("E_CERT_V2_STATISTICAL_PROOF_FAILED")
+                    );
+                }
+            }
         }
     }
 
@@ -854,7 +880,12 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
             }],
             total,
         );
-        assert!(check_certificate_v2(&cert, &lim).accepted);
+        let res = check_certificate_v2(&cert, &lim);
+        assert!(!res.accepted, "PC-03: HCoeffV2 is arithmetic-only and must fail closed");
+        assert_eq!(
+            res.diagnostic_code.as_deref(),
+            Some("E_CERT_HCOEFF_INVALID")
+        );
     }
 
     // 8. IndiffV2
@@ -2342,10 +2373,13 @@ fn perf_10_hop_v2_certificate_checks_under_2ms() {
                 from_game,
                 to_game,
                 loss: step_bound.clone(),
-                evidence: HopEvidenceV2::BadEventV2 {
-                    bad_flag: "bad".to_string(),
-                    pr_bad_proof: PrBadProof::DomainGuess { domain_bits: 128 },
-                    pr_bad_bound: step_bound.clone(),
+                evidence: HopEvidenceV2::LratUnsatV2 {
+                    cnf: vec![vec![1], vec![-1]],
+                    steps: vec![LratStep::Add {
+                        cid: 3,
+                        lits: vec![],
+                        hints: vec![1, 2],
+                    }],
                 },
             });
             total_loss = total_loss

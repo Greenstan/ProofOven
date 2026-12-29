@@ -601,7 +601,7 @@ theorem aes_gcm_hcoeff_bound {τ : Type} (p : AesGcmParams)
 theorem hcoeff_evidence_bound_sound (ev : HCoeffEvidence) (hopLoss : RatBound)
     (h : (HopEvidence.hCoeff ev).isValidFor hopLoss = true) :
     ev.badTranscriptBound.add ev.goodRatioDeficit ≤ hopLoss := by
-  simp only [HopEvidence.isValidFor, Bool.and_eq_true] at h
-  exact RatBound.le_trans (RatBound.leBool_sound _ _ h.1.2) (RatBound.leBool_sound _ _ h.2)
+  simp only [HopEvidence.isValidFor] at h
+  cases h
 
 end ProofOven.Kernel.HCoeff

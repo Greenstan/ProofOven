@@ -38,6 +38,36 @@ fn valid_unsat_lrat() -> (CnfFormula, Vec<LratStep>) {
     (cnf, steps)
 }
 
+fn sample_valid_endpoint_trace() -> ReductionEndpointTrace {
+    let lhs = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::Var("g".into())),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::ModAdd,
+            Box::new(CryptoExpr::Var("a".into())),
+            Box::new(CryptoExpr::Var("b".into())),
+        )),
+    );
+    let rhs = CryptoExpr::BinOp(
+        CryptoBinOp::Gexp,
+        Box::new(CryptoExpr::Var("g".into())),
+        Box::new(CryptoExpr::BinOp(
+            CryptoBinOp::ModAdd,
+            Box::new(CryptoExpr::Var("b".into())),
+            Box::new(CryptoExpr::Var("a".into())),
+        )),
+    );
+    ReductionEndpointTrace {
+        lhs,
+        rhs,
+        steps: vec![CryptoExprStep {
+            rule_id: "rw_add_comm".into(),
+            dir: RewriteDir::Forward,
+            path: ExprPath::bin_r(ExprPath::Here),
+        }],
+    }
+}
+
 fn make_valid_base_cert() -> ProofCertificateV1 {
     // 3-hop chain: G0 -> G1 (CryptoExprEquiv) -> G2 (BadEvent 1/1000) -> G3 (Reduction DDH)
     let lhs = CryptoExpr::BinOp(
@@ -98,11 +128,10 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                 from_game: "G1".into(),
                 to_game: "G2".into(),
                 loss: bound_rat(1, 1000),
-                evidence: HopEvidence::BadEvent(BadEventEvidence {
-                    bad_flag: "bad_nonce_collision".into(),
-                    identical_outside: true,
-                    pr_bad_bound: bound_rat(1, 1000),
-                }),
+                evidence: HopEvidence::LratUnsat {
+                    cnf: valid_unsat_lrat().0,
+                    steps: valid_unsat_lrat().1,
+                },
             },
             HopProof {
                 from_game: "G2".into(),
@@ -113,8 +142,8 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                     adversary_name: "B_ddh".into(),
                     advantage_factor: rat(1, 1),
                     reduction_loss_term: bound_term("Adv_DDH", 1, 1),
-                    real_endpoint_trace: None,
-                    ideal_endpoint_trace: None,
+                    real_endpoint_trace: Some(sample_valid_endpoint_trace()),
+                    ideal_endpoint_trace: Some(sample_valid_endpoint_trace()),
                 }),
             },
         ],
@@ -190,7 +219,7 @@ fn valid_full_certificate_and_all_evidence_variants_accept() {
     empty.seal_pure_digest();
     assert!(check_certificate(&empty, &CheckLimits::default()).accepted);
 
-    // Statistical
+    // PC-04 (S1): V1 self-reported evidence forms now fail closed as unsupported.
     let stat = single_hop_cert(
         vec![],
         bound_rat(1, 512),
@@ -201,9 +230,10 @@ fn valid_full_certificate_and_all_evidence_variants_accept() {
             distance_max: bound_rat(1, 512),
         }),
     );
-    assert!(check_certificate(&stat, &CheckLimits::default()).accepted);
+    let res = check_certificate(&stat, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_STATISTICAL_INVALID"));
 
-    // QROM O2H
     let qrom = single_hop_cert(
         vec![],
         bound_rat(1, 64),
@@ -215,9 +245,10 @@ fn valid_full_certificate_and_all_evidence_variants_accept() {
             extract_bound: bound_rat(1, 64),
         }),
     );
-    assert!(check_certificate(&qrom, &CheckLimits::default()).accepted);
+    let res = check_certificate(&qrom, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_QROM_O2H_INVALID"));
 
-    // HCoeff (non-vacuous < 1)
     let hcoeff = single_hop_cert(
         vec![],
         bound_rat(3, 100),
@@ -228,9 +259,10 @@ fn valid_full_certificate_and_all_evidence_variants_accept() {
             ratio_deficit_bound: bound_rat(1, 100),
         }),
     );
-    assert!(check_certificate(&hcoeff, &CheckLimits::default()).accepted);
+    let res = check_certificate(&hcoeff, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_HCOEFF_INVALID"));
 
-    // Indiff (Sponge & Chop-MD)
     let indiff_sponge = single_hop_cert(
         vec![],
         bound_rat(1, 1024),
@@ -243,23 +275,10 @@ fn valid_full_certificate_and_all_evidence_variants_accept() {
             dist_bound: bound_rat(1, 1024),
         }),
     );
-    assert!(check_certificate(&indiff_sponge, &CheckLimits::default()).accepted);
+    let res = check_certificate(&indiff_sponge, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_INDIFF_INVALID"));
 
-    let indiff_chop_md = single_hop_cert(
-        vec![],
-        bound_rat(1, 1024),
-        bound_rat(1, 1024),
-        HopEvidence::Indiff(IndiffEvidence {
-            construction: "ChopMerkleDamgard".into(),
-            ideal_primitive: "IdealCompression".into(),
-            simulator: "CdmpSim".into(),
-            sim_isolated: true,
-            dist_bound: bound_rat(1, 1024),
-        }),
-    );
-    assert!(check_certificate(&indiff_chop_md, &CheckLimits::default()).accepted);
-
-    // AGM classical + AGM PQ-hybrid under quantum threat
     let agm_classical = single_hop_cert(
         vec!["q-SDH".into()],
         bound_rat(1, 1024),
@@ -273,24 +292,10 @@ fn valid_full_certificate_and_all_evidence_variants_accept() {
             quantum_threat: false,
         }),
     );
-    assert!(check_certificate(&agm_classical, &CheckLimits::default()).accepted);
+    let res = check_certificate(&agm_classical, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_AGM_INVALID"));
 
-    let agm_pq_hybrid = single_hop_cert(
-        vec!["q-SDH+MLWE-Hybrid".into()],
-        bound_rat(1, 1024),
-        bound_rat(1, 1024),
-        HopEvidence::Agm(AgmEvidence {
-            group_name: "BLS12-381".into(),
-            assumption_name: "q-SDH+MLWE-Hybrid".into(),
-            poly_degree: 64,
-            field_bits: 255,
-            extract_bound: bound_rat(1, 1024),
-            quantum_threat: true,
-        }),
-    );
-    assert!(check_certificate(&agm_pq_hybrid, &CheckLimits::default()).accepted);
-
-    // LeanWitness with clean axioms
     let lw = single_hop_cert(
         vec![],
         RatBound::zero(),
@@ -300,7 +305,9 @@ fn valid_full_certificate_and_all_evidence_variants_accept() {
             axioms: vec!["propext".into(), "Classical.choice".into(), "Quot.sound".into()],
         }),
     );
-    assert!(check_certificate(&lw, &CheckLimits::default()).accepted);
+    let res = check_certificate(&lw, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_LEAN_WITNESS_INVALID"));
 }
 
 // ============================================================================
@@ -638,11 +645,6 @@ fn tamper_13_one_ulp_bound_violation() {
     // Hop loss is 1/1000000 + 1/1000001; claimed is 1/1000000 (violated by 1/1000001!)
     let mut cert = make_valid_base_cert();
     cert.hops[1].loss = RatBound::of_rat(rat(1, 1_000_000).add_exact(&rat(1, 1_000_001)));
-    cert.hops[1].evidence = HopEvidence::BadEvent(BadEventEvidence {
-        bad_flag: "bad".into(),
-        identical_outside: true,
-        pr_bad_bound: cert.hops[1].loss.clone(),
-    });
     cert.claimed_bound.const_part = rat(1, 1_000_000);
     cert.seal_pure_digest();
     let res = check_certificate(&cert, &CheckLimits::default());
@@ -1056,11 +1058,10 @@ fn tamper_32_hidden_admit_in_branch_and_hybrid() {
         bound_rat(1, 100),
         HopEvidence::CaseSplit {
             branches: vec![
-                HopEvidence::BadEvent(BadEventEvidence {
-                    bad_flag: "case_ok".into(),
-                    identical_outside: true,
-                    pr_bad_bound: bound_rat(1, 100),
-                }),
+                HopEvidence::LratUnsat {
+                    cnf: valid_unsat_lrat().0,
+                    steps: valid_unsat_lrat().1,
+                },
                 HopEvidence::Admit {
                     reason: "sneaky branch gap".into(),
                 },
@@ -1463,7 +1464,18 @@ fn tamper_48_unknown_fields_smuggling_rejected_everywhere() {
     assert!(!check_certificate_json(&smuggled_ce).accepted);
 
     // 4. Unknown field inside BadEvent (newtype variant of HopEvidence)
-    let smuggled_bad = base_json.replacen(
+    let legacy_bad_json = serde_json::to_string(&single_hop_cert(
+        vec![],
+        bound_rat(1, 100),
+        bound_rat(1, 100),
+        HopEvidence::BadEvent(BadEventEvidence {
+            bad_flag: "bad".into(),
+            identical_outside: true,
+            pr_bad_bound: bound_rat(1, 100),
+        }),
+    ))
+    .unwrap();
+    let smuggled_bad = legacy_bad_json.replacen(
         "\"kind\":\"bad_event\"",
         "\"kind\":\"bad_event\",\"extra_bad\":1",
         1,
@@ -1619,10 +1631,10 @@ fn tamper_48_unknown_fields_smuggling_rejected_everywhere() {
 
     for variant_cert in variants {
         let j = serde_json::to_string(&variant_cert).unwrap();
-        assert!(
-            check_certificate_json(&j).accepted,
-            "valid JSON round-trip failed for {j}"
-        );
+        // Round-trip deserialization still works for legacy evidence variants, but
+        // PC-04 fail-closed verification rejects their self-reported semantics.
+        assert!(serde_json::from_str::<ProofCertificateV1>(&j).is_ok());
+        assert!(!check_certificate_json(&j).accepted);
         // Inject unknown field right after `"evidence":{`
         let tampered = j.replacen("\"evidence\":{", "\"evidence\":{\"smuggled\":true,", 1);
         let res = check_certificate_json(&tampered);
@@ -1959,8 +1971,10 @@ fn legacy_reduction_without_endpoint_traces_backwards_compatible() {
     let json = serde_json::to_string(&cert).unwrap();
     assert!(!json.contains("real_endpoint_trace"));
     assert!(!json.contains("ideal_endpoint_trace"));
-    assert!(check_certificate(&cert, &CheckLimits::default()).accepted);
-    assert!(check_certificate_json(&json).accepted);
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted, "PC-04: opaque reduction must fail closed");
+    assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_REDUCTION_INVALID"));
+    assert!(!check_certificate_json(&json).accepted);
 }
 
 #[test]
@@ -2236,4 +2250,18 @@ fn tamper_57_reduction_endpoint_trace_resource_limits_enforced() {
         res_nodes.reject_reason,
         Some(RejectReason::ResourceLimitExceeded { ref resource, .. }) if resource == "max_expr_nodes"
     ));
+}
+
+
+#[test]
+fn pc04_fixture_opaque_v1_reduction_is_rejected_as_unsupported() {
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../specs/16-soundness-remediation/fixtures/pc04_forged_v1_opaque_reduction.json");
+    let raw = std::fs::read_to_string(&fixture).expect("read pc04 fixture");
+    let res = check_certificate_json(&raw);
+    assert!(!res.accepted, "PC-04 opaque V1 reduction must be rejected");
+    assert_eq!(
+        res.diagnostic_code.as_deref(),
+        Some("E_CERT_REDUCTION_INVALID")
+    );
 }

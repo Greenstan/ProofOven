@@ -121,39 +121,7 @@ def check (rule : StatRuleV2) (gFrom gTo : GameIr) (distanceBound : RatBound) : 
   | .uniformBijection steps =>
       GameIr.replayPrhlSteps gFrom gTo steps &&
       (RatBound.ofRat NonNegRat.zero).leBool distanceBound
-  | .birthdayBound queries domainBits =>
-      if queries ≥ 2 ∧ 0 < domainBits ∧ domainBits ≤ 1024 then
-        let r : NonNegRat := ⟨queries * (queries - 1), 2 * pow2Nat domainBits,
-                              Nat.mul_pos (by decide) (pow2Nat_pos domainBits)⟩
-        (RatBound.ofRat r).leBool distanceBound
-      else false
-  | .failureUnionBound count perStep =>
-      if count > 0 then
-        let r : NonNegRat := ⟨count * perStep.num, perStep.den, perStep.denPos⟩
-        (RatBound.ofRat r).leBool distanceBound
-      else false
-  | .leftoverHash minEntropyBits outBits =>
-      if outBits > 0 ∧ minEntropyBits ≥ outBits ∧ (minEntropyBits - outBits) ≤ 1024 then
-        let gap := minEntropyBits - outBits
-        let p := distanceBound.constPart.num
-        let q := distanceBound.constPart.den
-        decide (q * q ≤ p * p * pow2Nat (gap + 2))
-      else false
-  | .schwartzZippel degree fieldOrder =>
-      if h : degree > 0 ∧ fieldOrder > 0 then
-        let r : NonNegRat := ⟨degree, fieldOrder, h.2⟩
-        (RatBound.ofRat r).leBool distanceBound
-      else false
-  | .statisticalSmearing shift noiseBound =>
-      if h : noiseBound > 0 ∧ shift ≤ noiseBound then
-        let r : NonNegRat := ⟨shift, noiseBound, h.1⟩
-        (RatBound.ofRat r).leBool distanceBound
-      else false
-  | .lagrangeInterpolation threshold shareCount =>
-      if threshold > 0 ∧ shareCount < threshold then
-        (RatBound.ofRat NonNegRat.zero).leBool distanceBound
-      else false
-
+  | _ => false
 end StatRuleV2
 
 /-!
@@ -375,6 +343,16 @@ private def hasPqHybridTag (s : String) : Bool :=
 def isPqHybridAssumption (assumptionName : String) (declaredAssumptions : List String := []) : Bool :=
   hasPqHybridTag assumptionName || declaredAssumptions.any hasPqHybridTag
 
+/-- Canonical statement a `LeanWitnessV2` theorem must prove for a hop between
+    `gFrom` and `gTo` with declared `loss`. The live Lean bridge generates this exact
+    proposition from the hop's game ASTs and elaborated-type-checks the named witness
+    against it, so an unrelated theorem (e.g. `Nat.add_comm`) cannot satisfy a hop. -/
+def HopWitnessStatement (gFrom gTo : GameIr) (loss : RatBound) : Prop :=
+  gFrom.isValid = true ∧
+  gTo.isValid = true ∧
+  GameIr.replayPrhlSteps gFrom gTo [] = true ∧
+  loss = RatBound.zero
+
 /-- Phase 10 EasyCrypt-grade V2 hop evidence (zero `admitHop` constructor!). -/
 inductive HopEvidenceV2 where
   | programEquiv  (steps : List GameIr.PrhlStep)
@@ -453,11 +431,7 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
   | .programEquiv steps =>
       StatRuleV2.isZeroRatBound hopLoss &&
       GameIr.replayPrhlSteps gFrom gTo steps
-  | .badEventV2 badFlag prBadProof prBadBound =>
-      !isBlankStr badFlag &&
-      GameIr.isIdenticalUntilBad gFrom gTo badFlag &&
-      prBadProof.checkBound prBadBound &&
-      prBadBound.leBool hopLoss
+  | .badEventV2 _ _ _ => false
   | .reductionV2 assumptionName reductionCtx oracleName realSteps idealSteps
       advantageFactor reductionLossTerm customAssumptionGames =>
       !isBlankStr assumptionName &&
@@ -520,13 +494,7 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
       decide (guessProb.num ≤ guessProb.den) &&
       o2hOk &&
       extractBound.leBool hopLoss
-  | .hCoeffV2 badFlag badProbProof badProbBound goodRatioDeficit =>
-      let total := badProbBound.add goodRatioDeficit
-      let nonVacuous := decide (total.constPart.num < total.constPart.den)
-      !isBlankStr badFlag &&
-      badProbProof.checkBound badProbBound &&
-      total.leBool hopLoss &&
-      nonVacuous
+  | .hCoeffV2 _ _ _ _ => false
   | .indiffV2 construction idealPrimitive simulatorGame privateVars
       queryBudget capacityBits distBound =>
       let minRat : NonNegRat :=

@@ -1581,7 +1581,7 @@ fn test_5_determinism_and_50000_iteration_memory_stability() {
         declared_assumptions: vec!["DDH".into()],
         claimed_bound: RatBound {
             const_part: NonNegRat::from_u64_ratio(1, 1000).unwrap(),
-            terms,
+            terms: BTreeMap::new(),
         },
         hops: vec![
             HopProof {
@@ -1602,24 +1602,25 @@ fn test_5_determinism_and_50000_iteration_memory_stability() {
                 from_game: "G1".into(),
                 to_game: "G2".into(),
                 loss: RatBound::of_rat(NonNegRat::from_u64_ratio(1, 1000).unwrap()),
-                evidence: HopEvidence::BadEvent(BadEventEvidence {
-                    bad_flag: "bad_nonce".into(),
-                    identical_outside: true,
-                    pr_bad_bound: RatBound::of_rat(NonNegRat::from_u64_ratio(1, 1000).unwrap()),
-                }),
+                evidence: HopEvidence::LratUnsat {
+                    cnf: vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]],
+                    steps: vec![
+                        LratStep::Add { cid: 5, lits: vec![1], hints: vec![1, 2] },
+                        LratStep::Add { cid: 6, lits: vec![], hints: vec![5, 3, 4] },
+                    ],
+                },
             },
             HopProof {
                 from_game: "G2".into(),
                 to_game: "G3".into(),
-                loss: RatBound::of_term("Adv_DDH", NonNegRat::one()),
-                evidence: HopEvidence::Reduction(ReductionEvidence {
-                    assumption_name: "DDH".into(),
-                    adversary_name: "B_ddh".into(),
-                    advantage_factor: NonNegRat::one(),
-                    reduction_loss_term: RatBound::of_term("Adv_DDH", NonNegRat::one()),
-                    real_endpoint_trace: None,
-                    ideal_endpoint_trace: None,
-                }),
+                loss: RatBound::zero(),
+                evidence: HopEvidence::LratUnsat {
+                    cnf: vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]],
+                    steps: vec![
+                        LratStep::Add { cid: 5, lits: vec![1], hints: vec![1, 2] },
+                        LratStep::Add { cid: 6, lits: vec![], hints: vec![5, 3, 4] },
+                    ],
+                },
             },
         ],
         axioms: vec![

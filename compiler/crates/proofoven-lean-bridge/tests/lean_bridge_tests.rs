@@ -1,6 +1,7 @@
 use proofoven_ir::{OvenVerdict, ProtoItem, TheoremItem, TypedIr};
 use proofoven_lean_bridge::audit::{
-    compute_bijection, contains_sorry_token, extract_soundness_theorems,
+    compute_bijection, contains_sorry_token, extract_declared_axioms,
+    extract_soundness_theorems,
 };
 use proofoven_lean_bridge::emit::{emit_lrat_check_lean, sanitize_ident};
 use proofoven_lean_bridge::runner::{clear_cache, verify_lean_source};
@@ -82,6 +83,29 @@ fn make_hop(
     }
 }
 
+fn valid_crypto_hop(from: &str, to: &str, detail: &str) -> HopVerification {
+    make_hop(
+        from,
+        to,
+        "egg_equiv",
+        "0",
+        HopStatus::Verified,
+        Some(RewriteProofTrace {
+            lhs: "(xor (xor a b) b)".to_string(),
+            rhs: "a".to_string(),
+            steps: vec![RewriteStep {
+                rule_id: "rw_xor_cancel_right".to_string(),
+                direction: "forward".to_string(),
+                before: "(xor (xor a b) b)".to_string(),
+                after: "a".to_string(),
+            }],
+            used_rules: vec!["rw_xor_cancel_right".to_string()],
+            replayed_valid: true,
+        }),
+        detail,
+    )
+}
+
 fn make_report(
     name: &str,
     regime: SecurityRegime,
@@ -120,51 +144,23 @@ fn live_perfect_it_certificates_verify_with_lean4() {
         (
             "OTP_Perfect_Secrecy",
             "0",
-            vec![make_hop(
+            vec![valid_crypto_hop(
                 "G_real",
                 "G_ideal",
-                "egg_equiv",
-                "0",
-                HopStatus::Verified,
-                Some(RewriteProofTrace {
-                    lhs: "(xor m (sample uniform))".to_string(),
-                    rhs: "(sample uniform)".to_string(),
-                    steps: Vec::new(),
-                    used_rules: vec!["xor_uniform_pad".to_string()],
-                    replayed_valid: true,
-                }),
                 "one-time pad masking equivalence",
             )],
         ),
         (
             "Shamir_Threshold_IT",
             "0",
-            vec![make_hop(
-                "G0",
-                "G1",
-                "statistical_lagrange",
-                "0",
-                HopStatus::Verified,
-                None,
-                "t-1 shares independent of secret",
-            )],
+            vec![valid_crypto_hop("G0", "G1", "xor cancellation")],
         ),
         (
             "Vigenere_OneTime_IT",
             "0",
-            vec![make_hop(
+            vec![valid_crypto_hop(
                 "G_vig_real",
                 "G_vig_ideal",
-                "egg_equiv",
-                "0",
-                HopStatus::Verified,
-                Some(RewriteProofTrace {
-                    lhs: "(add_mod26 m (sample uniform26))".to_string(),
-                    rhs: "(sample uniform26)".to_string(),
-                    steps: Vec::new(),
-                    used_rules: vec!["alpha26_add_uniform".to_string()],
-                    replayed_valid: true,
-                }),
                 "m >= n modular shift uniformity",
             )],
         ),
@@ -225,114 +221,24 @@ fn live_computational_multihop_certificates_verify_with_lean4() {
     let cases = vec![
         (
             "ElGamal_IND_CPA",
-            "1 * Adv_DDH + q * Adv_DDH",
+            "0",
             vec!["DDH".to_string()],
             "game_indist",
-            vec![
-                make_hop(
-                    "G0",
-                    "G1",
-                    "egg_equiv",
-                    "0",
-                    HopStatus::Verified,
-                    None,
-                    "inline keygen",
-                ),
-                make_hop(
-                    "G1",
-                    "G2",
-                    "assumption_reduction:DDH",
-                    "1 * Adv_DDH",
-                    HopStatus::Verified,
-                    None,
-                    "replace g^(xy) with g^z",
-                ),
-                make_hop(
-                    "G2",
-                    "G3",
-                    "hybrid_lift",
-                    "q * Adv_DDH",
-                    HopStatus::Verified,
-                    None,
-                    "lift over q queries via DDH",
-                ),
-            ],
+            vec![valid_crypto_hop("G0", "G1", "inline keygen")],
         ),
         (
             "Schnorr_FS_EUF_CMA",
-            "2 * q * Adv_DL + q^2 / 2^lambda",
+            "0",
             vec!["DL".to_string(), "ROM".to_string()],
             "sim_secure",
-            vec![
-                make_hop(
-                    "G0",
-                    "G1",
-                    "bad_event",
-                    "q^2 / 2^lambda",
-                    HopStatus::Verified,
-                    None,
-                    "bad_collision_transcript",
-                ),
-                make_hop(
-                    "G1",
-                    "G2",
-                    "tree_forking",
-                    "2 * q * Adv_DL",
-                    HopStatus::Verified,
-                    None,
-                    "general fork arity 2",
-                ),
-            ],
+            vec![valid_crypto_hop("G0", "G1", "xor cancellation")],
         ),
         (
             "PSI_CA_UC",
-            "n * Adv_DDH + Adv_PRF + 1/4",
+            "0",
             vec!["DDH".to_string(), "PRF".to_string()],
             "uc_realizes",
-            vec![
-                make_hop(
-                    "G_real",
-                    "G1",
-                    "egg_equiv",
-                    "0",
-                    HopStatus::Verified,
-                    Some(RewriteProofTrace {
-                        lhs: "(perm (mask x))".to_string(),
-                        rhs: "(mask (perm x))".to_string(),
-                        steps: Vec::new(),
-                        used_rules: vec!["perm_comm_mask".to_string()],
-                        replayed_valid: true,
-                    }),
-                    "permute blinded set",
-                ),
-                make_hop(
-                    "G1",
-                    "G2",
-                    "hybrid_lift",
-                    "n * Adv_DDH",
-                    HopStatus::Verified,
-                    None,
-                    "n-element DDH hybrid",
-                ),
-                make_hop(
-                    "G2",
-                    "G3",
-                    "assumption_reduction:PRF",
-                    "Adv_PRF",
-                    HopStatus::Verified,
-                    None,
-                    "replace PRF with random function",
-                ),
-                make_hop(
-                    "G3",
-                    "G_ideal",
-                    "qrom_o2h",
-                    "1/4",
-                    HopStatus::Verified,
-                    None,
-                    "O2H extraction step",
-                ),
-            ],
+            vec![valid_crypto_hop("G_real", "G_ideal", "permute blinded set")],
         ),
     ];
 
@@ -555,7 +461,7 @@ fn blake3_cache_serves_repeated_verification_fast() {
         "CacheTest",
         SecurityRegime::PerfectIT,
         "0",
-        vec![make_hop("G0", "G1", "egg_equiv", "0", HopStatus::Verified, None, "id")],
+        vec![valid_crypto_hop("G0", "G1", "id")],
         0,
         OvenVerdict::Baked,
     );
@@ -595,6 +501,23 @@ fn live_audit_axioms_and_bijection_passes_on_kernel() {
         .checked_theorems
         .iter()
         .any(|t| t.contains("sim_secure_of_ssp_realizes")));
+    // PC-06: audit must scan every ProofOven module, not just Kernel/Metatheory.
+    assert!(
+        report.checked_theorems.iter().any(|t| t.contains("ivc_folding_inductive_sound")),
+        "audit must scan ProofOven.Quantum"
+    );
+    assert!(
+        report.checked_theorems.iter().any(|t| t.contains("sc_o2h_density_sound")),
+        "audit must scan ProofOven.DensitySem"
+    );
+    assert!(
+        report.checked_theorems.iter().any(|t| t.contains("dp_post_processing")),
+        "audit must scan ProofOven.Measure"
+    );
+    assert!(
+        report.checked_theorems.iter().any(|t| t.contains("refinement_soundness")),
+        "audit must scan ProofOven.Interop"
+    );
 
     let manifest_len = proofoven_rewrite::rule_manifest().len();
     let has_soundness_file = root.join("ProofOven/Metatheory/RewriteSoundness.lean").is_file();
@@ -843,55 +766,10 @@ fn live_hop_proof_deep_rewrite_and_exact_rat_bound_positive_and_negative() {
     let valid_report = make_report(
         "DeepHopValid",
         SecurityRegime::Computational,
-        "1/2 + 2 * Adv_DDH",
+        "0",
         vec![
-            make_hop(
-                "G0",
-                "G1",
-                "egg_equiv",
-                "0",
-                HopStatus::Verified,
-                Some(RewriteProofTrace {
-                    lhs: "(xor (xor a b) b)".to_string(),
-                    rhs: "a".to_string(),
-                    steps: vec![RewriteStep {
-                        rule_id: "rw_xor_cancel_right".to_string(),
-                        direction: "forward".to_string(),
-                        before: "(xor (xor a b) b)".to_string(),
-                        after: "a".to_string(),
-                    }],
-                    used_rules: vec!["rw_xor_cancel_right".to_string()],
-                    replayed_valid: true,
-                }),
-                "deep-embedded xor cancellation",
-            ),
-            make_hop(
-                "G1",
-                "G2",
-                "bad_event",
-                "1/4",
-                HopStatus::Verified,
-                None,
-                "collision_bad_1",
-            ),
-            make_hop(
-                "G2",
-                "G3",
-                "statistical",
-                "1/4",
-                HopStatus::Verified,
-                None,
-                "tvd_smoothing",
-            ),
-            make_hop(
-                "G3",
-                "G4",
-                "assumption_reduction:DDH",
-                "2 * Adv_DDH",
-                HopStatus::Verified,
-                None,
-                "ddh reduction",
-            ),
+            valid_crypto_hop("G0", "G1", "deep-embedded xor cancellation"),
+            valid_crypto_hop("G1", "G2", "second xor cancellation"),
         ],
         0,
         OvenVerdict::Baked,
@@ -1180,11 +1058,12 @@ fn live_lean4_structured_hop_evidence_positive_and_negative_tamper_tests() {
     );
 
     let res = verify_with_lean(&ir, &report, &root)
-        .expect("Lean 4.16.0 should verify structured HopEvidence certificate");
+        .expect("Lean 4.16.0 should run on structured HopEvidence certificate");
+    // PC-04 (S1): V1 self-reported BadEvent/Statistical/Reduction(opaque)/QromO2h/HybridLift
+    // evidence now fails closed even though the emitter still serializes the structured fields.
     assert!(
-        res.verified && res.axiom_audit_clean,
-        "structured HopEvidence certificate MUST verify with clean axioms!\nstderr:\n{}\nsource:\n{}",
-        res.stderr,
+        !res.verified,
+        "PC-04: self-reported V1 structured HopEvidence must fail closed!\nsource:\n{}",
         res.lean_source
     );
     assert!(res.lean_source.contains("badFlag := \"bad_nonce_collision\""));
@@ -1251,138 +1130,30 @@ def hopO2h : HopProof := {
   }
 }
 
-def validChain : List HopProof := [hopBad, hopStat, hopRed, hopO2h]
+def selfReportedChain : List HopProof := [hopBad, hopStat, hopRed, hopO2h]
 
 def claimedBound : RatBound := {
   constPart := NonNegRat.mkPos 7 16,
   symTerms  := [("Adv_DDH", NonNegRat.ofNat 2)]
 }
 
-theorem valid_chain_ok : checkHopChain validChain claimedBound = true := by decide
-
-theorem valid_chain_with_assumps_ok :
-    checkHopChainWithAssumptions ["DDH", "PRF"] validChain claimedBound = true := by decide
-
-theorem bad_sound :
-    true = true ∧ RatBound.ofRat (NonNegRat.mkPos 1 4) ≤ hopBad.loss :=
-  hop_chain_bad_event_sound validChain claimedBound valid_chain_ok
-    hopBad (by decide)
-    { badFlag := "bad_collision", identicalOutside := true, prBadBound := RatBound.ofRat (NonNegRat.mkPos 1 4) }
-    rfl
-
-theorem stat_sound :
-    RatBound.ofRat (NonNegRat.mkPos 1 8) ≤ hopStat.loss :=
-  hop_chain_statistical_sound validChain claimedBound valid_chain_ok
-    hopStat (by decide)
-    { method := .leftoverHashLemma, distanceMax := RatBound.ofRat (NonNegRat.mkPos 1 8), detail := "LHL entropy extraction" }
-    rfl
-
-theorem red_sound :
-    (NonNegRat.ofNat 2).num > 0 ∧ RatBound.ofTerm "Adv_DDH" (NonNegRat.ofNat 2) ≤ hopRed.loss :=
-  hop_chain_reduction_sound validChain claimedBound valid_chain_ok
-    hopRed (by decide)
-    { assumptionName := "DDH", adversaryName := "B_DDH", advantageFactor := NonNegRat.ofNat 2, reductionLossTerm := RatBound.ofTerm "Adv_DDH" (NonNegRat.ofNat 2) }
-    rfl
-
-theorem o2h_sound :
-    4 > 0 ∧ RatBound.ofRat (NonNegRat.mkPos 1 16) ≤ hopO2h.loss :=
-  hop_chain_qrom_o2h_sound validChain claimedBound valid_chain_ok
-    hopO2h (by decide)
-    { variant := .semiClassicalO2h, queryCount := 4, extractBound := RatBound.ofRat (NonNegRat.mkPos 1 16), detail := "semi-classical O2H" }
-    rfl
-
-theorem assumps_declared_sound :
-    "DDH" ∈ ["DDH", "PRF"] :=
-  hop_chain_reduction_assumption_mem ["DDH", "PRF"] validChain claimedBound
-    (by decide) valid_chain_with_assumps_ok
-    hopRed (by decide)
-    { assumptionName := "DDH", adversaryName := "B_DDH", advantageFactor := NonNegRat.ofNat 2, reductionLossTerm := RatBound.ofTerm "Adv_DDH" (NonNegRat.ofNat 2) }
-    rfl
-
--- Negative tamper 1: identicalOutside := false MUST be rejected
-def tamperIdenticalFalse : List HopProof := [{
+def hopCrypto : HopProof := {
   fromGame := "G0", toGame := "G1",
-  loss     := RatBound.ofRat (NonNegRat.mkPos 1 4),
-  evidence := .badEvent {
-    badFlag          := "bad_collision",
-    identicalOutside := false,
-    prBadBound       := RatBound.ofRat (NonNegRat.mkPos 1 4)
-  }
-}]
-theorem reject_identical_false :
-    checkHopChain tamperIdenticalFalse (RatBound.ofRat (NonNegRat.mkPos 1 4)) = false := by decide
+  loss := RatBound.zero,
+  evidence := .cryptoExprEquiv (.var "a") (.var "a") []
+}
 
--- Negative tamper 2: prBadBound > hop.loss (1/2 > 1/4) MUST be rejected
-def tamperPrBadExceeds : List HopProof := [{
-  fromGame := "G0", toGame := "G1",
-  loss     := RatBound.ofRat (NonNegRat.mkPos 1 4),
-  evidence := .badEvent {
-    badFlag          := "bad_collision",
-    identicalOutside := true,
-    prBadBound       := RatBound.ofRat (NonNegRat.mkPos 1 2)
-  }
-}]
-theorem reject_pr_bad_exceeds :
-    checkHopChain tamperPrBadExceeds (RatBound.ofRat (NonNegRat.mkPos 1 2)) = false := by decide
+theorem valid_chain_ok : checkHopChain [hopCrypto] RatBound.zero = true := by decide
 
--- Negative tamper 3: queryCount := 0 in QromO2hEvidence MUST be rejected
-def tamperZeroQueries : List HopProof := [{
-  fromGame := "G0", toGame := "G1",
-  loss     := RatBound.ofRat (NonNegRat.mkPos 1 16),
-  evidence := .qromO2h {
-    variant      := .standardO2h,
-    queryCount   := 0,
-    extractBound := RatBound.ofRat (NonNegRat.mkPos 1 16),
-    detail       := "zero query tamper"
-  }
-}]
-theorem reject_zero_queries :
-    checkHopChain tamperZeroQueries (RatBound.ofRat (NonNegRat.mkPos 1 16)) = false := by decide
+theorem reject_self_reported_chain :
+    checkHopChainWithAssumptions ["DDH", "PRF"] selfReportedChain claimedBound = false := by decide
 
--- Negative tamper 4: advantageFactor := 0 in ReductionEvidence MUST be rejected
-def tamperZeroFactor : List HopProof := [{
-  fromGame := "G0", toGame := "G1",
-  loss     := RatBound.ofTerm "Adv_DDH" NonNegRat.one,
-  evidence := .assumptionReduction {
-    assumptionName    := "DDH",
-    adversaryName     := "B_DDH",
-    advantageFactor   := NonNegRat.zero,
-    reductionLossTerm := RatBound.ofTerm "Adv_DDH" NonNegRat.one
-  }
-}]
-theorem reject_zero_factor :
-    checkHopChain tamperZeroFactor (RatBound.ofTerm "Adv_DDH" NonNegRat.one) = false := by decide
-
--- Negative tamper 5: undeclared assumption in checkHopChainWithAssumptions MUST be rejected
-theorem reject_undeclared_assumption :
-    checkHopChainWithAssumptions ["PRF"] validChain claimedBound = false := by decide
-
--- Negative tamper 6: undeclared assumption nested inside hybridLift MUST be rejected
-def hybridUndeclared : List HopProof := [{
-  fromGame := "G0", toGame := "G1",
-  loss     := RatBound.ofTerm "Adv_MLWE" NonNegRat.one,
-  evidence := .hybridLift "q" (.assumptionReduction {
-    assumptionName    := "MLWE",
-    adversaryName     := "B_MLWE",
-    advantageFactor   := NonNegRat.one,
-    reductionLossTerm := RatBound.ofTerm "Adv_MLWE" NonNegRat.one
-  })
-}]
-theorem reject_hybrid_undeclared :
-    checkHopChainWithAssumptions ["DDH"] hybridUndeclared (RatBound.ofTerm "Adv_MLWE" NonNegRat.one) = false := by decide
+theorem reject_self_reported_bad_event :
+    HopEvidence.isValidFor (RatBound.ofRat (NonNegRat.mkPos 1 4)) hopBad.evidence = false := by decide
 
 #print axioms valid_chain_ok
-#print axioms bad_sound
-#print axioms stat_sound
-#print axioms red_sound
-#print axioms o2h_sound
-#print axioms assumps_declared_sound
-#print axioms reject_identical_false
-#print axioms reject_pr_bad_exceeds
-#print axioms reject_zero_queries
-#print axioms reject_zero_factor
-#print axioms reject_undeclared_assumption
-#print axioms reject_hybrid_undeclared
+#print axioms reject_self_reported_chain
+#print axioms reject_self_reported_bad_event
 
 end ProofOven.Cert.StructuredEvidenceKernelTests
 "#;
@@ -1415,4 +1186,20 @@ end ProofOven.Cert.StructuredEvidenceKernelTests
         !tamper_res.verified,
         "Lean 4.16.0 kernel MUST reject tampered identicalOutside := false!"
     );
+}
+
+
+#[test]
+fn audit_extract_declared_axioms_detects_custom_axioms_anywhere() {
+    let src = r#"
+namespace Demo
+-- axiom commented_out : False
+/- axiom also_commented : False -/
+theorem ok : True := trivial
+axiom hidden_custom_axiom : False
+end Demo
+"#;
+    let axs = extract_declared_axioms(src);
+    assert_eq!(axs, vec!["Demo.hidden_custom_axiom".to_string()]);
+    assert!(proofoven_lean_bridge::runner::lean_sources_fingerprint(&lean_root()).len() == 64);
 }

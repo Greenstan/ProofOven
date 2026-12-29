@@ -1824,8 +1824,10 @@ fn lean_stat_rule_v2(
 fn lean_hop_evidence_v2(
     ev: &HopEvidenceV2,
     g_from: Option<&GameIr>,
+    g_to: Option<&GameIr>,
+    hop_loss: &RatBound,
     extra_checks: &mut Vec<String>,
-    live_witnesses: &mut Vec<String>,
+    live_witnesses: &mut Vec<(String, String)>,
 ) -> String {
     let limits = CheckLimits::default();
     match ev {
@@ -1913,8 +1915,14 @@ fn lean_hop_evidence_v2(
             };
             let start_lit = lean_prhl_steps(g_from, start_steps, extra_checks);
             let end_lit = lean_prhl_steps(Some(&h_n), end_steps, extra_checks);
-            let step_ev_lit =
-                lean_hop_evidence_v2(step_evidence, Some(template), extra_checks, live_witnesses);
+            let step_ev_lit = lean_hop_evidence_v2(
+                step_evidence,
+                Some(template),
+                None,
+                step_loss,
+                extra_checks,
+                live_witnesses,
+            );
             format!(
                 "(.hybridLiftV2 {} {hybrid_count} {} {start_lit} {end_lit} {} {step_ev_lit})",
                 lean_string(index_var),
@@ -2000,7 +2008,19 @@ fn lean_hop_evidence_v2(
             live_verified,
         } => {
             if *live_verified && !theorem_name.trim().is_empty() {
-                live_witnesses.push(theorem_name.clone());
+                // PC-05: generate the exact expected statement from this hop's games
+                // and loss; the emitted Lean check elaborates the witness theorem
+                // against this type instead of trusting only its name.
+                let expected = match (g_from, g_to) {
+                    (Some(gf), Some(gt)) => format!(
+                        "(ProofOven.Kernel.HopWitnessStatement {} {} {})",
+                        lean_game_ir(gf),
+                        lean_game_ir(gt),
+                        lean_rat_bound(hop_loss)
+                    ),
+                    _ => "False".to_string(),
+                };
+                live_witnesses.push((theorem_name.clone(), expected));
             }
             format!("(.leanWitnessV2 {} {live_verified})", lean_string(theorem_name))
         }
@@ -2010,7 +2030,7 @@ fn lean_hop_evidence_v2(
 fn serialize_cert_v2_struct(
     cert: &ProofCertificateV2,
     extra_checks: &mut Vec<String>,
-    live_witnesses: &mut Vec<String>,
+    live_witnesses: &mut Vec<(String, String)>,
 ) -> String {
     let games_lits: Vec<String> = cert
         .games
@@ -2028,8 +2048,15 @@ fn serialize_cert_v2_struct(
         .iter()
         .map(|hop| {
             let g_from = cert.games.get(&hop.from_game);
-            let ev_lit =
-                lean_hop_evidence_v2(&hop.evidence, g_from, extra_checks, live_witnesses);
+            let g_to = cert.games.get(&hop.to_game);
+            let ev_lit = lean_hop_evidence_v2(
+                &hop.evidence,
+                g_from,
+                g_to,
+                &hop.loss,
+                extra_checks,
+                live_witnesses,
+            );
             format!(
                 "{{ fromGame := {}, toGame := {}, loss := {}, evidence := {ev_lit} }}",
                 lean_string(&hop.from_game),
@@ -2152,6 +2179,28 @@ private def checkStepBinderFresh (s : CryptoExpr.CryptoExprStep) : Bool :=
 
 "#;
 
+fn lean_ident_from_dotted_if_safe(dotted: &str) -> Option<String> {
+    let trimmed = dotted.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let segs: Vec<&str> = trimmed.split('.').collect();
+    for seg in &segs {
+        if seg.is_empty() {
+            return None;
+        }
+        let mut chars = seg.chars();
+        let first = chars.next()?;
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            return None;
+        }
+        if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'') {
+            return None;
+        }
+    }
+    Some(format!("_root_.{}", segs.join(".")))
+}
+
 fn lean_name_expr_from_dotted(dotted: &str) -> String {
     let segs: Vec<&str> = dotted.split('.').filter(|s| !s.is_empty()).collect();
     if segs.is_empty() {
@@ -2186,12 +2235,18 @@ pub fn emit_lean_from_cert_v2(cert: &ProofCertificateV2) -> String {
         extra_checks.join(" && ")
     };
 
+    let mut witness_type_checks = String::new();
+    for (wthm, expected) in &live_witnesses {
+        if let Some(ident) = lean_ident_from_dotted_if_safe(wthm) {
+            witness_type_checks.push_str(&format!("example : {expected} := {ident}\n\n"));
+        }
+    }
     let witness_check_block = if live_witnesses.is_empty() {
         String::new()
     } else {
         let names_lit = live_witnesses
             .iter()
-            .map(|w| lean_name_expr_from_dotted(w))
+            .map(|(w, _)| lean_name_expr_from_dotted(w))
             .collect::<Vec<_>>()
             .join(", ");
         let mut blk = String::new();
@@ -2258,6 +2313,7 @@ pub fn emit_lean_from_cert_v2(cert: &ProofCertificateV2) -> String {
          #print axioms cert_v2_chain_sound\n\n",
     );
 
+    out.push_str(&witness_type_checks);
     out.push_str("open Lean Elab Command in\n");
     out.push_str("#eval show CommandElabM Unit from do\n");
     out.push_str("  let env ← getEnv\n");
@@ -2374,6 +2430,13 @@ pub fn verify_cert_v2_batch_differential(
         let mut extra_checks = Vec::new();
         let mut live_witnesses = Vec::new();
         let cert_struct = serialize_cert_v2_struct(cert, &mut extra_checks, &mut live_witnesses);
+        if !live_witnesses.is_empty() {
+            // PC-05: the batch differential path checks only the boolean certificate
+            // kernel and does not elaborate witness theorem statements, so fail closed
+            // for LeanWitnessV2 certs here; use `verify_cert_v2_differential` for the
+            // statement-bound live Lean witness check.
+            extra_checks.push("false".to_string());
+        }
         let expected_pure = cert.compute_pure_digest();
         let extra_expr = if extra_checks.is_empty() {
             "true".to_string()

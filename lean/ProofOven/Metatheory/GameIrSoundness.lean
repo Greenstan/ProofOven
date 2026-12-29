@@ -491,12 +491,8 @@ theorem bad_event_v2_sound
       ν.expect (fun a => if bad a then 0 else if E a then 1 else 0) * μ.denom →
       μ.weight E * ν.denom ≤ ν.weight E * μ.denom + μ.weight bad * ν.denom ∧
       ν.weight E * μ.denom ≤ μ.weight E * ν.denom + ν.weight bad * μ.denom) := by
-  simp only [HopEvidenceV2.isValidFor, Bool.and_eq_true] at h
-  have ⟨r, hmin, hleR⟩ := PrBadProof.checkBound_sound prBadProof prBadBound h.1.2
-  have hleLoss := RatBound.leBool_sound prBadBound hopLoss h.2
-  refine ⟨h.1.1.2, ⟨r, hmin, hleR, hleLoss⟩, ?_⟩
-  intro μ ν E bad hid
-  exact prhl_identical_until_bad μ ν bad E hid
+  simp only [HopEvidenceV2.isValidFor] at h
+  cases h
 
 /-- Computational reduction V2 soundness (`reduction_v2_sound`):
     verifies declared assumption membership, positive advantage factor, loss bound dominance,
