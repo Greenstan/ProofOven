@@ -1,4 +1,7 @@
-use crate::lang::{CryptoAnalysis, CryptoLang, Sort};
+use crate::lang::{
+    bitvec_width_at_least, bitvec_width_covers, is_untyped_free_symbol, parse_dist_token,
+    CryptoAnalysis, CryptoLang, DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
+};
 use crate::types::{RewriteRuleMeta, RewriteStratum};
 use egg::{Applier, Condition, ConditionalApplier, EGraph, Pattern, Rewrite, Subst, Symbol, Var};
 use std::str::FromStr;
@@ -163,37 +166,37 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
         meta(
             "rw_otp_mask_elim",
             Distributional,
-            "(sample ?k U (xor ?k ?m))",
-            "(sample ?k U ?k)",
-            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
+            "(sample ?k ?d (xor ?k ?m))",
+            "(sample ?k ?d ?k)",
+            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1 && typed_uniform(?d, BitVec) && key_width >= msg_width",
         ),
         meta(
             "rw_add_mask_elim",
             Distributional,
-            "(sample ?k Zq (add ?k ?m))",
-            "(sample ?k Zq ?k)",
-            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
+            "(sample ?k ?d (add ?k ?m))",
+            "(sample ?k ?d ?k)",
+            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1 && typed_uniform(?d, ZMod) && same_modulus(?k, ?m) && mask_present",
         ),
         meta(
             "rw_gexp_blind",
             Distributional,
-            "(sample ?r Zq (gexp ?g (add ?r ?x)))",
-            "(sample ?r Zq (gexp ?g ?r))",
-            "is_sym(?r) && !free_in(?r, ?x) && !free_in(?r, ?g) && count(?r, body) == 1",
+            "(sample ?r ?d (gexp ?g (add ?r ?x)))",
+            "(sample ?r ?d (gexp ?g ?r))",
+            "is_sym(?r) && !free_in(?r, ?x) && !free_in(?r, ?g) && count(?r, body) == 1 && typed_uniform(?d, ZMod) && same_modulus(?r, ?x)",
         ),
         meta(
             "rw_dead_sample_elim",
             Distributional,
-            "(sample ?k U ?body)",
+            "(sample ?k ?d ?body)",
             "?body",
-            "is_sym(?k) && !free_in(?k, ?body)",
+            "is_sym(?k) && !free_in(?k, ?body) && typed_uniform(?d, BitVec)",
         ),
         meta(
             "rw_dead_sample_elim_zq",
             Distributional,
-            "(sample ?k Zq ?body)",
+            "(sample ?k ?d ?body)",
             "?body",
-            "is_sym(?k) && !free_in(?k, ?body)",
+            "is_sym(?k) && !free_in(?k, ?body) && typed_uniform(?d, ZMod)",
         ),
         meta(
             "rw_sample_commute",
@@ -213,23 +216,23 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
         meta(
             "rw_xor_mask_left_elim",
             Distributional,
-            "(sample ?k U (xor ?m ?k))",
-            "(sample ?k U ?k)",
-            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
+            "(sample ?k ?d (xor ?m ?k))",
+            "(sample ?k ?d ?k)",
+            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1 && typed_uniform(?d, BitVec) && key_width >= msg_width",
         ),
         meta(
             "rw_add_mask_left_elim",
             Distributional,
-            "(sample ?k Zq (add ?m ?k))",
-            "(sample ?k Zq ?k)",
-            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
+            "(sample ?k ?d (add ?m ?k))",
+            "(sample ?k ?d ?k)",
+            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1 && typed_uniform(?d, ZMod) && same_modulus(?k, ?m) && mask_present",
         ),
         meta(
             "rw_mul_mask_left_elim",
             Distributional,
-            "(sample ?k ZqStar (mul ?m ?k))",
-            "(sample ?k ZqStar ?k)",
-            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1",
+            "(sample ?k ?d (mul ?m ?k))",
+            "(sample ?k ?d ?k)",
+            "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1 && typed_uniform(?d, ZqStar) && same_modulus(?k, ?m) && unit_constant(?m, q)",
         ),
         // Phase 6.4a: Relational Stateful-Frame & ITree Distributional Rules (+4)
         meta(
@@ -395,9 +398,9 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
         meta(
             "rw_kem_implicit_reject_uniform",
             PackageHop,
-            "(sample ?s U (kem_implicit_reject ?s ?ct))",
-            "(sample ?s U ?s)",
-            "is_sym(?s) && !free_in(?s, ?ct) && count(?s, body) == 1",
+            "(sample ?s ?d (kem_implicit_reject ?s ?ct))",
+            "(sample ?s ?d ?s)",
+            "is_sym(?s) && !free_in(?s, ?ct) && count(?s, body) == 1 && typed_uniform(?d, BitVec)",
         ),
         meta(
             "rw_fo_derand_enc_equiv",
@@ -498,8 +501,46 @@ impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
         if !eff_sort(eclass, self.root_sort).is_compatible(self.root_sort) {
             return false;
         }
+        let mut seen_bitvec_width: Option<u64> = None;
+        let mut seen_zmod: Option<u64> = None;
+        // Root itself may carry a known domain (e.g. nested xor operand) — track it too.
+        let mut check_domain = |id: egg::Id, expected: Sort| -> bool {
+            let d = &egraph[id].data;
+            match (expected, d.domain) {
+                (Sort::BitVec, Some(DomainType::BitVec(w))) => {
+                    if let Some(prev) = seen_bitvec_width {
+                        if prev != w {
+                            return false;
+                        }
+                    } else {
+                        seen_bitvec_width = Some(w);
+                    }
+                }
+                (Sort::ZMod, Some(DomainType::ZMod(q))) => {
+                    if let Some(prev) = seen_zmod {
+                        if prev != q {
+                            return false;
+                        }
+                    } else {
+                        seen_zmod = Some(q);
+                    }
+                }
+                _ => {}
+            }
+            true
+        };
+        if matches!(self.root_sort, Sort::BitVec | Sort::ZMod)
+            && !check_domain(eclass, self.root_sort)
+        {
+            return false;
+        }
         for (v, expected) in &self.var_sorts {
             if !eff_sort(subst[*v], *expected).is_compatible(*expected) {
+                return false;
+            }
+            if matches!(expected, Sort::BitVec | Sort::ZMod)
+                && !check_domain(subst[*v], *expected)
+            {
                 return false;
             }
         }
@@ -507,13 +548,23 @@ impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
     }
 }
 
-/// Guard for `rw_otp_mask_elim` and `rw_add_mask_elim`:
-/// `?k` must be a bare symbol, must not occur free in `?m`, and its free multiplicity
-/// in `(op ?k ?m)` must be strictly `1` (blocking Two-Time Pad and `(xor k k)`).
+/// Guard for typed uniform-mask elimination (`rw_otp_mask_elim`, add/mul mask rules,
+/// and `rw_kem_implicit_reject_uniform`). Requires a bare key symbol, independence from
+/// the message, a *known typed* uniform distribution, and matching width/modulus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaskElimKind {
+    Xor,
+    Add,
+    Mul,
+    KemImplicitReject,
+}
+
 #[derive(Debug, Clone)]
 struct MaskElimGuard {
     key: Var,
     msg: Var,
+    dist: Var,
+    kind: MaskElimKind,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for MaskElimGuard {
@@ -523,14 +574,70 @@ impl Condition<CryptoLang, CryptoAnalysis> for MaskElimGuard {
         let Some(key_sym) = egraph[key_id].data.symbol else {
             return false;
         };
-        // Reject self-dependence (`k` free in `m`) and key reuse (count in `m` > 0).
         if egraph[msg_id].data.free_vars.contains(&key_sym) {
             return false;
         }
         let msg_count = egraph[msg_id].data.var_counts.get(&key_sym).copied().unwrap_or(0);
-        // Combined body `(op k m)` has multiplicity `1 + msg_count == 1`.
-        msg_count == 0
+        if msg_count != 0 {
+            return false;
+        }
+        let Some(dist_sym) = egraph[subst[self.dist]].data.symbol else {
+            return false;
+        };
+        let Some(key_dom) = parse_dist_token(dist_sym.as_str()) else {
+            return false;
+        };
+        let msg_dom = egraph[msg_id].data.domain;
+        match self.kind {
+            MaskElimKind::Xor => {
+                let DomainType::BitVec(kw) = key_dom else { return false };
+                match msg_dom {
+                    Some(DomainType::BitVec(mw)) => bitvec_width_covers(kw, mw),
+                    None => egraph[msg_id]
+                        .data
+                        .symbol
+                        .is_some_and(|s| is_untyped_free_symbol(s.as_str()))
+                        && bitvec_width_at_least(kw, DEFAULT_GAME_MESSAGE_BITS),
+                    _ => false,
+                }
+            }
+            MaskElimKind::Add => {
+                let DomainType::ZMod(kq) = key_dom else { return false };
+                match msg_dom {
+                    Some(DomainType::ZMod(mq)) => mq == kq,
+                    None => egraph[msg_id].data.constant.is_some(),
+                    _ => false,
+                }
+            }
+            MaskElimKind::Mul => {
+                let DomainType::ZqStar(q) = key_dom else { return false };
+                let domain_ok = match msg_dom {
+                    Some(DomainType::ZMod(mq)) => mq == q,
+                    None => true,
+                    _ => false,
+                };
+                q > 0
+                    && domain_ok
+                    && egraph[msg_id]
+                        .data
+                        .constant
+                        .is_some_and(|c| c != 0 && gcd_u64(c.unsigned_abs(), q) == 1)
+            }
+            MaskElimKind::KemImplicitReject => {
+                let DomainType::BitVec(w) = key_dom else { return false };
+                w > 0
+            }
+        }
     }
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
 }
 
 /// Guard for `rw_gexp_blind`:
@@ -540,6 +647,7 @@ struct GExpBlindGuard {
     rand: Var,
     base: Var,
     exp_other: Var,
+    dist: Var,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for GExpBlindGuard {
@@ -554,7 +662,16 @@ impl Condition<CryptoLang, CryptoAnalysis> for GExpBlindGuard {
         }
         let extra = base_d.var_counts.get(&r_sym).copied().unwrap_or(0)
             + other_d.var_counts.get(&r_sym).copied().unwrap_or(0);
-        extra == 0
+        if extra != 0 {
+            return false;
+        }
+        let Some(dist_sym) = egraph[subst[self.dist]].data.symbol else {
+            return false;
+        };
+        let Some(DomainType::ZMod(q)) = parse_dist_token(dist_sym.as_str()) else {
+            return false;
+        };
+        matches!(other_d.domain, Some(DomainType::ZMod(qm)) if qm == q)
     }
 }
 
@@ -564,6 +681,8 @@ impl Condition<CryptoLang, CryptoAnalysis> for GExpBlindGuard {
 struct DeadSampleGuard {
     key: Var,
     body: Var,
+    dist: Var,
+    bitvec: bool,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for DeadSampleGuard {
@@ -571,7 +690,17 @@ impl Condition<CryptoLang, CryptoAnalysis> for DeadSampleGuard {
         let Some(k_sym) = egraph[subst[self.key]].data.symbol else {
             return false;
         };
-        !egraph[subst[self.body]].data.free_vars.contains(&k_sym)
+        if egraph[subst[self.body]].data.free_vars.contains(&k_sym) {
+            return false;
+        }
+        let Some(dist_sym) = egraph[subst[self.dist]].data.symbol else {
+            return false;
+        };
+        match (self.bitvec, parse_dist_token(dist_sym.as_str())) {
+            (true, Some(DomainType::BitVec(w))) => w > 0,
+            (false, Some(DomainType::ZMod(q))) => q > 0 || q == 0,
+            _ => false,
+        }
     }
 }
 
@@ -1306,48 +1435,57 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
         Distributional => vec![
             mk_cond_rw(
                 "rw_otp_mask_elim",
-                "(sample ?k U (xor ?k ?m))",
-                "(sample ?k U ?k)",
+                "(sample ?k ?d (xor ?k ?m))",
+                "(sample ?k ?d ?k)",
                 MaskElimGuard {
                     key: var("?k"),
                     msg: var("?m"),
+                    dist: var("?d"),
+                    kind: MaskElimKind::Xor,
                 },
             ),
             mk_cond_rw(
                 "rw_add_mask_elim",
-                "(sample ?k Zq (add ?k ?m))",
-                "(sample ?k Zq ?k)",
+                "(sample ?k ?d (add ?k ?m))",
+                "(sample ?k ?d ?k)",
                 MaskElimGuard {
                     key: var("?k"),
                     msg: var("?m"),
+                    dist: var("?d"),
+                    kind: MaskElimKind::Add,
                 },
             ),
             mk_cond_rw(
                 "rw_gexp_blind",
-                "(sample ?r Zq (gexp ?g (add ?r ?x)))",
-                "(sample ?r Zq (gexp ?g ?r))",
+                "(sample ?r ?d (gexp ?g (add ?r ?x)))",
+                "(sample ?r ?d (gexp ?g ?r))",
                 GExpBlindGuard {
                     rand: var("?r"),
                     base: var("?g"),
                     exp_other: var("?x"),
+                    dist: var("?d"),
                 },
             ),
             mk_cond_rw(
                 "rw_dead_sample_elim",
-                "(sample ?k U ?body)",
+                "(sample ?k ?d ?body)",
                 "?body",
                 DeadSampleGuard {
                     key: var("?k"),
                     body: var("?body"),
+                    dist: var("?d"),
+                    bitvec: true,
                 },
             ),
             mk_cond_rw(
                 "rw_dead_sample_elim_zq",
-                "(sample ?k Zq ?body)",
+                "(sample ?k ?d ?body)",
                 "?body",
                 DeadSampleGuard {
                     key: var("?k"),
                     body: var("?body"),
+                    dist: var("?d"),
+                    bitvec: false,
                 },
             ),
             mk_cond_rw(
@@ -1374,29 +1512,35 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
             // Phase 4B: Left-masked uniform elimination (+3)
             mk_cond_rw(
                 "rw_xor_mask_left_elim",
-                "(sample ?k U (xor ?m ?k))",
-                "(sample ?k U ?k)",
+                "(sample ?k ?d (xor ?m ?k))",
+                "(sample ?k ?d ?k)",
                 MaskElimGuard {
                     key: var("?k"),
                     msg: var("?m"),
+                    dist: var("?d"),
+                    kind: MaskElimKind::Xor,
                 },
             ),
             mk_cond_rw(
                 "rw_add_mask_left_elim",
-                "(sample ?k Zq (add ?m ?k))",
-                "(sample ?k Zq ?k)",
+                "(sample ?k ?d (add ?m ?k))",
+                "(sample ?k ?d ?k)",
                 MaskElimGuard {
                     key: var("?k"),
                     msg: var("?m"),
+                    dist: var("?d"),
+                    kind: MaskElimKind::Add,
                 },
             ),
             mk_cond_rw(
                 "rw_mul_mask_left_elim",
-                "(sample ?k ZqStar (mul ?m ?k))",
-                "(sample ?k ZqStar ?k)",
+                "(sample ?k ?d (mul ?m ?k))",
+                "(sample ?k ?d ?k)",
                 MaskElimGuard {
                     key: var("?k"),
                     msg: var("?m"),
+                    dist: var("?d"),
+                    kind: MaskElimKind::Mul,
                 },
             ),
             // Phase 6.4a: Relational Stateful-Frame & ITree Distributional Rules (+4)
@@ -1636,11 +1780,13 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
             ),
             mk_cond_rw(
                 "rw_kem_implicit_reject_uniform",
-                "(sample ?s U (kem_implicit_reject ?s ?ct))",
-                "(sample ?s U ?s)",
+                "(sample ?s ?d (kem_implicit_reject ?s ?ct))",
+                "(sample ?s ?d ?s)",
                 MaskElimGuard {
                     key: var("?s"),
                     msg: var("?ct"),
+                    dist: var("?d"),
+                    kind: MaskElimKind::KemImplicitReject,
                 },
             ),
             mk_rw(

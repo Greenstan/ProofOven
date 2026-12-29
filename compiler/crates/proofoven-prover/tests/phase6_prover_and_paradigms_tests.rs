@@ -53,12 +53,13 @@ fn five_canonical_lowered_protocols_prove_baked_with_direct_game_ast_lowering() 
 level L3
 game Real_OTP:
   dead_pad = 1 + 2
-  k <-$ BitVec
+  m <-$ Bits(128)
+  k <-$ Bits(128)
   c = k xor m
   return c
 
 game Ideal_OTP:
-  u <-$ BitVec
+  u <-$ Bits(128)
   return u
 
 theorem otp_direct_lowered

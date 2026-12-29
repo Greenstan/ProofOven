@@ -184,7 +184,7 @@ test "One-Time Pad round-trip and two-time pad leak":
 | **Required Assumptions** | AES-128 `PRP` + Information-Theoretic `GHASH` universal hash over `GF(2^128)` |
 | **Concrete Security** | 128 b classical · 64 b quantum (Grover key search); 128 b GHASH authentication tag |
 | **Standards & Industry Use** | NIST SP 800-38D; TLS 1.3, IPsec, QUIC, WireGuard/cloud KMS, hardware AES-NI + PCLMULQDQ |
-| **Known Attacks & Pitfalls** | **Nonce reuse is catastrophic** (recovers GHASH authentication key `H` -> arbitrary forgeries + keystream XOR leak); always use a unique 96-bit (12-byte) nonce per message under a given key; verify tag in constant time before releasing plaintext (enforced internally) |
+| **Known Attacks & Pitfalls** | **Nonce reuse is catastrophic** (recovers GHASH authentication key `H` -> arbitrary forgeries + keystream XOR leak); always use a unique 96-bit (12-byte) nonce per message under a given key; verify tag in constant time before releasing plaintext (GHASH table lookups are not constant-time; metadata records `constant_time = false`) |
 | **ProofOven Detection** | `oven attack --pillar proto` flags nonce reuse (`E_NONCE_REUSE`); `oven bake` models IND-CPA + INT-CTXT -> IND-CCA |
 | **Recommended Replacement** | N/A — modern NIST AEAD standard (use `ChaCha20_Poly1305` for 256-bit key / 128-bit PQ symmetric margin or constant-time software) |
 

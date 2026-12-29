@@ -40,6 +40,8 @@ use proofoven_cryptanalysis::{
 };
 use proofoven_eval::EvalOptions;
 use proofoven_lattice::{bsgs_mod_p, hastad_crt_root_check, wiener_continued_fraction_check};
+use proofoven_ir::primitives::lookup_primitive_or_alias;
+use proofoven_ir::schemes::SchemeKind;
 use proofoven_ir::{
     lower_and_check, scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict,
     PrimitiveInfo, PrimitiveKind, PrimitiveStatus, Severity, TypedIr,
@@ -320,55 +322,508 @@ fn is_broken_hash_primitive(prim: &PrimitiveInfo) -> bool {
         || matches!(norm.as_str(), "MD5" | "SHA1" | "MD4" | "CRC32")
 }
 
-fn is_strong_aead_token(name: &str) -> bool {
-    matches!(
-        normalize_crypto_token(name).as_str(),
-        "AESGCM"
-            | "AES256GCM"
-            | "AES128GCM"
-            | "AES192GCM"
-            | "AESGCMSIV"
-            | "CHACHA20POLY1305"
-            | "XCHACHA20POLY1305"
-            | "ASCON"
-            | "ASCONAEAD"
-            | "ASCON128"
-            | "ASCON128A"
-    )
-}
-
-fn is_critical_hash_callee(callee: &Expr) -> bool {
-    let label = match callee {
-        Expr::Ident(s) => s.as_str(),
+fn bake_expr_dotted_path(expr: &Expr) -> Option<Vec<String>> {
+    match expr {
+        Expr::Ident(s) => Some(vec![s.clone()]),
         Expr::Field { base, field } => {
-            if let Expr::Ident(b) = &base.node
-                && is_strong_aead_token(b)
-            {
-                return false;
-            }
-            field.as_str()
+            let mut p = bake_expr_dotted_path(&base.node)?;
+            p.push(field.clone());
+            Some(p)
         }
-        _ => return false,
-    };
-    let low = label.to_ascii_lowercase();
-    low.contains("sign")
-        || low.contains("verify")
-        || low.contains("commit")
-        || low.contains("mac")
-        || low.contains("hmac")
-        || low.contains("kdf")
-        || low.contains("auth")
-        || low == "zkpvfy"
-        || low == "prove"
+        _ => None,
+    }
 }
 
-fn callee_is_strong_aead(callee: &Expr) -> bool {
-    match callee {
-        Expr::Ident(s) => is_strong_aead_token(s),
-        Expr::Field { base, field } => {
-            is_strong_aead_token(field) || callee_is_strong_aead(&base.node)
+fn bake_callee_owner_method(callee: &Expr) -> Option<(Vec<String>, Option<String>)> {
+    let path = bake_expr_dotted_path(callee)?;
+    if path.is_empty() {
+        return None;
+    }
+    if path.len() == 1 {
+        Some((path, None))
+    } else {
+        let method = path.last().cloned();
+        let mut owner = path;
+        owner.pop();
+        Some((owner, method))
+    }
+}
+
+fn bake_find_scheme<'a>(
+    ir: &'a TypedIr,
+    owner_path: &[String],
+) -> Option<&'a proofoven_ir::schemes::SchemeInfo> {
+    let owner = owner_path.join(".");
+    if let Some(s) = ir
+        .schemes
+        .iter()
+        .find(|s| s.qualified_name == owner || s.name == owner)
+    {
+        return Some(s);
+    }
+    // Support calls from inside a module omitting the module prefix (unique suffix match).
+    let suffix = format!(".{owner}");
+    let mut matches = ir
+        .schemes
+        .iter()
+        .filter(|s| s.qualified_name.ends_with(&suffix) || s.name == owner);
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
+fn bake_scheme_call<'a>(
+    callee: &Expr,
+    ir: &'a TypedIr,
+) -> Option<(&'a proofoven_ir::schemes::SchemeInfo, Option<String>)> {
+    let (owner_path, method) = bake_callee_owner_method(callee)?;
+    let scheme = bake_find_scheme(ir, &owner_path)?;
+    Some((scheme, method))
+}
+
+fn bake_resolved_primitive_callee(
+    callee: &Expr,
+) -> Option<(&'static PrimitiveInfo, Option<String>)> {
+    let (owner_path, method) = bake_callee_owner_method(callee)?;
+    let owner = owner_path.join(".");
+    let info = lookup_primitive_or_alias(&owner)?;
+    Some((info, method))
+}
+
+fn callee_is_strong_aead(callee: &Expr, ir: &TypedIr) -> bool {
+    if let Some((scheme, _)) = bake_scheme_call(callee, ir) {
+        if scheme.is_aead {
+            return true;
+        }
+    }
+    bake_resolved_primitive_callee(callee)
+        .is_some_and(|(info, _)| info.kind == PrimitiveKind::Aead)
+}
+
+/// Whether a resolved call is a MAC / signature / KDF / commitment / proof sink
+/// whose input hash is security-critical.
+fn callee_is_critical_hash_sink(callee: &Expr, ir: &TypedIr) -> bool {
+    if let Some((scheme, _)) = bake_scheme_call(callee, ir) {
+        if matches!(scheme.effective_kind, Some(SchemeKind::MAC | SchemeKind::Sig)) {
+            return true;
+        }
+    }
+    if let Some((info, _)) = bake_resolved_primitive_callee(callee) {
+        if matches!(
+            info.kind,
+            PrimitiveKind::Mac
+                | PrimitiveKind::Kdf
+                | PrimitiveKind::Signature
+                | PrimitiveKind::ThresholdSig
+                | PrimitiveKind::AdaptorSig
+                | PrimitiveKind::Zkp
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn bake_call_arg_slot_names(
+    callee: &Expr,
+    args: &[proofoven_syntax::CallArg],
+) -> Vec<Option<String>> {
+    let spec_params = bake_callee_owner_method(callee).and_then(|(owner, method)| {
+        let method = method?;
+        let owner_join = owner.join(".");
+        let full = format!("{owner_join}.{method}");
+        proofoven_ir::stdlib_api::lookup_arg_order(&full)
+            .or_else(|| {
+                let leaf_owner = owner.last()?;
+                proofoven_ir::stdlib_api::lookup_arg_order(&format!("{leaf_owner}.{method}"))
+            })
+            .map(|spec| spec.params)
+    });
+    args.iter()
+        .enumerate()
+        .map(|(i, a)| {
+            if let Some(n) = &a.name {
+                Some(n.clone())
+            } else {
+                spec_params.and_then(|p| p.get(i)).map(|s| (*s).to_string())
+            }
+        })
+        .collect()
+}
+
+fn bake_aead_key_arg_indices(
+    callee: &Expr,
+    args: &[proofoven_syntax::CallArg],
+    ir: &TypedIr,
+) -> Vec<usize> {
+    let names = bake_call_arg_slot_names(callee, args);
+    let mut out = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        if name
+            .as_deref()
+            .is_some_and(|n| matches!(n, "key" | "k" | "sk"))
+        {
+            out.push(i);
+        }
+    }
+    if out.is_empty() {
+        // User AEAD scheme `@roles(key = ...)`: match the role parameter name.
+        if let Some((scheme, _)) = bake_scheme_call(callee, ir) {
+            if let Some(key_name) = scheme.roles.as_ref().and_then(|r| r.key.as_deref()) {
+                for (i, name) in names.iter().enumerate() {
+                    if name.as_deref() == Some(key_name)
+                        || args
+                            .get(i)
+                            .and_then(|a| a.name.as_deref())
+                            == Some(key_name)
+                    {
+                        out.push(i);
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() && !args.is_empty() {
+        // Step-8b canonical primitives are key-first.
+        out.push(0);
+    }
+    out
+}
+
+fn expr_references_broken_primitive_bake(expr: &Expr, prim_name: &str) -> bool {
+    match expr {
+        Expr::Ident(name) => lookup_primitive_or_alias(name)
+            .is_some_and(|info| info.name == prim_name),
+        Expr::Field { base, .. } => {
+            if let Some(path) = bake_expr_dotted_path(expr) {
+                if let Some(info) = lookup_primitive_or_alias(&path.join(".")) {
+                    if info.name == prim_name {
+                        return true;
+                    }
+                }
+            }
+            expr_references_broken_primitive_bake(&base.node, prim_name)
+        }
+        Expr::Index { base, index } => {
+            if let Some(base_path) = bake_expr_dotted_path(&base.node) {
+                if base_path.first().map(String::as_str) == Some("std") {
+                    if let Expr::Str(key) = &index.node {
+                        if lookup_primitive_or_alias(key)
+                            .is_some_and(|info| info.name == prim_name)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            expr_references_broken_primitive_bake(&base.node, prim_name)
+                || expr_references_broken_primitive_bake(&index.node, prim_name)
+        }
+        Expr::Call { callee, using, args } => {
+            expr_references_broken_primitive_bake(&callee.node, prim_name)
+                || using
+                    .iter()
+                    .any(|(_, e)| expr_references_broken_primitive_bake(&e.node, prim_name))
+                || args
+                    .iter()
+                    .any(|a| expr_references_broken_primitive_bake(&a.value.node, prim_name))
+        }
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => expr_references_broken_primitive_bake(&expr.node, prim_name),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_references_broken_primitive_bake(&lhs.node, prim_name)
+                || expr_references_broken_primitive_bake(&rhs.node, prim_name)
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs
+            .iter()
+            .any(|x| expr_references_broken_primitive_bake(&x.node, prim_name)),
+        Expr::Map(pairs) => pairs.iter().any(|(k, v)| {
+            expr_references_broken_primitive_bake(&k.node, prim_name)
+                || expr_references_broken_primitive_bake(&v.node, prim_name)
+        }),
+        Expr::Slice { base, start, end } => {
+            expr_references_broken_primitive_bake(&base.node, prim_name)
+                || start
+                    .as_ref()
+                    .is_some_and(|s| expr_references_broken_primitive_bake(&s.node, prim_name))
+                || end
+                    .as_ref()
+                    .is_some_and(|e| expr_references_broken_primitive_bake(&e.node, prim_name))
+        }
+        Expr::Range { start, end, .. } => {
+            expr_references_broken_primitive_bake(&start.node, prim_name)
+                || expr_references_broken_primitive_bake(&end.node, prim_name)
+        }
+        Expr::ListComp { elem, iter, filter, .. }
+        | Expr::SetComp { elem, iter, filter, .. } => {
+            expr_references_broken_primitive_bake(&elem.node, prim_name)
+                || expr_references_broken_primitive_bake(&iter.node, prim_name)
+                || filter
+                    .as_ref()
+                    .is_some_and(|f| expr_references_broken_primitive_bake(&f.node, prim_name))
+        }
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
+            expr_references_broken_primitive_bake(&e.node, prim_name)
+        }
+        Expr::Lambda { body: LambdaBody::Block(stmts), .. } => stmts.iter().any(|s| {
+            stmt_references_broken_primitive_bake(&s.node, prim_name)
+        }),
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            expr_references_broken_primitive_bake(&cond.node, prim_name)
+                || expr_references_broken_primitive_bake(&then_expr.node, prim_name)
+                || expr_references_broken_primitive_bake(&else_expr.node, prim_name)
         }
         _ => false,
+    }
+}
+
+fn stmt_references_broken_primitive_bake(stmt: &Stmt, prim_name: &str) -> bool {
+    match stmt {
+        Stmt::Assign { value, .. } => {
+            expr_references_broken_primitive_bake(&value.node, prim_name)
+        }
+        Stmt::Sample { dist, .. } => {
+            expr_references_broken_primitive_bake(&dist.node, prim_name)
+        }
+        Stmt::Recv { source, .. } => {
+            expr_references_broken_primitive_bake(&source.node, prim_name)
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            expr_references_broken_primitive_bake(&cond.node, prim_name)
+        }
+        Stmt::Print(xs) | Stmt::Log(xs) => xs
+            .iter()
+            .any(|e| expr_references_broken_primitive_bake(&e.node, prim_name)),
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+            expr_references_broken_primitive_bake(&e.node, prim_name)
+        }
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            expr_references_broken_primitive_bake(&msg.node, prim_name)
+        }
+        Stmt::Leak(args) | Stmt::Plot { args } => args
+            .iter()
+            .any(|a| expr_references_broken_primitive_bake(&a.value.node, prim_name)),
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+            expr_references_broken_primitive_bake(&e.node, prim_name)
+        }
+        Stmt::For { iter, body, .. } => {
+            expr_references_broken_primitive_bake(&iter.node, prim_name)
+                || body
+                    .iter()
+                    .any(|s| stmt_references_broken_primitive_bake(&s.node, prim_name))
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_references_broken_primitive_bake(&cond.node, prim_name)
+                || body
+                    .iter()
+                    .any(|s| stmt_references_broken_primitive_bake(&s.node, prim_name))
+        }
+        Stmt::Loop { body } => body
+            .iter()
+            .any(|s| stmt_references_broken_primitive_bake(&s.node, prim_name)),
+        Stmt::If { cond, then_branch, else_branch } => {
+            expr_references_broken_primitive_bake(&cond.node, prim_name)
+                || then_branch
+                    .iter()
+                    .any(|s| stmt_references_broken_primitive_bake(&s.node, prim_name))
+                || else_branch.as_ref().is_some_and(|eb| {
+                    eb.iter()
+                        .any(|s| stmt_references_broken_primitive_bake(&s.node, prim_name))
+                })
+        }
+        Stmt::Match { scrutinee, arms } => {
+            expr_references_broken_primitive_bake(&scrutinee.node, prim_name)
+                || arms.iter().any(|(_, body)| {
+                    body.iter()
+                        .any(|s| stmt_references_broken_primitive_bake(&s.node, prim_name))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn expr_uses_prim_or_vars_bake(
+    expr: &Expr,
+    prim_name: &str,
+    hash_vars: &BTreeSet<String>,
+) -> bool {
+    if expr_references_broken_primitive_bake(expr, prim_name) {
+        return true;
+    }
+    let mut ids = BTreeSet::new();
+    collect_expr_idents_bake(expr, &mut ids);
+    ids.iter().any(|id| hash_vars.contains(id))
+}
+
+fn expr_has_critical_hash_call_bake(
+    expr: &Expr,
+    prim_name: &str,
+    hash_vars: &BTreeSet<String>,
+    ir: &TypedIr,
+) -> bool {
+    match expr {
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            if callee_is_strong_aead(&callee.node, ir) {
+                let key_indices = bake_aead_key_arg_indices(&callee.node, args, ir);
+                for idx in key_indices {
+                    if let Some(arg) = args.get(idx) {
+                        if expr_uses_prim_or_vars_bake(&arg.value.node, prim_name, hash_vars) {
+                            return true;
+                        }
+                    }
+                }
+            } else if callee_is_critical_hash_sink(&callee.node, ir) {
+                if args
+                    .iter()
+                    .any(|a| expr_uses_prim_or_vars_bake(&a.value.node, prim_name, hash_vars))
+                {
+                    return true;
+                }
+            }
+            if expr_has_critical_hash_call_bake(&callee.node, prim_name, hash_vars, ir) {
+                return true;
+            }
+            for (_, e) in using {
+                if expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, ir) {
+                    return true;
+                }
+            }
+            for a in args {
+                if expr_has_critical_hash_call_bake(&a.value.node, prim_name, hash_vars, ir) {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => {
+            expr_has_critical_hash_call_bake(&expr.node, prim_name, hash_vars, ir)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_has_critical_hash_call_bake(&lhs.node, prim_name, hash_vars, ir)
+                || expr_has_critical_hash_call_bake(&rhs.node, prim_name, hash_vars, ir)
+        }
+        Expr::Index { base, index } => {
+            expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, ir)
+                || expr_has_critical_hash_call_bake(&index.node, prim_name, hash_vars, ir)
+        }
+        Expr::Slice { base, start, end } => {
+            expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, ir)
+                || start.as_ref().is_some_and(|s| {
+                    expr_has_critical_hash_call_bake(&s.node, prim_name, hash_vars, ir)
+                })
+                || end.as_ref().is_some_and(|e| {
+                    expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, ir)
+                })
+        }
+        Expr::Range { start, end, .. } => {
+            expr_has_critical_hash_call_bake(&start.node, prim_name, hash_vars, ir)
+                || expr_has_critical_hash_call_bake(&end.node, prim_name, hash_vars, ir)
+        }
+        Expr::Field { base, .. } => {
+            expr_has_critical_hash_call_bake(&base.node, prim_name, hash_vars, ir)
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs
+            .iter()
+            .any(|x| expr_has_critical_hash_call_bake(&x.node, prim_name, hash_vars, ir)),
+        Expr::Map(pairs) => pairs.iter().any(|(k, v)| {
+            expr_has_critical_hash_call_bake(&k.node, prim_name, hash_vars, ir)
+                || expr_has_critical_hash_call_bake(&v.node, prim_name, hash_vars, ir)
+        }),
+        Expr::ListComp { elem, iter, filter, .. }
+        | Expr::SetComp { elem, iter, filter, .. } => {
+            expr_has_critical_hash_call_bake(&elem.node, prim_name, hash_vars, ir)
+                || expr_has_critical_hash_call_bake(&iter.node, prim_name, hash_vars, ir)
+                || filter.as_ref().is_some_and(|f| {
+                    expr_has_critical_hash_call_bake(&f.node, prim_name, hash_vars, ir)
+                })
+        }
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
+            expr_has_critical_hash_call_bake(&e.node, prim_name, hash_vars, ir)
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            expr_has_critical_hash_call_bake(&cond.node, prim_name, hash_vars, ir)
+                || expr_has_critical_hash_call_bake(&then_expr.node, prim_name, hash_vars, ir)
+                || expr_has_critical_hash_call_bake(&else_expr.node, prim_name, hash_vars, ir)
+        }
+        _ => false,
+    }
+}
+
+fn expr_contains_strong_aead_call(expr: &Expr, ir: &TypedIr) -> bool {
+    match expr {
+        Expr::Call { callee, using, args } => {
+            callee_is_strong_aead(&callee.node, ir)
+                || expr_contains_strong_aead_call(&callee.node, ir)
+                || using
+                    .iter()
+                    .any(|(_, e)| expr_contains_strong_aead_call(&e.node, ir))
+                || args
+                    .iter()
+                    .any(|a| expr_contains_strong_aead_call(&a.value.node, ir))
+        }
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => expr_contains_strong_aead_call(&expr.node, ir),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_contains_strong_aead_call(&lhs.node, ir)
+                || expr_contains_strong_aead_call(&rhs.node, ir)
+        }
+        Expr::Index { base, index } => {
+            expr_contains_strong_aead_call(&base.node, ir)
+                || expr_contains_strong_aead_call(&index.node, ir)
+        }
+        Expr::Field { base, .. } => expr_contains_strong_aead_call(&base.node, ir),
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs
+            .iter()
+            .any(|x| expr_contains_strong_aead_call(&x.node, ir)),
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            expr_contains_strong_aead_call(&cond.node, ir)
+                || expr_contains_strong_aead_call(&then_expr.node, ir)
+                || expr_contains_strong_aead_call(&else_expr.node, ir)
+        }
+        _ => false,
+    }
+}
+
+fn collect_proto_stmts_bake<'a>(stmts: &'a [Spanned<ProtoStmt>], out: &mut Vec<&'a Stmt>) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_proto_stmts_bake(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    out.push(&s.node);
+                }
+            }
+            ProtoStmt::Stmt(s) => out.push(s),
+            ProtoStmt::State(_) | ProtoStmt::SendArrow { .. } => {}
+        }
+    }
+}
+
+fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
+    match pat {
+        Pattern::Ident(name) => out.push(name.clone()),
+        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+            for p in ps {
+                collect_pattern_names(p, out);
+            }
+        }
+        Pattern::Index { base, .. } | Pattern::Field { base, .. } => out.push(base.clone()),
+        Pattern::Wildcard | Pattern::Literal(_) => {}
     }
 }
 
@@ -540,109 +995,6 @@ fn collect_stmt_idents_bake(stmt: &Stmt, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_proto_stmts_bake<'a>(stmts: &'a [Spanned<ProtoStmt>], out: &mut Vec<&'a Stmt>) {
-    for item in stmts {
-        match &item.node {
-            ProtoStmt::ManualRound { body, .. }
-            | ProtoStmt::LoopRound { body, .. }
-            | ProtoStmt::Phase { body, .. } => collect_proto_stmts_bake(body, out),
-            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
-                for s in body {
-                    out.push(&s.node);
-                }
-            }
-            ProtoStmt::Stmt(s) => out.push(s),
-            ProtoStmt::State(_) | ProtoStmt::SendArrow { .. } => {}
-        }
-    }
-}
-
-fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
-    match pat {
-        Pattern::Ident(name) => out.push(name.clone()),
-        Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
-            for p in ps {
-                collect_pattern_names(p, out);
-            }
-        }
-        Pattern::Index { base, .. } | Pattern::Field { base, .. } => out.push(base.clone()),
-        Pattern::Wildcard | Pattern::Literal(_) => {}
-    }
-}
-
-fn expr_uses_prim_or_vars(expr: &Expr, prim_norm: &str, hash_vars: &BTreeSet<String>) -> bool {
-    let mut ids = BTreeSet::new();
-    collect_expr_idents_bake(expr, &mut ids);
-    ids.iter()
-        .any(|id| normalize_crypto_token(id) == prim_norm || hash_vars.contains(id))
-}
-
-fn expr_has_critical_hash_call(expr: &Expr, prim_norm: &str, hash_vars: &BTreeSet<String>) -> bool {
-    match expr {
-        Expr::Call {
-            callee,
-            using,
-            args,
-        } => {
-            if callee_is_strong_aead(&callee.node) {
-                // Using a broken hash to derive the AEAD encryption key (arg 0) is critical;
-                // passing a broken hash as public AAD (arg 2) is non-critical.
-                if let Some(key_arg) = args.first()
-                    && expr_uses_prim_or_vars(&key_arg.value.node, prim_norm, hash_vars)
-                {
-                    return true;
-                }
-            } else if is_critical_hash_callee(&callee.node)
-                && args
-                    .iter()
-                    .any(|a| expr_uses_prim_or_vars(&a.value.node, prim_norm, hash_vars))
-            {
-                return true;
-            }
-            if expr_has_critical_hash_call(&callee.node, prim_norm, hash_vars) {
-                return true;
-            }
-            for (_, e) in using {
-                if expr_has_critical_hash_call(&e.node, prim_norm, hash_vars) {
-                    return true;
-                }
-            }
-            for a in args {
-                if expr_has_critical_hash_call(&a.value.node, prim_norm, hash_vars) {
-                    return true;
-                }
-            }
-            false
-        }
-        Expr::Unary { expr, .. }
-        | Expr::InlineSample(expr)
-        | Expr::Card(expr)
-        | Expr::Prob(expr) => expr_has_critical_hash_call(&expr.node, prim_norm, hash_vars),
-        Expr::Binary { lhs, rhs, .. } => {
-            expr_has_critical_hash_call(&lhs.node, prim_norm, hash_vars)
-                || expr_has_critical_hash_call(&rhs.node, prim_norm, hash_vars)
-        }
-        Expr::Index { base, index } => {
-            expr_has_critical_hash_call(&base.node, prim_norm, hash_vars)
-                || expr_has_critical_hash_call(&index.node, prim_norm, hash_vars)
-        }
-        Expr::Field { base, .. } => expr_has_critical_hash_call(&base.node, prim_norm, hash_vars),
-        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => xs
-            .iter()
-            .any(|x| expr_has_critical_hash_call(&x.node, prim_norm, hash_vars)),
-        Expr::IfExpr {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            expr_has_critical_hash_call(&cond.node, prim_norm, hash_vars)
-                || expr_has_critical_hash_call(&then_expr.node, prim_norm, hash_vars)
-                || expr_has_critical_hash_call(&else_expr.node, prim_norm, hash_vars)
-        }
-        _ => false,
-    }
-}
-
 fn find_protocol_body<'a>(
     items: &'a [Spanned<TopDecl>],
     target_name: &str,
@@ -665,56 +1017,148 @@ fn find_protocol_body<'a>(
     None
 }
 
-fn stmt_uses_broken_hash_critically(
-    stmt: &Stmt,
-    prim_norm: &str,
-    hash_vars: &mut BTreeSet<String>,
-) -> bool {
-    match stmt {
-        Stmt::Assign { pattern, value, .. } => {
-            if expr_has_critical_hash_call(&value.node, prim_norm, hash_vars) {
-                return true;
+#[derive(Default)]
+struct ProtoFlowFacts {
+    var_defs: BTreeMap<String, Vec<Expr>>,
+    sent_exprs: Vec<Spanned<Expr>>,
+    guard_exprs: Vec<Expr>,
+    all_exprs: Vec<Expr>,
+    all_stmts: Vec<Stmt>,
+}
+
+impl ProtoFlowFacts {
+    fn collect_proto(&mut self, stmts: &[Spanned<ProtoStmt>]) {
+        for item in stmts {
+            match &item.node {
+                ProtoStmt::State(fields) => {
+                    for (name, e) in fields {
+                        self.var_defs.entry(name.clone()).or_default().push(e.node.clone());
+                        self.all_exprs.push(e.node.clone());
+                    }
+                }
+                ProtoStmt::ManualRound { body, .. }
+                | ProtoStmt::LoopRound { body, .. }
+                | ProtoStmt::Phase { body, .. } => self.collect_proto(body),
+                ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                    for s in body {
+                        self.collect_stmt(&s.node);
+                    }
+                }
+                ProtoStmt::SendArrow { msg, .. } => {
+                    self.sent_exprs.push(msg.clone());
+                    self.all_exprs.push(msg.node.clone());
+                }
+                ProtoStmt::Stmt(s) => self.collect_stmt(s),
             }
-            if expr_uses_prim_or_vars(&value.node, prim_norm, hash_vars) {
+        }
+    }
+
+    fn collect_stmt(&mut self, stmt: &Stmt) {
+        self.all_stmts.push(stmt.clone());
+        match stmt {
+            Stmt::Assign { pattern, value, .. } => {
                 let mut names = Vec::new();
                 collect_pattern_names(pattern, &mut names);
-                hash_vars.extend(names);
+                for name in names {
+                    self.var_defs
+                        .entry(name)
+                        .or_default()
+                        .push(value.node.clone());
+                }
+                self.all_exprs.push(value.node.clone());
             }
-            false
+            Stmt::Sample { dist, .. } => self.all_exprs.push(dist.node.clone()),
+            Stmt::Recv { source, .. } => self.all_exprs.push(source.node.clone()),
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                self.guard_exprs.push(cond.node.clone());
+                self.all_exprs.push(cond.node.clone());
+            }
+            Stmt::Print(xs) | Stmt::Log(xs) => {
+                for e in xs {
+                    self.all_exprs.push(e.node.clone());
+                }
+            }
+            Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+                self.sent_exprs.push(e.clone());
+                self.all_exprs.push(e.node.clone());
+            }
+            Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+                self.sent_exprs.push(msg.clone());
+                self.all_exprs.push(msg.node.clone());
+            }
+            Stmt::Leak(args) | Stmt::Plot { args } => {
+                for a in args {
+                    self.all_exprs.push(a.value.node.clone());
+                }
+            }
+            Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                self.sent_exprs.push(e.clone());
+                self.all_exprs.push(e.node.clone());
+            }
+            Stmt::For { iter, body, .. } => {
+                self.all_exprs.push(iter.node.clone());
+                for s in body {
+                    self.collect_stmt(&s.node);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                self.all_exprs.push(cond.node.clone());
+                for s in body {
+                    self.collect_stmt(&s.node);
+                }
+            }
+            Stmt::Loop { body } => {
+                for s in body {
+                    self.collect_stmt(&s.node);
+                }
+            }
+            Stmt::If { cond, then_branch, else_branch } => {
+                self.all_exprs.push(cond.node.clone());
+                for s in then_branch {
+                    self.collect_stmt(&s.node);
+                }
+                if let Some(eb) = else_branch {
+                    for s in eb {
+                        self.collect_stmt(&s.node);
+                    }
+                }
+            }
+            Stmt::Match { scrutinee, arms } => {
+                self.all_exprs.push(scrutinee.node.clone());
+                for (_, body) in arms {
+                    for s in body {
+                        self.collect_stmt(&s.node);
+                    }
+                }
+            }
+            _ => {}
         }
-        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
-            expr_uses_prim_or_vars(&cond.node, prim_norm, hash_vars)
-                || expr_has_critical_hash_call(&cond.node, prim_norm, hash_vars)
+    }
+
+    fn sent_var_closure(&self) -> BTreeSet<String> {
+        let mut sent_vars = BTreeSet::new();
+        for e in &self.sent_exprs {
+            collect_expr_idents_bake(&e.node, &mut sent_vars);
         }
-        Stmt::Expr(e) | Stmt::Output(e) | Stmt::Yield(e) => {
-            expr_has_critical_hash_call(&e.node, prim_norm, hash_vars)
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let snapshot: Vec<String> = sent_vars.iter().cloned().collect();
+            for v in snapshot {
+                if let Some(defs) = self.var_defs.get(&v) {
+                    for def in defs {
+                        let mut ids = BTreeSet::new();
+                        collect_expr_idents_bake(def, &mut ids);
+                        for id in ids {
+                            if sent_vars.insert(id) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
         }
-        Stmt::Return(Some(e)) => expr_has_critical_hash_call(&e.node, prim_norm, hash_vars),
-        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => body
-            .iter()
-            .any(|s| stmt_uses_broken_hash_critically(&s.node, prim_norm, hash_vars)),
-        Stmt::If {
-            cond,
-            then_branch,
-            else_branch,
-        } => {
-            expr_has_critical_hash_call(&cond.node, prim_norm, hash_vars)
-                || then_branch
-                    .iter()
-                    .any(|s| stmt_uses_broken_hash_critically(&s.node, prim_norm, hash_vars))
-                || else_branch.as_ref().is_some_and(|eb| {
-                    eb.iter()
-                        .any(|s| stmt_uses_broken_hash_critically(&s.node, prim_norm, hash_vars))
-                })
-        }
-        Stmt::Match { scrutinee, arms } => {
-            expr_has_critical_hash_call(&scrutinee.node, prim_norm, hash_vars)
-                || arms.iter().any(|(_, body)| {
-                    body.iter()
-                        .any(|s| stmt_uses_broken_hash_critically(&s.node, prim_norm, hash_vars))
-                })
-        }
-        _ => false,
+        sent_vars
     }
 }
 
@@ -725,8 +1169,9 @@ fn stmt_uses_broken_hash_critically(
 /// 1. It is listed in `assuming` (or `threat` ROM/QROM) on the protocol or any theorem, OR
 /// 2. It (or a variable derived from it) is used inside a `verify`, `assert`, commitment,
 ///    signature, MAC, KDF, or AEAD-key expression, OR
-/// 3. The protocol does NOT use any stronger authenticated cipher (`AES_GCM`,
-///    `ChaCha20_Poly1305`, `Ascon`) wrapping the data.
+/// 3. The protocol's sent data does NOT actually come from a connected authenticated
+///    cipher (`AES_GCM`, `ChaCha20_Poly1305`, `Ascon`, or a resolved AEAD scheme).
+/// Dead identifiers such as `K = AES_GCM` never count as connected authenticated encryption.
 fn is_broken_hash_security_critical(
     ast: &SourceFile,
     ir: &TypedIr,
@@ -758,27 +1203,279 @@ fn is_broken_hash_security_critical(
         return true;
     };
 
-    let mut flat_stmts = Vec::new();
-    collect_proto_stmts_bake(proto_body, &mut flat_stmts);
+    let mut facts = ProtoFlowFacts::default();
+    facts.collect_proto(proto_body);
+    let sent_vars = facts.sent_var_closure();
 
-    let mut all_proto_idents = BTreeSet::new();
-    for s in &flat_stmts {
-        collect_stmt_idents_bake(s, &mut all_proto_idents);
+    // Authenticated encryption must be an actual resolved call reachable from sent data.
+    let mut connected_aead = facts
+        .sent_exprs
+        .iter()
+        .any(|e| expr_contains_strong_aead_call(&e.node, ir));
+    if !connected_aead {
+        for v in &sent_vars {
+            if let Some(defs) = facts.var_defs.get(v) {
+                if defs
+                    .iter()
+                    .any(|d| expr_contains_strong_aead_call(d, ir))
+                {
+                    connected_aead = true;
+                    break;
+                }
+            }
+        }
     }
-    let has_strong_aead = all_proto_idents.iter().any(|id| is_strong_aead_token(id));
-    if !has_strong_aead {
+    if !connected_aead {
         return true;
     }
 
-    let prim_norm = normalize_crypto_token(prim_name);
-    let mut hash_vars = BTreeSet::new();
-    for s in &flat_stmts {
-        if stmt_uses_broken_hash_critically(s, &prim_norm, &mut hash_vars) {
-            return true;
+    // Compute variables carrying the broken hash (or values derived from it).
+    let mut hash_vars: BTreeSet<String> = BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (var, defs) in &facts.var_defs {
+            if hash_vars.contains(var) {
+                continue;
+            }
+            if defs.iter().any(|d| {
+                expr_references_broken_primitive_bake(d, prim_name)
+                    || expr_uses_prim_or_vars_bake(d, prim_name, &hash_vars)
+            }) {
+                hash_vars.insert(var.clone());
+                changed = true;
+            }
         }
     }
 
+    // Verify/assert guards treat any broken-hash-tainted value as security-critical.
+    for guard in &facts.guard_exprs {
+        if expr_uses_prim_or_vars_bake(guard, prim_name, &hash_vars) {
+            return true;
+        }
+    }
+    for expr in &facts.all_exprs {
+        if expr_has_critical_hash_call_bake(expr, prim_name, &hash_vars, ir) {
+            return true;
+        }
+    }
     false
+}
+
+/// Names of user `fn` declarations transitively called from a statement slice.
+fn collect_called_fn_names_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
+    match stmt {
+        Stmt::Assign { value, .. } => collect_called_fn_names_expr(&value.node, out),
+        Stmt::Sample { dist, .. } => collect_called_fn_names_expr(&dist.node, out),
+        Stmt::Recv { source, .. } => collect_called_fn_names_expr(&source.node, out),
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            collect_called_fn_names_expr(&cond.node, out)
+        }
+        Stmt::Print(xs) | Stmt::Log(xs) => {
+            for e in xs {
+                collect_called_fn_names_expr(&e.node, out);
+            }
+        }
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) | Stmt::StepRound { round: e } => {
+            collect_called_fn_names_expr(&e.node, out)
+        }
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            collect_called_fn_names_expr(&msg.node, out)
+        }
+        Stmt::Leak(args) | Stmt::Plot { args } => {
+            for a in args {
+                collect_called_fn_names_expr(&a.value.node, out);
+            }
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+            collect_called_fn_names_expr(&e.node, out)
+        }
+        Stmt::For { iter, body, .. } => {
+            collect_called_fn_names_expr(&iter.node, out);
+            for s in body {
+                collect_called_fn_names_stmt(&s.node, out);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_called_fn_names_expr(&cond.node, out);
+            for s in body {
+                collect_called_fn_names_stmt(&s.node, out);
+            }
+        }
+        Stmt::Loop { body } => {
+            for s in body {
+                collect_called_fn_names_stmt(&s.node, out);
+            }
+        }
+        Stmt::If { cond, then_branch, else_branch } => {
+            collect_called_fn_names_expr(&cond.node, out);
+            for s in then_branch {
+                collect_called_fn_names_stmt(&s.node, out);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    collect_called_fn_names_stmt(&s.node, out);
+                }
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            collect_called_fn_names_expr(&scrutinee.node, out);
+            for (_, body) in arms {
+                for s in body {
+                    collect_called_fn_names_stmt(&s.node, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Call { callee, using, args } => {
+            if let Some(path) = bake_expr_dotted_path(&callee.node) {
+                if let Some(last) = path.last() {
+                    out.insert(last.clone());
+                }
+                out.insert(path.join("."));
+            }
+            collect_called_fn_names_expr(&callee.node, out);
+            for (_, e) in using {
+                collect_called_fn_names_expr(&e.node, out);
+            }
+            for a in args {
+                collect_called_fn_names_expr(&a.value.node, out);
+            }
+        }
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => collect_called_fn_names_expr(&expr.node, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_called_fn_names_expr(&lhs.node, out);
+            collect_called_fn_names_expr(&rhs.node, out);
+        }
+        Expr::Field { base, .. } => collect_called_fn_names_expr(&base.node, out),
+        Expr::Index { base, index } => {
+            collect_called_fn_names_expr(&base.node, out);
+            collect_called_fn_names_expr(&index.node, out);
+        }
+        Expr::Slice { base, start, end } => {
+            collect_called_fn_names_expr(&base.node, out);
+            if let Some(s) = start {
+                collect_called_fn_names_expr(&s.node, out);
+            }
+            if let Some(e) = end {
+                collect_called_fn_names_expr(&e.node, out);
+            }
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_called_fn_names_expr(&x.node, out);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                collect_called_fn_names_expr(&k.node, out);
+                collect_called_fn_names_expr(&v.node, out);
+            }
+        }
+        Expr::ListComp { elem, iter, filter, .. }
+        | Expr::SetComp { elem, iter, filter, .. } => {
+            collect_called_fn_names_expr(&elem.node, out);
+            collect_called_fn_names_expr(&iter.node, out);
+            if let Some(f) = filter {
+                collect_called_fn_names_expr(&f.node, out);
+            }
+        }
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
+            collect_called_fn_names_expr(&e.node, out)
+        }
+        Expr::Lambda { body: LambdaBody::Block(stmts), .. } => {
+            for s in stmts {
+                collect_called_fn_names_stmt(&s.node, out);
+            }
+        }
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            collect_called_fn_names_expr(&cond.node, out);
+            collect_called_fn_names_expr(&then_expr.node, out);
+            collect_called_fn_names_expr(&else_expr.node, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_fn_bodies<'a>(
+    items: &'a [Spanned<TopDecl>],
+    out: &mut BTreeMap<String, &'a [Spanned<Stmt>]>,
+) {
+    for item in items {
+        match &item.node {
+            TopDecl::Fn { name, body, .. } => {
+                out.insert(name.clone(), body.as_slice());
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. } => collect_fn_bodies(body, out),
+            TopDecl::Impl { body, .. } => collect_fn_bodies(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_proto_callees<'a>(stmts: &[Spanned<ProtoStmt>], out: &mut BTreeSet<String>) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_proto_callees(body, out),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                for s in body {
+                    collect_called_fn_names_stmt(&s.node, out);
+                }
+            }
+            ProtoStmt::SendArrow { msg, .. } => collect_called_fn_names_expr(&msg.node, out),
+            ProtoStmt::Stmt(s) => collect_called_fn_names_stmt(s, out),
+            ProtoStmt::State(fields) => {
+                for (_, e) in fields {
+                    collect_called_fn_names_expr(&e.node, out);
+                }
+            }
+        }
+    }
+}
+
+/// Helper functions transitively reachable from a protocol body (SC-03).
+fn reachable_helpers_for_protocol(ast: &SourceFile, proto_name: &str) -> BTreeSet<String> {
+    let Some(proto_body) = find_protocol_body(&ast.items, proto_name) else {
+        return BTreeSet::new();
+    };
+    let mut fn_bodies = BTreeMap::new();
+    collect_fn_bodies(&ast.items, &mut fn_bodies);
+    let mut seen = BTreeSet::new();
+    let mut queue = BTreeSet::new();
+    collect_proto_callees(proto_body, &mut queue);
+    while let Some(name) = queue.pop_first() {
+        let key = if fn_bodies.contains_key(&name) {
+            name
+        } else {
+            let leaf = name.rsplit('.').next().unwrap_or(&name).to_string();
+            if fn_bodies.contains_key(&leaf) {
+                leaf
+            } else {
+                continue;
+            }
+        };
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some(body) = fn_bodies.get(&key) {
+            for s in *body {
+                collect_called_fn_names_stmt(&s.node, &mut queue);
+            }
+        }
+    }
+    seen
 }
 
 /// Guardrail: if a protocol targeted by `oven bake` imports `std.classical.*` or
@@ -803,15 +1500,40 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
     let default_proto = ir.proto_items[0].name.clone();
     let findings = scan_legacy_primitives(ast);
     let mut seen: BTreeSet<(&'static str, String)> = BTreeSet::new();
+    // SC-03: map each reachable helper function to the protocol(s) that can call it.
+    let mut helper_protocols: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for p in &ir.proto_items {
+        for helper in reachable_helpers_for_protocol(ast, &p.name) {
+            helper_protocols
+                .entry(helper)
+                .or_default()
+                .push(p.name.clone());
+        }
+    }
 
     for f in findings {
-        let applies = f.in_protocol.is_some() || f.is_import;
+        let helper_target = f
+            .in_function
+            .as_deref()
+            .and_then(|fn_name| {
+                helper_protocols
+                    .get(fn_name)
+                    .or_else(|| {
+                        fn_name
+                            .rsplit('.')
+                            .next()
+                            .and_then(|leaf| helper_protocols.get(leaf))
+                    })
+            })
+            .and_then(|protos| protos.first().cloned());
+        let applies = f.in_protocol.is_some() || f.is_import || helper_target.is_some();
         if !applies {
             continue;
         }
         let target = f
             .in_protocol
             .clone()
+            .or(helper_target)
             .unwrap_or_else(|| default_proto.clone());
         if !seen.insert((f.primitive.name, target.clone())) {
             continue;

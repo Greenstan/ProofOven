@@ -8,7 +8,7 @@ use crate::lower::{
     collect_pattern_idents, collect_stmt_idents, collect_stmts_idents, expr_contains_verify_call,
     lower_cohort_decls, extract_device_hint, format_expr, is_bit_level_type, is_io_expr,
 };
-use crate::primitives::{scan_legacy_primitives, PrimitiveStatus};
+use crate::primitives::{lookup_primitive_or_alias, scan_legacy_primitives, PrimitiveKind, PrimitiveStatus};
 use crate::schemes::{canonical_method_role, SchemeKind};
 use crate::type_canon::{
     canonicalize_type, eval_const_u128, types_compatible, CanonType, FnSig, ModSpec,
@@ -2588,15 +2588,25 @@ fn is_unauthenticated_sym_enc(callee: &Expr, schemes: &SchemeKindTable) -> bool 
         );
     }
     let (owner, method) = split_callee_owner_method(callee);
-    match (owner, method) {
-        (
-            Some("AES_CBC" | "AES_CBC_NoMAC" | "AES_CTR" | "AES_CFB" | "AES_OFB"),
-            "encrypt" | "enc" | "encrypt_block" | "seal",
-        ) => true,
-        (Some("AES128" | "AES256" | "ChaCha20"), "encrypt" | "enc") => true,
-        (None, "AES_CBC" | "AES_CBC_NoMAC" | "AES_CTR" | "AES_CFB" | "AES_OFB") => true,
-        _ => false,
+    if matches!(method, "encrypt" | "enc" | "encrypt_block" | "seal") {
+        if let Some(owner) = owner {
+            if let Some(info) = lookup_primitive_or_alias(owner) {
+                return matches!(
+                    info.kind,
+                    PrimitiveKind::SymEncMode
+                        | PrimitiveKind::BlockCipher
+                        | PrimitiveKind::StreamCipher
+                        | PrimitiveKind::ClassicalCipher
+                );
+            }
+            // Bare `Enc` / `SymEnc` language-level encryption constructor.
+            if matches!(owner, "Enc" | "Encrypt" | "SymEnc") {
+                return true;
+            }
+        }
     }
+    matches!(method, "AES_CBC" | "AES_CBC_NoMAC" | "AES_CTR" | "AES_CFB" | "AES_OFB")
+        || matches!(owner, Some("Enc" | "Encrypt" | "SymEnc"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2619,89 +2629,170 @@ fn classify_auth_enc_or_sign_call(
         }
     }
     let (owner, method) = split_callee_owner_method(callee);
+    if matches!(method, "encrypt" | "enc" | "seal") {
+        if let Some(owner) = owner {
+            if let Some(info) = lookup_primitive_or_alias(owner) {
+                if matches!(
+                    info.kind,
+                    PrimitiveKind::Aead
+                        | PrimitiveKind::SymEncMode
+                        | PrimitiveKind::BlockCipher
+                        | PrimitiveKind::StreamCipher
+                        | PrimitiveKind::Pke
+                ) {
+                    return Some(AuthCallKind::Encrypt);
+                }
+            } else if matches!(owner, "AEAD" | "PKE" | "SymEnc" | "Enc") {
+                return Some(AuthCallKind::Encrypt);
+            }
+        }
+    }
+    if method == "sign" {
+        if let Some(owner) = owner {
+            if let Some(info) = lookup_primitive_or_alias(owner) {
+                if matches!(
+                    info.kind,
+                    PrimitiveKind::Signature
+                        | PrimitiveKind::ThresholdSig
+                        | PrimitiveKind::AdaptorSig
+                ) {
+                    return Some(AuthCallKind::Sign);
+                }
+            } else if matches!(owner, "Sig" | "DS" | "Sign") {
+                return Some(AuthCallKind::Sign);
+            }
+        }
+    }
     match (owner, method) {
-        (
-            Some(
-                "AES_GCM"
-                | "ChaCha20_Poly1305"
-                | "ChaCha20Poly1305"
-                | "AES_GCM_SIV"
-                | "XChaCha20Poly1305"
-                | "AEAD"
-                | "AES_CBC"
-                | "AES_CBC_NoMAC"
-                | "AES_CTR"
-                | "AES_CFB"
-                | "AES_OFB"
-                | "AES128"
-                | "AES256"
-                | "ChaCha20"
-                | "RSA_OAEP"
-                | "ElGamal"
-                | "PKE"
-                | "SymEnc"
-                | "Enc",
-            ),
-            "encrypt" | "enc" | "seal",
-        ) => Some(AuthCallKind::Encrypt),
-        (
-            None,
-            "Enc"
-            | "Encrypt"
-            | "SymEnc"
-            | "AEAD_Enc"
-            | "AES_GCM"
-            | "ChaCha20_Poly1305"
-            | "ChaCha20Poly1305"
-            | "AES_CTR"
-            | "AES_CBC"
-            | "AES_CBC_NoMAC"
-            | "AES_CFB"
-            | "AES_OFB",
-        ) => Some(AuthCallKind::Encrypt),
-        (
-            Some("Ed25519" | "MLDSA" | "RSA_PSS" | "ECDSA" | "Schnorr" | "Sig" | "DS" | "Sign"),
-            "sign",
-        ) => Some(AuthCallKind::Sign),
+        (None, "Enc" | "Encrypt" | "SymEnc" | "AEAD_Enc") => Some(AuthCallKind::Encrypt),
         (None, "Sign" | "Sig") => Some(AuthCallKind::Sign),
         _ => None,
     }
 }
 
-fn is_integrity_primitive_name(name: &str) -> bool {
-    matches!(
-        name,
-        "AES_GCM"
-            | "ChaCha20_Poly1305"
-            | "ChaCha20Poly1305"
-            | "AES_GCM_SIV"
-            | "XChaCha20Poly1305"
-            | "AEAD"
-            | "HMAC_SHA256"
-            | "HMAC_SHA512"
-            | "HMAC"
-            | "AES_CMAC"
-            | "CMAC"
-            | "Poly1305"
-            | "KMAC"
-            | "MAC"
-            | "Ed25519"
-            | "MLDSA"
-            | "RSA_PSS"
-            | "ECDSA"
-            | "Schnorr"
-            | "Sign"
-            | "Verify"
-            | "VerifyExp"
-            | "ZKP"
-    )
+fn is_integrity_call(callee: &Expr, schemes: &SchemeKindTable) -> bool {
+    if is_integrity_scheme_call(callee, schemes) {
+        return true;
+    }
+    let (owner, method) = split_callee_owner_method(callee);
+    if let Some(owner) = owner {
+        if let Some(info) = lookup_primitive_or_alias(owner) {
+            return matches!(
+                info.kind,
+                PrimitiveKind::Aead
+                    | PrimitiveKind::Mac
+                    | PrimitiveKind::Signature
+                    | PrimitiveKind::ThresholdSig
+                    | PrimitiveKind::AdaptorSig
+                    | PrimitiveKind::Kdf
+                    | PrimitiveKind::Zkp
+            ) || matches!(
+                method,
+                "verify" | "verify_block" | "mac" | "tag" | "sign" | "keyed_hash"
+            );
+        }
+    }
+    // Bare primitive function calls such as `HMAC_SHA256(k, m)` or `AES_CMAC(k, m)`.
+    if let Expr::Ident(name) = callee {
+        if let Some(info) = lookup_primitive_or_alias(name) {
+            return matches!(
+                info.kind,
+                PrimitiveKind::Mac
+                    | PrimitiveKind::Signature
+                    | PrimitiveKind::Kdf
+                    | PrimitiveKind::Aead
+            );
+        }
+    }
+    false
 }
 
 fn is_integrity_scheme_call(callee: &Expr, schemes: &SchemeKindTable) -> bool {
     let Some((meta, _method)) = scheme_call_meta(callee, schemes) else {
         return false;
     };
-    meta.is_aead || meta.kind == SchemeKind::MAC
+    meta.is_aead
+        || matches!(
+            meta.kind,
+            SchemeKind::MAC | SchemeKind::Sig
+        )
+}
+
+fn expr_contains_integrity_call(expr: &Expr, schemes: &SchemeKindTable) -> bool {
+    match expr {
+        Expr::Call { callee, using, args } => {
+            is_integrity_call(&callee.node, schemes)
+                || expr_contains_integrity_call(&callee.node, schemes)
+                || using
+                    .iter()
+                    .any(|(_, e)| expr_contains_integrity_call(&e.node, schemes))
+                || args
+                    .iter()
+                    .any(|a| expr_contains_integrity_call(&a.value.node, schemes))
+        }
+        Expr::Ident(_) | Expr::Int(_) | Expr::BigInt(_) | Expr::Float(_)
+        | Expr::Bool(_) | Expr::Str(_) | Expr::Bits { .. } | Expr::HexBytes(_) => false,
+        Expr::Field { base, .. } => expr_contains_integrity_call(&base.node, schemes),
+        Expr::Unary { expr, .. }
+        | Expr::InlineSample(expr)
+        | Expr::Card(expr)
+        | Expr::Prob(expr) => expr_contains_integrity_call(&expr.node, schemes),
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_contains_integrity_call(&lhs.node, schemes)
+                || expr_contains_integrity_call(&rhs.node, schemes)
+        }
+        Expr::Index { base, index } => {
+            expr_contains_integrity_call(&base.node, schemes)
+                || expr_contains_integrity_call(&index.node, schemes)
+        }
+        Expr::Slice { base, start, end } => {
+            expr_contains_integrity_call(&base.node, schemes)
+                || start
+                    .as_ref()
+                    .is_some_and(|s| expr_contains_integrity_call(&s.node, schemes))
+                || end
+                    .as_ref()
+                    .is_some_and(|e| expr_contains_integrity_call(&e.node, schemes))
+        }
+        Expr::Range { start, end, .. } => {
+            expr_contains_integrity_call(&start.node, schemes)
+                || expr_contains_integrity_call(&end.node, schemes)
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            xs.iter().any(|e| expr_contains_integrity_call(&e.node, schemes))
+        }
+        Expr::Map(xs) => xs
+            .iter()
+            .any(|(k, v)| {
+                expr_contains_integrity_call(&k.node, schemes)
+                    || expr_contains_integrity_call(&v.node, schemes)
+            }),
+        Expr::ListComp { elem, iter, filter, .. }
+        | Expr::SetComp { elem, iter, filter, .. } => {
+            expr_contains_integrity_call(&elem.node, schemes)
+                || expr_contains_integrity_call(&iter.node, schemes)
+                || filter
+                    .as_ref()
+                    .is_some_and(|f| expr_contains_integrity_call(&f.node, schemes))
+        }
+        Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
+            expr_contains_integrity_call(&e.node, schemes)
+        }
+        Expr::Lambda { body: LambdaBody::Block(stmts), .. } => stmts.iter().any(|s| match &s.node {
+            Stmt::Assign { value, .. } => expr_contains_integrity_call(&value.node, schemes),
+            Stmt::Expr(e) | Stmt::Output(e) | Stmt::Yield(e) => {
+                expr_contains_integrity_call(&e.node, schemes)
+            }
+            Stmt::Return(Some(e)) => expr_contains_integrity_call(&e.node, schemes),
+            _ => false,
+        }),
+        Expr::IfExpr { cond, then_expr, else_expr } => {
+            expr_contains_integrity_call(&cond.node, schemes)
+                || expr_contains_integrity_call(&then_expr.node, schemes)
+                || expr_contains_integrity_call(&else_expr.node, schemes)
+        }
+        _ => false,
+    }
 }
 
 fn is_session_key_ident(name: &str) -> bool {
@@ -2816,6 +2907,10 @@ struct AnProtoFacts {
     var_defs: BTreeMap<String, Vec<Spanned<Expr>>>,
     sent_exprs: Vec<Spanned<Expr>>,
     has_integrity_protection: bool,
+    /// Identifier sets of arguments passed to resolved integrity calls (AEAD/MAC/Sig/KDF/ZKP).
+    integrity_calls: Vec<BTreeSet<String>>,
+    /// Variables assigned from an expression that directly contains an integrity call.
+    integrity_assigned_vars: BTreeSet<String>,
     schemes: SchemeKindTable,
 }
 
@@ -2830,6 +2925,9 @@ impl AnProtoFacts {
                 ProtoStmt::State(fields) => {
                     for (name, e) in fields {
                         self.var_defs.entry(name.clone()).or_default().push(e.clone());
+                        if expr_contains_integrity_call(&e.node, &self.schemes) {
+                            self.integrity_assigned_vars.insert(name.clone());
+                        }
                         self.scan_expr_for_integrity(&e.node);
                     }
                 }
@@ -2875,6 +2973,13 @@ impl AnProtoFacts {
                     }
                     self.var_defs.entry(name.clone()).or_default().push(value.clone());
                 }
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                if expr_contains_integrity_call(&value.node, &self.schemes) {
+                    for name in bound {
+                        self.integrity_assigned_vars.insert(name);
+                    }
+                }
                 self.scan_expr_for_integrity(&value.node);
             }
             Stmt::Sample { pattern, dist } => {
@@ -2892,7 +2997,9 @@ impl AnProtoFacts {
                 self.scan_expr_for_integrity(&msg.node);
             }
             Stmt::Verify { cond, .. } => {
-                if expr_contains_verify_call(&cond.node) {
+                if expr_contains_verify_call(&cond.node)
+                    && expr_contains_integrity_call(&cond.node, &self.schemes)
+                {
                     self.has_integrity_protection = true;
                 }
                 self.scan_expr_for_integrity(&cond.node);
@@ -2930,24 +3037,65 @@ impl AnProtoFacts {
         }
     }
 
-    fn scan_expr_for_integrity(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Ident(name) => {
-                if is_integrity_primitive_name(name) {
-                    self.has_integrity_protection = true;
+    fn finish_integrity(&mut self, schemes: &SchemeKindTable) {
+        // Compute the set of variables whose values can reach a sent message.
+        let mut sent_vars = BTreeSet::new();
+        for e in &self.sent_exprs {
+            collect_expr_idents(&e.node, &mut sent_vars);
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let snapshot: Vec<String> = sent_vars.iter().cloned().collect();
+            for v in snapshot {
+                if let Some(defs) = self.var_defs.get(&v) {
+                    for def in defs {
+                        let mut ids = BTreeSet::new();
+                        collect_expr_idents(&def.node, &mut ids);
+                        for id in ids {
+                            if sent_vars.insert(id) {
+                                changed = true;
+                            }
+                        }
+                    }
                 }
             }
-            Expr::Field { base, field } => {
-                if is_integrity_primitive_name(field)
-                    || matches!(field.as_str(), "keyed_hash" | "mac" | "tag" | "verify" | "VerifyExp")
-                {
-                    self.has_integrity_protection = true;
-                }
+        }
+        let sent_directly_protected = self
+            .sent_exprs
+            .iter()
+            .any(|e| expr_contains_integrity_call(&e.node, schemes));
+        let assigned_protected = self
+            .integrity_assigned_vars
+            .iter()
+            .any(|v| sent_vars.contains(v));
+        let companion_protected = self.integrity_calls.iter().any(|arg_ids| {
+            arg_ids
+                .iter()
+                .any(|id| sent_vars.contains(id) || self.integrity_assigned_vars.contains(id))
+        });
+        self.has_integrity_protection =
+            sent_directly_protected || assigned_protected || companion_protected;
+    }
+
+    fn scan_expr_for_integrity(&mut self, expr: &Expr) {
+        match expr {
+            // Bare identifiers/fields are NOT integrity protection; only resolved calls are.
+            Expr::Ident(_) => {}
+            Expr::Field { base, .. } => {
                 self.scan_expr_for_integrity(&base.node);
             }
             Expr::Call { callee, using, args } => {
-                if is_integrity_scheme_call(&callee.node, &self.schemes) {
-                    self.has_integrity_protection = true;
+                if is_integrity_call(&callee.node, &self.schemes) {
+                    let mut arg_ids = BTreeSet::new();
+                    collect_expr_idents(&callee.node, &mut arg_ids);
+                    for (_, e) in using {
+                        collect_expr_idents(&e.node, &mut arg_ids);
+                    }
+                    for a in args {
+                        collect_expr_idents(&a.value.node, &mut arg_ids);
+                    }
+                    self.integrity_calls.push(arg_ids);
                 }
                 self.scan_expr_for_integrity(&callee.node);
                 for (_, e) in using {
@@ -2969,15 +3117,38 @@ impl AnProtoFacts {
                 self.scan_expr_for_integrity(&base.node);
                 self.scan_expr_for_integrity(&index.node);
             }
+            Expr::Slice { base, start, end } => {
+                self.scan_expr_for_integrity(&base.node);
+                if let Some(s) = start {
+                    self.scan_expr_for_integrity(&s.node);
+                }
+                if let Some(e) = end {
+                    self.scan_expr_for_integrity(&e.node);
+                }
+            }
             Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
                 for x in xs {
                     self.scan_expr_for_integrity(&x.node);
+                }
+            }
+            Expr::Map(xs) => {
+                for (k, v) in xs {
+                    self.scan_expr_for_integrity(&k.node);
+                    self.scan_expr_for_integrity(&v.node);
                 }
             }
             Expr::IfExpr { cond, then_expr, else_expr } => {
                 self.scan_expr_for_integrity(&cond.node);
                 self.scan_expr_for_integrity(&then_expr.node);
                 self.scan_expr_for_integrity(&else_expr.node);
+            }
+            Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
+                self.scan_expr_for_integrity(&e.node);
+            }
+            Expr::Lambda { body: LambdaBody::Block(stmts), .. } => {
+                for s in stmts {
+                    self.collect_stmt(&s.node);
+                }
             }
             _ => {}
         }
@@ -2995,6 +3166,7 @@ fn lint_protocol_abadi_needham(
         ..Default::default()
     };
     facts.collect_proto(body);
+    facts.finish_integrity(schemes);
 
     let mut emitted: BTreeSet<(usize, usize, &'static str)> = BTreeSet::new();
     for sent in &facts.sent_exprs {
@@ -8259,6 +8431,7 @@ const PRELUDE_BUILTINS: &[&str] = &[
     "ChaCha20_trace",
     "NTT_trace",
     "AES128",
+    "AES256",
     "AES_GCM",
     "ChaCha20_Poly1305",
     "AES_CMAC",

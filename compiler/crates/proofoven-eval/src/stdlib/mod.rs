@@ -900,6 +900,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
     );
     env.insert("NTT_trace".to_string(), make_builtin_fn("NTT_trace"));
     env.insert("AES128".to_string(), crypto::aes128_namespace());
+    env.insert("AES256".to_string(), crypto::aes256_namespace());
     env.insert("AES_GCM".to_string(), crypto::aes_gcm_namespace());
     env.insert(
         "ChaCha20_Poly1305".to_string(),
@@ -1154,6 +1155,7 @@ pub fn install_stdlib(env: &mut BTreeMap<String, Value>) {
                         ("ChaCha20_trace", make_builtin_fn("ChaCha20_trace")),
                         ("NTT_trace", make_builtin_fn("NTT_trace")),
                         ("AES128", crypto::aes128_namespace()),
+                        ("AES256", crypto::aes256_namespace()),
                         ("AES_GCM", crypto::aes_gcm_namespace()),
                         ("ChaCha20_Poly1305", crypto::chacha20_poly1305_namespace()),
                         ("AES_CMAC", self_hosted::aes_cmac_namespace()),
