@@ -187,7 +187,7 @@ fn std31_frontier_namespaces_require_explicit_std_adv_import() {
     );
 
     // Explicit import makes the namespace available at runtime, and static check is clean.
-    let imported_src = "level L1\nimport std.adv.{TLP, FROST}\nassert(TLP.__type != None)\nTLP\n";
+    let imported_src = "level L1\nimport std.adv.{TLP, FROST}\nassert(TLP.__type == \"Namespace\")\nTLP\n";
     let imported_ast = parse_ok(imported_src);
     let clean = lower_and_check(parse_ok(imported_src)).diagnostics;
     assert!(!clean

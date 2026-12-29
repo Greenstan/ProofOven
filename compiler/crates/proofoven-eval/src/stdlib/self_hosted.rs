@@ -597,6 +597,7 @@ const L0_HELPER_NAMES: &[&str] = &[
     "__l0_encode_typed_msg",
     "__l0_decode_typed_msg",
     "__l0_is_unit",
+    "__l0_is_bool",
     "__l0_is_map",
     "__l0_is_list",
     "__l0_has_key",
@@ -3793,6 +3794,10 @@ pub fn call_l0_helper(
         "__l0_is_unit" => (|| {
             let v = pos_args.first().ok_or("__l0_is_unit(v) expects 1 arg")?;
             Ok(Value::Bool(matches!(v, Value::Unit)))
+        })(),
+        "__l0_is_bool" => (|| {
+            let v = pos_args.first().ok_or("__l0_is_bool(v) expects 1 arg")?;
+            Ok(Value::Bool(matches!(v, Value::Bool(_))))
         })(),
         "__l0_is_map" => (|| {
             let v = pos_args.first().ok_or("__l0_is_map(v) expects 1 arg")?;

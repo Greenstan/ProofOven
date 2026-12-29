@@ -458,6 +458,9 @@ fn canonicalize_type_inner(
 /// - `Byte` is compatible with `Bits(Some(8))`, `Bits(None)`, and numeric scalar types (`Int`, `Nat`, `Word`, `ZMod`, `Field`).
 /// - `Byte[*]` / `Byte[N]` are compatible with `Bytes` and `Bits(_)`.
 /// - `Bytes` and `Bits(_)` are compatible with each other.
+/// - `Bits(_)` is STRICTLY incompatible with `Int`/`Nat`/`ZMod`/`Field` (CHK-07: literal-only
+///   comparisons are handled by [`comparison_rule`]; returns/assignments require explicit
+///   `int(x)` / `bits(x, n)` conversions).
 /// - `Str` and `Bool` are STRICTLY incompatible with `Int`, `Nat`, `Float`, `Byte`, `Bytes`, `Bits(_)`, `Word(_)`, `ZMod(_)`, `Field(_)`, and with each other.
 /// - `Int` / `Nat` / `Float` are STRICTLY incompatible with `Bytes` (so returning `Int` from `-> Bytes` is caught!).
 pub fn types_compatible(a: &CanonType, b: &CanonType) -> bool {
@@ -515,10 +518,6 @@ pub fn types_compatible(a: &CanonType, b: &CanonType) -> bool {
         }
         (CanonType::Bits(w), CanonType::Byte) | (CanonType::Byte, CanonType::Bits(w)) => {
             matches!(w, None | Some(8))
-        }
-        (CanonType::Bits(_), CanonType::Int | CanonType::Nat | CanonType::ZMod(_) | CanonType::Field(_))
-        | (CanonType::Int | CanonType::Nat | CanonType::ZMod(_) | CanonType::Field(_), CanonType::Bits(_)) => {
-            true
         }
         (CanonType::Bits(_), CanonType::Bytes) | (CanonType::Bytes, CanonType::Bits(_)) => true,
 
@@ -598,6 +597,144 @@ pub fn types_compatible(a: &CanonType, b: &CanonType) -> bool {
 
         _ => false,
     }
+}
+
+fn expr_literal_text(expr: &Expr) -> String {
+    match expr {
+        Expr::Int(n) => n.to_string(),
+        Expr::BigInt(s) => s.clone(),
+        _ => "<literal>".to_string(),
+    }
+}
+
+/// CHK-07 static comparison rule for `==`, `!=`, and ordering.
+///
+/// `Bits(n)` and `Int` are distinct types. A `Bits(n)` value may be compared with an integer
+/// literal that fits in `n` bits; every other cross-family comparison requires an explicit
+/// `int(x)` / `bits(x, n)` conversion. Incompatible families are also rejected here (with
+/// opaque user `Named` types treated as wildcard-compatible so algebraic placeholders such as
+/// bare `Field` keep working). Returns `(message, repair)` when the comparison is ill-typed.
+pub fn comparison_rule(
+    op: BinOp,
+    lhs_ty: &CanonType,
+    rhs_ty: &CanonType,
+    lhs_expr: &Expr,
+    rhs_expr: &Expr,
+) -> Option<(String, String)> {
+    fn is_bits(t: &CanonType) -> bool {
+        matches!(t, CanonType::Bits(_))
+    }
+    fn is_int_like(t: &CanonType) -> bool {
+        matches!(
+            t,
+            CanonType::Int | CanonType::Nat | CanonType::ZMod(_) | CanonType::Field(_)
+        )
+    }
+    /// `Some(Some(bit_length))` for a non-negative integer literal, `Some(None)` for a
+    /// negative one, `None` when the expression is not an integer literal.
+    fn int_literal_bits(expr: &Expr) -> Option<Option<u64>> {
+        match expr {
+            Expr::Int(n) => Some(if *n >= 0 {
+                Some(128 - (*n as u128).leading_zeros() as u64)
+            } else {
+                None
+            }),
+            Expr::Unary { op: UnaryOp::Neg, expr: inner }
+                if matches!(inner.node, Expr::Int(_) | Expr::BigInt(_)) =>
+            {
+                Some(None)
+            }
+            Expr::BigInt(s) => {
+                let t = s.trim().replace('_', "");
+                if t.starts_with('-') {
+                    return Some(None);
+                }
+                let parsed = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                    Some(hex) => num_bigint::BigUint::parse_bytes(hex.as_bytes(), 16),
+                    None => num_bigint::BigUint::parse_bytes(t.as_bytes(), 10),
+                };
+                parsed.map(|v| Some(v.bits()))
+            }
+            _ => None,
+        }
+    }
+    fn is_wildcard(t: &CanonType) -> bool {
+        matches!(t, CanonType::Any | CanonType::Named(_))
+    }
+    let comparison_repair = "Convert explicitly with `int()`/`bits()` (e.g. `int(x)` or `bits(x, n)`) or compare values of the same type.".to_string();
+    let sym = match op {
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        _ => return None,
+    };
+
+    // CHK-07: Bits(n) vs Int/Nat/ZMod/Field — literal-only comparison.
+    if (is_bits(lhs_ty) && is_int_like(rhs_ty)) || (is_int_like(lhs_ty) && is_bits(rhs_ty)) {
+        let (bits_ty, int_expr) = if is_bits(lhs_ty) {
+            (lhs_ty, rhs_expr)
+        } else {
+            (rhs_ty, lhs_expr)
+        };
+        let width = match bits_ty {
+            CanonType::Bits(w) => *w,
+            _ => None,
+        };
+        if let Some(literal) = int_literal_bits(int_expr) {
+            match (width, literal) {
+                (Some(w), Some(len)) if len <= w as u64 => return None,
+                (Some(w), Some(_)) => {
+                    let shown = expr_literal_text(int_expr);
+                    return Some((
+                        format!(
+                            "comparison `{sym}`: integer literal `{shown}` does not fit in `Bits({w})` (valid range 0..2^{w})"
+                        ),
+                        format!("Use a literal within `Bits({w})` or narrow the bitvector first with `bits(...)`."),
+                    ));
+                }
+                (Some(_), None) => {
+                    return Some((
+                        format!(
+                            "comparison `{sym}`: negative integer literal cannot be compared with `{bits_ty}` (bitvectors are unsigned)"
+                        ),
+                        comparison_repair,
+                    ));
+                }
+                (None, _) => {
+                    return Some((
+                        format!(
+                            "comparison `{sym}`: cannot compare dynamic-width `{bits_ty}` with an `Int` literal (width is not statically known)"
+                        ),
+                        comparison_repair,
+                    ));
+                }
+            }
+        }
+        return Some((
+            format!(
+                "comparison `{sym}` cannot compare `{lhs_ty}` with `{rhs_ty}`: `Bits(n)` and `Int` are distinct types; only an integer literal that fits in `n` bits is allowed (convert explicitly with int()/bits(), e.g. int(x) or bits(x, n))"
+            ),
+            comparison_repair,
+        ));
+    }
+
+    let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+    if ordering && (matches!(lhs_ty, CanonType::Bool) || matches!(rhs_ty, CanonType::Bool)) {
+        return Some((
+            format!("ordered comparison `{sym}` cannot compare `{lhs_ty}` with `{rhs_ty}`"),
+            "Compare values of compatible ordered types (both numeric or both `Str`).".to_string(),
+        ));
+    }
+    if is_wildcard(lhs_ty) || is_wildcard(rhs_ty) || types_compatible(lhs_ty, rhs_ty) {
+        return None;
+    }
+    Some((
+        format!("comparison `{sym}` cannot compare `{lhs_ty}` with `{rhs_ty}` (incompatible types)"),
+        comparison_repair,
+    ))
 }
 
 /// Evaluate a constant non-negative `u64` expression (e.g., `8`, `128`, `2^8`, `4 * 4`).

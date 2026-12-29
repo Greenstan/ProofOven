@@ -40,7 +40,7 @@ fn sigma_is_non_scalar(v) -> Bool:
     return true
   if __l0_is_bytes(v) or __l0_is_str(v) or __l0_is_unit(v):
     return true
-  if v == true or v == false:
+  if __l0_is_bool(v):
     return true
   return false
 

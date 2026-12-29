@@ -244,7 +244,7 @@ fn chk01_const_return_assign_op_and_cond_mismatches() {
     }
 
     // Valid Bits(8) literal within range must NOT emit E_TYPE_MISMATCH
-    let ok_bits = "level L1\nconst K: Bits(8) = 0xFF\nconst Z: Bits(8) = 0\n";
+    let ok_bits = "level L1\nconst K: Bits(8) = bits(0xFF, 8)\nconst Z: Bits(8) = bits(0, 8)\n";
     let ok_diags = check_src(ok_bits);
     assert!(
         !codes(&ok_diags).contains(&"E_TYPE_MISMATCH"),
@@ -544,4 +544,85 @@ fn wave2_corpus_zero_false_positives() {
         hits.len(),
         hits
     );
+}
+
+// ---------------------------------------------------------------------------
+// CHK-07: Bits(n) vs Int literal-only comparisons + strict returns/assignments
+// @allow-chk07: this test intentionally contains an ill-typed `b: Bits(8) = 5` fixture
+// ---------------------------------------------------------------------------
+
+#[test]
+fn chk07_bits_int_typechecking_rule() {
+    assert!(!types_compatible(&CanonType::Bits(Some(1)), &CanonType::Int));
+    assert!(!types_compatible(&CanonType::Int, &CanonType::Bits(Some(8))));
+    assert!(!types_compatible(&CanonType::Bits(Some(8)), &CanonType::Nat));
+    assert!(!types_compatible(&CanonType::Bits(Some(8)), &CanonType::ZMod(ModSpec::Const(26))));
+    assert!(!types_compatible(&CanonType::Bits(Some(8)), &CanonType::Field(ModSpec::Const(2))));
+
+    let mismatch = |src: &str| -> Vec<String> {
+        check_src(src)
+            .into_iter()
+            .filter(|d| d.code == "E_TYPE_MISMATCH")
+            .map(|d| d.message)
+            .collect()
+    };
+    let ok = |src: &str| -> bool { mismatch(src).is_empty() };
+
+    // A `-> Int` function returning Bits is E_TYPE_MISMATCH.
+    let errs = mismatch(
+        "level L1\nfn coin() -> Int:\n  b <-$ Bits(1)\n  return b\n",
+    );
+    assert!(
+        errs.iter().any(|m| m.contains("expects `Int`, got `Bits(1)`")),
+        "expected Int-return mismatch, got: {errs:?}"
+    );
+    assert!(ok("level L1\nfn coin() -> Bits(1):\n  b <-$ Bits(1)\n  return b\n"));
+
+    // Bits vs Int literal fits -> allowed; too wide -> E_TYPE_MISMATCH; non-literal -> E_TYPE_MISMATCH.
+    assert!(ok("level L1\nfn f(b: Bits(1)) -> Bool:\n  return b == 1\n"));
+    assert!(ok("level L1\nfn f(b: Bits(8)) -> Bool:\n  return b < 255\n"));
+    let too_wide = mismatch("level L1\nfn f(b: Bits(1)) -> Bool:\n  return b == 2\n");
+    assert!(
+        too_wide.iter().any(|m| m.contains("does not fit") && m.contains("Bits(1)")),
+        "expected too-wide literal diagnostic, got: {too_wide:?}"
+    );
+    // Literals wider than 128 bits are measured by bit length, not truncated to u128.
+    assert!(ok(
+        "level L1\nfn f(b: Bits(256)) -> Bool:\n  return b == 115792089237316195423570985008687907853269984665640564039457584007913129639935\n"
+    ));
+    let wide = mismatch(
+        "level L1\nfn f(b: Bits(130)) -> Bool:\n  return b == 1361129467683753853853498429727072845824\n",
+    );
+    assert!(
+        wide.iter().any(|m| m.contains("does not fit") && m.contains("Bits(130)")),
+        "2^130 must not fit in Bits(130), got: {wide:?}"
+    );
+    let neg = mismatch("level L1\nfn f(b: Bits(8)) -> Bool:\n  return b == -1\n");
+    assert!(
+        neg.iter().any(|m| m.contains("negative")),
+        "negative literal vs Bits must be rejected as negative, got: {neg:?}"
+    );
+    let non_lit = mismatch(
+        "level L1\nfn f(b: Bits(1), x: Int) -> Bool:\n  return b == x\n",
+    );
+    assert!(
+        non_lit.iter().any(|m| m.contains("int()") && m.contains("bits()")),
+        "expected explicit conversion hint, got: {non_lit:?}"
+    );
+    assert!(ok("level L1\nfn f(b: Bits(1), x: Int) -> Bool:\n  return int(b) == x\n"));
+    assert!(ok("level L1\nfn f(b: Bits(8)) -> Int:\n  return int(b)\n"));
+    assert!(ok("level L1\nfn f(x: Int) -> Bits(8):\n  return bits(x, 8)\n"));
+    assert!(ok("level L1\nfn f(x: Int) -> Bool:\n  return bits(x, 8) == 1\n"));
+
+    // Strict assignment/return in both directions without explicit conversion.
+    let errs = mismatch("level L1\nfn f() -> Bits(8):\n  return 5\n");
+    assert!(!errs.is_empty(), "expected strict return mismatch for Int -> Bits(8)");
+    let errs = mismatch("level L1\nfn f():\n  b: Bits(8) = 5\n");
+    assert!(!errs.is_empty(), "expected strict assignment mismatch for Int -> Bits(8)");
+    let errs = mismatch("level L1\nfn f(b: Bits(8)):\n  x: Int = b\n");
+    assert!(!errs.is_empty(), "expected strict assignment mismatch for Bits -> Int");
+
+    // Ordering still rejects Bool, and incompatible families are rejected.
+    assert!(!mismatch("level L1\nfn f() -> Bool:\n  return true < 1\n").is_empty());
+    assert!(!mismatch("level L1\nfn f() -> Bool:\n  return 1 < \"a\"\n").is_empty());
 }

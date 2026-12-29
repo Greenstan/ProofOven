@@ -4,8 +4,9 @@ use crate::namespace::{
 use crate::stdlib::{
     self, bigint_to_be_bytes_fixed, bigint_to_value, crypto, dist, make_array_domain,
     math, parse_raw_bigint, set_dedup, set_diff_values, set_is_proper_subset, set_is_subset,
-    set_sym_diff_values, text_bytes, value_key_string, value_to_bigint, value_to_bytes_compact,
-    value_to_f64, values_equal,
+    incomparable_values_error, set_sym_diff_values, text_bytes, try_values_equal, value_key_string,
+    value_to_bigint, value_to_bytes_compact, value_to_f64, values_equal,
+    values_equal_with_literal,
 };
 use crate::value::{BenchOutcome, EvalOptions, EvalReport, PartyView, TestOutcome, TraceEvent, Value};
 use num_bigint::{BigInt, Sign};
@@ -3217,10 +3218,13 @@ impl EvalSession {
                 let stat_operands = dist::statistical_interval(&lv).is_some()
                     || dist::statistical_interval(&rv).is_some();
                 let cmp_ok = match op {
-                    BinOp::Eq if !stat_operands => values_equal(&lv, &rv),
-                    BinOp::Ne if !stat_operands => !values_equal(&lv, &rv),
+                    BinOp::Eq | BinOp::Ne if !stat_operands => {
+                        eval_eq_expr(*op, &lv, &rv, &lhs.node, &rhs.node)?
+                            .as_bool()
+                            .map_err(ControlFlow::Error)?
+                    }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        eval_bin_cmp(*op, &lv, &rv)?
+                        eval_order_expr(*op, &lv, &rv, &lhs.node, &rhs.node)?
                             .as_bool()
                             .map_err(ControlFlow::Error)?
                     }
@@ -3706,7 +3710,7 @@ impl EvalSession {
             }
             Pattern::Literal(lit_expr) => {
                 let lit = self.eval_expr_cf(lit_expr)?;
-                Ok(values_equal(&lit, val))
+                Ok(values_equal_with_literal(&lit, val).unwrap_or(false))
             }
             Pattern::Tuple(pats) => {
                 let Value::Tuple(xs) = val else {
@@ -4196,9 +4200,10 @@ impl EvalSession {
             {
                 eval_bin_cmp(op, &lv, &rv)
             }
-            BinOp::Eq => Ok(Value::Bool(values_equal(&lv, &rv))),
-            BinOp::Ne => Ok(Value::Bool(!values_equal(&lv, &rv))),
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => eval_bin_cmp(op, &lv, &rv),
+            BinOp::Eq | BinOp::Ne => eval_eq_expr(op, &lv, &rv, &lhs.node, &rhs.node),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                eval_order_expr(op, &lv, &rv, &lhs.node, &rhs.node)
+            }
             BinOp::Add => eval_bin_add(&lv, &rv),
             BinOp::Sub => eval_bin_sub(&lv, &rv),
             BinOp::Mul => eval_bin_mul(&lv, &rv),
@@ -9132,7 +9137,125 @@ pub(crate) fn eval_unary_bitnot(v: Value) -> Result<Value, ControlFlow> {
     }
 }
 
-fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
+fn expr_is_int_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Int(_) | Expr::BigInt(_))
+}
+
+pub(crate) fn is_comparison_literal_expr(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Int(_) | Expr::BigInt(_) | Expr::Bits { .. }
+    )
+}
+
+/// `Hex(...)`, `hex"..."`, `SHA256(...)`, etc. produce `Bytes`, not `Bits(n)`; the literal
+/// comparison exception only applies to `Bits(n)` values, so keep those pairs on the
+/// fallible equality path (which reports `cannot compare Bytes and Int`).
+fn expr_is_definitely_bytes(expr: &Expr) -> bool {
+    match expr {
+        Expr::HexBytes(_) => true,
+        Expr::Call { callee, .. } => {
+            let name = match &callee.node {
+                Expr::Ident(n) => Some(n.as_str()),
+                Expr::Field { base, .. } => match &base.node {
+                    Expr::Ident(n) => Some(n.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            matches!(
+                name,
+                Some(
+                    "Hex"
+                        | "Utf8"
+                        | "bytes"
+                        | "to_bytes_be"
+                        | "to_bytes_le"
+                        | "xor_bytes"
+                        | "pad_pkcs7"
+                        | "unpad_pkcs7"
+                        | "pad_10star"
+                        | "transcript_encode"
+                        | "SHA256"
+                        | "SHA3_256"
+                        | "HMAC_SHA256"
+                        | "BLAKE3"
+                        | "from_bits"
+                        | "__bit_slice"
+                )
+            )
+        }
+        _ => false,
+    }
+}
+
+/// True when a comparison involves a literal operand that may use the CHK-07 literal
+/// exception (a `Bits(n)` value compared with an `Int` literal, or a bitvector literal).
+pub(crate) fn comparison_allows_literal(lhs: &Expr, rhs: &Expr) -> bool {
+    let lhs_int = expr_is_int_literal(lhs);
+    let rhs_int = expr_is_int_literal(rhs);
+    let lhs_lit = is_comparison_literal_expr(lhs);
+    let rhs_lit = is_comparison_literal_expr(rhs);
+    (lhs_lit && !(lhs_int && expr_is_definitely_bytes(rhs)))
+        || (rhs_lit && !(rhs_int && expr_is_definitely_bytes(lhs)))
+}
+
+fn bytes_to_bigint_value(bs: &[u8]) -> Value {
+    bigint_to_value(BigInt::from_bytes_be(Sign::Plus, bs))
+}
+
+/// Ordering comparison where one operand is a compile-time literal (CHK-07): a `Bits(n)` runtime
+/// value (`Bytes`) may be ordered against an integer literal as an unsigned big-endian integer.
+pub(crate) fn eval_bin_cmp_with_literal(
+    op: BinOp,
+    lv: &Value,
+    rv: &Value,
+) -> Result<Value, ControlFlow> {
+    match (lv, rv) {
+        (Value::Bytes(bs), Value::Int(_) | Value::BigInt(_)) => {
+            let l = bytes_to_bigint_value(bs);
+            eval_bin_cmp(op, &l, rv)
+        }
+        (Value::Int(_) | Value::BigInt(_), Value::Bytes(bs)) => {
+            let r = bytes_to_bigint_value(bs);
+            eval_bin_cmp(op, lv, &r)
+        }
+        _ => eval_bin_cmp(op, lv, rv),
+    }
+}
+
+fn eval_eq_expr(
+    op: BinOp,
+    lv: &Value,
+    rv: &Value,
+    lhs: &Expr,
+    rhs: &Expr,
+) -> Result<Value, ControlFlow> {
+    let literal = comparison_allows_literal(lhs, rhs);
+    let eq = if literal {
+        values_equal_with_literal(lv, rv)
+    } else {
+        try_values_equal(lv, rv)
+    }
+    .map_err(ControlFlow::Error)?;
+    Ok(Value::Bool(if matches!(op, BinOp::Eq) { eq } else { !eq }))
+}
+
+fn eval_order_expr(
+    op: BinOp,
+    lv: &Value,
+    rv: &Value,
+    lhs: &Expr,
+    rhs: &Expr,
+) -> Result<Value, ControlFlow> {
+    if comparison_allows_literal(lhs, rhs) {
+        eval_bin_cmp_with_literal(op, lv, rv)
+    } else {
+        eval_bin_cmp(op, lv, rv)
+    }
+}
+
+pub(crate) fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
         (Value::Byte(x), Value::Byte(y)) => Ok(x.cmp(y)),
@@ -9143,6 +9266,9 @@ fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
         (Value::BigInt(x), Value::Int(y)) => Ok(x.cmp(&BigInt::from(*y))),
         (Value::Byte(x), Value::BigInt(y)) => Ok(BigInt::from(*x).cmp(y)),
         (Value::BigInt(x), Value::Byte(y)) => Ok(x.cmp(&BigInt::from(*y))),
+        (Value::Bytes(_), Value::Float(_)) | (Value::Float(_), Value::Bytes(_)) => {
+            Err(incomparable_values_error(a, b))
+        }
         (Value::Float(_), _) | (_, Value::Float(_)) => {
             let fx = value_to_f64(a)?;
             let fy = value_to_f64(b)?;
@@ -9150,24 +9276,20 @@ fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering, String> {
                 .ok_or_else(|| "cannot compare NaN".to_string())
         }
         (Value::GfElem { val: x, .. }, Value::GfElem { val: y, .. }) => Ok(x.cmp(y)),
-        (Value::GfElem { .. }, Value::Bool(_)) | (Value::Bool(_), Value::GfElem { .. }) => Err(
-            format!("cannot compare {} and {}", a.type_name(), b.type_name()),
-        ),
+        (Value::GfElem { .. }, Value::Bool(_)) | (Value::Bool(_), Value::GfElem { .. }) => {
+            Err(incomparable_values_error(a, b))
+        }
         (Value::GfElem { val, .. }, _) => Ok(BigInt::from(*val).cmp(&value_to_bigint(b)?)),
         (_, Value::GfElem { val, .. }) => Ok(value_to_bigint(a)?.cmp(&BigInt::from(*val))),
         (Value::ModInt { val: x, .. }, Value::ModInt { val: y, .. }) => Ok(x.cmp(y)),
-        (Value::ModInt { .. }, Value::Bool(_)) | (Value::Bool(_), Value::ModInt { .. }) => Err(
-            format!("cannot compare {} and {}", a.type_name(), b.type_name()),
-        ),
+        (Value::ModInt { .. }, Value::Bool(_)) | (Value::Bool(_), Value::ModInt { .. }) => {
+            Err(incomparable_values_error(a, b))
+        }
         (Value::ModInt { val, .. }, _) => Ok(val.cmp(&value_to_bigint(b)?)),
         (_, Value::ModInt { val, .. }) => Ok(value_to_bigint(a)?.cmp(val)),
         (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
         (Value::Bytes(x), Value::Bytes(y)) => Ok(x.cmp(y)),
-        _ => Err(format!(
-            "cannot compare {} and {}",
-            a.type_name(),
-            b.type_name()
-        )),
+        _ => Err(incomparable_values_error(a, b)),
     }
 }
 

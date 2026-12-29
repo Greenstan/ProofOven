@@ -1,14 +1,15 @@
 use crate::eval::{
     coerce_for_type_expr, eval_bin_add, eval_bin_bitand, eval_bin_bitor, eval_bin_clmul,
-    eval_bin_cmp, eval_bin_concat, eval_bin_div, eval_bin_in, eval_bin_inter, eval_bin_mod,
-    eval_bin_mul, eval_bin_pow, eval_bin_rotl, eval_bin_rotr, eval_bin_shl, eval_bin_shr,
-    eval_bin_sub, eval_bin_union, eval_bin_xor, eval_unary_bitnot, eval_unary_neg,
-    extract_nested_lhs_path, is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases,
-    type_needs_non_byte_coercion, EvalSession, FnDef, LhsStep, ProtocolDef, SBoxDef,
+    eval_bin_cmp, eval_bin_cmp_with_literal, eval_bin_concat, eval_bin_div, eval_bin_in,
+    eval_bin_inter, eval_bin_mod, eval_bin_mul, eval_bin_pow, eval_bin_rotl, eval_bin_rotr,
+    eval_bin_shl, eval_bin_shr, eval_bin_sub, eval_bin_union, eval_bin_xor,
+    comparison_allows_literal, eval_unary_bitnot, eval_unary_neg, extract_nested_lhs_path,
+    is_bits8_type_with_aliases, is_scalar_byte_type_with_aliases, type_needs_non_byte_coercion,
+    EvalSession, FnDef, LhsStep, ProtocolDef, SBoxDef,
 };
 use crate::stdlib::{
     self, bigint_to_be_bytes_fixed, bigint_to_value, dist, math, parse_raw_bigint, set_dedup,
-    values_equal,
+    try_values_equal, values_equal, values_equal_with_literal,
 };
 use crate::value::Value;
 use num_bigint::BigInt;
@@ -109,6 +110,12 @@ pub enum Op {
     Le,
     Gt,
     Ge,
+    EqLit,
+    NeLit,
+    LtLit,
+    LeLit,
+    GtLit,
+    GeLit,
 
     Jump(u32),
     JumpIfFalse(u32),
@@ -644,6 +651,7 @@ fn classify_builtin_dispatch(builtin: &'static str, argc: u16) -> BuiltinDispatc
         | "int"
         | "float"
         | "bytes"
+        | "bits"
         | "set"
         | "list"
         | "diff"
@@ -1691,6 +1699,7 @@ impl<'a> Compiler<'a> {
                 }
                 self.compile_expr(lhs)?;
                 self.compile_expr(rhs)?;
+                let literal_cmp = comparison_allows_literal(&lhs.node, &rhs.node);
                 let vm_op = match op {
                     BinOp::Add => Op::Add,
                     BinOp::Sub => Op::Sub,
@@ -1718,12 +1727,12 @@ impl<'a> Compiler<'a> {
                     | BinOp::IndistPerf
                     | BinOp::IsNotion => Op::Indist,
                     BinOp::Tensor | BinOp::After => Op::Tensor,
-                    BinOp::Eq => Op::Eq,
-                    BinOp::Ne => Op::Ne,
-                    BinOp::Lt => Op::Lt,
-                    BinOp::Le => Op::Le,
-                    BinOp::Gt => Op::Gt,
-                    BinOp::Ge => Op::Ge,
+                    BinOp::Eq => if literal_cmp { Op::EqLit } else { Op::Eq },
+                    BinOp::Ne => if literal_cmp { Op::NeLit } else { Op::Ne },
+                    BinOp::Lt => if literal_cmp { Op::LtLit } else { Op::Lt },
+                    BinOp::Le => if literal_cmp { Op::LeLit } else { Op::Le },
+                    BinOp::Gt => if literal_cmp { Op::GtLit } else { Op::Gt },
+                    BinOp::Ge => if literal_cmp { Op::GeLit } else { Op::Ge },
                     BinOp::And | BinOp::Or => unreachable!(),
                 };
                 self.emit(vm_op);
@@ -2200,6 +2209,7 @@ fn is_pure_stdlib_call(name: &str) -> bool {
             | "mod_pow"
             | "is_prime"
             | "int"
+            | "bits"
             | "len"
             | "sum"
             | "prod"
@@ -2499,6 +2509,33 @@ fn call_cmp_fallback(
         }
         Err(cf) => Err(cf.into_error_string()),
     }
+}
+
+fn call_cmp_literal_fallback(
+    stack: &mut Vec<VmVal>,
+    lv: VmVal,
+    rv: VmVal,
+    op: BinOp,
+) -> Result<(), String> {
+    match with_value_ref(&lv, |l| with_value_ref(&rv, |r| eval_bin_cmp_with_literal(op, l, r))) {
+        Ok(v) => {
+            stack.push(VmVal::from_value(v));
+            Ok(())
+        }
+        Err(cf) => Err(cf.into_error_string()),
+    }
+}
+
+fn vm_eq_fallback(lv: &VmVal, rv: &VmVal, literal: bool) -> Result<bool, String> {
+    with_value_ref(lv, |l| {
+        with_value_ref(rv, |r| {
+            if literal {
+                values_equal_with_literal(l, r)
+            } else {
+                try_values_equal(l, r)
+            }
+        })
+    })
 }
 
 #[cold]
@@ -3077,6 +3114,33 @@ fn exec_vm_inner(
                 let rv = stack.pop().unwrap();
                 let lv = stack.pop().unwrap();
                 if let Err(msg) = call_cmp_fallback(&mut stack, lv, rv, $bin_op) {
+                    bail_err!(msg);
+                }
+            }
+            pc += 1;
+        }};
+    }
+
+    macro_rules! int_cmp_op_in_place_lit {
+        ($cmp:tt, $bin_op:expr) => {{
+            let len = stack.len();
+            if len < 2 {
+                bail_err!("VM stack underflow".to_string());
+            }
+            let fast = match (&stack[len - 2], &stack[len - 1]) {
+                (VmVal::Int(a), VmVal::Int(b)) => Some(a $cmp b),
+                (VmVal::Byte(a), VmVal::Byte(b)) => Some(a $cmp b),
+                (VmVal::Byte(a), VmVal::Int(b)) => Some((*a as i64) $cmp *b),
+                (VmVal::Int(a), VmVal::Byte(b)) => Some(*a $cmp (*b as i64)),
+                _ => None,
+            };
+            if let Some(res) = fast {
+                stack[len - 2] = VmVal::Bool(res);
+                stack.truncate(len - 1);
+            } else {
+                let rv = stack.pop().unwrap();
+                let lv = stack.pop().unwrap();
+                if let Err(msg) = call_cmp_literal_fallback(&mut stack, lv, rv, $bin_op) {
                     bail_err!(msg);
                 }
             }
@@ -3741,7 +3805,10 @@ fn exec_vm_inner(
                     other => {
                         let lv = other.clone().into_value();
                         match eval_bin_bitand(&lv, &Value::Int(*mask as i128)) {
-                            Ok(masked) => values_equal(&masked, &Value::Int(0)),
+                            Ok(masked) => match values_equal_with_literal(&masked, &Value::Int(0)) {
+                                Ok(b) => b,
+                                Err(e) => bail_err!(e),
+                            },
                             Err(cf) => bail_err!(cf.into_error_string()),
                         }
                     }
@@ -3754,7 +3821,10 @@ fn exec_vm_inner(
                     VmVal::Byte(a) => *a == 0,
                     other => {
                         let lv = other.clone().into_value();
-                        values_equal(&lv, &Value::Int(0))
+                        match values_equal_with_literal(&lv, &Value::Int(0)) {
+                            Ok(b) => b,
+                            Err(e) => bail_err!(e),
+                        }
                     }
                 };
                 pc = if is_zero { *target as usize } else { next_pc };
@@ -3927,46 +3997,62 @@ fn exec_vm_inner(
                 }
                 pc = next_pc;
             }
-            Op::Eq => {
+            Op::Eq | Op::EqLit => {
                 let len = stack.len();
                 if len < 2 {
                     bail_err!("VM stack underflow".to_string());
                 }
+                let literal = matches!(op, Op::EqLit);
                 let eq = match (&stack[len - 2], &stack[len - 1]) {
-                    (VmVal::Int(a), VmVal::Int(b)) => a == b,
-                    (VmVal::Byte(a), VmVal::Byte(b)) => a == b,
-                    (VmVal::Byte(a), VmVal::Int(b)) => (*a as i64) == *b,
-                    (VmVal::Int(a), VmVal::Byte(b)) => *a == (*b as i64),
-                    (VmVal::Bool(a), VmVal::Bool(b)) => a == b,
-                    (VmVal::Unit, VmVal::Unit) => true,
-                    (lv, rv) => with_value_ref(lv, |l| with_value_ref(rv, |r| values_equal(l, r))),
+                    (VmVal::Int(a), VmVal::Int(b)) => Ok(a == b),
+                    (VmVal::Byte(a), VmVal::Byte(b)) => Ok(a == b),
+                    (VmVal::Byte(a), VmVal::Int(b)) => Ok((*a as i64) == *b),
+                    (VmVal::Int(a), VmVal::Byte(b)) => Ok(*a == (*b as i64)),
+                    (VmVal::Bool(a), VmVal::Bool(b)) => Ok(a == b),
+                    (VmVal::Unit, VmVal::Unit) => Ok(true),
+                    (lv, rv) => vm_eq_fallback(lv, rv, literal),
                 };
-                stack[len - 2] = VmVal::Bool(eq);
-                stack.truncate(len - 1);
+                match eq {
+                    Ok(eq) => {
+                        stack[len - 2] = VmVal::Bool(eq);
+                        stack.truncate(len - 1);
+                    }
+                    Err(msg) => bail_err!(msg),
+                }
                 pc = next_pc;
             }
-            Op::Ne => {
+            Op::Ne | Op::NeLit => {
                 let len = stack.len();
                 if len < 2 {
                     bail_err!("VM stack underflow".to_string());
                 }
+                let literal = matches!(op, Op::NeLit);
                 let ne = match (&stack[len - 2], &stack[len - 1]) {
-                    (VmVal::Int(a), VmVal::Int(b)) => a != b,
-                    (VmVal::Byte(a), VmVal::Byte(b)) => a != b,
-                    (VmVal::Byte(a), VmVal::Int(b)) => (*a as i64) != *b,
-                    (VmVal::Int(a), VmVal::Byte(b)) => *a != (*b as i64),
-                    (VmVal::Bool(a), VmVal::Bool(b)) => a != b,
-                    (VmVal::Unit, VmVal::Unit) => false,
-                    (lv, rv) => !with_value_ref(lv, |l| with_value_ref(rv, |r| values_equal(l, r))),
+                    (VmVal::Int(a), VmVal::Int(b)) => Ok(a != b),
+                    (VmVal::Byte(a), VmVal::Byte(b)) => Ok(a != b),
+                    (VmVal::Byte(a), VmVal::Int(b)) => Ok((*a as i64) != *b),
+                    (VmVal::Int(a), VmVal::Byte(b)) => Ok(*a != (*b as i64)),
+                    (VmVal::Bool(a), VmVal::Bool(b)) => Ok(a != b),
+                    (VmVal::Unit, VmVal::Unit) => Ok(false),
+                    (lv, rv) => vm_eq_fallback(lv, rv, literal).map(|eq| !eq),
                 };
-                stack[len - 2] = VmVal::Bool(ne);
-                stack.truncate(len - 1);
+                match ne {
+                    Ok(ne) => {
+                        stack[len - 2] = VmVal::Bool(ne);
+                        stack.truncate(len - 1);
+                    }
+                    Err(msg) => bail_err!(msg),
+                }
                 pc = next_pc;
             }
             Op::Lt => int_cmp_op_in_place!(<, BinOp::Lt),
             Op::Le => int_cmp_op_in_place!(<=, BinOp::Le),
             Op::Gt => int_cmp_op_in_place!(>, BinOp::Gt),
             Op::Ge => int_cmp_op_in_place!(>=, BinOp::Ge),
+            Op::LtLit => int_cmp_op_in_place_lit!(<, BinOp::Lt),
+            Op::LeLit => int_cmp_op_in_place_lit!(<=, BinOp::Le),
+            Op::GtLit => int_cmp_op_in_place_lit!(>, BinOp::Gt),
+            Op::GeLit => int_cmp_op_in_place_lit!(>=, BinOp::Ge),
             Op::Jump(target) => {
                 let t = *target as usize;
                 if t <= pc {

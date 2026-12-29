@@ -4015,7 +4015,7 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "fragment",
+        "tag": "oven",
         "verdict": null,
         "warning_codes": []
       },
@@ -4025,11 +4025,21 @@
         "ok": true,
         "parse_error_count": 0,
         "status": "ok",
-        "tag": "oven",
+        "tag": "fragment",
         "verdict": null,
         "warning_codes": []
       },
       "docs/guide/01-syntax-and-basics.md#block08": {
+        "error_codes": [],
+        "exit_code": 0,
+        "ok": true,
+        "parse_error_count": 0,
+        "status": "ok",
+        "tag": "oven",
+        "verdict": null,
+        "warning_codes": []
+      },
+      "docs/guide/01-syntax-and-basics.md#block09": {
         "error_codes": [],
         "exit_code": 0,
         "ok": true,
@@ -9174,11 +9184,11 @@
         "total": 79
       },
       "docs": {
-        "checked": 136,
+        "checked": 137,
         "failed": 8,
-        "ok": 128,
+        "ok": 129,
         "planned": 0,
-        "total": 136
+        "total": 137
       },
       "editors": {
         "checked": 1,
@@ -9223,10 +9233,10 @@
         "total": 161
       }
     },
-    "checked": 909,
+    "checked": 910,
     "failed": 169,
-    "ok": 740,
+    "ok": 741,
     "planned": 22,
-    "total": 931
+    "total": 932
   }
 }

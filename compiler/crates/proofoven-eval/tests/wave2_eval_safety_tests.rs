@@ -569,23 +569,27 @@ fn evl05_j77_strict_equality_and_reject_bool_arithmetic() {
     ));
     assert!(!values_strict_equal(&Value::Byte(1), &Value::Int(1)));
 
-    // Runtime `values_equal`: Bytes != Int
+    // Structural `values_equal` still reports Bytes != Int for containers/internal checks...
     assert!(!values_equal(&Value::Bytes(vec![1]), &Value::Int(1)));
     assert!(!values_equal(&Value::Bytes(vec![0]), &Value::Int(0)));
+    // ...but CHK-07 runtime `==` / `!=` across incomparable families is now a clear error in both
+    // the tree-walker and the VM (previously silently false/true).
+    for expr in ["Hex(\"01\") == 1", "Hex(\"01\") != 1"] {
+        let (vm_err, ast_err) = assert_roast_both_err(&format!("evl05_hex_int({expr})"), expr);
+        for err in [vm_err, ast_err] {
+            assert!(err.contains("cannot compare Bytes and Int"), "got: {err}");
+            assert!(err.contains("int()") && err.contains("bits()"), "hint missing in: {err}");
+        }
+    }
     let eq_val = assert_roast_identical(
-        "evl05_hex_ne_int",
+        "evl05_hex_eq_hex",
         r#"
-(Hex("01") == 1, Hex("01") != 1, Hex("01") == Hex("01"), true xor false)
+(Hex("01") == Hex("01"), true xor false)
 "#,
     );
     assert_eq!(
         eq_val,
-        Value::Tuple(vec![
-            Value::Bool(false),
-            Value::Bool(true),
-            Value::Bool(true),
-            Value::Bool(true),
-        ])
+        Value::Tuple(vec![Value::Bool(true), Value::Bool(true)])
     );
 
     // Reject Bool in arithmetic / bitwise ops (both top-level and inside VM fn)
