@@ -3377,6 +3377,11 @@ fn stmts_mutates_var(stmts: &[CanonStmt], target: &str) -> bool {
     collect_stmts_assigned_vars(stmts, &mut assigned);
     for s in stmts {
         if let CanonStmt::EffectExpr(e) = s {
+            // Conservatively treat any `__stmt_match` in `rest` as potentially mutating `target`
+            // (covers direct assignments, nested `if`/`for`/`while`/`sample` inside match arms).
+            if matches!(e, CanonExpr::Call { callee, .. } if callee == "__stmt_match") {
+                return true;
+            }
             collect_expr_arm_assigns(e, &mut assigned);
         }
     }

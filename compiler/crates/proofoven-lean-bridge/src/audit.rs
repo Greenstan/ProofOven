@@ -64,6 +64,22 @@ pub fn strip_comments_and_strings(src: &str) -> String {
             continue;
         }
 
+        // Lean 4 raw string literals (`r#"..."#`, `r##"..."##`, etc.): must be handled before
+        // bare `"` so `def s := r#"""#` can never blind the source keyword scanner.
+        if bytes[i] == b'r' {
+            let prev_is_ident = out
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'');
+            if !prev_is_ident {
+                if let Some(after) = skip_lean_raw_string_literal(src, i, &mut out) {
+                    i = after;
+                    out.push(' ');
+                    continue;
+                }
+            }
+        }
+
         if bytes[i] == b'"' {
             // RT4-W1-01: Detect Lean 4 interpolated strings (`s!"..."`, `m!"..."`, etc.):
             // inside `!"..."`, `{ ... }` switches back to Lean code (which may contain char
@@ -97,6 +113,41 @@ pub fn strip_comments_and_strings(src: &str) -> String {
     }
 
     out
+}
+
+/// Skip a Lean 4 raw string literal `r#*"..."#*` starting at `start` (pointing at `r`),
+/// returning the byte offset immediately after the closing `"#*` if matched.
+fn skip_lean_raw_string_literal(src: &str, start: usize, out: &mut String) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if bytes.get(start) != Some(&b'r') {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut hashes = 0usize;
+    while bytes.get(i) == Some(&b'#') {
+        hashes += 1;
+        i += 1;
+    }
+    if hashes == 0 || bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    i += 1; // past opening '"'
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let mut h = 0usize;
+            while h < hashes && bytes.get(i + 1 + h) == Some(&b'#') {
+                h += 1;
+            }
+            if h == hashes {
+                return Some(i + 1 + hashes);
+            }
+        }
+        if bytes[i] == b'\n' {
+            out.push('\n');
+        }
+        i += 1;
+    }
+    Some(bytes.len())
 }
 
 /// Skip a Lean 4 string literal starting at `start` (pointing at `"`).
@@ -847,26 +898,34 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
     match env.find? n with
     | some ci => !ci.isUnsafe
     | none => false
-  let hasSafeParent (env : Environment) (name : Name) : Bool :=
-    let base := stripLcnfAux name
-    if base == name then false
-    else if isSafeConst env base then true
+  let hasSafeParent (env : Environment) (name : Name) (cinfo : ConstantInfo) : Bool :=
+    -- Genuine Lean LCNF compiler auxiliary `defnInfo` decls NEVER have their own `_cstage1`
+    -- child, whereas every user-written `unsafe def <safeParent>._closed_99` compiles to one.
+    let isUserUnsafeDefn := match cinfo with
+      | .defnInfo _ => env.contains (name ++ `_cstage1)
+      | _ => false
+    if isUserUnsafeDefn then false
     else
-      match splitAtMarker base with
-      | some (callee, caller) =>
-          let callerBase := stripLcnfAux caller
-          let calleeOk := isSafeConst env (stripLcnfAux callee)
-          let callerOk := isSafeConst env callerBase ||
-            match callerBase with
+      let base := stripLcnfAux name
+      if base == name then false
+      else if isSafeConst env base then true
+      else
+        match splitAtMarker base with
+        | some (callee, caller) =>
+            let callerBase := stripLcnfAux caller
+            let calleeOk := isSafeConst env (stripLcnfAux callee)
+            let callerOk := isSafeConst env callerBase ||
+              match callerBase with
+              | .str p _ => isSafeConst env p
+              | _ => false
+            calleeOk && callerOk
+        | none =>
+            match base with
             | .str p _ => isSafeConst env p
             | _ => false
-          calleeOk && callerOk
-      | none =>
-          match base with
-          | .str p _ => isSafeConst env p
-          | _ => false
   let isDerivedReprPartial (env : Environment) (parent : Name) : Bool :=
     if !parent.hasMacroScopes then false
+    else if !parent.toString.startsWith "_private." then false
     else
       match env.find? parent with
       | some (.opaqueInfo v) =>
@@ -904,7 +963,7 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
             if !isSafeDef && !isDerivedReprPartial env parent then
               forbiddenFound := s!"partial_def:{parent}" :: forbiddenFound
           if cinfo.isUnsafe then
-            if !hasSafeParent env name then
+            if !hasSafeParent env name cinfo then
               match cinfo with
               | .axiomInfo _ =>
                   forbiddenFound := s!"custom_axiom:{name}" :: forbiddenFound
