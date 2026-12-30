@@ -196,3 +196,32 @@ pub fn build_sarif_single_error(target: &str, code: &str, message: &str) -> Valu
         }]
     })
 }
+
+/// Build a SARIF 2.1.0 document, guaranteeing at least one result entry whenever
+/// a command exits with a non-zero status (`R2-CMP-04`).
+pub fn build_sarif_nonempty_on_failure(
+    subcommand: &str,
+    file: &str,
+    source: &str,
+    diagnostics: &[DiagnosticEnvelope],
+    exit_code: i32,
+    fallback_code: &str,
+    fallback_message: &str,
+) -> Value {
+    if !diagnostics.is_empty() || exit_code == 0 {
+        return build_sarif(subcommand, file, source, diagnostics);
+    }
+    let verdict = match exit_code {
+        5 => proofoven_ir::OvenVerdict::Burnt,
+        4 => proofoven_ir::OvenVerdict::BurntWeak,
+        3 | 2 => proofoven_ir::OvenVerdict::Underbaked,
+        _ => proofoven_ir::OvenVerdict::Raw,
+    };
+    let synth = vec![DiagnosticEnvelope::error(
+        fallback_code,
+        verdict,
+        Span::default(),
+        fallback_message.to_string(),
+    )];
+    build_sarif(subcommand, file, source, &synth)
+}

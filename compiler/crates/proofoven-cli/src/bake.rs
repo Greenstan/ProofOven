@@ -8,7 +8,7 @@ use crate::render::{
     render_attack_report_card, render_card, render_diagnostics, render_horizon_section,
     RenderConfig,
 };
-use crate::sarif::build_sarif;
+use crate::sarif::{build_sarif, build_sarif_nonempty_on_failure};
 use crate::tui_attack::{run_attack_tui, AttackTuiApp};
 use num_bigint::BigInt;
 use proofoven_cryptanalysis::plugin_registry::{
@@ -42,6 +42,7 @@ use proofoven_eval::EvalOptions;
 use proofoven_lattice::{bsgs_mod_p, hastad_crt_root_check, wiener_continued_fraction_check};
 use proofoven_ir::primitives::lookup_primitive_or_alias;
 use proofoven_ir::schemes::SchemeKind;
+use proofoven_ir::diag_registry::lookup_diagnostic;
 use proofoven_ir::{
     lower_and_check, scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict,
     PrimitiveInfo, PrimitiveKind, PrimitiveStatus, Severity, TypedIr,
@@ -79,7 +80,8 @@ use proofoven_syntax::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 pub struct BakeOptions<'a> {
     pub level: Option<&'a str>,
@@ -113,7 +115,15 @@ fn render_burnt_card(
     elapsed_ms: f64,
     cfg: &RenderConfig,
 ) -> String {
-    render_attack_report_card(title, filename, source, report, elapsed_ms, cfg)
+    // R2-UX-11: Never stamp `(warning · ✓ BAKED)` on diagnostics inside a Burnt/Underbaked card.
+    let mut sanitized = report.clone();
+    let cap = if sanitized.verdict == OvenVerdict::Baked {
+        OvenVerdict::Burnt
+    } else {
+        sanitized.verdict
+    };
+    sanitized.diagnostics = sanitize_diags_for_display(&sanitized.diagnostics, cap);
+    render_attack_report_card(title, filename, source, &sanitized, elapsed_ms, cfg)
 }
 
 fn verdict_priority(v: OvenVerdict) -> u8 {
@@ -1504,11 +1514,16 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
     analysis: &mut AnalysisReport,
     strict: bool,
 ) {
-    if ir.proto_items.is_empty() {
+    let findings = scan_legacy_primitives(ast);
+    if findings.is_empty() {
         return;
     }
-    let default_proto = ir.proto_items[0].name.clone();
-    let findings = scan_legacy_primitives(ast);
+    let default_target = ir
+        .proto_items
+        .first()
+        .map(|p| p.name.clone())
+        .or_else(|| ir.schemes.first().map(|s| s.name.clone()))
+        .unwrap_or_else(|| "<module>".to_string());
     let mut seen: BTreeSet<(&'static str, String)> = BTreeSet::new();
     // SC-03: map each reachable helper function to the protocol(s) that can call it.
     let mut helper_protocols: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1522,6 +1537,9 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
     }
 
     for f in findings {
+        if f.allowed_by_attr && !strict {
+            continue;
+        }
         let helper_target = f
             .in_function
             .as_deref()
@@ -1536,7 +1554,15 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
                     })
             })
             .and_then(|protos| protos.first().cloned());
-        let applies = f.in_protocol.is_some() || f.is_import || helper_target.is_some();
+        let has_protocols = !ir.proto_items.is_empty();
+        // R5-VRD-01: Broken/legacy primitives in non-protocol files (schemes, functions,
+        // modules, imports) MUST also trigger broken-primitive checks — never silently
+        // bypassed when `ir.proto_items.is_empty()`.
+        let applies = !has_protocols
+            || f.in_protocol.is_some()
+            || f.is_import
+            || helper_target.is_some()
+            || f.in_function.is_some();
         if !applies {
             continue;
         }
@@ -1544,7 +1570,8 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
             .in_protocol
             .clone()
             .or(helper_target)
-            .unwrap_or_else(|| default_proto.clone());
+            .or_else(|| f.in_function.clone())
+            .unwrap_or_else(|| default_target.clone());
         if !seen.insert((f.primitive.name, target.clone())) {
             continue;
         }
@@ -1591,8 +1618,13 @@ pub(crate) fn inject_legacy_primitive_protocol_witnesses(
                 .to_ascii_uppercase()
                 .replace(['.', '_'], "-")
         );
+        let target_kind = if ir.proto_items.iter().any(|p| p.name == target) {
+            "Protocol"
+        } else {
+            "Target"
+        };
         let summary = format!(
-            "Protocol `{target}` uses {} primitive `{}` ({}): {}. Recommended replacement: {}.",
+            "{target_kind} `{target}` uses {} primitive `{}` ({}): {}. Recommended replacement: {}.",
             if verdict_impact == OvenVerdict::Burnt {
                 "broken"
             } else {
@@ -1827,22 +1859,43 @@ fn collect_games_in_ast(items: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) 
     }
 }
 
-fn collect_scheme_names_in_ast(items: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
+fn collect_scheme_names_in_ast_qualified(
+    items: &[Spanned<TopDecl>],
+    prefix: &[String],
+    out: &mut BTreeSet<String>,
+) {
     for item in items {
         match &item.node {
             TopDecl::Scheme { name, body, .. } => {
                 out.insert(name.clone());
-                collect_scheme_names_in_ast(body, out);
+                if !prefix.is_empty() {
+                    out.insert(format!("{}.{name}", prefix.join(".")));
+                }
+                let mut next = prefix.to_vec();
+                next.push(name.clone());
+                collect_scheme_names_in_ast_qualified(body, &next, out);
             }
             TopDecl::SchemeAlias { name, .. } => {
                 out.insert(name.clone());
+                if !prefix.is_empty() {
+                    out.insert(format!("{}.{name}", prefix.join(".")));
+                }
             }
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
-            | TopDecl::Impl { body, .. } => collect_scheme_names_in_ast(body, out),
+            TopDecl::Module { name, body, .. } => {
+                let mut next = prefix.to_vec();
+                next.push(name.clone());
+                collect_scheme_names_in_ast_qualified(body, &next, out);
+            }
+            TopDecl::Algebra { body, .. } | TopDecl::Impl { body, .. } => {
+                collect_scheme_names_in_ast_qualified(body, prefix, out);
+            }
             _ => {}
         }
     }
+}
+
+fn collect_scheme_names_in_ast(items: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
+    collect_scheme_names_in_ast_qualified(items, &[], out);
 }
 
 #[derive(Debug, Clone)]
@@ -1926,11 +1979,18 @@ pub(crate) fn validate_claim_notion_resolution(ast: &SourceFile, ir: &TypedIr) -
 
     let mut diags = Vec::new();
     for loc in locs.values() {
-        let scheme_leaf = loc.scheme_name.rsplit('.').next().unwrap_or(&loc.scheme_name);
-        let scheme_ok = scheme_names.contains(&loc.scheme_name)
-            || scheme_names.iter().any(|n| {
-                n == scheme_leaf || n.rsplit('.').next() == Some(scheme_leaf)
-            });
+        // DEEP-AUX-04 / AUD-VERD-01: When a claim uses a module-qualified identifier
+        // (e.g. `B.Foo` or `SecureMod.Cipher`), require exact module qualification —
+        // NEVER fall back to bare leaf matching against another module's `A.Foo`.
+        let scheme_ok = if loc.scheme_name.contains('.') {
+            scheme_names.contains(&loc.scheme_name)
+        } else {
+            let scheme_leaf = loc.scheme_name.rsplit('.').next().unwrap_or(&loc.scheme_name);
+            scheme_names.contains(&loc.scheme_name)
+                || scheme_names
+                    .iter()
+                    .any(|n| n == scheme_leaf || n.rsplit('.').next() == Some(scheme_leaf))
+        };
         if !scheme_ok {
             diags.push(
                 DiagnosticEnvelope::error(
@@ -2059,6 +2119,8 @@ struct AstScopeIndex {
     fn_refs: BTreeMap<String, BTreeSet<String>>,
     game_refs: BTreeMap<String, BTreeSet<String>>,
     scheme_refs: BTreeMap<String, BTreeSet<String>>,
+    scheme_qualified_by_leaf: BTreeMap<String, Vec<String>>,
+    theorem_modules: BTreeMap<String, String>,
     proto_refs: BTreeMap<String, BTreeSet<String>>,
     zktx_refs: BTreeMap<String, BTreeSet<String>>,
     theorem_claim_games: BTreeMap<String, BTreeSet<String>>,
@@ -2070,28 +2132,63 @@ impl AstScopeIndex {
             fn_refs: BTreeMap::new(),
             game_refs: BTreeMap::new(),
             scheme_refs: BTreeMap::new(),
+            scheme_qualified_by_leaf: BTreeMap::new(),
+            theorem_modules: BTreeMap::new(),
             proto_refs: BTreeMap::new(),
             zktx_refs: BTreeMap::new(),
             theorem_claim_games: BTreeMap::new(),
         };
-        idx.visit(items);
+        let mut module_stack = Vec::new();
+        idx.visit(items, &mut module_stack);
         idx
     }
 
-    fn visit(&mut self, items: &[Spanned<TopDecl>]) {
+    fn visit(&mut self, items: &[Spanned<TopDecl>], module_stack: &mut Vec<String>) {
         for item in items {
             match &item.node {
-                TopDecl::Module { body, .. }
-                | TopDecl::Algebra { body, .. }
-                | TopDecl::Impl { body, .. } => self.visit(body),
+                TopDecl::Module { name, body, .. } => {
+                    module_stack.push(name.clone());
+                    self.visit(body, module_stack);
+                    module_stack.pop();
+                }
+                TopDecl::Algebra { body, .. } | TopDecl::Impl { body, .. } => {
+                    self.visit(body, module_stack);
+                }
                 TopDecl::Scheme { name, body, .. } => {
                     let mut refs = BTreeSet::new();
                     collect_body_declared_fns_and_refs(body, &mut refs);
-                    let entry = self.scheme_refs.entry(name.clone()).or_default();
-                    entry.extend(refs);
-                    self.visit(body);
+                    let qualified = if module_stack.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{}.{name}", module_stack.join("."))
+                    };
+                    self.scheme_refs
+                        .entry(qualified.clone())
+                        .or_default()
+                        .extend(refs.clone());
+                    let qual_list = self
+                        .scheme_qualified_by_leaf
+                        .entry(name.clone())
+                        .or_default();
+                    if !qual_list.contains(&qualified) {
+                        qual_list.push(qualified.clone());
+                    }
+                    if qualified == *name {
+                        // Top-level (unqualified) scheme already stored under `name`.
+                    } else if qual_list.len() == 1 {
+                        self.scheme_refs
+                            .entry(name.clone())
+                            .or_default()
+                            .extend(refs);
+                    } else {
+                        // Multiple modules define a scheme with the same bare leaf name
+                        // (e.g. `LegacyMod.Cipher` and `SecureMod.Cipher`): do not merge
+                        // their refs under the ambiguous bare leaf!
+                        self.scheme_refs.remove(name);
+                    }
+                    self.visit(body, module_stack);
                 }
-                TopDecl::Assumption { games, .. } => self.visit(games),
+                TopDecl::Assumption { games, .. } => self.visit(games, module_stack),
                 TopDecl::Fn { name, body, .. } => {
                     let entry = self.fn_refs.entry(name.clone()).or_default();
                     for s in body {
@@ -2164,6 +2261,10 @@ impl AstScopeIndex {
                     proof,
                     ..
                 } => {
+                    if !module_stack.is_empty() {
+                        self.theorem_modules
+                            .insert(name.clone(), module_stack.join("."));
+                    }
                     let mut endpoints = BTreeSet::new();
                     if let Some(claim) = &headers.claim {
                         collect_expr_idents_bake(&claim.node, &mut endpoints);
@@ -2251,21 +2352,45 @@ pub(crate) fn extract_security_claims(ast: &SourceFile, ir: &TypedIr) -> ClaimSe
         });
 
         let scoped_targets = if let Some(loc) = notion_loc {
-            let leaf = loc.scheme_name.rsplit('.').next().unwrap_or(&loc.scheme_name);
-            scope_idx
-                .scheme_refs
-                .get(&loc.scheme_name)
-                .or_else(|| scope_idx.scheme_refs.get(leaf))
-                .and_then(|refs| {
+            if loc.scheme_name.contains('.') {
+                // DEEP-AUX-04 / AUD-VERD-01: Module-qualified scheme claim (e.g.
+                // `SecureMod.Cipher`) MUST scope strictly to that exact qualified scheme
+                // and NEVER seed the bare leaf `Cipher`.
+                let mut seeds = scope_idx
+                    .scheme_refs
+                    .get(&loc.scheme_name)
+                    .cloned()
+                    .unwrap_or_default();
+                seeds.insert(loc.scheme_name.clone());
+                Some(scope_idx.transitive_closure(&seeds))
+            } else {
+                let resolved_qual = scope_idx
+                    .theorem_modules
+                    .get(&thm.name)
+                    .map(|m| format!("{m}.{}", loc.scheme_name))
+                    .filter(|q| scope_idx.scheme_refs.contains_key(q));
+                let target_key = resolved_qual
+                    .as_deref()
+                    .unwrap_or(loc.scheme_name.as_str());
+                scope_idx.scheme_refs.get(target_key).and_then(|refs| {
                     if refs.is_empty() {
                         None
                     } else {
                         let mut seeds = refs.clone();
-                        seeds.insert(loc.scheme_name.clone());
-                        seeds.insert(leaf.to_string());
+                        seeds.insert(target_key.to_string());
+                        if resolved_qual.is_none() {
+                            seeds.insert(loc.scheme_name.clone());
+                        } else if scope_idx
+                            .scheme_qualified_by_leaf
+                            .get(&loc.scheme_name)
+                            .is_some_and(|v| v.len() == 1)
+                        {
+                            seeds.insert(loc.scheme_name.clone());
+                        }
                         Some(scope_idx.transitive_closure(&seeds))
                     }
                 })
+            }
         } else {
             scope_idx.theorem_claim_games.get(&thm.name).and_then(|eps| {
                 let mut seeds = BTreeSet::new();
@@ -2375,9 +2500,18 @@ fn is_protocol_reduction_or_legacy_witness(w: &AttackWitness) -> bool {
         || w.attack_id.starts_with("LEG-")
         || w.attack_id.starts_with("ZK-")
         || w.attack_id.starts_with("ROS-")
+        || w.attack_id.starts_with("PLG-")
         || matches!(
             w.attack_class.as_str(),
-            "ReductionCounterexample" | "BrokenPrimitive" | "WeakLegacyPrimitive" | "Replay" | "NonceReuse"
+            "ReductionCounterexample"
+                | "BrokenPrimitive"
+                | "WeakLegacyPrimitive"
+                | "Replay"
+                | "NonceReuse"
+                | "UserPluginFinding"
+                | "ZkOverConstrainedUnsat"
+                | "ZkUnderConstrained"
+                | "ZkCircuitDefect"
         )
 }
 
@@ -2386,10 +2520,22 @@ fn scope_matches_ident(targets: &BTreeSet<String>, ident: &str) -> bool {
         return true;
     }
     let leaf = ident.rsplit('.').next().unwrap_or(ident);
+    // DEEP-AUX-04 / AUD-VERD-01: When either the witness identifier OR the scoped target
+    // set carries a module qualifier for `leaf` (e.g. `SecureMod.Cipher` vs
+    // `LegacyMod.Cipher`), require exact module qualification and NEVER cross-match by leaf.
+    let targets_have_qualified_for_leaf = targets
+        .iter()
+        .any(|t| t.contains('.') && t.rsplit('.').next() == Some(leaf));
+    if ident.contains('.') {
+        if targets_have_qualified_for_leaf {
+            return false;
+        }
+        return targets.contains(leaf);
+    }
+    if targets_have_qualified_for_leaf {
+        return false;
+    }
     targets.contains(leaf)
-        || targets
-            .iter()
-            .any(|t| t.rsplit('.').next() == Some(leaf))
 }
 
 /// Extract the qualified scheme owner from a scheme-dispatched witness summary
@@ -2493,6 +2639,11 @@ pub(crate) fn format_unclaimed_witness_warning(
 /// Unknown witness codes fall back to the prose threat-model gate in
 /// `proofoven_cryptanalysis::witness_refutes_claim`.
 const KEY_RECOVERY_REFUTED_NOTIONS: &[&str] = &[
+    "IND_EAV",
+    "EAV",
+    "OT_IND",
+    "IND_OT",
+    "IND_OT_CPA",
     "IND_CPA",
     "SYM_IND_CPA",
     "IND_CCA",
@@ -2546,7 +2697,7 @@ fn explicit_notion_witness_refutes(
     }
     let key = canonical_notion_key(notion);
     let refuted = match w.attack_id.as_str() {
-        "BRK-19" | "BRK-20" => KEY_RECOVERY_REFUTED_NOTIONS,
+        "BRK-19" | "BRK-20" | "BRK-22" | "BRK-23" | "BRK-24" => KEY_RECOVERY_REFUTED_NOTIONS,
         "BRK-21" | "BRK-ECB" | "BRK-25" => CPA_DISTINGUISHER_REFUTED_NOTIONS,
         "BRK-21-CCA" => CCA_DISTINGUISHER_REFUTED_NOTIONS,
         _ => return None,
@@ -2795,6 +2946,77 @@ fn v3_cert_assumptions(cert: &V3AnyCert) -> Vec<String> {
     }
 }
 
+fn v3_cert_theorem_name(cert: &V3AnyCert) -> &str {
+    match cert {
+        V3AnyCert::IndCpaDdh(c) => &c.theorem_name,
+        V3AnyCert::EufCmaMac(c) => &c.theorem_name,
+        V3AnyCert::Simulation(c) => &c.theorem_name,
+        V3AnyCert::HybridKemDem(c) => &c.theorem_name,
+    }
+}
+
+/// Combine multiple Lean 4 module sources into one cohesive file by hoisting
+/// deduplicated `import ...` lines to the top while preserving every theorem.
+fn combine_lean_modules(sources: &[String]) -> String {
+    if sources.len() <= 1 {
+        return sources.first().cloned().unwrap_or_default();
+    }
+    let mut imports: Vec<String> = Vec::new();
+    let mut seen_imports: BTreeSet<String> = BTreeSet::new();
+    let mut bodies: Vec<String> = Vec::with_capacity(sources.len());
+    for src in sources {
+        let mut body_lines = Vec::new();
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("import ") {
+                if seen_imports.insert(trimmed.to_string()) {
+                    imports.push(trimmed.to_string());
+                }
+            } else {
+                body_lines.push(line);
+            }
+        }
+        bodies.push(body_lines.join("\n"));
+    }
+    let mut out = String::new();
+    for imp in &imports {
+        out.push_str(imp);
+        out.push('\n');
+    }
+    if !imports.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&bodies.join("\n\n"));
+    out.push('\n');
+    out
+}
+
+/// S17-A-01: Never claim `Lean 4 kernel` in `Trusted base:` unless live Lean 4
+/// was actually invoked and verified cleanly in this run.
+fn honest_v3_trusted_base(raw: &[String], live_lean_verified: bool) -> Vec<String> {
+    if live_lean_verified {
+        return raw.to_vec();
+    }
+    const RUST_ONLY_LABEL: &str = "proofoven-certcheck (Rust mirror; Lean 4 kernel not invoked — pass --certify-lean or --certify-both for Lean 4 certification)";
+    let mut out: Vec<String> = Vec::new();
+    let mut inserted_rust_note = false;
+    for entry in raw {
+        let low = entry.to_ascii_lowercase();
+        if low.contains("lean 4") || low.contains("proofoven.kernel") {
+            if !inserted_rust_note {
+                out.push(RUST_ONLY_LABEL.to_string());
+                inserted_rust_note = true;
+            }
+        } else {
+            out.push(entry.clone());
+        }
+    }
+    if !inserted_rust_note {
+        out.insert(0, RUST_ONLY_LABEL.to_string());
+    }
+    out
+}
+
 fn certify_prover_report_v3(
     ir: &TypedIr,
     prover_report: &proofoven_prover::ProverReport,
@@ -2809,6 +3031,8 @@ fn certify_prover_report_v3(
     let mut v3_lean_results: Vec<LeanV3CertResult> = Vec::new();
     let mut v3_failed_theorems: BTreeSet<String> = BTreeSet::new();
     let mut v3_certs: Vec<V3AnyCert> = Vec::new();
+    let mut rust_cert_results: Vec<CertCheckResult> = Vec::new();
+    let mut mixed_v1_lean_sources: Vec<String> = Vec::new();
     let mut certificates_verified = 0usize;
     let mut certificates_failed = 0usize;
     let mut diagnostics: Vec<DiagnosticEnvelope> = Vec::new();
@@ -2841,6 +3065,8 @@ fn certify_prover_report_v3(
                 };
                 let (v1_certs, v1_errs) = emit_certcheck_v1_with_errors(ir, &single_report, true);
                 let mut non_v3_ok = v1_errs.is_empty() && !v1_certs.is_empty();
+                let mut non_v3_rejected_code: Option<String> = None;
+                let mut non_v3_rejected_burnt = false;
                 let mut non_v3_err = v1_errs
                     .first()
                     .map(|(_, e)| e.clone())
@@ -2848,32 +3074,85 @@ fn certify_prover_report_v3(
                 if non_v3_ok {
                     for cert in &v1_certs {
                         let res = check_certificate(cert, &CheckLimits::default());
-                        if !res.accepted {
+                        let accepted = res.accepted;
+                        let rej_code = res.diagnostic_code.clone();
+                        let rej_reason = res.reject_reason.as_ref().map(|r| r.to_string());
+                        rust_cert_results.push(res);
+                        if !accepted {
                             non_v3_ok = false;
-                            non_v3_err = res
-                                .reject_reason
-                                .map(|r| r.to_string())
+                            non_v3_rejected_burnt = true;
+                            non_v3_rejected_code = rej_code;
+                            non_v3_err = rej_reason
                                 .unwrap_or_else(|| "V1 certificate rejected".to_string());
                             break;
                         }
+                        if want_lean {
+                            if let Some(ref root) = resolved_lean_root {
+                                match verify_with_certcheck_and_lean(cert, root) {
+                                    Ok(diff) if diff.agreed && diff.rust_ok => {
+                                        total_lean_ms =
+                                            total_lean_ms.saturating_add(diff.lean_elapsed_ms as u128);
+                                    }
+                                    Ok(diff) => {
+                                        non_v3_ok = false;
+                                        non_v3_rejected_burnt = true;
+                                        non_v3_rejected_code = Some(if !diff.agreed {
+                                            E_CERTCHECK_LEAN_DIVERGENCE.to_string()
+                                        } else {
+                                            "E_CERT_REJECTED".to_string()
+                                        });
+                                        non_v3_err = format!(
+                                            "live Lean 4 rejected non-V3 certificate `{}` (rust_ok={}, lean_ok={}): {}",
+                                            cert.theorem_name,
+                                            diff.rust_ok,
+                                            diff.lean_ok,
+                                            diff.lean_stderr.trim()
+                                        );
+                                        break;
+                                    }
+                                    Err(err) => {
+                                        non_v3_ok = false;
+                                        non_v3_err = format!("Lean 4 bridge error: {err}");
+                                        break;
+                                    }
+                                }
+                            } else {
+                                non_v3_ok = false;
+                                non_v3_err =
+                                    "Lean 4 workspace (`lean/`) not found for non-V3 theorem"
+                                        .to_string();
+                                break;
+                            }
+                        }
                     }
+                }
+                if opts.export_lean.is_some() {
+                    mixed_v1_lean_sources.push(emit_lean_certificate(ir, &single_report));
                 }
                 if non_v3_ok {
                     certificates_verified += 1;
                 } else {
                     certificates_failed += 1;
                     v3_failed_theorems.insert(thm.theorem_name.clone());
+                    let fail_code = non_v3_rejected_code
+                        .as_deref()
+                        .unwrap_or("E_CERT_REJECTED");
+                    let fail_verdict = if non_v3_rejected_burnt {
+                        OvenVerdict::Burnt
+                    } else {
+                        OvenVerdict::Underbaked
+                    };
                     diagnostics.push(DiagnosticEnvelope::error(
-                        "E_CERT_REJECTED",
-                        OvenVerdict::Underbaked,
+                        fail_code,
+                        fail_verdict,
                         Span::default(),
                         format!(
                             "Stage 4 certification failed for non-V3 theorem `{}`: {non_v3_err}",
                             thm.theorem_name
                         ),
                     ));
-                    verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
-                        combine_verdict(v, OvenVerdict::Underbaked)
+                    verdict_impact = Some(verdict_impact.map_or(fail_verdict, |v| {
+                        combine_verdict(v, fail_verdict)
                     }));
                 }
                 continue;
@@ -3055,7 +3334,7 @@ fn certify_prover_report_v3(
     }
 
     if let Some(dir) = opts.export_lean
-        && let Some(first) = v3_certs.first()
+        && (!v3_certs.is_empty() || !mixed_v1_lean_sources.is_empty())
     {
         if let Err(e) = fs::create_dir_all(dir) {
             return Err((
@@ -3063,8 +3342,25 @@ fn certify_prover_report_v3(
                 format!("failed to create --export-lean directory: {e}"),
             ));
         }
+        // R3-BRG-08 / AUD-CLI-1: Export ALL theorems in multi-theorem V3/mixed files
+        // rather than only `v3_certs.first()`.
+        let mut all_sources: Vec<String> = Vec::new();
+        for cert in &v3_certs {
+            let src = emit_lean_v3_any_module(cert);
+            if v3_certs.len() + mixed_v1_lean_sources.len() > 1 {
+                let thm_seg = proofoven_lean_bridge::emit::sanitize_module_name(
+                    v3_cert_theorem_name(cert),
+                );
+                let per_thm_file = dir.join(format!("{stem}_{thm_seg}.v3.lean"));
+                if let Err(e) = fs::write(&per_thm_file, &src) {
+                    return Err((per_thm_file.display().to_string(), e.to_string()));
+                }
+            }
+            all_sources.push(src);
+        }
+        all_sources.extend(mixed_v1_lean_sources.iter().cloned());
         let out_file = dir.join(format!("{stem}.v3.lean"));
-        let lean_src = emit_lean_v3_any_module(first);
+        let lean_src = combine_lean_modules(&all_sources);
         if let Err(e) = fs::write(&out_file, lean_src) {
             return Err((out_file.display().to_string(), e.to_string()));
         }
@@ -3130,7 +3426,7 @@ fn certify_prover_report_v3(
         emitted_lean_path,
         emitted_cert_path,
         lean_cert,
-        rust_cert_results: Vec::new(),
+        rust_cert_results,
         differential_reports: Vec::new(),
         rust_certified: v3_semantic_certified,
         v3_semantic_certified,
@@ -3267,8 +3563,23 @@ fn certify_prover_report_v2(
                     format!("failed to create --export-lean directory: {e}"),
                 ));
             }
-            let cert_source = if let Some(first) = canonical_certs.first() {
-                emit_lean_from_cert_v2(first)
+            // R3-BRG-08 / AUD-CLI-1: Export ALL V2 certificates, not just `canonical_certs.first()`.
+            let cert_source = if !canonical_certs.is_empty() {
+                let mut all_sources = Vec::with_capacity(canonical_certs.len());
+                for cert in &canonical_certs {
+                    let src = emit_lean_from_cert_v2(cert);
+                    if canonical_certs.len() > 1 {
+                        let thm_seg = proofoven_lean_bridge::emit::sanitize_module_name(
+                            &cert.theorem_name,
+                        );
+                        let per_thm_file = dir.join(format!("{stem}_{thm_seg}.v2.lean"));
+                        if let Err(e) = fs::write(&per_thm_file, &src) {
+                            return Err((per_thm_file.display().to_string(), e.to_string()));
+                        }
+                    }
+                    all_sources.push(src);
+                }
+                combine_lean_modules(&all_sources)
             } else {
                 emit_lean_certificate(ir, prover_report)
             };
@@ -3491,6 +3802,22 @@ fn certify_prover_report_v2(
                                 }));
                         }
                     }
+                    if canonical_certs.is_empty()
+                        && !prover_report.theorems.is_empty()
+                        && reported_missing.is_empty()
+                    {
+                        all_accepted = false;
+                        diagnostics.push(DiagnosticEnvelope::error(
+                            "E_CERT_REJECTED",
+                            OvenVerdict::Underbaked,
+                            Span::default(),
+                            "ProofCertificateV2 (--cert-v2) synthesis failed: zero V2 certificates could be produced for declared L3 theorem(s)".to_string(),
+                        ));
+                        verdict_impact =
+                            Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                                combine_verdict(v, OvenVerdict::Underbaked)
+                            }));
+                    }
                 }
                 certificates_failed = canonical_certs
                     .len()
@@ -3651,17 +3978,38 @@ fn certify_prover_report_v2(
                                 }));
                         }
                     }
+                    if canonical_certs.is_empty()
+                        && !prover_report.theorems.is_empty()
+                        && reported_missing.is_empty()
+                    {
+                        all_ok = false;
+                        certificates_failed = prover_report.theorems.len();
+                        diagnostics.push(DiagnosticEnvelope::error(
+                            "E_CERT_REJECTED",
+                            OvenVerdict::Underbaked,
+                            Span::default(),
+                            "ProofCertificateV2 (--cert-v2) synthesis failed: zero V2 certificates could be produced for declared L3 theorem(s)".to_string(),
+                        ));
+                        verdict_impact =
+                            Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                                combine_verdict(v, OvenVerdict::Underbaked)
+                            }));
+                    }
                 }
 
                 if let Some(err) = bridge_err {
                     certificates_failed = canonical_certs.len().max(prover_report.theorems.len());
-                    diagnostics.push(DiagnosticEnvelope::warning(
+                    diagnostics.push(DiagnosticEnvelope::error(
                         "E_LEAN_BRIDGE_ERROR",
+                        OvenVerdict::Underbaked,
                         Span::default(),
                         format!(
                             "Lean 4 kernel could not be run for ProofCertificateV2, so this bake is not certified: {err}"
                         ),
                     ));
+                    verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                        combine_verdict(v, OvenVerdict::Underbaked)
+                    }));
                     lean_stage_note = format!(
                         "Lean 4 kernel unavailable ({err}); ProofCertificateV2 not checked"
                     );
@@ -3680,6 +4028,15 @@ fn certify_prover_report_v2(
                 }
             } else {
                 certificates_failed = canonical_certs.len().max(prover_report.theorems.len());
+                diagnostics.push(DiagnosticEnvelope::error(
+                    "E_LEAN_ROOT_INVALID",
+                    OvenVerdict::Underbaked,
+                    Span::default(),
+                    "--cert-v2 --certify-lean requires the Lean 4 workspace (`lean/`), which was not found".to_string(),
+                ));
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                    combine_verdict(v, OvenVerdict::Underbaked)
+                }));
                 lean_stage_note =
                     "Lean 4 workspace (`lean/`) not found; ProofCertificateV2 emitted without live check"
                         .to_string();
@@ -3690,6 +4047,18 @@ fn certify_prover_report_v2(
             lean_stage_note =
                 "Skipped ProofCertificateV2 check (Stage 3 did not reach BAKED)".to_string();
         } else {
+            if canonical_certs.is_empty() && !prover_report.theorems.is_empty() {
+                certificates_failed = prover_report.theorems.len();
+                diagnostics.push(DiagnosticEnvelope::error(
+                    "E_CERT_REJECTED",
+                    OvenVerdict::Underbaked,
+                    Span::default(),
+                    "ProofCertificateV2 (--cert-v2) synthesis failed: zero V2 certificates could be produced".to_string(),
+                ));
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                    combine_verdict(v, OvenVerdict::Underbaked)
+                }));
+            }
             lean_stage_note = format!(
                 "ProofCertificateV2 (schema_version = 2, GameIr + pRHL kernel) emitted (live kernel runs at L3; current level {})",
                 level_name(eff_level)
@@ -4269,7 +4638,11 @@ pub(crate) fn apply_l3_cert_conditional_estimates(
     }
     let certified_names: BTreeSet<String> = v3_outcomes
         .iter()
-        .filter(|o| o.outcome.rust_accepted && o.outcome.certificate.is_some())
+        .filter(|o| {
+            o.outcome.rust_accepted
+                && o.outcome.certificate.is_some()
+                && !v3_failed_theorems.contains(&o.theorem_name)
+        })
         .map(|o| o.theorem_name.clone())
         .collect();
     for thm in &mut prover_report.theorems {
@@ -4313,6 +4686,490 @@ fn attack_options_for_seed(seed: Option<&str>) -> Result<AttackOptions, String> 
             }
         }
     }
+}
+
+/// AUD-ROB-1: Resolve manifest `falsify_budget_secs` and `max_steps` for `oven bake`
+/// from CLI `--manifest`/`--profile` flags or a `ProofOven.kitchen` near `file`/cwd.
+fn discover_bake_budgets(file: &Path) -> (u64, usize) {
+    let args: Vec<String> = std::env::args().collect();
+    let mut manifest_arg: Option<PathBuf> = None;
+    let mut profile_arg: Option<String> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--manifest" && i + 1 < args.len() {
+            manifest_arg = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+            continue;
+        } else if let Some(v) = a.strip_prefix("--manifest=") {
+            manifest_arg = Some(PathBuf::from(v));
+        } else if a == "--profile" && i + 1 < args.len() {
+            profile_arg = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        } else if let Some(v) = a.strip_prefix("--profile=") {
+            profile_arg = Some(v.to_string());
+        }
+        i += 1;
+    }
+
+    if let Ok(Some(loaded)) =
+        crate::kitchen::discover_kitchen(manifest_arg.as_deref(), profile_arg.as_deref())
+    {
+        return (
+            loaded.resolved.falsify_budget_secs,
+            loaded.resolved.max_steps,
+        );
+    }
+
+    // Also walk parent directories of `file` for a colocated `ProofOven.kitchen`.
+    let mut cur = file.parent().map(Path::to_path_buf);
+    while let Some(dir) = cur {
+        let candidate = dir.join("ProofOven.kitchen");
+        if candidate.is_file()
+            && let Ok(Some(loaded)) =
+                crate::kitchen::discover_kitchen(Some(&candidate), profile_arg.as_deref())
+        {
+            return (
+                loaded.resolved.falsify_budget_secs,
+                loaded.resolved.max_steps,
+            );
+        }
+        cur = dir.parent().map(Path::to_path_buf);
+    }
+
+    (15, 0)
+}
+
+/// AUD-ROB-1: Run Stage 2 L1 falsifier with a hard wall-clock timeout derived from
+/// `ProofOven.kitchen`'s `falsify_budget_secs` so `oven bake` never hangs indefinitely.
+fn run_l1_falsifier_with_budget(
+    ir: &TypedIr,
+    attack_opts: AttackOptions,
+    budget_secs: u64,
+) -> AnalysisReport {
+    if budget_secs == 0 {
+        return run_l1_falsifier_with_options(ir, attack_opts);
+    }
+    let ir_owned = ir.clone();
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("oven-l1-falsifier".to_string())
+        .spawn(move || {
+            let report = run_l1_falsifier_with_options(&ir_owned, attack_opts);
+            let _ = tx.send(report);
+        });
+    match rx.recv_timeout(Duration::from_secs(budget_secs)) {
+        Ok(report) => report,
+        Err(_) => {
+            let msg = format!(
+                "Stage 2 L1 falsifier exceeded configured budget (`falsify_budget_secs = {budget_secs}s`); analysis aborted cleanly as INCONCLUSIVE."
+            );
+            let diag = DiagnosticEnvelope::warning("W_ATTACK_INCONCLUSIVE", Span::default(), msg)
+                .with_repair(
+                    "Increase `falsify_budget_secs` in `ProofOven.kitchen` or reduce the instance size / loop bound.",
+                );
+            AnalysisReport {
+                verdict: OvenVerdict::Underbaked,
+                witnesses: Vec::new(),
+                diagnostics: vec![diag],
+                horizon: EpistemicHorizonReceipt::for_l1_with_status(
+                    false,
+                    false,
+                    true,
+                    ir.proto_items.len(),
+                    ir.theorem_items.len(),
+                    ir.bitword_items.len() + ir.alglatq_items.len(),
+                ),
+            }
+        }
+    }
+}
+
+fn count_inline_tests(items: &[Spanned<TopDecl>]) -> usize {
+    let mut n = 0usize;
+    for item in items {
+        match &item.node {
+            TopDecl::Test { .. } | TopDecl::Property { .. } => n += 1,
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => n += count_inline_tests(body),
+            _ => {}
+        }
+    }
+    n
+}
+
+/// R5-VRD-03: Execute all declared inline `test` / `property` blocks during `oven bake`
+/// under bounded step/trial limits, returning error diagnostics for any failing test.
+fn run_inline_tests_for_bake(
+    ast: &SourceFile,
+    file: &Path,
+    max_steps: usize,
+    seed: Option<&str>,
+) -> Vec<DiagnosticEnvelope> {
+    let inline_count = count_inline_tests(&ast.items);
+    if inline_count == 0 {
+        return Vec::new();
+    }
+    let mut eval_opts = EvalOptions::default();
+    if let Some(s) = seed {
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("os") || trimmed.eq_ignore_ascii_case("random") {
+            eval_opts = eval_opts.with_os_entropy();
+        } else if let Ok(parsed) = crate::common::parse_seed(Some(trimmed)) {
+            eval_opts.seed = parsed;
+        }
+    }
+    eval_opts.base_dir = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.display().to_string());
+    eval_opts.max_steps = if max_steps > 0 { max_steps } else { 500_000 };
+    eval_opts.default_property_trials = Some(32);
+
+    let mut diags = Vec::new();
+    match proofoven_eval::runner::execute_tests(ast, eval_opts) {
+        Ok(outcomes) => {
+            for outcome in outcomes.into_iter().take(inline_count) {
+                if outcome.passed {
+                    continue;
+                }
+                if outcome.inconclusive {
+                    let reason = outcome
+                        .error
+                        .unwrap_or_else(|| "test/property inconclusive (budget/trial limit)".to_string());
+                    diags.push(
+                        DiagnosticEnvelope::warning(
+                            "W_ATTACK_INCONCLUSIVE",
+                            Span::default(),
+                            format!("Inline test/property `{}` was inconclusive: {reason}", outcome.name),
+                        )
+                        .with_repair("Adjust test/property budgets or run `oven test` to diagnose."),
+                    );
+                } else {
+                    let detail = outcome
+                        .error
+                        .unwrap_or_else(|| "assertion failed".to_string());
+                    let mut msg = format!(
+                        "Inline test/property `{}` failed during `oven bake`: {detail}",
+                        outcome.name
+                    );
+                    if let Some(ref ce) = outcome.shrunk_counterexample {
+                        msg.push_str(&format!(" (counterexample: {ce})"));
+                    }
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_POLICY_TEST_FAILED",
+                            OvenVerdict::Raw,
+                            Span::default(),
+                            msg,
+                        )
+                        .with_cause(BurnCause::AttackWitness)
+                        .with_repair(format!(
+                            "Fix the failing inline test/property `{}` and verify with `oven test`.",
+                            outcome.name
+                        )),
+                    );
+                }
+            }
+        }
+        Err(err) => {
+            diags.push(
+                DiagnosticEnvelope::error(
+                    "E_POLICY_TEST_FAILED",
+                    OvenVerdict::Raw,
+                    Span::default(),
+                    format!("Inline test/property runner failed during `oven bake`: {err}"),
+                )
+                .with_repair("Run `oven test` to inspect the evaluator error."),
+            );
+        }
+    }
+    diags
+}
+
+fn ast_has_user_plugins(items: &[Spanned<TopDecl>]) -> bool {
+    for item in items {
+        match &item.node {
+            TopDecl::Detector { .. } | TopDecl::AttackModel { .. } => return true,
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                if ast_has_user_plugins(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn registered_plugin_diag_code(code: &str, is_error: bool) -> String {
+    if lookup_diagnostic(code).is_some() {
+        code.to_string()
+    } else if is_error {
+        "E_DET_USER_PLUGIN".to_string()
+    } else {
+        "W_HEURISTIC_FINDING".to_string()
+    }
+}
+
+fn plugin_finding_to_diag(f: &PluginFinding) -> (DiagnosticEnvelope, bool) {
+    let sev_low = f.severity.trim().to_ascii_lowercase();
+    let is_error = matches!(sev_low.as_str(), "error" | "critical" | "burnt");
+    let code = registered_plugin_diag_code(&f.code, is_error);
+    let msg = format!("[plugin `{}` on `{}`] {}", f.strategy_id, f.target, f.message);
+    let mut d = if is_error {
+        DiagnosticEnvelope::error(code, OvenVerdict::Burnt, Span::default(), msg)
+            .with_cause(BurnCause::AttackWitness)
+    } else if matches!(sev_low.as_str(), "info" | "note") {
+        let mut note = DiagnosticEnvelope::warning(code, Span::default(), msg);
+        note.severity = Severity::Note;
+        note
+    } else {
+        DiagnosticEnvelope::warning(code, Span::default(), msg)
+    };
+    if let Some(ref hint) = f.repair_hint
+        && !hint.is_empty()
+    {
+        d = d.with_repair(hint.clone());
+    }
+    (d, is_error)
+}
+
+/// R3-BRG-09: Execute declared user `detector` / `attack_model` plugins inside `oven bake`
+/// and fold `severity == "error"` findings into `analysis`.
+fn run_user_plugins_for_bake(
+    ast: &SourceFile,
+    ir: &TypedIr,
+    attack_opts: AttackOptions,
+    analysis: &mut AnalysisReport,
+) {
+    if !ast_has_user_plugins(&ast.items) {
+        return;
+    }
+    let mut registry = DetectorRegistry::new();
+    let (loaded_count, _) = registry.load_oven_plugins_checked(ast);
+    if loaded_count == 0 {
+        return;
+    }
+    let report = registry.run_filtered_many_with_options(ast, ir, None, &[], Some(attack_opts));
+    for f in &report.findings {
+        let (diag, is_error) = plugin_finding_to_diag(f);
+        if is_error {
+            let witness = AttackWitness {
+                attack_id: format!("PLG-{}", f.code),
+                attack_class: "UserPluginFinding".to_string(),
+                target_name: f.target.clone(),
+                summary: format!("[{}] {}", f.strategy_id, f.message),
+                reexecuted_verified: false,
+                trace_steps: vec![format!(
+                    "User plugin `{}` matched `{}` (severity={})",
+                    f.strategy_id, f.target, f.severity
+                )],
+                recovered_secret: None,
+                observed_advantage: Some(1.0),
+                claimed_bound: None,
+                goal: Some(AttackGoal::PolicyViolation),
+                access_model: Some(AccessModel::StaticAudit),
+                queries: None,
+                data_bytes: None,
+                repair_recipe: f
+                    .repair_hint
+                    .iter()
+                    .filter(|h| !h.is_empty())
+                    .cloned()
+                    .collect(),
+                diagnostic: diag.clone(),
+            };
+            analysis.witnesses.push(witness);
+            analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
+        }
+        analysis.diagnostics.push(diag);
+    }
+}
+
+/// DEEP-SLV-05: Execute AC4 linear-first F_p solver + `UnderConstrainedCircuitDetector`
+/// on every `zk_tx` / `@circuit` declaration inside `oven bake`.
+fn run_zk_bake_checks(
+    ast: &SourceFile,
+    ir: &TypedIr,
+    attack_opts: AttackOptions,
+    analysis: &mut AnalysisReport,
+) -> Vec<Ac4CircuitReport> {
+    let ac4_reports = run_ac4_zk_audit(ast);
+    for rep in &ac4_reports {
+        let span = ir
+            .zktx_items
+            .iter()
+            .find(|z| z.name == rep.target)
+            .map(|z| z.span)
+            .unwrap_or_default();
+        match rep.status.as_str() {
+            "over_constrained_unsat" => {
+                let diag = DiagnosticEnvelope::error(
+                    "E_ZK_OVERCONSTRAINED_INCONSISTENT",
+                    OvenVerdict::Burnt,
+                    span,
+                    format!("zk_tx `{}`: {}", rep.target, rep.detail),
+                )
+                .with_cause(BurnCause::AttackWitness)
+                .with_repair(
+                    "Fix the contradictory `require:` constraints so a valid witness exists.",
+                );
+                let witness = AttackWitness {
+                    attack_id: "ZK-AC4-UNSAT".to_string(),
+                    attack_class: "ZkOverConstrainedUnsat".to_string(),
+                    target_name: rep.target.clone(),
+                    summary: rep.detail.clone(),
+                    reexecuted_verified: true,
+                    trace_steps: vec![format!(
+                        "AC4 over F_{} proved `require:` system unsatisfiable (rows {:?})",
+                        rep.prime, rep.unsat_row_indices
+                    )],
+                    recovered_secret: None,
+                    observed_advantage: Some(1.0),
+                    claimed_bound: Some(0.0),
+                    goal: Some(AttackGoal::SoundnessBreak),
+                    access_model: Some(AccessModel::StaticAudit),
+                    queries: None,
+                    data_bytes: None,
+                    repair_recipe: vec![
+                        "Fix the contradictory `require:` constraints so a valid witness exists."
+                            .to_string(),
+                    ],
+                    diagnostic: diag.clone(),
+                };
+                analysis.witnesses.push(witness);
+                analysis.diagnostics.push(diag);
+                analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
+            }
+            "under_constrained" => {
+                let diag = DiagnosticEnvelope::error(
+                    "E_ZK_UNCONSTRAINED_WITNESS",
+                    OvenVerdict::Burnt,
+                    span,
+                    format!("zk_tx `{}`: {}", rep.target, rep.detail),
+                )
+                .with_cause(BurnCause::AttackWitness)
+                .with_repair(format!(
+                    "Constrain free private witness variable(s) [{}] in `require:`.",
+                    rep.free_vars.join(", ")
+                ));
+                let witness = AttackWitness {
+                    attack_id: "ZK-AC4-UNDERCONSTRAINED".to_string(),
+                    attack_class: "ZkUnderConstrained".to_string(),
+                    target_name: rep.target.clone(),
+                    summary: rep.detail.clone(),
+                    reexecuted_verified: true,
+                    trace_steps: vec![format!(
+                        "AC4 over F_{} found distinct witnesses w1 != w2 for free vars [{}]",
+                        rep.prime,
+                        rep.free_vars.join(", ")
+                    )],
+                    recovered_secret: None,
+                    observed_advantage: Some(1.0),
+                    claimed_bound: Some(0.0),
+                    goal: Some(AttackGoal::SoundnessBreak),
+                    access_model: Some(AccessModel::StaticAudit),
+                    queries: None,
+                    data_bytes: None,
+                    repair_recipe: vec![format!(
+                        "Constrain free private witness variable(s) [{}] in `require:`.",
+                        rep.free_vars.join(", ")
+                    )],
+                    diagnostic: diag.clone(),
+                };
+                analysis.witnesses.push(witness);
+                analysis.diagnostics.push(diag);
+                analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
+            }
+            _ => {}
+        }
+    }
+
+    if !ir.zktx_items.is_empty() {
+        let registry = DetectorRegistry::with_builtins();
+        let zk_plugin_report =
+            registry.run_filtered_many_with_options(ast, ir, Some("zk"), &[], Some(attack_opts));
+        for f in &zk_plugin_report.findings {
+            let (diag, is_error) = plugin_finding_to_diag(f);
+            if is_error {
+                let witness = AttackWitness {
+                    attack_id: format!("ZK-{}", f.code),
+                    attack_class: "ZkCircuitDefect".to_string(),
+                    target_name: f.target.clone(),
+                    summary: format!("[{}] {}", f.strategy_id, f.message),
+                    reexecuted_verified: false,
+                    trace_steps: vec![format!(
+                        "ZK detector `{}` flagged `{}`: {}",
+                        f.strategy_id, f.target, f.message
+                    )],
+                    recovered_secret: None,
+                    observed_advantage: Some(1.0),
+                    claimed_bound: Some(0.0),
+                    goal: Some(AttackGoal::SoundnessBreak),
+                    access_model: Some(AccessModel::StaticAudit),
+                    queries: None,
+                    data_bytes: None,
+                    repair_recipe: f
+                        .repair_hint
+                        .iter()
+                        .filter(|h| !h.is_empty())
+                        .cloned()
+                        .collect(),
+                    diagnostic: diag.clone(),
+                };
+                analysis.witnesses.push(witness);
+                analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
+            }
+            analysis.diagnostics.push(diag);
+        }
+    }
+    ac4_reports
+}
+
+/// Extract optional `[target_name]` prefix from a `W_ATTACK_INCONCLUSIVE` diagnostic
+/// and test whether it falls inside at least one declared claim's scope.
+fn attack_inconclusive_in_scope(claims: &ClaimSet, d: &DiagnosticEnvelope) -> bool {
+    if d.code != "W_ATTACK_INCONCLUSIVE" {
+        return false;
+    }
+    if claims.claims.is_empty() {
+        return true;
+    }
+    let target = d
+        .message
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(t, _)| t.trim())
+        .filter(|t| !t.is_empty());
+    let Some(target) = target else {
+        // Global timeout or unscoped inconclusive diagnostic always applies.
+        return true;
+    };
+    claims.claims.iter().any(|c| {
+        c.scoped_targets
+            .as_ref()
+            .is_none_or(|targets| scope_matches_ident(targets, target))
+    })
+}
+
+/// R5-VRD-04: High-severity security warnings that MUST prevent `✓ BAKED` / `◌ PROOFED`
+/// and exit non-zero under `--strict`.
+fn is_strict_blocking_security_warning(d: &DiagnosticEnvelope) -> bool {
+    matches!(
+        d.code.as_str(),
+        "W_BROKEN_PRIMITIVE"
+            | "W_SMALL_KEYSPACE"
+            | "E_INFOFLOW_SECRET_LEAK"
+            | "W_SCHEME_ROUNDTRIP_UNTESTABLE"
+            | "W_ATTACK_INCONCLUSIVE"
+    )
 }
 
 pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 {
@@ -4458,11 +5315,33 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .diagnostics
         .iter()
         .any(|d| d.code == "W_TYPE_KEY_REUSE_ALLOWED");
-    let worst_loaded = worst_diagnostic_verdict(&loaded.diagnostics).or_else(|| {
-        allowed_key_reuse.then_some(OvenVerdict::Underbaked)
-    });
+    // R3-INV-01: Fold ALL Stage 1 `Severity::Error` diagnostics (including `Burnt` such as
+    // `E_TYPE_NONCE_REUSE` and `BurntWeak`) via the worst-wins lattice so Stage 1 errors can
+    // NEVER leak into `◌ PROOFED` / `✓ BAKED` (`rc=0`).
+    let mut worst_loaded: Option<OvenVerdict> = None;
+    for d in &loaded.diagnostics {
+        if d.severity == Severity::Error {
+            let impact = match d.verdict_impact {
+                OvenVerdict::Baked
+                | OvenVerdict::Proofed
+                | OvenVerdict::NoClaims
+                | OvenVerdict::ParBaked => OvenVerdict::Raw,
+                other => other,
+            };
+            worst_loaded = Some(worst_loaded.map_or(impact, |cur| combine_verdict(cur, impact)));
+        }
+    }
+    if worst_loaded.is_none() && allowed_key_reuse {
+        worst_loaded = Some(OvenVerdict::Underbaked);
+    }
     if let Some(worst) = worst_loaded
-        && (worst == OvenVerdict::Raw || worst == OvenVerdict::Underbaked)
+        && matches!(
+            worst,
+            OvenVerdict::Raw
+                | OvenVerdict::Burnt
+                | OvenVerdict::BurntWeak
+                | OvenVerdict::Underbaked
+        )
     {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         let exit_code = worst.exit_code(opts.strict);
@@ -4484,10 +5363,15 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             }));
             return exit_code;
         }
-        let stage_msg = if worst == OvenVerdict::Raw {
-            "Stage 1 (Pre-Heat) failed: syntax/type/static errors."
-        } else {
-            "Stage 1 (Adequacy Gate) blocked: model inadequacy or missing assumptions."
+        let stage_msg = match worst {
+            OvenVerdict::Raw => "Stage 1 (Pre-Heat) failed: syntax/type/static errors.",
+            OvenVerdict::Burnt => {
+                "Stage 1 (Pre-Heat) BURNT: static security error (e.g. nonce/one-time pad reuse)."
+            }
+            OvenVerdict::BurntWeak => {
+                "Stage 1 (Pre-Heat) BURNT-WEAK: weak security parameter or legacy primitive error."
+            }
+            _ => "Stage 1 (Adequacy Gate) blocked: model inadequacy or missing assumptions.",
         };
         let mut sections = vec![vec![
             format!("Target  {}", cfg.bold(&loaded.path)),
@@ -4540,9 +5424,31 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         Vec::new()
     };
 
-    // Stage 2: L1 Falsifier & Cryptanalysis (Claim-Gated)
-    let mut analysis = run_l1_falsifier_with_options(ir, attack_opts);
+    // AUD-ROB-1: Resolve manifest budgets (`falsify_budget_secs`, `max_steps`) for `oven bake`.
+    let (falsify_budget_secs, manifest_max_steps) = discover_bake_budgets(file);
+
+    // Stage 2: L1 Falsifier & Cryptanalysis (Claim-Gated) with manifest wall-clock budget
+    let mut analysis = run_l1_falsifier_with_budget(ir, attack_opts, falsify_budget_secs);
     inject_legacy_primitive_protocol_witnesses(&loaded.ast, ir, &mut analysis, opts.strict);
+    // R3-BRG-09: Execute declared user `detector` / `attack_model` plugins during `bake`.
+    run_user_plugins_for_bake(&loaded.ast, ir, attack_opts, &mut analysis);
+    // DEEP-SLV-05: Execute AC4 / ZK circuit detectors on every `zk_tx` / `@circuit` in `bake`.
+    let _zk_ac4_reports = run_zk_bake_checks(&loaded.ast, ir, attack_opts, &mut analysis);
+
+    // R5-VRD-03: Execute declared inline `test` / `property` blocks during `oven bake`.
+    let inline_test_diags =
+        run_inline_tests_for_bake(&loaded.ast, file, manifest_max_steps, opts.seed);
+    let has_inline_test_failure = inline_test_diags
+        .iter()
+        .any(|d| d.severity == Severity::Error);
+    if !inline_test_diags.is_empty() {
+        for d in &inline_test_diags {
+            if d.severity == Severity::Error {
+                analysis.verdict = combine_verdict(analysis.verdict, d.verdict_impact);
+            }
+        }
+        analysis.diagnostics.extend(inline_test_diags);
+    }
 
     // Spec 13 Step 3 / Wave 4 Stage B: L1+ Scheme Auto-Correctness Falsifier Integration.
     // Runs randomized strict-equality round-trip checks on concrete testable schemes;
@@ -4552,6 +5458,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     let mut property_seed_notice: Option<String> = None;
     if eff_level >= Level::L1 && !ir.schemes.is_empty() {
         let mut eval_opts = EvalOptions::default();
+        if manifest_max_steps > 0 {
+            eval_opts.max_steps = manifest_max_steps;
+        }
         property_seed_notice = Some(format!(
             "scheme property checks use deterministic seed 0x{:016x} (pass `--seed os` for real randomness)",
             eval_opts.seed
@@ -4644,10 +5553,58 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     );
 
     // Case A — Zero security claims in file -> `OvenVerdict::NoClaims` (unless a scheme failed
-    // concrete round-trip correctness, which unconditionally burns with `E_SCHEME_ROUNDTRIP_FAILED`).
-    if claims.claims.is_empty() && roundtrip_witnesses.is_empty() && l3_correct.accepted() {
+    // concrete round-trip correctness, an inline test failed, a broken-primitive/plugin error
+    // fired, or L1 falsification was INCONCLUSIVE).
+    let has_stage2_hard_error = has_inline_test_failure
+        || analysis
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+    let has_attack_inconclusive = analysis
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "W_ATTACK_INCONCLUSIVE");
+    if claims.claims.is_empty()
+        && roundtrip_witnesses.is_empty()
+        && l3_correct.accepted()
+        && !has_stage2_hard_error
+    {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let final_verdict = OvenVerdict::NoClaims;
+        let mut all_diags = loaded.diagnostics.clone();
+        all_diags.extend(infoflow_diags.clone());
+        all_diags.extend(analysis.diagnostics.clone());
+        if !has_attack_inconclusive {
+            all_diags.push(
+                DiagnosticEnvelope::warning(
+                    "W_BAKE_NO_CLAIMS",
+                    Span::default(),
+                    "No security claims found to bake (no theorem/lemma claim, protocol with security headers, or zk_tx contract).",
+                )
+                .with_repair(
+                    "Declare a `theorem` / `lemma` with a security claim (for example `claim: S is IND_CPA`), a `protocol` with security headers (`threat`, `realizes`, `assuming`, `requires`), or a `zk_tx` contract.",
+                )
+                .with_repair(format!(
+                    "Run `oven attack {}` to inspect full cryptanalysis witnesses.",
+                    loaded.path
+                )),
+            );
+        }
+        for w in &analysis.witnesses {
+            all_diags.push(format_unclaimed_witness_warning(w, &loaded.path));
+        }
+        let all_diags = dedup_diagnostics(all_diags);
+
+        // S17-A-07 & R5-VRD-04: `W_ATTACK_INCONCLUSIVE` must NEVER exit 0 with `○ NO CLAIMS`
+        // (and under `--strict`, high-severity security warnings must also fail closed).
+        let strict_warn_blocked = opts.strict
+            && all_diags
+                .iter()
+                .any(is_strict_blocking_security_warning);
+        let final_verdict = if has_attack_inconclusive || strict_warn_blocked {
+            OvenVerdict::Underbaked
+        } else {
+            OvenVerdict::NoClaims
+        };
         let exit_code = final_verdict.exit_code(opts.strict);
 
         let (nc_lean, nc_cert) = crate::scheme_correct::apply_correctness_artifacts(
@@ -4659,27 +5616,6 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             None,
             None,
         );
-        let mut all_diags = loaded.diagnostics.clone();
-        all_diags.extend(infoflow_diags.clone());
-        all_diags.extend(analysis.diagnostics.clone());
-        all_diags.push(
-            DiagnosticEnvelope::warning(
-                "W_BAKE_NO_CLAIMS",
-                Span::default(),
-                "No security claims found to bake (no theorem/lemma claim, protocol with security headers, or zk_tx contract).",
-            )
-            .with_repair(
-                "Declare a `theorem` / `lemma` with a security claim (for example `claim: S is IND_CPA`), a `protocol` with security headers (`threat`, `realizes`, `assuming`, `requires`), or a `zk_tx` contract.",
-            )
-            .with_repair(format!(
-                "Run `oven attack {}` to inspect full cryptanalysis witnesses.",
-                loaded.path
-            )),
-        );
-        for w in &analysis.witnesses {
-            all_diags.push(format_unclaimed_witness_warning(w, &loaded.path));
-        }
-        let all_diags = dedup_diagnostics(all_diags);
 
         if cfg.is_sarif() {
             cfg.print_json(&build_sarif("bake", &loaded.path, &loaded.source, &all_diags));
@@ -4688,10 +5624,17 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         if cfg.is_json() {
             cfg.print_json(&serde_json::json!({
                 "ok": exit_code == 0,
-                "stage": "no_claims",
+                "stage": if has_attack_inconclusive { "falsifier" } else { "no_claims" },
                 "verdict": final_verdict,
+                "reason_class": if has_attack_inconclusive { serde_json::Value::String("INCONCLUSIVE".to_string()) } else { serde_json::Value::Null },
                 "certification_backend": "Uncertified",
-                "uncertified_reason": "no security claims (no theorem/lemma claim, protocol with security headers, or zk_tx contract) found to bake",
+                "uncertified_reason": if has_attack_inconclusive {
+                    "UNKNOWN (INCONCLUSIVE): Stage 2 attack probe hit a budget/step limit"
+                } else if strict_warn_blocked {
+                    "high-severity security warning blocked under --strict"
+                } else {
+                    "no security claims (no theorem/lemma claim, protocol with security headers, or zk_tx contract) found to bake"
+                },
                 "exit_code": exit_code,
                 "strict": opts.strict,
                 "file": loaded.path,
@@ -4726,8 +5669,10 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 cfg.cyan(short_digest(&ir.blake3_digest)),
                 cfg.dim(short_digest(&ir.proof_pure_digest))
             ),
-            if analysis.diagnostics.iter().any(|d| d.code == "W_ATTACK_INCONCLUSIVE") {
-                "Status   No security claims found to bake; attack stage INCONCLUSIVE (budget/evaluator limit).".to_string()
+            if has_attack_inconclusive {
+                "Status   UNKNOWN (INCONCLUSIVE): attack stage hit a budget/evaluator limit; cannot exit clean.".to_string()
+            } else if strict_warn_blocked {
+                "Status   Blocked under --strict due to high-severity security warning(s).".to_string()
             } else {
                 format!(
                     "Status   No security claims found to bake ({} unclaimed cryptanalysis witness(es) noted as warnings).",
@@ -4773,11 +5718,23 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             sections.push(vec![format!("Seed     {notice}")]);
         }
         sections.push(format_horizon_lines(&analysis.horizon, cfg));
+        let card_title = if has_attack_inconclusive {
+            "ProofOven Bake — UNKNOWN (INCONCLUSIVE)"
+        } else if strict_warn_blocked {
+            "ProofOven Bake — Strict Security Gate"
+        } else {
+            "ProofOven Bake — No Security Claims"
+        };
+        let card_badge = if has_attack_inconclusive {
+            format!("UNKNOWN (INCONCLUSIVE) [{:.0}ms]", elapsed_ms)
+        } else {
+            format!("{} [{:.0}ms]", cfg.verdict_badge(final_verdict), elapsed_ms)
+        };
         print!(
             "{}",
             render_card(
-                "ProofOven Bake — No Security Claims",
-                &format!("{} [{:.0}ms]", cfg.verdict_badge(final_verdict), elapsed_ms),
+                card_title,
+                &card_badge,
                 &sections,
                 cfg,
                 Some(cfg.verdict_border_rgb(final_verdict)),
@@ -4803,11 +5760,22 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             .any(|w| w.diagnostic.verdict_impact == OvenVerdict::Burnt);
 
     if has_burnt
+        || has_inline_test_failure
+        || analysis.verdict == OvenVerdict::Raw
         || analysis.verdict == OvenVerdict::BurntWeak
         || analysis.verdict == OvenVerdict::Underbaked
     {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let final_verdict = if has_burnt {
+        let final_verdict = if has_inline_test_failure || analysis.verdict == OvenVerdict::Raw {
+            combine_verdict(
+                OvenVerdict::Raw,
+                if has_burnt {
+                    OvenVerdict::Burnt
+                } else {
+                    analysis.verdict
+                },
+            )
+        } else if has_burnt {
             OvenVerdict::Burnt
         } else {
             analysis.verdict
@@ -4822,6 +5790,10 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             return exit_code;
         }
         if cfg.is_json() {
+            let mut all_diags = loaded.diagnostics.clone();
+            all_diags.extend(infoflow_diags.clone());
+            all_diags.extend(analysis.diagnostics.clone());
+            let all_diags = dedup_diagnostics(all_diags);
             cfg.print_json(&serde_json::json!({
                 "ok": false,
                 "stage": "falsifier",
@@ -4834,7 +5806,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "elapsed_ms": elapsed_ms,
                 "checked_default_notions": claims.checked_default_notions,
                 "scheme_correctness": l3_correct.to_json(),
-                "diagnostics": analysis.diagnostics,
+                "diagnostics": all_diags,
                 "infoflow": infoflow_report,
                 "synthesized_simulators": synthesized_sims,
                 "report": analysis,
@@ -4908,6 +5880,109 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     all_diags.extend(analysis.diagnostics.clone());
     all_diags.extend(prover_report.diagnostics.clone());
     all_diags = dedup_diagnostics(all_diags);
+
+    // S17-A-07: In-scope (or global) W_ATTACK_INCONCLUSIVE must never allow `◌ PROOFED` /
+    // `✓ BAKED` (`rc=0`).
+    let has_in_scope_attack_inconclusive = analysis
+        .diagnostics
+        .iter()
+        .any(|d| attack_inconclusive_in_scope(&claims, d));
+    if has_in_scope_attack_inconclusive {
+        final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+    }
+
+    // R2-UX-02: Any `protocol` declaring security headers (`threat`/`assuming`/`realizes`/
+    // `requires`) with 0 proved theorems MUST NOT receive `◌ PROOFED` (`rc=0`).
+    if prover_report.theorems.is_empty() {
+        for proto in &ir.proto_items {
+            let has_security_header = proto.threat.is_some()
+                || proto.realizes.is_some()
+                || !proto.assuming.is_empty()
+                || !proto.requires.is_empty();
+            if has_security_header {
+                all_diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_EMPTY_PROOF",
+                        OvenVerdict::Underbaked,
+                        proto.span,
+                        format!(
+                            "Protocol `{}` declares security headers (`threat`/`assuming`/`realizes`/`requires`) but has 0 proved theorems; cannot award PROOFED.",
+                            proto.name
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair(format!(
+                        "Add a `theorem` proving the security property of protocol `{}`.",
+                        proto.name
+                    )),
+                );
+                prover_report.verdict =
+                    combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
+                final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+            }
+        }
+        // DEEP-SLV-05: Any `zk_tx` without a proved soundness theorem MUST NOT receive `◌ PROOFED`.
+        for z in &ir.zktx_items {
+            all_diags.push(
+                DiagnosticEnvelope::error(
+                    "E_PROVER_EMPTY_PROOF",
+                    OvenVerdict::Underbaked,
+                    z.span,
+                    format!(
+                        "ZK contract `zk_tx {}` has no proved soundness theorem; cannot award PROOFED.",
+                        z.name
+                    ),
+                )
+                .with_cause(BurnCause::CapabilityGap)
+                .with_repair(format!(
+                    "Add a soundness `theorem` for `zk_tx {}` or run `oven attack --pillar zk`.",
+                    z.name
+                )),
+            );
+            prover_report.verdict =
+                combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
+            final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+        }
+    }
+
+    // S17-A-06: When `--no-certify` skips Stage 4 V3 semantic certification, deferred V3
+    // hops (e.g. `by reduce` / `by bad_event` deferred to CoreV3) were NOT verified — mark
+    // them unchecked (`? inconclusive`) and downgrade theorem & overall verdict to UNDERBAKED.
+    if opts.no_certify && prover_report.theorems.iter().any(theorem_targets_v3) {
+        for thm in &mut prover_report.theorems {
+            if theorem_targets_v3(thm) {
+                for hop in &mut thm.hops {
+                    if hop.status == HopStatus::Verified {
+                        hop.status = HopStatus::Inconclusive;
+                    }
+                }
+                thm.verdict = combine_verdict(thm.verdict, OvenVerdict::Underbaked);
+                all_diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_UNCHECKED_TACTIC",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        format!(
+                            "Theorem `{}` defers hop verification to Stage 4 CoreV3, which was skipped by `--no-certify`; hops remain unverified.",
+                            thm.theorem_name
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair(
+                        "Remove `--no-certify` (or pass `--certify-both`) so Stage 4 CoreV3 verifies the deferred hops.",
+                    ),
+                );
+            }
+        }
+        prover_report.verdict = combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
+        final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+    }
+
+    // R5-VRD-04: Under `--strict`, high-severity security warnings MUST prevent `✓ BAKED` /
+    // `◌ PROOFED` and exit non-zero.
+    if opts.strict && all_diags.iter().any(is_strict_blocking_security_warning) {
+        final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+    }
 
     let open_admits: usize = ir
         .theorem_items
@@ -4986,6 +6061,12 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .filter_map(|t| t.complexity.clone())
         .collect();
 
+    // R5-VRD-04: Re-check `--strict` blocking security warnings after Stage 4 diagnostics.
+    if opts.strict && all_diags.iter().any(is_strict_blocking_security_warning) {
+        final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+    }
+    all_diags = dedup_diagnostics(all_diags);
+
     // Certification gate: the only place a user-facing `✓ BAKED` can be awarded.
     // Spec 15 F1: `v3_semantic_certified` is `true` iff every theorem in this L3 file
     // passed V3 semantic Core certification (plus live Lean 4 when requested).
@@ -5003,6 +6084,13 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     );
     let final_verdict = gated_verdict;
 
+    // S17-A-01: Live Lean 4 was actually invoked & verified ONLY when `v3_lean_results`
+    // is non-empty and every Lean 4 check succeeded with 0 forbidden axioms.
+    let v3_live_lean_verified = !v3_lean_results.is_empty()
+        && v3_lean_results
+            .iter()
+            .all(|r| r.accepted && r.forbidden_axioms.is_empty());
+
     let mut v3_verdicts: Vec<serde_json::Value> = Vec::new();
     if v3_semantic_certified && final_verdict == OvenVerdict::Baked {
         for item in &v3_outcomes {
@@ -5016,13 +6104,17 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                     V3AnyCert::Simulation(_) if est.is_none() => "∞ (IT)".to_string(),
                     _ => format_v3_concrete_bits(est, opts.quantum),
                 };
+                let honest_tb = honest_v3_trusted_base(
+                    &item.outcome.trusted_base,
+                    v3_live_lean_verified,
+                );
                 match cert {
                     V3AnyCert::IndCpaDdh(c) => {
                         v3_verdicts.push(serde_json::json!({
                             "theorem": c.theorem_name,
                             "kind": cert.kind_label(),
                             "proved": item.outcome.proved_statement,
-                            "trusted_base": item.outcome.trusted_base,
+                            "trusted_base": honest_tb,
                             "assumptions": vec![c.assumption_name.clone()],
                             "gaps": "none",
                             "concrete_bits": concrete_bits,
@@ -5036,7 +6128,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                             "theorem": item.theorem_name,
                             "kind": cert.kind_label(),
                             "proved": item.outcome.proved_statement,
-                            "trusted_base": item.outcome.trusted_base,
+                            "trusted_base": honest_tb,
                             "assumptions": v3_cert_assumptions(cert),
                             "gaps": "none",
                             "concrete_bits": concrete_bits,
@@ -5195,7 +6287,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .count();
     let stage2_receipt = if l1_inconclusive_targets > 0 {
         format!(
-            "  • Stage 2 (L1 Falsifier): INCONCLUSIVE ({l1_inconclusive_targets} target(s) hit a budget/evaluator limit; not counted as no-attack)"
+            "  • Stage 2 (L1 Falsifier): UNKNOWN (INCONCLUSIVE) ({l1_inconclusive_targets} target(s) hit a budget/evaluator limit; not counted as no-attack)"
         )
     } else if l1_verified > 0 {
         format!("  • Stage 2 (L1 Falsifier): {l1_verified} verified attack witness(es) found")
@@ -5297,10 +6389,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 if let Some(ref stmt) = item.outcome.proved_statement {
                     v3_sec.push(format!("  Proved        : {stmt}"));
                 }
-                v3_sec.push(format!(
-                    "  Trusted base  : {}",
-                    item.outcome.trusted_base.join("; ")
-                ));
+                let honest_tb = honest_v3_trusted_base(
+                    &item.outcome.trusted_base,
+                    v3_live_lean_verified,
+                );
+                v3_sec.push(format!("  Trusted base  : {}", honest_tb.join("; ")));
                 v3_sec.push(format!("  Assumptions   : {assump_str}"));
                 v3_sec.push("  Gaps          : none".to_string());
                 v3_sec.push(format!("  Concrete bits : {concrete_bits}"));
@@ -5928,7 +7021,7 @@ fn extract_from_oven_path(
     path: &Path,
     selector: Option<&str>,
     params: &BTreeMap<String, String>,
-    seed_raw: Option<&str>,
+    attack_opts: AttackOptions,
 ) -> Result<proofoven_cryptanalysis::targeted_oven::OvenExtraction, String> {
     let source = fs::read_to_string(path)
         .map_err(|e| format!("failed to read `.oven` file `{}`: {e}", path.display()))?;
@@ -5940,13 +7033,12 @@ fn extract_from_oven_path(
             .join("; ");
         format!("failed to parse `{}`: {joined}", path.display())
     })?;
-    let seed = crate::common::parse_seed(seed_raw)?;
     let base_dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.display().to_string());
     let opts = EvalOptions {
-        seed,
+        seed: attack_opts.seed,
         base_dir,
         ..EvalOptions::default()
     };
@@ -5999,9 +7091,9 @@ fn oven_request_from_path(
     path: &Path,
     selector: Option<&str>,
     params: &BTreeMap<String, String>,
-    seed: Option<&str>,
+    attack_opts: AttackOptions,
 ) -> Result<ConcreteRequest, String> {
-    let extraction = extract_from_oven_path(path, selector, params, seed)?;
+    let extraction = extract_from_oven_path(path, selector, params, attack_opts)?;
     if extraction.targets.is_empty() {
         return Err(format!(
             "no concrete Mode-B target found in `{}`",
@@ -6056,7 +7148,7 @@ fn resolve_concrete_request(
     from_trace: Option<&Path>,
     params: &BTreeMap<String, String>,
     select_key_requested: bool,
-    seed: Option<&str>,
+    attack_opts: AttackOptions,
 ) -> Result<Option<ConcreteRequest>, String> {
     if let Some(trace_path) = from_trace {
         if target.is_some() {
@@ -6083,7 +7175,7 @@ fn resolve_concrete_request(
                     target_path,
                     None,
                     params,
-                    seed,
+                    attack_opts,
                 )?));
             }
             return Ok(Some(load_key_file_request(target_path, params)?));
@@ -6109,7 +7201,7 @@ fn resolve_concrete_request(
             oven_path,
             Some(target_raw),
             params,
-            seed,
+            attack_opts,
         )?));
     }
 
@@ -6145,7 +7237,7 @@ fn resolve_concrete_request(
                     oven_path,
                     None,
                     params,
-                    seed,
+                    attack_opts,
                 )?));
             }
         }
@@ -6265,6 +7357,7 @@ fn emit_concrete_attack(
     pillar_norm: &str,
     plugins: &[String],
     certify_lrat: bool,
+    attack_opts: AttackOptions,
     cfg: &RenderConfig,
 ) -> i32 {
     let start = Instant::now();
@@ -6297,11 +7390,21 @@ fn emit_concrete_attack(
     let has_verified_break = report.witnesses.iter().any(|w| w.reexecuted_verified);
 
     if cfg.is_sarif() {
-        cfg.print_json(&build_sarif(
+        let mut sarif_diags = report.diagnostics.clone();
+        if sarif_diags.is_empty() {
+            for w in &report.witnesses {
+                sarif_diags.push(w.diagnostic.clone());
+            }
+        }
+        let sarif_diags = dedup_diagnostics(sarif_diags);
+        cfg.print_json(&build_sarif_nonempty_on_failure(
             "attack",
             &req.source_label,
             "",
-            &report.diagnostics,
+            &sarif_diags,
+            exit_code,
+            "E_CA_ATTACK_VERIFIED",
+            "Targeted concrete cryptanalysis found a verified break or policy failure.",
         ));
         return exit_code;
     }
@@ -6319,6 +7422,8 @@ fn emit_concrete_attack(
             "certify_lrat": certify_lrat,
             "elapsed_ms": elapsed_ms,
             "exit_code": exit_code,
+            "seed": format!("0x{:016x}", attack_opts.seed),
+            "seed_source": if attack_opts.deterministic { "deterministic" } else { "os" },
             "report": serde_json::Value::Null,
             "plugin_audit": serde_json::Value::Null,
             "bv_audit": serde_json::Value::Null,
@@ -6329,6 +7434,11 @@ fn emit_concrete_attack(
         return exit_code;
     }
 
+    let seed_label = if attack_opts.deterministic {
+        format!("deterministic 0x{:016x} (--seed)", attack_opts.seed)
+    } else {
+        format!("os-entropy 256-bit (0x{:016x})", attack_opts.seed)
+    };
     let mut sections = Vec::new();
     sections.push(vec![
         format!(
@@ -6345,6 +7455,7 @@ fn emit_concrete_attack(
                 _ => cfg.emerald(&report.horizon.verdict_label),
             }
         ),
+        format!("Seed    {seed_label}"),
     ]);
     sections.push(render_concrete_report_lines(&report, cfg));
 
@@ -7007,7 +8118,7 @@ pub fn cmd_attack(
         from_trace,
         &param_overrides,
         select_key_requested,
-        seed,
+        attack_opts,
     ) {
         Ok(req) => req,
         Err(msg) => {
@@ -7029,6 +8140,7 @@ pub fn cmd_attack(
             &pillar_norm,
             plugins,
             certify_lrat,
+            attack_opts,
             cfg,
         );
     }
@@ -7088,6 +8200,61 @@ pub fn cmd_attack(
                 "{}",
                 render_card(
                     "ProofOven Attack — Invalid Plugin Schema",
+                    &format!(
+                        "{} [{:.0}ms]",
+                        cfg.verdict_badge(OvenVerdict::Raw),
+                        elapsed_ms
+                    ),
+                    &sections,
+                    cfg,
+                    Some(cfg.verdict_border_rgb(OvenVerdict::Raw)),
+                )
+            );
+            return exit_code;
+        }
+
+        // AUD-CLI-2: Surface Stage 1 syntax/type `Severity::Error` diagnostics (e.g.
+        // `E_SYN_AMBIGUOUS_XOR` on `a ^ k`, `E_TYPE_MISMATCH`, `E_NAME_UNDEFINED`) instead
+        // of silently returning `rc=0 [NO WITNESS]`.
+        let stage1_raw_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(l.diagnostics.clone())
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Raw)
+            .collect();
+        if !stage1_raw_errors.is_empty() {
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let exit_code = OvenVerdict::Raw.exit_code(false);
+            if cfg.is_sarif() {
+                cfg.print_json(&build_sarif("attack", &l.path, &l.source, &stage1_raw_errors));
+                return exit_code;
+            }
+            if cfg.is_json() {
+                cfg.print_json(&serde_json::json!({
+                    "ok": false,
+                    "verdict": OvenVerdict::Raw,
+                    "file": l.path,
+                    "pillar": pillar_norm,
+                    "plugin": plugins.first(),
+                    "plugins": plugins,
+                    "elapsed_ms": elapsed_ms,
+                    "exit_code": exit_code,
+                    "seed": format!("0x{:016x}", attack_opts.seed),
+                    "seed_source": if attack_opts.deterministic { "deterministic" } else { "os" },
+                    "diagnostics": stage1_raw_errors,
+                }));
+                return exit_code;
+            }
+            let sections = vec![
+                vec![
+                    format!("Target  {}", cfg.bold(&l.path)),
+                    "Status  Stage 1 static/type check failed; fix errors before running `oven attack`."
+                        .to_string(),
+                ],
+                render_diagnostics(&l.path, &l.source, &stage1_raw_errors, cfg),
+            ];
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Attack — Static Check Error",
                     &format!(
                         "{} [{:.0}ms]",
                         cfg.verdict_badge(OvenVerdict::Raw),
@@ -7472,7 +8639,13 @@ pub fn cmd_attack(
         .unwrap_or(0);
     let has_concrete_burnt = concrete_exit == 5;
     let has_concrete_weak = concrete_exit == 4;
+    let has_stage1_burnt = loaded.as_ref().is_some_and(|l| {
+        l.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Burnt)
+    });
     let exit_code = if has_l1_burnt
+        || has_stage1_burnt
         || has_plugin_errors
         || has_equiv_distinguished
         || has_ac4_findings
@@ -7531,11 +8704,118 @@ pub fn cmd_attack(
     }
 
     if cfg.is_sarif() {
-        if let (Some(l), Some(r)) = (&loaded, &report) {
-            cfg.print_json(&build_sarif("attack", &l.path, &l.source, &r.diagnostics));
-        } else {
-            cfg.print_json(&build_sarif("attack", "<pillar-audit>", "", &[]));
+        // R2-CMP-04: Aggregate diagnostics from ALL attack pillars (L1 report, Stage 1
+        // errors, plugin_report, ac4_reports, equiv_results, file_concrete_audit, bv_probe)
+        // so `--format sarif` NEVER emits empty `results: []` on findings / `rc=5`.
+        let mut sarif_diags: Vec<DiagnosticEnvelope> = Vec::new();
+        if let Some(ref l) = loaded {
+            for d in &l.diagnostics {
+                if d.severity == Severity::Error {
+                    sarif_diags.push(d.clone());
+                }
+            }
         }
+        if let Some(ref r) = report {
+            sarif_diags.extend(r.diagnostics.clone());
+            if r.diagnostics.is_empty() {
+                for w in &r.witnesses {
+                    sarif_diags.push(w.diagnostic.clone());
+                }
+            }
+        }
+        if let Some(ref pr) = plugin_report {
+            for f in &pr.findings {
+                let (d, _) = plugin_finding_to_diag(f);
+                sarif_diags.push(d);
+            }
+        }
+        for rep in &ac4_reports {
+            match rep.status.as_str() {
+                "over_constrained_unsat" => sarif_diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_ZK_OVERCONSTRAINED_INCONSISTENT",
+                        OvenVerdict::Burnt,
+                        Span::default(),
+                        format!("AC4 `{}`: {}", rep.target, rep.detail),
+                    )
+                    .with_cause(BurnCause::AttackWitness),
+                ),
+                "under_constrained" => sarif_diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_ZK_UNCONSTRAINED_WITNESS",
+                        OvenVerdict::Burnt,
+                        Span::default(),
+                        format!("AC4 `{}`: {}", rep.target, rep.detail),
+                    )
+                    .with_cause(BurnCause::AttackWitness),
+                ),
+                "unknown" => sarif_diags.push(DiagnosticEnvelope::warning(
+                    "W_ATTACK_INCONCLUSIVE",
+                    Span::default(),
+                    format!("AC4 `{}`: {}", rep.target, rep.detail),
+                )),
+                _ => {}
+            }
+        }
+        if let Some(ref evs) = equiv_results {
+            for item in evs {
+                match &item.verdict {
+                    EquivVerdict::Distinguished(trace) => sarif_diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_CA_ATTACK_VERIFIED",
+                            OvenVerdict::Burnt,
+                            Span::default(),
+                            format!(
+                                "Trace equivalence distinguished for protocol `{}`: {}",
+                                item.protocol, trace.summary
+                            ),
+                        )
+                        .with_cause(BurnCause::AttackWitness),
+                    ),
+                    EquivVerdict::Inconclusive { reason, .. } => {
+                        sarif_diags.push(DiagnosticEnvelope::warning(
+                            "W_ATTACK_INCONCLUSIVE",
+                            Span::default(),
+                            format!(
+                                "Trace equivalence inconclusive for protocol `{}`: {reason}",
+                                item.protocol
+                            ),
+                        ));
+                    }
+                    EquivVerdict::Equivalent { .. } => {}
+                }
+            }
+        }
+        if let Some(ref ca) = file_concrete_audit {
+            sarif_diags.extend(ca.diagnostics.clone());
+            if ca.diagnostics.is_empty() {
+                for w in &ca.witnesses {
+                    sarif_diags.push(w.diagnostic.clone());
+                }
+            }
+        }
+        if bv_failed {
+            sarif_diags.push(DiagnosticEnvelope::error(
+                "E_CA_ATTACK_VERIFIED",
+                OvenVerdict::Burnt,
+                Span::default(),
+                "Bit-vector audit probe failed verification.".to_string(),
+            ));
+        }
+        let sarif_diags = dedup_diagnostics(sarif_diags);
+        let (target_uri, target_src) = match &loaded {
+            Some(l) => (l.path.as_str(), l.source.as_str()),
+            None => ("<pillar-audit>", ""),
+        };
+        cfg.print_json(&build_sarif_nonempty_on_failure(
+            "attack",
+            target_uri,
+            target_src,
+            &sarif_diags,
+            exit_code,
+            "E_CA_ATTACK_VERIFIED",
+            "ProofOven attack detected a finding.",
+        ));
         return exit_code;
     }
 
