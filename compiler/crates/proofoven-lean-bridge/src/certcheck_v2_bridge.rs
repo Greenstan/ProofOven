@@ -635,6 +635,239 @@ fn convert_rewrite_steps_to_prhl(
     Some((lhs, rhs, steps))
 }
 
+/// Collect all valid sub-expression `ExprPath`s inside `expr` (bounded by `max_paths`).
+fn collect_expr_paths(expr: &CryptoExpr, out: &mut Vec<ExprPath>, max_paths: usize) {
+    if out.len() >= max_paths {
+        return;
+    }
+    out.push(ExprPath::Here);
+    match expr {
+        CryptoExpr::UnOp(_, inner) => {
+            let mut sub = Vec::new();
+            collect_expr_paths(inner, &mut sub, max_paths.saturating_sub(out.len()));
+            for p in sub {
+                if out.len() >= max_paths {
+                    break;
+                }
+                out.push(ExprPath::UnArg(Box::new(p)));
+            }
+        }
+        CryptoExpr::BinOp(_, l, r) => {
+            let mut sub_l = Vec::new();
+            collect_expr_paths(l, &mut sub_l, max_paths.saturating_sub(out.len()));
+            for p in sub_l {
+                if out.len() >= max_paths {
+                    break;
+                }
+                out.push(ExprPath::BinL(Box::new(p)));
+            }
+            let mut sub_r = Vec::new();
+            collect_expr_paths(r, &mut sub_r, max_paths.saturating_sub(out.len()));
+            for p in sub_r {
+                if out.len() >= max_paths {
+                    break;
+                }
+                out.push(ExprPath::BinR(Box::new(p)));
+            }
+        }
+        CryptoExpr::App(_, args) => {
+            for (idx, arg) in args.iter().enumerate() {
+                if out.len() >= max_paths {
+                    break;
+                }
+                let mut sub = Vec::new();
+                collect_expr_paths(arg, &mut sub, max_paths.saturating_sub(out.len()));
+                for p in sub {
+                    if out.len() >= max_paths {
+                        break;
+                    }
+                    out.push(ExprPath::AppArg(idx, Box::new(p)));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Strip leading `SampleBody` / `LetBody` path wrappers when adapting a whole-game rewrite
+/// trace path to an inner statement expression.
+fn strip_binder_path_prefix(mut p: ExprPath) -> ExprPath {
+    loop {
+        match p {
+            ExprPath::SampleBody(inner) | ExprPath::LetBody(inner) => p = *inner,
+            other => return other,
+        }
+    }
+}
+
+/// Sound algebraic rules commonly needed for statement-level `ExprRewriteAt` synthesis
+/// (e.g., `(g^a)^b === g^(a * b)`, XOR/Mod/Group commutativity/associativity/cancellation).
+const ALGEBRAIC_V2_RULES: &[&str] = &[
+    "rw_gexp_mul",
+    "rw_gexp_add",
+    "rw_gexp_zero",
+    "rw_grp_exp_one",
+    "rw_grp_exp_mul_dist",
+    "rw_grp_exp_neg",
+    "rw_gmul_comm",
+    "rw_gmul_assoc",
+    "rw_gmul_id_right",
+    "rw_grp_mul_id_left",
+    "rw_gmul_inv_right",
+    "rw_grp_mul_inv_self",
+    "rw_grp_inv_inv",
+    "rw_xor_comm",
+    "rw_xor_assoc",
+    "rw_xor_zero_right",
+    "rw_xor_zero_left",
+    "rw_xor_self",
+    "rw_xor_cancel_right",
+    "rw_bv_xor_cancel_left",
+    "rw_add_comm",
+    "rw_add_assoc",
+    "rw_add_zero_right",
+    "rw_mod_add_zero",
+    "rw_mod_sub_self",
+    "rw_mod_sub_cancel",
+    "rw_mod_sub_zero",
+    "rw_mul_comm",
+    "rw_mul_assoc",
+    "rw_mul_one_right",
+    "rw_mod_mul_one",
+    "rw_mod_mul_zero",
+    "rw_mod_mul_zero_left",
+    "rw_mod_dist_left",
+    "rw_mod_dist_right",
+    "rw_pairing_bilin_left",
+    "rw_pairing_bilin_right",
+];
+
+/// Synthesize a sound `Vec<CryptoExprStep>` rewriting `from_expr` to `to_expr` using
+/// `apply_rule_at` (verified by `replay_prhl_steps` at the caller).
+fn find_expr_rewrite_steps(
+    from_expr: &CryptoExpr,
+    to_expr: &CryptoExpr,
+    trace: Option<&proofoven_rewrite::RewriteProofTrace>,
+) -> Option<Vec<CryptoExprStep>> {
+    if from_expr == to_expr {
+        return Some(Vec::new());
+    }
+
+    // 1. Try converting the prover's rewrite trace directly, or with binder path wrappers stripped.
+    if let Some(tr) = trace {
+        if let Some((_lhs, _rhs, ce_steps)) = convert_rewrite_steps_to_prhl(tr) {
+            for stripped in [false, true] {
+                let mut cur = from_expr.clone();
+                let mut out_steps = Vec::with_capacity(ce_steps.len());
+                let mut ok = !ce_steps.is_empty();
+                for st in &ce_steps {
+                    let path = if stripped {
+                        strip_binder_path_prefix(st.path.clone())
+                    } else {
+                        st.path.clone()
+                    };
+                    let Some(rule) = lookup_rule_ref(&st.rule_id) else {
+                        ok = false;
+                        break;
+                    };
+                    match apply_rule_at(rule, st.dir, &path, &cur) {
+                        Some(next) => {
+                            cur = next;
+                            out_steps.push(CryptoExprStep {
+                                rule_id: st.rule_id.clone(),
+                                dir: st.dir,
+                                path,
+                            });
+                        }
+                        None => {
+                            // Try locating any matching sub-path in `cur` for this trace rule.
+                            let mut paths = Vec::new();
+                            collect_expr_paths(&cur, &mut paths, 64);
+                            let mut matched = None;
+                            for p in paths {
+                                if let Some(next) = apply_rule_at(rule, st.dir, &p, &cur) {
+                                    matched = Some((next, p));
+                                    break;
+                                }
+                            }
+                            if let Some((next, p)) = matched {
+                                cur = next;
+                                out_steps.push(CryptoExprStep {
+                                    rule_id: st.rule_id.clone(),
+                                    dir: st.dir,
+                                    path: p,
+                                });
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ok && &cur == to_expr {
+                    return Some(out_steps);
+                }
+            }
+        }
+    }
+
+    // 2. Direct 1-step algebraic rewrite over all sub-paths of `from_expr` (e.g. `(g^a)^b -> g^(a*b)`).
+    let mut paths = Vec::new();
+    collect_expr_paths(from_expr, &mut paths, 64);
+    let mut frontier: Vec<(CryptoExpr, CryptoExprStep)> = Vec::new();
+    for rule_id in ALGEBRAIC_V2_RULES {
+        let Some(rule) = lookup_rule_ref(rule_id) else {
+            continue;
+        };
+        for dir in [RewriteDir::Forward, RewriteDir::Backward] {
+            for p in &paths {
+                if let Some(next) = apply_rule_at(rule, dir, p, from_expr) {
+                    let step = CryptoExprStep {
+                        rule_id: (*rule_id).to_string(),
+                        dir,
+                        path: p.clone(),
+                    };
+                    if &next == to_expr {
+                        return Some(vec![step]);
+                    }
+                    if frontier.len() < 48 && &next != from_expr {
+                        frontier.push((next, step));
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Direct 2-step algebraic rewrite (e.g. `rw_gexp_mul` + `rw_mul_comm`).
+    for (mid, step1) in &frontier {
+        let mut mid_paths = Vec::new();
+        collect_expr_paths(mid, &mut mid_paths, 48);
+        for rule_id in ALGEBRAIC_V2_RULES {
+            let Some(rule) = lookup_rule_ref(rule_id) else {
+                continue;
+            };
+            for dir in [RewriteDir::Forward, RewriteDir::Backward] {
+                for p in &mid_paths {
+                    if let Some(next) = apply_rule_at(rule, dir, p, mid) {
+                        if &next == to_expr {
+                            return Some(vec![
+                                step1.clone(),
+                                CryptoExprStep {
+                                    rule_id: (*rule_id).to_string(),
+                                    dir,
+                                    path: p.clone(),
+                                },
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
 /// Attempt to synthesize a genuine, replayable `Vec<PrhlStep>` equating two concrete
 /// `GameIr`s (`from` -> `to`) using ONLY sound pRHL transformations verified by `replay_prhl_steps`.
 fn find_real_prhl_steps(
@@ -656,7 +889,17 @@ fn find_real_prhl_steps(
         }
     }
 
-    // 3. Greedy AlphaRename + SwapIndependent alignment for matching statement counts.
+    // 2b. Single dead assignment/sample elimination (`from` has 1 extra dead statement).
+    if from.stmts.len() == to.stmts.len() + 1 {
+        for idx in 0..from.stmts.len() {
+            let step = vec![PrhlStep::DeadAssignElim { stmt_idx: idx }];
+            if replay_prhl_steps(from, to, &step, limits).is_ok() {
+                return Some(step);
+            }
+        }
+    }
+
+    // 3. Greedy AlphaRename + SwapIndependent + ExprRewriteAt alignment for matching statement counts.
     if from.stmts.len() == to.stmts.len() {
         let mut cur = from.clone();
         let mut steps = Vec::new();
@@ -702,6 +945,45 @@ fn find_real_prhl_steps(
                         steps.push(st);
                         progressed = true;
                         break;
+                    }
+                }
+                // W1-P2-30: Try sound algebraic `ExprRewriteAt` on `Return`, `Assign`, or `If` cond
+                // (e.g., `(g^a)^b === g^(a * b)`).
+                let expr_pair = match (&cur.stmts[i], &to.stmts[i]) {
+                    (GameStmt::Return { expr: e1 }, GameStmt::Return { expr: e2 }) if e1 != e2 => {
+                        Some((e1, e2))
+                    }
+                    (
+                        GameStmt::Assign { var: v1, expr: e1 },
+                        GameStmt::Assign { var: v2, expr: e2 },
+                    ) if v1 == v2 && e1 != e2 => Some((e1, e2)),
+                    (
+                        GameStmt::If {
+                            cond: c1,
+                            then_stmts: t1,
+                            else_stmts: el1,
+                        },
+                        GameStmt::If {
+                            cond: c2,
+                            then_stmts: t2,
+                            else_stmts: el2,
+                        },
+                    ) if c1 != c2 && t1 == t2 && el1 == el2 => Some((c1, c2)),
+                    _ => None,
+                };
+                if let Some((from_e, to_e)) = expr_pair {
+                    if let Some(ce_steps) = find_expr_rewrite_steps(from_e, to_e, trace) {
+                        let st = PrhlStep::ExprRewriteAt {
+                            stmt_idx: i,
+                            expected_rhs: to_e.clone(),
+                            steps: ce_steps,
+                        };
+                        if let Ok(next) = apply_prhl_step(&cur, &st, limits) {
+                            cur = next;
+                            steps.push(st);
+                            progressed = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -1265,19 +1547,20 @@ pub fn try_emit_certcheck_v2(
 }
 
 /// Lower verified ProofOven `(TypedIr, ProverReport)` theorems into canonical Phase 10
-/// `ProofCertificateV2` certificates when real non-fabricated V2 evidence exists (PRF-17).
-/// Theorems with missing AST games, open admits, or unchecked tactics are omitted rather than
-/// fabricated. Use [`try_emit_certcheck_v2`] to inspect the exact error reason.
-pub fn emit_certcheck_v2(
+/// `ProofCertificateV2` certificates, returning BOTH the emitted certificates and
+/// `(theorem_name, error)` for every theorem whose V2 certificate could not be synthesized
+/// (W1-P2-28: callers must NEVER silently swallow uncertified theorems in multi-theorem files).
+pub fn emit_certcheck_v2_with_errors(
     ir: &TypedIr,
     report: &ProverReport,
     _strict_l3: bool,
-) -> Vec<ProofCertificateV2> {
+) -> (Vec<ProofCertificateV2>, Vec<(String, String)>) {
     let mut ast_games = BTreeMap::new();
     collect_ast_games(&ir.ast.items, &mut ast_games);
     let (ast_reductions, ast_assumptions) = collect_ast_reductions_and_assumptions(&ir.ast.items);
 
     let mut certs = Vec::new();
+    let mut errors = Vec::new();
     let rigor_level = convert_level(ir.level);
     let limits = CheckLimits::default();
     let protocol_name = ir
@@ -1293,7 +1576,7 @@ pub fn emit_certcheck_v2(
         });
 
     for thm in &report.theorems {
-        if let Ok(thm_certs) = try_emit_theorem_v2(
+        match try_emit_theorem_v2(
             ir,
             thm,
             &ast_games,
@@ -1303,11 +1586,25 @@ pub fn emit_certcheck_v2(
             rigor_level,
             &limits,
         ) {
-            certs.extend(thm_certs);
+            Ok(thm_certs) => certs.extend(thm_certs),
+            Err(err) => errors.push((thm.theorem_name.clone(), err)),
         }
     }
 
-    certs
+    (certs, errors)
+}
+
+/// Lower verified ProofOven `(TypedIr, ProverReport)` theorems into canonical Phase 10
+/// `ProofCertificateV2` certificates when real non-fabricated V2 evidence exists (PRF-17).
+/// Theorems with missing AST games, open admits, or unchecked tactics are omitted rather than
+/// fabricated. Use [`try_emit_certcheck_v2`] or [`emit_certcheck_v2_with_errors`] to inspect
+/// the exact error reason.
+pub fn emit_certcheck_v2(
+    ir: &TypedIr,
+    report: &ProverReport,
+    strict_l3: bool,
+) -> Vec<ProofCertificateV2> {
+    emit_certcheck_v2_with_errors(ir, report, strict_l3).0
 }
 
 // ============================================================================

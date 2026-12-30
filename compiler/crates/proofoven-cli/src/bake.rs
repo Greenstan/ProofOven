@@ -57,11 +57,11 @@ use proofoven_certcheck::{
 };
 use proofoven_lean_bridge::certcheck_bridge::parse_rat_bound;
 use proofoven_lean_bridge::{
-    certify_any_v3_with_lean, emit_certcheck_v1, emit_certcheck_v2, emit_lean_certificate,
-    emit_lean_from_cert_v2, synthesize_any_v3_for_theorem, theorem_targets_v3,
-    verify_cert_v2_differential, verify_with_certcheck_and_lean, verify_with_lean,
-    DifferentialCertReport, LeanCertResult, LeanV3CertResult, V3AnyCert, V3AnySynthesisOutcome,
-    E_CERTCHECK_LEAN_DIVERGENCE,
+    certify_any_v3_with_lean, emit_certcheck_v1_with_errors, emit_certcheck_v2_with_errors,
+    emit_lean_certificate, emit_lean_from_cert_v2, synthesize_any_v3_for_theorem,
+    theorem_targets_v3, verify_cert_v2_differential, verify_with_certcheck_and_lean,
+    verify_with_lean, DifferentialCertReport, LeanCertResult, LeanV3CertResult, V3AnyCert,
+    V3AnySynthesisOutcome, E_CERTCHECK_LEAN_DIVERGENCE,
 };
 use proofoven_prover::{
     check_infoflow, lookup_std_notion, prove_ir, synthesize_simulator, CegisResult, HopStatus,
@@ -2831,6 +2831,50 @@ fn certify_prover_report_v3(
         for thm in &prover_report.theorems {
             if !theorem_targets_v3(thm) {
                 all_theorems_v3_certified = false;
+                // W1-P2-28: Never swallow non-V3 theorems in a mixed L3 file; certify them
+                // through V1 and fail closed if synthesis or checking fails.
+                let single_report = ProverReport {
+                    verdict: prover_report.verdict,
+                    theorems: vec![thm.clone()],
+                    diagnostics: Vec::new(),
+                };
+                let (v1_certs, v1_errs) = emit_certcheck_v1_with_errors(ir, &single_report, true);
+                let mut non_v3_ok = v1_errs.is_empty() && !v1_certs.is_empty();
+                let mut non_v3_err = v1_errs
+                    .first()
+                    .map(|(_, e)| e.clone())
+                    .unwrap_or_else(|| "no certificate could be synthesized".to_string());
+                if non_v3_ok {
+                    for cert in &v1_certs {
+                        let res = check_certificate(cert, &CheckLimits::default());
+                        if !res.accepted {
+                            non_v3_ok = false;
+                            non_v3_err = res
+                                .reject_reason
+                                .map(|r| r.to_string())
+                                .unwrap_or_else(|| "V1 certificate rejected".to_string());
+                            break;
+                        }
+                    }
+                }
+                if non_v3_ok {
+                    certificates_verified += 1;
+                } else {
+                    certificates_failed += 1;
+                    v3_failed_theorems.insert(thm.theorem_name.clone());
+                    diagnostics.push(DiagnosticEnvelope::error(
+                        "E_CERT_REJECTED",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        format!(
+                            "Stage 4 certification failed for non-V3 theorem `{}`: {non_v3_err}",
+                            thm.theorem_name
+                        ),
+                    ));
+                    verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                        combine_verdict(v, OvenVerdict::Underbaked)
+                    }));
+                }
                 continue;
             }
             let outcome = synthesize_any_v3_for_theorem(ir, thm);
@@ -3133,6 +3177,13 @@ fn compute_aggregate_cert_v2_blake3(certs: &[ProofCertificateV2]) -> Option<Stri
     }
 }
 
+fn cert_covers_theorem(cert_name: &str, thm_name: &str) -> bool {
+    cert_name == thm_name
+        || cert_name
+            .strip_prefix(thm_name)
+            .is_some_and(|rest| rest.starts_with("__"))
+}
+
 fn certify_prover_report_v2(
     ir: &TypedIr,
     prover_report: &proofoven_prover::ProverReport,
@@ -3158,17 +3209,18 @@ fn certify_prover_report_v2(
     // `--no-lean` skips ONLY live Lean; pure-Rust proofoven-certcheck still runs unless `--no-certify`.
     let certify_rust_only = !opts.no_certify && !certify_both && !certify_lean_only;
 
-    let canonical_certs: Vec<ProofCertificateV2> = if !opts.no_certify
-        && (opts.emit_cert.is_some()
-            || opts.export_lean.is_some()
-            || certify_rust_only
-            || certify_both
-            || certify_lean_only)
-    {
-        emit_certcheck_v2(ir, prover_report, eff_level == Level::L3)
-    } else {
-        Vec::new()
-    };
+    let (canonical_certs, synthesis_errors): (Vec<ProofCertificateV2>, Vec<(String, String)>) =
+        if !opts.no_certify
+            && (opts.emit_cert.is_some()
+                || opts.export_lean.is_some()
+                || certify_rust_only
+                || certify_both
+                || certify_lean_only)
+        {
+            emit_certcheck_v2_with_errors(ir, prover_report, eff_level == Level::L3)
+        } else {
+            (Vec::new(), Vec::new())
+        };
 
     if !opts.no_certify
         && let Some(cert_out) = opts.emit_cert
@@ -3263,17 +3315,63 @@ fn certify_prover_report_v2(
                 }
                 rust_cert_results.push(res);
             }
-            if canonical_certs.is_empty() && !prover_report.theorems.is_empty() {
+            // W1-P2-28 & W1-P2-30: Never swallow uncertified theorems in multi-theorem files;
+            // report V2 synthesis limitations as Underbaked (exit 3) with E_CERT_REJECTED
+            // rather than falsely labeling a valid Stage-3 proof as Burnt.
+            let mut reported_missing: BTreeSet<String> = BTreeSet::new();
+            for (thm_name, err) in &synthesis_errors {
+                all_ok = false;
+                certificates_failed += 1;
+                reported_missing.insert(thm_name.clone());
+                diagnostics.push(DiagnosticEnvelope::error(
+                    "E_CERT_REJECTED",
+                    OvenVerdict::Underbaked,
+                    Span::default(),
+                    format!(
+                        "ProofCertificateV2 (--cert-v2) synthesis failed for theorem `{thm_name}`: {err}"
+                    ),
+                ));
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                    combine_verdict(v, OvenVerdict::Underbaked)
+                }));
+            }
+            for thm in &prover_report.theorems {
+                if !reported_missing.contains(&thm.theorem_name)
+                    && !canonical_certs
+                        .iter()
+                        .any(|c| cert_covers_theorem(&c.theorem_name, &thm.theorem_name))
+                {
+                    all_ok = false;
+                    certificates_failed += 1;
+                    reported_missing.insert(thm.theorem_name.clone());
+                    diagnostics.push(DiagnosticEnvelope::error(
+                        "E_CERT_REJECTED",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        format!(
+                            "ProofCertificateV2 (--cert-v2) synthesis omitted declared L3 theorem `{}`",
+                            thm.theorem_name
+                        ),
+                    ));
+                    verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                        combine_verdict(v, OvenVerdict::Underbaked)
+                    }));
+                }
+            }
+            if canonical_certs.is_empty()
+                && !prover_report.theorems.is_empty()
+                && reported_missing.is_empty()
+            {
                 all_ok = false;
                 certificates_failed = prover_report.theorems.len();
                 diagnostics.push(DiagnosticEnvelope::error(
                     "E_CERT_REJECTED",
-                    OvenVerdict::Burnt,
+                    OvenVerdict::Underbaked,
                     Span::default(),
                     "ProofCertificateV2 (--cert-v2) synthesis failed: zero V2 certificates could be produced for declared L3 theorem(s)".to_string(),
                 ));
-                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
-                    combine_verdict(v, OvenVerdict::Burnt)
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                    combine_verdict(v, OvenVerdict::Underbaked)
                 }));
             }
             let elapsed_us = t0.elapsed().as_micros();
@@ -3285,7 +3383,7 @@ fn certify_prover_report_v2(
                 );
             } else {
                 lean_stage_note = format!(
-                    "ProofCertificateV2 (schema_version = 2, GameIr + pRHL kernel) Rust-Checked REJECTED certificate(s) ({elapsed_us} µs)"
+                    "ProofCertificateV2 (schema_version = 2, GameIr + pRHL kernel) Rust-Checked incomplete/rejected ({elapsed_us} µs)"
                 );
             }
         } else if eff_level == Level::L3
@@ -3351,6 +3449,48 @@ fn certify_prover_report_v2(
                         }
                     }
                 }
+                if bridge_err.is_none() {
+                    let mut reported_missing: BTreeSet<String> = BTreeSet::new();
+                    for (thm_name, err) in &synthesis_errors {
+                        all_accepted = false;
+                        reported_missing.insert(thm_name.clone());
+                        diagnostics.push(DiagnosticEnvelope::error(
+                            "E_CERT_REJECTED",
+                            OvenVerdict::Underbaked,
+                            Span::default(),
+                            format!(
+                                "ProofCertificateV2 (--cert-v2) synthesis failed for theorem `{thm_name}`: {err}"
+                            ),
+                        ));
+                        verdict_impact =
+                            Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                                combine_verdict(v, OvenVerdict::Underbaked)
+                            }));
+                    }
+                    for thm in &prover_report.theorems {
+                        if !reported_missing.contains(&thm.theorem_name)
+                            && !canonical_certs
+                                .iter()
+                                .any(|c| cert_covers_theorem(&c.theorem_name, &thm.theorem_name))
+                        {
+                            all_accepted = false;
+                            reported_missing.insert(thm.theorem_name.clone());
+                            diagnostics.push(DiagnosticEnvelope::error(
+                                "E_CERT_REJECTED",
+                                OvenVerdict::Underbaked,
+                                Span::default(),
+                                format!(
+                                    "ProofCertificateV2 (--cert-v2) synthesis omitted declared L3 theorem `{}`",
+                                    thm.theorem_name
+                                ),
+                            ));
+                            verdict_impact =
+                                Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                                    combine_verdict(v, OvenVerdict::Underbaked)
+                                }));
+                        }
+                    }
+                }
                 certificates_failed = canonical_certs
                     .len()
                     .max(prover_report.theorems.len())
@@ -3382,7 +3522,7 @@ fn certify_prover_report_v2(
                     );
                 } else {
                     lean_stage_note =
-                        "Both proofoven-certcheck V2 and live Lean 4 rejected certificate(s)"
+                        "ProofCertificateV2 (--cert-v2 --certify-both) incomplete or rejected"
                             .to_string();
                 }
             } else {
@@ -3463,6 +3603,51 @@ fn certify_prover_report_v2(
                             all_ok = false;
                             bridge_err = Some(err);
                             break;
+                        }
+                    }
+                }
+
+                if bridge_err.is_none() {
+                    let mut reported_missing: BTreeSet<String> = BTreeSet::new();
+                    for (thm_name, err) in &synthesis_errors {
+                        all_ok = false;
+                        certificates_failed += 1;
+                        reported_missing.insert(thm_name.clone());
+                        diagnostics.push(DiagnosticEnvelope::error(
+                            "E_CERT_REJECTED",
+                            OvenVerdict::Underbaked,
+                            Span::default(),
+                            format!(
+                                "ProofCertificateV2 (--cert-v2) synthesis failed for theorem `{thm_name}`: {err}"
+                            ),
+                        ));
+                        verdict_impact =
+                            Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                                combine_verdict(v, OvenVerdict::Underbaked)
+                            }));
+                    }
+                    for thm in &prover_report.theorems {
+                        if !reported_missing.contains(&thm.theorem_name)
+                            && !canonical_certs
+                                .iter()
+                                .any(|c| cert_covers_theorem(&c.theorem_name, &thm.theorem_name))
+                        {
+                            all_ok = false;
+                            certificates_failed += 1;
+                            reported_missing.insert(thm.theorem_name.clone());
+                            diagnostics.push(DiagnosticEnvelope::error(
+                                "E_CERT_REJECTED",
+                                OvenVerdict::Underbaked,
+                                Span::default(),
+                                format!(
+                                    "ProofCertificateV2 (--cert-v2) synthesis omitted declared L3 theorem `{}`",
+                                    thm.theorem_name
+                                ),
+                            ));
+                            verdict_impact =
+                                Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                                    combine_verdict(v, OvenVerdict::Underbaked)
+                                }));
                         }
                     }
                 }
@@ -3606,13 +3791,12 @@ pub(crate) fn certify_prover_report(
     let certify_rust_only = !opts.no_certify && !certify_both && !certify_lean_only;
 
     // Emit canonical `ProofCertificateV1` structs whenever requested by flags.
-    let canonical_certs: Vec<ProofCertificateV1> = if !opts.no_certify
-        && (opts.emit_cert.is_some() || certify_rust_only || certify_both)
-    {
-        emit_certcheck_v1(ir, prover_report, eff_level == Level::L3)
-    } else {
-        Vec::new()
-    };
+    let (canonical_certs, synthesis_errors): (Vec<ProofCertificateV1>, Vec<(String, String)>) =
+        if !opts.no_certify && (opts.emit_cert.is_some() || certify_rust_only || certify_both) {
+            emit_certcheck_v1_with_errors(ir, prover_report, eff_level == Level::L3)
+        } else {
+            (Vec::new(), Vec::new())
+        };
 
     if !opts.no_certify
         && let Some(cert_out) = opts.emit_cert
@@ -3705,17 +3889,61 @@ pub(crate) fn certify_prover_report(
                 }
                 rust_cert_results.push(res);
             }
-            if canonical_certs.is_empty() && !prover_report.theorems.is_empty() {
+            // W1-P2-28: Never swallow failed/omitted L3 theorem certifications in multi-theorem files.
+            let mut reported_missing: BTreeSet<String> = BTreeSet::new();
+            for (thm_name, err) in &synthesis_errors {
+                all_ok = false;
+                certificates_failed += 1;
+                reported_missing.insert(thm_name.clone());
+                diagnostics.push(DiagnosticEnvelope::error(
+                    "E_CERT_REJECTED",
+                    OvenVerdict::Underbaked,
+                    Span::default(),
+                    format!(
+                        "ProofCertificateV1 synthesis failed for theorem `{thm_name}`: {err}"
+                    ),
+                ));
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                    combine_verdict(v, OvenVerdict::Underbaked)
+                }));
+            }
+            for thm in &prover_report.theorems {
+                if !reported_missing.contains(&thm.theorem_name)
+                    && !canonical_certs
+                        .iter()
+                        .any(|c| cert_covers_theorem(&c.theorem_name, &thm.theorem_name))
+                {
+                    all_ok = false;
+                    certificates_failed += 1;
+                    reported_missing.insert(thm.theorem_name.clone());
+                    diagnostics.push(DiagnosticEnvelope::error(
+                        "E_CERT_REJECTED",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        format!(
+                            "ProofCertificateV1 synthesis omitted declared L3 theorem `{}`",
+                            thm.theorem_name
+                        ),
+                    ));
+                    verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                        combine_verdict(v, OvenVerdict::Underbaked)
+                    }));
+                }
+            }
+            if canonical_certs.is_empty()
+                && !prover_report.theorems.is_empty()
+                && reported_missing.is_empty()
+            {
                 all_ok = false;
                 certificates_failed = prover_report.theorems.len();
                 diagnostics.push(DiagnosticEnvelope::error(
                     "E_CERT_REJECTED",
-                    OvenVerdict::Burnt,
+                    OvenVerdict::Underbaked,
                     Span::default(),
-                    "ProofCertificateV2 (--cert-v2) synthesis failed: zero V2 certificates could be produced for declared L3 theorem(s)".to_string(),
+                    "ProofCertificateV1 synthesis failed: zero certificates could be produced for declared L3 theorem(s)".to_string(),
                 ));
-                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
-                    combine_verdict(v, OvenVerdict::Burnt)
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                    combine_verdict(v, OvenVerdict::Underbaked)
                 }));
             }
             let elapsed_us = t0.elapsed().as_micros();
@@ -3793,6 +4021,48 @@ pub(crate) fn certify_prover_report(
                         }
                     }
                 }
+                if bridge_err.is_none() {
+                    let mut reported_missing: BTreeSet<String> = BTreeSet::new();
+                    for (thm_name, err) in &synthesis_errors {
+                        all_accepted = false;
+                        reported_missing.insert(thm_name.clone());
+                        diagnostics.push(DiagnosticEnvelope::error(
+                            "E_CERT_REJECTED",
+                            OvenVerdict::Underbaked,
+                            Span::default(),
+                            format!(
+                                "ProofCertificateV1 synthesis failed for theorem `{thm_name}`: {err}"
+                            ),
+                        ));
+                        verdict_impact =
+                            Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                                combine_verdict(v, OvenVerdict::Underbaked)
+                            }));
+                    }
+                    for thm in &prover_report.theorems {
+                        if !reported_missing.contains(&thm.theorem_name)
+                            && !canonical_certs
+                                .iter()
+                                .any(|c| cert_covers_theorem(&c.theorem_name, &thm.theorem_name))
+                        {
+                            all_accepted = false;
+                            reported_missing.insert(thm.theorem_name.clone());
+                            diagnostics.push(DiagnosticEnvelope::error(
+                                "E_CERT_REJECTED",
+                                OvenVerdict::Underbaked,
+                                Span::default(),
+                                format!(
+                                    "ProofCertificateV1 synthesis omitted declared L3 theorem `{}`",
+                                    thm.theorem_name
+                                ),
+                            ));
+                            verdict_impact =
+                                Some(verdict_impact.map_or(OvenVerdict::Underbaked, |v| {
+                                    combine_verdict(v, OvenVerdict::Underbaked)
+                                }));
+                        }
+                    }
+                }
                 certificates_failed = canonical_certs
                     .len()
                     .max(prover_report.theorems.len())
@@ -3823,7 +4093,7 @@ pub(crate) fn certify_prover_report(
                     );
                 } else {
                     lean_stage_note =
-                        "Both proofoven-certcheck and live Lean 4 rejected certificate(s)"
+                        "ProofCertificateV1 (--certify-both) incomplete or rejected"
                             .to_string();
                 }
             } else {
@@ -7730,10 +8000,25 @@ fn bind_claim_endpoints_and_hops(
 
 fn check_cert_source_binding(
     certs: &[ProofCertificateV1],
-    ir: &TypedIr,
+    compiled: &proofoven_ir::CompileResult,
     source_path: &Path,
 ) -> Vec<String> {
+    let ir = &compiled.ir;
     let mut mismatches = Vec::new();
+    // W1-P2-29: Reject if `--source` has Stage 1 static errors, Stage 3 prover errors,
+    // open `admit`s in any theorem, or declared theorems omitted from `certs`.
+    for d in compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        mismatches.push(format!(
+            "source `{}` failed static check [{}]: {}",
+            source_path.display(),
+            d.code,
+            d.message
+        ));
+    }
     let prover_report = prove_ir(
         ir,
         &ProverConfig {
@@ -7741,6 +8026,40 @@ fn check_cert_source_binding(
             ..ProverConfig::default()
         },
     );
+    for d in prover_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        mismatches.push(format!(
+            "source `{}` failed prover check [{}]: {}",
+            source_path.display(),
+            d.code,
+            d.message
+        ));
+    }
+    for thm in &prover_report.theorems {
+        if thm.admit_count > 0 {
+            mismatches.push(format!(
+                "source `{}` theorem `{}` contains {} open admit(s)",
+                source_path.display(),
+                thm.theorem_name,
+                thm.admit_count
+            ));
+        }
+    }
+    for thm in &ir.theorem_items {
+        if !certs
+            .iter()
+            .any(|c| cert_covers_theorem(&c.theorem_name, &thm.name))
+        {
+            mismatches.push(format!(
+                "source `{}` declares theorem `{}` which is not covered by certificate(s)",
+                source_path.display(),
+                thm.name
+            ));
+        }
+    }
     let source_games = proofoven_lean_bridge::certcheck_v2_bridge::source_game_ir_map(ir);
     for (idx, cert) in certs.iter().enumerate() {
         // 1) Cryptographic TypedIR BLAKE3 digest binding
@@ -7842,10 +8161,25 @@ fn check_cert_source_binding(
 
 fn check_cert_v2_source_binding(
     certs: &[ProofCertificateV2],
-    ir: &TypedIr,
+    compiled: &proofoven_ir::CompileResult,
     source_path: &Path,
 ) -> Vec<String> {
+    let ir = &compiled.ir;
     let mut mismatches = Vec::new();
+    // W1-P2-29: Reject if `--source` has Stage 1 static errors, Stage 3 prover errors,
+    // open `admit`s in any theorem, or declared theorems omitted from `certs`.
+    for d in compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        mismatches.push(format!(
+            "source `{}` failed static check [{}]: {}",
+            source_path.display(),
+            d.code,
+            d.message
+        ));
+    }
     let prover_report = prove_ir(
         ir,
         &ProverConfig {
@@ -7853,6 +8187,40 @@ fn check_cert_v2_source_binding(
             ..ProverConfig::default()
         },
     );
+    for d in prover_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        mismatches.push(format!(
+            "source `{}` failed prover check [{}]: {}",
+            source_path.display(),
+            d.code,
+            d.message
+        ));
+    }
+    for thm in &prover_report.theorems {
+        if thm.admit_count > 0 {
+            mismatches.push(format!(
+                "source `{}` theorem `{}` contains {} open admit(s)",
+                source_path.display(),
+                thm.theorem_name,
+                thm.admit_count
+            ));
+        }
+    }
+    for thm in &ir.theorem_items {
+        if !certs
+            .iter()
+            .any(|c| cert_covers_theorem(&c.theorem_name, &thm.name))
+        {
+            mismatches.push(format!(
+                "source `{}` declares theorem `{}` which is not covered by certificate(s)",
+                source_path.display(),
+                thm.name
+            ));
+        }
+    }
     let source_games = proofoven_lean_bridge::certcheck_v2_bridge::source_game_ir_map(ir);
     for (idx, cert) in certs.iter().enumerate() {
         // 1) Cryptographic TypedIR BLAKE3 digest binding
@@ -8136,6 +8504,18 @@ fn check_cert_v3_source_binding(
         ));
     }
 
+    // W1-P2-29: Reject if ANY theorem in `--source` contains open `admit`s (even at L0-L2).
+    for thm in &prover_report.theorems {
+        if thm.admit_count > 0 {
+            mismatches.push(format!(
+                "source `{}` theorem `{}` contains {} open admit(s)",
+                src_path.display(),
+                thm.theorem_name,
+                thm.admit_count
+            ));
+        }
+    }
+
     let mut recompiled: Vec<(String, Option<String>, V3AnySynthesisOutcome)> = Vec::new();
     for thm in &prover_report.theorems {
         if theorem_targets_v3(thm) {
@@ -8145,6 +8525,25 @@ fn check_cert_v3_source_binding(
                 .map(|c| c.scheme_name.clone());
             let synth = synthesize_any_v3_for_theorem(ir, thm);
             recompiled.push((thm.theorem_name.clone(), scheme_name, synth));
+        }
+    }
+
+    // W1-P2-29: Reject if `--source` declares theorem(s) not covered by `certs`.
+    for thm in &prover_report.theorems {
+        let thm_scheme = thm
+            .scheme_notion_claim
+            .as_ref()
+            .map(|c| c.scheme_name.as_str());
+        let covered = certs.iter().any(|cert| {
+            cert_covers_theorem(cert.theorem_name(), &thm.theorem_name)
+                || matches!(cert, V3AnyCert::HybridKemDem(h) if thm_scheme == Some(h.scheme_name.as_str()))
+        });
+        if !covered {
+            mismatches.push(format!(
+                "source `{}` declares theorem `{}` which is not covered by certificate(s)",
+                src_path.display(),
+                thm.theorem_name
+            ));
         }
     }
 
@@ -8658,6 +9057,11 @@ fn cmd_verify_cert_v3(
                     "Source   {} (✓ recompiled CoreV3 digest matched)",
                     cfg.bold(&sp.display().to_string())
                 ));
+            } else {
+                lines.push(
+                    "Source   (unbound — pass --source <file.oven> to bind claims to source)"
+                        .to_string(),
+                );
             }
             for (idx, lr) in lean_results.iter().enumerate() {
                 if let Some(ref err) = lr.error {
@@ -8724,6 +9128,11 @@ fn cmd_verify_cert_v3(
                 "Source   {} (✓ recompiled CoreV3 digest matched)",
                 cfg.bold(&sp.display().to_string())
             ));
+        } else {
+            lines.push(
+                "Source   (unbound — pass --source <file.oven> to bind claims to source)"
+                    .to_string(),
+            );
         }
         for (idx, cert) in certs.iter().enumerate() {
             lines.push(format!(
@@ -8982,7 +9391,7 @@ fn cmd_verify_cert_v2(
         let compiled = lower_and_check(ast);
         let ir = &compiled.ir;
         source_typed_ir_blake3 = Some(ir.blake3_digest.clone());
-        let mismatches = check_cert_v2_source_binding(&certs, ir, src_path);
+        let mismatches = check_cert_v2_source_binding(&certs, &compiled, src_path);
         if !mismatches.is_empty() {
             let first_blake3 = compute_cert_v2_blake3(&certs[0]);
             if as_json {
@@ -9129,6 +9538,11 @@ fn cmd_verify_cert_v2(
                     cfg.bold(&sp.display().to_string()),
                     cfg.cyan(short_digest(sb))
                 ));
+            } else {
+                lines.push(
+                    "Source   (unbound — pass --source <file.oven> to bind claims to source)"
+                        .to_string(),
+                );
             }
             for (idx, diff) in reports.iter().enumerate() {
                 lines.push(format!(
@@ -9229,6 +9643,11 @@ fn cmd_verify_cert_v2(
                 cfg.bold(&sp.display().to_string()),
                 cfg.cyan(short_digest(sb))
             ));
+        } else {
+            lines.push(
+                "Source   (unbound — pass --source <file.oven> to bind claims to source)"
+                    .to_string(),
+            );
         }
         for (idx, res) in results.iter().enumerate() {
             if let Some(reason) = &res.reject_reason {
@@ -9423,7 +9842,7 @@ pub fn cmd_verify_cert(
         let compiled = lower_and_check(ast);
         let ir = &compiled.ir;
         source_typed_ir_blake3 = Some(ir.blake3_digest.clone());
-        let mismatches = check_cert_source_binding(&certs, ir, src_path);
+        let mismatches = check_cert_source_binding(&certs, &compiled, src_path);
         if !mismatches.is_empty() {
             let first_blake3 = compute_cert_blake3(&certs[0]);
             if as_json {
@@ -9563,6 +9982,11 @@ pub fn cmd_verify_cert(
                     cfg.bold(&sp.display().to_string()),
                     cfg.cyan(short_digest(sb))
                 ));
+            } else {
+                lines.push(
+                    "Source   (unbound — pass --source <file.oven> to bind claims to source)"
+                        .to_string(),
+                );
             }
             for (idx, diff) in reports.iter().enumerate() {
                 lines.push(format!(
@@ -9656,6 +10080,11 @@ pub fn cmd_verify_cert(
                 cfg.bold(&sp.display().to_string()),
                 cfg.cyan(short_digest(sb))
             ));
+        } else {
+            lines.push(
+                "Source   (unbound — pass --source <file.oven> to bind claims to source)"
+                    .to_string(),
+            );
         }
         for (idx, res) in results.iter().enumerate() {
             if let Some(reason) = &res.reject_reason {

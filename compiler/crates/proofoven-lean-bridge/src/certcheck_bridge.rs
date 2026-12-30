@@ -1184,16 +1184,16 @@ pub fn try_emit_certcheck_v1(
     Ok(certs)
 }
 
-/// Convert ProofOven's `(TypedIr, ProverReport)` into canonical `ProofCertificateV1` structs
-/// verifiable directly by `proofoven_certcheck::check_certificate` AND `emit_lean_from_cert_v1`.
-/// Unproved theorems with empty proofs and non-identical endpoints are NEVER synthesized into
-/// vacuous `G0 == G0` certificates (Spec 14 PRF-01 / PRF-16).
-pub fn emit_certcheck_v1(
+/// Emit canonical `ProofCertificateV1` structs for all theorems in `report`, returning both
+/// the emitted certificates and `(theorem_name, error)` for any theorem whose certificate
+/// could not be synthesized (W1-P2-28: callers must NEVER silently swallow failed theorems).
+pub fn emit_certcheck_v1_with_errors(
     ir: &TypedIr,
     report: &ProverReport,
     strict_l3: bool,
-) -> Vec<ProofCertificateV1> {
+) -> (Vec<ProofCertificateV1>, Vec<(String, String)>) {
     let mut certs = Vec::new();
+    let mut errors = Vec::new();
     let rigor_level = convert_level(ir.level);
     let protocol_name = ir
         .proto_items
@@ -1208,14 +1208,25 @@ pub fn emit_certcheck_v1(
         });
 
     for thm in &report.theorems {
-        if let Ok(thm_certs) =
-            try_emit_theorem_certcheck_v1(ir, thm, &protocol_name, rigor_level, strict_l3)
-        {
-            certs.extend(thm_certs);
+        match try_emit_theorem_certcheck_v1(ir, thm, &protocol_name, rigor_level, strict_l3) {
+            Ok(thm_certs) => certs.extend(thm_certs),
+            Err(err) => errors.push((thm.theorem_name.clone(), err)),
         }
     }
 
-    certs
+    (certs, errors)
+}
+
+/// Convert ProofOven's `(TypedIr, ProverReport)` into canonical `ProofCertificateV1` structs
+/// verifiable directly by `proofoven_certcheck::check_certificate` AND `emit_lean_from_cert_v1`.
+/// Unproved theorems with empty proofs and non-identical endpoints are NEVER synthesized into
+/// vacuous `G0 == G0` certificates (Spec 14 PRF-01 / PRF-16).
+pub fn emit_certcheck_v1(
+    ir: &TypedIr,
+    report: &ProverReport,
+    strict_l3: bool,
+) -> Vec<ProofCertificateV1> {
+    emit_certcheck_v1_with_errors(ir, report, strict_l3).0
 }
 
 // ============================================================================

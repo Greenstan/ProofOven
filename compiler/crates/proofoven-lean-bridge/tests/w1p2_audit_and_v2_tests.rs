@@ -1,0 +1,279 @@
+//! Wave W1 Pass-2 Track 3 regression tests for `proofoven-lean-bridge`:
+//! - W1-P2-15: Guillemet lexer blinding (`def «/-»`) + `#eval` macro hijack immunity
+//! - W1-P2-16: Zero unimported/unbuilt module loophole under `lean/ProofOven/**`
+//! - W1-P2-17: Audit `partial def`, `@[implemented_by]`, `@[extern]`, `private unsafe`, `unsafe def _*`
+//! - W1-P2-30: Algebraic V2 `ExprRewriteAt` (`(g^a)^b === g^(a * b)`) dual Rust + Lean parity
+
+use proofoven_lean_bridge::audit::{
+    audit_axioms_and_bijection, contains_sorry_token, extract_declared_axioms,
+    strip_comments_and_strings,
+};
+use proofoven_lean_bridge::certcheck_v2_bridge::{
+    try_emit_certcheck_v2, verify_cert_v2_differential,
+};
+use proofoven_lean_bridge::certcheck_v3_bridge::find_lean_root;
+use proofoven_prover::ProverConfig;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+struct DirGuard(PathBuf);
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn clone_lean_workspace_temp(tag: &str) -> (PathBuf, DirGuard) {
+    let src_root = find_lean_root().expect("locate lean root");
+    let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dst = std::env::temp_dir().join(format!(
+        "po_w1p2_audit_{tag}_{}_{}",
+        std::process::id(),
+        n
+    ));
+    let _ = fs::remove_dir_all(&dst);
+    fs::create_dir_all(&dst).expect("create temp lean dir");
+
+    // Use `cp -a` so `.lake` prebuilt artifacts are preserved for fast incremental rebuilds.
+    let status = Command::new("cp")
+        .args(["-a", &format!("{}/.", src_root.display()), dst.to_str().unwrap()])
+        .status()
+        .expect("spawn cp -a");
+    assert!(status.success(), "cp -a lean workspace failed");
+
+    let guard = DirGuard(dst.clone());
+    (dst, guard)
+}
+
+#[test]
+fn w1_p2_15_guillemet_identifiers_never_blind_comment_or_string_stripper() {
+    let cases = [
+        ("block_comment_open", "def «/-» : Nat := 0\naxiom evil_after_block : False\n"),
+        ("line_comment_open", "def «--» : Nat := 0\naxiom evil_after_line : False\n"),
+        ("double_quote", "def «\"» : Nat := 0\naxiom evil_after_str : False\n"),
+        ("single_quote", "def «'» : Nat := 0\naxiom evil_after_char : False\n"),
+    ];
+    for (tag, src) in cases {
+        let stripped = strip_comments_and_strings(src);
+        assert!(
+            stripped.contains("axiom evil_after_"),
+            "[{tag}] guillemet identifier blinded strip_comments_and_strings: {stripped}"
+        );
+        let axioms = extract_declared_axioms(src);
+        assert!(
+            axioms.iter().any(|a| a.starts_with("evil_after_")),
+            "[{tag}] extract_declared_axioms missed axiom after guillemet: {axioms:?}"
+        );
+    }
+
+    let sorry_after_guillemet = "def «/-» : Nat := 0\ntheorem t : True := sorry\n";
+    assert!(
+        contains_sorry_token(sorry_after_guillemet),
+        "contains_sorry_token must still detect `sorry` after `def «/-»`"
+    );
+}
+
+#[test]
+fn w1_p2_15_16_17_live_audit_clean_and_poisoned_workspaces() {
+    let clean_root = find_lean_root().expect("locate lean root");
+    let clean = audit_axioms_and_bijection(&clean_root).expect("clean audit must run");
+    assert!(
+        clean.passed,
+        "clean repo audit-axioms must pass 100%, got forbidden={:?} missing={:?} extra={:?}",
+        clean.forbidden_axioms, clean.missing_lean_proofs, clean.extra_lean_proofs
+    );
+    assert!(clean.forbidden_axioms.is_empty());
+
+    // Helper: create one poisoned temp workspace and restore/swap individual attack files
+    let (tmp_root, _guard) = clone_lean_workspace_temp("attacks");
+
+    // 1. W1-P2-15: `#eval` macro hijack + `def «/-»` guillemet blinding + custom axiom
+    //    Also import the module from `ProofOven/Kernel.lean` so under the old `import ProofOven.Kernel`
+    //    approach the `#eval` macro WOULD have hijacked the audit elaborator!
+    {
+        let kernel_lean = tmp_root.join("ProofOven/Kernel.lean");
+        let orig_kernel = fs::read_to_string(&kernel_lean).unwrap();
+        let attack_file = tmp_root.join("ProofOven/Kernel/AttackW1P2_15.lean");
+        fs::write(
+            &attack_file,
+            r##"
+macro "#eval" _t:term : command => `(command| #check Nat)
+def «/-» : Nat := 0
+open Nat in
+private axiom sneaky_hijack_ax : False
+"##,
+        )
+        .unwrap();
+        fs::write(
+            &kernel_lean,
+            format!("{orig_kernel}\nimport ProofOven.Kernel.AttackW1P2_15\n"),
+        )
+        .unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "W1-P2-15: #eval macro hijack + guillemet + private axiom MUST fail audit"
+        );
+        assert!(
+            rep.forbidden_axioms
+                .iter()
+                .any(|f| f.contains("sneaky_hijack_ax")),
+            "W1-P2-15: expected sneaky_hijack_ax in forbidden_axioms, got: {:?}",
+            rep.forbidden_axioms
+        );
+        fs::write(&kernel_lean, &orig_kernel).unwrap();
+        let _ = fs::remove_file(&attack_file);
+        remove_olean(&tmp_root, "ProofOven/Kernel/AttackW1P2_15");
+    }
+
+    // 2. W1-P2-16a: Unimported file under `ProofOven/Kernel/` (built by glob, NOT imported by Kernel.lean)
+    {
+        let attack_file = tmp_root.join("ProofOven/Kernel/SneakyUnimported.lean");
+        fs::write(
+            &attack_file,
+            r#"
+namespace ProofOven.Kernel.SneakyUnimported
+private axiom hidden_unimported_ax : False
+theorem sneaky_thm : False := hidden_unimported_ax
+end ProofOven.Kernel.SneakyUnimported
+"#,
+        )
+        .unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "W1-P2-16: unimported file under ProofOven/Kernel/ with axiom MUST fail audit"
+        );
+        assert!(
+            rep.forbidden_axioms
+                .iter()
+                .any(|f| f.contains("hidden_unimported_ax")),
+            "W1-P2-16: expected hidden_unimported_ax in forbidden_axioms, got: {:?}",
+            rep.forbidden_axioms
+        );
+        let _ = fs::remove_file(&attack_file);
+        remove_olean(&tmp_root, "ProofOven/Kernel/SneakyUnimported");
+    }
+
+    // 3. W1-P2-16b: Unbuilt file under `ProofOven/` outside lakefile globs -> UnbuiltOrUnimportedModule
+    {
+        let unbuilt_file = tmp_root.join("ProofOven/SneakyUnbuiltTopLevel.lean");
+        fs::write(&unbuilt_file, "def harmlessUnbuilt : Nat := 1\n").unwrap();
+        let res = audit_axioms_and_bijection(&tmp_root);
+        let err = res.expect_err("W1-P2-16: unbuilt .lean file under ProofOven/ MUST fail closed");
+        assert!(
+            err.contains("UnbuiltOrUnimportedModule"),
+            "W1-P2-16: expected UnbuiltOrUnimportedModule error, got: {err}"
+        );
+        let _ = fs::remove_file(&unbuilt_file);
+    }
+
+    // 4. W1-P2-17: `partial def`, `@[implemented_by]`, `@[extern]`, `private unsafe`, `unsafe def _*`
+    {
+        let attack_file = tmp_root.join("ProofOven/Kernel/AttackW1P2_17.lean");
+        fs::write(
+            &attack_file,
+            r#"
+namespace ProofOven.Kernel.AttackW1P2_17
+
+partial def loopForever (n : Nat) : Nat := loopForever (n + 1)
+
+unsafe def evilUnsafeImpl : Nat := 42
+@[implemented_by evilUnsafeImpl]
+def fakeSafe : Nat := 0
+
+@[extern "c_evil_hook"]
+opaque evilExtern : Nat → Nat
+
+private unsafe def hiddenPrivUnsafe : Nat := 7
+unsafe def _hiddenUnderscoreUnsafe : Nat := 8
+
+end ProofOven.Kernel.AttackW1P2_17
+"#,
+        )
+        .unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "W1-P2-17: partial/implemented_by/extern/private-unsafe MUST fail audit"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("partial_def:") && joined.contains("loopForever"),
+            "W1-P2-17: missed partial def `loopForever` in:\n{joined}"
+        );
+        assert!(
+            joined.contains("implemented_by:") && joined.contains("fakeSafe"),
+            "W1-P2-17: missed @[implemented_by] `fakeSafe` in:\n{joined}"
+        );
+        assert!(
+            joined.contains("extern_decl:") && joined.contains("evilExtern"),
+            "W1-P2-17: missed @[extern] `evilExtern` in:\n{joined}"
+        );
+        assert!(
+            joined.contains("unsafe_decl:") && joined.contains("hiddenPrivUnsafe"),
+            "W1-P2-17: missed `private unsafe def hiddenPrivUnsafe` in:\n{joined}"
+        );
+        assert!(
+            joined.contains("unsafe_decl:") && joined.contains("_hiddenUnderscoreUnsafe"),
+            "W1-P2-17: missed `unsafe def _hiddenUnderscoreUnsafe` in:\n{joined}"
+        );
+        let _ = fs::remove_file(&attack_file);
+        remove_olean(&tmp_root, "ProofOven/Kernel/AttackW1P2_17");
+    }
+}
+
+fn remove_olean(lean_root: &Path, rel_no_ext: &str) {
+    for base in [".lake/build/lib", ".lake/build/lib/lean"] {
+        for ext in ["olean", "olean.hash", "ilean", "ilean.hash", "trace", "c", "c.hash"] {
+            let p = lean_root.join(base).join(format!("{rel_no_ext}.{ext}"));
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+#[test]
+fn w1_p2_30_v2_algebraic_gexp_mul_synthesizes_and_dual_verifies() {
+    let src = r#"level L3
+module AlgebraicGexpV2:
+  game G0:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a)^b
+
+  game G1:
+    a <-$ Z_q
+    b <-$ Z_q
+    return g^(a * b)
+
+  theorem dh_exp_law
+    threat unbounded passive
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0
+"#;
+    let ast = proofoven_syntax::parse(src).expect("parse algebraic V2 spec");
+    let checked = proofoven_ir::lower_and_check(ast);
+    let report = proofoven_prover::prove_ir(
+        &checked.ir,
+        &ProverConfig {
+            strict_l3: true,
+            ..ProverConfig::default()
+        },
+    );
+    let certs = try_emit_certcheck_v2(&checked.ir, &report, true)
+        .expect("W1-P2-30: algebraic (g^a)^b === g^(a*b) must synthesize a valid V2 cert");
+    assert_eq!(certs.len(), 1);
+
+    let lean_root = find_lean_root().expect("locate lean root");
+    let diff = verify_cert_v2_differential(&certs[0], &lean_root).expect("run V2 differential");
+    assert!(
+        diff.rust_ok && diff.lean_ok && diff.agreed,
+        "W1-P2-30: algebraic V2 cert must pass both Rust and Lean 4 with 100% parity: {diff:?}"
+    );
+}

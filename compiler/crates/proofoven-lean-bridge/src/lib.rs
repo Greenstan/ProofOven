@@ -11,12 +11,13 @@ pub mod emit;
 pub mod runner;
 
 pub use certcheck_bridge::{
-    emit_certcheck_v1, emit_lean_from_cert_v1, verify_with_certcheck_and_lean,
-    DifferentialCertReport, E_CERTCHECK_LEAN_DIVERGENCE,
+    emit_certcheck_v1, emit_certcheck_v1_with_errors, emit_lean_from_cert_v1,
+    verify_with_certcheck_and_lean, DifferentialCertReport, E_CERTCHECK_LEAN_DIVERGENCE,
 };
 pub use certcheck_v2_bridge::{
-    emit_certcheck_v2, emit_lean_from_cert_v2, verify_cert_v2_batch_differential,
-    verify_cert_v2_differential, verify_with_certcheck_v2_and_lean,
+    emit_certcheck_v2, emit_certcheck_v2_with_errors, emit_lean_from_cert_v2,
+    verify_cert_v2_batch_differential, verify_cert_v2_differential,
+    verify_with_certcheck_v2_and_lean,
 };
 pub use certcheck_v3_bridge::{
     certify_v3_with_lean, emit_lean_core_expr, emit_lean_core_prog, find_lean_root,
