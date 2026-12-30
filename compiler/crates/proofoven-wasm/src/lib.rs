@@ -352,8 +352,23 @@ fn run_wasm_stage1_stage2_gate(
 
     let (mut combined_verdict, stage2_has_errors) =
         fold_error_diagnostics(stage1_verdict, &analysis.diagnostics);
-    if is_failing_verdict(analysis.verdict) && analysis.verdict > combined_verdict {
+    // DEEP-AUX-08: `run_l1_falsifier` honestly returns `Underbaked` / `NoClaims` when no
+    // attack witness is found (bounded L1 cannot prove security). Only hard Stage 2 failures
+    // (`Burnt`, `BurntWeak`, `Raw`), `stage2_has_errors`, verified witnesses, or
+    // `W_ATTACK_INCONCLUSIVE` should block Stage 3 from running.
+    let stage2_inconclusive = analysis
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "W_ATTACK_INCONCLUSIVE");
+    if matches!(
+        analysis.verdict,
+        OvenVerdict::Raw | OvenVerdict::Burnt | OvenVerdict::BurntWeak
+    ) && analysis.verdict > combined_verdict
+    {
         combined_verdict = analysis.verdict;
+    }
+    if stage2_inconclusive && OvenVerdict::Underbaked > combined_verdict {
+        combined_verdict = OvenVerdict::Underbaked;
     }
     if analysis.witnesses.iter().any(|w| w.reexecuted_verified)
         && OvenVerdict::Burnt > combined_verdict
@@ -361,7 +376,10 @@ fn run_wasm_stage1_stage2_gate(
         combined_verdict = OvenVerdict::Burnt;
     }
 
-    let failed = stage1_has_errors || stage2_has_errors || is_failing_verdict(combined_verdict);
+    let failed = stage1_has_errors
+        || stage2_has_errors
+        || stage2_inconclusive
+        || is_failing_verdict(combined_verdict);
     let stage2_report = if failed {
         Some(serde_json::json!({
             "attack_witnesses": analysis.witnesses,
@@ -471,10 +489,21 @@ pub fn attack(source: &str) -> String {
     let summary = attack_summary(&analysis);
     let mut all_diags = env_diags_to_wasm(source, &compiled.diagnostics);
     all_diags.extend(env_diags_to_wasm(source, &analysis.diagnostics));
+    let (s1_verdict, has_s1_err) = fold_error_diagnostics(analysis.verdict, &compiled.diagnostics);
+    let has_inconclusive = analysis
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "W_ATTACK_INCONCLUSIVE");
+    let ok = !has_s1_err
+        && !has_inconclusive
+        && !matches!(
+            s1_verdict,
+            OvenVerdict::Raw | OvenVerdict::Burnt | OvenVerdict::BurntWeak
+        );
 
     to_json(&AttackResponse {
-        ok: true,
-        verdict: format!("{:?}", analysis.verdict),
+        ok,
+        verdict: format!("{s1_verdict:?}"),
         summary,
         witnesses: serde_json::to_value(&analysis.witnesses).unwrap_or(serde_json::Value::Array(vec![])),
         horizon: serde_json::to_value(&analysis.horizon).unwrap_or(serde_json::Value::Null),
@@ -510,9 +539,10 @@ pub fn estimate(source: &str, target_bits: f64, quantum: bool) -> String {
     cfg.target_bits = if target_bits > 0.0 { target_bits } else { 128.0 };
     cfg.quantum = quantum;
 
+    let (_, has_s1_err) = fold_error_diagnostics(OvenVerdict::NoClaims, &compiled.diagnostics);
     let estimates = estimate_ir(&compiled.ir, &cfg);
     to_json(&EstimateResponse {
-        ok: true,
+        ok: !has_s1_err,
         estimates: serde_json::to_value(&estimates).unwrap_or(serde_json::Value::Array(vec![])),
         diagnostics: env_diags_to_wasm(source, &compiled.diagnostics),
         error: None,
@@ -554,15 +584,20 @@ pub fn cook_latex(source: &str, style: &str) -> String {
         _ => LatexStyle::Cryptocode,
     };
 
+    let (_, has_s1_err) = fold_error_diagnostics(OvenVerdict::NoClaims, &compiled.diagnostics);
     match export_latex(&compiled.ir, latex_style, false) {
         Ok(bundle) => to_json(&CookLatexResponse {
-            ok: true,
+            ok: !has_s1_err,
             tex: Some(bundle.tex),
             tikz: Some(bundle.tikz),
             bigo_table: Some(bundle.bigo_table),
             bibtex: Some(bundle.bibtex),
             diagnostics: env_diags_to_wasm(source, &compiled.diagnostics),
-            error: None,
+            error: if has_s1_err {
+                Some("Static check failed; LaTeX output may be incomplete".to_string())
+            } else {
+                None
+            },
         }),
         Err(err) => to_json(&CookLatexResponse {
             ok: false,
@@ -1230,6 +1265,7 @@ pub fn trace_equiv(src: &str) -> String {
     };
 
     let compiled = lower_and_check(ast);
+    let (_, has_s1_err) = fold_error_diagnostics(OvenVerdict::NoClaims, &compiled.diagnostics);
     let diagnostics = env_diags_to_wasm(src, &compiled.diagnostics);
     match verify_oven_trace_equiv(&compiled.ir, &EquivBudget::default()) {
         Ok(results) => {
@@ -1252,8 +1288,8 @@ pub fn trace_equiv(src: &str) -> String {
             let all_equivalent = !entries.is_empty()
                 && entries.iter().all(|e| e.status == "equivalent");
             to_json(&TraceEquivResponse {
-                ok: true,
-                all_equivalent,
+                ok: !has_s1_err,
+                all_equivalent: !has_s1_err && all_equivalent,
                 entries,
                 diagnostics,
                 error: None,
@@ -1650,5 +1686,31 @@ proof:
             serde_json::from_str(&bake_and_certify_rust(broken_thm, false)).expect("valid JSON");
         assert_eq!(rust_out["ok"], false);
         assert_eq!(rust_out["certified_rust"], false);
+    }
+
+    #[test]
+    fn rt_wasm_01_non_bake_entrypoints_return_ok_false_on_stage1_errors() {
+        let stage1_err = "@correctness(1.5)\nscheme S is SymEnc:\n  fn enc(k: Bits[128], m: Bits[128]) -> Bits[128]:\n    return m\n";
+        for (name, raw) in [
+            ("attack", attack(stage1_err)),
+            ("estimate", estimate(stage1_err, 128.0, false)),
+            ("cook_latex", cook_latex(stage1_err, "cryptocode")),
+            ("trace_equiv", trace_equiv(stage1_err)),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+            assert_eq!(
+                v["ok"], false,
+                "wasm entrypoint `{name}` must return ok: false on Stage 1 error: {v}"
+            );
+        }
+
+        let inconclusive_src = "level L2\nfn f(a: Int, k: Int) -> Int:\n  return a ^ k\n";
+        let inc: serde_json::Value =
+            serde_json::from_str(&attack(inconclusive_src)).expect("valid JSON");
+        assert_eq!(
+            inc["ok"], false,
+            "wasm `attack` must return ok: false on W_ATTACK_INCONCLUSIVE: {inc}"
+        );
+        assert_eq!(inc["verdict"], "Underbaked");
     }
 }

@@ -1647,12 +1647,47 @@ pub fn cmd_test(
     let mut inconclusive = 0usize;
 
     for path in files {
-        let (display, source, ast) = match parse_file_only(path, cfg) {
-            Ok(x) => x,
-            Err(_) => {
-                file_errors.push(path.display().to_string());
-                failed += 1;
-                continue;
+        // RT-TEST-02: Under `--format json`, never call `parse_file_only` (which prints a
+        // standalone JSON document on stdout before `cmd_test` prints its summary JSON).
+        let (display, source, ast) = if cfg.is_json() {
+            let (disp, src) = match crate::common::read_source_file(path) {
+                Ok(x) => x,
+                Err(msg) => {
+                    file_errors.push(format!("{}: {msg}", path.display()));
+                    static_diags.push(DiagnosticEnvelope::error(
+                        "E_IO_OR_CLI",
+                        OvenVerdict::Raw,
+                        proofoven_syntax::Span::default(),
+                        msg,
+                    ));
+                    failed += 1;
+                    continue;
+                }
+            };
+            match proofoven_syntax::parse(&src) {
+                Ok(a) => (disp, src, a),
+                Err(errs) => {
+                    for pe in errs {
+                        file_errors.push(format!("{disp}: [E_SYN_PARSE] {}", pe.message));
+                        static_diags.push(DiagnosticEnvelope::error(
+                            "E_SYN_PARSE",
+                            OvenVerdict::Raw,
+                            pe.span,
+                            pe.message,
+                        ));
+                    }
+                    failed += 1;
+                    continue;
+                }
+            }
+        } else {
+            match parse_file_only(path, cfg) {
+                Ok(x) => x,
+                Err(_) => {
+                    file_errors.push(path.display().to_string());
+                    failed += 1;
+                    continue;
+                }
             }
         };
         let compiled = proofoven_ir::lower_and_check(ast.clone());
@@ -1815,6 +1850,46 @@ fn eval_block_checking_failures_after_inconclusive(
     use proofoven_eval::eval::ControlFlow;
     let mut first_inconclusive: Option<String> = None;
     for st in stmts {
+        // RT-TEST-01: Recurse into `Stmt::If` branches so an inconclusive assertion inside
+        // a conditional block does not mask a subsequent definite failure (e.g. `assert(1 == 2)`).
+        if let proofoven_syntax::Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } = &st.node
+        {
+            match s.eval_expr_cf(cond) {
+                Ok(val) => {
+                    let branch = match val.as_bool() {
+                        Ok(true) => Some(then_branch.as_slice()),
+                        Ok(false) => else_branch.as_deref(),
+                        Err(msg) => return Err(ControlFlow::Error(msg)),
+                    };
+                    if let Some(b) = branch {
+                        s.push_scope();
+                        let res = eval_block_checking_failures_after_inconclusive(s, b);
+                        s.pop_scope();
+                        match res {
+                            Ok(()) => {}
+                            Err(ControlFlow::Inconclusive(msg)) => {
+                                if first_inconclusive.is_none() {
+                                    first_inconclusive = Some(msg);
+                                }
+                            }
+                            Err(other) => return Err(other),
+                        }
+                    }
+                    continue;
+                }
+                Err(ControlFlow::Inconclusive(msg)) => {
+                    if first_inconclusive.is_none() {
+                        first_inconclusive = Some(msg);
+                    }
+                    continue;
+                }
+                Err(other) => return Err(other),
+            }
+        }
         match s.eval_stmt_cf(&st.node) {
             Ok(_) => {}
             Err(ControlFlow::Inconclusive(msg)) => {

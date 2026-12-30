@@ -615,3 +615,78 @@ detector BadSchema on NotARealLayer:
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rt_est_01_and_02_estimate_folds_all_errors_and_no_estimates_status() {
+    let dir = temp_dir("rt_est_01_02");
+    let burnt_src = dir.join("est_burnt_proof.oven");
+    fs::write(
+        &burnt_src,
+        r#"level L2
+game Real_OTP:
+  k <-$ Bits(128)
+  return m xor k
+game Ideal_OTP:
+  u <-$ Bits(128)
+  return u
+theorem otp_nonzero_bound
+  claim: Real_OTP === Ideal_OTP
+  bound: 2^-128
+proof:
+  Real_OTP ~> Ideal_OTP by egg | loss: 0
+"#,
+    )
+    .unwrap();
+    let out = run_oven_in(&dir, &["--format", "json", "estimate", burnt_src.to_str().unwrap()]);
+    assert_ne!(out.status.code(), Some(0), "estimate must fail on Burnt proof");
+    let j: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    assert_eq!(j["ok"], false, "estimate must not emit ok:true on Burnt proof: {j}");
+    assert_ne!(j["status"], "MeetsTarget", "estimate must not emit MeetsTarget on Burnt proof: {j}");
+
+    let empty_src = dir.join("est_empty.oven");
+    fs::write(
+        &empty_src,
+        r#"level L1
+fn id(x: Int) -> Int:
+  return x
+"#,
+    )
+    .unwrap();
+    let out2 = run_oven_in(&dir, &["--format", "json", "estimate", empty_src.to_str().unwrap()]);
+    let j2: Value = serde_json::from_slice(&out2.stdout).expect("valid json");
+    assert_eq!(j2["status"], "NoEstimates", "empty estimate must emit NoEstimates: {j2}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rt_test_01_and_02_nested_inconclusive_and_single_json_parse_error() {
+    let dir = temp_dir("rt_test_01_02");
+    let nested = dir.join("nested_inc_fail.oven");
+    fs::write(
+        &nested,
+        r#"level L1
+test "nested_inc_then_fail":
+  if true:
+    p = Pr[ (<-$ Bits(1)) == 0 ]
+    assert(p < 0.5)
+    assert(1 == 2)
+"#,
+    )
+    .unwrap();
+    let out = run_oven_in(&dir, &["--format", "json", "test", nested.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1), "definite assert(1==2) after nested inconclusive must exit 1");
+    let j: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    assert_eq!(j["ok"], false);
+    assert!(j["failed"].as_u64().unwrap_or(0) >= 1, "expected failed >= 1: {j}");
+
+    let bad_parse = dir.join("bad_parse.oven");
+    fs::write(&bad_parse, "level L1\nfn broken(:\n").unwrap();
+    let out2 = run_oven_in(&dir, &["--format", "json", "test", bad_parse.to_str().unwrap()]);
+    assert_eq!(out2.status.code(), Some(1));
+    let j2: Value = serde_json::from_slice(&out2.stdout)
+        .expect("oven test --format json MUST emit exactly one JSON document on parse error");
+    assert_eq!(j2["ok"], false);
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -5456,15 +5456,39 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     let mut roundtrip_witnesses: Vec<AttackWitness> = Vec::new();
     let mut roundtrip_diags: Vec<DiagnosticEnvelope> = Vec::new();
     let mut property_seed_notice: Option<String> = None;
+    // RT-BAKE-02: Forward `--seed` (including `os`/`random`) into scheme auto-property checks
+    // as well as inline tests, and report the actual resolved seed in `property_seed_notice`.
     if eff_level >= Level::L1 && !ir.schemes.is_empty() {
         let mut eval_opts = EvalOptions::default();
+        let mut used_os_seed = false;
+        if let Some(s) = opts.seed {
+            let trimmed = s.trim();
+            if trimmed.eq_ignore_ascii_case("os") || trimmed.eq_ignore_ascii_case("random") {
+                eval_opts = eval_opts.with_os_entropy();
+                used_os_seed = true;
+            } else if let Ok(parsed) = crate::common::parse_seed(Some(trimmed)) {
+                eval_opts.seed = parsed;
+            }
+        }
         if manifest_max_steps > 0 {
             eval_opts.max_steps = manifest_max_steps;
         }
-        property_seed_notice = Some(format!(
-            "scheme property checks use deterministic seed 0x{:016x} (pass `--seed os` for real randomness)",
-            eval_opts.seed
-        ));
+        property_seed_notice = Some(if used_os_seed {
+            format!(
+                "scheme property checks use OS entropy seed 0x{:016x} (--seed os)",
+                eval_opts.seed
+            )
+        } else if opts.seed.is_some() {
+            format!(
+                "scheme property checks use deterministic seed 0x{:016x} (--seed)",
+                eval_opts.seed
+            )
+        } else {
+            format!(
+                "scheme property checks use deterministic seed 0x{:016x} (pass `--seed os` for real randomness)",
+                eval_opts.seed
+            )
+        });
         eval_opts.base_dir = file
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -5553,13 +5577,23 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     );
 
     // Case A — Zero security claims in file -> `OvenVerdict::NoClaims` (unless a scheme failed
-    // concrete round-trip correctness, an inline test failed, a broken-primitive/plugin error
-    // fired, or L1 falsification was INCONCLUSIVE).
+    // concrete round-trip correctness, an inline test failed, an unconditional
+    // broken-primitive/plugin/ZK error fired, or L1 falsification was INCONCLUSIVE).
+    // Claim-gated cipher execution witnesses (`BRK-19`/`20`/`21`/`22`/`25`/`BRK-ECB`)
+    // MUST stay in Case A as `W_UNCLAIMED_ATTACK_FOUND` when `claims.claims.is_empty()`!
     let has_stage2_hard_error = has_inline_test_failure
-        || analysis
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error);
+        || analysis.diagnostics.iter().any(|d| {
+            d.severity == Severity::Error
+                && (d.code == "E_BROKEN_PRIMITIVE"
+                    || d.code == "E_LEGACY_PRIMITIVE_WEAK"
+                    || d.code == "E_SCHEME_ROUNDTRIP_FAILED"
+                    || d.code
+                        .strip_prefix("E_")
+                        .is_some_and(|rest| rest.starts_with("ZK_") || rest.starts_with("POLICY_")))
+        })
+        || analysis.witnesses.iter().any(|w| {
+            w.diagnostic.severity == Severity::Error && is_protocol_reduction_or_legacy_witness(w)
+        });
     let has_attack_inconclusive = analysis
         .diagnostics
         .iter()
@@ -5984,6 +6018,15 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
     }
 
+    // Belt-and-suspenders: a file with zero claims and zero proved theorems can NEVER
+    // receive `Baked` or `Proofed`.
+    if claims.claims.is_empty()
+        && prover_report.theorems.is_empty()
+        && matches!(final_verdict, OvenVerdict::Baked | OvenVerdict::Proofed)
+    {
+        final_verdict = OvenVerdict::NoClaims;
+    }
+
     let open_admits: usize = ir
         .theorem_items
         .iter()
@@ -6063,6 +6106,27 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
 
     // R5-VRD-04: Re-check `--strict` blocking security warnings after Stage 4 diagnostics.
     if opts.strict && all_diags.iter().any(is_strict_blocking_security_warning) {
+        final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+    }
+
+    // RT-BAKE-01: In default mode (not just `--strict`), an `E_INFOFLOW_SECRET_LEAK` on any
+    // protocol NOT covered by an accepted `CoreV3Sim` simulation certificate MUST downgrade
+    // `final_verdict` to `Underbaked` (never `Proofed` / `Baked` with `ok: true`).
+    let sim_certified_protocols: BTreeSet<&str> = v3_outcomes
+        .iter()
+        .filter(|item| {
+            item.outcome.rust_accepted && !stage4.v3_failed_theorems.contains(&item.theorem_name)
+        })
+        .filter_map(|item| match item.outcome.certificate.as_ref() {
+            Some(V3AnyCert::Simulation(c)) => Some(c.protocol_name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let has_uncertified_infoflow_leak = infoflow_report.findings.iter().any(|f| {
+        f.code == "E_INFOFLOW_SECRET_LEAK"
+            && !sim_certified_protocols.contains(f.protocol.as_str())
+    });
+    if has_uncertified_infoflow_leak {
         final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
     }
     all_diags = dedup_diagnostics(all_diags);

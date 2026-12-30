@@ -392,8 +392,10 @@ fn phase8_all_six_paired_mutants_killed() {
 
         // Verify mutant-specific static catches in addition to the dynamic kill
         if mutant.ends_with("elgamal_drop_rerand_mutant.oven") {
-            // Bare function mutant (no claims): dynamic test kills it; static heuristics never burn (Spec 16 D5).
-            assert_eq!(bake_json["verdict"], "NoClaims");
+            // R5-VRD-03: inline `test` blocks now execute during `oven bake` so a failing inline
+            // test fails closed as `Raw` (never silently `NoClaims` rc=0), while static heuristics
+            // in `oven attack` still never falsely burn (Spec 16 D5).
+            assert_eq!(bake_json["verdict"], "Raw");
             assert_ne!(attack_out.status.code(), Some(5));
         } else if mutant.ends_with("aes_ctr_nonce_reuse_mutant.oven") {
             let diags = bake_json["diagnostics"].as_array().expect("diagnostics");

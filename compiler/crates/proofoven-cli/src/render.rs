@@ -578,10 +578,14 @@ pub fn render_diagnostics(
             Severity::Warning => ("warning", (245, 194, 66)),
             Severity::Note => ("note", (125, 211, 252)),
         };
+        let sev_badge = match d.severity {
+            Severity::Error => format!("({sev_label} · {})", d.verdict_impact.label()),
+            Severity::Warning | Severity::Note => format!("({sev_label})"),
+        };
         out.push(format!(
             "{} {} {}",
             cfg.bold_rgb(&format!("[{}]", d.code), accent.0, accent.1, accent.2),
-            cfg.dim(&format!("({sev_label} · {})", d.verdict_impact.label())),
+            cfg.dim(&sev_badge),
             d.message
         ));
         if let Some(hop) = &d.failing_hop {

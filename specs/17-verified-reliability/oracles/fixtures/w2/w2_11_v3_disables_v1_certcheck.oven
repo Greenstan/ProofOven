@@ -61,7 +61,7 @@ module DirectV1Broken(secparam lambda = 128):
 
   reduction Red_EG(ch) for DDH(G):
     (pk, c1, z) = ch
-    c2 = m * z
+    c2 = m
     return (pk, c1, c2)
 
   theorem direct_thm

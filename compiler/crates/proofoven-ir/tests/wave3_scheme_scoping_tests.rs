@@ -223,7 +223,7 @@ impl MyTrait for Int:
         .find(|d| d.code == "W_IMPL_IGNORED")
         .unwrap_or_else(|| panic!("expected W_IMPL_IGNORED, got: {:?}", res.diagnostics));
     assert_eq!(impl_warn.severity, Severity::Warning);
-    assert_eq!(impl_warn.verdict_impact, OvenVerdict::Proofed);
+    assert_eq!(impl_warn.verdict_impact, OvenVerdict::NoClaims);
 
     assert!(
         res.ir.alglatq_items.is_empty(),
@@ -295,7 +295,7 @@ test "shadowed Caesar":
             )
         });
     assert_eq!(shadow_warn.severity, Severity::Warning);
-    assert_eq!(shadow_warn.verdict_impact, OvenVerdict::Proofed);
+    assert_eq!(shadow_warn.verdict_impact, OvenVerdict::NoClaims);
 
     assert!(
         !res.diagnostics

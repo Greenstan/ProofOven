@@ -1095,23 +1095,38 @@ pub fn cmd_estimate(
         })
         .map(|d| d.verdict_impact)
         .max_by_key(|v| verdict_rank(*v));
-    let estimator_error_verdict = all_diags
+    // RT-EST-01: Fold ALL `Severity::Error` diagnostics from `all_diags` (not just 5 hardcoded
+    // codes) AND `prover_report.verdict` via worst-wins `verdict_rank` so a `Burnt` proof
+    // can never return `ok: true` / `status: "MeetsTarget"`.
+    let error_verdict = all_diags
         .iter()
-        .filter(|d| {
-            d.severity == proofoven_ir::Severity::Error
-                && matches!(
-                    d.code.as_str(),
-                    "E_REFINE_PARAM_MISMATCH"
-                        | "E_NAME_UNDEFINED"
-                        | "E_PROVER_UNKNOWN_ASSUMPTION"
-                        | "E_PROVER_UNKNOWN_ASSUMPTION_ARG"
-                        | "E_PROVER_UNKNOWN_NOTION"
-                )
+        .filter(|d| d.severity == proofoven_ir::Severity::Error)
+        .map(|d| {
+            if matches!(
+                d.verdict_impact,
+                OvenVerdict::Raw
+                    | OvenVerdict::Underbaked
+                    | OvenVerdict::BurntWeak
+                    | OvenVerdict::Burnt
+            ) {
+                d.verdict_impact
+            } else {
+                OvenVerdict::Raw
+            }
         })
-        .map(|d| d.verdict_impact)
         .chain(stage1_error_verdict)
+        .chain(
+            matches!(
+                prover_report.verdict,
+                OvenVerdict::Raw
+                    | OvenVerdict::Underbaked
+                    | OvenVerdict::BurntWeak
+                    | OvenVerdict::Burnt
+            )
+            .then_some(prover_report.verdict),
+        )
         .max_by_key(|v| verdict_rank(*v));
-    let verdict = match (estimator_error_verdict, any_weak) {
+    let mut verdict = match (error_verdict, any_weak) {
         (Some(v), true) => {
             if verdict_rank(OvenVerdict::BurntWeak) > verdict_rank(v) {
                 OvenVerdict::BurntWeak
@@ -1123,8 +1138,22 @@ pub fn cmd_estimate(
         (None, true) => OvenVerdict::BurntWeak,
         (None, false) => OvenVerdict::Baked,
     };
+    // RT-EST-02: Never report `status: "MeetsTarget"` when there are zero estimates.
+    if estimates.is_empty() && verdict == OvenVerdict::Baked {
+        verdict = OvenVerdict::NoClaims;
+    }
     let (est_status, est_problem, est_badge, est_border) =
         estimate_outcome(verdict, &conditional_on, cfg);
+    let est_status_json = if verdict == OvenVerdict::NoClaims {
+        serde_json::Value::String("NoEstimates".to_string())
+    } else {
+        serde_json::to_value(est_status).unwrap_or(serde_json::Value::Null)
+    };
+    let (est_badge, est_border) = if verdict == OvenVerdict::NoClaims {
+        (cfg.dim("○ NO ESTIMATES"), (148, 163, 184))
+    } else {
+        (est_badge, est_border)
+    };
     let exit_code = if matches!(
         verdict,
         OvenVerdict::Raw
@@ -1187,7 +1216,7 @@ pub fn cmd_estimate(
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": exit_code == 0,
-            "status": est_status,
+            "status": est_status_json,
             // Deprecated: problem verdict only (`null` when target met); use `status`.
             "verdict": est_problem,
             "exit_code": exit_code,

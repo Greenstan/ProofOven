@@ -2308,6 +2308,16 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         recommended_fix: "Add a `theorem`, `lemma`, `protocol` with security clauses, `zk_tx` contract, or typed `scheme Name: <Notion>:` declaration, or run `oven attack` for claimless cryptanalysis",
     },
     DiagnosticSpec {
+        code: "W_ESTIMATE_CONDITIONAL",
+        severity: Severity::Warning,
+        verdict_hint: "",
+        category: DiagnosticCategory::WarningsAndGuardrails,
+        emitter_crate: "proofoven-cli",
+        status: DiagnosticStatus::Active,
+        meaning: "`oven estimate` produced a bit-security estimate that is conditional on unverified proof steps, missing certificates, or unresolved assumptions",
+        recommended_fix: "Complete and certify the theorem (for example with `oven bake --certify-both`) so the concrete security bound is unconditional",
+    },
+    DiagnosticSpec {
         code: "W_UNCLAIMED_ATTACK_FOUND",
         severity: Severity::Warning,
         verdict_hint: "",

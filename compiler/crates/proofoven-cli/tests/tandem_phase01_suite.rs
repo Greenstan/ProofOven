@@ -54,12 +54,23 @@ fn tandem_all_19_oven_files_compile_and_format_idempotently() {
         let out = run_oven(&["compile", rel, "--format", "json"]);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "oven compile failed on {rel}:\nstdout: {stdout}\nstderr: {stderr}"
-        );
         let json: serde_json::Value =
             serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("invalid JSON for {rel}: {e}\n{stdout}"));
+        if *rel == "tests/phase01/large_cases/lc02_psi_suite.oven" {
+            // R2-CMP-06: lc02_psi_suite.oven carries an intentional Stage 1 Severity::Error
+            // (E_ADEQ_PROTOCOL_IDENTITY_MISMATCH), so `oven compile` must fail closed.
+            assert!(
+                !out.status.success(),
+                "expected oven compile to fail closed on {rel} (R2-CMP-06):\nstdout: {stdout}\nstderr: {stderr}"
+            );
+            assert_eq!(json["ok"], false, "expected ok=false for {rel}: {stdout}");
+        } else {
+            assert!(
+                out.status.success(),
+                "oven compile failed on {rel}:\nstdout: {stdout}\nstderr: {stderr}"
+            );
+            assert_eq!(json["ok"], true, "expected ok=true for {rel}: {stdout}");
+        }
         assert!(
             json["blake3_digest"].as_str().is_some_and(|s| s.len() == 64),
             "missing blake3_digest for {rel}"
@@ -279,10 +290,20 @@ fn tandem_cross_tool_benchmark_oven_workloads_roast_and_bake() {
         "--format",
         "plain",
     ]);
+    let bake_w4_out = String::from_utf8_lossy(&bake_w4.stdout);
+    // R2-UX-02: w4_protocols.oven declares `protocol PSI_CA` with threat:/assuming headers
+    // and 0 theorems, so `oven bake` must honestly report UNDERBAKED (exit 3), never PROOFED.
     assert_eq!(
         bake_w4.status.code(),
-        Some(0),
-        "expected W4 protocols to bake cleanly (exit 0):\n{}",
-        String::from_utf8_lossy(&bake_w4.stdout)
+        Some(3),
+        "expected W4 0-theorem protocol to be UNDERBAKED (exit 3):\n{bake_w4_out}"
+    );
+    assert!(
+        bake_w4_out.contains("UNDERBAKED"),
+        "expected UNDERBAKED in W4 bake output:\n{bake_w4_out}"
+    );
+    assert!(
+        !bake_w4_out.contains("◌ PROOFED"),
+        "did not expect PROOFED badge in W4 bake output:\n{bake_w4_out}"
     );
 }

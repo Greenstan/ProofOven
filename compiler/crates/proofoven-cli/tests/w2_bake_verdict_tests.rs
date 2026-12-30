@@ -379,8 +379,8 @@ zk_tx UniqueLinear(out: Field)
 
 #[test]
 fn r3_brg_08_and_10_and_aud_cli_1_mixed_v3_v1_certcheck_cert_v2_and_export_lean_all() {
-    // 1. Mixed V3 + valid V1 file (`w2_11`): V1 certcheck MUST still run on `direct_thm`
-    // (evidenced by non-empty `rust_certs` in JSON output rather than skipping V1).
+    // 1. Mixed V3 + broken V1 file (`w2_11`): `direct_thm` MUST fail closed (`Burnt`, rc=5)
+    // and never be masked by the passing V3 theorem.
     let fix = w2_fixture("w2_11_v3_disables_v1_certcheck.oven");
     let out_j = run_oven(&[
         "bake",
@@ -389,12 +389,31 @@ fn r3_brg_08_and_10_and_aud_cli_1_mixed_v3_v1_certcheck_cert_v2_and_export_lean_
         "--format",
         "json",
     ]);
+    assert_eq!(out_j.status.code(), Some(5));
     let j = parse_json(&out_j);
+    assert_eq!(j["verdict"], "Burnt", "broken V1 alongside V3 must burn: {j}");
+
+    // 1b. Mixed V3 + valid V1 file: V1 certcheck MUST still run on `direct_thm`
+    // (evidenced by non-empty `rust_certs` in JSON output rather than skipping V1).
+    let valid_dir = make_temp_dir("mixed_v3_v1_valid");
+    let _valid_guard = DirGuard(valid_dir.clone());
+    let w2_11_src = fs::read_to_string(&fix).unwrap();
+    let valid_mixed_src = w2_11_src.replace("c2 = m\n", "c2 = m * z\n");
+    let valid_mixed = valid_dir.join("mixed_v3_v1_valid.oven");
+    fs::write(&valid_mixed, valid_mixed_src).unwrap();
+    let out_v = run_oven(&[
+        "bake",
+        "--no-lean",
+        valid_mixed.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    let jv = parse_json(&out_v);
     assert!(
-        j["rust_certs"]
+        jv["rust_certs"]
             .as_array()
             .is_some_and(|certs| !certs.is_empty()),
-        "mixed V3+V1 file must run V1 certcheck on non-V3 theorem (non-empty rust_certs): {j}"
+        "mixed V3+V1 file must run V1 certcheck on non-V3 theorem (non-empty rust_certs): {jv}"
     );
 
     // 2. Mixed V3 + uncertifiable V1 theorem MUST fail closed (never `[◌ PROOFED]` or rc=0).
@@ -815,5 +834,95 @@ fn bad_xor(a: Bits(128), k: Bits(128)) -> Bits(128):
             .as_array()
             .is_some_and(|r| !r.is_empty()),
         "Mode-B SARIF must have non-empty results when rc=5: {bsj}"
+    );
+}
+
+#[test]
+fn rt_bake_01_uncertified_infoflow_leak_blocks_default_bake() {
+    let dir = make_temp_dir("rt_bake_01_infoflow");
+    let _guard = DirGuard(dir.clone());
+    let src = dir.join("leaky_plus_v3.oven");
+    fs::write(
+        &src,
+        r#"level L3
+import std.notions.IND_CPA
+import std.assump.DDH
+
+protocol LeakyProto:
+  parties: Alice, Bob
+  Alice:
+    sk <-$ Bits(128)
+  Alice -> Bob: sk
+
+module ElGamalDemo(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  scheme MyElGamal is PKE:
+    keygen() -> (G.Elem, G.Scalar):
+      sk <-$ G.Scalar
+      return (G.g ^ sk, sk)
+    encrypt(pk: G.Elem, m: G.Elem) -> (G.Elem, G.Elem):
+      r <-$ G.Scalar
+      return (G.g ^ r, m * pk ^ r)
+    decrypt(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:
+      (c1, c2) = c
+      return c2 * (c1 ^ sk)^-1
+  reduction R(A) for DDH(G):
+    distinguish(X, Y, Z):
+      (m0, m1) <- A.choose(X)
+      b <-$ Bool
+      b2 <- A.guess((Y, (if b then m1 else m0) * Z))
+      return b2 == b
+  theorem elgamal_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: MyElGamal is IND_CPA
+    bound: Adv(DDH(G))
+  proof:
+    by reduce DDH(G) using R
+  refine elgamal_cpa:
+    target: classical 128 bits
+    params: G = P256
+"#,
+    )
+    .unwrap();
+    let out = run_oven(&["bake", "--no-lean", "--format", "json", src.to_str().unwrap()]);
+    let j = parse_json(&out);
+    assert_eq!(j["ok"], false, "default bake must reject uncertified E_INFOFLOW_SECRET_LEAK: {j}");
+    assert_eq!(j["verdict"], "Underbaked", "expected Underbaked, got: {j}");
+    assert_eq!(out.status.code(), Some(3));
+}
+
+#[test]
+fn rt_bake_02_forwards_seed_to_scheme_auto_properties() {
+    let dir = make_temp_dir("rt_bake_02_seed");
+    let _guard = DirGuard(dir.clone());
+    let src = dir.join("scheme_seed.oven");
+    fs::write(
+        &src,
+        r#"level L1
+scheme ToyXor is SymEnc:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(pt: Bits(128), k: Bits(128)) -> Bits(128):
+    return pt xor k
+  fn decrypt(ct: Bits(128), k: Bits(128)) -> Bits(128):
+    return ct xor k
+"#,
+    )
+    .unwrap();
+    let out = run_oven(&[
+        "bake",
+        "--seed",
+        "0x1234567890abcdef",
+        "--format",
+        "json",
+        src.to_str().unwrap(),
+    ]);
+    let j = parse_json(&out);
+    let notice = j["property_seed_notice"].as_str().unwrap_or("");
+    assert!(
+        notice.contains("0x1234567890abcdef"),
+        "expected forwarded seed 0x1234567890abcdef in property_seed_notice, got: {notice}"
     );
 }

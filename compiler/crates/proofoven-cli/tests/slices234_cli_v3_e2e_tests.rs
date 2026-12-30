@@ -437,7 +437,8 @@ fn slices234_bake_plain_output_no_lean_keeps_rust_check_and_no_certify_downgrade
         assert_eq!(nl_j["v3_semantic_certified"], true, "[{}]", spec.file);
         assert!(nl_j["lean_cert"].is_null(), "[{}] --no-lean must not invoke Lean", spec.file);
 
-        // `--no-certify` skips Stage 4 entirely and must downgrade to `◌ PROOFED` / uncertified.
+        // S17-A-06: `--no-certify` skips Stage 4 entirely; V3-deferred hops cannot be certified
+        // as `◌ PROOFED` without V3 certification and must downgrade to `Underbaked`.
         let no_cert_out = run_oven(&[
             "bake",
             fixture.to_str().unwrap(),
@@ -447,8 +448,8 @@ fn slices234_bake_plain_output_no_lean_keeps_rust_check_and_no_certify_downgrade
         ]);
         let nc_j = parse_json(&no_cert_out);
         assert_eq!(
-            nc_j["verdict"], "Proofed",
-            "[{}] --no-certify must downgrade to Proofed, got: {nc_j}",
+            nc_j["verdict"], "Underbaked",
+            "[{}] --no-certify must downgrade V3-deferred theorem to Underbaked (S17-A-06), got: {nc_j}",
             spec.file
         );
         assert_eq!(nc_j["v3_semantic_certified"], false, "[{}]", spec.file);
@@ -456,7 +457,13 @@ fn slices234_bake_plain_output_no_lean_keeps_rust_check_and_no_certify_downgrade
         assert!(
             nc_j["uncertified_reason"]
                 .as_str()
-                .is_some_and(|r| r.contains("--no-certify")),
+                .is_some_and(|r| r.contains("--no-certify"))
+                || nc_j["diagnostics"].as_array().is_some_and(|ds| {
+                    ds.iter().any(|d| {
+                        d["code"] == "E_PROVER_UNCHECKED_TACTIC"
+                            && d["message"].as_str().is_some_and(|m| m.contains("--no-certify"))
+                    })
+                }),
             "[{}] expected --no-certify reason: {nc_j}",
             spec.file
         );
