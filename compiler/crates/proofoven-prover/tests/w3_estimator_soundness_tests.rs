@@ -1,0 +1,1024 @@
+//! Wave W3 Stage 3 Track C comprehensive estimator & prover soundness regression tests.
+
+use std::collections::BTreeSet;
+
+use proofoven_ir::{lower_and_check, OvenVerdict};
+use proofoven_prover::estimator::{
+    estimate_gnfs, estimate_mlwe_core_svp_log2_q, estimate_sis_core_svp,
+    estimate_theorem_with_issues, estimate_theorem_with_issues_forked, ResolvedAssumptionArg,
+};
+use proofoven_prover::{
+    parse_bound_str, prove_ir, AdvKey, BoundExpr, ProverConfig, ProverReport, RefineProfile,
+    SecurityMetric, SymCoeff,
+};
+
+fn compile_and_prove(src: &str, cfg: &ProverConfig) -> ProverReport {
+    let ast = proofoven_syntax::parse(src)
+        .unwrap_or_else(|errs| panic!("parse failed: {errs:?}\nsource:\n{src}"));
+    let compiled = lower_and_check(ast);
+    prove_ir(&compiled.ir, cfg)
+}
+
+fn find_thm<'a>(rep: &'a ProverReport, name: &str) -> &'a proofoven_prover::TheoremProofReport {
+    rep.theorems
+        .iter()
+        .find(|t| t.theorem_name == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "theorem '{name}' not found; available: {:?}",
+                rep.theorems
+                    .iter()
+                    .map(|t| &t.theorem_name)
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+#[test]
+fn aud_est_1_union_bound_four_128_bit_terms_is_126() {
+    let b = parse_bound_str("Adv(PRF(AES128)) + Adv(PRP(AES128)) + Adv(DDH(P256)) + Adv(RSA(3072))");
+    let mut prof = RefineProfile::default();
+    prof.target_bits = Some(128.0);
+    let (est, issues) = estimate_theorem_with_issues("ub4", &b, &prof, &ProverConfig::default(), false);
+    assert!(issues.is_empty(), "unexpected issues: {issues:?}");
+    assert_eq!(est.overall_provable_bits, 126.0, "{est:?}");
+    assert!(!est.meets_target, "126.0 b must not meet 128.0 b target");
+
+    // Single term stays unchanged (128.0 b).
+    let b1 = parse_bound_str("Adv(PRF(AES128))");
+    let (e1, _) = estimate_theorem_with_issues("ub1", &b1, &prof, &ProverConfig::default(), false);
+    assert_eq!(e1.overall_provable_bits, 128.0);
+    assert!(e1.meets_target);
+}
+
+#[test]
+fn aud_est_2_no_upward_rounding_for_1_03_factor() {
+    let b = parse_bound_str("1.03 * Adv(PRF(AES128))");
+    let mut prof = RefineProfile::default();
+    prof.target_bits = Some(128.0);
+    let (est, issues) = estimate_theorem_with_issues("tight", &b, &prof, &ProverConfig::default(), false);
+    assert!(issues.is_empty(), "unexpected issues: {issues:?}");
+    assert_eq!(est.overall_provable_bits, 127.9, "must floor 127.957 -> 127.9, not round to 128.0");
+    assert!(!est.meets_target, "127.957 b must not satisfy 128.0 b target");
+    assert!(!est.components[0].meets_target);
+
+    let src = r#"
+level L2
+import std.assump.PRF
+import std.crypto.AES128
+
+theorem near_128_fails
+  assuming PRF(AES128)
+  claim: Real_N ~= Ideal_N
+  bound: 1.03 * Adv(PRF(AES128))
+proof:
+  Real_N ~> Ideal_N by reduce PRF(AES128) using Red_N | loss: 1.03 * Adv(PRF(AES128))
+"#;
+    let rep = compile_and_prove(src, &ProverConfig::default());
+    let thm = find_thm(&rep, "near_128_fails");
+    assert!(
+        thm.diagnostics
+            .iter()
+            .any(|d| d.code == "E_COMPLEX_BELOW_TARGET" || d.code == "E_COMPLEX_TIGHTNESS_COLLAPSE"),
+        "expected below-target / tightness diagnostic: {:?}",
+        thm.diagnostics
+    );
+    assert_eq!(thm.verdict, OvenVerdict::BurntWeak);
+}
+
+#[test]
+fn aud_est_3_override_argument_matching_is_exact() {
+    // DDH(P256) override must NOT apply to DDH(P384).
+    let mut prof = RefineProfile::default();
+    prof.target_bits = Some(128.0);
+    prof.estimators
+        .insert("DDH(P256)".to_string(), "PollardRho(P-256)".to_string());
+    let (est384, issues384) = estimate_theorem_with_issues(
+        "p384",
+        &parse_bound_str("Adv(DDH(P384))"),
+        &prof,
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(issues384.is_empty(), "{issues384:?}");
+    assert_eq!(est384.overall_provable_bits, 192.0);
+    assert_eq!(est384.components[0].estimator, "PollardRho/GGM(P-384)");
+
+    // DDH(P384) override must NOT apply to bare DDH.
+    let mut prof2 = RefineProfile::default();
+    prof2.estimators
+        .insert("DDH(P384)".to_string(), "PollardRho(P-384)".to_string());
+    let (est_bare, issues_bare) = estimate_theorem_with_issues(
+        "bare_ddh",
+        &parse_bound_str("Adv(DDH)"),
+        &prof2,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est_bare.overall_provable_bits, 0.0);
+    assert!(
+        issues_bare.iter().any(|i| i.code == "E_REFINE_PARAM_MISMATCH"),
+        "expected missing-param error on bare DDH: {issues_bare:?}"
+    );
+}
+
+#[test]
+fn aud_est_4_5_6_7_9_lambda_query_validation_and_module_scoping() {
+    // AUD-EST-4: refine lambda=128 contradicting declared secparam lambda=40 clamps to 40 and errors.
+    let src_mismatch = r#"
+level L2
+module LamConflict(secparam lambda = 40):
+  theorem bad_lam
+    claim: Real_L ~= Ideal_L
+    bound: q_H / 2^lambda
+  proof:
+    Real_L ~> Ideal_L by stat_tvd | loss: q_H / 2^lambda
+
+refine bad_lam:
+  profile: lambda = 128, q_H = 2^10
+"#;
+    let rep = compile_and_prove(src_mismatch, &ProverConfig::default());
+    let thm = find_thm(&rep, "bad_lam");
+    let est = thm.complexity.as_ref().unwrap();
+    assert_eq!(est.overall_provable_bits, 30.0, "must clamp lambda to 40: {est:?}");
+    assert!(
+        thm.diagnostics
+            .iter()
+            .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+        "expected E_REFINE_PARAM_MISMATCH: {:?}",
+        thm.diagnostics
+    );
+
+    // AUD-EST-5: negative / fractional query counts and contradictory case-only duplicates.
+    let src_queries = r#"
+level L2
+theorem bad_queries
+  claim: Real_Q ~= Ideal_Q
+  bound: q_V / 2^256
+proof:
+  Real_Q ~> Ideal_Q by stat_tvd | loss: q_V / 2^256
+
+refine bad_queries:
+  profile: q_V = -16, Q_V = 2^40
+"#;
+    let rep_q = compile_and_prove(src_queries, &ProverConfig::default());
+    let tq = find_thm(&rep_q, "bad_queries");
+    assert!(
+        tq.diagnostics
+            .iter()
+            .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+        "expected invalid query count error: {:?}",
+        tq.diagnostics
+    );
+
+    // AUD-EST-6: secparam lambda = 20 + 20 evaluates to 40.0; undeclared lambda errors with 0.0 b.
+    let src_arith_lam = r#"
+level L2
+secparam lambda = 20 + 20
+theorem arith_lam
+  claim: Real_A ~= Ideal_A
+  bound: q_H / 2^lambda
+proof:
+  Real_A ~> Ideal_A by stat_tvd | loss: q_H / 2^lambda
+
+refine arith_lam:
+  profile: q_H = 2^8
+"#;
+    let rep_a = compile_and_prove(src_arith_lam, &ProverConfig::default());
+    let ta = find_thm(&rep_a, "arith_lam");
+    assert_eq!(ta.complexity.as_ref().unwrap().overall_provable_bits, 32.0);
+
+    let mut prof_no_lam = RefineProfile::default();
+    prof_no_lam.target_bits = Some(128.0);
+    prof_no_lam.q_h = Some(16.0);
+    let (est_no_lam, issues_no_lam) = estimate_theorem_with_issues(
+        "no_lam",
+        &parse_bound_str("q_H / 2^lambda"),
+        &prof_no_lam,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est_no_lam.overall_provable_bits, 0.0);
+    assert!(!est_no_lam.meets_target);
+    assert!(issues_no_lam.iter().any(|i| i.code == "E_NAME_UNDEFINED"));
+
+    // AUD-EST-7: module A (lambda = 128) must NOT leak into module B (lambda = 40).
+    let src_mod = r#"
+level L2
+module ModA(secparam lambda = 128):
+  theorem thm_a
+    claim: Real_A ~= Ideal_A
+    bound: q_H / 2^lambda
+  proof:
+    Real_A ~> Ideal_A by stat_tvd | loss: q_H / 2^lambda
+
+module ModB(secparam lambda = 40):
+  theorem thm_b
+    claim: Real_B ~= Ideal_B
+    bound: q_H / 2^lambda
+  proof:
+    Real_B ~> Ideal_B by stat_tvd | loss: q_H / 2^lambda
+
+refine thm_a:
+  profile: q_H = 2^0
+
+refine thm_b:
+  profile: q_H = 2^0
+"#;
+    let rep_m = compile_and_prove(src_mod, &ProverConfig::default());
+    assert_eq!(
+        find_thm(&rep_m, "thm_a")
+            .complexity
+            .as_ref()
+            .unwrap()
+            .overall_provable_bits,
+        128.0
+    );
+    assert_eq!(
+        find_thm(&rep_m, "thm_b")
+            .complexity
+            .as_ref()
+            .unwrap()
+            .overall_provable_bits,
+        40.0
+    );
+
+    // AUD-EST-9: `q` and `q_H` are separate.
+    let mut prof_sep = RefineProfile::default();
+    prof_sep.lambda = Some(256.0);
+    prof_sep.q = Some(16.0);
+    let (est_sep, issues_sep) = estimate_theorem_with_issues(
+        "sep_qh",
+        &parse_bound_str("q_H / 2^lambda"),
+        &prof_sep,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est_sep.overall_provable_bits, 0.0);
+    assert!(issues_sep.iter().any(|i| i.code == "E_NAME_UNDEFINED"));
+
+    let mut prof_sep2 = RefineProfile::default();
+    prof_sep2.lambda = Some(256.0);
+    prof_sep2.q_h = Some(16.0);
+    let (est_sep2, issues_sep2) = estimate_theorem_with_issues(
+        "sep_q",
+        &parse_bound_str("q / 2^lambda"),
+        &prof_sep2,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est_sep2.overall_provable_bits, 0.0);
+    assert!(issues_sep2.iter().any(|i| i.code == "E_NAME_UNDEFINED"));
+}
+
+#[test]
+fn aud_est_01_04_and_deep_lat_07_statistical_terms() {
+    // AUD-EST-01: recursive descent catches UNBOUND_GHOST_VAR inside product.
+    let mut prof = RefineProfile::default();
+    prof.q_h = Some(16.0);
+    prof.delta = Some(4.0);
+    let (est_ghost, issues_ghost) = estimate_theorem_with_issues(
+        "ghost",
+        &parse_bound_str("(q_H^2 * delta * UNBOUND_GHOST_VAR) / 2^256"),
+        &prof,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(est_ghost.overall_provable_bits, 0.0);
+    assert!(
+        issues_ghost
+            .iter()
+            .any(|i| i.code == "E_NAME_UNDEFINED" && i.message.contains("UNBOUND_GHOST_VAR")),
+        "{issues_ghost:?}"
+    );
+
+    // AUD-EST-04: stub RO output width `Bits(256)` does NOT supply `lambda`.
+    let src_ro = r#"
+level L2
+stub H: Bytes -> Bits(256) as RandomOracle
+theorem ro_no_lambda
+  claim: Real_RO ~= Ideal_RO
+  bound: q_H / 2^lambda
+proof:
+  Real_RO ~> Ideal_RO by stat_tvd | loss: q_H / 2^lambda
+
+refine ro_no_lambda:
+  profile: q_H = 16
+"#;
+    let rep_ro = compile_and_prove(src_ro, &ProverConfig::default());
+    let tro = find_thm(&rep_ro, "ro_no_lambda");
+    assert_eq!(tro.complexity.as_ref().unwrap().overall_provable_bits, 0.0);
+    assert!(tro.diagnostics.iter().any(|d| d.code == "E_NAME_UNDEFINED"));
+
+    // DEEP-LAT-07: q_H / 2^256 at q_H = 2^128 -> 0.0 b quantum.
+    let mut p_lin = RefineProfile::default();
+    p_lin.explicit_params.insert("q_H".to_string(), "2^128".to_string());
+    p_lin.q_h = Some(2.0_f64.powi(128));
+    let (e_lin, _) = estimate_theorem_with_issues(
+        "lin_128",
+        &parse_bound_str("q_H / 2^256"),
+        &p_lin,
+        &ProverConfig {
+            quantum: true,
+            ..ProverConfig::default()
+        },
+        false,
+    );
+    assert_eq!(e_lin.overall_provable_bits, 0.0);
+    assert_eq!(e_lin.components[0].estimator, "GroverBound");
+
+    // DEEP-LAT-07: q_H^2 / 2^256 at q_H = 2^86 -> 0.0 b quantum.
+    let mut p_col = RefineProfile::default();
+    p_col.explicit_params.insert("q_H".to_string(), "2^86".to_string());
+    p_col.q_h = Some(2.0_f64.powi(86));
+    let (e_col, _) = estimate_theorem_with_issues(
+        "col_86",
+        &parse_bound_str("q_H^2 / 2^256"),
+        &p_col,
+        &ProverConfig {
+            quantum: true,
+            ..ProverConfig::default()
+        },
+        false,
+    );
+    assert_eq!(e_col.overall_provable_bits, 0.0);
+    assert_eq!(e_col.components[0].estimator, "BirthdayBound");
+
+    // DEEP-LAT-07: q_H^3 / 2^256 accepted as QromBound.
+    let mut p_cub = RefineProfile::default();
+    p_cub.explicit_params.insert("q_H".to_string(), "2^20".to_string());
+    p_cub.q_h = Some(2.0_f64.powi(20));
+    let (e_cub, issues_cub) = estimate_theorem_with_issues(
+        "cub_20",
+        &parse_bound_str("q_H^3 / 2^256"),
+        &p_cub,
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(issues_cub.is_empty(), "{issues_cub:?}");
+    assert_eq!(e_cub.components[0].estimator, "QromBound");
+    assert_eq!(e_cub.components[0].direct_classical_bits, 196.0);
+    assert_eq!(e_cub.components[0].direct_quantum_bits, Some(128.0));
+
+    // Huge q_H = 2^2000 stays finite in log2 space and yields 0.0 b.
+    let mut p_huge = RefineProfile::default();
+    p_huge.explicit_params.insert("q_H".to_string(), "2^2000".to_string());
+    p_huge.q_h = Some(f64::MAX);
+    let (e_huge, issues_huge) = estimate_theorem_with_issues(
+        "huge_qh",
+        &parse_bound_str("q_H / 2^256"),
+        &p_huge,
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(issues_huge.is_empty(), "{issues_huge:?}");
+    assert_eq!(e_huge.overall_provable_bits, 0.0);
+}
+
+#[test]
+fn aud_est_02_07_08_10_13_and_deep_lat_13_s17_a_10() {
+    // DEEP-LAT-13 + O4: GNFS NIST SP 800-57 Rev 5 calibration anchors.
+    let check_gnfs = |bits: f64, expected: f64, tol: f64| {
+        let (c, q) = estimate_gnfs(bits);
+        assert!(
+            (c - expected).abs() <= tol,
+            "GNFS({bits}) = {c:.2}, expected {expected:.2} +/- {tol}"
+        );
+        assert_eq!(q, 0.0);
+    };
+    check_gnfs(512.0, 57.2, 0.2);
+    check_gnfs(1024.0, 80.0, 0.01);
+    check_gnfs(2048.0, 112.0, 0.01);
+    let (gnfs_2900, _) = estimate_gnfs(2900.0);
+    assert!(gnfs_2900 < 128.0 && (gnfs_2900 - 125.6).abs() <= 0.3, "GNFS(2900)={gnfs_2900}");
+    check_gnfs(3072.0, 128.0, 0.01);
+    check_gnfs(4096.0, 145.7, 0.3);
+    check_gnfs(7680.0, 192.0, 0.01);
+    check_gnfs(15360.0, 256.0, 0.01);
+    assert_eq!(estimate_gnfs(f64::NAN), (0.0, 0.0));
+    assert_eq!(estimate_gnfs(16.0), (0.0, 0.0));
+
+    // AUD-EST-13: params: N = 2900 sets rsa_bits -> < 128.0 b.
+    let src_rsa_n = r#"
+level L2
+import std.assump.RSA
+theorem rsa_2900
+  assuming RSA
+  claim: Real_R ~= Ideal_R
+  bound: Adv(RSA)
+proof:
+  Real_R ~> Ideal_R by reduce RSA using Red_R | loss: Adv(RSA)
+
+refine rsa_2900:
+  params: N = 2900
+"#;
+    let rep_rsa = compile_and_prove(src_rsa_n, &ProverConfig::default());
+    let tr = find_thm(&rep_rsa, "rsa_2900");
+    assert!(tr.complexity.as_ref().unwrap().overall_provable_bits < 128.0);
+    assert_eq!(tr.verdict, OvenVerdict::BurntWeak);
+
+    // DEEP-LAT-13: beta_sis = -5 -> (0.0, 0.0, 0).
+    assert_eq!(estimate_sis_core_svp(256, 6, 8_380_417, -5.0), (0.0, 0.0, 0));
+
+    // AUD-EST-02: bare numeric DDH(2048) rejected as ambiguous.
+    let (e_amb, i_amb) = estimate_theorem_with_issues(
+        "ddh_2048",
+        &parse_bound_str("Adv(DDH(2048))"),
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_amb.overall_provable_bits, 0.0);
+    assert!(i_amb.iter().any(|i| i.code == "E_REFINE_PARAM_MISMATCH"));
+
+    // Z_p^* DDH broken (Burnt), DLOG uses GNFS.
+    let (e_zp_ddh, i_zp_ddh) = estimate_theorem_with_issues(
+        "ddh_zp",
+        &parse_bound_str("Adv(DDH(ZpStar(p=2048)))"),
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_zp_ddh.overall_provable_bits, 0.0);
+    assert_eq!(e_zp_ddh.components[0].estimator, "Broken(DDH-in-Zp*)");
+    assert!(i_zp_ddh.iter().any(|i| i.verdict == OvenVerdict::Burnt));
+
+    let (e_zp_dl, i_zp_dl) = estimate_theorem_with_issues(
+        "dl_zp",
+        &parse_bound_str("Adv(DLOG(ZpStar(p=2048)))"),
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(i_zp_dl.is_empty(), "{i_zp_dl:?}");
+    assert_eq!(e_zp_dl.overall_provable_bits, 112.0);
+    assert!(e_zp_dl.components[0].estimator.starts_with("GNFS-Zp*"));
+
+    // Symmetric pairing breaks DDH.
+    let mut prof_sym_pair = RefineProfile::default();
+    prof_sym_pair.algebra_is_symmetric_pairing = true;
+    let (e_sp, i_sp) = estimate_theorem_with_issues(
+        "ddh_sym_pair",
+        &parse_bound_str("Adv(DDH(G))"),
+        &prof_sym_pair,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_sp.overall_provable_bits, 0.0);
+    assert_eq!(e_sp.components[0].estimator, "Broken(DDH-in-SymmetricPairing)");
+    assert!(i_sp.iter().any(|i| i.verdict == OvenVerdict::Burnt));
+
+    // Pairing assumption on non-pairing-friendly curve (P256) fails Burnt; BLS12-381 succeeds.
+    let (e_bdh_p256, i_bdh_p256) = estimate_theorem_with_issues(
+        "bdh_p256",
+        &parse_bound_str("Adv(BDH(P256))"),
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_bdh_p256.overall_provable_bits, 0.0);
+    assert_eq!(e_bdh_p256.components[0].estimator, "Inapplicable(non-pairing-curve)");
+    assert!(i_bdh_p256.iter().any(|i| i.verdict == OvenVerdict::Burnt));
+
+    let (e_bdh_bls, i_bdh_bls) = estimate_theorem_with_issues(
+        "bdh_bls",
+        &parse_bound_str("Adv(BDH(BLS12-381))"),
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(i_bdh_bls.is_empty(), "{i_bdh_bls:?}");
+    assert!(e_bdh_bls.overall_provable_bits > 120.0);
+
+    // AUD-EST-07/13: unrecognized group fails closed, never 128.0 b PollardRho/GGM.
+    let mut prof_bad_g = RefineProfile::default();
+    prof_bad_g.group_param = Some("Curve.Fake999".to_string());
+    let (e_bg, i_bg) = estimate_theorem_with_issues(
+        "bad_g",
+        &parse_bound_str("Adv(DDH(G))"),
+        &prof_bad_g,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_bg.overall_provable_bits, 0.0);
+    assert_eq!(e_bg.components[0].estimator, "UnrecognizedGroup");
+    assert!(i_bg.iter().any(|i| i.code == "E_REFINE_PARAM_MISMATCH"));
+
+    // S17-A-10: GGH broken, LowOrder quantum-broken.
+    let (e_ggh, i_ggh) = estimate_theorem_with_issues(
+        "ggh_broken",
+        &parse_bound_str("Adv(GGH)"),
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_ggh.overall_provable_bits, 0.0);
+    assert_eq!(e_ggh.components[0].estimator, "Broken(ggh)");
+    assert!(i_ggh.iter().any(|i| i.verdict == OvenVerdict::Burnt));
+
+    let src_lo = r#"
+level L2
+theorem low_order_q
+  assuming LowOrder
+  threat malicious (QPT)
+  claim: Real_LO ~= Ideal_LO
+  bound: Adv(LowOrder)
+proof:
+  Real_LO ~> Ideal_LO by reduce LowOrder using Red_LO | loss: Adv(LowOrder)
+"#;
+    let rep_lo = compile_and_prove(src_lo, &ProverConfig::default());
+    let tlo = find_thm(&rep_lo, "low_order_q");
+    assert_eq!(tlo.verdict, OvenVerdict::Burnt);
+    assert!(
+        tlo.diagnostics
+            .iter()
+            .any(|d| d.code == "E_ADEQ_QUANTUM_BROKEN_ASSUMP")
+    );
+
+    // AUD-EST-08: notion-aware hash/MAC estimates + AUD-CA-2 hash_out_bits cap.
+    for (expr, exp_c, exp_q) in [
+        ("Adv(CRHF(HMAC_SHA256))", 128.0, 85.3),
+        ("Adv(CRHF(SHA256))", 128.0, 85.3),
+        ("Adv(CRHF(BLAKE3))", 128.0, 85.3),
+        ("Adv(PRF(SHA256))", 256.0, 128.0),
+        ("Adv(OWF(BLAKE3))", 256.0, 128.0),
+    ] {
+        let (e, iss) = estimate_theorem_with_issues(
+            expr,
+            &parse_bound_str(expr),
+            &RefineProfile::default(),
+            &ProverConfig::default(),
+            false,
+        );
+        assert!(iss.is_empty(), "{expr}: {iss:?}");
+        assert_eq!(e.components[0].direct_classical_bits, exp_c, "{expr}: {e:?}");
+        assert_eq!(e.components[0].direct_quantum_bits, Some(exp_q), "{expr}: {e:?}");
+    }
+
+    let mut prof_crhf_cap = RefineProfile::default();
+    prof_crhf_cap.scheme_hash_out_bits = Some(64.0);
+    let (e_cap, _) = estimate_theorem_with_issues(
+        "crhf_cap",
+        &parse_bound_str("Adv(CRHF(SHA256))"),
+        &prof_crhf_cap,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_cap.components[0].direct_classical_bits, 32.0);
+    assert_eq!(e_cap.components[0].direct_quantum_bits, Some(21.3));
+
+    // AUD-EST-10: UnknownTerm/AsymptoticNegligible still trigger E_COMPLEX_BELOW_TARGET.
+    let src_negl = r#"
+level L2
+theorem negl_below_target
+  claim: Real_Neg ~= Ideal_Neg
+  bound: negl(lambda)
+proof:
+  Real_Neg ~> Ideal_Neg by stat_tvd | loss: negl(lambda)
+"#;
+    let rep_neg = compile_and_prove(src_negl, &ProverConfig::default());
+    let tn = find_thm(&rep_neg, "negl_below_target");
+    assert!(
+        tn.diagnostics
+            .iter()
+            .any(|d| d.code == "E_COMPLEX_BELOW_TARGET"),
+        "AUD-EST-10: negl(lambda) must not skip E_COMPLEX_BELOW_TARGET: {:?}",
+        tn.diagnostics
+    );
+}
+
+#[test]
+fn aud_est_05_06_07_11_deep_lat_01_02_03_05_06_and_r5_est_02_04() {
+    // AUD-EST-05: MLWE(768) + partial params: n = 64 overrides preset.
+    let src_partial = r#"
+level L2
+theorem mlwe_override_n
+  assuming MLWE(768)
+  claim: Real_M1 ~= Ideal_M1
+  bound: Adv(MLWE(768))
+proof:
+  Real_M1 ~> Ideal_M1 by reduce MLWE(768) using Red_M1 | loss: Adv(MLWE(768))
+
+theorem mlwe_override_eta
+  assuming MLWE(768)
+  claim: Real_M2 ~= Ideal_M2
+  bound: Adv(MLWE(768))
+proof:
+  Real_M2 ~> Ideal_M2 by reduce MLWE(768) using Red_M2 | loss: Adv(MLWE(768))
+
+refine mlwe_override_n:
+  params: n = 64
+
+refine mlwe_override_eta:
+  params: eta = 10000
+"#;
+    let rep_p = compile_and_prove(src_partial, &ProverConfig::default());
+    let m1 = find_thm(&rep_p, "mlwe_override_n");
+    assert!(
+        m1.complexity.as_ref().unwrap().overall_provable_bits < 100.0,
+        "partial n=64 must override MLWE(768): {:?}",
+        m1.complexity
+    );
+    let m2 = find_thm(&rep_p, "mlwe_override_eta");
+    assert_eq!(m2.complexity.as_ref().unwrap().overall_provable_bits, 0.0);
+    assert!(m2.diagnostics.iter().any(|d| d.code == "E_REFINE_PARAM_MISMATCH"));
+
+    // AUD-EST-06: LWE with only sigma (missing n, q) must fail closed.
+    let mut prof_lwe_inc = RefineProfile::default();
+    prof_lwe_inc.param_sigma = Some(2.0);
+    let (e_inc, i_inc) = estimate_theorem_with_issues(
+        "lwe_inc",
+        &parse_bound_str("Adv(LWE)"),
+        &prof_lwe_inc,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_inc.overall_provable_bits, 0.0);
+    assert!(i_inc.iter().any(|i| i.code == "E_REFINE_PARAM_MISMATCH"));
+
+    // AUD-EST-07: LWE honors explicit m and secret_sigma.
+    let mut prof_lwe_a = RefineProfile::default();
+    prof_lwe_a.param_n = Some(512);
+    prof_lwe_a.param_q_log2 = Some(3329.0_f64.log2());
+    prof_lwe_a.param_sigma = Some(2.0);
+    prof_lwe_a.param_m = Some(512);
+    prof_lwe_a.param_secret_sigma = Some(2.0);
+
+    let mut prof_lwe_b = prof_lwe_a.clone();
+    prof_lwe_b.param_secret_sigma = Some(1.0);
+    let (ea, ia) = estimate_theorem_with_issues(
+        "lwe_a",
+        &parse_bound_str("Adv(LWE)"),
+        &prof_lwe_a,
+        &ProverConfig::default(),
+        false,
+    );
+    let (eb, ib) = estimate_theorem_with_issues(
+        "lwe_b",
+        &parse_bound_str("Adv(LWE)"),
+        &prof_lwe_b,
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(ia.is_empty() && ib.is_empty(), "{ia:?} {ib:?}");
+    assert!(
+        (ea.overall_provable_bits - eb.overall_provable_bits).abs() > 0.1,
+        "secret_sigma must affect LWE Core-SVP: {} vs {}",
+        ea.overall_provable_bits,
+        eb.overall_provable_bits
+    );
+
+    // AUD-EST-11: named params MLWE(q=3329, k=1, n=256, eta=2) via ResolvedAssumptionArg::named_params
+    // (and inline k=v args when present in the assumption string).
+    let mut prof_named = RefineProfile::default();
+    let mut named_params = std::collections::BTreeMap::new();
+    named_params.insert("q".to_string(), "3329".to_string());
+    named_params.insert("k".to_string(), "1".to_string());
+    named_params.insert("n".to_string(), "256".to_string());
+    named_params.insert("eta".to_string(), "2".to_string());
+    prof_named.resolved_assumptions.insert(
+        "MLWE".to_string(),
+        ResolvedAssumptionArg {
+            family_id: "mlwe".to_string(),
+            resolved: true,
+            meta: proofoven_ir::assumptions::lookup_assumption_meta("MLWE"),
+            named_params,
+            ..ResolvedAssumptionArg::default()
+        },
+    );
+    let (e_named, i_named) = estimate_theorem_with_issues(
+        "mlwe_named",
+        &parse_bound_str("Adv(MLWE)"),
+        &prof_named,
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(i_named.is_empty(), "{i_named:?}");
+    assert!(e_named.components[0].estimator.contains("n=256,k=1,q=3329"));
+    assert!(e_named.overall_provable_bits < 100.0);
+
+    // DEEP-LAT-01: q = 2^40 + 3329 and q = 2^100 never truncate to q=3329 or overflow.
+    let src_big_q = r#"
+level L2
+theorem mlwe_q40
+  assuming MLWE
+  claim: Real_Q40 ~= Ideal_Q40
+  bound: Adv(MLWE)
+proof:
+  Real_Q40 ~> Ideal_Q40 by reduce MLWE using Red_Q40 | loss: Adv(MLWE)
+
+theorem mlwe_q100
+  assuming MLWE
+  claim: Real_Q100 ~= Ideal_Q100
+  bound: Adv(MLWE)
+proof:
+  Real_Q100 ~> Ideal_Q100 by reduce MLWE using Red_Q100 | loss: Adv(MLWE)
+
+refine mlwe_q40:
+  params: n=256, k=3, q=2^40 + 3329, eta=2
+
+refine mlwe_q100:
+  params: n=256, k=3, q=2^100, eta=2
+"#;
+    let rep_bq = compile_and_prove(src_big_q, &ProverConfig::default());
+    let lbl40 = &find_thm(&rep_bq, "mlwe_q40").complexity.as_ref().unwrap().components[0].estimator;
+    assert!(
+        (lbl40.contains("q=2^40.0") || lbl40.contains("q=1099511631105"))
+            && !lbl40.contains("q=3329"),
+        "unexpected q40 label: {lbl40}"
+    );
+    let mut prof_q40_lit = RefineProfile::default();
+    prof_q40_lit.param_n = Some(256);
+    prof_q40_lit.param_k = Some(3);
+    prof_q40_lit.param_q = Some(1_099_511_631_105);
+    prof_q40_lit.param_q_log2 = Some(1_099_511_631_105.0_f64.log2());
+    prof_q40_lit.param_eta = Some(2.0);
+    let (e_q40_lit, _) = estimate_theorem_with_issues(
+        "mlwe_q40_lit",
+        &parse_bound_str("Adv(MLWE)"),
+        &prof_q40_lit,
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(
+        e_q40_lit.components[0]
+            .estimator
+            .contains("q=1099511631105"),
+        "unexpected literal q40 label: {}",
+        e_q40_lit.components[0].estimator
+    );
+    let lbl100 = &find_thm(&rep_bq, "mlwe_q100").complexity.as_ref().unwrap().components[0].estimator;
+    assert!(lbl100.contains("q=2^100.0"), "unexpected q100 label: {lbl100}");
+
+    // DEEP-LAT-02: eta = 0.0001 and sigma = 0.0001 fail closed to 0.0 b.
+    let mut prof_eta_tiny = RefineProfile::default();
+    prof_eta_tiny.param_n = Some(256);
+    prof_eta_tiny.param_k = Some(3);
+    prof_eta_tiny.param_q_log2 = Some(3329.0_f64.log2());
+    prof_eta_tiny.param_eta = Some(0.0001);
+    let (e_et, i_et) = estimate_theorem_with_issues(
+        "eta_tiny",
+        &parse_bound_str("Adv(MLWE)"),
+        &prof_eta_tiny,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_et.overall_provable_bits, 0.0);
+    assert!(i_et.iter().any(|i| i.code == "E_REFINE_PARAM_MISMATCH"));
+
+    let mut prof_sig_tiny = RefineProfile::default();
+    prof_sig_tiny.param_n = Some(512);
+    prof_sig_tiny.param_q_log2 = Some(3329.0_f64.log2());
+    prof_sig_tiny.param_sigma = Some(0.0001);
+    let (e_st, _) = estimate_theorem_with_issues(
+        "sig_tiny",
+        &parse_bound_str("Adv(LWE)"),
+        &prof_sig_tiny,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_st.overall_provable_bits, 0.0);
+
+    // DEEP-LAT-03: override cannot raise unknown (`CustomSym` / `BrokenToy`), broken (`GGH`),
+    // or invalid-param `MLWE(eta=10000)`.
+    let src_ovr = r#"
+level L2
+assumption BrokenToy:
+  game Real:
+    x <-$ Bits(128)
+    return x
+  game Ideal:
+    x <-$ Bits(128)
+    return x
+
+theorem bypass_custom
+  assuming BrokenToy
+  claim: Real_BT ~= Ideal_BT
+  bound: Adv(BrokenToy)
+proof:
+  Real_BT ~> Ideal_BT by reduce BrokenToy using Red_BT | loss: Adv(BrokenToy)
+
+theorem bypass_invalid_mlwe
+  assuming MLWE
+  claim: Real_IM ~= Ideal_IM
+  bound: Adv(MLWE)
+proof:
+  Real_IM ~> Ideal_IM by reduce MLWE using Red_IM | loss: Adv(MLWE)
+
+refine bypass_custom:
+  estimators:
+    BrokenToy = Grover(4096)
+
+refine bypass_invalid_mlwe:
+  params: n=256, k=3, q=3329, eta=10000
+  estimators:
+    MLWE = ML-KEM-768
+"#;
+    let rep_ov = compile_and_prove(src_ovr, &ProverConfig::default());
+    let t_bt = find_thm(&rep_ov, "bypass_custom");
+    assert_eq!(t_bt.complexity.as_ref().unwrap().overall_provable_bits, 0.0);
+    assert!(t_bt.diagnostics.iter().any(|d| d.code == "E_REFINE_PARAM_MISMATCH"));
+    let t_im = find_thm(&rep_ov, "bypass_invalid_mlwe");
+    assert_eq!(t_im.complexity.as_ref().unwrap().overall_provable_bits, 0.0);
+    assert!(t_im.diagnostics.iter().any(|d| d.code == "E_REFINE_PARAM_MISMATCH"));
+
+    // DEEP-LAT-05: negative bound term fails closed as Burnt with 0.0 b.
+    let mut neg_b = BoundExpr::default();
+    let neg_coeff = SymCoeff::constant_int(-1);
+    neg_b
+        .adv_terms
+        .insert(AdvKey::linear("PRF(AES128)"), neg_coeff);
+    let (e_neg, i_neg) = estimate_theorem_with_issues(
+        "neg",
+        &neg_b,
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_neg.overall_provable_bits, 0.0);
+    assert!(!e_neg.meets_target);
+    assert!(i_neg.iter().any(|i| i.verdict == OvenVerdict::Burnt));
+
+    // DEEP-LAT-06: universal keyspace cap applies to GroupDlog too (DDH(P256) with 16-bit key).
+    let mut prof_cap = RefineProfile::default();
+    prof_cap.scheme_key_bits = Some(16.0);
+    let (e_cap, _) = estimate_theorem_with_issues(
+        "weak_pke_ddh",
+        &parse_bound_str("Adv(DDH(P256))"),
+        &prof_cap,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_cap.overall_provable_bits, 16.0);
+
+    // R5-EST-02: MwWorkfactor is threaded into MLWE Core-SVP estimator.
+    let (br_c, br_q, _) =
+        estimate_mlwe_core_svp_log2_q(256, 3, 3329.0_f64.log2(), 2.0, SecurityMetric::BrFixed);
+    let (mw_c, mw_q, _) =
+        estimate_mlwe_core_svp_log2_q(256, 3, 3329.0_f64.log2(), 2.0, SecurityMetric::MwWorkfactor);
+    assert!(
+        (br_c - mw_c).abs() > 1e-6 || (br_q - mw_q).abs() > 1e-6,
+        "MwWorkfactor must differ from BrFixed: br=({br_c},{br_q}) mw=({mw_c},{mw_q})"
+    );
+
+    // R5-EST-04: StatTerm::Raw halves bits under quantum mode.
+    let mut raw_b = BoundExpr::default();
+    raw_b.exact_stat_terms.insert(
+        proofoven_prover::StatTerm::Raw("1/2^128".to_string()),
+        proofoven_prover::bound_algebra::ExactRat::one(),
+    );
+    let (er_c, _) = estimate_theorem_with_issues(
+        "raw_c",
+        &raw_b,
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    let (er_q, _) = estimate_theorem_with_issues(
+        "raw_q",
+        &raw_b,
+        &RefineProfile::default(),
+        &ProverConfig {
+            quantum: true,
+            ..ProverConfig::default()
+        },
+        false,
+    );
+    assert_eq!(er_c.overall_provable_bits, 128.0);
+    assert_eq!(er_q.overall_provable_bits, 64.0);
+
+    // Also verify user-defined resolved assumption descriptor cannot be raised by override.
+    let mut prof_ud = RefineProfile::default();
+    prof_ud
+        .estimators
+        .insert("PRF(MyCipher)".to_string(), "Grover(256)".to_string());
+    prof_ud.resolved_assumptions.insert(
+        "PRF(MyCipher)".to_string(),
+        ResolvedAssumptionArg {
+            family_id: "prf".to_string(),
+            arg_name: Some("MyCipher".to_string()),
+            user_defined: true,
+            user_defined_name: Some("MyCipher".to_string()),
+            resolved: true,
+            meta: proofoven_ir::assumptions::lookup_assumption_meta("PRF"),
+            ..ResolvedAssumptionArg::default()
+        },
+    );
+    let (e_ud, i_ud) = estimate_theorem_with_issues(
+        "ud_ovr",
+        &parse_bound_str("Adv(PRF(MyCipher))"),
+        &prof_ud,
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_ud.overall_provable_bits, 128.0);
+    assert!(i_ud.iter().any(|i| i.code == "E_REFINE_PARAM_MISMATCH"));
+}
+
+#[test]
+fn aud_quant_01_structural_pq_hybrid_guard() {
+    let src = r#"
+level L2
+theorem fake_hybrid_comma
+  assuming X25519, MLWE
+  threat malicious (QPT)
+  claim: Real_FH ~= Ideal_FH
+  bound: Adv(MLWE)
+proof:
+  Real_FH ~> Ideal_FH by reduce MLWE using Red_FH | loss: Adv(MLWE)
+
+theorem bad_hybrid_pair
+  assuming X25519 | RSA
+  threat malicious (QPT)
+  claim: Real_BH ~= Ideal_BH
+  bound: Adv(RSA)
+proof:
+  Real_BH ~> Ideal_BH by reduce RSA using Red_BH | loss: Adv(RSA)
+
+theorem good_hybrid_or
+  assuming X25519 | MLWE
+  threat malicious (QPT)
+  claim: Real_GH ~= Ideal_GH
+  bound: Adv(MLWE)
+proof:
+  Real_GH ~> Ideal_GH by reduce MLWE using Red_GH | loss: Adv(MLWE)
+
+refine fake_hybrid_comma:
+  params: n=256, k=3, q=3329, eta=2
+
+refine good_hybrid_or:
+  params: n=256, k=3, q=3329, eta=2
+"#;
+    let rep = compile_and_prove(src, &ProverConfig::default());
+
+    let fh = find_thm(&rep, "fake_hybrid_comma");
+    assert_eq!(fh.verdict, OvenVerdict::Burnt);
+    assert!(
+        fh.diagnostics
+            .iter()
+            .any(|d| d.code == "E_ADEQ_QUANTUM_BROKEN_ASSUMP"),
+        "comma-separated X25519, MLWE with 'hybrid' in name must NOT bypass QPT guard"
+    );
+
+    let bh = find_thm(&rep, "bad_hybrid_pair");
+    assert_eq!(bh.verdict, OvenVerdict::Burnt);
+    assert!(
+        bh.diagnostics
+            .iter()
+            .any(|d| d.code == "E_ADEQ_QUANTUM_BROKEN_ASSUMP")
+    );
+
+    let gh = find_thm(&rep, "good_hybrid_or");
+    assert_eq!(gh.verdict, OvenVerdict::ParBaked, "{:?}", gh.diagnostics);
+    assert!(
+        !gh.diagnostics
+            .iter()
+            .any(|d| d.code == "E_ADEQ_QUANTUM_BROKEN_ASSUMP")
+    );
+}
+
+#[test]
+fn aud_prv_03_forking_requires_sqrt_loss_and_targets_only_forked_assumption() {
+    // Part 2: explicit linear `| loss:` on `by forking` fails with E_PROVER_FORKING_INVALID_LOSS.
+    let src_lin = r#"
+level L2
+import std.assump.DDH
+theorem fork_linear
+  assuming DDH(P256)
+  threat malicious (PPT) in ROM(H)
+  claim: Real_FL ~= Ideal_FL
+  bound: q_H * Adv(DDH(P256))
+proof:
+  Real_FL ~> Ideal_FL by forking(DDH(P256)) | loss: q_H * Adv(DDH(P256))
+
+refine fork_linear:
+  profile: q_H = 16
+"#;
+    let rep = compile_and_prove(src_lin, &ProverConfig::default());
+    let t = find_thm(&rep, "fork_linear");
+    assert_eq!(t.verdict, OvenVerdict::Burnt);
+    assert!(
+        t.diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_FORKING_INVALID_LOSS"),
+        "expected E_PROVER_FORKING_INVALID_LOSS on linear forking loss: {:?}",
+        t.diagnostics
+    );
+
+    // Part 3: targeted forking root exponent halves ONLY DDH(P256), NOT PRF(AES128).
+    let mut forked = BTreeSet::new();
+    forked.insert("DDH(P256)".to_string());
+    let b = parse_bound_str("Adv(DDH(P256)) + Adv(PRF(AES128))");
+    let (est, iss) = estimate_theorem_with_issues_forked(
+        "targeted_fork",
+        &b,
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        &forked,
+    );
+    assert!(iss.is_empty(), "{iss:?}");
+    let ddh = est.components.iter().find(|c| c.assumption == "DDH(P256)").unwrap();
+    let prf = est.components.iter().find(|c| c.assumption == "PRF(AES128)").unwrap();
+    assert_eq!(ddh.provable_classical_bits, 64.0, "DDH should be halved by forking");
+    assert_eq!(prf.provable_classical_bits, 128.0, "PRF must NOT be halved by forking DDH");
+}

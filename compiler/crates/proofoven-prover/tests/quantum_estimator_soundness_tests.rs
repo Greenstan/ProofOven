@@ -636,7 +636,7 @@ fn explicit_pq_hybrid_is_exempt_and_classical_rsw_3072_passes_classically() {
     let src = r#"
 level L2
 theorem x25519_mlkem_hybrid_kem
-  assuming X25519, MLWE
+  assuming X25519 | MLWE
   threat malicious (QPT)
   claim: Real_Hybrid ~= Ideal_Hybrid
   bound: Adv(MLWE)
@@ -706,21 +706,16 @@ theorem dir_pollard_p384
 proof:
   Real_P ~> Ideal_P by reduce DDH(G) using Red_P | loss: Adv(DDH(G))
 
-assumption CustomSym:
-  game Real:
-    x <-$ Z_q
-    return x
-  game Ideal:
-    x <-$ Z_q
-    return x
+import std.assump.PRF
+import std.crypto.AES256
 
 theorem dir_grover_256
-  assuming CustomSym
+  assuming PRF(AES256)
   threat malicious (QPT)
   claim: Real_Sym ~= Ideal_Sym
-  bound: Adv(CustomSym)
+  bound: Adv(PRF(AES256))
 proof:
-  Real_Sym ~> Ideal_Sym by reduce CustomSym using Red_Sym | loss: Adv(CustomSym)
+  Real_Sym ~> Ideal_Sym by reduce PRF(AES256) using Red_Sym | loss: Adv(PRF(AES256))
 
 theorem dir_mldsa_and_lwe256
   assuming MSIS, NTCF_HardcoreBit
@@ -743,7 +738,7 @@ refine dir_pollard_p384:
 
 refine dir_grover_256:
   estimators:
-    CustomSym = Grover(256)
+    PRF(AES256) = Grover(256)
 
 refine dir_mldsa_and_lwe256:
   estimators:
