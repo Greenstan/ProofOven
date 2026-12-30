@@ -662,8 +662,11 @@ fn check_binder_freshness(
     let unit_const = |m: &str| -> bool {
         matches!(resolve(m), CryptoExpr::Const(CryptoConst::One))
     };
-    let is_frame_state = |m: &str| -> bool {
-        matches!(resolve(m), CryptoExpr::App(f, _) if f == "frame_state")
+    let is_fresh_frame = |m: &str| -> bool {
+        matches!(resolve(m), CryptoExpr::App(f, _) if f == "fresh_frame")
+    };
+    let is_unused_frame = |m: &str| -> bool {
+        matches!(resolve(m), CryptoExpr::App(f, _) if f == "unused_frame")
     };
     let distinct_var_meta = |a: &str, b: &str| -> bool {
         match (resolve(a), resolve(b)) {
@@ -753,7 +756,10 @@ fn check_binder_freshness(
         }
         "rw_frame_disjoint_table_swap" => distinct_const("k1", "k2"),
         "rw_presample_reprogram_disjoint" => distinct_const("kv", "k"),
-        "rw_frame_fresh_comm" => is_frame_state("s1") && is_frame_state("s2"),
+        "rw_frame_fresh_comm" => is_fresh_frame("s1") && is_fresh_frame("s2"),
+        "rw_frame_indep_drop_unused" => is_unused_frame("s"),
+        "rw_itree_reject_uniform" => pure_meta("rs") && pure_meta("k"),
+        "rw_agm_linear_rep_expand" => pure_meta("srs"),
         // KI-02 Part 3 / W1-P2-08: rw_effect_sample_swap
         "rw_effect_sample_swap" => {
             distinct_var_meta("x", "y")
@@ -885,6 +891,47 @@ fn subst_rule_expr(
     }
 }
 
+/// General kernel-level metavariable closedness check (`G10`, `RT-2-4`):
+/// verifies that EVERY free metavariable appearing in `repl` (excluding binders introduced by
+/// `LetBind` / `Sample` inside `repl`) is present in `subst`. Prevents any erasing rule from
+/// being applied backward to synthesize an arbitrary variable or capture caller bindings.
+fn all_free_metas_bound<'a>(
+    subst: &BTreeMap<String, CryptoExpr>,
+    bound: &mut BTreeSet<&'a str>,
+    expr: &'a CryptoExpr,
+) -> bool {
+    match expr {
+        CryptoExpr::Var(x) => bound.contains(x.as_str()) || subst.contains_key(x),
+        CryptoExpr::Const(_) => true,
+        CryptoExpr::UnOp(_, e) => all_free_metas_bound(subst, bound, e),
+        CryptoExpr::BinOp(_, l, r) => {
+            all_free_metas_bound(subst, bound, l) && all_free_metas_bound(subst, bound, r)
+        }
+        CryptoExpr::LetBind(x, val, body) => {
+            if !all_free_metas_bound(subst, bound, val) {
+                return false;
+            }
+            let inserted = bound.insert(x.as_str());
+            let ok = all_free_metas_bound(subst, bound, body);
+            if inserted {
+                bound.remove(x.as_str());
+            }
+            ok
+        }
+        CryptoExpr::Sample(x, _, body) => {
+            let inserted = bound.insert(x.as_str());
+            let ok = all_free_metas_bound(subst, bound, body);
+            if inserted {
+                bound.remove(x.as_str());
+            }
+            ok
+        }
+        CryptoExpr::App(_, args) => args
+            .iter()
+            .all(|a| all_free_metas_bound(subst, bound, a)),
+    }
+}
+
 /// Apply `rule` in direction `dir` at the root of `target`.
 pub fn apply_rule_root(
     rule: &RewriteRule,
@@ -897,6 +944,10 @@ pub fn apply_rule_root(
     };
     let mut subst = BTreeMap::new();
     if !match_pat(pat, target, &mut subst) {
+        return None;
+    }
+    let mut repl_bound = BTreeSet::new();
+    if !all_free_metas_bound(&subst, &mut repl_bound, repl) {
         return None;
     }
     if !check_binder_freshness(rule.rule_id, &subst) {
@@ -1213,7 +1264,18 @@ pub fn canonical_rule_table() -> Vec<RewriteRule> {
         r("rw_indiff_sponge_absorb_pad", app("sponge_absorb", vec![v("s"), un(SpongePad, v("m"))]), app("sponge_ro_view", vec![v("s"), v("m")])),
         r("rw_indiff_md_chop_domain", un(MdChop, app("md_iter", vec![v("iv"), v("m")])), app("md_chop_ro", vec![v("iv"), v("m")])),
         r("rw_indiff_sim_lazy_perm", bin(IndiffSim, v("P"), app("pinv", vec![v("P"), v("y")])), v("y")),
-        r("rw_agm_linear_rep_expand", bin(AgmLinRep, v("srs"), v("coeffs")), bin(Gexp, v("g"), app("eval_poly", vec![v("coeffs"), v("tau")]))),
+        r(
+            "rw_agm_linear_rep_expand",
+            bin(AgmLinRep, v("srs"), v("coeffs")),
+            bin(
+                Gexp,
+                app("srs_gen", vec![v("srs")]),
+                app(
+                    "eval_poly",
+                    vec![v("coeffs"), app("srs_tau", vec![v("srs")])],
+                ),
+            ),
+        ),
         r("rw_agm_pairing_poly_check", bin(AgmPairCheck, v("p1"), v("p2")), app("poly_zero_at_tau", vec![v("p1"), v("p2")])),
         r("rw_agm_kzg_eval_open", bin(KzgOpen, v("C"), v("pi")), app("kzg_verified", vec![v("C"), v("pi")])),
         r("rw_ggm_blind_handle_iso", un(BlindHandle, un(BlindHandle, v("h"))), v("h")),

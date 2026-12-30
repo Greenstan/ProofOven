@@ -710,7 +710,9 @@ fn core_v3_correct_and_slices_edge_cases() {
     let mut hyb_eq = ProofCertificateV3Hybrid {
         schema_version: CORE_V3_HYBRID_SCHEMA_VERSION,
         kind: CORE_V3_HYBRID_KIND.into(),
+        theorem_name: "h_ind_cpa".into(),
         scheme_name: "H".into(),
+        notion_name: "IND_CPA".into(),
         kem_param: "SAME".into(),
         dem_param: "SAME".into(),
         real_cipher_expr: HybridExpr::pair(

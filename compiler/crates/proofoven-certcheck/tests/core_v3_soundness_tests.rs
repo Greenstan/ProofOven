@@ -955,3 +955,48 @@ fn lean_v3_block_comment_metadata_cannot_escape_or_inject_commands() {
     assert!(!body.contains("theorem bad"));
     assert!(!body.contains("#eval 1"));
 }
+
+#[test]
+fn g8_trusted_instance_validates_against_prime_order_group_registry() {
+    // Accepted recognized prime-order groups
+    for valid_inst in [
+        "P256 satisfies PrimeOrderGroup",
+        "Curve.P256 satisfies PrimeOrderGroup",
+        "P-384 satisfies PrimeOrderGroup",
+        "Ristretto255 satisfies PrimeOrderGroup",
+        "BLS12-381 satisfies PrimeOrderGroup",
+        "BabyJubJub satisfies PrimeOrderGroup",
+        "Goldilocks satisfies PrimeOrderGroup",
+    ] {
+        let mut cert = honest_elgamal_cert();
+        cert.trusted_instance = Some(valid_inst.to_string());
+        cert.seal_core_blake3();
+        let res = check_cert_v3(&cert);
+        assert!(
+            res.accepted,
+            "expected recognized prime-order group `{valid_inst}` to be accepted: {:?}",
+            res
+        );
+    }
+
+    // Rejected composite / weak / unknown / malformed groups
+    for invalid_inst in [
+        "Z_15 satisfies PrimeOrderGroup",
+        "Z_2 satisfies PrimeOrderGroup",
+        "Z_15_star satisfies PrimeOrderGroup",
+        "DummyTinyGroup satisfies PrimeOrderGroup",
+        "P256 satisfies CompositeGroup",
+        "Evil.P256 satisfies PrimeOrderGroup",
+        "",
+        "   ",
+    ] {
+        let mut cert = honest_elgamal_cert();
+        cert.trusted_instance = Some(invalid_inst.to_string());
+        cert.seal_core_blake3();
+        let res = check_cert_v3(&cert);
+        assert!(
+            !res.accepted,
+            "expected composite/unknown trusted_instance `{invalid_inst}` to be REJECTED!"
+        );
+    }
+}

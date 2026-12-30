@@ -848,6 +848,111 @@ fn contains_return(stmts: &[GameStmt]) -> bool {
     false
 }
 
+fn stmt_closed_under(stmt: &GameStmt, bound: &BTreeSet<String>) -> (bool, BTreeSet<String>) {
+    match stmt {
+        GameStmt::Assign { var, expr } => {
+            if !expr_free_vars(expr).iter().all(|x| bound.contains(x)) {
+                return (false, bound.clone());
+            }
+            let mut next = bound.clone();
+            next.insert(var.clone());
+            (true, next)
+        }
+        GameStmt::Sample { var, .. } => {
+            let mut next = bound.clone();
+            next.insert(var.clone());
+            (true, next)
+        }
+        GameStmt::If {
+            cond,
+            then_stmts,
+            else_stmts,
+        } => {
+            if !expr_free_vars(cond).iter().all(|x| bound.contains(x)) {
+                return (false, bound.clone());
+            }
+            let (ok_t, bound_t) = stmts_closed_under(then_stmts, bound);
+            let (ok_f, bound_f) = stmts_closed_under(else_stmts, bound);
+            if !ok_t || !ok_f {
+                return (false, bound.clone());
+            }
+            let mut next = bound.clone();
+            for v in bound_t.intersection(&bound_f) {
+                next.insert(v.clone());
+            }
+            (true, next)
+        }
+        GameStmt::Loop { idx_var, body, .. } => {
+            let mut loop_bound = bound.clone();
+            loop_bound.insert(idx_var.clone());
+            let (ok_b, _) = stmts_closed_under(body, &loop_bound);
+            (ok_b, bound.clone())
+        }
+        GameStmt::OracleCall { dst, args, .. } => {
+            if !args
+                .iter()
+                .all(|a| expr_free_vars(a).iter().all(|x| bound.contains(x)))
+            {
+                return (false, bound.clone());
+            }
+            let mut next = bound.clone();
+            next.insert(dst.clone());
+            (true, next)
+        }
+        GameStmt::AdvCall {
+            dst,
+            args,
+            read_state,
+            write_state,
+            ..
+        } => {
+            if !args
+                .iter()
+                .all(|a| expr_free_vars(a).iter().all(|x| bound.contains(x)))
+                || !read_state.iter().all(|r| bound.contains(r))
+            {
+                return (false, bound.clone());
+            }
+            let mut next = bound.clone();
+            next.insert(dst.clone());
+            for w in write_state {
+                next.insert(w.clone());
+            }
+            (true, next)
+        }
+        GameStmt::SetFlag { bad_flag } => {
+            let mut next = bound.clone();
+            next.insert(bad_flag.clone());
+            (true, next)
+        }
+        GameStmt::Return { expr } => {
+            let ok = expr_free_vars(expr).iter().all(|x| bound.contains(x));
+            (ok, bound.clone())
+        }
+    }
+}
+
+/// Forward path-sensitive closedness check mirroring `GameIr.stmtsClosedUnder` 1-to-1 (`G9`, `RT-2-2`).
+fn stmts_closed_under(stmts: &[GameStmt], bound: &BTreeSet<String>) -> (bool, BTreeSet<String>) {
+    let mut cur = bound.clone();
+    for stmt in stmts {
+        let (ok, next) = stmt_closed_under(stmt, &cur);
+        if !ok {
+            return (false, next);
+        }
+        cur = next;
+    }
+    (true, cur)
+}
+
+/// Check that every variable read before being written on any path in `callee.stmts`
+/// belongs to `callee.params ∪ callee.private_state` (`G9`, `RT-2-2`).
+pub fn callee_is_closed(callee: &GameIr) -> bool {
+    let mut bound: BTreeSet<String> = callee.params.iter().cloned().collect();
+    bound.extend(callee.private_state.iter().cloned());
+    stmts_closed_under(&callee.stmts, &bound).0
+}
+
 fn validate_callee_for_inlining(callee: &GameIr) -> Result<(&[GameStmt], &CryptoExpr), String> {
     let Some((last, prefix)) = callee.stmts.split_last() else {
         return Err(format!("callee `{}` has empty statement list", callee.name));
@@ -861,6 +966,12 @@ fn validate_callee_for_inlining(callee: &GameIr) -> Result<(&[GameStmt], &Crypto
     if contains_return(prefix) {
         return Err(format!(
             "callee `{}` contains an early Return before its final statement",
+            callee.name
+        ));
+    }
+    if !callee_is_closed(callee) {
+        return Err(format!(
+            "callee `{}` is not closed: reads free variable outside params ∪ private_state",
             callee.name
         ));
     }
@@ -974,6 +1085,25 @@ pub fn inline_oracle_at(
             return Err(format!(
                 "private_state_leak: callee `{}` private variable `{}` collides with caller context",
                 callee.name, priv_v
+            ));
+        }
+    }
+
+    // G9 (`RT-2-3`): 1-to-1 parity with Lean `GameIr.inlineOracleAt` — require the entire
+    // callee footprint `(callee.params ∪ callee.private_state ∪ stmts_writes(callee.stmts))`
+    // to be strictly disjoint from `(stmts_all_vars(stmts) ∪ ctx_private)`.
+    let mut callee_footprint = stmts_writes(&callee.stmts);
+    for p in &callee.params {
+        callee_footprint.insert(p.clone());
+    }
+    for pv in &callee.private_state {
+        callee_footprint.insert(pv.clone());
+    }
+    for w in &callee_footprint {
+        if ctx_vars.contains(w.as_str()) {
+            return Err(format!(
+                "oracle call to `{}` footprint variable `{w}` collides with caller variables",
+                callee.name
             ));
         }
     }

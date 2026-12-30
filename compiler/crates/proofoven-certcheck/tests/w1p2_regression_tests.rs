@@ -795,3 +795,374 @@ fn w1_p2_14_bijective_sample_rejects_private_state_with_oracle_call() {
         "BijectiveSample on private_state variable with subsequent OracleCall MUST be rejected"
     );
 }
+
+// ============================================================================
+// G-W1 Track A Regression Tests (G6, G9, G10, G13)
+// ============================================================================
+
+#[test]
+fn g6_v1_reduction_enforces_symbolic_dominance_over_advantage_factor() {
+    use proofoven_certcheck::{
+        check_certificate, HopEvidence, HopProof, ProofCertificateV1, ReductionEndpointTrace,
+        ReductionEvidence,
+    };
+
+    let lim = CheckLimits::default();
+    let id_trace = || ReductionEndpointTrace {
+        lhs: CryptoExpr::Const(CryptoConst::Zero),
+        rhs: CryptoExpr::Const(CryptoConst::Zero),
+        steps: vec![],
+    };
+    let make_cert = |loss: RatBound, factor: NonNegRat, red_loss: RatBound| {
+        let mut cert = ProofCertificateV1 {
+            schema_version: 1,
+            rigor_level: RigorLevel::L3,
+            protocol_name: "P".into(),
+            theorem_name: "T".into(),
+            typed_ir_blake3: VALID_BLAKE3.into(),
+            proof_pure_digest: String::new(),
+            claim_start: "G0".into(),
+            claim_end: "G1".into(),
+            declared_assumptions: vec!["DDH".into()],
+            claimed_bound: loss.clone(),
+            hops: vec![HopProof {
+                from_game: "G0".into(),
+                to_game: "G1".into(),
+                loss,
+                evidence: HopEvidence::Reduction(ReductionEvidence {
+                    assumption_name: "DDH".into(),
+                    adversary_name: "B".into(),
+                    advantage_factor: factor,
+                    reduction_loss_term: red_loss,
+                    real_endpoint_trace: Some(id_trace()),
+                    ideal_endpoint_trace: Some(id_trace()),
+                }),
+            }],
+            axioms: vec!["propext".into()],
+            lrat_proofs: vec![],
+        };
+        cert.seal_pure_digest();
+        cert
+    };
+
+    let one = NonNegRat::one();
+    let two = NonNegRat::from_u64(2);
+
+    // 1. Zero reduction_loss_term MUST be rejected (Opus RT-2-1a)
+    let cert_zero = make_cert(RatBound::zero(), one.clone(), RatBound::zero());
+    assert!(
+        !check_certificate(&cert_zero, &lim).accepted,
+        "G6: V1 reduction with reduction_loss_term = 0 MUST be rejected"
+    );
+
+    // 2. Constant-only reduction_loss_term (missing Adv(DDH)) MUST be rejected
+    let const_only = RatBound::of_rat(one.clone());
+    let cert_const = make_cert(const_only.clone(), one.clone(), const_only);
+    assert!(
+        !check_certificate(&cert_const, &lim).accepted,
+        "G6: V1 reduction with no symbolic term for DDH MUST be rejected"
+    );
+
+    // 3. Wrong assumption symbolic term (`Adv_PRF` instead of `Adv_DDH`) MUST be rejected
+    let mut wrong_terms = BTreeMap::new();
+    wrong_terms.insert("Adv_PRF".to_string(), one.clone());
+    let wrong_bound = RatBound {
+        const_part: NonNegRat::zero(),
+        terms: wrong_terms,
+    };
+    let cert_wrong = make_cert(wrong_bound.clone(), one.clone(), wrong_bound);
+    assert!(
+        !check_certificate(&cert_wrong, &lim).accepted,
+        "G6: V1 reduction with mismatched symbolic assumption term MUST be rejected"
+    );
+
+    // 4. Symbolic coefficient < advantage_factor (1 * Adv_DDH with advantage_factor = 2) MUST be rejected
+    let mut one_ddh_terms = BTreeMap::new();
+    one_ddh_terms.insert("Adv_DDH".to_string(), one.clone());
+    let one_ddh = RatBound {
+        const_part: NonNegRat::zero(),
+        terms: one_ddh_terms,
+    };
+    let cert_under = make_cert(one_ddh.clone(), two.clone(), one_ddh.clone());
+    assert!(
+        !check_certificate(&cert_under, &lim).accepted,
+        "G6: V1 reduction with coeff 1 < advantage_factor 2 MUST be rejected"
+    );
+
+    // 5. Honest `Adv(DDH)` with coeff >= advantage_factor MUST be accepted
+    let mut two_ddh_terms = BTreeMap::new();
+    two_ddh_terms.insert("Adv(DDH)".to_string(), two.clone());
+    let two_ddh = RatBound {
+        const_part: NonNegRat::zero(),
+        terms: two_ddh_terms,
+    };
+    let cert_ok = make_cert(two_ddh.clone(), two, two_ddh);
+    assert!(
+        check_certificate(&cert_ok, &lim).accepted,
+        "G6: honest V1 reduction with 2 * Adv(DDH) and factor 2 should pass"
+    );
+}
+
+#[test]
+fn g9_callee_closure_and_inline_call_footprint_parity() {
+    let lim = CheckLimits::default();
+
+    // RT-2-2: Callee `O_Read` reading free variable `x` not in `params ∪ private_state` MUST be rejected!
+    let o_read = GameIr {
+        name: "O_Read".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![GameStmt::Return { expr: v("x") }],
+    };
+    let g_caller_rt22 = GameIr {
+        name: "G_RT22".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "x".into(),
+                expr: CryptoExpr::Const(CryptoConst::One),
+            },
+            GameStmt::OracleCall {
+                dst: "y".into(),
+                oracle_name: "O_Read".into(),
+                args: vec![],
+            },
+            GameStmt::Return { expr: v("y") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(
+            &g_caller_rt22,
+            &PrhlStep::InlineCall {
+                stmt_idx: 1,
+                callee: o_read.clone(),
+            },
+            &lim
+        )
+        .is_err(),
+        "G9 RT-2-2: InlineCall with open callee reading free caller var `x` MUST be rejected"
+    );
+    assert!(
+        proofoven_certcheck::inline_all_oracle_calls(&g_caller_rt22, "O_Read", &o_read).is_err(),
+        "G9 RT-2-2: inline_all_oracle_calls with open callee MUST be rejected"
+    );
+
+    // RT-2-3: Callee reusing dead caller local `tmp` MUST be rejected (1-to-1 parity with Lean)!
+    let o_dead_tmp = GameIr {
+        name: "O_Tmp".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "tmp".into(),
+                expr: CryptoExpr::Const(CryptoConst::One),
+            },
+            GameStmt::Return { expr: v("tmp") },
+        ],
+    };
+    let g_caller_rt23 = GameIr {
+        name: "G_RT23".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "tmp".into(),
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+            GameStmt::OracleCall {
+                dst: "out".into(),
+                oracle_name: "O_Tmp".into(),
+                args: vec![],
+            },
+            GameStmt::Return { expr: v("out") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(
+            &g_caller_rt23,
+            &PrhlStep::InlineCall {
+                stmt_idx: 1,
+                callee: o_dead_tmp,
+            },
+            &lim
+        )
+        .is_err(),
+        "G9 RT-2-3: InlineCall with callee footprint colliding with dead caller var `tmp` MUST be rejected"
+    );
+}
+
+#[test]
+fn g10_metavariable_closedness_disjoint_frames_and_itree_purity() {
+    use proofoven_certcheck::{lookup_rule_ref, CryptoBinOp, CryptoUnOp, RewriteDir};
+
+    // 1. Erasing rules MUST NOT apply backward to synthesize unbound metavariables!
+    let rw_itree = lookup_rule_ref("rw_itree_reject_uniform").unwrap();
+    let uniform_app = CryptoExpr::App("uniform_accepted".into(), vec![v("rs0")]);
+    assert_eq!(
+        apply_rule_root(rw_itree, RewriteDir::Backward, &uniform_app),
+        None,
+        "G10: rw_itree_reject_uniform backward MUST be rejected (unbound `k`)"
+    );
+
+    let rw_sub_self = lookup_rule_ref("rw_sub_self").unwrap();
+    assert_eq!(
+        apply_rule_root(
+            rw_sub_self,
+            RewriteDir::Backward,
+            &CryptoExpr::Const(CryptoConst::Zero)
+        ),
+        None,
+        "G10: rw_sub_self backward MUST be rejected (unbound `a`)"
+    );
+
+    let rw_mul_zero = lookup_rule_ref("rw_mod_mul_zero").unwrap();
+    assert_eq!(
+        apply_rule_root(
+            rw_mul_zero,
+            RewriteDir::Backward,
+            &CryptoExpr::Const(CryptoConst::Zero)
+        ),
+        None,
+        "G10: rw_mod_mul_zero backward MUST be rejected (unbound `a`)"
+    );
+
+    let rw_dead_assign = lookup_rule_ref("rw_game_dead_assign_elim").unwrap();
+    assert_eq!(
+        apply_rule_root(rw_dead_assign, RewriteDir::Backward, &v("b0")),
+        None,
+        "G10: rw_game_dead_assign_elim backward MUST be rejected (unbound `r`)"
+    );
+
+    // 2. Disjoint FrameSep constructors prevent `fresh_frame(1) === fresh_frame(0)` collapse!
+    let rw_comm = lookup_rule_ref("rw_frame_fresh_comm").unwrap();
+    let rw_drop = lookup_rule_ref("rw_frame_indep_drop_unused").unwrap();
+
+    // Legacy `frame_state` is rejected by rw_frame_fresh_comm
+    let fs_pair = CryptoExpr::BinOp(
+        CryptoBinOp::FrameSep,
+        Box::new(CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Const(CryptoConst::One)])),
+        Box::new(CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Const(CryptoConst::Zero)])),
+    );
+    assert_eq!(apply_rule_root(rw_comm, RewriteDir::Forward, &fs_pair), None);
+
+    // `fresh_frame` commutes with `fresh_frame`, but CANNOT be dropped by `rw_frame_indep_drop_unused`
+    let ff_pair = CryptoExpr::BinOp(
+        CryptoBinOp::FrameSep,
+        Box::new(CryptoExpr::App("fresh_frame".into(), vec![CryptoExpr::Const(CryptoConst::One)])),
+        Box::new(CryptoExpr::App("fresh_frame".into(), vec![CryptoExpr::Const(CryptoConst::Zero)])),
+    );
+    assert!(apply_rule_root(rw_comm, RewriteDir::Forward, &ff_pair).is_some());
+    assert_eq!(
+        apply_rule_root(
+            rw_drop,
+            RewriteDir::Forward,
+            &CryptoExpr::UnOp(CryptoUnOp::ProjFst, Box::new(ff_pair))
+        ),
+        None,
+        "G10: rw_frame_indep_drop_unused MUST reject fresh_frame in second slot"
+    );
+
+    // `unused_frame` can be dropped by `rw_frame_indep_drop_unused`, but CANNOT commute via `rw_frame_fresh_comm`
+    let fu_pair = CryptoExpr::BinOp(
+        CryptoBinOp::FrameSep,
+        Box::new(CryptoExpr::App("fresh_frame".into(), vec![CryptoExpr::Const(CryptoConst::One)])),
+        Box::new(CryptoExpr::App("unused_frame".into(), vec![CryptoExpr::Const(CryptoConst::Zero)])),
+    );
+    assert_eq!(
+        apply_rule_root(rw_comm, RewriteDir::Forward, &fu_pair),
+        None,
+        "G10: rw_frame_fresh_comm MUST reject unused_frame"
+    );
+    assert!(
+        apply_rule_root(
+            rw_drop,
+            RewriteDir::Forward,
+            &CryptoExpr::UnOp(CryptoUnOp::ProjFst, Box::new(fu_pair))
+        )
+        .is_some()
+    );
+
+    // 3. `rw_itree_reject_uniform` requires pure `rs` and `k`
+    let sampled_k = CryptoExpr::Sample("s".into(), "BitVec".into(), Box::new(v("s")));
+    let impure_reject = CryptoExpr::App("reject_cond_dist".into(), vec![v("rs0"), sampled_k]);
+    assert_eq!(
+        apply_rule_root(rw_itree, RewriteDir::Forward, &impure_reject),
+        None,
+        "G10: rw_itree_reject_uniform MUST reject sampled `k`"
+    );
+}
+
+#[test]
+fn g13_symmetric_reversed_crypto_expr_equiv_hop() {
+    use proofoven_certcheck::{
+        check_certificate, CryptoBinOp, CryptoExprStep, ExprPath, HopEvidence, HopProof,
+        ProofCertificateV1, RewriteDir,
+    };
+
+    let lim = CheckLimits::default();
+    // Prove `m === m ^ 0` by replaying `rw_xor_zero_right` forward from rhs (`m ^ 0`) to lhs (`m`)!
+    let lhs = v("m");
+    let rhs = CryptoExpr::BinOp(
+        CryptoBinOp::Xor,
+        Box::new(v("m")),
+        Box::new(CryptoExpr::Const(CryptoConst::Zero)),
+    );
+    let step = CryptoExprStep {
+        rule_id: "rw_xor_zero_right".into(),
+        dir: RewriteDir::Forward,
+        path: ExprPath::Here,
+    };
+
+    let mut cert_rev = ProofCertificateV1 {
+        schema_version: 1,
+        rigor_level: RigorLevel::L3,
+        protocol_name: "P".into(),
+        theorem_name: "T".into(),
+        typed_ir_blake3: VALID_BLAKE3.into(),
+        proof_pure_digest: String::new(),
+        claim_start: "G0".into(),
+        claim_end: "G1".into(),
+        declared_assumptions: vec![],
+        claimed_bound: RatBound::zero(),
+        hops: vec![HopProof {
+            from_game: "G0".into(),
+            to_game: "G1".into(),
+            loss: RatBound::zero(),
+            evidence: HopEvidence::CryptoExprEquiv {
+                lhs: lhs.clone(),
+                rhs: rhs.clone(),
+                steps: vec![step.clone()],
+                reversed: true,
+            },
+        }],
+        axioms: vec!["propext".into()],
+        lrat_proofs: vec![],
+    };
+    cert_rev.seal_pure_digest();
+    assert!(
+        check_certificate(&cert_rev, &lim).accepted,
+        "G13: reversed: true CryptoExprEquiv replaying rhs -> lhs MUST be accepted"
+    );
+
+    // Flipping `reversed` to `false` without re-sealing breaks pure digest; even re-sealed it fails replay!
+    let mut cert_fwd = cert_rev.clone();
+    if let HopEvidence::CryptoExprEquiv { reversed, .. } = &mut cert_fwd.hops[0].evidence {
+        *reversed = false;
+    }
+    assert!(
+        !check_certificate(&cert_fwd, &lim).accepted,
+        "G13: flipping reversed without re-sealing MUST fail digest check"
+    );
+    cert_fwd.seal_pure_digest();
+    assert!(
+        !check_certificate(&cert_fwd, &lim).accepted,
+        "G13: forward replay of rhs -> lhs step on (lhs, rhs) MUST fail"
+    );
+
+    // Backward-compatibility: JSON without `"reversed"` field defaults to `false`
+    let json = serde_json::to_string(&cert_fwd).unwrap();
+    assert!(!json.contains("\"reversed\""), "reversed: false should be skipped in serialization");
+    let parsed: ProofCertificateV1 = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, cert_fwd);
+}

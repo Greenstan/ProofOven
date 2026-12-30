@@ -201,4 +201,128 @@ theorem w1_p2_09_aead_roundtrip_rejects_sampled_key :
 #print axioms pc04_v1_statistical_fails_closed
 #print axioms pc04_v1_lean_witness_fails_closed
 
+-- G6: V1 ReductionEvidence requires non-zero symbolic term dominating advantageFactor.
+def zeroLossReduction : ReductionEvidence := {
+  assumptionName := "DDH"
+  adversaryName := "B"
+  advantageFactor := NonNegRat.one
+  reductionLossTerm := zeroBound
+  realEndpointTrace := some { lhs := .const .zero, rhs := .const .zero, steps := [] }
+  idealEndpointTrace := some { lhs := .const .zero, rhs := .const .zero, steps := [] }
+}
+
+theorem g6_v1_zero_loss_reduction_rejected :
+    (HopEvidence.assumptionReduction zeroLossReduction).isValidFor zeroBound = false := by
+  decide
+
+def honestV1DdhReduction : ReductionEvidence := {
+  assumptionName := "DDH"
+  adversaryName := "B"
+  advantageFactor := NonNegRat.one
+  reductionLossTerm := RatBound.ofTerm "Adv_DDH" NonNegRat.one
+  realEndpointTrace := some { lhs := .const .zero, rhs := .const .zero, steps := [] }
+  idealEndpointTrace := some { lhs := .const .zero, rhs := .const .zero, steps := [] }
+}
+
+theorem g6_v1_honest_ddh_reduction_accepted :
+    (HopEvidence.assumptionReduction honestV1DdhReduction).isValidFor
+      (RatBound.ofTerm "Adv_DDH" NonNegRat.one) = true := by
+  decide
+
+-- G9 (RT-2-2): Open callee `O_Read` reading free variable `x` rejected in BOTH inlineOracleAt and inlineAllOracleCalls.
+def oReadOpen : GameIr := {
+  name := "O_Read"
+  params := []
+  privateState := []
+  stmts := [.ret (.var "x")]
+}
+
+def gCallerRt22 : GameIr := {
+  name := "G_RT22"
+  params := []
+  privateState := []
+  stmts := [
+    .assign "x" (.const .one),
+    .oracleCall "y" "O_Read" [],
+    .ret (.var "y")
+  ]
+}
+
+theorem g9_rt22_open_callee_rejected_inline_step :
+    GameIr.applyPrhlStep gCallerRt22 (.inlineCall 1 oReadOpen) = none := by
+  decide
+
+theorem g9_rt22_open_callee_rejected_inline_all :
+    GameIr.inlineAllOracleCalls gCallerRt22 "O_Read" oReadOpen = none := by
+  decide
+
+-- G9 (RT-2-3): Callee reusing dead caller local `tmp` rejected by inlineOracleAt.
+def oDeadTmp : GameIr := {
+  name := "O_Tmp"
+  params := []
+  privateState := []
+  stmts := [.assign "tmp" (.const .one), .ret (.var "tmp")]
+}
+
+def gCallerRt23 : GameIr := {
+  name := "G_RT23"
+  params := []
+  privateState := []
+  stmts := [
+    .assign "tmp" (.const .zero),
+    .oracleCall "out" "O_Tmp" [],
+    .ret (.var "out")
+  ]
+}
+
+theorem g9_rt23_dead_tmp_collision_rejected :
+    GameIr.applyPrhlStep gCallerRt23 (.inlineCall 1 oDeadTmp) = none := by
+  decide
+
+-- G10 (RT-2-4): Metavariable closedness + disjoint fresh_frame / unused_frame + itree purity.
+theorem g10_erasing_rule_backward_rejected :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .backward (.app "uniform_accepted" [.var "rs0"]))
+    = none := by
+  decide
+
+theorem g10_frame_fresh_comm_rejects_unused_frame :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_frame_fresh_comm"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.binOp .frameSep (.app "fresh_frame" [.const .one]) (.app "unused_frame" [.const .zero])))
+    = none := by
+  decide
+
+theorem g10_frame_drop_unused_rejects_fresh_frame :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_frame_indep_drop_unused"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.unOp .projFst (.binOp .frameSep (.app "fresh_frame" [.const .one]) (.app "fresh_frame" [.const .zero]))))
+    = none := by
+  decide
+
+theorem g10_itree_reject_uniform_rejects_sampled_k :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist" [.var "rs0", .sample "s" "BitVec" (.var "s")]))
+    = none := by
+  decide
+
+-- G13: Symmetric `reversed = true` replay on `HopEvidence.cryptoExprEquiv`.
+theorem g13_reversed_crypto_expr_equiv_accepted :
+    let lhs := CryptoExpr.var "m"
+    let rhs := CryptoExpr.binOp .xor (.var "m") (.const .zero)
+    let step : CryptoExpr.CryptoExprStep := {
+      ruleId := "rw_xor_zero_right"
+      dir := .forward
+      path := []
+      before := rhs
+      after := lhs
+    }
+    (HopEvidence.cryptoExprEquiv lhs rhs [step] true).isValidFor zeroBound = true := by
+  decide
+
 end Tests.HopProofV2TrustBaseTest

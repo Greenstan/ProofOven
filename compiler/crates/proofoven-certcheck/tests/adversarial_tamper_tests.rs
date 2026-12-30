@@ -122,6 +122,7 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                         dir: RewriteDir::Forward,
                         path: ExprPath::bin_r(ExprPath::Here),
                     }],
+                    reversed: false,
                 },
             },
             HopProof {
@@ -140,6 +141,7 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                         dir: RewriteDir::Forward,
                         path: ExprPath::Here,
                     }],
+                    reversed: false,
                 },
             },
             HopProof {
@@ -347,6 +349,7 @@ fn tamper_01_forged_crypto_expr_rule_step() {
             dir: RewriteDir::Forward,
             path: ExprPath::bin_r(ExprPath::Here),
         }],
+        reversed: false,
     };
     cert.seal_pure_digest();
     let res = check_certificate(&cert, &CheckLimits::default());
@@ -401,6 +404,7 @@ fn tamper_03_sample_dist_expr_path_rejected() {
                 dir: RewriteDir::Forward,
                 path: ExprPath::sample_dist(ExprPath::Here),
             }],
+            reversed: false,
         },
     );
     let res = check_certificate(&cert, &CheckLimits::default());
@@ -464,6 +468,7 @@ fn tamper_05_variable_capture_otp_mask_self_xor() {
                 dir: RewriteDir::Forward,
                 path: ExprPath::Here,
             }],
+            reversed: false,
         },
     );
     let res = check_certificate(&cert, &CheckLimits::default());
@@ -499,6 +504,7 @@ fn tamper_06_variable_capture_dead_assign_escape() {
                 dir: RewriteDir::Forward,
                 path: ExprPath::Here,
             }],
+            reversed: false,
         },
     );
     let res = check_certificate(&cert, &CheckLimits::default());
@@ -1079,6 +1085,7 @@ fn tamper_32_hidden_admit_in_branch_and_hybrid() {
                         dir: RewriteDir::Forward,
                         path: ExprPath::Here,
                     }],
+                    reversed: false,
                 },
                 HopEvidence::Admit {
                     reason: "sneaky branch gap".into(),
@@ -1250,6 +1257,7 @@ fn tamper_39_dos_max_expr_depth() {
             lhs: deep.clone(),
             rhs: deep,
             steps: vec![],
+            reversed: false,
         },
     );
     let limits = CheckLimits {
@@ -1283,6 +1291,7 @@ fn tamper_40_dos_max_expr_nodes() {
             lhs: tree.clone(),
             rhs: tree,
             steps: vec![],
+            reversed: false,
         },
     );
     let limits = CheckLimits {

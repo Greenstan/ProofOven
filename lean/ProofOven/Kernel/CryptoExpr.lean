@@ -879,7 +879,8 @@ inductive RuleSideCond where
   | pureMeta (metaVar : String)
   | distinctConstMeta (metaA metaB : String)
   | unitConstMeta (metaVar : String)
-  | isFrameState (metaVar : String)
+  | isFreshFrame (metaVar : String)
+  | isUnusedFrame (metaVar : String)
   | distinctVarMeta (metaA metaB : String)
   | varMetaNotFreeIn (varMeta targetMeta : String)
   | keyPairMeta (pkMeta skMeta : String)
@@ -909,9 +910,13 @@ def evalSideCond (σ : Subst) : RuleSideCond → Bool
       match resolveMeta σ metaVar with
       | .const .one => true
       | _ => false
-  | .isFrameState metaVar =>
+  | .isFreshFrame metaVar =>
       match resolveMeta σ metaVar with
-      | .app "frame_state" _ => true
+      | .app "fresh_frame" _ => true
+      | _ => false
+  | .isUnusedFrame metaVar =>
+      match resolveMeta σ metaVar with
+      | .app "unused_frame" _ => true
       | _ => false
   | .distinctVarMeta metaA metaB =>
       match resolveMeta σ metaA, resolveMeta σ metaB with
@@ -941,8 +946,28 @@ structure RewriteRule where
 /-- Path of child indices addressing a subexpression inside a `CryptoExpr`. -/
 abbrev ExprPath := List Nat
 
-/-- Apply `rule` in direction `dir` at the root of `target` using the verified `matchPat` engine
-    and enforcing `evalSideCond σ rule.sideCond = true`. -/
+-- General kernel-level metavariable closedness check (`G10`, `RT-2-4`):
+-- every free metavariable appearing in `repl` (excluding binders introduced by `letBind`/`sample`
+-- inside `repl`) MUST be present in `σ`. Universally prevents erasing rules from being applied
+-- backward to synthesize unbound variables or capture caller bindings.
+mutual
+  def allFreeMetasBound (σ : Subst) (bound : List String) : CryptoExpr → Bool
+    | .var x          => bound.contains x || (lookupSubst σ x).isSome
+    | .const _        => true
+    | .unOp _ e       => allFreeMetasBound σ bound e
+    | .binOp _ l r    => allFreeMetasBound σ bound l && allFreeMetasBound σ bound r
+    | .letBind x r b  => allFreeMetasBound σ bound r && allFreeMetasBound σ (x :: bound) b
+    | .sample x _ b   => allFreeMetasBound σ (x :: bound) b
+    | .app _ args     => allFreeMetasBoundList σ bound args
+
+  def allFreeMetasBoundList (σ : Subst) (bound : List String) : List CryptoExpr → Bool
+    | []      => true
+    | e :: es => allFreeMetasBound σ bound e && allFreeMetasBoundList σ bound es
+end
+
+/-- Apply `rule` in direction `dir` at the root of `target` using the verified `matchPat` engine,
+    enforcing metavariable closedness (`allFreeMetasBound σ [] repl = true`) and
+    `evalSideCond σ rule.sideCond = true`. -/
 def applyRuleRoot (rule : RewriteRule) (dir : RewriteDir) (target : CryptoExpr) :
     Option CryptoExpr :=
   let (pat, repl) := match dir with
@@ -950,7 +975,7 @@ def applyRuleRoot (rule : RewriteRule) (dir : RewriteDir) (target : CryptoExpr) 
     | .backward => (rule.rhs, rule.lhs)
   match matchPat pat target [] with
   | some σ =>
-      if evalSideCond σ rule.sideCond then some (substExpr σ repl)
+      if allFreeMetasBound σ [] repl && evalSideCond σ rule.sideCond then some (substExpr σ repl)
       else none
   | none   => none
 
@@ -1048,28 +1073,30 @@ theorem applyRuleRoot_sound (E : CryptoCongruence) (rule : RewriteRule)
       | none => rw [hm] at h; cases h
       | some σ =>
           rw [hm] at h
-          cases hsc : evalSideCond σ rule.sideCond with
-          | false => simp [hsc] at h
+          cases hcond : (allFreeMetasBound σ [] rule.rhs && evalSideCond σ rule.sideCond) with
+          | false => simp [hcond] at h
           | true =>
-              simp only [hsc, ↓reduceIte, Option.some.injEq] at h
+              simp only [hcond, ↓reduceIte, Option.some.injEq] at h
               subst h
+              simp only [Bool.and_eq_true] at hcond
               have hpat := matchPat_sound rule.lhs e [] σ hm
               rw [← hpat]
-              exact hvalid σ hsc
+              exact hvalid σ hcond.2
   | backward =>
       simp only [applyRuleRoot] at h
       cases hm : matchPat rule.rhs e [] with
       | none => rw [hm] at h; cases h
       | some σ =>
           rw [hm] at h
-          cases hsc : evalSideCond σ rule.sideCond with
-          | false => simp [hsc] at h
+          cases hcond : (allFreeMetasBound σ [] rule.lhs && evalSideCond σ rule.sideCond) with
+          | false => simp [hcond] at h
           | true =>
-              simp only [hsc, ↓reduceIte, Option.some.injEq] at h
+              simp only [hcond, ↓reduceIte, Option.some.injEq] at h
               subst h
+              simp only [Bool.and_eq_true] at hcond
               have hpat := matchPat_sound rule.rhs e [] σ hm
               rw [← hpat]
-              exact E.symm (hvalid σ hsc)
+              exact E.symm (hvalid σ hcond.2)
 
 private theorem exprListRel_refl (E : CryptoCongruence) (xs : List CryptoExpr) :
     ExprListRel E.equiv xs xs := by
@@ -1445,12 +1472,13 @@ def rules_p6_mba : List RewriteRule := [
 def rules_p6_rest : List RewriteRule := [
   -- Phase 6: Relational Frames / Presampling / ITree / Game AST (10)
   ⟨"rw_frame_fresh_comm", .binOp .frameSep (v "s1") (v "s2"), .binOp .frameSep (v "s2") (v "s1"),
-    .both (.isFrameState "s1") (.isFrameState "s2")⟩,
+    .both (.isFreshFrame "s1") (.isFreshFrame "s2")⟩,
   ⟨"rw_frame_disjoint_table_swap",
     .app "tbl_upd" [.app "tbl_upd" [v "t", v "k1", v "v1"], v "k2", v "v2"],
     .app "tbl_upd" [.app "tbl_upd" [v "t", v "k2", v "v2"], v "k1", v "v1"],
     .distinctConstMeta "k1" "k2"⟩,
-  ⟨"rw_frame_indep_drop_unused", .unOp .projFst (.binOp .frameSep (v "m") (v "s")), v "m", .none⟩,
+  ⟨"rw_frame_indep_drop_unused", .unOp .projFst (.binOp .frameSep (v "m") (v "s")), v "m",
+    .isUnusedFrame "s"⟩,
   ⟨"rw_presample_ro_commit", .binOp .presampleCommit (v "t") (v "k"),
                              .app "lazy_ro_draw" [v "t", v "k"], .none⟩,
   ⟨"rw_presample_tape_advance", .app "tape_advance" [.app "tape_push" [v "k", v "val", v "t"]],
@@ -1462,7 +1490,7 @@ def rules_p6_rest : List RewriteRule := [
   ⟨"rw_itree_reject_unroll", .binOp .rejectUnroll (v "rs") (v "k"),
                              .app "reject_step" [v "rs", v "k"], .none⟩,
   ⟨"rw_itree_reject_uniform", .app "reject_cond_dist" [v "rs", v "k"],
-                              .app "uniform_accepted" [v "rs"], .none⟩,
+                              .app "uniform_accepted" [v "rs"], p2 "rs" "k"⟩,
   ⟨"rw_game_alpha_rename", .letBind "x" (v "r") (v "b"), .letBind "y" (v "r") (v "b"),
     .both (.notFreeIn "x" "b") (.notFreeIn "y" "b")⟩,
   ⟨"rw_game_dead_assign_elim", .letBind "x" (v "r") (v "b"), v "b", .notFreeIn "x" "b"⟩,
@@ -1483,7 +1511,8 @@ def rules_p6_rest : List RewriteRule := [
                                .app "md_chop_ro" [v "iv", v "m"], .none⟩,
   ⟨"rw_indiff_sim_lazy_perm", .binOp .indiffSim (v "P") (.app "pinv" [v "P", v "y"]), v "y", p1 "P"⟩,
   ⟨"rw_agm_linear_rep_expand", .binOp .agmLinRep (v "srs") (v "coeffs"),
-                               .binOp .gexp (v "g") (.app "eval_poly" [v "coeffs", v "tau"]), .none⟩,
+                               .binOp .gexp (.app "srs_gen" [v "srs"])
+                                 (.app "eval_poly" [v "coeffs", .app "srs_tau" [v "srs"]]), p1 "srs"⟩,
   ⟨"rw_agm_pairing_poly_check", .binOp .agmPairCheck (v "p1") (v "p2"),
                                 .app "poly_zero_at_tau" [v "p1", v "p2"], .none⟩,
   ⟨"rw_agm_kzg_eval_open", .binOp .kzgOpen (v "C") (v "pi"),
@@ -2649,8 +2678,8 @@ private theorem pm_mba_and_or_sum {x y : BoolDist} (hx : isPointMass x) (hy : is
   exact BoolDist.equiv_trans hL
     (BoolDist.equiv_trans (by cases bx <;> cases byy <;> rfl) (BoolDist.equiv_symm hR))
 
-private theorem evalAppVec_frame_state (args : List VecDist) (p : List Nat) :
-    evalAppVec "frame_state" args p = BoolDist.ofBool false := by
+private theorem evalAppVec_fresh_frame (args : List VecDist) (p : List Nat) :
+    evalAppVec "fresh_frame" args p = BoolDist.ofBool false := by
   match args with
   | [] => rfl
   | [_] => rfl
@@ -2659,19 +2688,19 @@ private theorem evalAppVec_frame_state (args : List VecDist) (p : List Nat) :
   | [_, _, _, _] => rfl
   | _ :: _ :: _ :: _ :: _ :: _ => rfl
 
-private theorem isFrameState_eval_false {σ : Subst} {m : String} {ρ : String → List Nat → Bool}
-    (h : evalSideCond σ (.isFrameState m) = true) (p : List Nat) :
+private theorem isFreshFrame_eval_false {σ : Subst} {m : String} {ρ : String → List Nat → Bool}
+    (h : evalSideCond σ (.isFreshFrame m) = true) (p : List Nat) :
     evalBoolDist ρ (resolveMeta σ m) p = BoolDist.ofBool false := by
   unfold evalSideCond at h
   cases hm : resolveMeta σ m <;> rw [hm] at h <;> try cases h
   rename_i fn args
-  cases hfn : fn == "frame_state" with
+  cases hfn : fn == "fresh_frame" with
   | true =>
-      have hfeq : fn = "frame_state" := eq_of_beq hfn
+      have hfeq : fn = "fresh_frame" := eq_of_beq hfn
       subst hfeq
-      simp only [evalBoolDist, evalAppVec_frame_state]
+      simp only [evalBoolDist, evalAppVec_fresh_frame]
   | false =>
-      have hne : fn ≠ "frame_state" := fun heq => by subst heq; simp at hfn
+      have hne : fn ≠ "fresh_frame" := fun heq => by subst heq; simp at hfn
       simp [hne] at h
 
 private theorem distinctConstMeta_not_equiv {σ : Subst} {a b : String} {ρ : String → List Nat → Bool}
@@ -3132,7 +3161,7 @@ private theorem boolDist_valid_p6_rest : ∀ r ∈ rules_p6_rest, GuardedRuleVal
                evalConstVec]
   · simp only [evalSideCond, Bool.and_eq_true] at hsc
     change BoolDist.equiv (evalBoolDist ρ (resolveMeta σ "s1") p) (evalBoolDist ρ (resolveMeta σ "s2") p)
-    rw [isFrameState_eval_false hsc.1 p, isFrameState_eval_false hsc.2 p]
+    rw [isFreshFrame_eval_false hsc.1 p, isFreshFrame_eval_false hsc.2 p]
     exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _

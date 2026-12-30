@@ -122,7 +122,11 @@ impl HybridGame {
 pub struct ProofCertificateV3Hybrid {
     pub schema_version: u32,
     pub kind: String,
+    #[serde(default)]
+    pub theorem_name: String,
     pub scheme_name: String,
+    #[serde(default)]
+    pub notion_name: String,
     pub kem_param: String,
     pub dem_param: String,
     pub real_cipher_expr: HybridExpr,
@@ -138,7 +142,9 @@ pub struct ProofCertificateV3Hybrid {
 struct HybridDigestPayload<'a> {
     schema_version: u32,
     kind: &'a str,
+    theorem_name: &'a str,
     scheme_name: &'a str,
+    notion_name: &'a str,
     kem_param: &'a str,
     dem_param: &'a str,
     real_cipher_expr: &'a HybridExpr,
@@ -151,7 +157,8 @@ struct HybridDigestPayload<'a> {
 
 impl ProofCertificateV3Hybrid {
     /// Build and seal an honest `HybridPKE(K, D)` certificate for the given
-    /// scheme and component assumption names.
+    /// scheme and component assumption names (defaulting `theorem_name` to
+    /// `"{scheme_name}_ind_cpa"` and `notion_name` to `"IND_CPA"`).
     pub fn honest_instantiation(
         scheme_name: impl Into<String>,
         kem_param: impl Into<String>,
@@ -159,12 +166,16 @@ impl ProofCertificateV3Hybrid {
         claimed_kem_coeff: u64,
         claimed_dem_coeff: u64,
     ) -> Self {
+        let scheme_name = scheme_name.into();
         let kem = kem_param.into();
         let dem = dem_param.into();
+        let theorem_name = format!("{scheme_name}_ind_cpa");
         let mut cert = Self {
             schema_version: CORE_V3_HYBRID_SCHEMA_VERSION,
             kind: CORE_V3_HYBRID_KIND.to_string(),
-            scheme_name: scheme_name.into(),
+            theorem_name,
+            scheme_name,
+            notion_name: "IND_CPA".to_string(),
             kem_param: kem.clone(),
             dem_param: dem.clone(),
             real_cipher_expr: HybridExpr::canonical_real(),
@@ -177,6 +188,18 @@ impl ProofCertificateV3Hybrid {
         };
         cert.seal_core_blake3();
         cert
+    }
+
+    /// Set explicit `theorem_name` and `notion_name` and re-seal `core_blake3`.
+    pub fn with_theorem_and_notion(
+        mut self,
+        theorem_name: impl Into<String>,
+        notion_name: impl Into<String>,
+    ) -> Self {
+        self.theorem_name = theorem_name.into();
+        self.notion_name = notion_name.into();
+        self.seal_core_blake3();
+        self
     }
 
     /// Compute and populate `self.core_blake3` over all semantic fields.
@@ -224,7 +247,9 @@ pub fn compute_hybrid_v3_blake3(cert: &ProofCertificateV3Hybrid) -> String {
     let payload = HybridDigestPayload {
         schema_version: cert.schema_version,
         kind: &cert.kind,
+        theorem_name: &cert.theorem_name,
         scheme_name: &cert.scheme_name,
+        notion_name: &cert.notion_name,
         kem_param: &cert.kem_param,
         dem_param: &cert.dem_param,
         real_cipher_expr: &cert.real_cipher_expr,
@@ -315,7 +340,9 @@ pub fn check_hybrid_cert_v3(cert: &ProofCertificateV3Hybrid) -> CertCheckResultV
     }
 
     for (field, val) in [
+        ("theorem_name", cert.theorem_name.as_str()),
         ("scheme_name", cert.scheme_name.as_str()),
+        ("notion_name", cert.notion_name.as_str()),
         ("kem_param", cert.kem_param.as_str()),
         ("dem_param", cert.dem_param.as_str()),
     ] {
@@ -325,6 +352,18 @@ pub fn check_hybrid_cert_v3(cert: &ProofCertificateV3Hybrid) -> CertCheckResultV
                 format!("certificate field `{}` must be non-empty", field),
             );
         }
+    }
+
+    // G2 (`RT-1-4`, `RT-2-5`): CoreV3Hybrid strictly certifies `IND_CPA` for HybridPKE(K, D);
+    // reject forged notion claims such as `IND_CCA2`, empty strings, or any other notion.
+    if cert.notion_name != "IND_CPA" {
+        return CertCheckResultV3Hybrid::reject(
+            computed_digest,
+            format!(
+                "invalid Slice 4 notion_name `{}`: CoreV3Hybrid only certifies `IND_CPA`",
+                cert.notion_name
+            ),
+        );
     }
 
     if cert.assumptions.len() > MAX_HYBRID_ASSUMPTIONS {
@@ -516,7 +555,9 @@ fn emit_lean_hybrid_expr(e: &HybridExpr) -> String {
 pub fn emit_lean_v3_hybrid_module(cert: &ProofCertificateV3Hybrid) -> String {
     let assumptions_lean: Vec<String> = cert.assumptions.iter().map(|s| lean_quote(s)).collect();
     let mut out = String::new();
+    let theorem_name = crate::core_v3::sanitize_lean_block_comment_field(&cert.theorem_name);
     let scheme_name = crate::core_v3::sanitize_lean_block_comment_field(&cert.scheme_name);
+    let notion_name = crate::core_v3::sanitize_lean_block_comment_field(&cert.notion_name);
     let kem_param = crate::core_v3::sanitize_lean_block_comment_field(&cert.kem_param);
     let dem_param = crate::core_v3::sanitize_lean_block_comment_field(&cert.dem_param);
     let claimed_kem_coeff = cert.claimed_kem_coeff;
@@ -524,6 +565,10 @@ pub fn emit_lean_v3_hybrid_module(cert: &ProofCertificateV3Hybrid) -> String {
     let core_blake3 = crate::core_v3::sanitize_lean_block_comment_field(&cert.core_blake3);
     out.push_str("/-\n");
     out.push_str("  Generated by proofoven-certcheck::core_v3_hybrid::emit_lean_v3_hybrid_module\n");
+    out.push_str(&format!(
+        "  Theorem: {} ({})\n",
+        theorem_name, notion_name
+    ));
     out.push_str(&format!(
         "  Scheme: {} (KEM = {}, DEM = {})\n",
         scheme_name, kem_param, dem_param
@@ -538,8 +583,16 @@ pub fn emit_lean_v3_hybrid_module(cert: &ProofCertificateV3Hybrid) -> String {
     out.push_str("open ProofOven.Kernel.CoreV3Hybrid\n\n");
     out.push_str("def cert : HybridCertV3 := {\n");
     out.push_str(&format!(
+        "  theoremName := {},\n",
+        lean_quote(&cert.theorem_name)
+    ));
+    out.push_str(&format!(
         "  schemeName := {},\n",
         lean_quote(&cert.scheme_name)
+    ));
+    out.push_str(&format!(
+        "  notionName := {},\n",
+        lean_quote(&cert.notion_name)
     ));
     out.push_str(&format!(
         "  kemParam := {},\n",

@@ -444,9 +444,15 @@ theorem hybridIdeal_half (M : KemDemModel) :
 
 /-! ## 6. Machine-Checkable `HybridCertV3` & End-to-End Soundness Theorem -/
 
+/-- Kernel-reducible whitespace-blank check mirroring Rust `str::trim().is_empty()`. -/
+def isBlankStr (s : String) : Bool :=
+  s.data.all (fun c => c == ' ' || c == '\t' || c == '\n' || c == '\r')
+
 /-- Spec 15 Slice 4 generic functor-composition certificate (`HybridPKE(K, D)`). -/
 structure HybridCertV3 where
+  theoremName : String
   schemeName : String
+  notionName : String
   kemParam : String
   demParam : String
   realCipherExpr : HybridExpr
@@ -462,8 +468,12 @@ structure HybridCertV3 where
     component names/assumptions `(kemAssump, demAssump)`. -/
 def instantiateHybridPKE
     (schemeName kemParam demParam coreDigest : String)
-    (kemCoeff demCoeff : Nat := 1) : HybridCertV3 where
+    (kemCoeff demCoeff : Nat := 1)
+    (theoremName : String := schemeName ++ "_ind_cpa")
+    (notionName : String := "IND_CPA") : HybridCertV3 where
+  theoremName := theoremName
   schemeName := schemeName
+  notionName := notionName
   kemParam := kemParam
   demParam := demParam
   realCipherExpr := gameRealExpr
@@ -474,15 +484,17 @@ def instantiateHybridPKE
   claimedDemCoeff := demCoeff
   coreDigest := coreDigest
 
-/-- Decidable kernel verifier for `HybridCertV3` (`R2-LEAN-08`, 1-to-1 mirror of `core_v3_hybrid.rs`):
-    also enforces `cert.kemParam != cert.demParam` so duplicate single-assumption certificates
-    are rejected. -/
+/-- Decidable kernel verifier for `HybridCertV3` (`R2-LEAN-08`, `G2`, 1-to-1 mirror of `core_v3_hybrid.rs`):
+    enforces non-empty `theoremName`, `notionName == "IND_CPA"`, and `cert.kemParam != cert.demParam`
+    so forged notions (e.g. `IND_CCA2`) and duplicate single-assumption certificates are rejected. -/
 def checkHybridCertV3 (cert : HybridCertV3) : Bool :=
-  !cert.schemeName.isEmpty &&
-  !cert.kemParam.isEmpty &&
-  !cert.demParam.isEmpty &&
+  !isBlankStr cert.theoremName &&
+  !isBlankStr cert.schemeName &&
+  (cert.notionName == "IND_CPA") &&
+  !isBlankStr cert.kemParam &&
+  !isBlankStr cert.demParam &&
   (cert.kemParam != cert.demParam) &&
-  !cert.coreDigest.isEmpty &&
+  !isBlankStr cert.coreDigest &&
   (cert.realCipherExpr == gameRealExpr) &&
   (cert.h1CipherExpr == gameH1Expr) &&
   (cert.idealCipherExpr == gameIdealExpr) &&
@@ -517,7 +529,7 @@ theorem checkHybridCertV3_sound (cert : HybridCertV3)
     natDist (evalHybridGame M cert.realCipherExpr) (evalHybridGame M cert.idealCipherExpr) ≤
       cert.claimedKemCoeff * kemAdv M + cert.claimedDemCoeff * demAdv M := by
   simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hReal⟩, _hH1⟩, hIdeal⟩, hKem⟩, hDem⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hReal⟩, _hH1⟩, hIdeal⟩, hKem⟩, hDem⟩, _⟩, _⟩ := h
   rw [hReal, hIdeal]
   have hComp : natDist (evalHybridGame M gameRealExpr) (evalHybridGame M gameIdealExpr) ≤
       kemAdv M + demAdv M := hybrid_composition_bound M
@@ -537,7 +549,7 @@ theorem checkHybridCertV3_sound_with_ideal_half (cert : HybridCertV3)
     2 * evalHybridGame M cert.idealCipherExpr = totalHybridOutcomes M := by
   refine ⟨checkHybridCertV3_sound cert h M, ?_⟩
   simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
   rw [hIdeal]
   exact hybridIdeal_half M
 
@@ -554,7 +566,7 @@ theorem checkHybridCertV3_bit_guess_sound (cert : HybridCertV3)
       2 * cert.claimedKemCoeff * kemAdv M + 2 * cert.claimedDemCoeff * demAdv M := by
   have hBase := checkHybridCertV3_sound cert h M
   simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hNe⟩, _⟩, hReal⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hNe⟩, _⟩, hReal⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
   refine ⟨hNe, M.A.equalLen, ?_⟩
   rw [hReal] at hBase ⊢
   rw [hIdeal] at hBase

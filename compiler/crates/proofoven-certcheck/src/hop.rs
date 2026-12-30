@@ -189,11 +189,14 @@ pub struct LeanWitnessEvidence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HopEvidence {
-    /// Zero-TCB deep-embedded `CryptoExpr` AST rewrite trace verified against the 152-rule table.
+    /// Zero-TCB deep-embedded `CryptoExpr` AST rewrite trace verified against the 153-rule table.
+    /// When `reversed == true`, `steps` are replayed from `rhs` to `lhs` (proving `lhs === rhs` by symmetry).
     CryptoExprEquiv {
         lhs: CryptoExpr,
         rhs: CryptoExpr,
         steps: Vec<CryptoExprStep>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reversed: bool,
     },
     /// Legacy string-level rewrite trace — UNCONDITIONALLY REJECTED at L3.
     LegacyRewriteEquiv {
@@ -378,7 +381,12 @@ pub(crate) fn validate_hop_evidence(
     }
 
     match evidence {
-        HopEvidence::CryptoExprEquiv { lhs, rhs, steps } => {
+        HopEvidence::CryptoExprEquiv {
+            lhs,
+            rhs,
+            steps,
+            reversed,
+        } => {
             if steps.len() > limits.max_hops {
                 return Err(RejectReason::ResourceLimitExceeded {
                     resource: "max_hops".to_string(),
@@ -393,44 +401,55 @@ pub(crate) fn validate_hop_evidence(
                     detail: "CryptoExprEquiv hop must have zero loss".to_string(),
                 });
             }
-            replay_crypto_expr_steps(lhs, rhs, steps, limits.max_expr_depth, limits.max_expr_nodes)
-                .map_err(|err| match err {
-                    ReplayError::LimitExceeded(lim) => match lim {
-                        crate::crypto_expr::ExprLimitError::DepthExceeded { depth, max_depth } => {
-                            RejectReason::ResourceLimitExceeded {
-                                resource: "max_expr_depth".to_string(),
-                                actual: depth as u64,
-                                limit: max_depth as u64,
-                            }
+            let (start, target) = if *reversed { (rhs, lhs) } else { (lhs, rhs) };
+            replay_crypto_expr_steps(
+                start,
+                target,
+                steps,
+                limits.max_expr_depth,
+                limits.max_expr_nodes,
+            )
+            .map_err(|err| match err {
+                ReplayError::LimitExceeded(lim) => match lim {
+                    crate::crypto_expr::ExprLimitError::DepthExceeded { depth, max_depth } => {
+                        RejectReason::ResourceLimitExceeded {
+                            resource: "max_expr_depth".to_string(),
+                            actual: depth as u64,
+                            limit: max_depth as u64,
                         }
-                        crate::crypto_expr::ExprLimitError::NodesExceeded { nodes, max_nodes } => {
-                            RejectReason::ResourceLimitExceeded {
-                                resource: "max_expr_nodes".to_string(),
-                                actual: nodes as u64,
-                                limit: max_nodes as u64,
-                            }
+                    }
+                    crate::crypto_expr::ExprLimitError::NodesExceeded { nodes, max_nodes } => {
+                        RejectReason::ResourceLimitExceeded {
+                            resource: "max_expr_nodes".to_string(),
+                            actual: nodes as u64,
+                            limit: max_nodes as u64,
                         }
+                    }
+                },
+                ReplayError::UnknownRule {
+                    step_index: _,
+                    rule_id,
+                } => RejectReason::UnknownRewriteRule { hop_index, rule_id },
+                ReplayError::RuleApplicationFailed {
+                    step_index,
+                    rule_id,
+                } => RejectReason::InvalidCryptoExprRewrite {
+                    hop_index,
+                    step_index: Some(step_index),
+                    detail: format!(
+                        "rule `{rule_id}` failed at step {step_index} (wrong path, pattern mismatch, or variable capture)"
+                    ),
+                },
+                ReplayError::FinalExprMismatch => RejectReason::InvalidCryptoExprRewrite {
+                    hop_index,
+                    step_index: None,
+                    detail: if *reversed {
+                        "replayed reversed expression does not match lhs".to_string()
+                    } else {
+                        "replayed expression does not match rhs".to_string()
                     },
-                    ReplayError::UnknownRule {
-                        step_index: _,
-                        rule_id,
-                    } => RejectReason::UnknownRewriteRule { hop_index, rule_id },
-                    ReplayError::RuleApplicationFailed {
-                        step_index,
-                        rule_id,
-                    } => RejectReason::InvalidCryptoExprRewrite {
-                        hop_index,
-                        step_index: Some(step_index),
-                        detail: format!(
-                            "rule `{rule_id}` failed at step {step_index} (wrong path, pattern mismatch, or variable capture)"
-                        ),
-                    },
-                    ReplayError::FinalExprMismatch => RejectReason::InvalidCryptoExprRewrite {
-                        hop_index,
-                        step_index: None,
-                        detail: "replayed expression does not match rhs".to_string(),
-                    },
-                })
+                },
+            })
         }
 
         HopEvidence::LegacyRewriteEquiv { .. } => {
@@ -522,6 +541,67 @@ pub(crate) fn validate_hop_evidence(
             ev.reduction_loss_term
                 .check_bits(limits.max_rat_bits)
                 .map_err(map_rat_limit_err)?;
+            // G6 (`Opus RT-2-1a/b`, `DeepSeek RT-GW1-4`): 1-to-1 mirror of V2 `reduction_sym_terms_ok`
+            // and Lean `ReductionEvidence.symTermsOk`.
+            if ev.reduction_loss_term.is_zero() {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: "Reduction reduction_loss_term must be non-zero".to_string(),
+                });
+            }
+            if let Some((zero_key, _)) = ev
+                .reduction_loss_term
+                .terms
+                .iter()
+                .find(|(_, coeff)| coeff.is_zero())
+            {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: format!(
+                        "Reduction symbolic term `{zero_key}` has zero coefficient (forbidden)"
+                    ),
+                });
+            }
+            if ev.reduction_loss_term.terms.is_empty() {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: format!(
+                        "Reduction reduction_loss_term must carry an explicit symbolic advantage term for `{}`",
+                        ev.assumption_name
+                    ),
+                });
+            }
+            {
+                let adv_paren = format!("Adv({})", ev.assumption_name);
+                let adv_under = format!("Adv_{}", ev.assumption_name);
+                let matched_coeff = ev
+                    .reduction_loss_term
+                    .terms
+                    .get(ev.assumption_name.as_str())
+                    .or_else(|| ev.reduction_loss_term.terms.get(&adv_paren))
+                    .or_else(|| ev.reduction_loss_term.terms.get(&adv_under));
+                match matched_coeff {
+                    Some(coeff) if *coeff >= ev.advantage_factor => {}
+                    Some(coeff) => {
+                        return Err(RejectReason::InvalidReductionEvidence {
+                            hop_index,
+                            detail: format!(
+                                "Reduction symbolic coefficient {coeff} for `{}` is smaller than advantage_factor {}",
+                                ev.assumption_name, ev.advantage_factor
+                            ),
+                        });
+                    }
+                    None => {
+                        return Err(RejectReason::InvalidReductionEvidence {
+                            hop_index,
+                            detail: format!(
+                                "Reduction symbolic terms do not include assumption `{}`",
+                                ev.assumption_name
+                            ),
+                        });
+                    }
+                }
+            }
             if !hop_loss.dominates(&ev.reduction_loss_term) {
                 return Err(RejectReason::HopLossExceedsClaim {
                     hop_index,

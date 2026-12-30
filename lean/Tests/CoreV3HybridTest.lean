@@ -120,6 +120,30 @@ theorem mutant7_wrong_op_rejected :
     checkHybridCertV3 mutant7WrongOp = false := by
   decide
 
+/-- G2 Mutant 8a: Forged `IND_CCA2` notion claim must be rejected. -/
+def mutant8aForgedNotionCca2 : HybridCertV3 :=
+  { honestHybridCert with notionName := "IND_CCA2" }
+
+theorem mutant8a_forged_notion_cca2_rejected :
+    checkHybridCertV3 mutant8aForgedNotionCca2 = false := by
+  decide
+
+/-- G2 Mutant 8b: Empty `notionName` must be rejected. -/
+def mutant8bEmptyNotion : HybridCertV3 :=
+  { honestHybridCert with notionName := "" }
+
+theorem mutant8b_empty_notion_rejected :
+    checkHybridCertV3 mutant8bEmptyNotion = false := by
+  decide
+
+/-- G2 Mutant 8c: Blank `theoremName` must be rejected. -/
+def mutant8cBlankTheorem : HybridCertV3 :=
+  { honestHybridCert with theoremName := "   " }
+
+theorem mutant8c_blank_theorem_rejected :
+    checkHybridCertV3 mutant8cBlankTheorem = false := by
+  decide
+
 /-! ## 3. Concrete Non-Vacuity & Distinguishability Checks on `finKemDemModel 3` -/
 
 def M3 : KemDemModel := finKemDemModel 3 (by decide)

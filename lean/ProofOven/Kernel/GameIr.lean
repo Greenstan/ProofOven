@@ -620,10 +620,59 @@ def noDupStr : List String → Bool
   | [] => true
   | x :: xs => !xs.contains x && noDupStr xs
 
+-- Forward path-sensitive closedness check for callee inlining (`G9`, `RT-2-2`):
+-- verifies every variable read in `stmts` before being written belongs to `bound`.
+mutual
+  def stmtClosedUnder (bound : List String) : GameStmt → Bool × List String
+    | .assign v e =>
+        if (exprFreeVars e).all (fun x => bound.contains x) then (true, v :: bound)
+        else (false, bound)
+    | .sample v _ =>
+        (true, v :: bound)
+    | .ite c t f =>
+        if !(exprFreeVars c).all (fun x => bound.contains x) then (false, bound)
+        else
+          let (okT, boundT) := stmtsClosedUnder bound t
+          let (okF, boundF) := stmtsClosedUnder bound f
+          if !okT || !okF then (false, bound)
+          else
+            let common := boundT.filter (fun x => boundF.contains x)
+            (true, bound ++ common)
+    | .loop _ _ iv b =>
+        let (okB, _) := stmtsClosedUnder (iv :: bound) b
+        (okB, bound)
+    | .oracleCall dst _ args =>
+        if args.all (fun a => (exprFreeVars a).all (fun x => bound.contains x)) then
+          (true, dst :: bound)
+        else (false, bound)
+    | .advCall dst _ args rs ws =>
+        if args.all (fun a => (exprFreeVars a).all (fun x => bound.contains x)) &&
+           rs.all (fun r => bound.contains r) then
+          (true, dst :: (ws ++ bound))
+        else (false, bound)
+    | .setFlag f =>
+        (true, f :: bound)
+    | .ret e =>
+        if (exprFreeVars e).all (fun x => bound.contains x) then (true, bound)
+        else (false, bound)
+
+  def stmtsClosedUnder (bound : List String) : List GameStmt → Bool × List String
+    | [] => (true, bound)
+    | s :: ss =>
+        let (ok1, bound1) := stmtClosedUnder bound s
+        if !ok1 then (false, bound1)
+        else stmtsClosedUnder bound1 ss
+end
+
+/-- A callee `GameIr` is closed iff every variable read before being written on any path
+    in `callee.stmts` belongs to `callee.params ∪ callee.privateState` (`G9`, `RT-2-2`). -/
+def calleeIsClosed (callee : GameIr) : Bool :=
+  (stmtsClosedUnder (callee.params ++ callee.privateState) callee.stmts).1
+
 /-- Inline a single `.oracleCall` at index `idx` of `stmts` with `callee`,
-    verifying oracle name match (`callee.name == oName`), distinct params, arity match,
-    single terminal `.ret`, and strict disjointness of ALL callee params, private state,
-    and written locals from caller variables (`R4-PRV-01`). -/
+    verifying oracle name match (`callee.name == oName`), distinct params, callee closedness,
+    arity match, single terminal `.ret`, and strict disjointness of ALL callee params, private
+    state, and written locals from caller variables (`R4-PRV-01`, `G9`). -/
 def inlineOracleAt (stmts : List GameStmt) (idx : Nat) (callee : GameIr)
     (ctxPrivate : List String) : Option (List GameStmt) :=
   match stmts[idx]? with
@@ -631,6 +680,7 @@ def inlineOracleAt (stmts : List GameStmt) (idx : Nat) (callee : GameIr)
       let callerVars := stmtsAllVars stmts ++ ctxPrivate
       let calleeFootprint := callee.params ++ callee.privateState ++ stmtsWrites callee.stmts
       if callee.name == oName && noDupStr callee.params &&
+         calleeIsClosed callee &&
          listsDisjoint callee.privateState callerVars &&
          listsDisjoint calleeFootprint callerVars then
         match spliceCalleeCall dst args callee with
@@ -711,12 +761,12 @@ mutual
 end
 
 /-- Inline the unique call to `oracleName` in reduction context `ctx` with `callee`,
-    enforcing strict private-state isolation (`callee.privateState ∩ gameAllVars ctx = ∅`),
-    prohibiting loop/multi-call amplification (`count == 1`, `!inLoop`), and prohibiting
-    caller-variable clobbering (`R4-PRV-01/02`, `RT3-W1-06`). -/
+    enforcing callee closedness (`G9`), strict private-state isolation
+    (`callee.privateState ∩ gameAllVars ctx = ∅`), prohibiting loop/multi-call amplification
+    (`count == 1`, `!inLoop`), and prohibiting caller-variable clobbering (`R4-PRV-01/02`, `RT3-W1-06`). -/
 def inlineAllOracleCalls (ctx : GameIr) (oracleName : String) (callee : GameIr) :
     Option GameIr :=
-  if listsDisjoint callee.privateState (gameAllVars ctx) then
+  if calleeIsClosed callee && listsDisjoint callee.privateState (gameAllVars ctx) then
     match inlineCallsInStmts oracleName callee (ctx.params ++ ctx.privateState) false ctx.stmts with
     | some (newStmts, 1) =>
         some { ctx with
@@ -726,29 +776,32 @@ def inlineAllOracleCalls (ctx : GameIr) (oracleName : String) (callee : GameIr) 
   else none
 
 /-- Soundness of `inlineAllOracleCalls`: whenever it succeeds, `callee.privateState` is
-    strictly disjoint from every variable in `gameAllVars ctx`. -/
+    strictly disjoint from every variable in `gameAllVars ctx` and `callee` is closed. -/
 theorem inlineAllOracleCalls_isolated (ctx callee gOut : GameIr) (oracleName : String)
     (h : inlineAllOracleCalls ctx oracleName callee = some gOut) :
     listsDisjoint callee.privateState (gameAllVars ctx) = true ∧
     gOut.params = ctx.params := by
   unfold inlineAllOracleCalls at h
-  cases hd : listsDisjoint callee.privateState (gameAllVars ctx) with
-  | false => simp [hd] at h
+  cases hc : calleeIsClosed callee with
+  | false => simp [hc] at h
   | true =>
-      simp only [hd, ↓reduceIte] at h
-      cases hi : inlineCallsInStmts oracleName callee (ctx.params ++ ctx.privateState) false ctx.stmts with
-      | none => rw [hi] at h; cases h
-      | some res =>
-          rcases res with ⟨newStmts, cnt⟩
-          rw [hi] at h
-          cases cnt with
-          | zero => cases h
-          | succ k =>
-              cases k with
-              | zero =>
-                  cases h
-                  exact ⟨rfl, rfl⟩
-              | succ _ => cases h
+      cases hd : listsDisjoint callee.privateState (gameAllVars ctx) with
+      | false => simp [hc, hd] at h
+      | true =>
+          simp only [hc, hd, Bool.and_self, ↓reduceIte] at h
+          cases hi : inlineCallsInStmts oracleName callee (ctx.params ++ ctx.privateState) false ctx.stmts with
+          | none => rw [hi] at h; cases h
+          | some res =>
+              rcases res with ⟨newStmts, cnt⟩
+              rw [hi] at h
+              cases cnt with
+              | zero => cases h
+              | succ k =>
+                  cases k with
+                  | zero =>
+                      cases h
+                      exact ⟨rfl, rfl⟩
+                  | succ _ => cases h
 
 /-!
 ## 4. Verified pRHL Transformation Steps (`PrhlStep`, `applyPrhlStep`, `replayPrhlSteps`)

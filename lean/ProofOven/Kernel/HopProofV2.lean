@@ -142,9 +142,9 @@ def canonicalAssumptionGames (name : String) : Option (GameIr × GameIr) :=
         stmts := [
           .sample "a" dom,
           .sample "b" dom,
-          .assign "ga" (.binOp .gexp (.var "g") (.var "a")),
-          .assign "gb" (.binOp .gexp (.var "g") (.var "b")),
-          .assign "gab" (.binOp .gexp (.var "g") (.binOp .modMul (.var "a") (.var "b"))),
+          .assign "ga" (.binOp .gexp (.const (.sym "g")) (.var "a")),
+          .assign "gb" (.binOp .gexp (.const (.sym "g")) (.var "b")),
+          .assign "gab" (.binOp .gexp (.const (.sym "g")) (.binOp .modMul (.var "a") (.var "b"))),
           .ret (.app "tuple3" [.var "ga", .var "gb", .var "gab"])
         ]
       }
@@ -156,9 +156,9 @@ def canonicalAssumptionGames (name : String) : Option (GameIr × GameIr) :=
           .sample "a" dom,
           .sample "b" dom,
           .sample "c" dom,
-          .assign "ga" (.binOp .gexp (.var "g") (.var "a")),
-          .assign "gb" (.binOp .gexp (.var "g") (.var "b")),
-          .assign "gc" (.binOp .gexp (.var "g") (.var "c")),
+          .assign "ga" (.binOp .gexp (.const (.sym "g")) (.var "a")),
+          .assign "gb" (.binOp .gexp (.const (.sym "g")) (.var "b")),
+          .assign "gc" (.binOp .gexp (.const (.sym "g")) (.var "c")),
           .ret (.app "tuple3" [.var "ga", .var "gb", .var "gc"])
         ]
       }

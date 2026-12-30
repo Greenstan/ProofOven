@@ -242,6 +242,7 @@ def PrhlStepSound (E : CryptoExpr.CryptoCongruence) (g g' : GameIr) : GameIr.Prh
        (∃ c t f, g.stmts[stmtIdx]? = some (.ite c t f) ∧ E.equiv c expectedRhs))
   | .inlineCall stmtIdx callee =>
       g'.params = g.params ∧
+      GameIr.calleeIsClosed callee = true ∧
       (∃ dst oName args, g.stmts[stmtIdx]? = some (.oracleCall dst oName args)) ∧
       (∀ x, x ∈ callee.privateState →
         x ∉ GameIr.stmtsAllVars g.stmts ++ (g.params ++ g.privateState))
@@ -394,7 +395,8 @@ theorem program_equiv_step_sound (E : CryptoExpr.CryptoCongruence)
                     split at hi
                     · rename_i hdisj
                       simp only [Bool.and_eq_true] at hdisj
-                      exact ⟨rfl, ⟨dst, oName, args, hget⟩, GameIr.listsDisjoint_sound hdisj.1.2⟩
+                      exact ⟨rfl, hdisj.1.1.2, ⟨dst, oName, args, hget⟩,
+                        GameIr.listsDisjoint_sound hdisj.1.2⟩
                     · cases hi
                 | _ => cases hi
   | loopUnroll stmtIdx =>

@@ -241,6 +241,8 @@ fn triangle_inequality_and_lean_module_emitter_sanity() {
     let lean = emit_lean_v3_hybrid_module(&cert);
     assert!(lean.contains("import ProofOven.Kernel.CoreV3Hybrid"));
     assert!(lean.contains("def cert : HybridCertV3"));
+    assert!(lean.contains("theoremName := \"HybridPKE(MLKEM, AES_GCM)_ind_cpa\""));
+    assert!(lean.contains("notionName := \"IND_CPA\""));
     assert!(lean.contains("HybridPKE(MLKEM, AES_GCM)"));
     assert!(lean.contains("(.pair .kemCt (.demEncrypt .kemSsReal .plainMsg))"));
     assert!(lean.contains("(.pair .kemCt (.demEncrypt .kemSsIdeal .plainMsg))"));
@@ -248,4 +250,42 @@ fn triangle_inequality_and_lean_module_emitter_sanity() {
     assert!(lean.contains("theorem cert_valid : checkHybridCertV3 cert = true := by decide"));
     assert!(lean.contains("checkHybridCertV3_sound cert cert_valid M"));
     assert!(lean.contains("#print axioms hybrid_security_theorem"));
+}
+
+#[test]
+fn g2_theorem_name_and_notion_name_enforced_and_sealed_in_digest() {
+    // Custom theorem_name with IND_CPA passes
+    let custom = honest_mlkem_aes_gcm_cert()
+        .with_theorem_and_notion("hybrid_pke_ind_cpa_thm", "IND_CPA");
+    assert!(check_hybrid_cert_v3(&custom).accepted);
+
+    // Forged IND_CCA2 notion rejected even when re-sealed
+    let cca2 = honest_mlkem_aes_gcm_cert()
+        .with_theorem_and_notion("hybrid_pke_ind_cca2", "IND_CCA2");
+    let res_cca2 = check_hybrid_cert_v3(&cca2);
+    assert!(!res_cca2.accepted);
+    assert!(res_cca2
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("notion_name"));
+
+    // Empty notion_name rejected
+    let empty_notion = honest_mlkem_aes_gcm_cert().with_theorem_and_notion("thm", "");
+    assert!(!check_hybrid_cert_v3(&empty_notion).accepted);
+
+    // Blank theorem_name rejected
+    let blank_thm = honest_mlkem_aes_gcm_cert().with_theorem_and_notion("   ", "IND_CPA");
+    assert!(!check_hybrid_cert_v3(&blank_thm).accepted);
+
+    // Tampering theorem_name without re-sealing breaks core_blake3
+    let mut tampered = custom.clone();
+    tampered.theorem_name = "forged_thm".to_string();
+    let res_tamper = check_hybrid_cert_v3(&tampered);
+    assert!(!res_tamper.accepted);
+    assert!(res_tamper
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("core_blake3"));
 }

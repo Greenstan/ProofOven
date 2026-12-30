@@ -1714,6 +1714,96 @@ pub fn check_ddh_shared_reduction(ddh_real: &CoreProg, ddh_ideal: &CoreProg) -> 
         && ddh_prog_body_linked(a1, b1, c, body_real, body_ideal)
 }
 
+/// Validate an optional `trusted_instance` claim against the recognized prime-order
+/// cryptographic group registry (`G8`, `Opus RT-2-3`), rejecting composite/weak/unknown groups
+/// such as `"Z_15 satisfies PrimeOrderGroup"` or `"Z_2 satisfies PrimeOrderGroup"` even in
+/// standalone `check_cert_v3` verification.
+pub fn validate_trusted_instance_v3(inst: &str) -> Result<(), String> {
+    let trimmed = inst.trim();
+    if trimmed.is_empty() {
+        return Err("trusted_instance must be non-empty when present".to_string());
+    }
+    let (raw_group, bound_opt) = if let Some((lhs, rhs)) = trimmed.split_once(" satisfies ") {
+        (lhs.trim(), Some(rhs.trim()))
+    } else {
+        (trimmed, None)
+    };
+    if let Some(bound) = bound_opt {
+        if !matches!(
+            bound,
+            "PrimeOrderGroup" | "CyclicGroup" | "EllipticCurve" | "PrimeOrderCyclicGroup"
+        ) {
+            return Err(format!(
+                "invalid trusted_instance group bound `{bound}`: expected PrimeOrderGroup"
+            ));
+        }
+    }
+    let group_token = if let Some((ns, g)) = raw_group.split_once('.') {
+        let ns_lower = ns.trim().to_ascii_lowercase();
+        if !matches!(ns_lower.as_str(), "curve" | "group" | "curves" | "groups" | "ec") {
+            return Err(format!(
+                "unrecognized trusted_instance group namespace `{ns}` in `{inst}`"
+            ));
+        }
+        g.trim()
+    } else {
+        raw_group
+    };
+    if group_token.is_empty()
+        || !group_token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!(
+            "malformed trusted_instance group name `{group_token}` in `{inst}`"
+        ));
+    }
+    let norm: String = group_token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let is_known = matches!(
+        norm.as_str(),
+        "p192"
+            | "nistp192"
+            | "secp192r1"
+            | "p224"
+            | "nistp224"
+            | "secp224r1"
+            | "p256"
+            | "nistp256"
+            | "secp256r1"
+            | "p384"
+            | "nistp384"
+            | "secp384r1"
+            | "p521"
+            | "nistp521"
+            | "secp521r1"
+            | "secp256k1"
+            | "curve25519"
+            | "ristretto255"
+            | "ed25519"
+            | "x25519"
+            | "ed448"
+            | "x448"
+            | "bls12381"
+            | "bn254"
+            | "babyjubjub"
+            | "jubjub"
+            | "pallas"
+            | "vesta"
+            | "starkcurve"
+            | "goldilocks"
+    );
+    if !is_known {
+        return Err(format!(
+            "unrecognized or non-prime-order trusted_instance group `{group_token}` in `{inst}`"
+        ));
+    }
+    Ok(())
+}
+
 /// Verify a `ProofCertificateV3` end-to-end:
 /// - `schema_version == 3`, non-empty metadata fields,
 /// - `core_blake3` matches recomputed digest of `(real_game, ddh_real_composed, ddh_ideal_composed)`,
@@ -1778,6 +1868,12 @@ pub fn check_cert_v3(cert: &ProofCertificateV3) -> CertCheckResultV3 {
                 cert.assumption_name
             ),
         );
+    }
+
+    if let Some(ref inst) = cert.trusted_instance {
+        if let Err(err) = validate_trusted_instance_v3(inst) {
+            return CertCheckResultV3::reject(computed_digest, 0, 0, err);
+        }
     }
 
     if !is_valid_blake3_hex(&cert.core_blake3) || cert.core_blake3 != computed_digest {

@@ -827,8 +827,11 @@ fn test_2_exhaustive_152_rule_firing_positive_and_negative_mutation() {
                 subst.insert("k".into(), CryptoExpr::Const(CryptoConst::Sym("k".into())));
             }
             "rw_frame_fresh_comm" => {
-                subst.insert("s1".into(), CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs1".into())]));
-                subst.insert("s2".into(), CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs2".into())]));
+                subst.insert("s1".into(), CryptoExpr::App("fresh_frame".into(), vec![CryptoExpr::Var("fs1".into())]));
+                subst.insert("s2".into(), CryptoExpr::App("fresh_frame".into(), vec![CryptoExpr::Var("fs2".into())]));
+            }
+            "rw_frame_indep_drop_unused" => {
+                subst.insert("s".into(), CryptoExpr::App("unused_frame".into(), vec![CryptoExpr::Var("uf1".into())]));
             }
             "rw_tdp_eval_invert" | "rw_tdp_invert_eval" => {
                 subst.insert("pk".into(), CryptoExpr::Var("pk$kp$1".into()));
@@ -1673,6 +1676,7 @@ fn test_5_determinism_and_50000_iteration_memory_stability() {
                         dir: RewriteDir::Forward,
                         path: ExprPath::bin_r(ExprPath::Here),
                     }],
+                    reversed: false,
                 },
             },
             HopProof {
@@ -1691,6 +1695,7 @@ fn test_5_determinism_and_50000_iteration_memory_stability() {
                         dir: RewriteDir::Forward,
                         path: ExprPath::Here,
                     }],
+                    reversed: false,
                 },
             },
             HopProof {
@@ -1709,6 +1714,7 @@ fn test_5_determinism_and_50000_iteration_memory_stability() {
                         dir: RewriteDir::Forward,
                         path: ExprPath::Here,
                     }],
+                    reversed: false,
                 },
             },
         ],

@@ -194,17 +194,25 @@ pub fn canonical_assumption_games(name: &str) -> Option<(GameIr, GameIr)> {
                     },
                     GameStmt::Assign {
                         var: "ga".to_string(),
-                        expr: bin_e(CryptoBinOp::Gexp, var_e("g"), var_e("a")),
+                        expr: bin_e(
+                            CryptoBinOp::Gexp,
+                            CryptoExpr::Const(CryptoConst::Sym("g".to_string())),
+                            var_e("a"),
+                        ),
                     },
                     GameStmt::Assign {
                         var: "gb".to_string(),
-                        expr: bin_e(CryptoBinOp::Gexp, var_e("g"), var_e("b")),
+                        expr: bin_e(
+                            CryptoBinOp::Gexp,
+                            CryptoExpr::Const(CryptoConst::Sym("g".to_string())),
+                            var_e("b"),
+                        ),
                     },
                     GameStmt::Assign {
                         var: "gab".to_string(),
                         expr: bin_e(
                             CryptoBinOp::Gexp,
-                            var_e("g"),
+                            CryptoExpr::Const(CryptoConst::Sym("g".to_string())),
                             bin_e(CryptoBinOp::ModMul, var_e("a"), var_e("b")),
                         ),
                     },
@@ -232,15 +240,27 @@ pub fn canonical_assumption_games(name: &str) -> Option<(GameIr, GameIr)> {
                     },
                     GameStmt::Assign {
                         var: "ga".to_string(),
-                        expr: bin_e(CryptoBinOp::Gexp, var_e("g"), var_e("a")),
+                        expr: bin_e(
+                            CryptoBinOp::Gexp,
+                            CryptoExpr::Const(CryptoConst::Sym("g".to_string())),
+                            var_e("a"),
+                        ),
                     },
                     GameStmt::Assign {
                         var: "gb".to_string(),
-                        expr: bin_e(CryptoBinOp::Gexp, var_e("g"), var_e("b")),
+                        expr: bin_e(
+                            CryptoBinOp::Gexp,
+                            CryptoExpr::Const(CryptoConst::Sym("g".to_string())),
+                            var_e("b"),
+                        ),
                     },
                     GameStmt::Assign {
                         var: "gc".to_string(),
-                        expr: bin_e(CryptoBinOp::Gexp, var_e("g"), var_e("c")),
+                        expr: bin_e(
+                            CryptoBinOp::Gexp,
+                            CryptoExpr::Const(CryptoConst::Sym("g".to_string())),
+                            var_e("c"),
+                        ),
                     },
                     GameStmt::Return {
                         expr: app_e("tuple3", vec![var_e("ga"), var_e("gb"), var_e("gc")]),

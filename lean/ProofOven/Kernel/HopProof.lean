@@ -124,6 +124,10 @@ namespace RatBound
 
 def zero : RatBound := { constPart := NonNegRat.zero, symTerms := [] }
 
+/-- Returns `true` iff `b` represents exact zero (`constPart.num == 0` and all symbolic coefficients `0`). -/
+def isZeroBool (b : RatBound) : Bool :=
+  b.constPart.num == 0 && b.symTerms.all (fun p => p.2.num == 0)
+
 def ofRat (r : NonNegRat) : RatBound := { constPart := r, symTerms := [] }
 
 def ofNat (n : Nat) : RatBound := { constPart := NonNegRat.ofNat n, symTerms := [] }
@@ -393,6 +397,108 @@ def ReductionEvidence.isVerifiedReduction (ev : ReductionEvidence) : Bool :=
   | some rTr, some iTr => rTr.isValid && iTr.isValid
   | _, _               => false
 
+/-- Look up the summed positive rational coefficient of `key` in `terms` (or `none` if absent/zero). -/
+def ReductionEvidence.lookupPosSymCoeff (terms : List (String × NonNegRat)) (key : String) :
+    Option NonNegRat :=
+  if terms.any (fun p => p.1 == key && p.2.num > 0) then
+    some (RatBound.coeffOfList key terms)
+  else none
+
+/-- Strict symbolic-term verification for V1 `assumptionReduction` (`G6`, 1-to-1 mirror of V2
+    `reductionSymTermsOk` and Rust `hop.rs`): rejects empty `symTerms` (no zero-Adv bypass),
+    rejects any zero-coefficient term, and requires a positive symbolic term for `assumptionName`
+    (exact, `Adv(<name>)`, or `Adv_<name>`) with coefficient `≥ advantageFactor`. -/
+def ReductionEvidence.symTermsOk (ev : ReductionEvidence) : Bool :=
+  let loss := ev.reductionLossTerm
+  if loss.symTerms.isEmpty then false
+  else if !loss.symTerms.all (fun p => p.2.num > 0) then false
+  else
+    let matched :=
+      match ReductionEvidence.lookupPosSymCoeff loss.symTerms ev.assumptionName with
+      | some c => some c
+      | none =>
+        match ReductionEvidence.lookupPosSymCoeff loss.symTerms ("Adv(" ++ ev.assumptionName ++ ")") with
+        | some c => some c
+        | none   => ReductionEvidence.lookupPosSymCoeff loss.symTerms ("Adv_" ++ ev.assumptionName)
+    match matched with
+    | some c => ev.advantageFactor.leBool c
+    | none   => false
+
+private theorem lookupPosSymCoeff_eq_some {terms : List (String × NonNegRat)} {key : String}
+    {c : NonNegRat} (h : ReductionEvidence.lookupPosSymCoeff terms key = some c) :
+    c = RatBound.coeffOfList key terms := by
+  unfold ReductionEvidence.lookupPosSymCoeff at h
+  split at h
+  · cases h; rfl
+  · cases h
+
+private theorem forall_of_all_sym_terms {xs : List (String × NonNegRat)}
+    {pred : String × NonNegRat → Bool}
+    (h : xs.all pred = true) : ∀ p, p ∈ xs → pred p = true := by
+  induction xs with
+  | nil => intro p hp; cases hp
+  | cons q rest ih =>
+      simp only [List.all_cons, Bool.and_eq_true] at h
+      intro p hp
+      cases hp with
+      | head => exact h.1
+      | tail _ htail => exact ih h.2 p htail
+
+/-- Soundness of `ReductionEvidence.symTermsOk`: whenever accepted, `symTerms` is non-empty,
+    every symbolic term coefficient is strictly positive, and the assumption's symbolic
+    coefficient dominates `ev.advantageFactor`. -/
+theorem ReductionEvidence.symTermsOk_sound (ev : ReductionEvidence)
+    (h : ev.symTermsOk = true) :
+    ev.reductionLossTerm.symTerms ≠ [] ∧
+    (∀ p, p ∈ ev.reductionLossTerm.symTerms → p.2.num > 0) ∧
+    (ev.advantageFactor ≤ ev.reductionLossTerm.coeffOf ev.assumptionName ∨
+     ev.advantageFactor ≤ ev.reductionLossTerm.coeffOf ("Adv(" ++ ev.assumptionName ++ ")") ∨
+     ev.advantageFactor ≤ ev.reductionLossTerm.coeffOf ("Adv_" ++ ev.assumptionName)) := by
+  unfold ReductionEvidence.symTermsOk at h
+  dsimp only at h
+  cases hemp : ev.reductionLossTerm.symTerms.isEmpty with
+  | true => simp [hemp] at h
+  | false =>
+      simp only [hemp, Bool.false_eq_true, ↓reduceIte] at h
+      have hne : ev.reductionLossTerm.symTerms ≠ [] := by
+        intro hnil
+        rw [hnil] at hemp
+        cases hemp
+      cases hall : ev.reductionLossTerm.symTerms.all (fun p => decide (p.2.num > 0)) with
+      | false => simp [hall] at h
+      | true =>
+          simp only [hall, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+          have hpos : ∀ p, p ∈ ev.reductionLossTerm.symTerms → p.2.num > 0 := by
+            intro p hp
+            have hd := forall_of_all_sym_terms hall p hp
+            exact of_decide_eq_true hd
+          refine ⟨hne, hpos, ?_⟩
+          cases h1 : ReductionEvidence.lookupPosSymCoeff ev.reductionLossTerm.symTerms ev.assumptionName with
+          | some c =>
+              rw [h1] at h
+              have hc := lookupPosSymCoeff_eq_some h1
+              rw [hc] at h
+              exact Or.inl (NonNegRat.leBool_sound h)
+          | none =>
+              rw [h1] at h
+              cases h2 : ReductionEvidence.lookupPosSymCoeff ev.reductionLossTerm.symTerms ("Adv(" ++ ev.assumptionName ++ ")") with
+              | some c =>
+                  rw [h2] at h
+                  have hc := lookupPosSymCoeff_eq_some h2
+                  rw [hc] at h
+                  exact Or.inr (Or.inl (NonNegRat.leBool_sound h))
+              | none =>
+                  rw [h2] at h
+                  cases h3 : ReductionEvidence.lookupPosSymCoeff ev.reductionLossTerm.symTerms ("Adv_" ++ ev.assumptionName) with
+                  | some c =>
+                      rw [h3] at h
+                      have hc := lookupPosSymCoeff_eq_some h3
+                      rw [hc] at h
+                      exact Or.inr (Or.inr (NonNegRat.leBool_sound h))
+                  | none =>
+                      rw [h3] at h
+                      cases h
+
 /-- Variant of the QROM One-Way-to-Hiding (O2H) lemma applied in a quantum oracle hop. -/
 inductive O2hVariant where
   | standardO2h
@@ -441,8 +547,9 @@ structure AgmEvidence where
 inductive HopEvidence where
   /-- Legacy string-level rewrite trace verified against the canonical rule manifest. -/
   | rewriteEquiv (lhs rhs : String) (steps : List CryptoStep)
-  /-- Zero-TCB deep-embedded `CryptoExpr` AST rewrite trace replayed inside the Lean kernel. -/
-  | cryptoExprEquiv (lhs rhs : CryptoExpr) (steps : List CryptoExpr.CryptoExprStep)
+  /-- Zero-TCB deep-embedded `CryptoExpr` AST rewrite trace replayed inside the Lean kernel.
+      When `reversed = true`, `steps` are replayed from `rhs` to `lhs` and `lhs ≡ rhs` follows by symmetry. -/
+  | cryptoExprEquiv (lhs rhs : CryptoExpr) (steps : List CryptoExpr.CryptoExprStep) (reversed : Bool := false)
   /-- Symbolic equivalence tagged with strategy/rule identifiers. -/
   | equivStrategy (labels : List String)
   /-- Identical-until-bad event hop (`Pr[bad] ≤ prBadBound ≤ hop.loss`). -/
@@ -475,7 +582,9 @@ inductive HopEvidence where
     of its evidence bound against the enclosing hop's declared `hopLoss`. -/
 def HopEvidence.isValidFor (hopLoss : RatBound) : HopEvidence → Bool
   | .rewriteEquiv lhs rhs steps     => replayRewriteSteps lhs rhs steps
-  | .cryptoExprEquiv lhs rhs steps  => CryptoExpr.replayCryptoExprSteps lhs rhs steps
+  | .cryptoExprEquiv lhs rhs steps reversed =>
+      if reversed then CryptoExpr.replayCryptoExprSteps rhs lhs steps
+      else CryptoExpr.replayCryptoExprSteps lhs rhs steps
   | .equivStrategy _                => false
   | .badEvent _                     => false
   | .statistical _                  => false
@@ -486,6 +595,8 @@ def HopEvidence.isValidFor (hopLoss : RatBound) : HopEvidence → Bool
       !isBlankUnicode ev.assumptionName &&
       !isBlankUnicode ev.adversaryName &&
       decide (ev.advantageFactor.num ≥ ev.advantageFactor.den) &&
+      !ev.reductionLossTerm.isZeroBool &&
+      ev.symTermsOk &&
       ev.reductionLossTerm.leBool hopLoss &&
       ev.endpointTracesValid
   | .hybridLift _ _                 => false
@@ -498,7 +609,9 @@ def HopEvidence.isValidFor (hopLoss : RatBound) : HopEvidence → Bool
 /-- Structural validity convenience check for `HopEvidence` (independent of an enclosing `hopLoss`). -/
 def HopEvidence.isValid : HopEvidence → Bool
   | .rewriteEquiv lhs rhs steps     => replayRewriteSteps lhs rhs steps
-  | .cryptoExprEquiv lhs rhs steps  => CryptoExpr.replayCryptoExprSteps lhs rhs steps
+  | .cryptoExprEquiv lhs rhs steps reversed =>
+      if reversed then CryptoExpr.replayCryptoExprSteps rhs lhs steps
+      else CryptoExpr.replayCryptoExprSteps lhs rhs steps
   | .equivStrategy _                => false
   | .badEvent _                     => false
   | .statistical _                  => false
@@ -509,6 +622,8 @@ def HopEvidence.isValid : HopEvidence → Bool
       !isBlankUnicode ev.assumptionName &&
       !isBlankUnicode ev.adversaryName &&
       decide (ev.advantageFactor.num ≥ ev.advantageFactor.den) &&
+      !ev.reductionLossTerm.isZeroBool &&
+      ev.symTermsOk &&
       ev.endpointTracesValid
   | .hybridLift _ _                 => false
   | .treeForking _                  => false
@@ -637,17 +752,24 @@ theorem hop_chain_lrat_unsat (hops : List HopProof) (claimed : RatBound)
   exact Lrat.checkLrat_sound cnf steps hv
 
 /-- Any `assumptionReduction` hop inside an accepted `HopProof` chain carries a valid
-    advantage factor `≥ 1` (`num ≥ den > 0`, `W1-P2-13`) and a reduction loss term
-    dominated by `hp.loss`. -/
+    advantage factor `≥ 1` (`num ≥ den > 0`, `W1-P2-13`), a non-empty strictly-positive
+    symbolic reduction loss term dominating `advantageFactor` (`G6`), and `reductionLossTerm ≤ hp.loss`. -/
 theorem hop_chain_reduction_sound (hops : List HopProof) (claimed : RatBound)
     (h : checkHopChain hops claimed = true)
     (hp : HopProof) (hmem : hp ∈ hops)
     (ev : ReductionEvidence) (heq : hp.evidence = .assumptionReduction ev) :
-    ev.advantageFactor.num ≥ ev.advantageFactor.den ∧ ev.reductionLossTerm ≤ hp.loss := by
+    ev.advantageFactor.num ≥ ev.advantageFactor.den ∧
+    ev.reductionLossTerm ≤ hp.loss ∧
+    ev.reductionLossTerm.symTerms ≠ [] ∧
+    (∀ p, p ∈ ev.reductionLossTerm.symTerms → p.2.num > 0) ∧
+    (ev.advantageFactor ≤ ev.reductionLossTerm.coeffOf ev.assumptionName ∨
+     ev.advantageFactor ≤ ev.reductionLossTerm.coeffOf ("Adv(" ++ ev.assumptionName ++ ")") ∨
+     ev.advantageFactor ≤ ev.reductionLossTerm.coeffOf ("Adv_" ++ ev.assumptionName)) := by
   have hv := hop_chain_all_valid hops claimed h hp hmem
   rw [heq] at hv
   simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv
-  exact ⟨hv.1.1.2, RatBound.leBool_sound ev.reductionLossTerm hp.loss hv.1.2⟩
+  have ⟨hne, hpos, hdom⟩ := ReductionEvidence.symTermsOk_sound ev hv.1.1.2
+  exact ⟨hv.1.1.1.1.2, RatBound.leBool_sound ev.reductionLossTerm hp.loss hv.1.2, hne, hpos, hdom⟩
 
 /-- Whenever `checkHopChainWithAssumptions` accepts a chain with a non-empty `declaredAssumptions`
     list, every hop's assumption citations (including inside `hybridLift`) are declared. -/
@@ -693,18 +815,20 @@ def checkCryptoExprHopChain (hops : List HopProof) (claimed : RatBound) : Bool :
   hops.all (fun h => h.evidence.isZeroTcb)
 
 /-- Any `cryptoExprEquiv` hop in an accepted `HopProof` chain preserves equivalence under EVERY
-    congruence `E` validating `CryptoExpr.canonicalRuleTable`. -/
+    congruence `E` validating `CryptoExpr.canonicalRuleTable` (including symmetric `reversed = true` traces). -/
 theorem hop_chain_crypto_expr_sound (E : CryptoExpr.CryptoCongruence)
     (hE : CryptoExpr.CanonicalTableValid E)
     (hops : List HopProof) (claimed : RatBound)
     (h : checkHopChain hops claimed = true)
     (hp : HopProof) (hmem : hp ∈ hops)
-    (lhs rhs : CryptoExpr) (steps : List CryptoExpr.CryptoExprStep)
-    (heq : hp.evidence = .cryptoExprEquiv lhs rhs steps) :
+    (lhs rhs : CryptoExpr) (steps : List CryptoExpr.CryptoExprStep) (reversed : Bool)
+    (heq : hp.evidence = .cryptoExprEquiv lhs rhs steps reversed) :
     E.equiv lhs rhs := by
   have hv := hop_chain_all_valid hops claimed h hp hmem
   rw [heq] at hv
-  exact CryptoExpr.replayCryptoExprSteps_sound E hE lhs rhs steps hv
+  cases reversed with
+  | false => exact CryptoExpr.replayCryptoExprSteps_sound E hE lhs rhs steps hv
+  | true  => exact E.symm (CryptoExpr.replayCryptoExprSteps_sound E hE rhs lhs steps hv)
 
 /-- Combined soundness theorem for `checkCryptoExprHopChain`:
     any accepted zero-TCB chain simultaneously guarantees:
@@ -718,7 +842,7 @@ theorem checkCryptoExprHopChain_sound (E : CryptoExpr.CryptoCongruence)
     (h : checkCryptoExprHopChain hops claimed = true) :
     sumHopLosses hops ≤ claimed ∧
     (∀ hp, hp ∈ hops →
-      (∀ lhs rhs steps, hp.evidence = .cryptoExprEquiv lhs rhs steps → E.equiv lhs rhs) ∧
+      (∀ lhs rhs steps reversed, hp.evidence = .cryptoExprEquiv lhs rhs steps reversed → E.equiv lhs rhs) ∧
       (∀ s₁ s₂ st, hp.evidence ≠ .rewriteEquiv s₁ s₂ st) ∧
       (∀ reason, hp.evidence ≠ .admitHop reason)) := by
   unfold checkCryptoExprHopChain at h
@@ -727,8 +851,8 @@ theorem checkCryptoExprHopChain_sound (E : CryptoExpr.CryptoCongruence)
   intro hp hmem
   have hz := forall_of_all_hops h.2 hp hmem
   refine ⟨?_, ?_, ?_⟩
-  · intro lhs rhs steps heq
-    exact hop_chain_crypto_expr_sound E hE hops claimed h.1 hp hmem lhs rhs steps heq
+  · intro lhs rhs steps reversed heq
+    exact hop_chain_crypto_expr_sound E hE hops claimed h.1 hp hmem lhs rhs steps reversed heq
   · intro s₁ s₂ st heq
     rw [heq] at hz
     cases hz
