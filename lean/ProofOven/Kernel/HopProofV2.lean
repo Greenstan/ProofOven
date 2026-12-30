@@ -267,29 +267,6 @@ def canonicalAssumptionGames (name : String) : Option (GameIr × GameIr) :=
         ]
       }
       some (gReal, gIdeal)
-  | "CDH" | "DLOG" =>
-      let dom := Domain.group "G" 256
-      let gReal : GameIr := {
-        name := "CDH_real"
-        params := []
-        privateState := ["a", "b"]
-        stmts := [
-          .sample "a" dom,
-          .sample "b" dom,
-          .ret (.app "pair" [.binOp .gexp (.var "g") (.var "a"), .binOp .gexp (.var "g") (.var "b")])
-        ]
-      }
-      let gIdeal : GameIr := {
-        name := "CDH_ideal"
-        params := []
-        privateState := ["a", "b"]
-        stmts := [
-          .sample "a" dom,
-          .sample "b" dom,
-          .ret (.const .bot)
-        ]
-      }
-      some (gReal, gIdeal)
   | _ => none
 
 /-!
@@ -425,6 +402,19 @@ def HopEvidenceV2.assumptionsDeclared (declaredAssumptions : List String) : HopE
   | .hybridLiftV2 _ _ _ _ _ _ stepEvidence    => stepEvidence.assumptionsDeclared declaredAssumptions
   | _                                         => true
 
+/-- Look up a named `GameIr` in a certificate's game table. -/
+def lookupGame : List (String × GameIr) → String → Option GameIr
+  | [], _              => none
+  | (k, g) :: rest, nm => if k == nm then some g else lookupGame rest nm
+
+/-- Bind every `PrhlStep.inlineCall` callee to the certificate's `games` table (`W1-P2-11`),
+    preventing attacker-supplied oracle bodies from bypassing `cert.games`. -/
+def inlineCallsRegistered (games : List (String × GameIr)) (steps : List GameIr.PrhlStep) : Bool :=
+  steps.all (fun s =>
+    match s with
+    | .inlineCall _ callee => lookupGame games callee.name == some callee
+    | _ => true)
+
 /-- Full EasyCrypt-grade V2 hop evidence verifier checking BOTH internal soundness
     obligations (pRHL replay, identical-until-bad, private-state isolation, bound derivations)
     AND exact dominance against `hopLoss`, matching Rust `proofoven-certcheck` V2 1-to-1. -/
@@ -433,6 +423,7 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
     HopEvidenceV2 → Bool
   | .programEquiv steps =>
       StatRuleV2.isZeroRatBound hopLoss &&
+      inlineCallsRegistered games steps &&
       GameIr.replayPrhlSteps gFrom gTo steps
   | .badEventV2 _ _ _ =>
       -- PC-03 / S17-A-02: fail closed (matching Rust `hop_v2.rs`) until `PrBadProof`
@@ -443,11 +434,13 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
       !isBlankStr assumptionName &&
       !isBlankStr oracleName &&
       declaredAssumptions.contains assumptionName &&
-      decide (advantageFactor.num > 0) &&
+      decide (advantageFactor.num ≥ advantageFactor.den) &&
       !StatRuleV2.isZeroRatBound reductionLossTerm &&
       reductionSymTermsOk assumptionName advantageFactor reductionLossTerm &&
       reductionLossTerm.leBool hopLoss &&
       reductionCtx.isValid &&
+      inlineCallsRegistered games realSteps &&
+      inlineCallsRegistered games idealSteps &&
       match resolveAssumptionGames assumptionName customAssumptionGames with
       | none => false
       | some (realAssump, idealAssump) =>
@@ -462,6 +455,9 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
                GameIr.replayPrhlSteps gRealInlined gTo idealSteps)
           | _, _ => false
   | .statisticalV2 rule distanceBound =>
+      (match rule with
+       | .uniformBijection steps => inlineCallsRegistered games steps
+       | _ => true) &&
       rule.check gFrom gTo distanceBound &&
       distanceBound.leBool hopLoss
   | .hybridLiftV2 indexVar hybridCount template startSteps endSteps stepLoss stepEvidence =>
@@ -479,6 +475,8 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
       decide (hybridCount > 0) &&
       decide (hybridCount ≤ 1000000000) &&
       template.isValid &&
+      inlineCallsRegistered games startSteps &&
+      inlineCallsRegistered games endSteps &&
       GameIr.replayPrhlSteps gFrom h0 startSteps &&
       GameIr.replayPrhlSteps hN gTo endSteps &&
       (scaleRatBound hybridCount stepLoss).leBool hopLoss &&
@@ -520,11 +518,6 @@ structure ProofCertificateV2 where
   hops                : List HopProofV2
   lratProofs          : List (Lrat.CnfFormula × List Lrat.LratStep)
   deriving DecidableEq, Repr
-
-/-- Look up a named `GameIr` in a certificate's game table. -/
-def lookupGame : List (String × GameIr) → String → Option GameIr
-  | [], _              => none
-  | (k, g) :: rest, nm => if k == nm then some g else lookupGame rest nm
 
 /-- Exact triangle-inequality accumulation of all V2 hop losses. -/
 def sumHopLossesV2 : List HopProofV2 → RatBound

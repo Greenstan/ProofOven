@@ -836,40 +836,40 @@ def exprHasShift : CExpr → Bool
 def SymObligation (s : CCScheme) : Prop :=
   ∀ k, domainHolds s.keyDomain k →
   ∀ m, domainHolds s.msgDomain m →
-    evalPre s.encrypt [m, k] = true →
+    evalPre s.encrypt [m, k] = true ∧
     match evalMethod s.encrypt [m, k] with
     | .err => False
     | c =>
-      evalPre s.decrypt [c, k] = true →
+      evalPre s.decrypt [c, k] = true ∧
       match evalMethod s.decrypt [c, k] with
       | .err => False
       | out => out = m
 
-/-- Genuine PKE decrypt-after-encrypt round-trip correctness (`DEEP-KRN-08`, never vacuously `True`). -/
+/-- Genuine PKE decrypt-after-encrypt round-trip correctness (`DEEP-KRN-08`, `W1-P2-02`, never vacuous). -/
 def PkeObligation (s : CCScheme) : Prop :=
   (∃ kp, domainHolds s.keyDomain kp) ∧
   (∃ m, domainHolds s.msgDomain m) ∧
   ∀ pk sk, domainHolds s.keyDomain (.pair pk sk) →
   ∀ m, domainHolds s.msgDomain m →
-    evalPre s.encrypt [m, pk] = true →
+    evalPre s.encrypt [m, pk] = true ∧
     match evalMethod s.encrypt [m, pk] with
     | .err => False
     | c =>
-      evalPre s.decrypt [c, sk] = true →
+      evalPre s.decrypt [c, sk] = true ∧
       match evalMethod s.decrypt [c, sk] with
       | .err => False
       | out => out = m
 
-/-- Genuine KEM decaps-after-encaps round-trip correctness (`DEEP-KRN-08`, never vacuously `True`). -/
+/-- Genuine KEM decaps-after-encaps round-trip correctness (`DEEP-KRN-08`, `W1-P2-02`, never vacuous). -/
 def KemObligation (s : CCScheme) : Prop :=
   (∃ kp, domainHolds s.keyDomain kp) ∧
   (∃ r, domainHolds s.msgDomain r) ∧
   ∀ pk sk, domainHolds s.keyDomain (.pair pk sk) →
   ∀ r, domainHolds s.msgDomain r →
-    evalPre s.encrypt [r, pk] = true →
+    evalPre s.encrypt [r, pk] = true ∧
     match evalMethod s.encrypt [r, pk] with
     | .pair ct ss =>
-      evalPre s.decrypt [ct, sk] = true →
+      evalPre s.decrypt [ct, sk] = true ∧
       match evalMethod s.decrypt [ct, sk] with
       | .err => False
       | out => out = ss
@@ -917,13 +917,13 @@ def noPre (s : CCScheme) : Bool :=
   s.encrypt.precondition == none && s.decrypt.precondition == none
 
 def checkPairExhaustive (s : CCScheme) (k m : CVal) : Bool :=
-  if !(evalPre s.encrypt [m, k]) then true
+  if !(evalPre s.encrypt [m, k]) then false
   else
     match evalMethod s.encrypt [m, k] with
     | .err => false
     | c =>
       if exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain c) then false
-      else if !(evalPre s.decrypt [c, k]) then true
+      else if !(evalPre s.decrypt [c, k]) then false
       else
         match evalMethod s.decrypt [c, k] with
         | .err => false
@@ -1385,70 +1385,87 @@ theorem bind_c2 (c k : CVal) (env : String → CVal) :
 /-! ## 7. Exhaustive Proof Soundness -/
 
 theorem checkPairExhaustive_sound (s : CCScheme) (k m : CVal)
-    (hpre : evalPre s.encrypt [m, k] = true)
     (hpair : checkPairExhaustive s k m = true) :
+    evalPre s.encrypt [m, k] = true ∧
     match evalMethod s.encrypt [m, k] with
     | .err => False
     | c =>
-      evalPre s.decrypt [c, k] = true →
+      evalPre s.decrypt [c, k] = true ∧
       match evalMethod s.decrypt [c, k] with
       | .err => False
       | out => out = m := by
-  simp only [checkPairExhaustive, hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-  cases hc : evalMethod s.encrypt [m, k] with
-  | err => rw [hc] at hpair; cases hpair
-  | nat n =>
-    simp only [hc] at hpair
-    by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.nat n))) = true
-    · simp only [hsh, ↓reduceIte] at hpair; cases hpair
-    · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
-      intro hpreD
-      simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-      cases hd : evalMethod s.decrypt [.nat n, k] with
-      | err => rw [hd] at hpair; cases hpair
-      | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-  | bool b =>
-    simp only [hc] at hpair
-    by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.bool b))) = true
-    · simp only [hsh, ↓reduceIte] at hpair; cases hpair
-    · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
-      intro hpreD
-      simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-      cases hd : evalMethod s.decrypt [.bool b, k] with
-      | err => rw [hd] at hpair; cases hpair
-      | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-  | pair a b =>
-    simp only [hc] at hpair
-    by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.pair a b))) = true
-    · simp only [hsh, ↓reduceIte] at hpair; cases hpair
-    · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
-      intro hpreD
-      simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-      cases hd : evalMethod s.decrypt [.pair a b, k] with
-      | err => rw [hd] at hpair; cases hpair
-      | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-  | list xs =>
-    simp only [hc] at hpair
-    by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.list xs))) = true
-    · simp only [hsh, ↓reduceIte] at hpair; cases hpair
-    · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
-      intro hpreD
-      simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-      cases hd : evalMethod s.decrypt [.list xs, k] with
-      | err => rw [hd] at hpair; cases hpair
-      | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
-      | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+  unfold checkPairExhaustive at hpair
+  cases hpreE : evalPre s.encrypt [m, k] with
+  | false => simp [hpreE] at hpair
+  | true =>
+    refine ⟨rfl, ?_⟩
+    simp only [hpreE, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+    cases hc : evalMethod s.encrypt [m, k] with
+    | err => rw [hc] at hpair; cases hpair
+    | nat n =>
+      simp only [hc] at hpair
+      by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.nat n))) = true
+      · simp only [hsh, ↓reduceIte] at hpair; cases hpair
+      · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
+        cases hpreD : evalPre s.decrypt [.nat n, k] with
+        | false => simp [hpreD] at hpair
+        | true =>
+          refine ⟨hpreD, ?_⟩
+          simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+          cases hd : evalMethod s.decrypt [.nat n, k] with
+          | err => rw [hd] at hpair; cases hpair
+          | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+    | bool b =>
+      simp only [hc] at hpair
+      by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.bool b))) = true
+      · simp only [hsh, ↓reduceIte] at hpair; cases hpair
+      · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
+        cases hpreD : evalPre s.decrypt [.bool b, k] with
+        | false => simp [hpreD] at hpair
+        | true =>
+          refine ⟨hpreD, ?_⟩
+          simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+          cases hd : evalMethod s.decrypt [.bool b, k] with
+          | err => rw [hd] at hpair; cases hpair
+          | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+    | pair a b =>
+      simp only [hc] at hpair
+      by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.pair a b))) = true
+      · simp only [hsh, ↓reduceIte] at hpair; cases hpair
+      · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
+        cases hpreD : evalPre s.decrypt [.pair a b, k] with
+        | false => simp [hpreD] at hpair
+        | true =>
+          refine ⟨hpreD, ?_⟩
+          simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+          cases hd : evalMethod s.decrypt [.pair a b, k] with
+          | err => rw [hd] at hpair; cases hpair
+          | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+    | list xs =>
+      simp only [hc] at hpair
+      by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.list xs))) = true
+      · simp only [hsh, ↓reduceIte] at hpair; cases hpair
+      · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
+        cases hpreD : evalPre s.decrypt [.list xs, k] with
+        | false => simp [hpreD] at hpair
+        | true =>
+          refine ⟨hpreD, ?_⟩
+          simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+          cases hd : evalMethod s.decrypt [.list xs, k] with
+          | err => rw [hd] at hpair; cases hpair
+          | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+          | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
 
 theorem exhaustiveCheck_pair (s : CCScheme) (hf : exhaustiveCheck s = true)
     {k m : CVal} (hk : domainHolds s.keyDomain k) (hm : domainHolds s.msgDomain m) :
@@ -1489,16 +1506,16 @@ theorem checkProof_exhaustive_sound (s : CCScheme) (h : kindOk s = true ∧ exha
   | kem => simp [kindOk, hk] at hkind
   | symEnc =>
     simp only [CorrectObligation, hk]
-    intro k hkdom m hmdom hpre
-    exact checkPairExhaustive_sound s k m hpre (exhaustiveCheck_pair s hcheck hkdom hmdom)
+    intro k hkdom m hmdom
+    exact checkPairExhaustive_sound s k m (exhaustiveCheck_pair s hcheck hkdom hmdom)
   | blockCipher =>
     simp only [CorrectObligation, hk]
-    intro k hkdom m hmdom hpre
-    exact checkPairExhaustive_sound s k m hpre (exhaustiveCheck_pair s hcheck hkdom hmdom)
+    intro k hkdom m hmdom
+    exact checkPairExhaustive_sound s k m (exhaustiveCheck_pair s hcheck hkdom hmdom)
   | codec =>
     simp only [CorrectObligation, hk]
-    intro k hkdom m hmdom hpre
-    exact checkPairExhaustive_sound s k m hpre (exhaustiveCheck_pair s hcheck hkdom hmdom)
+    intro k hkdom m hmdom
+    exact checkPairExhaustive_sound s k m (exhaustiveCheck_pair s hcheck hkdom hmdom)
 
 /-! ## 8. Canonical Method Evaluation Lemmas -/
 
@@ -1796,7 +1813,8 @@ theorem checkProof_xorScalar_sound (s : CCScheme) (h : checkProofCore s .xorScal
   rcases hpre with ⟨hpreE, hpreD⟩
   subst hep; subst hdp; subst hpreE; subst hpreD
   apply symObligation_to_correct (s := { schemeName := sname, kind := skind, keyDomain := kd, msgDomain := md, encrypt := { params := ["m", "k"], body := eb, precondition := none }, decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
-  intro k hkdom m hmdom hpre
+  intro k hkdom m hmdom
+  refine ⟨rfl, ?_⟩
   obtain ⟨kn, rfl⟩ := domainNatOnly_sound hkeynat k hkdom
   obtain ⟨mn, rfl⟩ := domainNatOnly_sound hmsgnat m hmdom
   have henc : evalMethod { params := ["m", "k"], body := eb, precondition := none } [.nat mn, .nat kn]
@@ -1806,7 +1824,7 @@ theorem checkProof_xorScalar_sound (s : CCScheme) (h : checkProofCore s .xorScal
       = .nat ((mn ^^^ kn) ^^^ kn) := by
     simpa using evalMethod_canon_ck_xor db (.nat (mn ^^^ kn)) (.nat kn) hbodyD
   rw [henc]
-  simp [evalPre]
+  refine ⟨rfl, ?_⟩
   rw [hdec]
   simp [nat_xor_cancel]
 
@@ -1864,7 +1882,8 @@ theorem checkProof_xorListScalarKey_sound (s : CCScheme)
               msgDomain := .listOf elem len,
               encrypt := { params := ["m", "k"], body := eb, precondition := none },
               decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
-    intro k hkdom m hmdom hpre
+    intro k hkdom m hmdom
+    refine ⟨rfl, ?_⟩
     obtain ⟨kn, rfl⟩ := domainNatOnly_sound hkeynat k hkdom
     obtain ⟨xs, rfl, _, hxs⟩ := domainListNat_sound (elem := elem) (len := len) (v := m) hmsgnat hmdom
     have henc : evalMethod { params := ["m", "k"], body := eb, precondition := none }
@@ -1874,7 +1893,7 @@ theorem checkProof_xorListScalarKey_sound (s : CCScheme)
         [.list (xs.map (xorStep kn)), .nat kn] = .list ((xs.map (xorStep kn)).map (xorStep kn)) := by
       simpa using evalMethod_canon_ck_mapList_xor db (.list (xs.map (xorStep kn))) kn hbodyD
     rw [henc]
-    simp [evalPre]
+    refine ⟨rfl, ?_⟩
     rw [hdec]
     simp [xorStep_map_invol xs kn hxs]
 
@@ -1897,7 +1916,8 @@ theorem checkProof_xorZipKey_sound (s : CCScheme)
             keyDomain := .listOf ek (some n), msgDomain := .listOf em (some n),
             encrypt := { params := ["m", "k"], body := eb, precondition := none },
             decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
-  intro k hkdom m hmdom hpre
+  intro k hkdom m hmdom
+  refine ⟨rfl, ?_⟩
   obtain ⟨ys, rfl, hyLen, hys⟩ := domainListNat_sound (elem := ek) (len := some n) (v := k) hnatK hkdom
   obtain ⟨xs, rfl, hxLen, hxs⟩ := domainListNat_sound (elem := em) (len := some n) (v := m) hnatM hmdom
   have hlen : xs.length = ys.length := by rw [hxLen, hyLen]
@@ -1911,7 +1931,7 @@ theorem checkProof_xorZipKey_sound (s : CCScheme)
     have hb : bodyZipMapXor db (.var "c") (.var "k") (.var "x") (.var "y") = true := hbodyD
     simpa using evalMethod_canon_ck_zip_xor db (.list (List.zipWith xorPair xs ys)) (.list ys) hb
   rw [henc]
-  simp [evalPre]
+  refine ⟨rfl, ?_⟩
   rw [hdec]
   simp [xorZip_invol xs ys hlen hxs hys]
 
@@ -1968,7 +1988,8 @@ theorem checkProof_addModScalar_sound (s : CCScheme) (q : Nat)
     (s := { schemeName := sname, kind := skind, keyDomain := kd, msgDomain := md,
             encrypt := { params := ["m", "k"], body := eb, precondition := none },
             decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
-  intro k hkdom m hmdom hpre
+  intro k hkdom m hmdom
+  refine ⟨rfl, ?_⟩
   obtain ⟨kn, rfl⟩ := domainNatOnly_sound hkeynat k hkdom
   obtain ⟨mn, rfl, hmn⟩ := domainNatBelow_sound hmsgbound m hmdom
   have hq0 : (q == 0) = false := by simp; exact Nat.ne_of_gt hqpos
@@ -1979,7 +2000,7 @@ theorem checkProof_addModScalar_sound (s : CCScheme) (q : Nat)
       [.nat ((mn + kn) % q), .nat kn] = .nat ((((mn + kn) % q) + q - (kn % q)) % q) := by
     simpa [subPair, hq0] using evalMethod_canon_ck_modSub db (.nat ((mn + kn) % q)) (.nat kn) q hbodyD
   rw [henc]
-  simp [evalPre]
+  refine ⟨rfl, ?_⟩
   rw [hdec]
   rw [nat_mod_add_sub q mn kn hqpos hmn]
 
@@ -2007,7 +2028,8 @@ theorem checkProof_addModListScalarKey_sound (s : CCScheme) (q : Nat)
     (s := { schemeName := sname, kind := skind, keyDomain := kd, msgDomain := md,
             encrypt := { params := ["m", "k"], body := eb, precondition := none },
             decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
-  intro k hkdom m hmdom hpre
+  intro k hkdom m hmdom
+  refine ⟨rfl, ?_⟩
   obtain ⟨kn, rfl⟩ := domainNatOnly_sound hkeynat k hkdom
   obtain ⟨xs, rfl, hxs⟩ := domainListBelow_sound (q := q) (d := md) (v := m) hmsgbound' hmdom
   have hq0 : (q == 0) = false := by simp; exact Nat.ne_of_gt hqpos
@@ -2019,7 +2041,7 @@ theorem checkProof_addModListScalarKey_sound (s : CCScheme) (q : Nat)
       .list ((xs.map (addStep q kn)).map (subStep q kn)) := by
     simpa using evalMethod_canon_ck_mapList_modSub db (.list (xs.map (addStep q kn))) kn q hbodyD
   rw [henc]
-  simp [evalPre]
+  refine ⟨rfl, ?_⟩
   rw [hdec]
   simp [addStep_map_subStep_map_cancel xs q kn hqpos hxs]
 
@@ -2049,7 +2071,8 @@ theorem checkProof_addModZipKey_sound (s : CCScheme) (q : Nat)
             keyDomain := .listOf ek (some n), msgDomain := .listOf em (some n),
             encrypt := { params := ["m", "k"], body := eb, precondition := none },
             decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
-  intro k hkdom m hmdom hpre
+  intro k hkdom m hmdom
+  refine ⟨rfl, ?_⟩
   obtain ⟨ys, rfl, hyLen, hys⟩ :=
     domainListNatLen_sound (elem := ek) (n := n) (len := some n) (v := k) hnatK rfl hkdom
   obtain ⟨xs, rfl, hxLen, hxs⟩ :=
@@ -2064,7 +2087,7 @@ theorem checkProof_addModZipKey_sound (s : CCScheme) (q : Nat)
       .list (List.zipWith (subPair q) (List.zipWith (addPair q) xs ys) ys) := by
     simpa using evalMethod_canon_ck_zip_modSub db (.list (List.zipWith (addPair q) xs ys)) (.list ys) q hbodyD
   rw [henc]
-  simp [evalPre]
+  refine ⟨rfl, ?_⟩
   rw [hdec]
   simp [addZip_subZip_cancel q hqpos xs ys hlen hxs hys]
 
@@ -5049,7 +5072,8 @@ theorem checkDerivedProof_sym_sound (s : CCScheme) (rules : List DerivedRule)
     simp only [hcheck] at hdom
     cases hdom
   | some outDom =>
-    intro k hkdom m hmdom hpreE
+    intro k hkdom m hmdom
+    refine ⟨evalPre_none_true s.encrypt [m, k] hnoPreEnc, ?_⟩
     let envMk : String → CVal := envSet (envSet (fun _ => .err) "m" m) "k" k
     have hkMk : envMk "k" = k := by
       dsimp only [envMk]
@@ -5108,19 +5132,19 @@ theorem checkDerivedProof_sym_sound (s : CCScheme) (rules : List DerivedRule)
     cases cVal with
     | err => exact domainHolds_not_err hdomC rfl
     | nat n =>
-      intro hpreD
+      refine ⟨evalPre_none_true s.decrypt [.nat n, k] hnoPreDec, ?_⟩
       rw [hDecEq]
       exact match_self_of_ne_err m (domainHolds_not_err hmdom)
     | bool b =>
-      intro hpreD
+      refine ⟨evalPre_none_true s.decrypt [.bool b, k] hnoPreDec, ?_⟩
       rw [hDecEq]
       exact match_self_of_ne_err m (domainHolds_not_err hmdom)
     | pair x y =>
-      intro hpreD
+      refine ⟨evalPre_none_true s.decrypt [.pair x y, k] hnoPreDec, ?_⟩
       rw [hDecEq]
       exact match_self_of_ne_err m (domainHolds_not_err hmdom)
     | list xs =>
-      intro hpreD
+      refine ⟨evalPre_none_true s.decrypt [.list xs, k] hnoPreDec, ?_⟩
       rw [hDecEq]
       exact match_self_of_ne_err m (domainHolds_not_err hmdom)
 

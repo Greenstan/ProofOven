@@ -848,8 +848,30 @@ inductive RewriteDir where
   | backward
   deriving DecidableEq, Repr
 
+/-- Extract the non-empty `<id>` suffix after the LAST occurrence of `"$kp$"` in `s`,
+    matching Rust `s.rsplit_once("$kp$").map(|(_, id)| id)` 1-to-1 (purely structural
+    recursion so Lean 4 kernel `by decide` reduces it directly). -/
+def extractKpIdChars : List Char → Option (List Char) → Option (List Char)
+  | [], best => best
+  | c :: tail, best =>
+      let best' :=
+        if c == '$' then
+          match tail with
+          | 'k' :: 'p' :: '$' :: rest => some rest
+          | _ => best
+        else best
+      extractKpIdChars tail best'
+
+/-- Extract the key-pair provenance tag `<id>` from a variable name carrying `"$kp$<id>"`. -/
+def extractKeyPairId (s : String) : Option String :=
+  match extractKpIdChars s.data none with
+  | some idChars =>
+      if idChars.isEmpty then none else some (String.mk idChars)
+  | none => none
+
 /-- Machine-checkable side conditions guarding rewrite rules against variable capture,
-    non-deterministic duplication, zero-divisor masking, and AAD/key collisions (`R2-LEAN-01`). -/
+    non-deterministic duplication, zero-divisor masking, and AAD/key collisions (`R2-LEAN-01`,
+    `W1-P2-08`, `W1-P2-09`, `W1-P2-10`). -/
 inductive RuleSideCond where
   | none
   | notFreeIn (binder metaVar : String)
@@ -858,6 +880,9 @@ inductive RuleSideCond where
   | distinctConstMeta (metaA metaB : String)
   | unitConstMeta (metaVar : String)
   | isFrameState (metaVar : String)
+  | distinctVarMeta (metaA metaB : String)
+  | varMetaNotFreeIn (varMeta targetMeta : String)
+  | keyPairMeta (pkMeta skMeta : String)
   | both (c1 c2 : RuleSideCond)
   deriving DecidableEq, Repr
 
@@ -888,6 +913,21 @@ def evalSideCond (σ : Subst) : RuleSideCond → Bool
       match resolveMeta σ metaVar with
       | .app "frame_state" _ => true
       | _ => false
+  | .distinctVarMeta metaA metaB =>
+      match resolveMeta σ metaA, resolveMeta σ metaB with
+      | .var va, .var vb => va != vb
+      | _, _ => false
+  | .varMetaNotFreeIn varMeta targetMeta =>
+      match resolveMeta σ varMeta with
+      | .var v => !hasFreeVar v (resolveMeta σ targetMeta)
+      | _ => false
+  | .keyPairMeta pkMeta skMeta =>
+      match resolveMeta σ pkMeta, resolveMeta σ skMeta with
+      | .var pkName, .var skName =>
+          match extractKeyPairId pkName, extractKeyPairId skName with
+          | some id1, some id2 => id1 == id2
+          | _, _ => false
+      | _, _ => false
   | .both c1 c2 => evalSideCond σ c1 && evalSideCond σ c2
 
 /-- Deep-embedded AST rewrite rule `(ruleId, lhs ⇔ rhs)` with explicit soundness `sideCond`. -/
@@ -1177,7 +1217,7 @@ def rules_4a : List RewriteRule := [
   ⟨"rw_bv_or_zero", .binOp .bvOr (v "x") c0, v "x", .none⟩,
   ⟨"rw_bv_xor_cancel_right", .binOp .xor (.binOp .xor (v "x") (v "y")) (v "y"), v "x", p1 "y"⟩,
   ⟨"rw_bv_xor_cancel_left", .binOp .xor (v "y") (.binOp .xor (v "y") (v "x")), v "x", p1 "y"⟩,
-  ⟨"rw_bv_rotl_rotr_inv", .binOp .rotr (.binOp .rotl (v "x") (v "k")) (v "k"), v "x", .none⟩,
+  ⟨"rw_bv_rotl_rotr_inv", .binOp .rotr (.binOp .rotl (v "x") (v "k")) (v "k"), v "x", p1 "k"⟩,
   ⟨"rw_bv_not_inv", .unOp .bvNot (.unOp .bvNot (v "x")), v "x", .none⟩,
 
   -- Phase 4A: Modular Arithmetic, Group & Pairing (12)
@@ -1197,19 +1237,21 @@ def rules_4a : List RewriteRule := [
                              .binOp .gexp (.binOp .pairing (v "g1") (v "g2")) (v "b"), .none⟩,
 
   -- Phase 4A: TDP, NTT & Homomorphic Algebra (7)
-  ⟨"rw_tdp_eval_invert", .binOp .tdpInv (v "td") (.binOp .tdpEval (v "pk") (v "x")), v "x", .none⟩,
-  ⟨"rw_tdp_invert_eval", .binOp .tdpEval (v "pk") (.binOp .tdpInv (v "td") (v "y")), v "y", .none⟩,
+  ⟨"rw_tdp_eval_invert", .binOp .tdpInv (v "td") (.binOp .tdpEval (v "pk") (v "x")), v "x",
+    .keyPairMeta "pk" "td"⟩,
+  ⟨"rw_tdp_invert_eval", .binOp .tdpEval (v "pk") (.binOp .tdpInv (v "td") (v "y")), v "y",
+    .keyPairMeta "pk" "td"⟩,
   ⟨"rw_ntt_intt_inv", .unOp .intt (.unOp .ntt (v "x")), v "x", .none⟩,
   ⟨"rw_intt_ntt_inv", .unOp .ntt (.unOp .intt (v "x")), v "x", .none⟩,
   ⟨"rw_paillier_add_hom",
     .app "paillier_dec" [v "sk", .app "paillier_ct_mul" [v "c1", v "c2"]],
-    .binOp .modAdd (.app "paillier_dec" [v "sk", v "c1"]) (.app "paillier_dec" [v "sk", v "c2"]), .none⟩,
+    .binOp .modAdd (.app "paillier_dec" [v "sk", v "c1"]) (.app "paillier_dec" [v "sk", v "c2"]), p1 "sk"⟩,
   ⟨"rw_gm_xor_hom",
     .app "gm_dec" [v "sk", .app "gm_ct_mul" [v "c1", v "c2"]],
-    .binOp .xor (.app "gm_dec" [v "sk", v "c1"]) (.app "gm_dec" [v "sk", v "c2"]), .none⟩,
+    .binOp .xor (.app "gm_dec" [v "sk", v "c1"]) (.app "gm_dec" [v "sk", v "c2"]), p1 "sk"⟩,
   ⟨"rw_elgamal_mul_hom",
     .app "elgamal_dec" [v "sk", .app "elgamal_ct_mul" [v "c1", v "c2"]],
-    .binOp .gmul (.app "elgamal_dec" [v "sk", v "c1"]) (.app "elgamal_dec" [v "sk", v "c2"]), .none⟩
+    .binOp .gmul (.app "elgamal_dec" [v "sk", v "c1"]) (.app "elgamal_dec" [v "sk", v "c2"]), p1 "sk"⟩
 ]
 
 def rules_4b_bv : List RewriteRule := [
@@ -1282,11 +1324,11 @@ def rules_4b_com : List RewriteRule := [
     .binOp .modAdd (.binOp .modAdd (.binOp .modMul (v "a") (v "s")) (v "e")) c0,
     .binOp .modAdd (.binOp .modMul (v "a") (v "s")) (v "e"), .none⟩,
   ⟨"rw_paillier_rerand_dec", .binOp .dec (v "sk") (.app "paillier_rerand" [v "pk", v "c", v "r"]),
-                             .binOp .dec (v "sk") (v "c"), .none⟩,
+                             .binOp .dec (v "sk") (v "c"), .keyPairMeta "pk" "sk"⟩,
   ⟨"rw_elgamal_rerand_dec", .binOp .dec (v "sk") (.app "elgamal_rerand" [v "pk", v "c", v "r"]),
-                            .binOp .dec (v "sk") (v "c"), .none⟩,
+                            .binOp .dec (v "sk") (v "c"), .keyPairMeta "pk" "sk"⟩,
   ⟨"rw_gm_rerand_dec", .binOp .dec (v "sk") (.app "gm_rerand" [v "pk", v "c", v "r"]),
-                       .binOp .dec (v "sk") (v "c"), .none⟩,
+                       .binOp .dec (v "sk") (v "c"), .keyPairMeta "pk" "sk"⟩,
   ⟨"rw_gl_bit_zero", .binOp .glInnerProd (v "x") c0, c0, .none⟩
 ]
 
@@ -1336,23 +1378,24 @@ def rules_s34 : List RewriteRule := [
   ⟨"rw_ssp_par_comm", .binOp .pkgPar (v "P") (v "Q"), .binOp .pkgPar (v "Q") (v "P"), .none⟩,
   ⟨"rw_aead_enc_dec_roundtrip",
     .app "aead_dec" [v "k", v "n", v "ad", .app "aead_enc" [v "k", v "n", v "ad", v "m"]],
-    v "m", .none⟩,
+    v "m", .both (p1 "k") (p2 "n" "ad")⟩,
   ⟨"rw_kem_encaps_decaps_roundtrip",
     .app "kem_decaps" [v "sk", .unOp .projFst (.app "kem_encaps" [v "pk", v "r"])],
-    .app "some" [.unOp .projSnd (.app "kem_encaps" [v "pk", v "r"])], .none⟩,
+    .app "some" [.unOp .projSnd (.app "kem_encaps" [v "pk", v "r"])],
+    .both (.keyPairMeta "pk" "sk") (p2 "pk" "r")⟩,
   ⟨"rw_pkg_seq_assoc", .binOp .pkgSeq (.binOp .pkgSeq (v "P") (v "Q")) (v "R"),
                        .binOp .pkgSeq (v "P") (.binOp .pkgSeq (v "Q") (v "R")), .none⟩,
   ⟨"rw_pkg_seq_id_left", .binOp .pkgSeq cid (v "P"), v "P", .none⟩,
   ⟨"rw_pkg_seq_id_right", .binOp .pkgSeq (v "P") cid, v "P", .none⟩,
   ⟨"rw_aead_aad_mismatch_reject",
     .app "aead_dec" [v "k", v "n", v "ad2", .app "aead_enc" [v "k", v "n", v "ad1", v "m"]],
-    cbot, .distinctConstMeta "ad1" "ad2"⟩,
+    cbot, .both (.distinctConstMeta "ad1" "ad2") (p2 "k" "n")⟩,
   ⟨"rw_kem_implicit_reject_uniform",
     .sample "s" "BitVec" (.app "kem_reject" [v "s", v "ct"]),
     .sample "s" "BitVec" (v "s"), .both (.isBoundVar "s") (.notFreeIn "s" "ct")⟩,
   ⟨"rw_fo_derand_enc_equiv",
     .app "pke_enc" [v "pk", v "m", .binOp .roQuery (v "tag") (v "m")],
-    .app "fo_derand_enc" [v "pk", v "tag", v "m"], .none⟩,
+    .app "fo_derand_enc" [v "pk", v "tag", v "m"], p2 "pk" "m"⟩,
   ⟨"rw_prf_prg_stretch_equiv", .app "prf_stretch" [v "k", v "x"], .app "prg_stretch" [v "k", v "x"], .none⟩,
   ⟨"rw_hybrid_step_id", .app "hybrid_step" [v "P"], v "P", .none⟩
 ]
@@ -1395,8 +1438,8 @@ def rules_p6_mba : List RewriteRule := [
     .binOp .bvSub (.binOp .bvAdd (v "x") (v "y"))
                   (.binOp .bvAdd (.binOp .bvAnd (v "x") (v "y")) (.binOp .bvAnd (v "x") (v "y"))),
     p2 "x" "y"⟩,
-  ⟨"rw_mba_rotl_rotr_cancel", .binOp .rotr (.binOp .rotl (v "x") (v "k")) (v "k"), v "x", .none⟩,
-  ⟨"rw_mba_rotr_rotl_cancel", .binOp .rotl (.binOp .rotr (v "x") (v "k")) (v "k"), v "x", .none⟩
+  ⟨"rw_mba_rotl_rotr_cancel", .binOp .rotr (.binOp .rotl (v "x") (v "k")) (v "k"), v "x", p1 "k"⟩,
+  ⟨"rw_mba_rotr_rotl_cancel", .binOp .rotl (.binOp .rotr (v "x") (v "k")) (v "k"), v "x", p1 "k"⟩
 ]
 
 def rules_p6_rest : List RewriteRule := [
@@ -1438,7 +1481,7 @@ def rules_p6_rest : List RewriteRule := [
                                   .app "sponge_ro_view" [v "s", v "m"], .none⟩,
   ⟨"rw_indiff_md_chop_domain", .unOp .mdChop (.app "md_iter" [v "iv", v "m"]),
                                .app "md_chop_ro" [v "iv", v "m"], .none⟩,
-  ⟨"rw_indiff_sim_lazy_perm", .binOp .indiffSim (v "P") (.app "pinv" [v "P", v "y"]), v "y", .none⟩,
+  ⟨"rw_indiff_sim_lazy_perm", .binOp .indiffSim (v "P") (.app "pinv" [v "P", v "y"]), v "y", p1 "P"⟩,
   ⟨"rw_agm_linear_rep_expand", .binOp .agmLinRep (v "srs") (v "coeffs"),
                                .binOp .gexp (v "g") (.app "eval_poly" [v "coeffs", v "tau"]), .none⟩,
   ⟨"rw_agm_pairing_poly_check", .binOp .agmPairCheck (v "p1") (v "p2"),
@@ -1446,11 +1489,12 @@ def rules_p6_rest : List RewriteRule := [
   ⟨"rw_agm_kzg_eval_open", .binOp .kzgOpen (v "C") (v "pi"),
                            .app "kzg_verified" [v "C", v "pi"], .none⟩,
   ⟨"rw_ggm_blind_handle_iso", .unOp .blindHandle (.unOp .blindHandle (v "h")), v "h", .none⟩,
-  -- KI-02 Part 3: Commutative Probability + State Monad (1)
+  -- KI-02 Part 3 / W1-P2-08: Commutative Probability + State Monad (1)
   ⟨"rw_effect_sample_swap",
     .app "effect_bind" [v "y", v "e", .app "sample" [v "x", v "D", v "b"]],
     .app "sample" [v "x", v "D", .app "effect_bind" [v "y", v "e", v "b"]],
-    .both (.notFreeIn "x" "y") (.both (.notFreeIn "x" "e") (.notFreeIn "y" "D"))⟩
+    .both (.distinctVarMeta "x" "y")
+      (.both (.varMetaNotFreeIn "x" "e") (.varMetaNotFreeIn "y" "D"))⟩
 ]
 
 /-- Canonical 153-rule deep-embedded AST rewrite table matching every theorem in
@@ -3027,7 +3071,8 @@ private theorem boolDist_valid_s34 : ∀ r ∈ rules_s34, GuardedRuleValid boolD
   · exact BoolDist.bXor_zero_left _
   · exact BoolDist.bXor_zero_right _
   · -- rw_aead_aad_mismatch_reject: distinctConstMeta ad1 ad2 => aead_dec returns bot (false)
-    have hne := distinctConstMeta_not_equiv (ρ := ρ) hsc
+    simp only [evalSideCond, Bool.and_eq_true] at hsc
+    have hne := distinctConstMeta_not_equiv (ρ := ρ) hsc.1
     simp only [show ("aead_dec" == "aead_enc") = false from rfl,
                show ("aead_dec" == "aead_dec") = true from rfl,
                show ("aead_enc" == "aead_enc") = true from rfl,

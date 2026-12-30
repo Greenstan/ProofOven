@@ -510,6 +510,15 @@ pub(crate) fn validate_hop_evidence(
             if !ev.advantage_factor.is_positive() {
                 return Err(RejectReason::ZeroAdvantageFactor { hop_index });
             }
+            if ev.advantage_factor < crate::rat::NonNegRat::one() {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: format!(
+                        "reduction advantage_factor {} must be >= 1",
+                        ev.advantage_factor
+                    ),
+                });
+            }
             ev.reduction_loss_term
                 .check_bits(limits.max_rat_bits)
                 .map_err(map_rat_limit_err)?;

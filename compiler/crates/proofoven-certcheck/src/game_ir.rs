@@ -1432,6 +1432,11 @@ pub fn apply_prhl_step(
                     "BijectiveSample variable `{var}` is overwritten after stmt_idx {stmt_idx}"
                 ));
             }
+            if g.private_state.iter().any(|p| p == var) && stmts_has_oracle_call(rest) {
+                return Err(format!(
+                    "BijectiveSample rejected: private_state variable `{var}` is observable via OracleCall after stmt_idx {stmt_idx}"
+                ));
+            }
             if adv_reads_var_in_stmts(rest, var) {
                 return Err(format!(
                     "BijectiveSample variable `{var}` is directly read by AdvCall.read_state"
@@ -1738,11 +1743,14 @@ pub fn replay_prhl_steps(
             .map_err(|e| format!("pRHL step {idx}: {e}"))?;
     }
 
-    if cur.params == g_to.params && cur.stmts == g_to.stmts {
+    if cur.params == g_to.params
+        && cur.private_state == g_to.private_state
+        && cur.stmts == g_to.stmts
+    {
         Ok(())
     } else {
         Err(format!(
-            "pRHL replay mismatch: final game does not match target `{}`",
+            "pRHL replay mismatch: final game does not match target `{}` (params, private_state, and stmts must match)",
             g_to.name
         ))
     }

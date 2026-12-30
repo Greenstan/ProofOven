@@ -142,16 +142,12 @@ fn honest_elgamal_ddh_ideal_composed() -> CoreProg {
         CoreStmt::SampleBool {
             var: "b".to_string(),
         },
-        CoreStmt::LetBind {
-            var: "m".to_string(),
-            expr: ite(var("b"), var("m1"), var("m0")),
-        },
         CoreStmt::AdvGuess {
             out: "guess".to_string(),
             st_out: "st2".to_string(),
             st_in: var("st1"),
             c1: g_exp(var("r")),
-            c2: g_mul(var("m"), g_exp(var("c"))),
+            c2: g_mul(ite(var("b"), var("m1"), var("m0")), g_exp(var("c"))),
         },
         CoreStmt::ReturnBool {
             expr: eq_bool(var("guess"), var("b")),
@@ -190,12 +186,10 @@ fn honest_elgamal_cert() -> ProofCertificateV3 {
     let ideal_steps = vec![
         CoreStepV3::SwapAdjacent { stmt_idx: 2 },
         CoreStepV3::SwapAdjacent { stmt_idx: 3 },
-        CoreStepV3::SwapAdjacent { stmt_idx: 4 },
         CoreStepV3::UniformGroupMask {
-            stmt_idx: 5,
-            mask_expr: var("m"),
+            stmt_idx: 4,
+            mask_expr: ite(var("b"), var("m1"), var("m0")),
         },
-        CoreStepV3::DropDeadLet { stmt_idx: 4 },
         CoreStepV3::SwapAdjacent { stmt_idx: 3 },
         CoreStepV3::SwapAdjacent { stmt_idx: 4 },
     ];
@@ -354,7 +348,7 @@ fn emit_lean_v3_check_module_emits_expected_lean4_structure() {
     assert!(lean.contains("checkReductionCertV3_sound cert cert_valid Γ A"));
     assert!(lean.contains("#print axioms security_theorem"));
     assert!(lean.contains(".sampleScalar \"sk\""));
-    assert!(lean.contains(".uniformGroupMask 5 (.var \"m\")"));
+    assert!(lean.contains(".uniformGroupMask 4 (.ite (.var \"b\") (.var \"m1\") (.var \"m0\"))"));
     assert!(lean.contains(".rewriteExprAt 4 .powExp"));
     assert!(lean.contains(&format!("coreDigest := \"{}\"", cert.core_blake3)));
     assert!(lean.contains("Curve.P256 satisfies PrimeOrderGroup"));

@@ -405,55 +405,6 @@ pub fn canonical_assumption_games(name: &str) -> Option<(GameIr, GameIr)> {
             };
             Some((left, right))
         }
-        "CDH" | "DLOG" => {
-            let dom = Domain::Group {
-                name: "G".to_string(),
-                order_bits: 256,
-            };
-            let left = GameIr {
-                name: "CDH_real".to_string(),
-                params: vec![],
-                private_state: vec!["a".to_string(), "b".to_string()],
-                stmts: vec![
-                    GameStmt::Sample {
-                        var: "a".to_string(),
-                        domain: dom.clone(),
-                    },
-                    GameStmt::Sample {
-                        var: "b".to_string(),
-                        domain: dom.clone(),
-                    },
-                    GameStmt::Return {
-                        expr: app_e(
-                            "pair",
-                            vec![
-                                bin_e(CryptoBinOp::Gexp, var_e("g"), var_e("a")),
-                                bin_e(CryptoBinOp::Gexp, var_e("g"), var_e("b")),
-                            ],
-                        ),
-                    },
-                ],
-            };
-            let right = GameIr {
-                name: "CDH_ideal".to_string(),
-                params: vec![],
-                private_state: vec!["a".to_string(), "b".to_string()],
-                stmts: vec![
-                    GameStmt::Sample {
-                        var: "a".to_string(),
-                        domain: dom.clone(),
-                    },
-                    GameStmt::Sample {
-                        var: "b".to_string(),
-                        domain: dom,
-                    },
-                    GameStmt::Return {
-                        expr: CryptoExpr::Const(CryptoConst::Bot),
-                    },
-                ],
-            };
-            Some((left, right))
-        }
         _ => None,
     }
 }
@@ -862,7 +813,32 @@ fn validate_stat_rule_v2_arithmetic(
     }
 }
 
-/// Validate a single V2 game hop between concrete `GameIr` endpoints `g_from` and `g_to`.
+/// Verify that every `PrhlStep::InlineCall` in `steps` references a `callee` that is
+/// registered identically in `games` (`W1-P2-11`), preventing forged inline oracle bodies.
+fn check_inline_calls_registered(
+    hop_index: usize,
+    steps: &[PrhlStep],
+    games: &BTreeMap<String, GameIr>,
+) -> Result<(), RejectReason> {
+    for (step_index, step) in steps.iter().enumerate() {
+        if let PrhlStep::InlineCall { callee, .. } = step {
+            if games.get(&callee.name) != Some(callee) {
+                return Err(RejectReason::PrhlReplayFailed {
+                    hop_index,
+                    step_index: Some(step_index),
+                    detail: format!(
+                        "InlineCall callee `{}` is not registered identically in cert.games (`W1-P2-11`)",
+                        callee.name
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate a single V2 game hop between concrete `GameIr` endpoints `g_from` and `g_to`
+/// without a `cert.games` table (any `InlineCall` step fails closed).
 #[allow(clippy::too_many_arguments)]
 pub fn validate_hop_v2(
     hop_index: usize,
@@ -870,6 +846,34 @@ pub fn validate_hop_v2(
     g_to: &GameIr,
     hop_loss: &RatBound,
     evidence: &HopEvidenceV2,
+    declared_assumptions: &BTreeSet<&str>,
+    limits: &CheckLimits,
+    nesting_depth: usize,
+) -> Result<(), RejectReason> {
+    let empty_games = BTreeMap::new();
+    validate_hop_v2_with_games(
+        hop_index,
+        g_from,
+        g_to,
+        hop_loss,
+        evidence,
+        &empty_games,
+        declared_assumptions,
+        limits,
+        nesting_depth,
+    )
+}
+
+/// Validate a single V2 game hop between concrete `GameIr` endpoints `g_from` and `g_to`,
+/// binding any `PrhlStep::InlineCall` callees to `games` (`W1-P2-11`).
+#[allow(clippy::too_many_arguments)]
+pub fn validate_hop_v2_with_games(
+    hop_index: usize,
+    g_from: &GameIr,
+    g_to: &GameIr,
+    hop_loss: &RatBound,
+    evidence: &HopEvidenceV2,
+    games: &BTreeMap<String, GameIr>,
     declared_assumptions: &BTreeSet<&str>,
     limits: &CheckLimits,
     nesting_depth: usize,
@@ -891,6 +895,7 @@ pub fn validate_hop_v2(
                     detail: "ProgramEquiv hop must have zero loss".to_string(),
                 });
             }
+            check_inline_calls_registered(hop_index, steps, games)?;
             replay_prhl_steps(g_from, g_to, steps, limits).map_err(|detail| {
                 RejectReason::PrhlReplayFailed {
                     hop_index,
@@ -957,6 +962,14 @@ pub fn validate_hop_v2(
                 .map_err(map_rat_err)?;
             if !advantage_factor.is_positive() {
                 return Err(RejectReason::ZeroAdvantageFactor { hop_index });
+            }
+            if *advantage_factor < NonNegRat::one() {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: format!(
+                        "ReductionV2 advantage_factor {advantage_factor} must be >= 1"
+                    ),
+                });
             }
             reduction_loss_term
                 .check_bits(limits.max_rat_bits)
@@ -1044,6 +1057,9 @@ pub fn validate_hop_v2(
                 }
             })?;
 
+            check_inline_calls_registered(hop_index, real_steps, games)?;
+            check_inline_calls_registered(hop_index, ideal_steps, games)?;
+
             let inst_real = inline_all_oracle_calls(reduction_ctx, oracle_name, &l_a)
                 .map_err(|e| map_inline_err(hop_index, e))?;
             let inst_ideal = inline_all_oracle_calls(reduction_ctx, oracle_name, &r_a)
@@ -1085,6 +1101,9 @@ pub fn validate_hop_v2(
             distance_bound
                 .check_bits(limits.max_rat_bits)
                 .map_err(map_rat_err)?;
+            if let StatRuleV2::UniformBijection { steps } = rule {
+                check_inline_calls_registered(hop_index, steps, games)?;
+            }
             validate_stat_rule_v2(hop_index, g_from, g_to, rule, distance_bound, limits)?;
             if !distance_bound.le_bound(hop_loss) {
                 return Err(RejectReason::HopLossExceedsClaim {
@@ -1141,6 +1160,8 @@ pub fn validate_hop_v2(
                 "N",
             );
 
+            check_inline_calls_registered(hop_index, start_steps, games)?;
+            check_inline_calls_registered(hop_index, end_steps, games)?;
             replay_prhl_steps(g_from, &h_0, start_steps, limits).map_err(|detail| {
                 RejectReason::HybridTemplateFailed {
                     hop_index,
@@ -1190,22 +1211,24 @@ pub fn validate_hop_v2(
                 });
             }
 
-            if let Err(first_err) = validate_hop_v2(
+            if let Err(first_err) = validate_hop_v2_with_games(
                 hop_index,
                 &h_i,
                 &h_i_next_nat1,
                 step_loss,
                 step_evidence,
+                games,
                 declared_assumptions,
                 limits,
                 nesting_depth + 1,
             ) {
-                validate_hop_v2(
+                validate_hop_v2_with_games(
                     hop_index,
                     &h_i,
                     &h_i_next_one,
                     step_loss,
                     step_evidence,
+                    games,
                     declared_assumptions,
                     limits,
                     nesting_depth + 1,

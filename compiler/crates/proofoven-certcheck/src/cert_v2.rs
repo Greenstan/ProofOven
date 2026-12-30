@@ -7,7 +7,7 @@ use crate::cert::{
     ALLOWED_LEAN_AXIOMS,
 };
 use crate::game_ir::{validate_game_limits, GameIr};
-use crate::hop_v2::{validate_hop_v2, HopProofV2};
+use crate::hop_v2::{validate_hop_v2_with_games, HopProofV2};
 use crate::lrat::check_lrat_with_limits;
 use crate::rat::RatBound;
 use serde::{Deserialize, Serialize};
@@ -334,12 +334,13 @@ pub fn check_certificate_v2(cert: &ProofCertificateV2, limits: &CheckLimits) -> 
                 },
             );
         };
-        if let Err(reason) = validate_hop_v2(
+        if let Err(reason) = validate_hop_v2_with_games(
             idx,
             g_from,
             g_to,
             &hop.loss,
             &hop.evidence,
+            &cert.games,
             &declared_assumptions,
             limits,
             0,

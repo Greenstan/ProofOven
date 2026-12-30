@@ -461,7 +461,7 @@ theorem program_equiv_sound (E : CryptoExpr.CryptoCongruence)
   induction steps generalizing gFrom with
   | nil =>
       simp only [GameIr.replayPrhlStepsList, Bool.and_eq_true] at hrep
-      exact PrhlChainSound.nil (eq_of_beq hrep.1.2) (eq_of_beq hrep.2)
+      exact PrhlChainSound.nil (eq_of_beq hrep.1.1.2) (eq_of_beq hrep.2)
   | cons step rest ih =>
       simp only [GameIr.replayPrhlStepsList] at hrep
       cases hstep : GameIr.applyPrhlStep gFrom step with
@@ -545,9 +545,10 @@ theorem reduction_v2_sound (E : CryptoExpr.CryptoCongruence)
         PrhlChainSound E gRealInlined gTo idealSteps)) := by
   simp only [HopEvidenceV2.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at h
   have hmem : assumptionName ∈ declaredAssumptions :=
-    GameIr.mem_of_contains_true_str h.1.1.1.1.1.1.2
-  have hpos : advantageFactor.num > 0 := h.1.1.1.1.1.2
-  have hloss : reductionLossTerm ≤ hopLoss := RatBound.leBool_sound _ _ h.1.1.2
+    GameIr.mem_of_contains_true_str h.1.1.1.1.1.1.1.1.2
+  have hge : advantageFactor.num ≥ advantageFactor.den := h.1.1.1.1.1.1.1.2
+  have hpos : advantageFactor.num > 0 := Nat.lt_of_lt_of_le advantageFactor.denPos hge
+  have hloss : reductionLossTerm ≤ hopLoss := RatBound.leBool_sound _ _ h.1.1.1.1.2
   have hbody := h.2
   cases hres : resolveAssumptionGames assumptionName customAssumptionGames with
   | none => rw [hres] at hbody; cases hbody
@@ -610,7 +611,7 @@ theorem hybrid_lift_v2_sound (E : CryptoExpr.CryptoCongruence)
     RatBound.leBool_sound _ _ h.1.2
   have hiter : iterAddRatBound hybridCount stepLoss ≤ hopLoss :=
     RatBound.le_trans (iterAddRatBound_le_scale hybridCount stepLoss) hscale
-  exact ⟨h.1.1.1.1.1.1.2,
+  exact ⟨h.1.1.1.1.1.1.1.1.2,
     program_equiv_sound E hE _ _ startSteps h.1.1.1.2,
     program_equiv_sound E hE _ _ endSteps h.1.1.2,
     hiter, hscale, h.2⟩
@@ -627,10 +628,10 @@ theorem statistical_v2_sound (E : CryptoExpr.CryptoCongruence)
     distanceBound ≤ hopLoss ∧
     (∀ steps, rule = .uniformBijection steps → PrhlChainSound E gFrom gTo steps) := by
   simp only [HopEvidenceV2.isValidFor, Bool.and_eq_true] at h
-  refine ⟨h.1, RatBound.leBool_sound _ _ h.2, ?_⟩
+  refine ⟨h.1.2, RatBound.leBool_sound _ _ h.2, ?_⟩
   intro steps hrule
   subst hrule
-  have hc := h.1
+  have hc := h.1.2
   simp only [StatRuleV2.check, Bool.and_eq_true] at hc
   exact program_equiv_sound E hE gFrom gTo steps hc.1
 

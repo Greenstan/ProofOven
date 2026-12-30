@@ -830,6 +830,17 @@ fn test_2_exhaustive_152_rule_firing_positive_and_negative_mutation() {
                 subst.insert("s1".into(), CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs1".into())]));
                 subst.insert("s2".into(), CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs2".into())]));
             }
+            "rw_tdp_eval_invert" | "rw_tdp_invert_eval" => {
+                subst.insert("pk".into(), CryptoExpr::Var("pk$kp$1".into()));
+                subst.insert("td".into(), CryptoExpr::Var("td$kp$1".into()));
+            }
+            "rw_kem_encaps_decaps_roundtrip"
+            | "rw_paillier_rerand_dec"
+            | "rw_elgamal_rerand_dec"
+            | "rw_gm_rerand_dec" => {
+                subst.insert("pk".into(), CryptoExpr::Var("pk$kp$1".into()));
+                subst.insert("sk".into(), CryptoExpr::Var("sk$kp$1".into()));
+            }
             "rw_effect_sample_swap" => {
                 subst.insert("x".into(), CryptoExpr::Var("x_fresh".into()));
                 subst.insert("y".into(), CryptoExpr::Var("y_fresh".into()));

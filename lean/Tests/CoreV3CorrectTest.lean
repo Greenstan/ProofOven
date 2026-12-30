@@ -386,6 +386,24 @@ theorem derivedUnsupported_rejected :
     checkProof derivedCaesarScheme (.derived [.unsupported]) = false := by
   decide
 
+/-- W1-P2-02: A failing precondition on a valid domain input MUST reject (never vacuously accept). -/
+def vacuousPreBadScheme : CCScheme :=
+  { shiftZ5Scheme with
+      encrypt := { shiftZ5Scheme.encrypt with precondition := some (.boolLit false) }
+      decrypt := { params := ["c", "k"], body := .natLit 0, precondition := none } }
+
+theorem w1_p2_02_failing_encrypt_pre_rejected :
+    checkProof vacuousPreBadScheme .exhaustive = false := by
+  decide
+
+def vacuousDecPreBadScheme : CCScheme :=
+  { shiftZ5Scheme with
+      decrypt := { params := ["c", "k"], body := .natLit 0, precondition := some (.boolLit false) } }
+
+theorem w1_p2_02_failing_decrypt_pre_rejected :
+    checkProof vacuousDecPreBadScheme .exhaustive = false := by
+  decide
+
 /-! ## 4. Axiom Audit (MUST be ONLY `[propext, Quot.sound]`, ZERO `sorry`) -/
 
 #print axioms ProofOven.Kernel.CoreV3Correct.checkProof_sound

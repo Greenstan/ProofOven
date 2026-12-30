@@ -485,7 +485,7 @@ def HopEvidence.isValidFor (hopLoss : RatBound) : HopEvidence → Bool
   | .assumptionReduction ev         =>
       !isBlankUnicode ev.assumptionName &&
       !isBlankUnicode ev.adversaryName &&
-      decide (ev.advantageFactor.num > 0) &&
+      decide (ev.advantageFactor.num ≥ ev.advantageFactor.den) &&
       ev.reductionLossTerm.leBool hopLoss &&
       ev.endpointTracesValid
   | .hybridLift _ _                 => false
@@ -508,7 +508,7 @@ def HopEvidence.isValid : HopEvidence → Bool
   | .assumptionReduction ev         =>
       !isBlankUnicode ev.assumptionName &&
       !isBlankUnicode ev.adversaryName &&
-      decide (ev.advantageFactor.num > 0) &&
+      decide (ev.advantageFactor.num ≥ ev.advantageFactor.den) &&
       ev.endpointTracesValid
   | .hybridLift _ _                 => false
   | .treeForking _                  => false
@@ -636,13 +636,14 @@ theorem hop_chain_lrat_unsat (hops : List HopProof) (claimed : RatBound)
   rw [heq] at hv
   exact Lrat.checkLrat_sound cnf steps hv
 
-/-- Any `assumptionReduction` hop inside an accepted `HopProof` chain carries a strictly positive
-    advantage factor and a reduction loss term dominated by `hp.loss`. -/
+/-- Any `assumptionReduction` hop inside an accepted `HopProof` chain carries a valid
+    advantage factor `≥ 1` (`num ≥ den > 0`, `W1-P2-13`) and a reduction loss term
+    dominated by `hp.loss`. -/
 theorem hop_chain_reduction_sound (hops : List HopProof) (claimed : RatBound)
     (h : checkHopChain hops claimed = true)
     (hp : HopProof) (hmem : hp ∈ hops)
     (ev : ReductionEvidence) (heq : hp.evidence = .assumptionReduction ev) :
-    ev.advantageFactor.num > 0 ∧ ev.reductionLossTerm ≤ hp.loss := by
+    ev.advantageFactor.num ≥ ev.advantageFactor.den ∧ ev.reductionLossTerm ≤ hp.loss := by
   have hv := hop_chain_all_valid hops claimed h hp hmem
   rw [heq] at hv
   simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv

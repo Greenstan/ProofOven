@@ -465,9 +465,11 @@ fn prhl_all_8_rules_positive() {
             GameStmt::Return { expr: v("y") },
         ],
     );
-    let g_i1 = simple_game(
-        "I1",
-        vec![
+    let g_i1 = GameIr {
+        name: "I1".to_string(),
+        params: vec![],
+        private_state: vec!["sk".to_string()],
+        stmts: vec![
             GameStmt::Assign {
                 var: "p".to_string(),
                 expr: c1(),
@@ -478,7 +480,7 @@ fn prhl_all_8_rules_positive() {
             },
             GameStmt::Return { expr: v("y") },
         ],
-    );
+    };
     assert!(replay_prhl_steps(
         &g_i0,
         &g_i1,
@@ -709,16 +711,18 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
         rev.seal_pure_digest();
         assert!(check_certificate_v2(&rev, &lim).accepted);
 
-        // Canonical assumption table coverage
+        // Canonical assumption table coverage (W1-P2-13: search problems CDH/DLOG removed)
         for name in [
             "DDH", "DDH(G)", "PRF", "PRF(F)", "PRP", "PRP(E)", "IND_CPA", "MLWE", "LWE", "SIS",
-            "MSIS", "CDH", "DLOG",
+            "MSIS",
         ] {
             assert!(
                 canonical_assumption_games(name).is_some(),
                 "missing canonical assumption {name}"
             );
         }
+        assert!(canonical_assumption_games("CDH").is_none());
+        assert!(canonical_assumption_games("DLOG").is_none());
     }
 
     // 4. StatisticalV2 (all 7 StatRuleV2 variants)

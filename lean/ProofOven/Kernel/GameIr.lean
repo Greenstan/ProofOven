@@ -858,6 +858,7 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
               let invFree := (exprFreeVars invExpr).filter (· != paramVar)
               if !exprPreservesDomain pref dom paramVar fwdExpr ||
                  tailWrites.contains var ||
+                 (g.privateState.contains var && stmtsHasOracleCall tail) ||
                  advReadsVarInStmts var tail ||
                  fwdFree.any (fun u => u == var || tailWrites.contains u) ||
                  invFree.any (fun u => u == var || tailWrites.contains u) then
@@ -928,11 +929,16 @@ def replayPrhlStepsList (g : GameIr) : List PrhlStep → Option GameIr
       | none    => none
 
 /-- Verify a pRHL program-equivalence trace from `gFrom` to `gTo`:
-    validates both games, replays all `steps` via `applyPrhlStep`, and checks `params` and `stmts`. -/
+    validates both games, replays all `steps` via `applyPrhlStep`, and checks
+    `params`, `privateState`, and `stmts` (`W1-P2-12`). -/
 def replayPrhlSteps (gFrom gTo : GameIr) (steps : List PrhlStep) : Bool :=
   gFrom.isValid && gTo.isValid &&
   match replayPrhlStepsList gFrom steps with
-  | some gFinal => gFinal.isValid && gFinal.params == gTo.params && gFinal.stmts == gTo.stmts
+  | some gFinal =>
+      gFinal.isValid &&
+      gFinal.params == gTo.params &&
+      gFinal.privateState == gTo.privateState &&
+      gFinal.stmts == gTo.stmts
   | none        => false
 
 /-!

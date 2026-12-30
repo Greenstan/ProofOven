@@ -665,9 +665,32 @@ fn check_binder_freshness(
     let is_frame_state = |m: &str| -> bool {
         matches!(resolve(m), CryptoExpr::App(f, _) if f == "frame_state")
     };
+    let distinct_var_meta = |a: &str, b: &str| -> bool {
+        match (resolve(a), resolve(b)) {
+            (CryptoExpr::Var(va), CryptoExpr::Var(vb)) => va != vb,
+            _ => false,
+        }
+    };
+    let var_meta_not_free_in = |var_meta: &str, target_meta: &str| -> bool {
+        match resolve(var_meta) {
+            CryptoExpr::Var(v) => !has_free_var(&v, &resolve(target_meta)),
+            _ => false,
+        }
+    };
+    let key_pair_meta = |pk_meta: &str, sk_meta: &str| -> bool {
+        match (resolve(pk_meta), resolve(sk_meta)) {
+            (CryptoExpr::Var(pk_name), CryptoExpr::Var(sk_name)) => {
+                let pk_kp = pk_name.rsplit_once("$kp$").map(|(_, id)| id);
+                let sk_kp = sk_name.rsplit_once("$kp$").map(|(_, id)| id);
+                matches!((pk_kp, sk_kp), (Some(a), Some(b)) if !a.is_empty() && a == b)
+            }
+            _ => false,
+        }
+    };
 
     match rule_id {
-        // Pure-metavariable algebraic / MBA rules — 1-to-1 match with `CryptoExpr.lean` (`R2-LEAN-01`, `RT-W1-7`).
+        // Pure-metavariable algebraic / MBA / crypto rules — 1-to-1 match with `CryptoExpr.lean`
+        // (`R2-LEAN-01`, `RT-W1-7`, `W1-P2-09`).
         "rw_xor_self"
         | "rw_sub_self"
         | "rw_gmul_inv_right"
@@ -683,7 +706,12 @@ fn check_binder_freshness(
         "rw_mod_dist_right" => pure_meta("c"),
         "rw_gexp_add" => pure_meta("g"),
         "rw_pairing_mul_left" => pure_meta("h"),
+        "rw_bv_rotl_rotr_inv" | "rw_mba_rotl_rotr_cancel" | "rw_mba_rotr_rotl_cancel" => {
+            pure_meta("k")
+        }
         "rw_bv_and_mask_idemp" => pure_meta("m"),
+        "rw_indiff_sim_lazy_perm" => pure_meta("P"),
+        "rw_paillier_add_hom" | "rw_gm_xor_hom" | "rw_elgamal_mul_hom" => pure_meta("sk"),
         "rw_bv_and_idemp"
         | "rw_bv_or_idemp"
         | "rw_bv_sub_self"
@@ -696,6 +724,16 @@ fn check_binder_freshness(
         | "rw_mba_sub_to_xor_andnot"
         | "rw_mba_and_or_sum"
         | "rw_mba_xor_double_and" => pure_meta("x") && pure_meta("y"),
+        "rw_aead_enc_dec_roundtrip" => pure_meta("k") && pure_meta("n") && pure_meta("ad"),
+        "rw_fo_derand_enc_equiv" => pure_meta("pk") && pure_meta("m"),
+        // Key-pair provenance guarded rules (`DEEP-KRN-13`, `W1-P2-10`)
+        "rw_tdp_eval_invert" | "rw_tdp_invert_eval" => key_pair_meta("pk", "td"),
+        "rw_kem_encaps_decaps_roundtrip" => {
+            key_pair_meta("pk", "sk") && pure_meta("pk") && pure_meta("r")
+        }
+        "rw_paillier_rerand_dec" | "rw_elgamal_rerand_dec" | "rw_gm_rerand_dec" => {
+            key_pair_meta("pk", "sk")
+        }
         // Binder-bearing distributional & game rules
         "rw_otp_mask_elim"
         | "rw_add_mask_elim"
@@ -710,13 +748,17 @@ fn check_binder_freshness(
         "rw_game_dead_assign_elim" => not_free("x", "b"),
         "rw_game_alpha_rename" => not_free("x", "b") && not_free("y", "b"),
         // Distinct-constant & frame-state guarded rules
-        "rw_aead_aad_mismatch_reject" => distinct_const("ad1", "ad2"),
+        "rw_aead_aad_mismatch_reject" => {
+            distinct_const("ad1", "ad2") && pure_meta("k") && pure_meta("n")
+        }
         "rw_frame_disjoint_table_swap" => distinct_const("k1", "k2"),
         "rw_presample_reprogram_disjoint" => distinct_const("kv", "k"),
         "rw_frame_fresh_comm" => is_frame_state("s1") && is_frame_state("s2"),
-        // KI-02 Part 3: rw_effect_sample_swap
+        // KI-02 Part 3 / W1-P2-08: rw_effect_sample_swap
         "rw_effect_sample_swap" => {
-            not_free("x", "y") && not_free("x", "e") && not_free("y", "D")
+            distinct_var_meta("x", "y")
+                && var_meta_not_free_in("x", "e")
+                && var_meta_not_free_in("y", "D")
         }
         _ => true,
     }
