@@ -20,29 +20,47 @@ use crate::SolverBudget;
 // Field Arithmetic over F_p
 // ============================================================================
 
-/// Reduce `a` into `[0, p)`.
+/// Reduce `a` into `[0, p)` (returns `0` defensively if `p <= 0`).
 pub fn mod_norm(a: &BigInt, p: &BigInt) -> BigInt {
+    if p <= &BigInt::zero() {
+        return BigInt::zero();
+    }
     a.mod_floor(p)
 }
 
 pub fn mod_add(a: &BigInt, b: &BigInt, p: &BigInt) -> BigInt {
+    if p <= &BigInt::zero() {
+        return BigInt::zero();
+    }
     (a + b).mod_floor(p)
 }
 
 pub fn mod_sub(a: &BigInt, b: &BigInt, p: &BigInt) -> BigInt {
+    if p <= &BigInt::zero() {
+        return BigInt::zero();
+    }
     (a - b).mod_floor(p)
 }
 
 pub fn mod_mul(a: &BigInt, b: &BigInt, p: &BigInt) -> BigInt {
+    if p <= &BigInt::zero() {
+        return BigInt::zero();
+    }
     (a * b).mod_floor(p)
 }
 
 pub fn mod_neg(a: &BigInt, p: &BigInt) -> BigInt {
+    if p <= &BigInt::zero() {
+        return BigInt::zero();
+    }
     (-a).mod_floor(p)
 }
 
-/// Modular inverse `a^{-1} mod p`, or `None` if `gcd(a, p) != 1`.
+/// Modular inverse `a^{-1} mod p`, or `None` if `gcd(a, p) != 1` or `p < 2`.
 pub fn mod_inv(a: &BigInt, p: &BigInt) -> Option<BigInt> {
+    if *p < BigInt::from(2) {
+        return None;
+    }
     let an = mod_norm(a, p);
     if an.is_zero() {
         return None;
@@ -59,6 +77,90 @@ pub fn mod_inv(a: &BigInt, p: &BigInt) -> Option<BigInt> {
     } else {
         None
     }
+}
+
+/// Primality test for arbitrary-precision `BigInt` moduli.
+///
+/// Uses trial division up to 997 followed by Miller-Rabin with the 12
+/// Sorenson-Webster bases (proven deterministic for all integers `< 3.317e24`,
+/// covering all `u64` and `u80` values) plus 20 additional prime bases (32 total)
+/// for arbitrary-width cryptographic primes (`BN254`, `BLS12-381`, etc.).
+pub fn is_prime_bigint(n: &BigInt) -> bool {
+    let two = BigInt::from(2u32);
+    let three = BigInt::from(3u32);
+    if *n < two {
+        return false;
+    }
+    if *n == two || *n == three {
+        return true;
+    }
+    if n.is_even() {
+        return false;
+    }
+
+    // Fast trial division by odd integers up to 997 (skips multiples of 3 after 3).
+    if (n % &three).is_zero() {
+        return false;
+    }
+    let mut d_trial = 5u64;
+    while d_trial <= 997 {
+        for cand in [d_trial, d_trial + 2] {
+            if cand > 997 {
+                break;
+            }
+            let cb = BigInt::from(cand);
+            if *n == cb {
+                return true;
+            }
+            if (n % &cb).is_zero() {
+                return false;
+            }
+        }
+        d_trial += 6;
+    }
+
+    let n_minus_1 = n - BigInt::one();
+    let mut d = n_minus_1.clone();
+    let mut s = 0u64;
+    while d.is_even() {
+        d >>= 1;
+        s += 1;
+    }
+
+    // First 12 bases are deterministic for all n < 3.317 * 10^24 (> 2^81).
+    // Extended to 32 prime bases for cryptographic-width primes.
+    const BASES: [u64; 32] = [
+        2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37,
+        41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
+        97, 101, 103, 107, 109, 113, 127, 131,
+    ];
+
+    let one = BigInt::one();
+    for &base in &BASES {
+        let a = BigInt::from(base);
+        if &a >= n {
+            continue;
+        }
+        let mut x = a.modpow(&d, n);
+        if x == one || x == n_minus_1 {
+            continue;
+        }
+        let mut witness = true;
+        for _ in 1..s {
+            x = (&x * &x).mod_floor(n);
+            if x == n_minus_1 {
+                witness = false;
+                break;
+            }
+            if x == one {
+                return false;
+            }
+        }
+        if witness {
+            return false;
+        }
+    }
+    true
 }
 
 // ============================================================================
@@ -598,21 +700,21 @@ pub enum GroebnerResult {
     BudgetExceeded,
 }
 
-fn s_polynomial(f: &FpPoly, g: &FpPoly) -> FpPoly {
+fn s_polynomial(f: &FpPoly, g: &FpPoly) -> Option<FpPoly> {
     let Some((lm_f, lc_f)) = f.leading_term() else {
-        return FpPoly::zero(f.prime.clone());
+        return Some(FpPoly::zero(f.prime.clone()));
     };
     let Some((lm_g, lc_g)) = g.leading_term() else {
-        return FpPoly::zero(f.prime.clone());
+        return Some(FpPoly::zero(f.prime.clone()));
     };
     let lcm = lm_f.lcm(lm_g);
-    let mf = lcm.div_exact(lm_f).expect("lm_f divides lcm");
-    let mg = lcm.div_exact(lm_g).expect("lm_g divides lcm");
-    let inv_f = mod_inv(lc_f, &f.prime).expect("lc_f invertible mod prime");
-    let inv_g = mod_inv(lc_g, &f.prime).expect("lc_g invertible mod prime");
+    let mf = lcm.div_exact(lm_f)?;
+    let mg = lcm.div_exact(lm_g)?;
+    let inv_f = mod_inv(lc_f, &f.prime)?;
+    let inv_g = mod_inv(lc_g, &f.prime)?;
     let tf = f.mul_term(&mf, &inv_f);
     let tg = g.mul_term(&mg, &inv_g);
-    tf.sub(&tg)
+    Some(tf.sub(&tg))
 }
 
 /// Compute a reduced Gröbner basis for `polys` over `F_p` using Buchberger's
@@ -626,12 +728,19 @@ pub fn groebner_basis(
     prime: &BigInt,
     budget: SolverBudget,
 ) -> GroebnerResult {
+    if !is_prime_bigint(prime) || polys.iter().any(|p| p.prime != *prime) {
+        return GroebnerResult::BudgetExceeded;
+    }
+
     let mut basis: Vec<FpPoly> = Vec::new();
     for p in polys {
         if p.is_zero() {
             continue;
         }
         let m = p.make_monic();
+        if m.leading_term().is_some_and(|(_, lc)| mod_inv(lc, prime).is_none()) {
+            return GroebnerResult::BudgetExceeded;
+        }
         if m.is_nonzero_constant() {
             return GroebnerResult::Basis(vec![FpPoly::constant(BigInt::one(), prime.clone())]);
         }
@@ -649,8 +758,11 @@ pub fn groebner_basis(
     let mut pairs: Vec<(u32, usize, usize)> = Vec::new();
     for i in 0..basis.len() {
         for j in (i + 1)..basis.len() {
-            let (lm_i, _) = basis[i].leading_term().expect("non-zero");
-            let (lm_j, _) = basis[j].leading_term().expect("non-zero");
+            let (Some((lm_i, _)), Some((lm_j, _))) =
+                (basis[i].leading_term(), basis[j].leading_term())
+            else {
+                continue;
+            };
             if !lm_i.is_coprime(lm_j) {
                 pairs.push((lm_i.lcm(lm_j).total_degree(), i, j));
             }
@@ -680,7 +792,9 @@ pub fn groebner_basis(
         }
 
         steps += 1;
-        let sp = s_polynomial(&basis[i], &basis[j]);
+        let Some(sp) = s_polynomial(&basis[i], &basis[j]) else {
+            return GroebnerResult::BudgetExceeded;
+        };
         if sp.is_zero() {
             continue;
         }
@@ -690,6 +804,12 @@ pub fn groebner_basis(
         }
 
         let rem_monic = rem.make_monic();
+        if rem_monic
+            .leading_term()
+            .is_some_and(|(_, lc)| mod_inv(lc, prime).is_none())
+        {
+            return GroebnerResult::BudgetExceeded;
+        }
         if rem_monic.is_nonzero_constant() {
             return GroebnerResult::Basis(vec![FpPoly::constant(BigInt::one(), prime.clone())]);
         }
@@ -701,9 +821,13 @@ pub fn groebner_basis(
         }
 
         let new_idx = basis.len();
-        let (lm_new, _) = rem_monic.leading_term().expect("non-zero");
+        let Some((lm_new, _)) = rem_monic.leading_term() else {
+            continue;
+        };
         for (k, gk) in basis.iter().enumerate() {
-            let (lm_k, _) = gk.leading_term().expect("non-zero");
+            let Some((lm_k, _)) = gk.leading_term() else {
+                continue;
+            };
             if !lm_k.is_coprime(lm_new) {
                 pairs.push((lm_k.lcm(lm_new).total_degree(), k, new_idx));
             }
@@ -718,12 +842,16 @@ pub fn groebner_basis(
     // Minimalize: remove generators whose leading monomial is divisible by another's.
     let mut minimal: Vec<FpPoly> = Vec::new();
     for i in 0..basis.len() {
-        let (lm_i, _) = basis[i].leading_term().expect("non-zero");
+        let Some((lm_i, _)) = basis[i].leading_term() else {
+            continue;
+        };
         let redundant = basis.iter().enumerate().any(|(j, gj)| {
             if i == j {
                 return false;
             }
-            let (lm_j, _) = gj.leading_term().expect("non-zero");
+            let Some((lm_j, _)) = gj.leading_term() else {
+                return false;
+            };
             if lm_j == lm_i {
                 j < i
             } else {
@@ -809,18 +937,18 @@ fn uni_mul(a: &[BigInt], b: &[BigInt], p: &BigInt) -> Vec<BigInt> {
     uni_trim(out, p)
 }
 
-fn uni_div_rem(a: &[BigInt], b: &[BigInt], p: &BigInt) -> (Vec<BigInt>, Vec<BigInt>) {
+fn uni_div_rem(a: &[BigInt], b: &[BigInt], p: &BigInt) -> Option<(Vec<BigInt>, Vec<BigInt>)> {
     let mut rem = uni_trim(a.to_vec(), p);
     let div = uni_trim(b.to_vec(), p);
-    assert!(!div.is_empty(), "Univariate division by zero polynomial");
+    let lc = div.last()?;
     if rem.len() < div.len() {
-        return (Vec::new(), rem);
+        return Some((Vec::new(), rem));
     }
-    let inv_lc = mod_inv(div.last().expect("non-empty"), p).expect("lc invertible mod prime");
+    let inv_lc = mod_inv(lc, p)?;
     let mut quot = vec![BigInt::zero(); rem.len() - div.len() + 1];
     while rem.len() >= div.len() {
         let shift = rem.len() - div.len();
-        let coeff = mod_mul(rem.last().expect("non-empty"), &inv_lc, p);
+        let coeff = mod_mul(rem.last()?, &inv_lc, p);
         quot[shift] = coeff.clone();
         for (i, d) in div.iter().enumerate() {
             let sub_val = mod_mul(d, &coeff, p);
@@ -830,33 +958,33 @@ fn uni_div_rem(a: &[BigInt], b: &[BigInt], p: &BigInt) -> (Vec<BigInt>, Vec<BigI
             rem.pop();
         }
     }
-    (uni_trim(quot, p), rem)
+    Some((uni_trim(quot, p), rem))
 }
 
-fn uni_gcd(mut a: Vec<BigInt>, mut b: Vec<BigInt>, p: &BigInt) -> Vec<BigInt> {
+fn uni_gcd(mut a: Vec<BigInt>, mut b: Vec<BigInt>, p: &BigInt) -> Option<Vec<BigInt>> {
     a = uni_trim(a, p);
     b = uni_trim(b, p);
     while !b.is_empty() {
-        let (_, r) = uni_div_rem(&a, &b, p);
+        let (_, r) = uni_div_rem(&a, &b, p)?;
         a = b;
         b = r;
     }
-    uni_monic(a, p)
+    Some(uni_monic(a, p))
 }
 
-fn uni_pow_mod(base: &[BigInt], exp: &BigInt, modulus: &[BigInt], p: &BigInt) -> Vec<BigInt> {
+fn uni_pow_mod(base: &[BigInt], exp: &BigInt, modulus: &[BigInt], p: &BigInt) -> Option<Vec<BigInt>> {
     let mut result = vec![BigInt::one()];
-    let (_, mut cur) = uni_div_rem(base, modulus, p);
+    let (_, mut cur) = uni_div_rem(base, modulus, p)?;
     let bits = exp.bits();
     for bit_idx in 0..bits {
         if exp.bit(bit_idx) {
             let prod = uni_mul(&result, &cur, p);
-            result = uni_div_rem(&prod, modulus, p).1;
+            result = uni_div_rem(&prod, modulus, p)?.1;
         }
         let sq = uni_mul(&cur, &cur, p);
-        cur = uni_div_rem(&sq, modulus, p).1;
+        cur = uni_div_rem(&sq, modulus, p)?.1;
     }
-    result
+    Some(result)
 }
 
 fn uni_eval(f: &[BigInt], x: &BigInt, p: &BigInt) -> BigInt {
@@ -898,14 +1026,22 @@ impl DetRng {
 /// Find all distinct roots in `F_p` of a univariate polynomial `coeffs[0] + coeffs[1]*x + ...`.
 ///
 /// Uses exact polynomial GCD with `x^p - x` followed by deterministic
-/// Cantor-Zassenhaus root splitting. Returns `None` only if `max_steps` is exceeded.
+/// Cantor-Zassenhaus root splitting. Returns `None` if `prime` is not prime,
+/// `coeffs` is the zero polynomial, or `max_steps` is exceeded.
 pub fn univariate_roots(
     coeffs: &[BigInt],
     prime: &BigInt,
     max_steps: usize,
 ) -> Option<Vec<BigInt>> {
+    if !is_prime_bigint(prime) {
+        return None;
+    }
     let f = uni_monic(coeffs.to_vec(), prime);
-    if f.len() <= 1 {
+    if f.is_empty() {
+        // Zero polynomial vanishes on all elements of F_p; do not report 0 roots.
+        return None;
+    }
+    if f.len() == 1 {
         return Some(Vec::new());
     }
     if f.len() == 2 {
@@ -926,9 +1062,9 @@ pub fn univariate_roots(
     // Compute g(x) = gcd(f(x), x^p - x mod f(x)), which is the product of all
     // distinct linear factors (x - r) with r in F_p.
     let x_poly = vec![BigInt::zero(), BigInt::one()];
-    let xp_mod = uni_pow_mod(&x_poly, prime, &f, prime);
+    let xp_mod = uni_pow_mod(&x_poly, prime, &f, prime)?;
     let xp_minus_x = uni_sub(&xp_mod, &x_poly, prime);
-    let g = uni_gcd(f, xp_minus_x, prime);
+    let g = uni_gcd(f, xp_minus_x, prime)?;
 
     if g.len() <= 1 {
         return Some(Vec::new());
@@ -957,7 +1093,7 @@ pub fn univariate_roots(
             // Check if `a` itself is a root.
             if uni_eval(&h, &a, prime).is_zero() {
                 let lin = vec![mod_neg(&a, prime), BigInt::one()];
-                let (q, _) = uni_div_rem(&h, &lin, prime);
+                let (q, _) = uni_div_rem(&h, &lin, prime)?;
                 roots.push(a);
                 if q.len() > 1 {
                     stack.push(uni_monic(q, prime));
@@ -968,11 +1104,11 @@ pub fn univariate_roots(
 
             // Compute gcd(h(x), (x + a)^((p-1)/2) - 1 mod h(x)).
             let x_plus_a = vec![a, BigInt::one()];
-            let pwr = uni_pow_mod(&x_plus_a, &half_p_minus_1, &h, prime);
+            let pwr = uni_pow_mod(&x_plus_a, &half_p_minus_1, &h, prime)?;
             let t = uni_sub(&pwr, &[BigInt::one()], prime);
-            let d = uni_gcd(h.clone(), t, prime);
+            let d = uni_gcd(h.clone(), t, prime)?;
             if d.len() > 1 && d.len() < h.len() {
-                let (q, _) = uni_div_rem(&h, &d, prime);
+                let (q, _) = uni_div_rem(&h, &d, prime)?;
                 stack.push(d);
                 stack.push(uni_monic(q, prime));
                 split = true;
@@ -1084,8 +1220,15 @@ fn substitute_poly(poly: &FpPoly, var: &str, expr: &FpPoly, max_degree: u32) -> 
                 std::iter::once((rem_mono, c.clone())),
                 poly.prime.clone(),
             );
+            if term
+                .total_degree()
+                .saturating_add(expr.total_degree().saturating_mul(e))
+                > max_degree
+            {
+                return None;
+            }
             let expr_pow = expr.pow(e);
-            if term.total_degree() + expr_pow.total_degree() > max_degree {
+            if term.total_degree().saturating_add(expr_pow.total_degree()) > max_degree {
                 return None;
             }
             term = term.mul(&expr_pow);
@@ -1248,7 +1391,7 @@ fn solve_qfff_inner(
 /// Every returned `Sat(model)` is independently verified against all input
 /// polynomials before returning.
 pub fn solve_qfff(polys: &[FpPoly], prime: &BigInt, budget: SolverBudget) -> QfFfResult {
-    if *prime < BigInt::from(2) {
+    if !is_prime_bigint(prime) || polys.iter().any(|p| p.prime != *prime) {
         return QfFfResult::Unknown;
     }
     let mut all_vars = BTreeSet::new();
@@ -1283,7 +1426,7 @@ pub fn check_qfff_uniqueness(
     prime: &BigInt,
     budget: SolverBudget,
 ) -> UniquenessResult {
-    if *prime < BigInt::from(2) {
+    if !is_prime_bigint(prime) || polys.iter().any(|p| p.prime != *prime) {
         return UniquenessResult::Unknown;
     }
 
@@ -1756,16 +1899,21 @@ fn sparse_rref_fp(
 
 /// Degree-stratified linear-first `AC4` sparse `F_p` Gaussian elimination verifier for
 /// R1CS / polynomial ZK constraint systems over arbitrary prime fields `F_p` (including
-/// 254-bit BN254 and 255-bit BLS12-381 scalar primes).
+/// `GF(2)`, 254-bit BN254, and 255-bit BLS12-381 scalar primes).
 ///
-/// Pipeline:
-/// 1. Substitute `public_assign` into all constraints in single-pass O(nnz).
-/// 2. Partition remaining constraints into linear (`deg <= 1`) vs. nonlinear (`deg >= 2`).
-/// 3. Run sparse Gauss-Jordan RREF in `F_p` to eliminate uniquely determined linear variables
-///    and small-support affine dependencies, substitute into the nonlinear core, and iterate
-///    to fixpoint.
-/// 4. Certify one of `OverConstrainedUnsat`, `UnderConstrained` (with two concretely verified
-///    distinct witnesses `witness_1 != witness_2`), or `UniquelyDetermined`.
+/// Soundness contract:
+/// - Rejects non-prime moduli cleanly with `Ac4Result::Unknown` (zero panics).
+/// - Never certifies `UniquelyDetermined` from a single `public_assign` point alone:
+///   when `public_assign` is non-empty, requires a symbolic proof of universal
+///   uniqueness across all public inputs (constant-coefficient linear elimination,
+///   bijective power elimination `gcd(k, p-1) == 1`, or exhaustive finite-domain
+///   injectivity), failing closed to `Unknown` otherwise.
+/// - Never certifies `OverConstrainedUnsat` solely because a single `public_assign`
+///   point lies outside the valid public domain (e.g. QNR `pub = 3` mod `65537` or
+///   boolean public input `x*(x-1) == 0`): checks the joint `(public, private)`
+///   system before certifying unsatisfiability.
+/// - Uses algebraic degeneracy root extraction and multi-point probing to refute
+///   under-constrained circuits with concretely verified dual witnesses `w1 != w2`.
 pub fn solve_ac4_linear_first(
     polys: &[FpPoly],
     public_assign: &BTreeMap<String, BigInt>,
@@ -1773,7 +1921,964 @@ pub fn solve_ac4_linear_first(
     prime: &BigInt,
     budget: SolverBudget,
 ) -> Ac4Result {
-    if *prime < BigInt::from(2) {
+    if !is_prime_bigint(prime) {
+        return Ac4Result::Unknown {
+            reason: format!("modulus {prime} is not a prime >= 2"),
+            linear_eliminated_count: 0,
+            nonlinear_core_size: polys.len(),
+        };
+    }
+    if polys.iter().any(|p| p.prime != *prime) {
+        return Ac4Result::Unknown {
+            reason: "constraint polynomial prime mismatch".to_string(),
+            linear_eliminated_count: 0,
+            nonlinear_core_size: polys.len(),
+        };
+    }
+
+    let norm_public: BTreeMap<String, BigInt> = public_assign
+        .iter()
+        .map(|(k, v)| (k.clone(), mod_norm(v, prime)))
+        .collect();
+
+    if norm_public.is_empty() {
+        return solve_ac4_at_point(polys, &norm_public, private_vars, prime, budget);
+    }
+
+    let public_vars: BTreeSet<String> = norm_public.keys().cloned().collect();
+    let mut all_witness_vars: BTreeSet<String> = private_vars.iter().cloned().collect();
+    for p in polys {
+        for v in p.vars() {
+            if !public_vars.contains(&v) {
+                all_witness_vars.insert(v);
+            }
+        }
+    }
+
+    let point_res = solve_ac4_at_point(polys, &norm_public, private_vars, prime, budget);
+    match point_res {
+        Ac4Result::UnderConstrained { .. } => {
+            // Two concretely verified distinct witnesses at `norm_public` rigorously
+            // refute uniqueness universally.
+            point_res
+        }
+        Ac4Result::UniquelyDetermined {
+            solved_vars,
+            linear_eliminated_count,
+            nonlinear_core_size,
+        } => {
+            match verify_universal_uniqueness(
+                polys,
+                &public_vars,
+                &all_witness_vars,
+                Some(&norm_public),
+                private_vars,
+                prime,
+                budget,
+            ) {
+                UniversalCheck::ProvedUnique => Ac4Result::UniquelyDetermined {
+                    solved_vars,
+                    linear_eliminated_count,
+                    nonlinear_core_size,
+                },
+                UniversalCheck::CounterExample(res) => res,
+                UniversalCheck::Inconclusive(reason) => Ac4Result::Unknown {
+                    reason,
+                    linear_eliminated_count,
+                    nonlinear_core_size,
+                },
+            }
+        }
+        Ac4Result::OverConstrainedUnsat { .. } => {
+            // Single-point UNSAT (e.g. `pub = 3` is a QNR mod 65537 or violates `pub*(pub-1)==0`)
+            // does NOT prove the circuit is globally over-constrained! Check the joint system.
+            let mut joint_vars: BTreeSet<String> = public_vars.clone();
+            joint_vars.extend(all_witness_vars.iter().cloned());
+            let joint_vars_vec: Vec<String> = joint_vars.into_iter().collect();
+
+            let joint_res =
+                solve_ac4_at_point(polys, &BTreeMap::new(), &joint_vars_vec, prime, budget);
+            let sample_joint: Option<BTreeMap<String, BigInt>> = match joint_res {
+                Ac4Result::OverConstrainedUnsat {
+                    unsat_row_indices,
+                    proof_summary,
+                } => {
+                    return Ac4Result::OverConstrainedUnsat {
+                        unsat_row_indices,
+                        proof_summary: format!("joint (public, witness) system: {proof_summary}"),
+                    };
+                }
+                Ac4Result::UniquelyDetermined { solved_vars, .. } => Some(solved_vars),
+                Ac4Result::UnderConstrained { witness_1, .. } => Some(witness_1),
+                Ac4Result::Unknown { .. } => None,
+            };
+
+            if let Some(joint_model) = sample_joint {
+                let mut sample_pub = BTreeMap::new();
+                for pv in &public_vars {
+                    sample_pub.insert(
+                        pv.clone(),
+                        joint_model
+                            .get(pv)
+                            .map(|x| mod_norm(x, prime))
+                            .unwrap_or_else(BigInt::zero),
+                    );
+                }
+                let mut sample_wit = BTreeMap::new();
+                for wv in &all_witness_vars {
+                    sample_wit.insert(
+                        wv.clone(),
+                        joint_model
+                            .get(wv)
+                            .map(|x| mod_norm(x, prime))
+                            .unwrap_or_else(BigInt::zero),
+                    );
+                }
+                if verify_full_witness(polys, &sample_pub, &sample_wit, prime) {
+                    match verify_universal_uniqueness(
+                        polys,
+                        &public_vars,
+                        &all_witness_vars,
+                        Some(&sample_pub),
+                        private_vars,
+                        prime,
+                        budget,
+                    ) {
+                        UniversalCheck::ProvedUnique => {
+                            return Ac4Result::UniquelyDetermined {
+                                solved_vars: sample_wit,
+                                linear_eliminated_count: 0,
+                                nonlinear_core_size: polys.len(),
+                            };
+                        }
+                        UniversalCheck::CounterExample(res) => return res,
+                        UniversalCheck::Inconclusive(reason) => {
+                            return Ac4Result::Unknown {
+                                reason: format!(
+                                    "circuit is satisfiable at another public input (not globally UNSAT); universal uniqueness inconclusive: {reason}"
+                                ),
+                                linear_eliminated_count: 0,
+                                nonlinear_core_size: polys.len(),
+                            };
+                        }
+                    }
+                }
+            }
+
+            // Even when joint QF_FF solving timed out, try cheap multi-point counterexample
+            // probing so satisfiable under-constrained circuits are caught cleanly; otherwise
+            // fail closed to Unknown (never false OverConstrainedUnsat).
+            if let Some(res) = probe_universal_counterexample(
+                polys,
+                &public_vars,
+                &all_witness_vars,
+                Some(&norm_public),
+                private_vars,
+                prime,
+                budget,
+            ) {
+                return res;
+            }
+            Ac4Result::Unknown {
+                reason: "single public point was unsatisfiable, but joint (public, witness) unsatisfiability could not be proved within budget".to_string(),
+                linear_eliminated_count: 0,
+                nonlinear_core_size: polys.len(),
+            }
+        }
+        Ac4Result::Unknown {
+            reason,
+            linear_eliminated_count,
+            nonlinear_core_size,
+        } => {
+            if let Some(res) = probe_universal_counterexample(
+                polys,
+                &public_vars,
+                &all_witness_vars,
+                Some(&norm_public),
+                private_vars,
+                prime,
+                budget,
+            ) {
+                return res;
+            }
+            Ac4Result::Unknown {
+                reason,
+                linear_eliminated_count,
+                nonlinear_core_size,
+            }
+        }
+    }
+}
+
+enum UniversalCheck {
+    ProvedUnique,
+    CounterExample(Ac4Result),
+    Inconclusive(String),
+}
+
+/// Extract a univariate coefficient list `coeffs[d]` of `var^d` if `poly` involves only `var`.
+fn poly_as_univariate_coeffs(poly: &FpPoly, var: &str) -> Option<Vec<BigInt>> {
+    let mut deg = 0usize;
+    for m in poly.terms.keys() {
+        for (v, &e) in &m.0 {
+            if v != var {
+                return None;
+            }
+            deg = deg.max(e as usize);
+        }
+    }
+    let mut coeffs = vec![BigInt::zero(); deg + 1];
+    for (m, c) in &poly.terms {
+        let e = m.0.get(var).copied().unwrap_or(0) as usize;
+        coeffs[e] = mod_add(&coeffs[e], c, &poly.prime);
+    }
+    Some(coeffs)
+}
+
+/// Check if `poly` determines `var` uniquely as a function of `known` via:
+/// - linear `c * var + R(known) == 0` with non-zero constant `c` in `F_p`, OR
+/// - bijective power `c * var^k + R(known) == 0` with non-zero constant `c` and `gcd(k, p-1) == 1`.
+fn poly_uniquely_defines_var(
+    poly: &FpPoly,
+    var: &str,
+    known: &BTreeSet<String>,
+    prime: &BigInt,
+) -> Option<(u32, BigInt)> {
+    let mut nonzero_exps: BTreeMap<u32, Option<BigInt>> = BTreeMap::new();
+    for (m, c) in &poly.terms {
+        let exp = m.0.get(var).copied().unwrap_or(0);
+        if exp == 0 {
+            if m.0.keys().any(|v| !known.contains(v)) {
+                return None;
+            }
+            continue;
+        }
+        // Any monomial containing `var` must have constant coefficient (no other vars).
+        if m.0.len() > 1 {
+            return None;
+        }
+        let slot = nonzero_exps.entry(exp).or_insert_with(|| Some(BigInt::zero()));
+        if let Some(prev) = slot {
+            *prev = mod_add(prev, c, prime);
+        }
+    }
+    nonzero_exps.retain(|_, v| v.as_ref().is_some_and(|x| !x.is_zero()));
+    if nonzero_exps.len() != 1 {
+        return None;
+    }
+    let (&exp, coeff_opt) = nonzero_exps.iter().next()?;
+    let coeff = coeff_opt.clone()?;
+    if mod_inv(&coeff, prime).is_none() {
+        return None;
+    }
+    let p_minus_1 = prime - BigInt::one();
+    if exp == 1 || BigInt::from(exp).gcd(&p_minus_1).is_one() {
+        Some((exp, coeff))
+    } else {
+        None
+    }
+}
+
+/// Compute the symbolic functional-determination closure starting from `initial_known`
+/// using an O(nnz) worklist for single-variable elimination (constant-coefficient linear,
+/// bijective powers `gcd(k, p-1) == 1`, and unique-root purely univariate equations),
+/// coupled with sparse constant-coefficient RREF for simultaneous linear subsystems.
+fn compute_determined_closure(
+    polys: &[FpPoly],
+    initial_known: &BTreeSet<String>,
+    target_vars: &BTreeSet<String>,
+    prime: &BigInt,
+    budget: SolverBudget,
+) -> BTreeSet<String> {
+    use std::collections::VecDeque;
+
+    let mut determined = initial_known.clone();
+    let mut var_to_polys: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut und_vars_of_poly: Vec<BTreeSet<String>> = vec![BTreeSet::new(); polys.len()];
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut in_queue: Vec<bool> = vec![false; polys.len()];
+
+    for (idx, p) in polys.iter().enumerate() {
+        if p.is_zero() {
+            continue;
+        }
+        for m in p.terms.keys() {
+            for v in m.0.keys() {
+                if !determined.contains(v) && und_vars_of_poly[idx].insert(v.clone()) {
+                    var_to_polys.entry(v.clone()).or_default().push(idx);
+                }
+            }
+        }
+        if und_vars_of_poly[idx].len() == 1 {
+            queue.push_back(idx);
+            in_queue[idx] = true;
+        }
+    }
+
+    let mark_determined = |v: String,
+                           determined: &mut BTreeSet<String>,
+                           var_to_polys: &BTreeMap<String, Vec<usize>>,
+                           und_vars_of_poly: &mut [BTreeSet<String>],
+                           queue: &mut VecDeque<usize>,
+                           in_queue: &mut [bool]| {
+        if !determined.insert(v.clone()) {
+            return;
+        }
+        if let Some(adj) = var_to_polys.get(&v) {
+            for &pidx in adj {
+                und_vars_of_poly[pidx].remove(&v);
+                if und_vars_of_poly[pidx].len() == 1 && !in_queue[pidx] {
+                    queue.push_back(pidx);
+                    in_queue[pidx] = true;
+                }
+            }
+        }
+    };
+
+    let mut prov = ProvenanceGraph::default();
+    let mut checked_uni: BTreeSet<usize> = BTreeSet::new();
+
+    loop {
+        // Rule 1a: O(nnz) worklist propagation for polynomials with 1 undetermined var.
+        while let Some(idx) = queue.pop_front() {
+            in_queue[idx] = false;
+            if target_vars.is_subset(&determined) {
+                return determined;
+            }
+            if und_vars_of_poly[idx].len() != 1 {
+                continue;
+            }
+            let v = und_vars_of_poly[idx]
+                .iter()
+                .next()
+                .expect("len == 1")
+                .clone();
+            let p = &polys[idx];
+            if poly_uniquely_defines_var(p, &v, &determined, prime).is_some() {
+                mark_determined(
+                    v,
+                    &mut determined,
+                    &var_to_polys,
+                    &mut und_vars_of_poly,
+                    &mut queue,
+                    &mut in_queue,
+                );
+                continue;
+            }
+            if checked_uni.insert(idx)
+                && let Some(coeffs) = poly_as_univariate_coeffs(p, &v)
+                && let Some(roots) = univariate_roots(&coeffs, prime, budget.max_steps.min(2_000))
+                && roots.len() == 1
+            {
+                mark_determined(
+                    v,
+                    &mut determined,
+                    &var_to_polys,
+                    &mut und_vars_of_poly,
+                    &mut queue,
+                    &mut in_queue,
+                );
+            }
+        }
+
+        if target_vars.is_subset(&determined) {
+            break;
+        }
+
+        // Rule 1b: Coupled constant-coefficient linear system in undetermined variables
+        // (RHS may be arbitrary polynomials over `determined`).
+        let mut col_to_var: Vec<String> = Vec::new();
+        let mut var_to_col: BTreeMap<String, usize> = BTreeMap::new();
+        let mut lin_rows: Vec<SparseLinRow> = Vec::new();
+
+        for (idx, p) in polys.iter().enumerate() {
+            if und_vars_of_poly[idx].is_empty() {
+                continue;
+            }
+            let mut row_coeffs: BTreeMap<String, BigInt> = BTreeMap::new();
+            let mut ok = true;
+            for (m, c) in &p.terms {
+                let mut und_var: Option<&str> = None;
+                let mut und_deg = 0u32;
+                let mut has_det = false;
+                for (v, &e) in &m.0 {
+                    if !determined.contains(v) {
+                        und_deg += e;
+                        und_var = Some(v.as_str());
+                    } else {
+                        has_det = true;
+                    }
+                }
+                if und_deg == 0 {
+                    continue;
+                }
+                if und_deg == 1 && !has_det {
+                    let vn = und_var.expect("und_deg == 1");
+                    let updated = match row_coeffs.get(vn) {
+                        Some(prev) => mod_add(prev, c, prime),
+                        None => mod_norm(c, prime),
+                    };
+                    if updated.is_zero() {
+                        row_coeffs.remove(vn);
+                    } else {
+                        row_coeffs.insert(vn.to_string(), updated);
+                    }
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && !row_coeffs.is_empty() {
+                let mut id_coeffs = BTreeMap::new();
+                for (vn, c) in row_coeffs {
+                    let col = *var_to_col.entry(vn.clone()).or_insert_with(|| {
+                        let id = col_to_var.len();
+                        col_to_var.push(vn);
+                        id
+                    });
+                    id_coeffs.insert(col, c);
+                }
+                let pid = prov.new_leaf(idx);
+                lin_rows.push(SparseLinRow {
+                    coeffs: id_coeffs,
+                    rhs: BigInt::zero(),
+                    prov_id: pid,
+                });
+            }
+        }
+
+        if lin_rows.is_empty() || col_to_var.is_empty() {
+            break;
+        }
+        let nl_freq = vec![0usize; col_to_var.len()];
+        let mut newly_added: Vec<String> = Vec::new();
+        if let Ok((solved_consts, _)) =
+            sparse_rref_fp(lin_rows, col_to_var.len(), &nl_freq, &mut prov, prime)
+        {
+            for (col, _) in solved_consts {
+                newly_added.push(col_to_var[col].clone());
+            }
+        }
+        if newly_added.is_empty() {
+            break;
+        }
+        for v in newly_added {
+            mark_determined(
+                v,
+                &mut determined,
+                &var_to_polys,
+                &mut und_vars_of_poly,
+                &mut queue,
+                &mut in_queue,
+            );
+        }
+    }
+
+    determined
+}
+
+/// Evaluate a constant-coefficient linear defining equation `c * target + rest(known) == 0`
+/// for `target` mod `prime`.
+fn solve_linear_var_value(
+    poly: &FpPoly,
+    target: &str,
+    known: &BTreeMap<String, BigInt>,
+    prime: &BigInt,
+) -> Option<BigInt> {
+    let mut target_coeff = BigInt::zero();
+    let mut rest_val = BigInt::zero();
+    for (m, c) in &poly.terms {
+        if let Some(&e) = m.0.get(target) {
+            if e != 1 || m.0.len() != 1 {
+                return None;
+            }
+            target_coeff = mod_add(&target_coeff, c, prime);
+        } else {
+            let mut tv = c.clone();
+            for (v, &e) in &m.0 {
+                let val = known.get(v)?;
+                let pwr = val.modpow(&BigInt::from(e), prime);
+                tv = mod_mul(&tv, &pwr, prime);
+            }
+            rest_val = mod_add(&rest_val, &tv, prime);
+        }
+    }
+    let inv = mod_inv(&target_coeff, prime)?;
+    Some(mod_mul(&mod_neg(&rest_val, prime), &inv, prime))
+}
+
+/// Exact exhaustive injectivity check when all remaining undetermined witness variables
+/// belong to small univariate finite domains (e.g. boolean bits `b_i*(b_i - 1) == 0`) with
+/// Cartesian product `<= 1024` and all remaining public variables linearly defined by them.
+fn check_finite_domain_uniqueness(
+    polys: &[FpPoly],
+    public_vars: &BTreeSet<String>,
+    all_witness_vars: &BTreeSet<String>,
+    determined: &BTreeSet<String>,
+    base_pub: Option<&BTreeMap<String, BigInt>>,
+    private_vars: &[String],
+    prime: &BigInt,
+    budget: SolverBudget,
+) -> Option<UniversalCheck> {
+    let rem_polys: Vec<&FpPoly> = polys
+        .iter()
+        .filter(|p| {
+            !p.is_zero()
+                && p.terms
+                    .keys()
+                    .any(|m| m.0.keys().any(|v| !determined.contains(v)))
+        })
+        .collect();
+    if rem_polys.is_empty() {
+        return None;
+    }
+
+    // Collect univariate domains of size <= 2 on undetermined witness variables.
+    let mut fd_domains: BTreeMap<String, Vec<BigInt>> = BTreeMap::new();
+    for p in &rem_polys {
+        let vars = p.vars();
+        if vars.len() != 1 {
+            continue;
+        }
+        let v = vars.into_iter().next()?;
+        if !all_witness_vars.contains(&v) || determined.contains(&v) {
+            continue;
+        }
+        if let Some(coeffs) = poly_as_univariate_coeffs(p, &v)
+            && let Some(roots) = univariate_roots(&coeffs, prime, budget.max_steps.min(2_000))
+            && roots.len() <= 2
+        {
+            fd_domains
+                .entry(v)
+                .and_modify(|cur| cur.retain(|r| roots.contains(r)))
+                .or_insert(roots);
+        }
+    }
+    if fd_domains.is_empty() {
+        return None;
+    }
+    let mut prod: usize = 1;
+    for dom in fd_domains.values() {
+        if dom.is_empty() {
+            return None;
+        }
+        prod = prod.checked_mul(dom.len())?;
+        if prod > 1_024 {
+            return None;
+        }
+    }
+
+    // Confirm that fixing (public_vars ∪ fd_domains) uniquely determines every witness var.
+    let mut with_fd = determined.clone();
+    for v in fd_domains.keys() {
+        with_fd.insert(v.clone());
+    }
+    let covered = compute_determined_closure(polys, &with_fd, all_witness_vars, prime, budget);
+    if !all_witness_vars.is_subset(&covered) {
+        return None;
+    }
+
+    // Collect public variables appearing in `rem_polys` and ensure each can be linearly
+    // solved from `fd_domains` alone.
+    let mut pub_in_rem: Vec<String> = Vec::new();
+    for p in &rem_polys {
+        for v in p.vars() {
+            if public_vars.contains(&v) && !pub_in_rem.contains(&v) {
+                pub_in_rem.push(v);
+            }
+        }
+    }
+    pub_in_rem.sort();
+
+    let mut solve_plan: Vec<(String, usize)> = Vec::new();
+    let mut known_for_pub: BTreeSet<String> = fd_domains.keys().cloned().collect();
+    let needed: BTreeSet<String> = pub_in_rem
+        .iter()
+        .cloned()
+        .chain(
+            all_witness_vars
+                .iter()
+                .filter(|v| !fd_domains.contains_key(*v) && !determined.contains(*v))
+                .cloned(),
+        )
+        .collect();
+    while !needed.is_subset(&known_for_pub) {
+        let mut progressed = false;
+        for (idx, p) in rem_polys.iter().enumerate() {
+            let und: Vec<String> = p
+                .vars()
+                .into_iter()
+                .filter(|v| !known_for_pub.contains(v))
+                .collect();
+            if und.len() == 1
+                && needed.contains(&und[0])
+                && poly_uniquely_defines_var(p, &und[0], &known_for_pub, prime)
+                    .is_some_and(|(e, _)| e == 1)
+            {
+                known_for_pub.insert(und[0].clone());
+                solve_plan.push((und[0].clone(), idx));
+                progressed = true;
+            }
+        }
+        if !progressed {
+            return None;
+        }
+    }
+
+    let fd_vars: Vec<(String, Vec<BigInt>)> = fd_domains.into_iter().collect();
+    let mut seen_pub: BTreeMap<Vec<BigInt>, BTreeMap<String, BigInt>> = BTreeMap::new();
+    let mut tuple_idx = vec![0usize; fd_vars.len()];
+
+    loop {
+        let mut assign: BTreeMap<String, BigInt> = BTreeMap::new();
+        for (i, (v, dom)) in fd_vars.iter().enumerate() {
+            assign.insert(v.clone(), dom[tuple_idx[i]].clone());
+        }
+        let mut ok = true;
+        for (target, ridx) in &solve_plan {
+            let Some(val) = solve_linear_var_value(rem_polys[*ridx], target, &assign, prime)
+            else {
+                ok = false;
+                break;
+            };
+            assign.insert(target.clone(), val);
+        }
+        if ok && rem_polys.iter().all(|p| p.eval(&assign).is_zero()) {
+            let pub_key: Vec<BigInt> = pub_in_rem
+                .iter()
+                .map(|pv| assign[pv].clone())
+                .collect();
+            if let Some(prev_assign) = seen_pub.get(&pub_key) {
+                let differs = fd_vars
+                    .iter()
+                    .any(|(v, _)| prev_assign.get(v) != assign.get(v));
+                if differs {
+                    // Build complete verified counterexample public assignment.
+                    let mut cex_pub = BTreeMap::new();
+                    for pv in public_vars {
+                        let val = assign
+                            .get(pv)
+                            .or_else(|| base_pub.and_then(|bp| bp.get(pv)))
+                            .cloned()
+                            .unwrap_or_else(BigInt::zero);
+                        cex_pub.insert(pv.clone(), val);
+                    }
+                    // Prefer full solve_ac4_at_point verification so all `determined` vars match.
+                    if let Ac4Result::UnderConstrained {
+                        free_vars,
+                        mut witness_1,
+                        mut witness_2,
+                    } = solve_ac4_at_point(polys, &cex_pub, private_vars, prime, budget)
+                    {
+                        if base_pub != Some(&cex_pub) {
+                            for (k, v) in &cex_pub {
+                                witness_1.insert(k.clone(), v.clone());
+                                witness_2.insert(k.clone(), v.clone());
+                            }
+                        }
+                        if verify_full_witness(polys, &BTreeMap::new(), &witness_1, prime)
+                            && verify_full_witness(polys, &BTreeMap::new(), &witness_2, prime)
+                            && witness_1 != witness_2
+                        {
+                            return Some(UniversalCheck::CounterExample(
+                                Ac4Result::UnderConstrained {
+                                    free_vars,
+                                    witness_1,
+                                    witness_2,
+                                },
+                            ));
+                        }
+                    }
+                    // Fallback: directly verify the two colliding assignments if all polys hold.
+                    let mut w1 = prev_assign.clone();
+                    let mut w2 = assign.clone();
+                    for (k, v) in &cex_pub {
+                        w1.entry(k.clone()).or_insert_with(|| v.clone());
+                        w2.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                    if verify_full_witness(polys, &BTreeMap::new(), &w1, prime)
+                        && verify_full_witness(polys, &BTreeMap::new(), &w2, prime)
+                        && w1 != w2
+                    {
+                        let free_vars: Vec<String> = all_witness_vars
+                            .iter()
+                            .filter(|v| w1.get(*v) != w2.get(*v))
+                            .cloned()
+                            .collect();
+                        if !free_vars.is_empty() {
+                            return Some(UniversalCheck::CounterExample(
+                                Ac4Result::UnderConstrained {
+                                    free_vars,
+                                    witness_1: w1,
+                                    witness_2: w2,
+                                },
+                            ));
+                        }
+                    }
+                    return Some(UniversalCheck::Inconclusive(
+                        "detected finite-domain witness collision across public inputs".to_string(),
+                    ));
+                }
+            } else {
+                seen_pub.insert(pub_key, assign);
+            }
+        }
+
+        // Advance odometer.
+        let mut carry = true;
+        for i in 0..fd_vars.len() {
+            if carry {
+                tuple_idx[i] += 1;
+                if tuple_idx[i] < fd_vars[i].1.len() {
+                    carry = false;
+                } else {
+                    tuple_idx[i] = 0;
+                }
+            }
+        }
+        if carry {
+            break;
+        }
+    }
+
+    if !seen_pub.is_empty() {
+        Some(UniversalCheck::ProvedUnique)
+    } else {
+        None
+    }
+}
+
+/// Directed counterexample probe over public inputs (algebraic degeneracy roots of
+/// private-variable coefficients + deterministic multi-point grid).
+///
+/// SOUNDNESS: This function can ONLY refute uniqueness by producing two concretely
+/// verified distinct witnesses for a shared public assignment; it NEVER certifies
+/// uniqueness or unsatisfiability.
+fn probe_universal_counterexample(
+    polys: &[FpPoly],
+    public_vars: &BTreeSet<String>,
+    all_witness_vars: &BTreeSet<String>,
+    base_pub: Option<&BTreeMap<String, BigInt>>,
+    private_vars: &[String],
+    prime: &BigInt,
+    budget: SolverBudget,
+) -> Option<Ac4Result> {
+    if public_vars.is_empty() {
+        return None;
+    }
+    let pub_list: Vec<String> = public_vars.iter().cloned().collect();
+    let mut candidates: Vec<BTreeMap<String, BigInt>> = Vec::new();
+    let mut push_cand = |cand: BTreeMap<String, BigInt>| {
+        if candidates.len() < 24 && !candidates.contains(&cand) {
+            candidates.push(cand);
+        }
+    };
+
+    // Group A: roots of univariate public-variable coefficient polynomials multiplying
+    // private-variable monomials (catches IsZero `x=0`, QuadRankDrop `x=±5`, arbitrary traps).
+    let mut roots_found = 0usize;
+    'outer: for p in polys {
+        let mut by_priv: BTreeMap<Monomial, Vec<(Monomial, BigInt)>> = BTreeMap::new();
+        for (m, c) in &p.terms {
+            let mut priv_map = BTreeMap::new();
+            let mut pub_map = BTreeMap::new();
+            for (v, &e) in &m.0 {
+                if public_vars.contains(v) {
+                    pub_map.insert(v.clone(), e);
+                } else {
+                    priv_map.insert(v.clone(), e);
+                }
+            }
+            if !priv_map.is_empty() {
+                by_priv
+                    .entry(Monomial(priv_map))
+                    .or_default()
+                    .push((Monomial(pub_map), c.clone()));
+            }
+        }
+        for terms in by_priv.into_values() {
+            let coeff_poly = FpPoly::from_terms(terms, prime.clone());
+            let cvars = coeff_poly.vars();
+            if cvars.len() != 1 || coeff_poly.total_degree() == 0 {
+                continue;
+            }
+            let pv = cvars.into_iter().next().expect("len == 1");
+            if let Some(coeffs) = poly_as_univariate_coeffs(&coeff_poly, &pv)
+                && let Some(roots) = univariate_roots(&coeffs, prime, budget.max_steps.min(1_000))
+            {
+                for r in roots.into_iter().take(4) {
+                    let mut c = base_pub.cloned().unwrap_or_else(|| {
+                        pub_list
+                            .iter()
+                            .map(|k| (k.clone(), BigInt::zero()))
+                            .collect()
+                    });
+                    c.insert(pv.clone(), r.clone());
+                    push_cand(c);
+                    if pub_list.len() > 1 {
+                        let mut c2 = BTreeMap::new();
+                        for k in &pub_list {
+                            c2.insert(k.clone(), BigInt::one());
+                        }
+                        c2.insert(pv.clone(), r);
+                        push_cand(c2);
+                    }
+                    roots_found += 1;
+                    if roots_found >= 12 {
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+
+    // Group B: small shifts around `base_pub` (catches traps like `w^2 - (pub - 3) == 0`).
+    if let Some(bp) = base_pub {
+        for pv in &pub_list {
+            let cur = bp.get(pv).cloned().unwrap_or_else(BigInt::zero);
+            for delta in [BigInt::one(), -BigInt::one()] {
+                let mut shifted = bp.clone();
+                shifted.insert(pv.clone(), mod_add(&cur, &delta, prime));
+                push_cand(shifted);
+            }
+        }
+    }
+
+    // Group C: diverse multi-point grid (includes 0, squares 1/4/9, cube 8, p-1, p-2).
+    let p_minus_1 = prime - BigInt::one();
+    let p_minus_2 = if *prime > BigInt::from(2) {
+        prime - BigInt::from(2)
+    } else {
+        BigInt::zero()
+    };
+    for v in [
+        BigInt::zero(),
+        BigInt::one(),
+        BigInt::from(2),
+        BigInt::from(4),
+        BigInt::from(5),
+        BigInt::from(8),
+        BigInt::from(9),
+        p_minus_1,
+        p_minus_2,
+    ] {
+        let nv = mod_norm(&v, prime);
+        let mut c = BTreeMap::new();
+        for pv in &pub_list {
+            c.insert(pv.clone(), nv.clone());
+        }
+        push_cand(c);
+    }
+    for offset in [1u64, 2, 4] {
+        let mut c = BTreeMap::new();
+        for (idx, pv) in pub_list.iter().enumerate() {
+            c.insert(pv.clone(), mod_norm(&BigInt::from(idx as u64 + offset), prime));
+        }
+        push_cand(c);
+    }
+
+    let probe_budget = SolverBudget::new(
+        budget.max_steps.min(2_000),
+        budget.max_nodes.min(256),
+        budget.max_degree,
+        budget.max_basis_size,
+    );
+
+    for cand in candidates {
+        if base_pub == Some(&cand) {
+            continue;
+        }
+        if let Ac4Result::UnderConstrained {
+            free_vars,
+            mut witness_1,
+            mut witness_2,
+        } = solve_ac4_at_point(polys, &cand, private_vars, prime, probe_budget)
+        {
+            for (k, v) in &cand {
+                witness_1.insert(k.clone(), v.clone());
+                witness_2.insert(k.clone(), v.clone());
+            }
+            let priv_diff = all_witness_vars
+                .iter()
+                .any(|v| witness_1.get(v) != witness_2.get(v));
+            if priv_diff
+                && verify_full_witness(polys, &BTreeMap::new(), &witness_1, prime)
+                && verify_full_witness(polys, &BTreeMap::new(), &witness_2, prime)
+            {
+                return Some(Ac4Result::UnderConstrained {
+                    free_vars,
+                    witness_1,
+                    witness_2,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn verify_universal_uniqueness(
+    polys: &[FpPoly],
+    public_vars: &BTreeSet<String>,
+    all_witness_vars: &BTreeSet<String>,
+    base_pub: Option<&BTreeMap<String, BigInt>>,
+    private_vars: &[String],
+    prime: &BigInt,
+    budget: SolverBudget,
+) -> UniversalCheck {
+    // 1. Symbolic universal uniqueness proof (fast linear/bijective/univariate closure).
+    let determined = compute_determined_closure(polys, public_vars, all_witness_vars, prime, budget);
+    if all_witness_vars.is_subset(&determined) {
+        return UniversalCheck::ProvedUnique;
+    }
+
+    // 2. Exact finite-domain injectivity check (handles boolean bit-decompositions like
+    //    FieldToBits over small primes vs Circuit A over F_97).
+    if let Some(res) = check_finite_domain_uniqueness(
+        polys,
+        public_vars,
+        all_witness_vars,
+        &determined,
+        base_pub,
+        private_vars,
+        prime,
+        budget,
+    ) {
+        return res;
+    }
+
+    // 3. Directed multi-point / degeneracy-root counterexample probing.
+    if let Some(cex) = probe_universal_counterexample(
+        polys,
+        public_vars,
+        all_witness_vars,
+        base_pub,
+        private_vars,
+        prime,
+        budget,
+    ) {
+        return UniversalCheck::CounterExample(cex);
+    }
+
+    // 4. Fail closed: never certify UniquelyDetermined from a single public point.
+    let mut rem: Vec<String> = all_witness_vars
+        .difference(&determined)
+        .cloned()
+        .collect();
+    rem.sort();
+    UniversalCheck::Inconclusive(format!(
+        "universal uniqueness over all public inputs could not be symbolically proved for witness variable(s): [{}]",
+        rem.join(", ")
+    ))
+}
+
+fn solve_ac4_at_point(
+    polys: &[FpPoly],
+    public_assign: &BTreeMap<String, BigInt>,
+    private_vars: &[String],
+    prime: &BigInt,
+    budget: SolverBudget,
+) -> Ac4Result {
+    if !is_prime_bigint(prime) {
         return Ac4Result::Unknown {
             reason: format!("modulus {prime} must be a prime >= 2"),
             linear_eliminated_count: 0,
