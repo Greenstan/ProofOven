@@ -1,6 +1,11 @@
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const DEFAULT_Z3_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_Z3_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SmtOutcome {
@@ -29,37 +34,203 @@ pub fn find_z3_binary() -> Option<PathBuf> {
     None
 }
 
-/// Execute an SMT-LIB 2.6 query against the supervised `z3` process over stdin/stdout.
-pub fn run_z3_smt2(script: &str) -> Result<SmtOutcome, String> {
-    let z3 = find_z3_binary().ok_or_else(|| "z3 binary not found".to_string())?;
-    let mut child = Command::new(&z3)
-        .args(["-in", "-smt2", "-T:5"])
+fn read_pipe_bounded<R: Read>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len().saturating_add(n) > cap {
+                    let keep = cap.saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..keep]);
+                    truncated = true;
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (buf, truncated)
+}
+
+/// Parse SMT-LIB 2.6 stdout/stderr strictly and fail closed on errors, non-zero
+/// exit status, or ambiguous multi-verdict output (`AUD-SLV-66`).
+fn parse_smt_outcome(
+    success: bool,
+    status_desc: &str,
+    stdout: &str,
+    stderr: &str,
+    truncated: bool,
+) -> Result<SmtOutcome, String> {
+    if truncated {
+        return Err("z3 output exceeded safety cap".to_string());
+    }
+    if !success {
+        let mut detail = String::new();
+        if !stderr.is_empty() {
+            detail.push_str(stderr);
+        }
+        if !stdout.is_empty() {
+            if !detail.is_empty() {
+                detail.push_str(" | stdout: ");
+            }
+            detail.push_str(stdout.lines().next().unwrap_or(stdout));
+        }
+        return Err(format!("z3 exited {status_desc}: {detail}"));
+    }
+
+    let mut statuses: Vec<&str> = Vec::new();
+    let mut error_lines: Vec<&str> = Vec::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("(error") || line.starts_with("(Error") {
+            error_lines.push(line);
+        } else if matches!(line, "sat" | "unsat" | "unknown") {
+            statuses.push(line);
+        }
+    }
+
+    if !error_lines.is_empty() {
+        return Ok(SmtOutcome::Unknown(format!(
+            "solver reported error: {}",
+            error_lines.join("; ")
+        )));
+    }
+    if !stderr.is_empty() {
+        return Ok(SmtOutcome::Unknown(format!(
+            "solver emitted stderr diagnostic: {stderr}"
+        )));
+    }
+
+    if statuses.len() != 1 {
+        return Ok(SmtOutcome::Unknown(stdout.to_string()));
+    }
+
+    match statuses[0] {
+        "sat" => Ok(SmtOutcome::Sat(stdout.to_string())),
+        "unsat" => Ok(SmtOutcome::Unsat),
+        _ => Ok(SmtOutcome::Unknown(stdout.to_string())),
+    }
+}
+
+/// Execute an SMT-LIB 2.6 query against an explicit solver binary with concurrent
+/// stdin/stdout/stderr piping and a hard wall-clock deadline (`AUD-SLV-66`, `AUD-SLV-67`).
+pub fn run_z3_smt2_with_binary(
+    bin: &Path,
+    script: &str,
+    timeout: Duration,
+) -> Result<SmtOutcome, String> {
+    let t_secs = timeout.as_secs().max(1);
+    let mut child = Command::new(bin)
+        .args(["-in", "-smt2", &format!("-T:{t_secs}")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to spawn z3: {e}"))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(script.as_bytes())
-            .map_err(|e| format!("failed to write SMT2 to z3 stdin: {e}"))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("z3 execution error: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !output.status.success() && stdout.is_empty() {
-        return Err(format!("z3 exited {}: {stderr}", output.status));
+    // Drain stdout and stderr concurrently while writing stdin on a dedicated thread
+    // to prevent pipe deadlocks on large SMT-LIB 2.6 scripts.
+    let writer_handle = child.stdin.take().map(|mut stdin| {
+        let bytes = script.as_bytes().to_vec();
+        thread::spawn(move || -> Result<(), String> {
+            let mut offset = 0usize;
+            while offset < bytes.len() {
+                match stdin.write(&bytes[offset..]) {
+                    Ok(0) => break,
+                    Ok(n) => offset += n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    // Child may exit early on syntax error before consuming full stdin.
+                    Err(e) if e.kind() == ErrorKind::BrokenPipe => break,
+                    Err(e) => return Err(format!("failed to write SMT2 to z3 stdin: {e}")),
+                }
+            }
+            let _ = stdin.flush();
+            Ok(())
+        })
+    });
+
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|stdout| thread::spawn(move || read_pipe_bounded(stdout, MAX_Z3_OUTPUT_BYTES)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|stderr| thread::spawn(move || read_pipe_bounded(stderr, MAX_Z3_OUTPUT_BYTES)));
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    match child.wait() {
+                        Ok(st) => break st,
+                        Err(e) => return Err(format!("z3 wait after timeout failed: {e}")),
+                    }
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                thread::sleep(remaining.min(Duration::from_millis(5)));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("z3 execution error: {e}"));
+            }
+        }
+    };
+
+    if timed_out {
+        // Return immediately without blocking on reader/writer joins in case a
+        // killed child left a grandchild holding inherited stdout/stderr pipe FDs.
+        return Ok(SmtOutcome::Unknown(format!(
+            "z3 timed out after {}ms",
+            timeout.as_millis()
+        )));
     }
 
-    let first_line = stdout.lines().next().unwrap_or("").trim();
-    match first_line {
-        "sat" => Ok(SmtOutcome::Sat(stdout)),
-        "unsat" => Ok(SmtOutcome::Unsat),
-        _ => Ok(SmtOutcome::Unknown(stdout)),
-    }
+    let write_res = writer_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or(Ok(()));
+    let (stdout_bytes, stdout_trunc) = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let (stderr_bytes, stderr_trunc) = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    write_res?;
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+    parse_smt_outcome(
+        status.success(),
+        &status.to_string(),
+        &stdout,
+        &stderr,
+        stdout_trunc || stderr_trunc,
+    )
+}
+
+/// Execute an SMT-LIB 2.6 query against the supervised `z3` process with an explicit timeout.
+pub fn run_z3_smt2_with_timeout(script: &str, timeout: Duration) -> Result<SmtOutcome, String> {
+    let z3 = find_z3_binary().ok_or_else(|| "z3 binary not found".to_string())?;
+    run_z3_smt2_with_binary(&z3, script, timeout)
+}
+
+/// Execute an SMT-LIB 2.6 query against the supervised `z3` process over stdin/stdout.
+pub fn run_z3_smt2(script: &str) -> Result<SmtOutcome, String> {
+    run_z3_smt2_with_timeout(script, DEFAULT_Z3_TIMEOUT)
 }
 
 /// Bounded 2-round SMT replay check in `QF_LIA`:

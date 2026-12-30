@@ -5088,11 +5088,30 @@ fn run_zk_bake_checks(
                 analysis.diagnostics.push(diag);
                 analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
             }
+            "invalid_prime" => {
+                let diag = DiagnosticEnvelope::error(
+                    "E_ZK_INVALID_MODULUS",
+                    OvenVerdict::Raw,
+                    span,
+                    format!("zk_tx `{}`: {}", rep.target, rep.detail),
+                )
+                .with_repair("Declare a prime field modulus p >= 2 (e.g., 2, 65537, BN254, BLS12-381).");
+                analysis.diagnostics.push(diag);
+                analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Raw);
+            }
+            "unknown" => {
+                let diag = DiagnosticEnvelope::warning(
+                    "W_ATTACK_INCONCLUSIVE",
+                    span,
+                    format!("zk_tx `{}`: {}", rep.target, rep.detail),
+                );
+                analysis.diagnostics.push(diag);
+            }
             _ => {}
         }
     }
 
-    if !ir.zktx_items.is_empty() {
+    if !ir.zktx_items.is_empty() || !ac4_reports.is_empty() {
         let registry = DetectorRegistry::with_builtins();
         let zk_plugin_report =
             registry.run_filtered_many_with_options(ast, ir, Some("zk"), &[], Some(attack_opts));
@@ -6659,7 +6678,11 @@ fn format_sym_audit_lines(
         ),
         format!(
             "  LRAT Proof : {} ({} CNF clauses, {} derivation steps)",
-            cfg.emerald("CERTIFIED UNSAT"),
+            if cert.lrat_proof.is_empty() {
+                cfg.amber("NOT VERIFIED")
+            } else {
+                cfg.emerald("CERTIFIED UNSAT")
+            },
             cert.cnf_clauses.len(),
             cert.lrat_proof.lines().count()
         ),
@@ -7790,7 +7813,135 @@ struct Ac4CircuitReport {
     detail: String,
 }
 
-fn expr_to_fp_poly(expr: &Expr, prime: &BigInt) -> Option<FpPoly> {
+fn eval_const_bigint_ac4(expr: &Expr) -> Option<BigInt> {
+    match expr {
+        Expr::Int(n) => Some(BigInt::from(*n)),
+        Expr::BigInt(s) => {
+            let cleaned = s.replace('_', "");
+            if let Some(hex) = cleaned
+                .strip_prefix("0x")
+                .or_else(|| cleaned.strip_prefix("0X"))
+            {
+                BigInt::parse_bytes(hex.as_bytes(), 16)
+            } else {
+                BigInt::parse_bytes(cleaned.as_bytes(), 10)
+            }
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => Some(-eval_const_bigint_ac4(&expr.node)?),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_const_bigint_ac4(&lhs.node)?;
+            let r = eval_const_bigint_ac4(&rhs.node)?;
+            match op {
+                BinOp::Add => Some(l + r),
+                BinOp::Sub => Some(l - r),
+                BinOp::Mul => Some(l * r),
+                BinOp::Pow => {
+                    let e = u32::try_from(r).ok()?;
+                    if e > 512 {
+                        return None;
+                    }
+                    Some(l.pow(e))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn unwrap_ac4_type_arg_expr(arg: &proofoven_syntax::TypeArg) -> Option<&Spanned<Expr>> {
+    match arg {
+        proofoven_syntax::TypeArg::Expr(e) => Some(e),
+        proofoven_syntax::TypeArg::Named { value, .. } => unwrap_ac4_type_arg_expr(value),
+        proofoven_syntax::TypeArg::Type(_) | proofoven_syntax::TypeArg::Star => None,
+    }
+}
+
+fn validate_ac4_prime_expr(expr: &Expr, label: &str) -> Result<BigInt, String> {
+    let Some(cand) = eval_const_bigint_ac4(expr) else {
+        return Err(format!("{label} modulus could not be evaluated to an integer"));
+    };
+    if !proofoven_solver::is_prime_bigint(&cand) {
+        return Err(format!(
+            "{label} modulus {cand} is not a prime >= 2; refusing finite-field AC4 audit"
+        ));
+    }
+    Ok(cand)
+}
+
+fn resolve_ac4_top_prime(decls: &[&Spanned<TopDecl>]) -> Option<Result<BigInt, String>> {
+    for d in decls {
+        if let TopDecl::Const { name, value, .. } = &d.node {
+            let upper = name.to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "FIELD_PRIME" | "ZK_PRIME" | "PRIME_MODULUS" | "MODULUS_P"
+            ) {
+                return Some(validate_ac4_prime_expr(&value.node, &format!("const `{name}`")));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_ac4_circuit_prime(
+    attrs: &[proofoven_syntax::Attr],
+    state: &[(String, Spanned<Expr>)],
+    public_params: &[proofoven_syntax::Param],
+    private_params: &[proofoven_syntax::Param],
+    top_prime: Option<&Result<BigInt, String>>,
+    default_prime: &BigInt,
+) -> Result<BigInt, String> {
+    for attr in attrs {
+        if matches!(
+            attr.name.to_ascii_lowercase().as_str(),
+            "prime" | "field" | "modulus" | "fp"
+        ) {
+            if let Some(arg) = attr.args.first() {
+                return validate_ac4_prime_expr(&arg.value.node, &format!("@{}", attr.name));
+            }
+            return Err(format!("@{} attribute is missing modulus argument", attr.name));
+        }
+    }
+    for (k, v) in state {
+        if matches!(
+            k.to_ascii_lowercase().as_str(),
+            "p" | "prime" | "modulus" | "field_prime"
+        ) {
+            return validate_ac4_prime_expr(&v.node, &format!("state.{k}"));
+        }
+    }
+    for param in public_params.iter().chain(private_params.iter()) {
+        if let Some(proofoven_syntax::TypeExpr::Named { path, args }) = &param.ty {
+            let is_field = path.iter().any(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "field" | "fp" | "gf" | "zp"
+                )
+            });
+            if is_field {
+                for a in args {
+                    if let Some(e) = unwrap_ac4_type_arg_expr(a) {
+                        return validate_ac4_prime_expr(&e.node, "Field(...)");
+                    }
+                }
+            }
+        }
+    }
+    match top_prime {
+        Some(res) => res.clone(),
+        None => Ok(default_prime.clone()),
+    }
+}
+
+fn expr_to_fp_poly(
+    expr: &Expr,
+    prime: &BigInt,
+    ssa_env: &BTreeMap<String, String>,
+) -> Option<FpPoly> {
     match expr {
         Expr::Int(n) => Some(FpPoly::constant(BigInt::from(*n), prime.clone())),
         Expr::BigInt(s) => {
@@ -7805,23 +7956,31 @@ fn expr_to_fp_poly(expr: &Expr, prime: &BigInt) -> Option<FpPoly> {
             };
             Some(FpPoly::constant(val, prime.clone()))
         }
-        Expr::Ident(name) => Some(FpPoly::var(name.clone(), prime.clone())),
+        Expr::Ident(name) => {
+            let resolved = ssa_env.get(name).unwrap_or(name);
+            Some(FpPoly::var(resolved.clone(), prime.clone()))
+        }
         Expr::Unary {
             op: UnaryOp::Neg,
             expr,
-        } => Some(expr_to_fp_poly(&expr.node, prime)?.neg()),
+        } => Some(expr_to_fp_poly(&expr.node, prime, ssa_env)?.neg()),
         Expr::Binary { op, lhs, rhs } => {
-            let l = expr_to_fp_poly(&lhs.node, prime)?;
-            let r = expr_to_fp_poly(&rhs.node, prime)?;
+            let l = expr_to_fp_poly(&lhs.node, prime, ssa_env)?;
+            let r = expr_to_fp_poly(&rhs.node, prime, ssa_env)?;
             match op {
                 BinOp::Add => Some(l.add(&r)),
                 BinOp::Sub => Some(l.sub(&r)),
                 BinOp::Mul => Some(l.mul(&r)),
                 BinOp::Pow => {
-                    if let Expr::Int(e) = rhs.node
-                        && (0..=8).contains(&e)
-                    {
-                        Some(l.pow(e as u32))
+                    let e = match &rhs.node {
+                        Expr::Int(v) if *v >= 0 => u32::try_from(*v).ok()?,
+                        Expr::BigInt(_) => u32::try_from(eval_const_bigint_ac4(&rhs.node)?).ok()?,
+                        _ => return None,
+                    };
+                    if e <= 32 {
+                        Some(l.pow(e))
+                    } else if l.terms.len() <= 1 && e <= 64 {
+                        Some(l.pow(e))
                     } else {
                         None
                     }
@@ -7833,47 +7992,135 @@ fn expr_to_fp_poly(expr: &Expr, prime: &BigInt) -> Option<FpPoly> {
     }
 }
 
+fn extract_constraint_expr_polys(
+    cond: &Expr,
+    prime: &BigInt,
+    ssa_env: &BTreeMap<String, String>,
+    polys: &mut Vec<FpPoly>,
+) -> usize {
+    match cond {
+        Expr::Bool(true) => 0,
+        Expr::Bool(false) => {
+            polys.push(FpPoly::constant(BigInt::from(1u32), prime.clone()));
+            0
+        }
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            extract_constraint_expr_polys(&lhs.node, prime, ssa_env, polys)
+                + extract_constraint_expr_polys(&rhs.node, prime, ssa_env, polys)
+        }
+        Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } => {
+            if let (Some(lp), Some(rp)) = (
+                expr_to_fp_poly(&lhs.node, prime, ssa_env),
+                expr_to_fp_poly(&rhs.node, prime, ssa_env),
+            ) {
+                polys.push(lp.sub(&rp));
+                0
+            } else {
+                1
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            let is_assert = matches!(&callee.node, Expr::Ident(n) if matches!(
+                n.to_ascii_lowercase().as_str(),
+                "assert" | "require" | "verify"
+            ));
+            if is_assert && args.len() == 1 {
+                extract_constraint_expr_polys(&args[0].value.node, prime, ssa_env, polys)
+            } else {
+                1
+            }
+        }
+        _ => 1,
+    }
+}
+
+/// Extract polynomial constraints from a circuit body using SSA versioning for local
+/// reassignments so `t = x + 1; t = t + 1` and `acc = w1; acc = acc + w2` never collapse
+/// or produce false self-contradictions (`DEEP-SLV-12`, `AUD-CA-03`, `R5-EST-01`).
 fn extract_circuit_polys(
     stmts: &[Spanned<Stmt>],
     prime: &BigInt,
     polys: &mut Vec<FpPoly>,
+    ssa_env: &mut BTreeMap<String, String>,
+    ssa_counter: &mut BTreeMap<String, usize>,
+    ssa_locals: &mut Vec<String>,
+    reserved_names: &BTreeSet<String>,
 ) -> usize {
     let mut non_poly_stmts = 0usize;
     for stmt in stmts {
         match &stmt.node {
             Stmt::Assert { cond, .. } | Stmt::Verify { cond, .. } | Stmt::Expr(cond) => {
-                if let Expr::Binary {
-                    op: BinOp::Eq,
-                    lhs,
-                    rhs,
-                } = &cond.node
-                    && let (Some(lp), Some(rp)) = (
-                        expr_to_fp_poly(&lhs.node, prime),
-                        expr_to_fp_poly(&rhs.node, prime),
-                    )
-                {
-                    polys.push(lp.sub(&rp));
-                } else {
-                    non_poly_stmts += 1;
-                }
+                non_poly_stmts +=
+                    extract_constraint_expr_polys(&cond.node, prime, ssa_env, polys);
             }
             Stmt::Assign {
                 pattern: Pattern::Ident(var),
                 value,
                 ..
             } => {
-                if let Some(vp) = expr_to_fp_poly(&value.node, prime) {
-                    polys.push(FpPoly::var(var.clone(), prime.clone()).sub(&vp));
+                if let Some(vp) = expr_to_fp_poly(&value.node, prime, ssa_env) {
+                    let count = ssa_counter.entry(var.clone()).or_insert(0);
+                    let lhs_ssa = if *count == 0 && !reserved_names.contains(var) {
+                        *count = 1;
+                        var.clone()
+                    } else {
+                        *count += 1;
+                        let mut cand = format!("{var}__ssa{}", *count);
+                        while reserved_names.contains(&cand) || ssa_locals.contains(&cand) {
+                            *count += 1;
+                            cand = format!("{var}__ssa{}", *count);
+                        }
+                        cand
+                    };
+                    ssa_env.insert(var.clone(), lhs_ssa.clone());
+                    ssa_locals.push(lhs_ssa.clone());
+                    polys.push(FpPoly::var(lhs_ssa, prime.clone()).sub(&vp));
                 } else {
                     non_poly_stmts += 1;
                 }
             }
+            Stmt::Return(None) => {}
+            Stmt::Return(Some(expr)) => match &expr.node {
+                Expr::Bool(true) => {}
+                Expr::Bool(false) => {
+                    polys.push(FpPoly::constant(BigInt::from(1u32), prime.clone()));
+                }
+                Expr::Binary {
+                    op: BinOp::Eq | BinOp::And,
+                    ..
+                }
+                | Expr::Call { .. } => {
+                    non_poly_stmts +=
+                        extract_constraint_expr_polys(&expr.node, prime, ssa_env, polys);
+                }
+                _ => {
+                    non_poly_stmts += 1;
+                }
+            },
             _ => {
                 non_poly_stmts += 1;
             }
         }
     }
     non_poly_stmts
+}
+
+fn ac4_type_mentions_vis(ty: &proofoven_syntax::TypeExpr, vis_words: &[&str]) -> bool {
+    match ty {
+        proofoven_syntax::TypeExpr::Named { path, .. } => path.iter().any(|seg| {
+            let l = seg.to_ascii_lowercase();
+            vis_words.iter().any(|w| l.contains(w))
+        }),
+        _ => false,
+    }
 }
 
 fn collect_ac4_top_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<TopDecl>>) {
@@ -7893,11 +8140,13 @@ fn run_ac4_zk_audit(ast: &SourceFile) -> Vec<Ac4CircuitReport> {
     let mut decls = Vec::new();
     collect_ac4_top_decls(&ast.items, &mut decls);
     let default_prime = BigInt::from(65_537u64);
+    let top_prime = resolve_ac4_top_prime(&decls);
     let mut reports = Vec::new();
 
     for decl in decls {
-        let (target, pub_names, priv_names, stmts, prime) = match &decl.node {
+        let (target, pub_names, priv_names, stmts, prime_res) = match &decl.node {
             TopDecl::ZkTx {
+                attrs,
                 name,
                 public_params,
                 private_params,
@@ -7905,23 +8154,20 @@ fn run_ac4_zk_audit(ast: &SourceFile) -> Vec<Ac4CircuitReport> {
                 requires,
                 ..
             } => {
-                let mut p = default_prime.clone();
-                for (k, v) in state {
-                    if matches!(
-                        k.to_ascii_lowercase().as_str(),
-                        "p" | "prime" | "modulus" | "field_prime"
-                    ) && let Expr::Int(n) = v.node
-                        && n > 2
-                    {
-                        p = BigInt::from(n);
-                    }
-                }
+                let p_res = resolve_ac4_circuit_prime(
+                    attrs,
+                    state,
+                    public_params,
+                    private_params,
+                    top_prime.as_ref(),
+                    &default_prime,
+                );
                 (
                     name.clone(),
                     public_params.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
                     private_params.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
                     requires.as_slice(),
-                    p,
+                    p_res,
                 )
             }
             TopDecl::Fn {
@@ -7941,34 +8187,117 @@ fn run_ac4_zk_audit(ast: &SourceFile) -> Vec<Ac4CircuitReport> {
                 let mut privs = Vec::new();
                 for param in params {
                     let l = param.name.to_ascii_lowercase();
-                    if l.starts_with("priv_") || l.starts_with("wit_") || l.starts_with("secret") {
-                        privs.push(param.name.clone());
-                    } else {
+                    let ty_pub = param
+                        .ty
+                        .as_ref()
+                        .is_some_and(|t| ac4_type_mentions_vis(t, &["public"]));
+                    let ty_priv = param
+                        .ty
+                        .as_ref()
+                        .is_some_and(|t| ac4_type_mentions_vis(t, &["private", "witness", "secret"]));
+                    if ty_pub {
                         pubs.push(param.name.clone());
+                    } else if ty_priv {
+                        privs.push(param.name.clone());
+                    } else if l.starts_with("pub_") || l == "public_input" {
+                        pubs.push(param.name.clone());
+                    } else {
+                        // Fail closed: unqualified @circuit fn parameters are private witnesses.
+                        privs.push(param.name.clone());
                     }
                 }
-                (name.clone(), pubs, privs, body.as_slice(), default_prime.clone())
+                let p_res = resolve_ac4_circuit_prime(
+                    attrs,
+                    &[],
+                    params,
+                    &[],
+                    top_prime.as_ref(),
+                    &default_prime,
+                );
+                (name.clone(), pubs, privs, body.as_slice(), p_res)
             }
             _ => continue,
         };
 
+        let prime = match prime_res {
+            Ok(p) => p,
+            Err(err) => {
+                reports.push(Ac4CircuitReport {
+                    target,
+                    prime: "invalid".to_string(),
+                    constraint_count: 0,
+                    private_vars: priv_names,
+                    status: "invalid_prime".to_string(),
+                    linear_eliminated_count: None,
+                    nonlinear_core_size: None,
+                    free_vars: Vec::new(),
+                    witness_1: None,
+                    witness_2: None,
+                    unsat_row_indices: Vec::new(),
+                    detail: err,
+                });
+                continue;
+            }
+        };
+
+        let reserved: BTreeSet<String> = pub_names
+            .iter()
+            .chain(priv_names.iter())
+            .cloned()
+            .collect();
+        let mut ssa_env = BTreeMap::new();
+        let mut ssa_counter = BTreeMap::new();
+        let mut ssa_locals = Vec::new();
         let mut polys = Vec::new();
-        let non_poly_stmts = extract_circuit_polys(stmts, &prime, &mut polys);
-        // Zero False-Positive Contract: only run exact F_p AC4 uniqueness when the circuit
-        // has at least one polynomial constraint AND no unmodeled opaque/hash constraints.
-        if polys.is_empty() || non_poly_stmts > 0 {
+        let non_poly_stmts = extract_circuit_polys(
+            stmts,
+            &prime,
+            &mut polys,
+            &mut ssa_env,
+            &mut ssa_counter,
+            &mut ssa_locals,
+            &reserved,
+        );
+        if non_poly_stmts > 0 {
+            reports.push(Ac4CircuitReport {
+                target,
+                prime: prime.to_string(),
+                constraint_count: polys.len(),
+                private_vars: priv_names,
+                status: "skipped_non_poly".to_string(),
+                linear_eliminated_count: None,
+                nonlinear_core_size: None,
+                free_vars: Vec::new(),
+                witness_1: None,
+                witness_2: None,
+                unsat_row_indices: Vec::new(),
+                detail: format!(
+                    "AC4 skipped: {non_poly_stmts} non-polynomial constraint/statement(s) outside pure F_{prime} fragment"
+                ),
+            });
             continue;
+        }
+        if polys.is_empty() && priv_names.is_empty() {
+            continue;
+        }
+
+        let mut all_priv_names = priv_names.clone();
+        for lv in ssa_locals {
+            if !all_priv_names.contains(&lv) && !pub_names.contains(&lv) {
+                all_priv_names.push(lv);
+            }
         }
 
         let mut public_assign = BTreeMap::new();
         for (idx, pname) in pub_names.iter().enumerate() {
-            public_assign.insert(pname.clone(), BigInt::from((idx as u64) + 3));
+            let v = BigInt::from((idx as u64) + 3) % &prime;
+            public_assign.insert(pname.clone(), v);
         }
 
         let ac4_res = solve_ac4_linear_first(
             &polys,
             &public_assign,
-            &priv_names,
+            &all_priv_names,
             &prime,
             SolverBudget::default(),
         );
@@ -8081,7 +8410,7 @@ fn format_ac4_lines(reports: &[Ac4CircuitReport], cfg: &RenderConfig) -> Vec<Str
     for rep in reports {
         let icon = match rep.status.as_str() {
             "uniquely_determined" => cfg.emerald("✓"),
-            "under_constrained" | "over_constrained_unsat" => cfg.crimson("✗"),
+            "under_constrained" | "over_constrained_unsat" | "invalid_prime" => cfg.crimson("✗"),
             _ => cfg.amber("?"),
         };
         lines.push(format!(
@@ -8566,56 +8895,32 @@ pub fn cmd_attack(
         None
     };
 
-    // TOOL-03: Never fabricate hardcoded AES S-box / LRAT results for unrelated user files.
+    // TOOL-03 / DEEP-SLV-09: Never fabricate 4-round AES Wide Trail LRAT certification for user
+    // files merely because an S-box table matches `AES_SBOX` (e.g. a 1-round toy cipher).
     let sym_result = if run_sym {
         if let Some(ref l) = loaded {
-            if let Some((name, table)) = user_sboxes
-                .iter()
-                .find(|(_, tbl)| tbl.as_slice() == AES_SBOX.as_slice())
-            {
-                let sbox = analyze_sbox(name, table);
-                let cert = certify_aes_4round_active_sboxes();
-                let mut grid = vec![vec![false; 16]; 4];
-                for b in grid[0].iter_mut().take(4) {
-                    *b = true;
-                }
-                grid[1][0] = true;
-                for b in grid[2].iter_mut().take(4) {
-                    *b = true;
-                }
-                for b in grid[3].iter_mut() {
-                    *b = true;
-                }
-                let heatmap = if cert.heatmap.is_empty() {
-                    render_active_sbox_heatmap(&grid)
+            if certify_lrat {
+                if user_sboxes.is_empty() {
+                    horizon_notes.push(format!(
+                        "no sbox declarations found in {}; nothing to certify with --certify-lrat",
+                        l.path
+                    ));
                 } else {
-                    cert.heatmap.clone()
-                };
-                Some((sbox, cert, heatmap))
-            } else {
-                if certify_lrat {
-                    if user_sboxes.is_empty() {
-                        horizon_notes.push(format!(
-                            "no sbox declarations found in {}; nothing to certify with --certify-lrat",
-                            l.path
-                        ));
-                    } else {
-                        horizon_notes.push(format!(
-                            "analyzed {} user-declared sbox(es) in {}; 4-round AES Wide Trail LRAT applies only to the AES S-box",
-                            user_sboxes.len(),
-                            l.path
-                        ));
-                    }
+                    horizon_notes.push(format!(
+                        "analyzed {} user-declared sbox(es) in {} (DDT/LAT/BCT/degree); 4-round AES Wide Trail LRAT requires a full ShiftRows+MixColumns SPN cipher specification and was not certified for this file",
+                        user_sboxes.len(),
+                        l.path
+                    ));
                 }
-                let has_sym_witness = report.as_ref().is_some_and(|r| !r.witnesses.is_empty());
-                if matches!(pillar_norm.as_str(), "sym" | "symmetric")
-                    && !has_sym_witness
-                    && user_sboxes.is_empty()
-                {
-                    horizon_notes.push(format!("no concrete sym targets found in {}", l.path));
-                }
-                None
             }
+            let has_sym_witness = report.as_ref().is_some_and(|r| !r.witnesses.is_empty());
+            if matches!(pillar_norm.as_str(), "sym" | "symmetric")
+                && !has_sym_witness
+                && user_sboxes.is_empty()
+            {
+                horizon_notes.push(format!("no concrete sym targets found in {}", l.path));
+            }
+            None
         } else {
             let sbox = analyze_sbox("AES", &AES_SBOX);
             let cert = certify_aes_4round_active_sboxes();
@@ -8694,6 +8999,8 @@ pub fn cmd_attack(
     let has_ac4_findings = ac4_reports
         .iter()
         .any(|r| r.status == "under_constrained" || r.status == "over_constrained_unsat");
+    let has_ac4_invalid_prime = ac4_reports.iter().any(|r| r.status == "invalid_prime");
+    let has_ac4_unknown = ac4_reports.iter().any(|r| r.status == "unknown");
     let bv_failed = bv_probe
         .as_ref()
         .is_some_and(|b| !b.unsat_verified || !b.sat_verified);
@@ -8717,8 +9024,12 @@ pub fn cmd_attack(
         || has_concrete_burnt
     {
         OvenVerdict::Burnt.exit_code(false)
+    } else if has_ac4_invalid_prime {
+        1
     } else if has_concrete_weak {
         OvenVerdict::BurntWeak.exit_code(false)
+    } else if has_ac4_unknown {
+        2
     } else {
         0
     };
@@ -8813,6 +9124,12 @@ pub fn cmd_attack(
                     )
                     .with_cause(BurnCause::AttackWitness),
                 ),
+                "invalid_prime" => sarif_diags.push(DiagnosticEnvelope::error(
+                    "E_ZK_INVALID_MODULUS",
+                    OvenVerdict::Raw,
+                    Span::default(),
+                    format!("AC4 `{}`: {}", rep.target, rep.detail),
+                )),
                 "unknown" => sarif_diags.push(DiagnosticEnvelope::warning(
                     "W_ATTACK_INCONCLUSIVE",
                     Span::default(),
@@ -8946,7 +9263,9 @@ pub fn cmd_attack(
     if let Some(ref l) = loaded {
         let result_label = if has_l1_burnt {
             cfg.crimson(&proofoven_cryptanalysis::witness::ATTACK_FOUND_VERDICT_LABEL)
-        } else if has_l1_inconclusive {
+        } else if has_ac4_invalid_prime {
+            cfg.crimson("INVALID FIELD MODULUS (MODEL-ILLFORMED)")
+        } else if has_l1_inconclusive || has_ac4_unknown {
             cfg.amber(&proofoven_cryptanalysis::witness::INCONCLUSIVE_VERDICT_LABEL)
         } else if let Some(ref r) = report
             && has_l1_warnings
@@ -9072,6 +9391,11 @@ pub fn cmd_attack(
             format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::Burnt),
         )
+    } else if has_ac4_invalid_prime {
+        (
+            format!("INVALID MODULUS [{:.0}ms]", elapsed_ms),
+            (239, 68, 68),
+        )
     } else if has_concrete_weak {
         (
             format!("WEAK KEY / POLICY WARNING [{:.0}ms]", elapsed_ms),
@@ -9082,7 +9406,7 @@ pub fn cmd_attack(
             format!("WARNINGS DETECTED [{:.0}ms]", elapsed_ms),
             (245, 194, 66),
         )
-    } else if has_l1_inconclusive {
+    } else if has_l1_inconclusive || has_ac4_unknown {
         (
             format!("INCONCLUSIVE [{:.0}ms]", elapsed_ms),
             (245, 194, 66),
@@ -9097,7 +9421,11 @@ pub fn cmd_attack(
             format!("QF_BV + LRAT VERIFIED [{:.0}ms]", elapsed_ms),
             (52, 211, 153),
         )
-    } else if certify_lrat && sym_result.is_some() {
+    } else if certify_lrat
+        && sym_result
+            .as_ref()
+            .is_some_and(|(_, cert, _)| !cert.lrat_proof.is_empty())
+    {
         (
             format!("LRAT CERTIFIED [{:.0}ms]", elapsed_ms),
             (52, 211, 153),

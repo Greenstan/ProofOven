@@ -13,7 +13,7 @@ use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use proofoven_ir::TypedIr;
 use proofoven_solver::bv::{BvConstraint, BvExpr, BvResult};
-use proofoven_solver::{bitblast, solve_bv, verify_lrat};
+use proofoven_solver::{bitblast, is_prime_bigint, solve_bv, verify_lrat};
 use proofoven_syntax::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,7 +124,8 @@ impl UnderConstrainedCircuitDetector {
             &source.items
         };
         let decls = collect_top_decls(items);
-        let top_prime = detect_top_level_prime(&decls);
+        let (top_prime, top_prime_err) = detect_top_level_prime_checked(&decls);
+        let user_fns = collect_user_fn_bodies(&decls);
 
         for decl in decls {
             match &decl.node {
@@ -140,22 +141,27 @@ impl UnderConstrainedCircuitDetector {
                         public_params.iter().map(|p| p.name.clone()).collect();
                     let priv_names: Vec<String> =
                         private_params.iter().map(|p| p.name.clone()).collect();
-                    let prime = detect_circuit_prime(
+                    match detect_circuit_prime_checked(
                         attrs,
                         state,
                         public_params,
                         private_params,
                         top_prime.as_ref(),
-                    );
-                    analyze_circuit(
-                        name,
-                        &pub_names,
-                        &priv_names,
-                        requires,
-                        &prime,
-                        &mut findings,
-                        &mut certificates,
-                    );
+                        &top_prime_err,
+                    ) {
+                        Ok((prime, explicit_prime)) => analyze_circuit(
+                            name,
+                            &pub_names,
+                            &priv_names,
+                            requires,
+                            &prime,
+                            explicit_prime,
+                            &user_fns,
+                            &mut findings,
+                            &mut certificates,
+                        ),
+                        Err(err) => findings.push(invalid_modulus_finding(name, &err)),
+                    }
                 }
                 TopDecl::Fn {
                     attrs,
@@ -164,18 +170,29 @@ impl UnderConstrainedCircuitDetector {
                     ret,
                     body,
                     ..
-                } if is_circuit_fn(attrs, name, ret) => {
+                } if is_circuit_fn(attrs, ret) => {
                     let (pub_names, priv_names) = partition_fn_circuit_params(params);
-                    let prime = detect_circuit_prime(attrs, &[], params, &[], top_prime.as_ref());
-                    analyze_circuit(
-                        name,
-                        &pub_names,
-                        &priv_names,
-                        body,
-                        &prime,
-                        &mut findings,
-                        &mut certificates,
-                    );
+                    match detect_circuit_prime_checked(
+                        attrs,
+                        &[],
+                        params,
+                        &[],
+                        top_prime.as_ref(),
+                        &top_prime_err,
+                    ) {
+                        Ok((prime, explicit_prime)) => analyze_circuit(
+                            name,
+                            &pub_names,
+                            &priv_names,
+                            body,
+                            &prime,
+                            explicit_prime,
+                            &user_fns,
+                            &mut findings,
+                            &mut certificates,
+                        ),
+                        Err(err) => findings.push(invalid_modulus_finding(name, &err)),
+                    }
                 }
                 TopDecl::Protocol {
                     attrs,
@@ -183,20 +200,31 @@ impl UnderConstrainedCircuitDetector {
                     params,
                     body,
                     ..
-                } if is_circuit_proto(attrs, name) => {
+                } if is_circuit_proto(attrs) => {
                     let (pub_names, priv_names) = partition_fn_circuit_params(params);
                     let mut stmts = Vec::new();
                     collect_proto_stmts_as_stmts(body, &mut stmts);
-                    let prime = detect_circuit_prime(attrs, &[], params, &[], top_prime.as_ref());
-                    analyze_circuit(
-                        name,
-                        &pub_names,
-                        &priv_names,
-                        &stmts,
-                        &prime,
-                        &mut findings,
-                        &mut certificates,
-                    );
+                    match detect_circuit_prime_checked(
+                        attrs,
+                        &[],
+                        params,
+                        &[],
+                        top_prime.as_ref(),
+                        &top_prime_err,
+                    ) {
+                        Ok((prime, explicit_prime)) => analyze_circuit(
+                            name,
+                            &pub_names,
+                            &priv_names,
+                            &stmts,
+                            &prime,
+                            explicit_prime,
+                            &user_fns,
+                            &mut findings,
+                            &mut certificates,
+                        ),
+                        Err(err) => findings.push(invalid_modulus_finding(name, &err)),
+                    }
                 }
                 _ => {}
             }
@@ -206,7 +234,38 @@ impl UnderConstrainedCircuitDetector {
     }
 }
 
-fn is_circuit_fn(attrs: &[Attr], name: &str, ret: &Option<TypeExpr>) -> bool {
+fn invalid_modulus_finding(target: &str, err: &str) -> ZkFinding {
+    ZkFinding {
+        code: "E_ZK_INVALID_MODULUS".to_string(),
+        severity: "error".to_string(),
+        target: target.to_string(),
+        witness_var: "prime".to_string(),
+        message: format!("Circuit `{target}` declares an invalid field modulus: {err}."),
+        counterexample: None,
+        repair_hint: "Specify a prime modulus `p >= 2` (e.g., `2`, `65537`, BN254, or BLS12-381 scalar field prime).".to_string(),
+    }
+}
+
+fn collect_user_fn_bodies<'a>(
+    decls: &[&'a Spanned<TopDecl>],
+) -> BTreeMap<String, (Vec<String>, &'a [Spanned<Stmt>])> {
+    let mut out = BTreeMap::new();
+    for d in decls {
+        if let TopDecl::Fn {
+            name, params, body, ..
+        } = &d.node
+        {
+            out.insert(
+                name.to_ascii_lowercase(),
+                (params.iter().map(|p| p.name.clone()).collect(), body.as_slice()),
+            );
+        }
+    }
+    out
+}
+
+/// Only recognize explicit ZK circuit declarations (never bare function-name prefixes like `fn zk_*`).
+fn is_circuit_fn(attrs: &[Attr], ret: &Option<TypeExpr>) -> bool {
     if attrs.iter().any(|a| {
         matches!(
             a.name.to_ascii_lowercase().as_str(),
@@ -215,29 +274,21 @@ fn is_circuit_fn(attrs: &[Attr], name: &str, ret: &Option<TypeExpr>) -> bool {
     }) {
         return true;
     }
-    if matches!(ret, Some(TypeExpr::Circuit { .. })) {
-        return true;
-    }
-    let lower = name.to_ascii_lowercase();
-    lower.contains("circuit")
-        || lower.starts_with("zk_")
-        || lower.contains("r1cs")
-        || lower.contains("plonk")
+    matches!(ret, Some(TypeExpr::Circuit { .. }))
 }
 
-fn is_circuit_proto(attrs: &[Attr], name: &str) -> bool {
-    if attrs.iter().any(|a| {
+fn is_circuit_proto(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
         matches!(
             a.name.to_ascii_lowercase().as_str(),
             "circuit" | "zk_circuit" | "r1cs" | "plonk"
         )
-    }) {
-        return true;
-    }
-    let lower = name.to_ascii_lowercase();
-    lower.contains("circuit") || lower.contains("zk_circuit")
+    })
 }
 
+/// Partition parameters of `@circuit fn` / `@circuit protocol`.
+/// Explicit `Public<T>` / `Private<T>` / `Witness<T>` / `Secret<T>` qualifiers win;
+/// unqualified parameters fail closed as private witnesses rather than silently becoming public.
 fn partition_fn_circuit_params(params: &[Param]) -> (Vec<String>, Vec<String>) {
     let mut public_names = Vec::new();
     let mut private_names = Vec::new();
@@ -247,34 +298,14 @@ fn partition_fn_circuit_params(params: &[Param]) -> (Vec<String>, Vec<String>) {
         let ty_is_private = p.ty.as_ref().is_some_and(type_mentions_private);
         let ty_is_public = p.ty.as_ref().is_some_and(type_mentions_public);
 
-        if ty_is_public
-            || lower.starts_with("pub_")
-            || matches!(
-                lower.as_str(),
-                "root"
-                    | "nullifier"
-                    | "recipient"
-                    | "commitment"
-                    | "new_commit"
-                    | "pk"
-                    | "stmt"
-                    | "public_input"
-            )
-        {
+        if ty_is_public {
             public_names.push(p.name.clone());
-        } else if ty_is_private
-            || lower.starts_with("priv_")
-            || lower.starts_with("wit_")
-            || lower.starts_with("secret")
-            || is_amount_like(&p.name)
-            || matches!(
-                lower.as_str(),
-                "sk" | "witness" | "note" | "path" | "blinding" | "nonce" | "preimage" | "salt"
-            )
-        {
+        } else if ty_is_private {
             private_names.push(p.name.clone());
-        } else {
+        } else if lower.starts_with("pub_") || lower == "public_input" {
             public_names.push(p.name.clone());
+        } else {
+            private_names.push(p.name.clone());
         }
     }
 
@@ -469,60 +500,7 @@ fn eval_const_bigint(expr: &Expr) -> Option<BigInt> {
     }
 }
 
-fn is_probable_prime(n: &BigInt) -> bool {
-    let two = BigInt::from(2u32);
-    let three = BigInt::from(3u32);
-    if n < &two {
-        return false;
-    }
-    if n == &two || n == &three {
-        return true;
-    }
-    if (n & BigInt::one()).is_zero() {
-        return false;
-    }
-    for small in [3u32, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
-        let sp = BigInt::from(small);
-        if n == &sp {
-            return true;
-        }
-        if (n % &sp).is_zero() {
-            return false;
-        }
-    }
-    // Deterministic Miller-Rabin bases (exact for all 64-bit numbers and very strong beyond)
-    let n_minus_1: BigInt = n - BigInt::one();
-    let mut d = n_minus_1.clone();
-    let mut r = 0usize;
-    while (&d & BigInt::one()).is_zero() {
-        d >>= 1usize;
-        r += 1;
-    }
-    for base in [2u32, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
-        let a = BigInt::from(base);
-        if &a >= n {
-            continue;
-        }
-        let mut x = a.modpow(&d, n);
-        if x == BigInt::one() || x == n_minus_1 {
-            continue;
-        }
-        let mut composite = true;
-        for _ in 0..r.saturating_sub(1) {
-            x = fp_mul(&x, &x, n);
-            if x == n_minus_1 {
-                composite = false;
-                break;
-            }
-        }
-        if composite {
-            return false;
-        }
-    }
-    true
-}
-
-fn detect_top_level_prime(decls: &[&Spanned<TopDecl>]) -> Option<BigInt> {
+fn detect_top_level_prime_checked(decls: &[&Spanned<TopDecl>]) -> (Option<BigInt>, Option<String>) {
     for d in decls {
         if let TopDecl::Const { name, value, .. } = &d.node {
             let upper = name.to_ascii_uppercase();
@@ -530,36 +508,57 @@ fn detect_top_level_prime(decls: &[&Spanned<TopDecl>]) -> Option<BigInt> {
                 upper.as_str(),
                 "FIELD_PRIME" | "ZK_PRIME" | "PRIME_MODULUS" | "MODULUS_P"
             ) {
-                if let Some(cand) = eval_const_bigint(&value.node) {
-                    if cand > BigInt::from(2u32) && is_probable_prime(&cand) {
-                        return Some(cand);
+                match eval_const_bigint(&value.node) {
+                    Some(cand) if cand >= BigInt::from(2u32) && is_prime_bigint(&cand) => {
+                        return (Some(cand), None);
+                    }
+                    Some(cand) => {
+                        return (
+                            None,
+                            Some(format!("declared `{name}` = {cand} is not a prime >= 2")),
+                        );
+                    }
+                    None => {
+                        return (
+                            None,
+                            Some(format!("declared `{name}` could not be evaluated to an integer")),
+                        );
                     }
                 }
             }
         }
     }
-    None
+    (None, None)
 }
 
-fn detect_circuit_prime(
+fn validate_declared_prime(expr: &Expr, label: &str) -> Result<BigInt, String> {
+    let Some(cand) = eval_const_bigint(expr) else {
+        return Err(format!("{label} modulus could not be evaluated to an integer"));
+    };
+    if cand < BigInt::from(2u32) || !is_prime_bigint(&cand) {
+        return Err(format!("{label} modulus `{cand}` is not a prime >= 2"));
+    }
+    Ok(cand)
+}
+
+fn detect_circuit_prime_checked(
     attrs: &[Attr],
     state: &[(String, Spanned<Expr>)],
     public_params: &[Param],
     private_params: &[Param],
     top_prime: Option<&BigInt>,
-) -> BigInt {
+    top_prime_err: &Option<String>,
+) -> Result<(BigInt, bool), String> {
     for attr in attrs {
         if matches!(
             attr.name.to_ascii_lowercase().as_str(),
             "prime" | "field" | "modulus" | "fp"
         ) {
             if let Some(arg) = attr.args.first() {
-                if let Some(cand) = eval_const_bigint(&arg.value.node) {
-                    if cand > BigInt::from(2u32) && is_probable_prime(&cand) {
-                        return cand;
-                    }
-                }
+                return validate_declared_prime(&arg.value.node, &format!("@{}", attr.name))
+                    .map(|p| (p, true));
             }
+            return Err(format!("@{} attribute is missing modulus argument", attr.name));
         }
     }
     for (k, v) in state {
@@ -567,11 +566,7 @@ fn detect_circuit_prime(
             k.to_ascii_lowercase().as_str(),
             "p" | "prime" | "modulus" | "field_prime"
         ) {
-            if let Some(cand) = eval_const_bigint(&v.node) {
-                if cand > BigInt::from(2u32) && is_probable_prime(&cand) {
-                    return cand;
-                }
-            }
+            return validate_declared_prime(&v.node, &format!("state.{k}")).map(|p| (p, true));
         }
     }
     for param in public_params.iter().chain(private_params.iter()) {
@@ -585,19 +580,19 @@ fn detect_circuit_prime(
             if is_field {
                 for a in args {
                     if let Some(e) = unwrap_type_arg_expr(a) {
-                        if let Some(cand) = eval_const_bigint(&e.node) {
-                            if cand > BigInt::from(2u32) && is_probable_prime(&cand) {
-                                return cand;
-                            }
-                        }
+                        return validate_declared_prime(&e.node, "Field(...)").map(|p| (p, true));
                     }
                 }
             }
         }
     }
-    top_prime
-        .cloned()
-        .unwrap_or_else(|| BigInt::from(DEFAULT_ZK_PRIME))
+    if let Some(err) = top_prime_err {
+        return Err(err.clone());
+    }
+    Ok(match top_prime {
+        Some(p) => (p.clone(), true),
+        None => (BigInt::from(DEFAULT_ZK_PRIME), false),
+    })
 }
 
 fn unwrap_type_arg_expr(arg: &TypeArg) -> Option<&Spanned<Expr>> {
@@ -1519,8 +1514,8 @@ fn bv_scale_const_u64(expr: BvExpr, coeff: u64, width: u8) -> BvExpr {
         return expr;
     }
     let mut acc: Option<BvExpr> = None;
-    for bit_idx in 0..16u8 {
-        if ((coeff >> bit_idx) & 1) == 1 {
+    for bit_idx in 0..width {
+        if bit_idx < 64 && ((coeff >> bit_idx) & 1) == 1 {
             let term = if bit_idx == 0 {
                 expr.clone()
             } else {
@@ -1535,27 +1530,144 @@ fn bv_scale_const_u64(expr: BvExpr, coeff: u64, width: u8) -> BvExpr {
     acc.unwrap_or_else(|| BvExpr::Const(0, width))
 }
 
+/// Compute exact signed interval `[lo, hi]` and peak intermediate range for a boolean-witness
+/// expression without any bit-vector truncation (`DEEP-SLV-04`).
+/// Rejects public variables inside arithmetic so `pub` cannot wrap mod `p` invisibly.
+fn compute_bool_expr_interval(
+    expr: &Expr,
+    priv_set: &BTreeSet<&str>,
+) -> Option<(BigInt, BigInt, BigInt, BigInt)> {
+    match expr {
+        Expr::Int(n) => {
+            let v = BigInt::from(*n);
+            Some((v.clone(), v.clone(), v.clone(), v))
+        }
+        Expr::BigInt(s) => {
+            let v = parse_bigint_literal(s)?;
+            Some((v.clone(), v.clone(), v.clone(), v))
+        }
+        Expr::Bool(b) => {
+            let v = BigInt::from(if *b { 1u32 } else { 0u32 });
+            Some((v.clone(), v.clone(), v.clone(), v))
+        }
+        Expr::Ident(name) if priv_set.contains(name.as_str()) => {
+            Some((BigInt::zero(), BigInt::one(), BigInt::zero(), BigInt::one()))
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => {
+            let (lo, hi, plo, phi) = compute_bool_expr_interval(&inner.node, priv_set)?;
+            let nlo = -hi;
+            let nhi = -lo;
+            Some((
+                nlo.clone(),
+                nhi.clone(),
+                plo.clone().min(-phi.clone()).min(nlo),
+                phi.max(-plo).max(nhi),
+            ))
+        }
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinOp::Add => {
+                let (l0, l1, lp0, lp1) = compute_bool_expr_interval(&lhs.node, priv_set)?;
+                let (r0, r1, rp0, rp1) = compute_bool_expr_interval(&rhs.node, priv_set)?;
+                let lo = &l0 + &r0;
+                let hi = &l1 + &r1;
+                Some((lo.clone(), hi.clone(), lp0.min(rp0).min(lo), lp1.max(rp1).max(hi)))
+            }
+            BinOp::Sub => {
+                let (l0, l1, lp0, lp1) = compute_bool_expr_interval(&lhs.node, priv_set)?;
+                let (r0, r1, rp0, rp1) = compute_bool_expr_interval(&rhs.node, priv_set)?;
+                let lo = &l0 - &r1;
+                let hi = &l1 - &r0;
+                Some((lo.clone(), hi.clone(), lp0.min(rp0).min(lo), lp1.max(rp1).max(hi)))
+            }
+            BinOp::Mul => {
+                if let Some(c) = eval_const_bigint(&lhs.node) {
+                    if c.is_negative() {
+                        return None;
+                    }
+                    let (r0, r1, rp0, rp1) = compute_bool_expr_interval(&rhs.node, priv_set)?;
+                    let lo = &c * &r0;
+                    let hi = &c * &r1;
+                    return Some((lo.clone(), hi.clone(), rp0.min(lo), rp1.max(hi)));
+                }
+                if let Some(c) = eval_const_bigint(&rhs.node) {
+                    if c.is_negative() {
+                        return None;
+                    }
+                    let (l0, l1, lp0, lp1) = compute_bool_expr_interval(&lhs.node, priv_set)?;
+                    let lo = &l0 * &c;
+                    let hi = &l1 * &c;
+                    return Some((lo.clone(), hi.clone(), lp0.min(lo), lp1.max(hi)));
+                }
+                // Product of two 1-bit boolean expressions stays in [0, 1].
+                if translate_expr_to_bv1(&lhs.node, priv_set, "w1").is_some()
+                    && translate_expr_to_bv1(&rhs.node, priv_set, "w1").is_some()
+                {
+                    return Some((BigInt::zero(), BigInt::one(), BigInt::zero(), BigInt::one()));
+                }
+                None
+            }
+            BinOp::Xor | BinOp::BitAnd | BinOp::BitOr => {
+                if translate_expr_to_bv1(expr, priv_set, "w1").is_some() {
+                    Some((BigInt::zero(), BigInt::one(), BigInt::zero(), BigInt::one()))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Minimum two's-complement bit-width `W` in `2..=64` strictly covering `[lo, hi]`.
+fn signed_min_width(lo: &BigInt, hi: &BigInt) -> Option<u8> {
+    for w in 2..=64u8 {
+        let half = BigInt::one() << ((w - 1) as usize);
+        if *lo >= -&half && *hi < half {
+            return Some(w);
+        }
+    }
+    None
+}
+
 /// Translate a multi-bit linear/bit-decomposition expression over 1-bit boolean private vars
-/// and `width`-bit public vars (e.g. `b0 + 2*b1 + 4*b2 == pub`, `a + b == pub`).
+/// into exact non-wrapping two's-complement `BvExpr` of width `width`.
 fn translate_expr_to_bv_wide(
     expr: &Expr,
     priv_set: &BTreeSet<&str>,
     copy_suffix: &str,
     width: u8,
 ) -> Option<BvExpr> {
+    let modulus = BigInt::one() << (width as usize);
     match expr {
-        Expr::Int(n) if *n >= 0 && *n <= 4095 => Some(BvExpr::Const(*n as u64, width)),
-        Expr::Bool(b) => Some(BvExpr::Const(if *b { 1 } else { 0 }, width)),
-        Expr::Ident(name) => {
-            if priv_set.contains(name.as_str()) {
-                Some(bv_zext_1_to_w(
-                    BvExpr::Var(bv_var_name(name, priv_set, copy_suffix), 1),
-                    width,
-                ))
-            } else {
-                Some(BvExpr::Var(name.clone(), width))
-            }
+        Expr::Int(n) => {
+            let v = fp_norm(&BigInt::from(*n), &modulus).to_u64()?;
+            Some(BvExpr::Const(v, width))
         }
+        Expr::BigInt(s) => {
+            let v = fp_norm(&parse_bigint_literal(s)?, &modulus).to_u64()?;
+            Some(BvExpr::Const(v, width))
+        }
+        Expr::Bool(b) => Some(BvExpr::Const(if *b { 1 } else { 0 }, width)),
+        Expr::Ident(name) if priv_set.contains(name.as_str()) => Some(bv_zext_1_to_w(
+            BvExpr::Var(bv_var_name(name, priv_set, copy_suffix), 1),
+            width,
+        )),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => Some(BvExpr::Sub(
+            Box::new(BvExpr::Const(0, width)),
+            Box::new(translate_expr_to_bv_wide(
+                &inner.node,
+                priv_set,
+                copy_suffix,
+                width,
+            )?),
+        )),
         Expr::Binary { op, lhs, rhs } => match op {
             BinOp::Add => Some(BvExpr::Add(
                 Box::new(translate_expr_to_bv_wide(&lhs.node, priv_set, copy_suffix, width)?),
@@ -1566,19 +1678,16 @@ fn translate_expr_to_bv_wide(
                 Box::new(translate_expr_to_bv_wide(&rhs.node, priv_set, copy_suffix, width)?),
             )),
             BinOp::Mul => {
-                if let Expr::Int(c) = lhs.node {
-                    if (0..=4095).contains(&c) {
-                        let r = translate_expr_to_bv_wide(&rhs.node, priv_set, copy_suffix, width)?;
-                        return Some(bv_scale_const_u64(r, c as u64, width));
-                    }
+                if let Some(c) = eval_const_bigint(&lhs.node) {
+                    let cu = c.to_u64()?;
+                    let r = translate_expr_to_bv_wide(&rhs.node, priv_set, copy_suffix, width)?;
+                    return Some(bv_scale_const_u64(r, cu, width));
                 }
-                if let Expr::Int(c) = rhs.node {
-                    if (0..=4095).contains(&c) {
-                        let l = translate_expr_to_bv_wide(&lhs.node, priv_set, copy_suffix, width)?;
-                        return Some(bv_scale_const_u64(l, c as u64, width));
-                    }
+                if let Some(c) = eval_const_bigint(&rhs.node) {
+                    let cu = c.to_u64()?;
+                    let l = translate_expr_to_bv_wide(&lhs.node, priv_set, copy_suffix, width)?;
+                    return Some(bv_scale_const_u64(l, cu, width));
                 }
-                // Product of two 1-bit boolean expressions
                 let l1 = translate_expr_to_bv1(&lhs.node, priv_set, copy_suffix)?;
                 let r1 = translate_expr_to_bv1(&rhs.node, priv_set, copy_suffix)?;
                 Some(bv_zext_1_to_w(BvExpr::And(Box::new(l1), Box::new(r1)), width))
@@ -1593,12 +1702,49 @@ fn translate_expr_to_bv_wide(
     }
 }
 
-fn translate_eq_to_bv_wide(
+/// Evaluate a pure boolean-witness expression with exact signed `BigInt` arithmetic.
+fn eval_bool_expr_exact(expr: &Expr, env: &BTreeMap<String, u64>) -> Option<BigInt> {
+    match expr {
+        Expr::Int(n) => Some(BigInt::from(*n)),
+        Expr::BigInt(s) => parse_bigint_literal(s),
+        Expr::Bool(b) => Some(BigInt::from(if *b { 1u32 } else { 0u32 })),
+        Expr::Ident(name) => env.get(name).map(|&v| BigInt::from(v)),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => Some(-eval_bool_expr_exact(&inner.node, env)?),
+        Expr::Unary {
+            op: UnaryOp::Not | UnaryOp::BitNot,
+            expr: inner,
+        } => {
+            let v = eval_bool_expr_exact(&inner.node, env)?;
+            Some(if v.is_zero() { BigInt::one() } else { BigInt::zero() })
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_bool_expr_exact(&lhs.node, env)?;
+            let r = eval_bool_expr_exact(&rhs.node, env)?;
+            match op {
+                BinOp::Add => Some(l + r),
+                BinOp::Sub => Some(l - r),
+                BinOp::Mul => Some(l * r),
+                BinOp::Xor => Some(l ^ r),
+                BinOp::BitAnd => Some(l & r),
+                BinOp::BitOr => Some(l | r),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Translate an equality constraint into non-wrapping two's-complement `BvConstraint`
+/// pairs `(c1, c2)` only if the expression span is strictly `< prime` (`DEEP-SLV-04`).
+fn translate_eq_to_bv_wide_pair(
     eq: &Expr,
     priv_set: &BTreeSet<&str>,
-    copy_suffix: &str,
-    width: u8,
-) -> Option<BvConstraint> {
+    pub_set: &BTreeSet<&str>,
+    prime: &BigInt,
+) -> Option<(BvConstraint, BvConstraint, Option<(String, Expr)>)> {
     let Expr::Binary {
         op: BinOp::Eq,
         lhs,
@@ -1607,9 +1753,45 @@ fn translate_eq_to_bv_wide(
     else {
         return None;
     };
-    let l = translate_expr_to_bv_wide(&lhs.node, priv_set, copy_suffix, width)?;
-    let r = translate_expr_to_bv_wide(&rhs.node, priv_set, copy_suffix, width)?;
-    Some(BvConstraint::Eq(l, r))
+
+    // Case A: `pub_var == expr(priv_bools)` or `expr(priv_bools) == pub_var`.
+    // In F_p, `expr(w1) == pub == expr(w2)` iff `expr(w1) == expr(w2)` in Z whenever
+    // `max(expr) - min(expr) < prime`.
+    let pub_side = match (&lhs.node, &rhs.node) {
+        (Expr::Ident(p), expr) if pub_set.contains(p.as_str()) => Some((p.clone(), expr)),
+        (expr, Expr::Ident(p)) if pub_set.contains(p.as_str()) => Some((p.clone(), expr)),
+        _ => None,
+    };
+    if let Some((pub_name, bool_expr)) = pub_side {
+        let (lo, hi, plo, phi) = compute_bool_expr_interval(bool_expr, priv_set)?;
+        if &hi - &lo >= *prime {
+            return None;
+        }
+        let width = signed_min_width(&plo, &phi)?;
+        let e1 = translate_expr_to_bv_wide(bool_expr, priv_set, "w1", width)?;
+        let e2 = translate_expr_to_bv_wide(bool_expr, priv_set, "w2", width)?;
+        let pv = BvExpr::Var(pub_name.clone(), width);
+        return Some((
+            BvConstraint::Eq(e1, pv.clone()),
+            BvConstraint::Eq(e2, pv),
+            Some((pub_name, bool_expr.clone())),
+        ));
+    }
+
+    // Case B: `expr1(priv_bools) == expr2(priv_bools)`.
+    let (l0, l1, lp0, lp1) = compute_bool_expr_interval(&lhs.node, priv_set)?;
+    let (r0, r1, rp0, rp1) = compute_bool_expr_interval(&rhs.node, priv_set)?;
+    let diff_lo = &l0 - &r1;
+    let diff_hi = &l1 - &r0;
+    if &diff_hi - &diff_lo >= *prime {
+        return None;
+    }
+    let width = signed_min_width(&lp0.min(rp0), &lp1.max(rp1))?;
+    let l1e = translate_expr_to_bv_wide(&lhs.node, priv_set, "w1", width)?;
+    let r1e = translate_expr_to_bv_wide(&rhs.node, priv_set, "w1", width)?;
+    let l2e = translate_expr_to_bv_wide(&lhs.node, priv_set, "w2", width)?;
+    let r2e = translate_expr_to_bv_wide(&rhs.node, priv_set, "w2", width)?;
+    Some((BvConstraint::Eq(l1e, r1e), BvConstraint::Eq(l2e, r2e), None))
 }
 
 /// Tier 3: Boolean / bit-decomposition dual-witness verifier backed by `proofoven-solver`.
@@ -1625,11 +1807,12 @@ pub fn verify_boolean_gadget_uniqueness(
     equations: &[Expr],
     prime: &BigInt,
 ) -> BooleanGadgetResult {
-    if private_params.is_empty() || private_params.len() > 16 {
+    if private_params.is_empty() || private_params.len() > 16 || !is_prime_bigint(prime) {
         return BooleanGadgetResult::NotApplicable;
     }
 
     let priv_set: BTreeSet<&str> = private_params.iter().map(|s| s.as_str()).collect();
+    let pub_set: BTreeSet<&str> = public_params.iter().map(|s| s.as_str()).collect();
     let mut bool_vars: BTreeSet<String> = BTreeSet::new();
     let mut other_eqs: Vec<&Expr> = Vec::new();
 
@@ -1648,6 +1831,7 @@ pub fn verify_boolean_gadget_uniqueness(
 
     // Try pure 1-bit mode first (ideal for `a xor b == pub`, `a == pub`, `a & b == pub`, etc.).
     let mut bv_constraints: Vec<BvConstraint> = Vec::new();
+    let mut pub_recover: Vec<(String, Expr)> = Vec::new();
     let mut pure_1bit_ok = true;
     for eq in &other_eqs {
         if let (Some(c1), Some(c2)) = (
@@ -1662,23 +1846,35 @@ pub fn verify_boolean_gadget_uniqueness(
         }
     }
 
-    // Fallback to 16-bit multi-bit linear bit-decomposition mode (`b0 + 2*b1 == pub`, etc.).
+    // Fallback to exact non-wrapping signed two's-complement BV mode (`b0 + 2*b1 == pub`, etc.):
+    // every intermediate interval must fit strictly in two's complement and span `< prime` (`DEEP-SLV-04`).
     if !pure_1bit_ok {
         bv_constraints.clear();
-        let wide_width = 16u8;
-        // Require prime > 2^16 so 16-bit non-wrapping sums are exact in F_p
-        if prime < &BigInt::from(65_537u64) {
-            return BooleanGadgetResult::NotApplicable;
-        }
+        pub_recover.clear();
         for eq in &other_eqs {
-            if let (Some(c1), Some(c2)) = (
-                translate_eq_to_bv_wide(eq, &priv_set, "w1", wide_width),
-                translate_eq_to_bv_wide(eq, &priv_set, "w2", wide_width),
-            ) {
+            if let Some((c1, c2, maybe_pub)) =
+                translate_eq_to_bv_wide_pair(eq, &priv_set, &pub_set, prime)
+            {
                 bv_constraints.push(c1);
                 bv_constraints.push(c2);
+                if let Some(pr) = maybe_pub {
+                    pub_recover.push(pr);
+                }
             } else {
                 return BooleanGadgetResult::NotApplicable;
+            }
+        }
+        // Reject conflicting widths for the same public variable across equations.
+        let mut pub_widths: BTreeMap<&str, u8> = BTreeMap::new();
+        for c in &bv_constraints {
+            if let BvConstraint::Eq(_, BvExpr::Var(name, w)) = c {
+                if let Some(&prev_w) = pub_widths.get(name.as_str()) {
+                    if prev_w != *w {
+                        return BooleanGadgetResult::NotApplicable;
+                    }
+                } else {
+                    pub_widths.insert(name.as_str(), *w);
+                }
             }
         }
     }
@@ -1697,13 +1893,6 @@ pub fn verify_boolean_gadget_uniqueness(
 
     match solve_bv(&bv_constraints) {
         BvResult::Sat(model) => {
-            let mut public_inputs = BTreeMap::new();
-            let mut pub_big = BTreeMap::new();
-            for p in public_params {
-                let val = model.get(p).copied().unwrap_or(0);
-                public_inputs.insert(p.clone(), val);
-                pub_big.insert(p.clone(), BigInt::from(val));
-            }
             let mut w1 = BTreeMap::new();
             let mut w2 = BTreeMap::new();
             let mut w1_big = BTreeMap::new();
@@ -1715,6 +1904,23 @@ pub fn verify_boolean_gadget_uniqueness(
                 w2.insert(w.clone(), v2);
                 w1_big.insert(w.clone(), BigInt::from(v1));
                 w2_big.insert(w.clone(), BigInt::from(v2));
+            }
+            let mut public_inputs = BTreeMap::new();
+            let mut pub_big = BTreeMap::new();
+            for p in public_params {
+                if let Some((_, expr)) = pub_recover.iter().find(|(n, _)| n == p) {
+                    if let Some(exact_val) = eval_bool_expr_exact(expr, &w1) {
+                        let norm = fp_norm(&exact_val, prime);
+                        if let Some(u) = norm.to_u64() {
+                            public_inputs.insert(p.clone(), u);
+                        }
+                        pub_big.insert(p.clone(), norm);
+                        continue;
+                    }
+                }
+                let val = model.get(p).copied().unwrap_or(0);
+                public_inputs.insert(p.clone(), val);
+                pub_big.insert(p.clone(), BigInt::from(val));
             }
             // Concretely verify against the original AST equations over F_p
             if verify_dual_witnesses(equations, private_params, &pub_big, &w1_big, &w2_big, prime) {
@@ -1902,32 +2108,175 @@ fn fill_other_private_witnesses(
     out
 }
 
+/// Return true if `expr` is an identically satisfied tautology or vacuous F_p bound
+/// (e.g. `salt == salt`, `0 == 0`, `x + 1 == 1 + x`, `true`, `w >= 0`, `0 <= w`, `w < p`).
+fn is_tautology_constraint(expr: &Expr, prime: &BigInt) -> bool {
+    match expr {
+        Expr::Bool(true) => true,
+        Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } => {
+            if canonical_expr_key(&lhs.node) == canonical_expr_key(&rhs.node) {
+                return true;
+            }
+            if let Some(lf) = parse_linear_fp_equation(expr, prime) {
+                return lf.coeffs.is_empty() && lf.constant.is_zero();
+            }
+            false
+        }
+        Expr::Binary { op, lhs, rhs } if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) => {
+            if matches!(op, BinOp::Le | BinOp::Ge)
+                && canonical_expr_key(&lhs.node) == canonical_expr_key(&rhs.node)
+            {
+                return true;
+            }
+            // Vacuous F_p lower/upper bounds (`w >= 0`, `0 <= w`, `w < p`, `w <= p - 1`).
+            match (op, eval_const_bigint(&lhs.node), eval_const_bigint(&rhs.node)) {
+                (BinOp::Ge, None, Some(c)) if c <= BigInt::zero() => true,
+                (BinOp::Le, Some(c), None) if c <= BigInt::zero() => true,
+                (BinOp::Lt, None, Some(c)) if c >= *prime => true,
+                (BinOp::Gt, Some(c), None) if c >= *prime => true,
+                (BinOp::Le, None, Some(c)) if c >= prime - BigInt::one() => true,
+                (BinOp::Ge, Some(c), None) if c >= prime - BigInt::one() => true,
+                (BinOp::Lt, Some(l), Some(r)) => l < r,
+                (BinOp::Le, Some(l), Some(r)) => l <= r,
+                (BinOp::Gt, Some(l), Some(r)) => l > r,
+                (BinOp::Ge, Some(l), Some(r)) => l >= r,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Non-recursively check whether a user-defined function body actually contains a
+/// non-tautological constraint referencing at least one of its parameters.
+fn user_fn_constrains_params(
+    params: &[String],
+    body: &[Spanned<Stmt>],
+    prime: &BigInt,
+) -> bool {
+    let pset: BTreeSet<&str> = params.iter().map(|s| s.as_str()).collect();
+    if pset.is_empty() {
+        return false;
+    }
+    let expr_constrains = |e: &Expr| -> bool {
+        let mut refs = BTreeSet::new();
+        collect_expr_refs(e, &mut refs);
+        refs.iter().any(|r| pset.contains(r.as_str()))
+            && !is_tautology_constraint(e, prime)
+            && !matches!(e, Expr::Bool(_))
+    };
+    let mut stack: Vec<&[Spanned<Stmt>]> = vec![body];
+    while let Some(stmts) = stack.pop() {
+        for s in stmts {
+            match &s.node {
+                Stmt::Assert { cond, .. } | Stmt::Verify { cond, .. } => {
+                    if expr_constrains(&cond.node) {
+                        return true;
+                    }
+                }
+                Stmt::Expr(e) if is_constraint_expr(&e.node) => {
+                    if expr_constrains(&e.node) {
+                        return true;
+                    }
+                }
+                Stmt::Return(Some(e)) if is_constraint_expr(&e.node) => {
+                    if expr_constrains(&e.node) {
+                        return true;
+                    }
+                }
+                Stmt::If {
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    stack.push(then_branch);
+                    if let Some(eb) = else_branch {
+                        stack.push(eb);
+                    }
+                }
+                Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                    stack.push(body);
+                }
+                Stmt::Match { arms, .. } => {
+                    for (_, ab) in arms {
+                        stack.push(ab);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Check if a call to `range_check(...)` (etc.) targets a user-defined stub function
+/// in the same file whose body does NOT actually constrain its parameter(s) (e.g. `return true`).
+fn is_trusted_range_call(
+    cname: &str,
+    user_fns: &BTreeMap<String, (Vec<String>, &[Spanned<Stmt>])>,
+    prime: &BigInt,
+) -> bool {
+    let lower = cname.to_ascii_lowercase();
+    let looks_like_range = lower.contains("range")
+        || lower.contains("in_range")
+        || lower.contains("nonneg")
+        || lower.contains("non_neg")
+        || lower.contains("bit_decomp")
+        || lower.contains("to_bits")
+        || lower.contains("check_bound");
+    if !looks_like_range {
+        return false;
+    }
+    if let Some((params, body)) = user_fns.get(&lower) {
+        return user_fn_constrains_params(params, body, prime);
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
 fn analyze_circuit(
     target: &str,
     public_params: &[String],
     private_params: &[String],
     stmts: &[Spanned<Stmt>],
     prime: &BigInt,
+    explicit_prime: bool,
+    user_fns: &BTreeMap<String, (Vec<String>, &[Spanned<Stmt>])>,
     findings: &mut Vec<ZkFinding>,
     certificates: &mut Vec<ZkUniquenessCertificate>,
 ) {
     let priv_set: BTreeSet<&str> = private_params.iter().map(|s| s.as_str()).collect();
     let pub_set: BTreeSet<&str> = public_params.iter().map(|s| s.as_str()).collect();
 
-    // 1. Track local variable dependencies & expression definitions through assignments.
+    // 1. Track local variable dependencies & expression definitions through assignments,
+    //    keeping mutually exclusive `if`/`else` branch constraints out of the conjunctive system (`AUD-CA-02`).
     let mut local_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut local_exprs: BTreeMap<String, Expr> = BTreeMap::new();
     let mut constraint_exprs: Vec<&Expr> = Vec::new();
     let mut arith_vars: BTreeSet<String> = BTreeSet::new();
+    let mut add_sub_vars: BTreeSet<String> = BTreeSet::new();
     let mut range_checked_vars: BTreeSet<String> = BTreeSet::new();
+    let mut branch_constrained_vars: BTreeSet<String> = BTreeSet::new();
+    let mut has_branching = false;
+    let mut branch_constraint_groups: Vec<Vec<&Expr>> = Vec::new();
 
     collect_circuit_info(
         stmts,
+        user_fns,
+        prime,
         &mut local_deps,
         &mut local_exprs,
         &mut constraint_exprs,
         &mut arith_vars,
+        &mut add_sub_vars,
         &mut range_checked_vars,
+        &mut branch_constrained_vars,
+        &mut has_branching,
+        &mut branch_constraint_groups,
     );
 
     // Avoid shadowing parameters with local definitions
@@ -1938,7 +2287,7 @@ fn analyze_circuit(
     let expanded_deps = expand_dependencies(&local_deps);
 
     // Split top-level conjunctions (`and`) into individual constraint expressions, inline locals,
-    // and deduplicate.
+    // drop identically tautological / vacuous constraints (`DEEP-SLV-12`), and deduplicate.
     let mut raw_equations: Vec<&Expr> = Vec::new();
     for expr in &constraint_exprs {
         split_conjuncts(expr, &mut raw_equations);
@@ -1946,11 +2295,23 @@ fn analyze_circuit(
 
     let mut unique_eq_keys: BTreeSet<String> = BTreeSet::new();
     let mut equations: Vec<Expr> = Vec::new();
-    let mut constrained_vars: BTreeSet<String> = BTreeSet::new();
+    let mut constrained_vars: BTreeSet<String> = branch_constrained_vars.clone();
 
     for raw_eq in &raw_equations {
         let unwrapped = unwrap_constraint_call(raw_eq);
         let inlined = substitute_expr_locals(unwrapped, &local_exprs, 16);
+        if is_tautology_constraint(&inlined, prime) {
+            continue;
+        }
+        // Dummy user-defined `fn range_check -> true` (or vacuous-only body) must never count as constraining a variable.
+        if let Expr::Call { callee, .. } = &inlined {
+            let cname = callee_name(&callee.node);
+            if let Some((params, body)) = user_fns.get(&cname.to_ascii_lowercase()) {
+                if !user_fn_constrains_params(params, body, prime) {
+                    continue;
+                }
+            }
+        }
         let key = canonical_expr_key(&inlined);
         if unique_eq_keys.insert(key) {
             equations.push(inlined.clone());
@@ -1973,8 +2334,39 @@ fn analyze_circuit(
             expanded_arith.extend(deps.iter().cloned());
         }
     }
+    let mut expanded_add_sub = add_sub_vars.clone();
+    for v in &add_sub_vars {
+        if let Some(deps) = expanded_deps.get(v) {
+            expanded_add_sub.extend(deps.iter().cloned());
+        }
+    }
     let mut expanded_range_checked = range_checked_vars.clone();
-    for v in &range_checked_vars {
+    // When no field prime was explicitly declared (default 65537), recognize explicit positive
+    // upper-bound syntax like `amount < 1000000` (distinct from `amount >= 0`, `amount < p`,
+    // or `amount <= p - 1`) solely for `W_ZK_MISSING_RANGE_CHECK` — never for silencing
+    // `E_ZK_QUADRATIC_MULTIROOT`.
+    if !explicit_prime {
+        let p_minus_1: BigInt = prime - BigInt::one();
+        for raw_eq in &raw_equations {
+            if let Expr::Binary { op, lhs, rhs } = unwrap_constraint_call(raw_eq) {
+                match (op, eval_const_bigint(&lhs.node), eval_const_bigint(&rhs.node)) {
+                    (BinOp::Lt | BinOp::Le, None, Some(c))
+                        if c > BigInt::zero() && c != *prime && c != p_minus_1 =>
+                    {
+                        collect_expr_refs(&lhs.node, &mut expanded_range_checked);
+                    }
+                    (BinOp::Gt | BinOp::Ge, Some(c), None)
+                        if c > BigInt::zero() && c != *prime && c != p_minus_1 =>
+                    {
+                        collect_expr_refs(&rhs.node, &mut expanded_range_checked);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let range_seed = expanded_range_checked.clone();
+    for v in &range_seed {
         if let Some(deps) = expanded_deps.get(v) {
             expanded_range_checked.extend(deps.iter().cloned());
         }
@@ -1993,7 +2385,8 @@ fn analyze_circuit(
             non_linear_eq_count += 1;
         }
     }
-    let all_constraints_linear = !equations.is_empty() && non_linear_eq_count == 0;
+    let all_constraints_linear =
+        !has_branching && !equations.is_empty() && non_linear_eq_count == 0;
 
     // -----------------------------------------------------------------------
     // TIER 1: Exact Sparse Gauss-Jordan over F_p (`solve_linear_fp_system`)
@@ -2400,13 +2793,31 @@ fn analyze_circuit(
             }
         }
 
-        // Tier 2b: Quadratic multi-root indeterminacy (`w * w == expr` or `w^2 == expr`)
+        // Tier 2b: Quadratic multi-root indeterminacy (`w * w == expr` or `w^2 == expr`).
+        // Never suppress solely because a vacuous `w >= 0` or dummy `fn range_check -> true`
+        // appears; `synthesize_quadratic_dual_witness` checks all actual constraints against (w1, w2).
         let mut reported_quad_vars: BTreeSet<String> = BTreeSet::new();
         for eq in &equations {
             let Some((w, rhs_expr)) = extract_quadratic_witness_eq(eq, &priv_set) else {
                 continue;
             };
-            if expanded_range_checked.contains(&w) || !reported_quad_vars.insert(w.clone()) {
+            if !reported_quad_vars.insert(w.clone()) {
+                continue;
+            }
+            let has_trusted_range_call = equations.iter().any(|e| {
+                if let Expr::Call { callee, args, .. } = e {
+                    let cname = callee_name(&callee.node);
+                    is_trusted_range_call(&cname, user_fns, prime)
+                        && args.iter().any(|a| {
+                            let mut refs = BTreeSet::new();
+                            collect_expr_refs(&a.value.node, &mut refs);
+                            refs.contains(&w)
+                        })
+                } else {
+                    false
+                }
+            });
+            if has_trusted_range_call {
                 continue;
             }
 
@@ -2512,14 +2923,33 @@ fn analyze_circuit(
         }
     }
 
+    // Check that if `has_branching` is true and unconditional equations alone were consistent,
+    // we do NOT falsely declare inconsistency across mutually exclusive branches (`AUD-CA-02`).
+    let _ = &branch_constraint_groups;
+
     // -----------------------------------------------------------------------
     // Opaque / Nonlinear DOF Check (for circuits with opaque hashes like Poseidon2)
     // -----------------------------------------------------------------------
+    // Exclude tautologies, pure range checks, and public-only equations (zero private vars)
+    // from the private witness DOF count (`DEEP-SLV-12`, `AUD-CA-04`).
     let non_range_eq_count = equations
         .iter()
-        .filter(|e| !is_pure_range_constraint(e))
+        .filter(|e| {
+            if is_pure_range_constraint(e) || is_tautology_constraint(e, prime) {
+                return false;
+            }
+            let mut refs = BTreeSet::new();
+            collect_expr_refs(e, &mut refs);
+            refs.iter().any(|r| {
+                priv_set.contains(r.as_str())
+                    || expanded_deps
+                        .get(r)
+                        .is_some_and(|ds| ds.iter().any(|d| priv_set.contains(d.as_str())))
+            })
+        })
         .count();
     if !is_inconsistent
+        && !has_branching
         && !reported_underdetermined
         && !tier1_linear_unique
         && !tier3_lrat_unique
@@ -2561,18 +2991,19 @@ fn analyze_circuit(
     }
 
     // -----------------------------------------------------------------------
-    // Check 3: Missing range / non-negativity check on balance/amount witnesses (W_ZK_MISSING_RANGE_CHECK)
+    // Check 3: Missing range / non-negativity check on private witnesses used in
+    // additive field arithmetic (`+` / `-`) — independent of identifier spelling (`DEEP-SLV-10`).
     // -----------------------------------------------------------------------
     let mut candidate_amount_vars: BTreeSet<String> = BTreeSet::new();
     for w in private_params {
-        if is_amount_like(w) {
+        if expanded_add_sub.contains(w) {
             candidate_amount_vars.insert(w.clone());
         }
     }
-    // Also detect field accesses on private witnesses like `note.value` or `tx.amount`.
-    for v in &expanded_arith {
-        if let Some((base, field)) = v.split_once('.') {
-            if priv_set.contains(base) && is_amount_like(field) {
+    // Also detect field accesses on private witnesses used in `+` / `-` (e.g. `note.value`).
+    for v in &expanded_add_sub {
+        if let Some((base, _)) = v.split_once('.') {
+            if priv_set.contains(base) {
                 candidate_amount_vars.insert(v.clone());
             }
         }
@@ -2589,8 +3020,9 @@ fn analyze_circuit(
                 target: target.to_string(),
                 witness_var: v.clone(),
                 message: format!(
-                    "Private balance/amount witness `{v}` in `{target}` is used in field arithmetic \
-                     without a `<` / `<=` / `range_check` / `in_range` bound (field wrap-around / inflation risk)."
+                    "Private witness `{v}` in `{target}` is used in additive field arithmetic \
+                     without an upper-bound range check (`<` / `<=` / verified `range_check` / `in_range`; \
+                     vacuous `>= 0` does not prevent F_p wrap-around)."
                 ),
                 counterexample: Some(format!(
                     "Field wrap-around witness over F_{prime}: `{v} = {p_minus_1}` (≡ -1 mod {prime}) \
@@ -2776,20 +3208,34 @@ fn is_pure_range_constraint(expr: &Expr) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_circuit_info<'a>(
     stmts: &'a [Spanned<Stmt>],
+    user_fns: &BTreeMap<String, (Vec<String>, &[Spanned<Stmt>])>,
+    prime: &BigInt,
     local_deps: &mut BTreeMap<String, BTreeSet<String>>,
     local_exprs: &mut BTreeMap<String, Expr>,
     constraint_exprs: &mut Vec<&'a Expr>,
     arith_vars: &mut BTreeSet<String>,
+    add_sub_vars: &mut BTreeSet<String>,
     range_checked_vars: &mut BTreeSet<String>,
+    branch_constrained_vars: &mut BTreeSet<String>,
+    has_branching: &mut bool,
+    branch_constraint_groups: &mut Vec<Vec<&'a Expr>>,
 ) {
     for stmt in stmts {
         match &stmt.node {
             Stmt::Assign { pattern, value, .. } => {
                 let mut rhs_refs = BTreeSet::new();
                 collect_expr_refs(&value.node, &mut rhs_refs);
-                collect_arith_and_range(&value.node, arith_vars, range_checked_vars);
+                collect_arith_and_range(
+                    &value.node,
+                    user_fns,
+                    prime,
+                    arith_vars,
+                    add_sub_vars,
+                    range_checked_vars,
+                );
                 if let Pattern::Ident(name) = pattern {
                     local_exprs.insert(name.clone(), value.node.clone());
                 }
@@ -2804,59 +3250,149 @@ fn collect_circuit_info<'a>(
             }
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
                 constraint_exprs.push(&cond.node);
-                collect_arith_and_range(&cond.node, arith_vars, range_checked_vars);
+                collect_arith_and_range(
+                    &cond.node,
+                    user_fns,
+                    prime,
+                    arith_vars,
+                    add_sub_vars,
+                    range_checked_vars,
+                );
             }
             Stmt::Expr(e) => {
                 if is_constraint_expr(&e.node) {
                     constraint_exprs.push(&e.node);
                 }
-                collect_arith_and_range(&e.node, arith_vars, range_checked_vars);
+                collect_arith_and_range(
+                    &e.node,
+                    user_fns,
+                    prime,
+                    arith_vars,
+                    add_sub_vars,
+                    range_checked_vars,
+                );
             }
             Stmt::If {
                 cond,
                 then_branch,
                 else_branch,
             } => {
-                collect_arith_and_range(&cond.node, arith_vars, range_checked_vars);
-                collect_circuit_info(
-                    then_branch,
-                    local_deps,
-                    local_exprs,
-                    constraint_exprs,
+                // Keep mutually exclusive branches separate instead of flattening conjunctively (`AUD-CA-02`).
+                *has_branching = true;
+                collect_arith_and_range(
+                    &cond.node,
+                    user_fns,
+                    prime,
                     arith_vars,
+                    add_sub_vars,
                     range_checked_vars,
                 );
+                let mut cond_refs = BTreeSet::new();
+                collect_expr_refs(&cond.node, &mut cond_refs);
+                branch_constrained_vars.extend(cond_refs);
+
+                let mut then_deps = local_deps.clone();
+                let mut then_exprs = local_exprs.clone();
+                let mut then_constraints = Vec::new();
+                let mut then_bvars = BTreeSet::new();
+                let mut then_groups = Vec::new();
+                let mut then_br = false;
+                collect_circuit_info(
+                    then_branch,
+                    user_fns,
+                    prime,
+                    &mut then_deps,
+                    &mut then_exprs,
+                    &mut then_constraints,
+                    arith_vars,
+                    add_sub_vars,
+                    range_checked_vars,
+                    &mut then_bvars,
+                    &mut then_br,
+                    &mut then_groups,
+                );
+                let mut then_refs = then_bvars;
+                for ce in &then_constraints {
+                    if !is_tautology_constraint(ce, prime) {
+                        collect_expr_refs(ce, &mut then_refs);
+                    }
+                }
+                branch_constraint_groups.push(then_constraints);
+
                 if let Some(eb) = else_branch {
+                    let mut else_deps = local_deps.clone();
+                    let mut else_exprs = local_exprs.clone();
+                    let mut else_constraints = Vec::new();
+                    let mut else_bvars = BTreeSet::new();
+                    let mut else_groups = Vec::new();
+                    let mut else_br = false;
                     collect_circuit_info(
                         eb,
-                        local_deps,
-                        local_exprs,
-                        constraint_exprs,
+                        user_fns,
+                        prime,
+                        &mut else_deps,
+                        &mut else_exprs,
+                        &mut else_constraints,
                         arith_vars,
+                        add_sub_vars,
                         range_checked_vars,
+                        &mut else_bvars,
+                        &mut else_br,
+                        &mut else_groups,
                     );
+                    let mut else_refs = else_bvars;
+                    for ce in &else_constraints {
+                        if !is_tautology_constraint(ce, prime) {
+                            collect_expr_refs(ce, &mut else_refs);
+                        }
+                    }
+                    // Only variables constrained in BOTH branches are guaranteed constrained on all paths.
+                    for v in then_refs.intersection(&else_refs) {
+                        branch_constrained_vars.insert(v.clone());
+                    }
+                    branch_constraint_groups.push(else_constraints);
                 }
             }
             Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
                 collect_circuit_info(
                     body,
+                    user_fns,
+                    prime,
                     local_deps,
                     local_exprs,
                     constraint_exprs,
                     arith_vars,
+                    add_sub_vars,
                     range_checked_vars,
+                    branch_constrained_vars,
+                    has_branching,
+                    branch_constraint_groups,
                 );
             }
             Stmt::Match { arms, .. } => {
+                *has_branching = true;
                 for (_, arm_body) in arms {
+                    let mut arm_deps = local_deps.clone();
+                    let mut arm_exprs = local_exprs.clone();
+                    let mut arm_constraints = Vec::new();
+                    let mut arm_bvars = BTreeSet::new();
+                    let mut arm_groups = Vec::new();
+                    let mut arm_br = false;
                     collect_circuit_info(
                         arm_body,
-                        local_deps,
-                        local_exprs,
-                        constraint_exprs,
+                        user_fns,
+                        prime,
+                        &mut arm_deps,
+                        &mut arm_exprs,
+                        &mut arm_constraints,
                         arith_vars,
+                        add_sub_vars,
                         range_checked_vars,
+                        &mut arm_bvars,
+                        &mut arm_br,
+                        &mut arm_groups,
                     );
+                    branch_constraint_groups.push(arm_constraints);
                 }
             }
             _ => {}
@@ -2904,50 +3440,99 @@ fn split_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
 
 fn collect_arith_and_range(
     expr: &Expr,
+    user_fns: &BTreeMap<String, (Vec<String>, &[Spanned<Stmt>])>,
+    prime: &BigInt,
     arith_vars: &mut BTreeSet<String>,
+    add_sub_vars: &mut BTreeSet<String>,
     range_checked_vars: &mut BTreeSet<String>,
 ) {
     match expr {
         Expr::Binary { op, lhs, rhs } => {
-            if matches!(
-                op,
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
-            ) {
+            if matches!(op, BinOp::Add | BinOp::Sub) {
+                collect_expr_refs(&lhs.node, add_sub_vars);
+                collect_expr_refs(&rhs.node, add_sub_vars);
+                collect_expr_refs(&lhs.node, arith_vars);
+                collect_expr_refs(&rhs.node, arith_vars);
+            } else if matches!(op, BinOp::Mul | BinOp::Div | BinOp::Mod) {
                 collect_expr_refs(&lhs.node, arith_vars);
                 collect_expr_refs(&rhs.node, arith_vars);
             }
-            if matches!(
-                op,
-                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::In
-            ) {
-                collect_expr_refs(&lhs.node, range_checked_vars);
-                collect_expr_refs(&rhs.node, range_checked_vars);
+            // Only record non-vacuous upper-bound range checks (`w < C`, `w <= C`, `w in S`, etc.);
+            // vacuous `w >= 0` / `0 <= w` / `w < p` MUST NOT silence range or multi-root errors (`DEEP-SLV-10`).
+            if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::In)
+                && !is_tautology_constraint(expr, prime)
+            {
+                match op {
+                    BinOp::Lt | BinOp::Le => {
+                        if eval_const_bigint(&lhs.node).is_none() {
+                            collect_expr_refs(&lhs.node, range_checked_vars);
+                        }
+                    }
+                    BinOp::Gt | BinOp::Ge => {
+                        if eval_const_bigint(&rhs.node).is_none() {
+                            collect_expr_refs(&rhs.node, range_checked_vars);
+                        }
+                    }
+                    BinOp::In => {
+                        collect_expr_refs(&lhs.node, range_checked_vars);
+                    }
+                    _ => {}
+                }
             }
-            collect_arith_and_range(&lhs.node, arith_vars, range_checked_vars);
-            collect_arith_and_range(&rhs.node, arith_vars, range_checked_vars);
+            collect_arith_and_range(
+                &lhs.node,
+                user_fns,
+                prime,
+                arith_vars,
+                add_sub_vars,
+                range_checked_vars,
+            );
+            collect_arith_and_range(
+                &rhs.node,
+                user_fns,
+                prime,
+                arith_vars,
+                add_sub_vars,
+                range_checked_vars,
+            );
         }
         Expr::Unary { expr: inner, .. } => {
-            collect_arith_and_range(&inner.node, arith_vars, range_checked_vars);
+            collect_arith_and_range(
+                &inner.node,
+                user_fns,
+                prime,
+                arith_vars,
+                add_sub_vars,
+                range_checked_vars,
+            );
         }
         Expr::Call { callee, args, .. } => {
-            let cname = callee_name(&callee.node).to_ascii_lowercase();
-            let is_range_fn = cname.contains("range")
-                || cname.contains("in_range")
-                || cname.contains("nonneg")
-                || cname.contains("non_neg")
-                || cname.contains("bit_decomp")
-                || cname.contains("to_bits")
-                || cname.contains("check_bound");
+            let cname = callee_name(&callee.node);
+            let is_range_fn = is_trusted_range_call(&cname, user_fns, prime);
             for arg in args {
                 if is_range_fn {
                     collect_expr_refs(&arg.value.node, range_checked_vars);
                 }
-                collect_arith_and_range(&arg.value.node, arith_vars, range_checked_vars);
+                collect_arith_and_range(
+                    &arg.value.node,
+                    user_fns,
+                    prime,
+                    arith_vars,
+                    add_sub_vars,
+                    range_checked_vars,
+                );
             }
         }
         Expr::Tuple(es) | Expr::List(es) | Expr::Set(es) => {
             for e in es {
-                collect_arith_and_range(&e.node, arith_vars, range_checked_vars);
+                collect_arith_and_range(
+                    &e.node,
+                    user_fns,
+                    prime,
+                    arith_vars,
+                    add_sub_vars,
+                    range_checked_vars,
+                );
             }
         }
         Expr::IfExpr {
@@ -2955,28 +3540,33 @@ fn collect_arith_and_range(
             then_expr,
             else_expr,
         } => {
-            collect_arith_and_range(&cond.node, arith_vars, range_checked_vars);
-            collect_arith_and_range(&then_expr.node, arith_vars, range_checked_vars);
-            collect_arith_and_range(&else_expr.node, arith_vars, range_checked_vars);
+            collect_arith_and_range(
+                &cond.node,
+                user_fns,
+                prime,
+                arith_vars,
+                add_sub_vars,
+                range_checked_vars,
+            );
+            collect_arith_and_range(
+                &then_expr.node,
+                user_fns,
+                prime,
+                arith_vars,
+                add_sub_vars,
+                range_checked_vars,
+            );
+            collect_arith_and_range(
+                &else_expr.node,
+                user_fns,
+                prime,
+                arith_vars,
+                add_sub_vars,
+                range_checked_vars,
+            );
         }
         _ => {}
     }
-}
-
-fn is_amount_like(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "amount" | "value" | "balance" | "fee" | "delta"
-    ) {
-        return true;
-    }
-    lower.split(['_', '.']).any(|tok| {
-        matches!(
-            tok,
-            "amount" | "value" | "balance" | "fee" | "delta"
-        )
-    })
 }
 
 fn expand_dependencies(
@@ -3074,16 +3664,26 @@ fn analyze_protocol_for_ros(
         &mut parties,
     );
 
-    // Step 1: Identify Schnorr-like 3-move linear structure:
+    // Step 1: Identify interactive 3-move linear Schnorr-like structure:
     //   - Nonce sampling: `r <-$ Z_q`
     //   - Commitment: `A = g^r` (or `r * G`)
     //   - Linear response: `z = r + c * sk` (or `r - c * sk`, `c * sk + r`)
+    //   - Bidirectional interactive message flow (e.g., P -> V and V -> P), NOT 1-round non-interactive Fiat-Shamir (`DEEP-SLV-11`)
+    //   - Challenge dataflow check: only a domain-separated hash feeding INTO the challenge `c` counts (`DEEP-AUX-10`, `DEEP-SLV-11`)
     let mut sampled_nonces: BTreeSet<String> = BTreeSet::new();
     let mut committed_nonces: BTreeSet<String> = BTreeSet::new();
-    let mut has_linear_response = false;
-    let mut has_session_domain_binding = false;
-    let mut has_interactive_exchange = !send_arrows.is_empty();
-
+    let mut challenge_exprs_from_response: Vec<Expr> = Vec::new();
+    let mut local_exprs: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut has_recv = false;
+    let mut send_pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for (from, to, _) in &send_arrows {
+        if from != to {
+            send_pairs.insert((*from, *to));
+        }
+    }
+    let has_bidirectional_exchange = send_pairs
+        .iter()
+        .any(|&(a, b)| send_pairs.contains(&(b, a)));
 
     for stmt in &all_stmts {
         match &stmt.node {
@@ -3094,8 +3694,15 @@ fn analyze_protocol_for_ros(
                     sampled_nonces.insert(n);
                 }
             }
-            Stmt::Send { .. } | Stmt::Recv { .. } => {
-                has_interactive_exchange = true;
+            Stmt::Recv { .. } => {
+                has_recv = true;
+            }
+            Stmt::Assign {
+                pattern: Pattern::Ident(var),
+                value,
+                ..
+            } => {
+                local_exprs.insert(var.clone(), value.node.clone());
             }
             _ => {}
         }
@@ -3103,39 +3710,43 @@ fn analyze_protocol_for_ros(
 
     for stmt in &all_stmts {
         if let Stmt::Assign { value, .. } = &stmt.node {
-            // Check for commitment `g^r` or `r * G`
             if let Some(nonce) = extract_commitment_nonce(&value.node, &sampled_nonces) {
                 committed_nonces.insert(nonce);
             }
-            // Check for linear response `r + c * sk` or `c * sk + r` or `r - c * sk`
+        }
+    }
+    for stmt in &all_stmts {
+        if let Stmt::Assign { value, .. } = &stmt.node {
             if is_linear_schnorr_response(&value.node, &sampled_nonces, &committed_nonces) {
-                has_linear_response = true;
+                if let Expr::Binary { lhs, rhs, .. } = &value.node {
+                    if let Expr::Binary { op: BinOp::Mul, lhs: ml, rhs: mr } = &rhs.node {
+                        challenge_exprs_from_response.push(ml.node.clone());
+                        challenge_exprs_from_response.push(mr.node.clone());
+                    } else if let Expr::Binary { op: BinOp::Mul, lhs: ml, rhs: mr } = &lhs.node {
+                        challenge_exprs_from_response.push(ml.node.clone());
+                        challenge_exprs_from_response.push(mr.node.clone());
+                    }
+                }
             }
-            // Check for per-session domain-separated hash / Fiat-Shamir / MuSig2 transcript binding
-            if expr_has_session_domain_binding(&value.node) {
-                has_session_domain_binding = true;
-            }
-        }
-        if let Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } = &stmt.node {
-            if expr_has_session_domain_binding(&cond.node) {
-                has_session_domain_binding = true;
-            }
-        }
-    }
-
-    for (_, _, msg) in &send_arrows {
-        if expr_has_session_domain_binding(&msg.node) {
-            has_session_domain_binding = true;
         }
     }
 
+    let has_linear_response = !challenge_exprs_from_response.is_empty();
+    let has_interactive_exchange = has_bidirectional_exchange || has_recv;
     let is_three_move_linear =
         !committed_nonces.is_empty() && has_linear_response && has_interactive_exchange;
     if !is_three_move_linear {
         return None;
     }
 
-    // Step 2: If protected by per-session domain-separated hash / transcript binding, clean.
+    // Check dataflow ONLY from the actual challenge term(s) feeding `z = r + c * sk`,
+    // never unrelated dead assignments like `unused = H("tag", g, pk)` or `dummy = H(sid)`.
+    let has_session_domain_binding = challenge_exprs_from_response.iter().any(|ce| {
+        let inlined = substitute_expr_locals(ce, &local_exprs, 8);
+        expr_has_session_domain_binding(&inlined)
+    });
+
+    // Step 2: If the challenge itself is bound by per-session domain-separated hash / transcript, clean.
     if has_session_domain_binding {
         return None;
     }
