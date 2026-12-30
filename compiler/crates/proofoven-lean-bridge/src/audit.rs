@@ -602,7 +602,20 @@ pub fn extract_declared_axioms(lean_source: &str) -> Vec<String> {
     axioms
 }
 
-fn collect_all_workspace_lean_files(lean_root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_all_workspace_lean_files(
+    lean_root: &Path,
+    dir: &Path,
+    sysroot_canon: &Path,
+    visited_dirs: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
+    let canon_dir = match fs::canonicalize(dir) {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    if canon_dir.starts_with(sysroot_canon) || !visited_dirs.insert(canon_dir) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -611,15 +624,13 @@ fn collect_all_workspace_lean_files(lean_root: &Path, dir: &Path, out: &mut Vec<
     for path in paths {
         if path.is_dir() {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if name == ".lake" || name == "Tests" {
+            // RT2-4-1: NEVER exclude `Tests/` or custom build dirs — only skip `.lake/` and `.git/`
+            // (and anything canonicalizing into Lean's sysroot).
+            if name == ".lake" || name == ".git" {
                 continue;
             }
-            collect_all_workspace_lean_files(lean_root, &path, out);
+            collect_all_workspace_lean_files(lean_root, &path, sysroot_canon, visited_dirs, out);
         } else if path.extension().is_some_and(|ext| ext == "lean") {
-            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if dir == lean_root && fname == "lakefile.lean" {
-                continue;
-            }
             out.push(path);
         }
     }
@@ -722,73 +733,237 @@ fn lean_file_to_module_parts(lean_root: &Path, file: &Path) -> Result<Vec<String
     Ok(parts)
 }
 
-fn collect_built_oleans(
-    lean_root: &Path,
-) -> Result<Vec<(String, Vec<String>, PathBuf)>, String> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
-        paths.sort();
-        for path in paths {
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|ext| ext == "olean") {
-                out.push(path);
-            }
-        }
-    }
-
-    let build_lib = lean_root.join(".lake/build/lib");
-    let mut olean_files = Vec::new();
-    walk(&build_lib, &mut olean_files);
-
-    let has_project_lean_dir = lean_root.join("lean").is_dir();
-    let mut modules = Vec::with_capacity(olean_files.len());
-    for olean_path in olean_files {
-        let rel = olean_path.strip_prefix(&build_lib).map_err(|e| {
-            format!(
-                "failed to compute relative `.olean` path for {}: {e}",
-                olean_path.display()
-            )
-        })?;
-        let no_ext = rel.with_extension("");
-        let mut parts = Vec::new();
-        for comp in no_ext.components() {
-            let s = comp
-                .as_os_str()
-                .to_str()
-                .ok_or_else(|| format!("non-UTF8 path component in {}", olean_path.display()))?;
-            parts.push(s.to_string());
-        }
-        // Lake >= 4.17 places `.olean`s under `.lake/build/lib/lean/<Mod>.olean`, whereas
-        // Lake 4.16 places them directly under `.lake/build/lib/<Mod>.olean`. Support both.
-        if parts.first().is_some_and(|s| s == "lean") && !has_project_lean_dir && parts.len() > 1 {
-            parts.remove(0);
-        }
-        if parts.is_empty() {
-            continue;
-        }
-        let mod_name = parts.join(".");
-        let mut candidate_lean = lean_root.to_path_buf();
-        for p in &parts {
-            candidate_lean.push(p);
-        }
-        candidate_lean.set_extension("lean");
-        modules.push((mod_name, parts, candidate_lean));
-    }
-    Ok(modules)
+#[derive(Debug, Clone)]
+struct DiscoveredOlean {
+    mod_name: String,
+    parts: Vec<String>,
+    candidate_lean: PathBuf,
 }
 
-fn olean_exists_for_module(lean_root: &Path, parts: &[String]) -> bool {
+#[derive(Debug)]
+struct OleanInventory {
+    on_path_modules: Vec<DiscoveredOlean>,
+    extra_workspace_oleans: Vec<PathBuf>,
+}
+
+/// Query Lean's canonical sysroot prefix via `lake env lean --print-prefix` inside `lean_root`.
+fn query_lean_sysroot(lean_root: &Path) -> Result<PathBuf, String> {
+    let lake_bin = find_lake()?;
+    let path_env = path_with_lake_dir(&lake_bin);
+    let output = Command::new(&lake_bin)
+        .args(["env", "lean", "--print-prefix"])
+        .current_dir(lean_root)
+        .env("PATH", path_env)
+        .output()
+        .map_err(|e| {
+            format!("E_LEAN_AXIOM_AUDIT_FAIL: failed to spawn `lake env lean --print-prefix`: {e}")
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "E_LEAN_AXIOM_AUDIT_FAIL: `lake env lean --print-prefix` failed in {}:\n{stdout}\n{stderr}",
+            lean_root.display()
+        ));
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if raw.is_empty() {
+        return Err(
+            "E_LEAN_AXIOM_AUDIT_FAIL: `lake env lean --print-prefix` returned empty sysroot"
+                .to_string(),
+        );
+    }
+    let p = PathBuf::from(raw);
+    Ok(fs::canonicalize(&p).unwrap_or(p))
+}
+
+/// Query Lake's live `LEAN_PATH` via `lake env printenv LEAN_PATH` inside `lean_root`, resolving
+/// relative entries against `lean_root`, canonicalizing, deduplicating, and excluding sysroot dirs.
+fn query_lake_lean_path(lean_root: &Path, sysroot_canon: &Path) -> Result<Vec<PathBuf>, String> {
+    let lake_bin = find_lake()?;
+    let path_env = path_with_lake_dir(&lake_bin);
+    let output = Command::new(&lake_bin)
+        .args(["env", "printenv", "LEAN_PATH"])
+        .current_dir(lean_root)
+        .env("PATH", path_env)
+        .output()
+        .map_err(|e| {
+            format!(
+                "E_LEAN_AXIOM_AUDIT_FAIL: failed to spawn `lake env printenv LEAN_PATH`: {e}"
+            )
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "E_LEAN_AXIOM_AUDIT_FAIL: `lake env printenv LEAN_PATH` failed in {}:\n{stdout}\n{stderr}",
+            lean_root.display()
+        ));
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let mut dirs = Vec::new();
+    let mut seen = BTreeSet::new();
+    for entry in std::env::split_paths(&raw) {
+        if entry.as_os_str().is_empty() {
+            continue;
+        }
+        let resolved = if entry.is_absolute() {
+            entry
+        } else {
+            lean_root.join(entry)
+        };
+        if !resolved.is_dir() {
+            continue;
+        }
+        let canon = fs::canonicalize(&resolved).unwrap_or(resolved);
+        if canon.starts_with(sysroot_canon) {
+            continue;
+        }
+        if seen.insert(canon.clone()) {
+            dirs.push(canon);
+        }
+    }
+    Ok(dirs)
+}
+
+fn walk_oleans_skip_git_and_sysroot(
+    dir: &Path,
+    sysroot_canon: &Path,
+    visited_dirs: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
+    let canon_dir = match fs::canonicalize(dir) {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    if canon_dir.starts_with(sysroot_canon) || !visited_dirs.insert(canon_dir) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if name == ".git" {
+                continue;
+            }
+            walk_oleans_skip_git_and_sysroot(&path, sysroot_canon, visited_dirs, out);
+        } else if path.extension().is_some_and(|ext| ext == "olean") {
+            out.push(path);
+        }
+    }
+}
+
+/// RT2-4-1: Collect EVERY compiled `.olean` across:
+///   1. EVERY non-sysroot directory on Lake's live `LEAN_PATH` (handling arbitrary custom
+///      `buildDir` inside OR outside `lean_root`, and both `<dir>/<Mod>.olean` and
+///      `<dir>/lean/<Mod>.olean` layouts).
+///   2. EVERY directory anywhere under `lean_root` (skipping ONLY `.git` and sysroot) so even
+///      unreferenced, shadowed, or out-of-`LEAN_PATH` `.olean`s tucked in `Tests/`, `.lake/`, or
+///      any custom directory are STILL discovered and audited.
+fn collect_built_oleans(
+    lean_root: &Path,
+    lean_path_dirs: &[PathBuf],
+    sysroot_canon: &Path,
+) -> Result<OleanInventory, String> {
+    let has_project_lean_dir = lean_root.join("lean").is_dir();
+    let mut on_path_modules = Vec::new();
+    let mut extra_workspace_oleans = Vec::new();
+    let mut seen_olean_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut seen_mod_names: BTreeSet<String> = BTreeSet::new();
+
+    for search_dir in lean_path_dirs {
+        let mut olean_files = Vec::new();
+        let mut visited_dirs = BTreeSet::new();
+        walk_oleans_skip_git_and_sysroot(
+            search_dir,
+            sysroot_canon,
+            &mut visited_dirs,
+            &mut olean_files,
+        );
+        for olean_path in olean_files {
+            let canon_olean = fs::canonicalize(&olean_path).unwrap_or_else(|_| olean_path.clone());
+            if !seen_olean_paths.insert(canon_olean.clone()) {
+                continue;
+            }
+            let rel = olean_path.strip_prefix(search_dir).map_err(|e| {
+                format!(
+                    "failed to compute relative `.olean` path for {}: {e}",
+                    olean_path.display()
+                )
+            })?;
+            let no_ext = rel.with_extension("");
+            let mut parts = Vec::new();
+            for comp in no_ext.components() {
+                let s = comp
+                    .as_os_str()
+                    .to_str()
+                    .ok_or_else(|| format!("non-UTF8 path component in {}", olean_path.display()))?;
+                parts.push(s.to_string());
+            }
+            // Lake >= 4.17 places `.olean`s under `<buildDir>/lib/lean/<Mod>.olean`, whereas
+            // Lake 4.16 places them directly under `<buildDir>/lib/<Mod>.olean`. Support both.
+            if parts.first().is_some_and(|s| s == "lean") && !has_project_lean_dir && parts.len() > 1
+            {
+                parts.remove(0);
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            let mod_name = parts.join(".");
+            if !seen_mod_names.insert(mod_name.clone()) {
+                // Shadowed duplicate `.olean` on a later `LEAN_PATH` entry: still audit directly!
+                extra_workspace_oleans.push(canon_olean);
+                continue;
+            }
+            let mut candidate_lean = lean_root.to_path_buf();
+            for p in &parts {
+                candidate_lean.push(p);
+            }
+            candidate_lean.set_extension("lean");
+            on_path_modules.push(DiscoveredOlean {
+                mod_name,
+                parts,
+                candidate_lean,
+            });
+        }
+    }
+
+    // Also walk ALL directories under `lean_root` (skipping ONLY `.git` and sysroot) so any
+    // out-of-`LEAN_PATH` `.olean` anywhere under `lean_root` is still audited via `readModuleData`.
+    let mut workspace_oleans = Vec::new();
+    let mut visited_ws_dirs = BTreeSet::new();
+    walk_oleans_skip_git_and_sysroot(
+        lean_root,
+        sysroot_canon,
+        &mut visited_ws_dirs,
+        &mut workspace_oleans,
+    );
+    for olean_path in workspace_oleans {
+        let canon_olean = fs::canonicalize(&olean_path).unwrap_or(olean_path);
+        if seen_olean_paths.insert(canon_olean.clone()) {
+            extra_workspace_oleans.push(canon_olean);
+        }
+    }
+
+    Ok(OleanInventory {
+        on_path_modules,
+        extra_workspace_oleans,
+    })
+}
+
+fn olean_exists_for_module(lean_path_dirs: &[PathBuf], parts: &[String]) -> bool {
     let mut rel = PathBuf::new();
     for p in parts {
         rel.push(p);
     }
     rel.set_extension("olean");
-    lean_root.join(".lake/build/lib").join(&rel).is_file()
-        || lean_root.join(".lake/build/lib/lean").join(&rel).is_file()
+    lean_path_dirs
+        .iter()
+        .any(|dir| dir.join(&rel).is_file() || dir.join("lean").join(&rel).is_file())
 }
 
 fn escape_lean_str(s: &str) -> String {
@@ -864,58 +1039,86 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         ));
     }
 
-    // G11b: Build the authoritative module inventory as the union of:
-    //   1. EVERY `.lean` file in `lean_root` (excluding `.lake/` and unbuilt `Tests/`) —
-    //      each MUST have a compiled `.olean` after `lake build` (fail closed otherwise).
-    //   2. EVERY compiled `.olean` file under `lean_root/.lake/build/lib/**` (including any
-    //      `Tests/*.olean`, `Lake/*.olean`, `Lean/*.olean`, or extra `[[lean_lib]]` target
-    //      configured in `lakefile.toml`). If a compiled `.olean` has a corresponding `.lean`
-    //      file on disk (e.g. a built `Tests/EvilTest.lean`), it is ALSO source-scanned!
-    let mut all_workspace_files = Vec::new();
-    collect_all_workspace_lean_files(lean_root, lean_root, &mut all_workspace_files);
-
-    let built_oleans = collect_built_oleans(lean_root)?;
-    if built_oleans.is_empty() {
+    // G11b + RT2-4-1: Build the authoritative module & source inventory dynamically from Lake's
+    // live `LEAN_PATH` and a full workspace walk (ZERO hardcoded `.lake/build/lib` and ZERO
+    // `Tests/` blindspot!):
+    //   1. Source scan: EVERY `.lean` file under `lean_root` (INCLUDING `Tests/**/*.lean` and
+    //      `lakefile.lean`, skipping ONLY `.lake/`, `.git/`, and sysroot) is scanned for custom
+    //      `axiom`, `sorry`, `admit`, and forbidden escape-hatch keywords.
+    //   2. `.olean` existence check: EVERY `.lean` file outside `Tests/` (and `lakefile.lean`)
+    //      MUST have a compiled `.olean` on Lake's live non-sysroot `LEAN_PATH` after `lake build`.
+    //   3. `.olean` Environment + Kernel Replay audit:
+    //      - EVERY `.olean` on Lake's live non-sysroot `LEAN_PATH` (including custom `buildDir`
+    //        inside `Tests/build`, `custom_out`, or external `../outside_build`!) is loaded via
+    //        `Lean.importModules`, audited, and kernel-replayed via `baseEnv.replay`.
+    //      - EVERY additional out-of-`LEAN_PATH` `.olean` anywhere under `lean_root` (skipping
+    //        ONLY `.git` and sysroot) is ALSO directly audited via `Lean.readModuleData` and
+    //        kernel-replayed!
+    let sysroot_canon = query_lean_sysroot(lean_root)?;
+    let lean_path_dirs = query_lake_lean_path(lean_root, &sysroot_canon)?;
+    let olean_inventory = collect_built_oleans(lean_root, &lean_path_dirs, &sysroot_canon)?;
+    if olean_inventory.on_path_modules.is_empty() {
         return Err(format!(
-            "E_LEAN_AXIOM_AUDIT_FAIL: UnbuiltOrUnimportedModule: no compiled `.olean` files found under {}",
-            lean_root.join(".lake/build/lib").display()
+            "E_LEAN_AXIOM_AUDIT_FAIL: UnbuiltOrUnimportedModule: no compiled `.olean` files found on Lake non-sysroot LEAN_PATH ({:?})",
+            lean_path_dirs
         ));
     }
 
+    let mut all_workspace_files = Vec::new();
+    let mut visited_source_dirs = BTreeSet::new();
+    collect_all_workspace_lean_files(
+        lean_root,
+        lean_root,
+        &sysroot_canon,
+        &mut visited_source_dirs,
+        &mut all_workspace_files,
+    );
+
     let mut requested_modules: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut source_files_to_scan: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut compiled_source_files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut unbuilt_modules: Vec<String> = Vec::new();
 
     for file in &all_workspace_files {
+        source_files_to_scan.insert(file.clone());
         let parts = lean_file_to_module_parts(lean_root, file)?;
+        let is_root_lakefile = parts.len() == 1 && parts[0] == "lakefile";
+        let is_under_tests = parts.first().map(String::as_str) == Some("Tests");
+        if is_root_lakefile || is_under_tests {
+            // Standalone `Tests/*.lean` and `lakefile.lean` are ALWAYS source-scanned above;
+            // if compiled into `.olean`s by Lake, they are discovered below via `olean_inventory`.
+            continue;
+        }
         let mod_name = parts.join(".");
-        if !olean_exists_for_module(lean_root, &parts) {
+        if !olean_exists_for_module(&lean_path_dirs, &parts) {
             unbuilt_modules.push(mod_name.clone());
         }
         requested_modules.insert(mod_name, parts);
-        source_files_to_scan.insert(file.clone());
+        compiled_source_files.insert(file.clone());
     }
 
-    for (mod_name, parts, candidate_lean) in built_oleans {
-        requested_modules.insert(mod_name, parts);
-        if candidate_lean.is_file() {
-            source_files_to_scan.insert(candidate_lean);
+    for disc in olean_inventory.on_path_modules {
+        requested_modules.insert(disc.mod_name, disc.parts);
+        if disc.candidate_lean.is_file() {
+            source_files_to_scan.insert(disc.candidate_lean.clone());
+            compiled_source_files.insert(disc.candidate_lean);
         }
     }
 
-    // W1-P2-16 + RT4-W1-01: Fail closed if ANY workspace `.lean` file (outside `.lake/` and
-    // unbuilt `Tests/`) was not compiled into an `.olean` by `lake build`.
+    // W1-P2-16 + RT4-W1-01 + RT2-4-1: Fail closed if ANY workspace `.lean` file (outside `.lake/`,
+    // `lakefile.lean`, and standalone unbuilt `Tests/`) was not compiled into an `.olean` on
+    // Lake's live `LEAN_PATH` after `lake build`.
     if !unbuilt_modules.is_empty() {
         return Err(format!(
-            "E_LEAN_AXIOM_AUDIT_FAIL: UnbuiltOrUnimportedModule: discovered `.lean` file(s) in lean workspace have no compiled `.olean` after `lake build`: {}",
+            "E_LEAN_AXIOM_AUDIT_FAIL: UnbuiltOrUnimportedModule: discovered `.lean` file(s) in lean workspace have no compiled `.olean` on Lake LEAN_PATH after `lake build`: {}",
             unbuilt_modules.join(", ")
         ));
     }
 
-    // RT3-W1-02 + G11b + G11c: Scan EVERY workspace `.lean` file (plus any built `Tests/*.lean`)
-    // for forbidden escape hatches (`sorry`, `admit`, `axiom`, `unsafe`, `partial`,
-    // `implemented_by`, `extern`, `csimp`, `native_decide`, `skipKernelTC`, `addDecl`,
-    // `addDeclWithoutChecking`, `modifyEnv`) and collect qualified theorem names.
+    // RT3-W1-02 + G11b + G11c + RT2-4-1: Scan EVERY workspace `.lean` file (INCLUDING `Tests/*.lean`
+    // and `lakefile.lean`!) for forbidden escape hatches (`sorry`, `admit`, `axiom`, `unsafe`,
+    // `partial`, `implemented_by`, `extern`, `csimp`, `native_decide`, `skipKernelTC`, `addDecl`,
+    // `addDeclWithoutChecking`, `modifyEnv`) and collect qualified theorem names for compiled modules.
     let mut checked_theorems = Vec::new();
     let mut seen_theorems = BTreeSet::new();
     for file in &source_files_to_scan {
@@ -930,9 +1133,11 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         for kw in extract_forbidden_source_keywords(&src) {
             forbidden_axioms.insert(kw);
         }
-        for thm in extract_qualified_theorems(&src) {
-            if seen_theorems.insert(thm.clone()) {
-                checked_theorems.push(thm);
+        if compiled_source_files.contains(file) {
+            for thm in extract_qualified_theorems(&src) {
+                if seen_theorems.insert(thm.clone()) {
+                    checked_theorems.push(thm);
+                }
             }
         }
     }
@@ -964,6 +1169,12 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
             })
             .collect();
 
+        let extra_olean_entries: Vec<String> = olean_inventory
+            .extra_workspace_oleans
+            .iter()
+            .map(|p| format!("    System.FilePath.mk {}", escape_lean_str(&p.to_string_lossy())))
+            .collect();
+
         let mut snippet = String::new();
         snippet.push_str("import Lean\nopen Lean in\n#eval show IO Unit from do\n");
         snippet.push_str("  initSearchPath (← findSysroot)\n");
@@ -971,6 +1182,9 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         snippet.push_str("    parts.foldl Name.str Name.anonymous\n");
         snippet.push_str("  let requestedMods : Array Name := #[\n");
         snippet.push_str(&mod_entries.join(",\n"));
+        snippet.push_str("\n  ]\n");
+        snippet.push_str("  let extraOleanPaths : Array System.FilePath := #[\n");
+        snippet.push_str(&extra_olean_entries.join(",\n"));
         snippet.push_str("\n  ]\n");
         snippet.push_str(
             r#"  let sysrootReal ← IO.FS.realPath (← findSysroot)
@@ -1168,9 +1382,121 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
   for ax in collectState.axioms do
     if !allowed.contains ax then
       forbiddenFound := s!"{ax}" :: forbiddenFound
+  -- RT2-4-1: Audit any out-of-`LEAN_PATH` or shadowed `.olean` files discovered anywhere under
+  -- `lean_root` directly via `Lean.readModuleData` (BEFORE restricting `searchPathRef` so we can
+  -- also identify any sysroot imports needed for kernel replay).
+  let csimpExtName := Lean.Compiler.CSimp.ext.ext.name
+  let implByExtName := Lean.Compiler.implementedByAttr.ext.name
+  let externExtName := Lean.externAttr.ext.name
+  let mut extraSysImports : NameSet := {}
+  let mut allExtraConsts : Std.HashMap Name ConstantInfo := {}
+  for extraPath in extraOleanPaths do
+    try
+      let (md, _region) ← readModuleData extraPath
+      if md.constNames.size != md.constants.size then
+        forbiddenFound := s!"corrupt_module_data:{extraPath}" :: forbiddenFound
+      for (extName, entries) in md.entries do
+        if !entries.isEmpty then
+          if extName == csimpExtName then
+            forbiddenFound := s!"csimp_decl:extra_olean:{extraPath}" :: forbiddenFound
+          else if extName == implByExtName then
+            forbiddenFound := s!"implemented_by:extra_olean:{extraPath}" :: forbiddenFound
+          else if extName == externExtName then
+            forbiddenFound := s!"extern_decl:extra_olean:{extraPath}" :: forbiddenFound
+      for imp in md.imports do
+        if !projectModSet.contains imp.module then
+          let impIsSys ← do
+            try
+              let op ← findOLean imp.module
+              isUnderSysroot op
+            catch _ => pure false
+          if impIsSys then
+            extraSysImports := extraSysImports.insert imp.module
+      let mut extraMap : Std.HashMap Name ConstantInfo := {}
+      for j in [:md.constNames.size] do
+        if j < md.constants.size then
+          let n := md.constNames[j]!
+          let ci := md.constants[j]!
+          extraMap := extraMap.insert n ci
+          if let some prev := allExtraConsts.get? n then
+            if prev.type != ci.type || prev.value? != ci.value? || prev.levelParams != ci.levelParams then
+              forbiddenFound := s!"divergent_extra_olean:{n}" :: forbiddenFound
+          else
+            allExtraConsts := allExtraConsts.insert n ci
+      let lookupExtra (n : Name) : Option ConstantInfo :=
+        match extraMap.get? n with
+        | some ci => some ci
+        | none => env.find? n
+      let isSafeExtra (n : Name) : Bool :=
+        match lookupExtra n with
+        | some ci => !ci.isUnsafe
+        | none => false
+      let hasSafeParentExtra (name : Name) (cinfo : ConstantInfo) : Bool :=
+        let isUserUnsafeDefn := match cinfo with
+          | .defnInfo _ => extraMap.contains (name ++ `_cstage1) || env.contains (name ++ `_cstage1)
+          | _ => false
+        if isUserUnsafeDefn then false
+        else
+          let base := stripLcnfAux name
+          if base == name then false
+          else if isSafeExtra base then true
+          else
+            match splitAtMarker base with
+            | some (callee, caller) =>
+                let callerBase := stripLcnfAux caller
+                let calleeOk := isSafeExtra (stripLcnfAux callee)
+                let callerOk := isSafeExtra callerBase ||
+                  match callerBase with
+                  | .str p _ => isSafeExtra p
+                  | _ => false
+                calleeOk && callerOk
+            | none =>
+                match base with
+                | .str p _ => isSafeExtra p
+                | _ => false
+      for j in [:md.constNames.size] do
+        if j < md.constants.size then
+          let name := md.constNames[j]!
+          let cinfo := md.constants[j]!
+          if cinfo.getUsedConstantsAsSet.contains ``sorryAx then
+            forbiddenFound := "sorryAx" :: forbiddenFound
+          if let .str parent "_unsafe_rec" := name then
+            let isSafeDef := match lookupExtra parent with
+              | some (.defnInfo v) => v.safety == .safe
+              | _ => false
+            let isDerivedRepr :=
+              if !parent.hasMacroScopes || !parent.toString.startsWith "_private." then false
+              else
+                match lookupExtra parent with
+                | some (.opaqueInfo v) =>
+                    let erased := parent.eraseMacroScopes
+                    let lastIsRepr := match erased with
+                      | .str _ s => s.startsWith "repr"
+                      | _ => false
+                    lastIsRepr && v.type.getForallBody.isConstOf ``Std.Format
+                | _ => false
+            if !isSafeDef && !isDerivedRepr then
+              forbiddenFound := s!"partial_def:{parent}" :: forbiddenFound
+          else if cinfo.isPartial then
+            forbiddenFound := s!"partial_def:{name}" :: forbiddenFound
+          if cinfo.isUnsafe then
+            if !hasSafeParentExtra name cinfo then
+              match cinfo with
+              | .axiomInfo _ =>
+                  forbiddenFound := s!"custom_axiom:{name}" :: forbiddenFound
+              | _ =>
+                  forbiddenFound := s!"unsafe_decl:{name}" :: forbiddenFound
+          else
+            match cinfo with
+            | .axiomInfo _ =>
+                forbiddenFound := s!"custom_axiom:{name}" :: forbiddenFound
+            | _ => pure ()
+    catch e =>
+      let msg := (toString e).replace "\n" " "
+      forbiddenFound := s!"corrupt_extra_olean:{extraPath}:{msg}" :: forbiddenFound
   -- G11a: Full Lean 4 Kernel `.olean` Replay (`lean4checker`-grade verification).
   -- Restrict `searchPathRef` strictly to sysroot paths before loading `baseEnv` so shadowed
-  -- core `.olean`s in `.lake/build/lib` can never contaminate the trusted base environment.
+  -- core `.olean`s in any project build directory can never contaminate the trusted base environment.
   let origSearchPath ← searchPathRef.get
   let mut sysOnlySearchPath : SearchPath := []
   for p in origSearchPath do
@@ -1186,8 +1512,27 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
     for (name, _) in newConstants.toList do
       if baseEnv.contains name then
         forbiddenFound := s!"core_constant_shadow:{name}" :: forbiddenFound
-    let _replayedEnv ← baseEnv.replay newConstants
+    let replayedEnv ← baseEnv.replay newConstants
     replayedCount := newConstants.size
+    if !allExtraConsts.isEmpty then
+      let mut extraReplayConsts : Std.HashMap Name ConstantInfo := {}
+      for (name, cinfo) in allExtraConsts.toList do
+        if let some existing := replayedEnv.find? name then
+          if existing.type != cinfo.type || existing.value? != cinfo.value? || existing.levelParams != cinfo.levelParams then
+            forbiddenFound := s!"divergent_extra_olean:{name}" :: forbiddenFound
+        else
+          extraReplayConsts := extraReplayConsts.insert name cinfo
+      if !extraReplayConsts.isEmpty then
+        let mut combinedSys := baseImportSet
+        for m in extraSysImports.toList do
+          combinedSys := combinedSys.insert m
+        let extraBaseEnv ←
+          if combinedSys.size == baseImportSet.size then
+            pure replayedEnv
+          else
+            let eb ← importModules (combinedSys.toArray.map (fun m => { module := m })) {}
+            eb.replay newConstants
+        let _ ← extraBaseEnv.replay extraReplayConsts
   catch e =>
     let msg := (toString e).replace "\n" " "
     forbiddenFound := s!"kernel_replay_failed:{msg}" :: forbiddenFound
