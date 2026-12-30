@@ -7,11 +7,13 @@ use crate::render::{make_table, render_card, RenderConfig};
 use crate::sarif::build_sarif;
 use comfy_table::{Cell, Color};
 use proofoven_estimators::braille::render_braille_curve;
-use proofoven_estimators::lwe::synthesize_mlwe_params;
+use proofoven_estimators::lwe::synthesize_mlwe_params_checked;
 use proofoven_estimators::{
-    estimate_by_name, security_curve_for_family, AttackEstimate, ParamRecommendation,
+    estimate_by_name, security_curve_for_family_with_metric, AttackEstimate, ParamRecommendation,
     SchemeEstimate, SecurityMetric as EstMetric,
 };
+use proofoven_ir::assumptions::lookup_stdlib_primitive_name;
+use proofoven_ir::primitives::{all_primitives, PrimitiveKind};
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
 use proofoven_latex::{render_plot_pgfplots, render_plot_svg, PlotSeries, PlotSpec};
 use proofoven_prover::{
@@ -72,9 +74,7 @@ pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -
         SecurityRegime::StatisticalIT => "Statistical-IT",
         SecurityRegime::Computational => "Computational",
     };
-    let meets_overall = est.regime == SecurityRegime::PerfectIT
-        || (est.overall_provable_bits > 0.0
-            && est.overall_provable_bits + 1e-6 >= est.target_bits);
+    let meets_overall = est.meets_target;
     let status_badge = target_status_text(meets_overall, &est.conditional_on, cfg);
 
     let has_unverified_component = est
@@ -181,7 +181,11 @@ fn estimate_classical_fallback(
     let est_metric = to_est_metric(metric);
 
     if let Some(bits_str) = norm.strip_prefix("rsa-")
+        && !bits_str.is_empty()
+        && bits_str.chars().all(|c| c.is_ascii_digit())
         && let Ok(mod_bits) = bits_str.parse::<f64>()
+        && mod_bits.is_finite()
+        && mod_bits >= 1.0
     {
         let (classical, q_bits) = estimate_gnfs(mod_bits);
         let eff = if quantum { q_bits } else { classical };
@@ -249,12 +253,41 @@ fn estimate_classical_fallback(
         });
     }
 
-    if norm.starts_with("aes")
-        || norm.starts_with("sha")
-        || norm.starts_with("chacha")
-        || norm.starts_with("ascon")
-        || norm.starts_with("present")
-    {
+    let is_symmetric_primitive = lookup_stdlib_primitive_name(&norm)
+        .and_then(|canon| all_primitives().iter().find(|p| p.name == canon))
+        .is_some_and(|p| {
+            matches!(
+                p.kind,
+                PrimitiveKind::Aead
+                    | PrimitiveKind::BlockCipher
+                    | PrimitiveKind::StreamCipher
+                    | PrimitiveKind::SymEncMode
+                    | PrimitiveKind::Hash
+                    | PrimitiveKind::Mac
+                    | PrimitiveKind::Kdf
+                    | PrimitiveKind::PuncturedPrf
+            )
+        });
+    let is_explicit_symmetric_alias = matches!(
+        norm.as_str(),
+        "aes-128"
+            | "aes128"
+            | "aes-192"
+            | "aes192"
+            | "aes-256"
+            | "aes256"
+            | "chacha20"
+            | "chacha20-poly1305"
+            | "sha-256"
+            | "sha256"
+            | "sha-512"
+            | "sha512"
+            | "sha3-256"
+            | "sha3-512"
+            | "blake3"
+            | "ascon"
+    );
+    if is_symmetric_primitive || is_explicit_symmetric_alias {
         let (classical, q_bits, label) = estimate_symmetric(&norm, None);
         let eff = if quantum { q_bits } else { classical };
         return Some(SchemeEstimate {
@@ -323,11 +356,16 @@ fn family_x_label(family_key: &str) -> &'static str {
 
 /// Security curve for the family actually reported by an estimate component.
 ///
-/// PQC families delegate to `proofoven-estimators::security_curve_for_family`; classical
-/// families use the same resolved-assumption family ids (`ddh`/`group`, `rsa`, `prf`/
+/// PQC families delegate to `proofoven-estimators::security_curve_for_family_with_metric`;
+/// classical families use the same resolved-assumption family ids (`ddh`/`group`, `rsa`, `prf`/
 /// symmetric) that the prover/estimator report in `AssumptionBitSecurity.family_id`.
-fn security_curve_for_plot_family(family: &str, quantum: bool) -> Vec<(f64, f64)> {
-    let direct = security_curve_for_family(family, quantum);
+fn security_curve_for_plot_family(
+    family: &str,
+    metric: SecurityMetric,
+    quantum: bool,
+) -> Vec<(f64, f64)> {
+    let est_metric = to_est_metric(metric);
+    let direct = security_curve_for_family_with_metric(family, est_metric, quantum);
     if !direct.is_empty() {
         return direct;
     }
@@ -348,7 +386,7 @@ fn security_curve_for_plot_family(family: &str, quantum: bool) -> Vec<(f64, f64)
         || compact.contains("ml-kem")
         || compact.contains("lattice")
     {
-        return security_curve_for_family("mlwe", quantum);
+        return security_curve_for_family_with_metric("mlwe", est_metric, quantum);
     }
     if compact == "ml-dsa"
         || compact == "dilithium"
@@ -357,7 +395,7 @@ fn security_curve_for_plot_family(family: &str, quantum: bool) -> Vec<(f64, f64)
         || compact.contains("ml-dsa")
         || compact.contains("sis")
     {
-        return security_curve_for_family("ml-dsa", quantum);
+        return security_curve_for_family_with_metric("ml-dsa", est_metric, quantum);
     }
     if compact == "hash"
         || compact == "crhf"
@@ -367,7 +405,7 @@ fn security_curve_for_plot_family(family: &str, quantum: bool) -> Vec<(f64, f64)
         || compact.contains("slh-dsa")
         || compact.contains("sphincs")
     {
-        return security_curve_for_family("slh-dsa", quantum);
+        return security_curve_for_family_with_metric("slh-dsa", est_metric, quantum);
     }
     if compact == "sd"
         || compact == "mceliece"
@@ -375,13 +413,13 @@ fn security_curve_for_plot_family(family: &str, quantum: bool) -> Vec<(f64, f64)
         || compact == "isd"
         || compact.contains("mceliece")
     {
-        return security_curve_for_family("sd", quantum);
+        return security_curve_for_family_with_metric("sd", est_metric, quantum);
     }
     if compact == "mq" || compact == "multivariate" || compact.contains("multivariate") {
-        return security_curve_for_family("mq", quantum);
+        return security_curve_for_family_with_metric("mq", est_metric, quantum);
     }
     if compact == "lpn" {
-        return security_curve_for_family("lpn", quantum);
+        return security_curve_for_family_with_metric("lpn", est_metric, quantum);
     }
     if compact.contains("ddh")
         || compact.contains("cdh")
@@ -501,18 +539,19 @@ fn build_plot_bundle(
     family: &str,
     scheme_hint: Option<&str>,
     target_bits: f64,
+    metric: SecurityMetric,
     quantum: bool,
     allow_mlwe_fallback: bool,
 ) -> Option<(String, Vec<(f64, f64)>, PlotSpec)> {
     let mut key = family.to_string();
-    let mut classical_pts = security_curve_for_plot_family(family, false);
-    let mut quantum_pts = security_curve_for_plot_family(family, true);
+    let mut classical_pts = security_curve_for_plot_family(family, metric, false);
+    let mut quantum_pts = security_curve_for_plot_family(family, metric, true);
 
     if classical_pts.is_empty()
         && let Some(sh) = scheme_hint
     {
-        classical_pts = security_curve_for_plot_family(sh, false);
-        quantum_pts = security_curve_for_plot_family(sh, true);
+        classical_pts = security_curve_for_plot_family(sh, metric, false);
+        quantum_pts = security_curve_for_plot_family(sh, metric, true);
         if !classical_pts.is_empty() {
             key = sh.to_string();
         }
@@ -521,8 +560,9 @@ fn build_plot_bundle(
         if !allow_mlwe_fallback {
             return None;
         }
-        classical_pts = security_curve_for_family("mlwe", false);
-        quantum_pts = security_curve_for_family("mlwe", true);
+        let est_metric = to_est_metric(metric);
+        classical_pts = security_curve_for_family_with_metric("mlwe", est_metric, false);
+        quantum_pts = security_curve_for_family_with_metric("mlwe", est_metric, true);
         key = "MLWE".to_string();
     }
 
@@ -620,19 +660,31 @@ pub fn cmd_estimate_family(
     cfg: &RenderConfig,
 ) -> i32 {
     let (title, primary_pts, spec) =
-        match build_plot_bundle(family, None, target_bits, quantum, false) {
+        match build_plot_bundle(family, None, target_bits, metric, quantum, false) {
             Some(bundle) => bundle,
             None => {
                 emit_io_error(
                     family,
                     &format!(
-                        "unknown family `{family}` (try ml-kem|ml-dsa|slh-dsa|mceliece|sd|mq|lpn|mlwe|lwe)"
+                        "unknown family `{family}` (try ml-kem|ml-dsa|slh-dsa|mceliece|sd|mq|lpn|mlwe|lwe|rsa|ddh|symmetric)"
                     ),
                     cfg,
                 );
                 return 1;
             }
         };
+
+    let param_rec = if synthesize_params {
+        match synthesize_mlwe_params_checked(target_bits, quantum) {
+            Ok(rec) => Some(rec),
+            Err(msg) => {
+                emit_io_error(family, &msg, cfg);
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
 
     let export_notes = match export_plot_files(&spec, plot_opts, cfg) {
         Ok(notes) => notes,
@@ -651,14 +703,8 @@ pub fn cmd_estimate_family(
         None
     };
 
-    let param_rec = if synthesize_params {
-        Some(synthesize_mlwe_params(target_bits, quantum))
-    } else {
-        None
-    };
-
-    let classical_pts = security_curve_for_family(family, false);
-    let quantum_pts = security_curve_for_family(family, true);
+    let classical_pts = security_curve_for_plot_family(family, metric, false);
+    let quantum_pts = security_curve_for_plot_family(family, metric, true);
     let any_meets = primary_pts
         .iter()
         .any(|&(_, bits)| bits > 0.0 && bits + 1e-6 >= target_bits);
@@ -814,19 +860,25 @@ pub fn cmd_estimate_scheme(
     } else {
         est.classical_bits
     };
-    if eff_bits <= 0.0 || eff_bits + 1e-6 < target_bits {
+    if !eff_bits.is_finite() || eff_bits <= 0.0 || eff_bits + 1e-6 < target_bits {
         est.meets_target = false;
     }
 
     let param_rec = if synthesize_params {
-        Some(synthesize_mlwe_params(target_bits, quantum))
+        match synthesize_mlwe_params_checked(target_bits, quantum) {
+            Ok(rec) => Some(rec),
+            Err(msg) => {
+                emit_io_error(scheme, &msg, cfg);
+                return 1;
+            }
+        }
     } else {
         None
     };
 
     let (braille_plot, export_notes) = if plot_opts.wants_plot_data() {
         let (title, pts, spec) =
-            build_plot_bundle(&est.family, Some(scheme), target_bits, quantum, true)
+            build_plot_bundle(&est.family, Some(scheme), target_bits, metric, quantum, true)
                 .expect("mlwe fallback always yields points");
         let notes = match export_plot_files(&spec, plot_opts, cfg) {
             Ok(n) => n,
@@ -1025,7 +1077,13 @@ pub fn cmd_estimate(
     }
     let all_diags = dedup_diagnostics(all_diags);
     let param_rec = if synthesize_params {
-        Some(synthesize_mlwe_params(target_bits, quantum))
+        match synthesize_mlwe_params_checked(target_bits, quantum) {
+            Ok(rec) => Some(rec),
+            Err(msg) => {
+                emit_io_error(&loaded.path, &msg, cfg);
+                return 1;
+            }
+        }
     } else {
         None
     };
@@ -1033,10 +1091,10 @@ pub fn cmd_estimate(
     let (braille_plot, export_notes) = if plot_opts.wants_plot_data() {
         let plot_family = plot_family_for_estimates(&estimates);
         let (title, pts, spec) = match plot_family {
-            Some(key) => build_plot_bundle(&key, None, target_bits, quantum, false)
-                .or_else(|| build_plot_bundle("mlwe", None, target_bits, quantum, true))
+            Some(key) => build_plot_bundle(&key, None, target_bits, metric, quantum, false)
+                .or_else(|| build_plot_bundle("mlwe", None, target_bits, metric, quantum, true))
                 .expect("plot bundle construction"),
-            None => build_plot_bundle("mlwe", None, target_bits, quantum, true)
+            None => build_plot_bundle("mlwe", None, target_bits, metric, quantum, true)
                 .expect("mlwe fallback always yields points"),
         };
         let notes = match export_plot_files(&spec, plot_opts, cfg) {
@@ -1053,10 +1111,7 @@ pub fn cmd_estimate(
         (None, Vec::new())
     };
 
-    let any_weak = estimates.iter().any(|e| {
-        e.regime != SecurityRegime::PerfectIT
-            && (e.overall_provable_bits <= 0.0 || e.overall_provable_bits + 1e-6 < e.target_bits)
-    });
+    let any_weak = estimates.iter().any(|e| !e.meets_target);
     let conditional_on: Vec<String> = {
         let mut out: Vec<String> = Vec::new();
         for e in &estimates {
@@ -1173,10 +1228,7 @@ pub fn cmd_estimate(
             .cloned()
             .collect();
         for est in &estimates {
-            if est.regime != SecurityRegime::PerfectIT
-                && (est.overall_provable_bits <= 0.0
-                    || est.overall_provable_bits + 1e-6 < est.target_bits)
-            {
+            if !est.meets_target {
                 let mut d = DiagnosticEnvelope::error(
                     "E_COMPLEX_BELOW_TARGET",
                     OvenVerdict::BurntWeak,
