@@ -276,7 +276,15 @@ impl ScaledGso {
     /// with exact rational `BigInt` fallback if cancellation exceeds `2048` bits.
     /// Skips zero entries (fast on sparse/diagonal q-ary and HNP bases) and never
     /// collapses linearly independent rows to zero.
-    fn exact_gso_row_fallback(&mut self, i: usize, basis: &[Vec<BigInt>]) {
+    /// Returns `false` if the optional `max_ops` budget or wall-clock `deadline` expired.
+    fn exact_gso_row_fallback(
+        &mut self,
+        i: usize,
+        basis: &[Vec<BigInt>],
+        max_ops: &mut Option<&mut u64>,
+        deadline: Option<std::time::Instant>,
+        tick: &mut u64,
+    ) -> bool {
         let d = self.d;
         let max_bits = basis[0..=i]
             .iter()
@@ -294,6 +302,9 @@ impl ScaledGso {
         for prec in [256u32, 384, 512, 1024, 2048] {
             if prec < start_prec {
                 continue;
+            }
+            if !lll_tick_budget(max_ops, deadline, tick, 1) {
+                return false;
             }
             let shift = prec;
             let reuse = if self.hp_cache_prec == prec {
@@ -323,6 +334,9 @@ impl ScaledGso {
             let denom_shift = BigInt::one() << shift;
 
             for r in reuse..=i {
+                if !lll_tick_budget(max_ops, deadline, tick, 1) {
+                    return false;
+                }
                 let row_max_bits = basis[r].iter().map(|x| x.bits()).max().unwrap_or(0);
                 let orig_bits = 2 * (row_max_bits + (shift as u64));
                 let mut w: Vec<BigInt> = basis[r]
@@ -339,6 +353,9 @@ impl ScaledGso {
                 for pass in 0..max_passes {
                     let mut any_proj = false;
                     for j in 0..r {
+                        if !lll_tick_budget(max_ops, deadline, tick, 1) {
+                            return false;
+                        }
                         if bs_nsq[j].is_zero() {
                             continue;
                         }
@@ -374,6 +391,9 @@ impl ScaledGso {
                         // Strong cancellation on prefix row: run reorthogonalization pass
                         if any_proj {
                             for j in 0..r {
+                                if !lll_tick_budget(max_ops, deadline, tick, 1) {
+                                    return false;
+                                }
                                 if bs_nsq[j].is_zero() {
                                     continue;
                                 }
@@ -449,7 +469,7 @@ impl ScaledGso {
                             self.hp_cache_valid = i + 1;
                             self.hp_cache_vec = bs_vec;
                             self.hp_cache_nsq = bs_nsq;
-                            return;
+                            return true;
                         }
                         resolved = false;
                         break;
@@ -472,11 +492,17 @@ impl ScaledGso {
         let mut bs_norm_sq: Vec<BigInt> = Vec::with_capacity(i + 1);
 
         for r in 0..=i {
+            if !lll_tick_budget(max_ops, deadline, tick, 1) {
+                return false;
+            }
             let row_r = &basis[r];
             let mut cur_num = row_r.clone();
             let mut cur_den = BigInt::one();
 
             for j in 0..r {
+                if !lll_tick_budget(max_ops, deadline, tick, 1) {
+                    return false;
+                }
                 if bs_norm_sq[j].is_zero() {
                     if r == i {
                         self.mu_mant[i][j] = 0.0;
@@ -552,7 +578,7 @@ impl ScaledGso {
                 self.norm_mant[i] = 0.0;
                 self.norm_exp[i] = 0;
                 self.unit_b_star[i].fill(0.0);
-                return;
+                return true;
             }
             let (dm, de) = vec_to_scaled_f64(std::slice::from_ref(den_i));
             let raw_norm = wn / dm[0];
@@ -565,23 +591,53 @@ impl ScaledGso {
             self.norm_mant[i] = m;
             self.norm_exp[i] = w_exp - de + qe;
         }
+        true
     }
 
     /// Update row `i` assuming rows `0..i` are already up to date, falling back
     /// to high-precision / exact `BigInt` Gram-Schmidt if `f64` cancellation drops
     /// the residual norm below `1e-14 * ||b_i||`.
     pub(crate) fn update_row_with_basis(&mut self, i: usize, basis: &[Vec<BigInt>]) {
-        self.update_row_inner(i, basis, true);
+        let mut no_ops: Option<&mut u64> = None;
+        let mut tick = 0u64;
+        let _ = self.update_row_inner(i, basis, true, &mut no_ops, None, &mut tick);
+    }
+
+    fn update_row_with_basis_limited(
+        &mut self,
+        i: usize,
+        basis: &[Vec<BigInt>],
+        max_ops: &mut Option<&mut u64>,
+        deadline: Option<std::time::Instant>,
+        tick: &mut u64,
+    ) -> bool {
+        self.update_row_inner(i, basis, true, max_ops, deadline, tick)
     }
 
     /// Update row `i` for LLL's active row `k`: writes `f64` `mu[i][0..i]` first and
     /// skips the expensive multi-precision fallback only when cancellation already
     /// mathematically forces a Lovász swap (`!is_zero[i-1]` and `||b*_i|| << ||b*_{i-1}||`).
-    fn update_row_for_lll(&mut self, i: usize, basis: &[Vec<BigInt>], delta: f64) {
-        self.update_row_inner(i, basis, delta < 0.30);
+    fn update_row_for_lll_limited(
+        &mut self,
+        i: usize,
+        basis: &[Vec<BigInt>],
+        delta: f64,
+        max_ops: &mut Option<&mut u64>,
+        deadline: Option<std::time::Instant>,
+        tick: &mut u64,
+    ) -> bool {
+        self.update_row_inner(i, basis, delta < 0.30, max_ops, deadline, tick)
     }
 
-    fn update_row_inner(&mut self, i: usize, basis: &[Vec<BigInt>], always_exact: bool) {
+    fn update_row_inner(
+        &mut self,
+        i: usize,
+        basis: &[Vec<BigInt>],
+        always_exact: bool,
+        max_ops: &mut Option<&mut u64>,
+        deadline: Option<std::time::Instant>,
+        tick: &mut u64,
+    ) -> bool {
         let row = &basis[i];
         for j in 0..self.n {
             self.mu_mant[i][j] = 0.0;
@@ -592,7 +648,7 @@ impl ScaledGso {
             self.norm_mant[i] = 0.0;
             self.norm_exp[i] = 0;
             self.unit_b_star[i].fill(0.0);
-            return;
+            return true;
         }
 
         let (mut w, r_i) = vec_to_scaled_f64(row);
@@ -643,10 +699,9 @@ impl ScaledGso {
                 self.norm_mant[i] = 0.0;
                 self.norm_exp[i] = 0;
                 self.unit_b_star[i].fill(0.0);
-                return;
+                return true;
             }
-            self.exact_gso_row_fallback(i, basis);
-            return;
+            return self.exact_gso_row_fallback(i, basis, max_ops, deadline, tick);
         }
 
         for j in 0..i {
@@ -666,6 +721,7 @@ impl ScaledGso {
         let (m, de) = frexp_pos(wn);
         self.norm_mant[i] = m;
         self.norm_exp[i] = r_i + de;
+        true
     }
 
     /// Update row `i` assuming rows `0..i` are already up to date.
@@ -821,6 +877,42 @@ pub fn verify_lovasz(basis: &[Vec<BigInt>], delta: f64) -> bool {
     true
 }
 
+#[inline]
+fn lll_tick_budget(
+    max_ops: &mut Option<&mut u64>,
+    deadline: Option<std::time::Instant>,
+    tick: &mut u64,
+    cost: u64,
+) -> bool {
+    if let Some(ops) = max_ops.as_deref_mut() {
+        if *ops < cost {
+            *ops = 0;
+            return false;
+        }
+        *ops -= cost;
+    }
+    *tick = tick.wrapping_add(1);
+    if deadline.is_some() && (*tick & 63) == 0 && deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+        return false;
+    }
+    true
+}
+
+/// Clean-room LLL lattice basis reduction returning `(B_red, U, budget_hit)` where
+/// `U` is an exact `m x m` unimodular matrix (`U * basis == B_red`, `|det(U)| == 1`),
+/// and `budget_hit` is `true` if `max_swaps`, `max_ops`, or `deadline` was reached
+/// before full convergence.
+pub fn lll_reduce_with_transform_budget_deadline(
+    basis: &[Vec<BigInt>],
+    delta: f64,
+    max_swaps: usize,
+    max_ops: &mut u64,
+    deadline: Option<std::time::Instant>,
+) -> (Vec<Vec<BigInt>>, Vec<Vec<BigInt>>, bool) {
+    let mut ops_opt = Some(max_ops);
+    lll_reduce_inner(basis, delta, max_swaps, &mut ops_opt, deadline)
+}
+
 /// Clean-room LLL lattice basis reduction returning `(B_red, U, budget_hit)` where
 /// `U` is an exact `m x m` unimodular matrix (`U * basis == B_red`, `|det(U)| == 1`),
 /// and `budget_hit` is `true` if `max_swaps` was reached before full convergence.
@@ -828,6 +920,17 @@ pub fn lll_reduce_with_transform_budget(
     basis: &[Vec<BigInt>],
     delta: f64,
     max_swaps: usize,
+) -> (Vec<Vec<BigInt>>, Vec<Vec<BigInt>>, bool) {
+    let mut no_ops: Option<&mut u64> = None;
+    lll_reduce_inner(basis, delta, max_swaps, &mut no_ops, None)
+}
+
+fn lll_reduce_inner(
+    basis: &[Vec<BigInt>],
+    delta: f64,
+    max_swaps: usize,
+    max_ops: &mut Option<&mut u64>,
+    deadline: Option<std::time::Instant>,
 ) -> (Vec<Vec<BigInt>>, Vec<Vec<BigInt>>, bool) {
     let mut b: Vec<Vec<BigInt>> = basis.to_vec();
     let n = b.len();
@@ -844,19 +947,31 @@ pub fn lll_reduce_with_transform_budget(
     if n <= 1 {
         return (b, u, false);
     }
+    if max_ops.as_deref().is_some_and(|ops| *ops == 0)
+        || deadline.is_some_and(|dl| std::time::Instant::now() >= dl)
+    {
+        return (b, u, true);
+    }
 
     let d = b.first().map_or(0, Vec::len);
     let mut gso = ScaledGso::new(n, d);
     let mut valid_gso_upto: usize = 0;
     let mut swaps: usize = 0;
+    let mut tick: u64 = 0;
     let mut k = 1usize;
 
     while k < n {
+        if !lll_tick_budget(max_ops, deadline, &mut tick, 1) {
+            return (b, u, true);
+        }
         while valid_gso_upto <= k {
-            if valid_gso_upto == k {
-                gso.update_row_for_lll(valid_gso_upto, &b, delta);
+            let ok = if valid_gso_upto == k {
+                gso.update_row_for_lll_limited(valid_gso_upto, &b, delta, max_ops, deadline, &mut tick)
             } else {
-                gso.update_row_with_basis(valid_gso_upto, &b);
+                gso.update_row_with_basis_limited(valid_gso_upto, &b, max_ops, deadline, &mut tick)
+            };
+            if !ok {
+                return (b, u, true);
             }
             valid_gso_upto += 1;
         }
@@ -871,6 +986,9 @@ pub fn lll_reduce_with_transform_budget(
             .unwrap_or(0);
         let max_passes = (max_mu_exp / 24).saturating_add(64);
         for _pass in 0..max_passes {
+            if !lll_tick_budget(max_ops, deadline, &mut tick, 1) {
+                return (b, u, true);
+            }
             let mut modified = false;
             let mut need_immediate_gso = false;
 
@@ -885,6 +1003,9 @@ pub fn lll_reduce_with_transform_budget(
                     if mu_k[j].abs() > 0.5 {
                         let q = round_scaled_f64_to_bigint(mu_k[j], 0);
                         if !q.is_zero() {
+                            if !lll_tick_budget(max_ops, deadline, &mut tick, 1) {
+                                return (b, u, true);
+                            }
                             let row_bj = b[j].clone();
                             let row_uj = u[j].clone();
                             sub_scaled_row(&mut b[k], &row_bj, &q);
@@ -920,6 +1041,9 @@ pub fn lll_reduce_with_transform_budget(
                     if gso.mu_abs_gt(k, j, 0.5) {
                         let q = round_scaled_f64_to_bigint(gso.mu_mant[k][j], gso.mu_exp[k][j]);
                         if !q.is_zero() {
+                            if !lll_tick_budget(max_ops, deadline, &mut tick, 1) {
+                                return (b, u, true);
+                            }
                             let row_bj = b[j].clone();
                             let row_uj = u[j].clone();
                             sub_scaled_row(&mut b[k], &row_bj, &q);
@@ -935,7 +1059,9 @@ pub fn lll_reduce_with_transform_budget(
                 break;
             }
             gso.invalidate_from(k);
-            gso.update_row_for_lll(k, &b, delta);
+            if !gso.update_row_for_lll_limited(k, &b, delta, max_ops, deadline, &mut tick) {
+                return (b, u, true);
+            }
             valid_gso_upto = k + 1;
 
             if !need_immediate_gso

@@ -16,12 +16,13 @@ use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, Severity};
 use proofoven_lattice::{
-    babai_cvp, bellcore_fault_factor, bkz_reduce, boneh_durfee_factor, bsgs_mod_p,
-    coppersmith_factor_roots, coppersmith_small_root, cfrac_factor, ecm_factor, factor_from_crt_exponent,
-    factor_from_private_exponent, franklin_reiter_related, hastad_crt_root_check, lll_reduce,
-    pollard_pm1_factor, pollard_rho_factor, pollard_rho_mod_p, q_ary_image, roca_fingerprint,
-    solve_hnp_lattice_with_block, squfof_factor, wiener_continued_fraction_check, williams_pp1_factor,
-    HnpSample, RelatedMessageResult,
+    babai_cvp, bellcore_fault_factor, bkz_reduce, boneh_durfee_factor_with_deadline, bsgs_mod_p,
+    coppersmith_factor_roots, coppersmith_small_root, coppersmith_small_root_with_budget,
+    cfrac_factor, ecm_factor, factor_from_crt_exponent, factor_from_private_exponent,
+    franklin_reiter_related, hastad_crt_root_check, lll_reduce, pollard_pm1_factor,
+    pollard_rho_factor, pollard_rho_mod_p, q_ary_image, roca_fingerprint,
+    solve_hnp_lattice_with_block, squfof_factor, wiener_continued_fraction_check,
+    williams_pp1_factor, HnpSample, RelatedMessageResult,
 };
 use proofoven_syntax::Span;
 use serde::{Deserialize, Serialize};
@@ -1022,41 +1023,87 @@ fn verify_ecdsa_hnp_candidate(
     true
 }
 
+#[inline]
+fn is_well_formed_ecdsa_sample(s: &EcdsaSample, q: &BigInt) -> bool {
+    s.r > BigInt::zero() && s.r < *q && s.s > BigInt::zero() && s.s < *q
+}
+
 /// Independent verifier for ECDSA nonce-reuse key recovery (supporting both
 /// same-nonce `k_b = k_a` and BIP-62/RFC-6979 low-S negated `k_b = q - k_a`).
-/// On known curves (`P256`, `P384`, `secp256k1`) verifies `r == (k*G).x mod q`
-/// even when `public_key` is omitted, preventing tautological false positives
-/// on low-S or Schnorr inputs.
-fn verify_ecdsa_nonce_reuse_candidate(target: &EcdsaHnpTarget, d: &BigInt) -> Option<bool> {
+/// Requires the candidate pair `(cand_i, cand_j)` itself to be well-formed and
+/// verified, while skipping unrelated malformed samples (`r` or `s` outside `(0, q)`
+/// or non-invertible `s`). On known curves (`P256`, `P384`, `secp256k1`) verifies
+/// `r == (k*G).x mod q` even when `public_key` is omitted.
+fn verify_ecdsa_nonce_reuse_candidate(
+    target: &EcdsaHnpTarget,
+    cand_i: usize,
+    cand_j: usize,
+    d: &BigInt,
+) -> Option<bool> {
     let q = &target.curve_order_q;
     if d <= &BigInt::zero() || d >= q {
         return None;
     }
+    let ca = target.samples.get(cand_i)?;
+    let cb = target.samples.get(cand_j)?;
+    if ca.r != cb.r
+        || !is_well_formed_ecdsa_sample(ca, q)
+        || !is_well_formed_ecdsa_sample(cb, q)
+    {
+        return None;
+    }
     let known_curve = known_ecdsa_curve_for_order(q);
+    let mut matched_cand = false;
     let mut curve_verified = false;
     for i in 0..target.samples.len() {
         let a = &target.samples[i];
-        let sa_inv = mod_inv(&a.s, q)?;
+        if !is_well_formed_ecdsa_sample(a, q) {
+            continue;
+        }
+        let Some(sa_inv) = mod_inv(&a.s, q) else {
+            continue;
+        };
         let ka = mod_norm(&(&sa_inv * (&a.z + &a.r * d)), q);
         if ka.is_zero() {
-            return None;
+            if i == cand_i || i == cand_j {
+                return None;
+            }
+            continue;
         }
         let neg_ka = mod_norm(&(-&ka), q);
-        for b in target.samples.iter().skip(i + 1) {
-            if a.r == b.r {
-                let sb_inv = mod_inv(&b.s, q)?;
-                let kb = mod_norm(&(&sb_inv * (&b.z + &b.r * d)), q);
-                if kb != ka && kb != neg_ka {
+        for (j, b) in target.samples.iter().enumerate().skip(i + 1) {
+            if a.r != b.r {
+                continue;
+            }
+            if !is_well_formed_ecdsa_sample(b, q) {
+                if (i == cand_i && j == cand_j) || (i == cand_j && j == cand_i) {
                     return None;
                 }
-                if let Some(curve) = known_curve {
-                    if !ecdsa_r_matches_nonce(curve, q, &ka, &a.r) {
-                        return None;
-                    }
-                    curve_verified = true;
+                continue;
+            }
+            let Some(sb_inv) = mod_inv(&b.s, q) else {
+                if (i == cand_i && j == cand_j) || (i == cand_j && j == cand_i) {
+                    return None;
                 }
+                continue;
+            };
+            let kb = mod_norm(&(&sb_inv * (&b.z + &b.r * d)), q);
+            if kb != ka && kb != neg_ka {
+                return None;
+            }
+            if let Some(curve) = known_curve {
+                if !ecdsa_r_matches_nonce(curve, q, &ka, &a.r) {
+                    return None;
+                }
+                curve_verified = true;
+            }
+            if (i == cand_i && j == cand_j) || (i == cand_j && j == cand_i) {
+                matched_cand = true;
             }
         }
+    }
+    if !matched_cand {
+        return None;
     }
     if let Some(pk) = &target.public_key {
         if !ecdsa_point_matches_pk(pk, d) {
@@ -1067,9 +1114,10 @@ fn verify_ecdsa_nonce_reuse_candidate(target: &EcdsaHnpTarget, d: &BigInt) -> Op
     Some(curve_verified)
 }
 
-/// Verified Schnorr nonce-reuse check (`s = k + z*d mod q` or `s = k - z*d mod q`).
-/// Only accepts candidates independently confirmed by `public_key` (`d*G == pk`)
-/// or a known curve nonce x-coordinate (`(k*G).x mod q == r`).
+/// Verified Schnorr nonce-reuse check (`s = ±k + z*d mod q` or `s = ±k - z*d mod q`,
+/// covering BIP-340 even-Y nonce negation). Only accepts candidates independently
+/// confirmed by `public_key` (`d*G == pk`) or a known curve nonce x-coordinate
+/// (`(k*G).x mod q == r`).
 fn verify_schnorr_nonce_reuse_candidate(
     target: &EcdsaHnpTarget,
     d: &BigInt,
@@ -1087,38 +1135,46 @@ fn verify_schnorr_nonce_reuse_candidate(
         }
         verified_by_group = true;
     }
+    let mut matched_pair = false;
     for i in 0..target.samples.len() {
         let a = &target.samples[i];
+        if a.r <= BigInt::zero() || a.r >= *q {
+            continue;
+        }
         let ka = if negate_challenge {
             mod_norm(&(&a.s + &a.z * d), q)
         } else {
             mod_norm(&(&a.s - &a.z * d), q)
         };
-        if ka.is_zero() {
-            return false;
-        }
+        let neg_ka = mod_norm(&(-&ka), q);
         for b in target.samples.iter().skip(i + 1) {
-            if a.r == b.r {
-                let kb = if negate_challenge {
-                    mod_norm(&(&b.s + &b.z * d), q)
-                } else {
-                    mod_norm(&(&b.s - &b.z * d), q)
-                };
-                if kb != ka {
+            if a.r != b.r {
+                continue;
+            }
+            if ka.is_zero() {
+                return false;
+            }
+            let kb = if negate_challenge {
+                mod_norm(&(&b.s + &b.z * d), q)
+            } else {
+                mod_norm(&(&b.s - &b.z * d), q)
+            };
+            if kb != ka && kb != neg_ka {
+                return false;
+            }
+            if target.public_key.is_none()
+                && let Some(curve) = known_curve
+            {
+                // (-k*G).x == (k*G).x, so this check holds for both +k and -k.
+                if !ecdsa_r_matches_nonce(curve, q, &ka, &a.r) {
                     return false;
                 }
-                if target.public_key.is_none()
-                    && let Some(curve) = known_curve
-                {
-                    if !ecdsa_r_matches_nonce(curve, q, &ka, &a.r) {
-                        return false;
-                    }
-                    verified_by_group = true;
-                }
+                verified_by_group = true;
             }
+            matched_pair = true;
         }
     }
-    verified_by_group
+    matched_pair && verified_by_group
 }
 
 // ---------------------------------------------------------------------------
@@ -1564,6 +1620,15 @@ fn rsa_crt_checks(
         if t.d.is_some() {
             crt_scope.push("e*d mod lcm(p_i-1)");
         }
+        if t.dp.is_some() {
+            crt_scope.push("dp checks");
+        }
+        if t.dq.is_some() {
+            crt_scope.push("dq checks");
+        }
+        if t.qinv.is_some() {
+            crt_scope.push("qinv checks");
+        }
         crt_scope.push("decryption probes");
         searched.push(format!(
             "RSA multi-prime CRT consistency ({} primes: {})",
@@ -1576,12 +1641,19 @@ fn rsa_crt_checks(
             issues.push("multi-prime factor list requires at least 2 primes".to_string());
         }
         let mut product = BigInt::one();
+        let mut first_two_prime = true;
         for (idx, p) in t.primes.iter().enumerate() {
             product *= p;
             if p <= &BigInt::one() {
                 issues.push(format!("prime[{idx}] <= 1"));
+                if idx < 2 {
+                    first_two_prime = false;
+                }
             } else if !is_probable_prime(p) {
                 issues.push(format!("prime[{idx}] failed deterministic Miller-Rabin probable-prime check"));
+                if idx < 2 {
+                    first_two_prime = false;
+                }
             }
             for prev in &t.primes[..idx] {
                 if prev == p {
@@ -1605,6 +1677,109 @@ fn rsa_crt_checks(
                 issues.push("private exponent d <= 0".to_string());
             } else if !((&t.e * d - BigInt::one()) % &lcm).is_zero() {
                 issues.push("e*d == 1 mod lcm(p_i-1) failed".to_string());
+            }
+        }
+        // Validate supplied PKCS#1 CRT fields (dp, dq, qinv) against primes[0] and primes[1].
+        if k >= 2 && t.primes[0] > BigInt::one() && t.primes[1] > BigInt::one() {
+            let p0 = &t.primes[0];
+            let p1 = &t.primes[1];
+            let p0_1 = p0 - BigInt::one();
+            let p1_1 = p1 - BigInt::one();
+            let expected_qinv = mod_inv(p1, p0);
+            if let Some(qinv) = &t.qinv {
+                match &expected_qinv {
+                    Some(exp) if mod_norm(qinv, p0) == *exp => {}
+                    Some(_) => issues.push("qinv != q^-1 mod p".to_string()),
+                    None => issues.push("q is not invertible mod p".to_string()),
+                }
+            }
+            if let Some(d) = &t.d {
+                if let Some(dp) = &t.dp
+                    && mod_norm(dp, &p0_1) != mod_norm(d, &p0_1)
+                {
+                    issues.push("dp != d mod (p-1)".to_string());
+                }
+                if let Some(dq) = &t.dq
+                    && mod_norm(dq, &p1_1) != mod_norm(d, &p1_1)
+                {
+                    issues.push("dq != d mod (q-1)".to_string());
+                }
+            }
+            if let Some(dp) = &t.dp {
+                if dp.is_negative() {
+                    issues.push("dp < 0".to_string());
+                } else if !issues.iter().any(|s| s.contains("dp != d")) {
+                    for msg in [2u64, 3, 5, 7, 11, 13, 17] {
+                        let m = mod_norm(&BigInt::from(msg), p0);
+                        if m.is_zero() {
+                            continue;
+                        }
+                        let c = m.modpow(&t.e, p0);
+                        if c.modpow(dp, p0) != m {
+                            issues.push(format!(
+                                "dp decryption probe failed modulo p for m={msg}"
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(dq) = &t.dq {
+                if dq.is_negative() {
+                    issues.push("dq < 0".to_string());
+                } else if !issues.iter().any(|s| s.contains("dq != d")) {
+                    for msg in [2u64, 3, 5, 7, 11, 13, 17] {
+                        let m = mod_norm(&BigInt::from(msg), p1);
+                        if m.is_zero() {
+                            continue;
+                        }
+                        let c = m.modpow(&t.e, p1);
+                        if c.modpow(dq, p1) != m {
+                            issues.push(format!(
+                                "dq decryption probe failed modulo q for m={msg}"
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+            if issues.is_empty() && first_two_prime {
+                let dp_eff = t
+                    .dp
+                    .clone()
+                    .or_else(|| t.d.as_ref().map(|d| mod_norm(d, &p0_1)));
+                let dq_eff = t
+                    .dq
+                    .clone()
+                    .or_else(|| t.d.as_ref().map(|d| mod_norm(d, &p1_1)));
+                let qinv_eff = t.qinv.clone().or(expected_qinv);
+                if (t.dp.is_some() || t.dq.is_some() || t.qinv.is_some())
+                    && let (Some(dp), Some(dq), Some(qinv)) = (dp_eff, dq_eff, qinv_eff)
+                {
+                    let n01 = p0 * p1;
+                    let mut probes: Vec<BigInt> =
+                        [2u64, 3, 5, 7, 11, 13, 17].into_iter().map(BigInt::from).collect();
+                    probes.push(std::cmp::min(p0, p1).clone() + BigInt::one());
+                    probes.push((&n01 >> 1usize) + BigInt::from(7u64));
+                    for raw_m in probes {
+                        let m = mod_norm(&raw_m, &n01);
+                        if m.is_zero() || (&m % p0).is_zero() || (&m % p1).is_zero() {
+                            continue;
+                        }
+                        let c = m.modpow(&t.e, &n01);
+                        let m1 = c.modpow(&dp, p0);
+                        let m2 = c.modpow(&dq, p1);
+                        let h = mod_norm(&((&m1 - &m2) * &qinv), p0);
+                        let rec = &m2 + &h * p1;
+                        if mod_norm(&rec, &n01) != m {
+                            issues.push(format!(
+                                "multi-prime CRT Garner recombination failed for probe m=0x{:x}",
+                                m
+                            ));
+                            break;
+                        }
+                    }
+                }
             }
         }
         if issues.is_empty() {
@@ -1637,7 +1812,7 @@ fn rsa_crt_checks(
         );
         material.push_str(&format!(", issues={}", issues.join("; ")));
         let passed_detail = format!(
-            "product of {k} probable primes == n, e*d relation and decryption round-trips verified"
+            "product of {k} probable primes == n, supplied e*d/dp/dq/qinv relations and decryption round-trips verified"
         );
         crt_consistent = issues.is_empty();
         emit_crt_validation_result(
@@ -2484,6 +2659,8 @@ fn rsa_crt_checks(
                 (0.292f64, 3usize, 1usize),
                 (0.292f64, 4usize, 2usize),
             ];
+            let bd_deadline =
+                std::time::Instant::now() + std::time::Duration::from_millis(3500);
             let mut bd_found = None;
             let mut bd_attempted = false;
             let mut bd_high_m_skipped = false;
@@ -2491,6 +2668,14 @@ fn rsa_crt_checks(
                 if m >= 6 && n_bits > 512 {
                     bd_high_m_skipped = true;
                     continue;
+                }
+                if std::time::Instant::now() >= bd_deadline {
+                    budget_skipped = true;
+                    bounds.push(
+                        "RSA Boneh-Durfee small-d lattice stopped: wall-clock deadline reached"
+                            .to_string(),
+                    );
+                    break;
                 }
                 if budget.remaining() < 1000 {
                     budget_skipped = true;
@@ -2501,7 +2686,15 @@ fn rsa_crt_checks(
                 }
                 let mut ops = budget.remaining().min(10_000_000);
                 let before = ops;
-                let found = boneh_durfee_factor(&t.n, &t.e, delta, m, tt, &mut ops);
+                let found = boneh_durfee_factor_with_deadline(
+                    &t.n,
+                    &t.e,
+                    delta,
+                    m,
+                    tt,
+                    &mut ops,
+                    Some(bd_deadline),
+                );
                 budget.used_ops = budget.used_ops.saturating_add(before - ops);
                 if !bd_attempted {
                     searched.push(format!(
@@ -3143,7 +3336,12 @@ fn hastad_pair_plaintext_ok(m: &BigInt, e: u32, pair: &RsaCongruence) -> bool {
 
 /// Linear-padded Håstad broadcast via monic CRT polynomial + univariate Coppersmith.
 /// Each congruence is `(a_i*m + b_i)^e == c_i (mod n_i)` with pairwise-coprime `n_i`.
-fn hastad_linear_padded_root(e: u32, pairs: &[RsaCongruence]) -> Option<BigInt> {
+fn hastad_linear_padded_root(
+    e: u32,
+    pairs: &[RsaCongruence],
+    budget: &mut AttackBudget,
+    bounds: &mut Vec<String>,
+) -> Option<BigInt> {
     if e < 2 || e > 9 || pairs.len() < e as usize {
         return None;
     }
@@ -3201,7 +3399,20 @@ fn hastad_linear_padded_root(e: u32, pairs: &[RsaCongruence]) -> Option<BigInt> 
     let min_n = pairs.iter().map(|p| p.n.clone()).min()?;
     let max_x = &min_n - BigInt::one();
     let mod_bits = modulus.bits() as f64;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
     for m in [2usize, 3, 4, 5] {
+        if std::time::Instant::now() >= deadline {
+            bounds.push(format!(
+                "Håstad linear-padded Coppersmith stopped at m={m}: wall-clock deadline reached"
+            ));
+            break;
+        }
+        if budget.remaining() < 1000 {
+            bounds.push(format!(
+                "Håstad linear-padded Coppersmith stopped at m={m}: budget exhausted"
+            ));
+            break;
+        }
         let t_shifts = (m * degree).min(6);
         let dim = m * degree + t_shifts;
         if dim > 48 {
@@ -3218,7 +3429,18 @@ fn hastad_linear_padded_root(e: u32, pairs: &[RsaCongruence]) -> Option<BigInt> 
         }
         let hg_bound = (BigInt::one() << hg_bits).saturating_sub_floor();
         let x_bound = if hg_bound < max_x { hg_bound } else { max_x.clone() };
-        let roots = coppersmith_small_root(&modulus, &combined, &x_bound, m);
+        let mut ops = budget.remaining().min(500_000);
+        let before = ops;
+        let roots = coppersmith_small_root_with_budget(
+            &modulus,
+            &combined,
+            &x_bound,
+            m,
+            20_000,
+            &mut ops,
+            Some(deadline),
+        );
+        budget.used_ops = budget.used_ops.saturating_add(before - ops);
         for root in roots {
             let cand = mod_norm(&root, &modulus);
             if pairs.iter().all(|p| hastad_pair_plaintext_ok(&cand, e, p)) {
@@ -3389,7 +3611,7 @@ fn audit_rsa_broadcast(t: &RsaBroadcastTarget, budget: &mut AttackBudget) -> Tar
                 let (found, via_linear) = if let Some(m) = exact_found {
                     (Some(m), false)
                 } else {
-                    let linear = hastad_linear_padded_root(e_i, &unique_pairs);
+                    let linear = hastad_linear_padded_root(e_i, &unique_pairs, budget, &mut bounds);
                     let via_linear = linear.is_some();
                     (linear, via_linear)
                 };
@@ -4561,9 +4783,30 @@ fn audit_hnp(
             / 2;
         if budget.charge((pair_count as u64).max(1)) {
             searched.push(
-                "ECDSA/Schnorr nonce reuse (repeated r, incl. low-S k2 = q - k1)".to_string(),
+                "ECDSA/Schnorr nonce reuse (repeated r, incl. low-S k2 = q - k1 and Schnorr ±k)".to_string(),
             );
             let q = &t.curve_order_q;
+            let malformed_ecdsa_count = t
+                .samples
+                .iter()
+                .filter(|s| !is_well_formed_ecdsa_sample(s, q))
+                .count();
+            if malformed_ecdsa_count > 0 {
+                let msg = format!(
+                    "skipped {malformed_ecdsa_count} malformed ECDSA sample(s) (r or s outside (0, q)) during nonce-reuse cross-check"
+                );
+                bounds.push(msg.clone());
+                checks.push(CheckResult::warning(
+                    "ECDSA/Schnorr sample validation",
+                    "W_KEY_EC_INVALID",
+                    &msg,
+                ));
+                diagnostics.push(warning_diagnostic(
+                    "W_KEY_EC_INVALID",
+                    &msg,
+                    &["Ensure every signature sample satisfies 0 < r < q and 0 < s < q".to_string()],
+                ));
+            }
             'reuse: for i in 0..t.samples.len() {
                 for j in (i + 1)..t.samples.len() {
                     let a = &t.samples[i];
@@ -4577,37 +4820,47 @@ fn audit_hnp(
                     // (a) ECDSA same-sign: k = (z1 - z2) / (s1 - s2) mod q
                     // (b) ECDSA low-S negated: k = (z1 - z2) / (s1 + s2) mod q
                     let dz = mod_norm(&(&a.z - &b.z), q);
-                    let sign_variants = [
-                        mod_norm(&(&a.s - &b.s), q),
-                        mod_norm(&(&a.s + &b.s), q),
-                    ];
-                    for ds in sign_variants {
-                        if ds.is_zero() {
-                            continue;
-                        }
-                        if let Some(inv_ds) = mod_inv(&ds, q) {
-                            let k_candidate = mod_norm(&(&dz * inv_ds), q);
-                            let d_candidate = mod_norm(&((&a.s * &k_candidate - &a.z) * &r_inv), q);
-                            if let Some(group_ok) =
-                                verify_ecdsa_nonce_reuse_candidate(t, &d_candidate)
-                            {
-                                // On unknown toy curves without public_key, avoid trying the
-                                // low-S formula blind (only same-sign can be accepted without
-                                // group verification; known curves P256/P384/secp256k1 and
-                                // public_key always verify strictly).
-                                if group_ok || ds == mod_norm(&(&a.s - &b.s), q) {
-                                    reuse_group_verified = group_ok;
-                                    recovered = Some((d_candidate, true));
-                                    break 'reuse;
+                    if is_well_formed_ecdsa_sample(a, q) && is_well_formed_ecdsa_sample(b, q) {
+                        let sign_variants = [
+                            mod_norm(&(&a.s - &b.s), q),
+                            mod_norm(&(&a.s + &b.s), q),
+                        ];
+                        for ds in sign_variants {
+                            if ds.is_zero() {
+                                continue;
+                            }
+                            if let Some(inv_ds) = mod_inv(&ds, q) {
+                                let k_candidate = mod_norm(&(&dz * inv_ds), q);
+                                let d_candidate =
+                                    mod_norm(&((&a.s * &k_candidate - &a.z) * &r_inv), q);
+                                if let Some(group_ok) =
+                                    verify_ecdsa_nonce_reuse_candidate(t, i, j, &d_candidate)
+                                {
+                                    // On unknown toy curves without public_key, avoid trying the
+                                    // low-S formula blind (only same-sign can be accepted without
+                                    // group verification; known curves P256/P384/secp256k1 and
+                                    // public_key always verify strictly).
+                                    if group_ok || ds == mod_norm(&(&a.s - &b.s), q) {
+                                        reuse_group_verified = group_ok;
+                                        recovered = Some((d_candidate, true));
+                                        break 'reuse;
+                                    }
                                 }
                             }
                         }
                     }
-                    // (c) Schnorr nonce reuse: s = k ± z*d mod q (strictly requires
-                    //     public_key or known-curve (k*G).x == r verification).
-                    if !dz.is_zero() {
-                        let ds_schnorr = mod_norm(&(&a.s - &b.s), q);
-                        if let Some(inv_dz) = mod_inv(&dz, q) {
+                    // (c) Schnorr nonce reuse: s = ±k ± z*d mod q (incl. BIP-340 even-Y
+                    //     negated nonce s1 = k + z1*d, s2 = -k + z2*d). Strictly requires
+                    //     public_key or known-curve (k*G).x == r verification.
+                    let schnorr_variants = [
+                        (mod_norm(&(&a.s - &b.s), q), mod_norm(&(&a.z - &b.z), q)),
+                        (mod_norm(&(&a.s + &b.s), q), mod_norm(&(&a.z + &b.z), q)),
+                    ];
+                    for (ds_schnorr, dz_schnorr) in schnorr_variants {
+                        if dz_schnorr.is_zero() {
+                            continue;
+                        }
+                        if let Some(inv_dz) = mod_inv(&dz_schnorr, q) {
                             for negate_challenge in [false, true] {
                                 let d_cand = if negate_challenge {
                                     mod_norm(&(-&ds_schnorr * &inv_dz), q)

@@ -760,6 +760,26 @@ fn hp_round_scaled(v: &BigInt, prec: u32) -> BigInt {
     }
 }
 
+#[inline]
+fn bd_tick_budget(
+    max_ops: &mut u64,
+    deadline: Option<std::time::Instant>,
+    tick: &mut u64,
+    cost: u64,
+) -> bool {
+    if *max_ops < cost {
+        *max_ops = 0;
+        return false;
+    }
+    *max_ops -= cost;
+    *tick = tick.wrapping_add(1);
+    if (*tick & 63) == 0 && deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+        return false;
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
 fn hp_update_gso_row(
     i: usize,
     bf: &[Vec<BigInt>],
@@ -767,9 +787,15 @@ fn hp_update_gso_row(
     b_star: &mut [Vec<BigInt>],
     norm_sq: &mut [BigInt],
     prec: u32,
-) {
+    max_ops: &mut u64,
+    deadline: Option<std::time::Instant>,
+    tick: &mut u64,
+) -> bool {
     b_star[i].clone_from(&bf[i]);
     for j in 0..i {
+        if !bd_tick_budget(max_ops, deadline, tick, 1) {
+            return false;
+        }
         let denom = &norm_sq[j];
         if denom.is_zero() {
             mu[i][j] = BigInt::zero();
@@ -792,9 +818,17 @@ fn hp_update_gso_row(
         }
     }
     norm_sq[i] = hp_fdot(&b_star[i], &b_star[i], prec);
+    true
 }
 
-fn lll_reduce_hp(basis: &[Vec<BigInt>], delta_num: i64, delta_den: i64, prec: u32) -> Vec<Vec<BigInt>> {
+fn lll_reduce_hp(
+    basis: &[Vec<BigInt>],
+    delta_num: i64,
+    delta_den: i64,
+    prec: u32,
+    max_ops: &mut u64,
+    deadline: Option<std::time::Instant>,
+) -> Option<Vec<Vec<BigInt>>> {
     let scale = BigInt::one() << prec;
     let delta_fixed = (BigInt::from(delta_num) * &scale) / BigInt::from(delta_den);
     let eps = BigInt::one() << (prec.saturating_sub(16));
@@ -802,7 +836,10 @@ fn lll_reduce_hp(basis: &[Vec<BigInt>], delta_num: i64, delta_den: i64, prec: u3
     let mut b: Vec<Vec<BigInt>> = basis.to_vec();
     let n = b.len();
     if n <= 1 {
-        return b;
+        return Some(b);
+    }
+    if *max_ops == 0 || deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+        return None;
     }
     let d = b.first().map_or(0, Vec::len);
     let mut bf: Vec<Vec<BigInt>> = b
@@ -814,28 +851,38 @@ fn lll_reduce_hp(basis: &[Vec<BigInt>], delta_num: i64, delta_den: i64, prec: u3
     let mut norm_sq = vec![BigInt::zero(); n];
     let mut valid_gso: usize = 0;
     let mut swaps = 0usize;
-    let max_swaps = 500_000usize;
-
-    let ensure = |upto: usize,
-                  valid: &mut usize,
-                  bf: &[Vec<BigInt>],
-                  mu: &mut [Vec<BigInt>],
-                  b_star: &mut [Vec<BigInt>],
-                  norm_sq: &mut [BigInt]| {
-        while *valid <= upto && *valid < n {
-            hp_update_gso_row(*valid, bf, mu, b_star, norm_sq, prec);
-            *valid += 1;
-        }
-    };
+    let max_swaps = 500_000usize.min((*max_ops as usize).max(1));
+    let mut tick = 0u64;
 
     let mut k = 1usize;
-    while k < n && swaps < max_swaps {
-        ensure(k, &mut valid_gso, &bf, &mut mu, &mut b_star, &mut norm_sq);
+    while k < n {
+        if swaps >= max_swaps || !bd_tick_budget(max_ops, deadline, &mut tick, 1) {
+            return None;
+        }
+        while valid_gso <= k && valid_gso < n {
+            if !hp_update_gso_row(
+                valid_gso,
+                &bf,
+                &mut mu,
+                &mut b_star,
+                &mut norm_sq,
+                prec,
+                max_ops,
+                deadline,
+                &mut tick,
+            ) {
+                return None;
+            }
+            valid_gso += 1;
+        }
 
         for j in (0..k).rev() {
             let q = hp_round_scaled(&mu[k][j], prec);
             if q.is_zero() {
                 continue;
+            }
+            if !bd_tick_budget(max_ops, deadline, &mut tick, 1) {
+                return None;
             }
             let row_j = bf[j].clone();
             let exact_j = b[j].clone();
@@ -876,6 +923,9 @@ fn lll_reduce_hp(basis: &[Vec<BigInt>], delta_num: i64, delta_den: i64, prec: u3
     // Exact final size-reduction pass.
     for i in 1..n {
         for j in (0..i).rev() {
+            if !bd_tick_budget(max_ops, deadline, &mut tick, 1) {
+                return None;
+            }
             let denom = crate::lll::vec_norm_sq(&b[j]);
             if denom.is_zero() {
                 continue;
@@ -897,7 +947,7 @@ fn lll_reduce_hp(basis: &[Vec<BigInt>], delta_num: i64, delta_den: i64, prec: u3
             }
         }
     }
-    b
+    Some(b)
 }
 
 fn round_div_nearest(num: &BigInt, den: &BigInt) -> Option<BigInt> {
@@ -1051,7 +1101,25 @@ pub fn boneh_durfee_factor(
     t: usize,
     max_ops: &mut u64,
 ) -> Option<RsaFactorsWitness> {
+    boneh_durfee_factor_with_deadline(n, e, delta, m, t, max_ops, None)
+}
+
+/// Attempt a Boneh–Durfee attack for `d < N^delta` with both an operation budget
+/// (`max_ops`, strictly accounted inside `lll_reduce_hp`) and an optional wall-clock
+/// `deadline`. Returns independently verified RSA factors, or `None` if exhausted.
+pub fn boneh_durfee_factor_with_deadline(
+    n: &BigInt,
+    e: &BigInt,
+    delta: f64,
+    m: usize,
+    t: usize,
+    max_ops: &mut u64,
+    deadline: Option<std::time::Instant>,
+) -> Option<RsaFactorsWitness> {
     if n <= &BigInt::one() || e <= &BigInt::one() || !delta.is_finite() || delta <= 0.0 || m == 0 {
+        return None;
+    }
+    if *max_ops == 0 || deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
         return None;
     }
     // Tight non-power-of-two bounds:
@@ -1143,7 +1211,7 @@ pub fn boneh_durfee_factor(
     }
 
     let prec = 320u32.max((cols as u32) * 20).min(1280);
-    let reduced = lll_reduce_hp(&basis, 99, 100, prec);
+    let reduced = lll_reduce_hp(&basis, 99, 100, prec, max_ops, deadline)?;
 
     // Sort reduced rows by squared Euclidean norm ascending.
     let mut row_order: Vec<(BigInt, usize)> = reduced
@@ -1250,7 +1318,7 @@ pub fn boneh_durfee_factor(
     let mut pairs_tried = 0usize;
     for i in 0..bpolys.len() {
         for j in (i + 1)..bpolys.len() {
-            if pairs_tried >= 24 {
+            if pairs_tried >= 24 || deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
                 return None;
             }
             pairs_tried += 1;
