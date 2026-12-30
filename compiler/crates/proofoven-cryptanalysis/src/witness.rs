@@ -263,8 +263,17 @@ fn apply_notion_tokens(notion_text: &str, p: &mut ClaimProfile) {
             },
             "indeav" => p.ind_eav = true,
             "indcpa" => p.ind_cpa = true,
-            "indcca" | "indcca1" | "indcca2" => p.ind_cca = true,
-            "prp" => p.prp = true,
+            "indcca" | "indcca1" | "indcca2" | "symindcca" | "symindcca1" | "symindcca2" => {
+                p.ind_cca = true
+            }
+            "prp" => match next {
+                "cca" | "cca1" | "cca2" => {
+                    p.sprp = true;
+                    i += 1;
+                }
+                _ => p.prp = true,
+            },
+            "prpcca" | "prpcca1" | "prpcca2" => p.sprp = true,
             "sprp" => p.sprp = true,
             "prf" => p.prf = true,
             "ow" if next == "cpa" => {
@@ -469,6 +478,7 @@ pub fn witness_refutes_claim(
         && !threat.active
         && !threat.chosen_plaintext
         && !threat.chosen_ciphertext;
+    let cpa_only_threat = threat.chosen_plaintext && !threat.chosen_ciphertext && !threat.active;
 
     let goal = infer_goal(w);
     let goal_matches = match goal {
@@ -504,7 +514,9 @@ pub fn witness_refutes_claim(
     }
 
     match w.access_model {
-        Some(AccessModel::ChosenCiphertext) => has_cca_claim && !passive_only_threat,
+        Some(AccessModel::ChosenCiphertext) => {
+            has_cca_claim && !passive_only_threat && !cpa_only_threat
+        }
         Some(AccessModel::ChosenPlaintext) => {
             if is_purely_passive_or_eav {
                 // Key recovery breaks EAV, and a 1-query distinguisher IS an EAV

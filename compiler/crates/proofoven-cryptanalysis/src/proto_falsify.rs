@@ -5246,6 +5246,197 @@ fn is_bare_scalar_zmod_helper(
     })
 }
 
+fn value_xor_elem(a: &Value, b: &Value) -> Option<Value> {
+    match (a, b) {
+        (Value::Byte(x), Value::Byte(y)) => Some(Value::Byte(x ^ y)),
+        (Value::Int(x), Value::Int(y)) if *x >= 0 && *y >= 0 => Some(Value::Int(x ^ y)),
+        (Value::Byte(x), Value::Int(y)) | (Value::Int(y), Value::Byte(x)) if *y >= 0 => {
+            Some(Value::Int((*x as i128) ^ y))
+        }
+        (Value::Bytes(x), Value::Bytes(y)) if x.len() == y.len() => {
+            Some(Value::Bytes(x.iter().zip(y).map(|(a, b)| a ^ b).collect()))
+        }
+        _ => None,
+    }
+}
+
+fn value_add_in_canon(a: &Value, b: &Value, canon: &CanonType) -> Option<Value> {
+    match (a, b) {
+        (Value::Byte(x), Value::Byte(y)) => Some(Value::Byte(x.wrapping_add(*y))),
+        (Value::Int(x), Value::Int(y)) => match canon {
+            CanonType::Byte | CanonType::Bits(Some(8)) => {
+                Some(Value::Byte((*x as u8).wrapping_add(*y as u8)))
+            }
+            CanonType::Bits(Some(w)) | CanonType::Word(Some(w)) if *w > 0 && *w < 127 => {
+                let mask = (1i128 << w) - 1;
+                Some(Value::Int(x.wrapping_add(*y) & mask))
+            }
+            CanonType::ZMod(ModSpec::Const(q)) | CanonType::Field(ModSpec::Const(q))
+                if *q > 0 && *q <= i128::MAX as u128 =>
+            {
+                let q = *q as i128;
+                Some(Value::Int((*x + *y).rem_euclid(q)))
+            }
+            _ => x.checked_add(*y).map(Value::Int),
+        },
+        _ => None,
+    }
+}
+
+fn compatible_algebraic_domains(a: &CanonType, b: &CanonType) -> bool {
+    a == b
+        || matches!(
+            (a, b),
+            (CanonType::Byte, CanonType::Bits(Some(8)))
+                | (CanonType::Bits(Some(8)), CanonType::Byte)
+        )
+}
+
+/// Detect pure standalone binary algebraic multiplication / bitwise-AND operators
+/// (`gf_mul`, `*`, `&`) using ring/boolean axioms rather than `f(pt, 0) == 0` alone:
+/// 1. Two-sided zero absorption: `f(x, 0) == f(y, 0) == f(0, k1) == f(0, k2) == 0`
+/// 2. Commutativity: `f(x, k1) == f(k1, x)` and `f(y, k2) == f(k2, y)`
+/// 3. Distributivity over XOR (for `GF(2^n)` mul / `&`) or addition (for `*`) on
+///    two distinct non-trivial keys `k1, k2 >= 2`, combined with either multiplicative
+///    identity `1` (`f(a, 1) == a && f(1, a) == a`) or idempotence (`f(a, a) == a`).
+#[allow(clippy::too_many_arguments)]
+fn is_algebraic_mul_operator(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    msg_idx: usize,
+    key_idx: usize,
+    msg_canon: &CanonType,
+    key_canon: &CanonType,
+    total: u128,
+    rng: &mut ProbeRng,
+) -> bool {
+    if cand.params.len() != 2 || !compatible_algebraic_domains(msg_canon, key_canon) {
+        return false;
+    }
+    let Some(zero_m) = key_value_from_index(msg_canon, 0) else {
+        return false;
+    };
+    let Some(zero_k) = key_value_from_index(key_canon, 0) else {
+        return false;
+    };
+    let Some(one_m) = key_value_from_index(msg_canon, 1) else {
+        return false;
+    };
+    let Some(one_k) = key_value_from_index(key_canon, 1) else {
+        return false;
+    };
+    let eq = proofoven_eval::stdlib::values_equal;
+    let eval2 = |session: &mut EvalSession, m: &Value, k: &Value| -> Option<Value> {
+        let args = make_ordered_args(2, msg_idx, Some(key_idx), m.clone(), Some(k.clone()))?;
+        call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS).ok()
+    };
+
+    if total == 2 {
+        return eval2(session, &zero_m, &zero_k).is_some_and(|v| eq(&v, &zero_k))
+            && eval2(session, &zero_m, &one_k).is_some_and(|v| eq(&v, &zero_k))
+            && eval2(session, &one_m, &zero_k).is_some_and(|v| eq(&v, &zero_k))
+            && eval2(session, &one_m, &one_k).is_some_and(|v| eq(&v, &one_k));
+    }
+    if total < 4 {
+        return false;
+    }
+
+    let pick_ge2 = |rng: &mut ProbeRng, avoid: &[u128]| -> u128 {
+        let span = total - 2;
+        for _ in 0..16 {
+            let v = 2 + ((rng.next() as u128) % span);
+            if !avoid.contains(&v) {
+                return v;
+            }
+        }
+        (2..total).find(|v| !avoid.contains(v)).unwrap_or(2)
+    };
+    let x_idx = pick_ge2(rng, &[]);
+    let y_idx = pick_ge2(rng, &[x_idx]);
+    let k1_idx = pick_ge2(rng, &[x_idx, y_idx]);
+    let k2_idx = pick_ge2(rng, &[x_idx, y_idx, k1_idx]);
+    let (Some(x), Some(y), Some(k1), Some(k2)) = (
+        key_value_from_index(msg_canon, x_idx),
+        key_value_from_index(msg_canon, y_idx),
+        key_value_from_index(key_canon, k1_idx),
+        key_value_from_index(key_canon, k2_idx),
+    ) else {
+        return false;
+    };
+    let (Some(x_as_k), Some(y_as_k), Some(k1_as_m), Some(k2_as_m)) = (
+        key_value_from_index(key_canon, x_idx),
+        key_value_from_index(key_canon, y_idx),
+        key_value_from_index(msg_canon, k1_idx),
+        key_value_from_index(msg_canon, k2_idx),
+    ) else {
+        return false;
+    };
+
+    // 1. Two-sided zero absorption.
+    if !eval2(session, &x, &zero_k).is_some_and(|v| eq(&v, &zero_k))
+        || !eval2(session, &y, &zero_k).is_some_and(|v| eq(&v, &zero_k))
+        || !eval2(session, &zero_m, &k1).is_some_and(|v| eq(&v, &zero_k))
+        || !eval2(session, &zero_m, &k2).is_some_and(|v| eq(&v, &zero_k))
+    {
+        return false;
+    }
+
+    // 2. Commutativity on two distinct pairs.
+    let (Some(xk1), Some(k1x), Some(yk2), Some(k2y)) = (
+        eval2(session, &x, &k1),
+        eval2(session, &k1_as_m, &x_as_k),
+        eval2(session, &y, &k2),
+        eval2(session, &k2_as_m, &y_as_k),
+    ) else {
+        return false;
+    };
+    if !eq(&xk1, &k1x) || !eq(&yk2, &k2y) {
+        return false;
+    }
+    let Some(yk1) = eval2(session, &y, &k1) else {
+        return false;
+    };
+    let Some(xk2) = eval2(session, &x, &k2) else {
+        return false;
+    };
+
+    // 3. Distributivity over XOR (GF(2^n) mul, bitwise `&`) or over addition (integer/mod `*`).
+    let xor_dist = value_xor_elem(&x, &y).is_some_and(|xy| {
+        let ok_k1 = eval2(session, &xy, &k1)
+            .zip(value_xor_elem(&xk1, &yk1))
+            .is_some_and(|(lhs, rhs)| eq(&lhs, &rhs));
+        let ok_k2 = eval2(session, &xy, &k2)
+            .zip(value_xor_elem(&xk2, &yk2))
+            .is_some_and(|(lhs, rhs)| eq(&lhs, &rhs));
+        ok_k1 && ok_k2
+    });
+    let add_dist = value_add_in_canon(&x, &y, msg_canon).is_some_and(|xy| {
+        let ok_k1 = eval2(session, &xy, &k1)
+            .zip(value_add_in_canon(&xk1, &yk1, msg_canon))
+            .is_some_and(|(lhs, rhs)| eq(&lhs, &rhs));
+        let ok_k2 = eval2(session, &xy, &k2)
+            .zip(value_add_in_canon(&xk2, &yk2, msg_canon))
+            .is_some_and(|(lhs, rhs)| eq(&lhs, &rhs));
+        ok_k1 && ok_k2
+    });
+    if !xor_dist && !add_dist {
+        return false;
+    }
+
+    // 4. Multiplicative identity `1` (for `gf_mul` / `*`) or idempotence (for `&`).
+    let has_identity = eval2(session, &x, &one_k).is_some_and(|v| eq(&v, &x))
+        && eval2(session, &y, &one_k).is_some_and(|v| eq(&v, &y))
+        && eval2(session, &one_m, &k1).is_some_and(|v| eq(&v, &k1))
+        && eval2(session, &one_m, &k2).is_some_and(|v| eq(&v, &k2));
+    if has_identity {
+        return true;
+    }
+    xor_dist
+        && eval2(session, &x, &x_as_k).is_some_and(|v| eq(&v, &x))
+        && eval2(session, &y, &y_as_k).is_some_and(|v| eq(&v, &y))
+        && eval2(session, &k1_as_m, &k1).is_some_and(|v| eq(&v, &k1))
+}
+
 fn probe_bounded_bruteforce_eval(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
@@ -5378,36 +5569,14 @@ fn probe_bounded_bruteforce_eval(
         return Ok(None);
     }
 
-    // For standalone (non-scheme) 2-arg functions, skip zero-absorbing algebraic operators
-    // (such as `gf_mul`, `*`, or `&`) where key `0` collapses distinct plaintexts to `0`
-    // and plaintext `0` maps to `0` under the oracle key.
-    if cand.scheme.is_none() && pt1 != pt2 {
-        if let Some(zero_val) = key_value_from_index(&ks.canon, 0) {
-            let z_args1 = make_ordered_args(
-                cand.params.len(),
-                msg_idx,
-                Some(key_idx),
-                pt1.clone(),
-                Some(zero_val.clone()),
-            );
-            let z_args2 = make_ordered_args(
-                cand.params.len(),
-                msg_idx,
-                Some(key_idx),
-                pt2.clone(),
-                Some(zero_val.clone()),
-            );
-            if let (Some(za1), Some(za2)) = (z_args1, z_args2) {
-                let zc1 = call_fn_with_budget(session, &cand.dispatch_name, za1, CA_EVAL_MAX_STEPS).ok();
-                let zc2 = call_fn_with_budget(session, &cand.dispatch_name, za2, CA_EVAL_MAX_STEPS).ok();
-                if let (Some(zc1), Some(zc2)) = (zc1, zc2)
-                    && zc1 == zc2
-                    && zc1 == zero_val
-                {
-                    return Ok(None);
-                }
-            }
-        }
+    // For standalone (non-scheme) 2-arg functions, skip genuine algebraic multiplication /
+    // bitwise-AND operators (such as `gf_mul`, `*`, or `&`) characterized by two-sided zero
+    // absorption, commutativity, and distributivity + identity/idempotence — never purely
+    // because `k == 0` outputs `0`.
+    if cand.scheme.is_none()
+        && is_algebraic_mul_operator(session, cand, msg_idx, key_idx, msg_canon, &ks.canon, total, rng)
+    {
+        return Ok(None);
     }
 
     let ops_start = session.op_count;
@@ -7215,21 +7384,170 @@ fn fresh_message_pair_for_canons(
     None
 }
 
-/// Extract all distinct index pairs `(a, b)` with `a < b` from tuple/list outputs of
-/// length >= 2 (capped at 16 elements to bound quadratic pairing; `DEEP-AUX-11`).
-fn extract_output_pairs(out: &Value) -> Option<Vec<(usize, usize, Value, Value)>> {
+const MAX_OUTPUT_PAIR_SCAN: usize = 256;
+const MAX_OUTPUT_PAIR_FALLBACK_SCAN: usize = 64;
+const MAX_OUTPUT_PAIR_MATCHES: usize = 1024;
+
+/// Find distinct index pairs `(a, b)` with `a < b` in tuple/list outputs of length >= 2
+/// satisfying `relation(m1, m2, out[a], out[b])`.
+///
+/// Uses `BTreeMap` target bucketing (`O(n log n)`) up to `MAX_OUTPUT_PAIR_SCAN` elements for
+/// `Bytes` and scalar integer outputs, avoiding silent truncation at 16 elements and avoiding
+/// quadratic scans on large tuples/lists; falls back to pairwise scan up to
+/// `MAX_OUTPUT_PAIR_FALLBACK_SCAN` for nested lists or heterogeneous values.
+fn find_matching_output_pairs(
+    out: &Value,
+    relation: KeyReuseRelation,
+    m1: &Value,
+    m2: &Value,
+) -> Option<Vec<(usize, usize)>> {
     let xs = match out {
         Value::Tuple(xs) | Value::List(xs) if xs.len() >= 2 => xs,
         _ => return None,
     };
-    let cap = xs.len().min(16);
-    let mut pairs = Vec::with_capacity(cap * (cap - 1) / 2);
-    for a in 0..cap {
-        for b in (a + 1)..cap {
-            pairs.push((a, b, xs[a].clone(), xs[b].clone()));
+    let cap = xs.len().min(MAX_OUTPUT_PAIR_SCAN);
+    let mut matches = Vec::new();
+
+    match (relation, m1, m2) {
+        (KeyReuseRelation::Xor, Value::Bytes(a), Value::Bytes(b))
+            if !a.is_empty() && a.len() == b.len() && a != b =>
+        {
+            let diff: Vec<u8> = a.iter().zip(b.iter()).map(|(x, y)| x ^ y).collect();
+            let mut seen: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
+            let mut target = vec![0u8; diff.len()];
+            for (idx, val) in xs.iter().take(cap).enumerate() {
+                if let Value::Bytes(bs) = val
+                    && bs.len() == diff.len()
+                {
+                    for i in 0..diff.len() {
+                        target[i] = bs[i] ^ diff[i];
+                    }
+                    if let Some(prev_idxs) = seen.get(target.as_slice()) {
+                        for &p_idx in prev_idxs {
+                            if relation_holds(relation, m1, m2, &xs[p_idx], val) {
+                                matches.push((p_idx, idx));
+                                if matches.len() >= MAX_OUTPUT_PAIR_MATCHES {
+                                    return Some(matches);
+                                }
+                            }
+                        }
+                    }
+                    seen.entry(bs.as_slice()).or_default().push(idx);
+                }
+            }
+            return Some(matches);
+        }
+        (KeyReuseRelation::Additive(modulus), Value::Bytes(a), Value::Bytes(b))
+            if !a.is_empty() && a.len() == b.len() && a != b =>
+        {
+            if let Some(n) = modulus.map(i128::from).filter(|&q| q > 0 && q <= 256) {
+                let norm = |x: u8| (x as i128).rem_euclid(n);
+                let diff: Vec<i128> = a
+                    .iter()
+                    .zip(b.iter())
+                    .map(|(&x, &y)| (norm(x) - norm(y)).rem_euclid(n))
+                    .collect();
+                let mut seen: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+                for (idx, val) in xs.iter().take(cap).enumerate() {
+                    if let Value::Bytes(bs) = val
+                        && bs.len() == diff.len()
+                    {
+                        let key: Vec<u8> = bs.iter().map(|&x| norm(x) as u8).collect();
+                        let target: Vec<u8> = key
+                            .iter()
+                            .zip(diff.iter())
+                            .map(|(&x, &d)| (x as i128 + d).rem_euclid(n) as u8)
+                            .collect();
+                        if let Some(prev_idxs) = seen.get(&target) {
+                            for &p_idx in prev_idxs {
+                                if relation_holds(relation, m1, m2, &xs[p_idx], val) {
+                                    matches.push((p_idx, idx));
+                                    if matches.len() >= MAX_OUTPUT_PAIR_MATCHES {
+                                        return Some(matches);
+                                    }
+                                }
+                            }
+                        }
+                        seen.entry(key).or_default().push(idx);
+                    }
+                }
+                return Some(matches);
+            }
+        }
+        (KeyReuseRelation::Xor, _, _) => {
+            if let (Some(a), Some(b)) = (value_as_i128(m1), value_as_i128(m2))
+                && a != b
+            {
+                let diff = a ^ b;
+                let mut seen: BTreeMap<i128, Vec<usize>> = BTreeMap::new();
+                for (idx, val) in xs.iter().take(cap).enumerate() {
+                    if let Some(cv) = value_as_i128(val) {
+                        let target = cv ^ diff;
+                        if let Some(prev_idxs) = seen.get(&target) {
+                            for &p_idx in prev_idxs {
+                                if relation_holds(relation, m1, m2, &xs[p_idx], val) {
+                                    matches.push((p_idx, idx));
+                                    if matches.len() >= MAX_OUTPUT_PAIR_MATCHES {
+                                        return Some(matches);
+                                    }
+                                }
+                            }
+                        }
+                        seen.entry(cv).or_default().push(idx);
+                    }
+                }
+                return Some(matches);
+            }
+        }
+        (KeyReuseRelation::Additive(modulus), _, _) => {
+            if let (Some(a), Some(b)) = (value_as_i128(m1), value_as_i128(m2))
+                && a != b
+            {
+                let common_mod = modulus.map(i128::from).or_else(|| {
+                    value_modulus(m1).filter(|&q| value_modulus(m2) == Some(q))
+                });
+                let has_mixed_mod = common_mod.is_none()
+                    && xs.iter().take(cap).any(|v| value_modulus(v).is_some());
+                if let Some(n) = common_mod.filter(|&q| q > 0)
+                    && !has_mixed_mod
+                {
+                    let diff = (a - b).rem_euclid(n);
+                    let mut seen: BTreeMap<i128, Vec<usize>> = BTreeMap::new();
+                    for (idx, val) in xs.iter().take(cap).enumerate() {
+                        if let Some(cv) = value_as_i128(val) {
+                            let key = cv.rem_euclid(n);
+                            let target = (key + diff).rem_euclid(n);
+                            if let Some(prev_idxs) = seen.get(&target) {
+                                for &p_idx in prev_idxs {
+                                    if relation_holds(relation, m1, m2, &xs[p_idx], val) {
+                                        matches.push((p_idx, idx));
+                                        if matches.len() >= MAX_OUTPUT_PAIR_MATCHES {
+                                            return Some(matches);
+                                        }
+                                    }
+                                }
+                            }
+                            seen.entry(key).or_default().push(idx);
+                        }
+                    }
+                    return Some(matches);
+                }
+            }
         }
     }
-    Some(pairs)
+
+    let fb_cap = xs.len().min(MAX_OUTPUT_PAIR_FALLBACK_SCAN);
+    for a in 0..fb_cap {
+        for b in (a + 1)..fb_cap {
+            if relation_holds(relation, m1, m2, &xs[a], &xs[b]) {
+                matches.push((a, b));
+                if matches.len() >= MAX_OUTPUT_PAIR_MATCHES {
+                    return Some(matches);
+                }
+            }
+        }
+    }
+    Some(matches)
 }
 
 fn value_as_i128(v: &Value) -> Option<i128> {
@@ -7393,20 +7711,21 @@ where
     for _ in 0..KEY_REUSE_TRIALS {
         let (args, m1, m2) = build_args(rng)?;
         let out = call_fn_with_budget(session, dispatch, args, CA_EVAL_MAX_STEPS).ok()?;
-        let pairs = extract_output_pairs(&out)?;
         let next_surviving: Vec<(usize, usize)> = match surviving {
-            None => pairs
-                .into_iter()
-                .filter(|(_, _, c1, c2)| relation_holds(relation, &m1, &m2, c1, c2))
-                .map(|(a, b, _, _)| (a, b))
-                .collect(),
-            Some(prev) => pairs
-                .into_iter()
-                .filter(|(a, b, c1, c2)| {
-                    prev.contains(&(*a, *b)) && relation_holds(relation, &m1, &m2, c1, c2)
-                })
-                .map(|(a, b, _, _)| (a, b))
-                .collect(),
+            None => find_matching_output_pairs(&out, relation, &m1, &m2)?,
+            Some(prev) => {
+                let xs = match &out {
+                    Value::Tuple(xs) | Value::List(xs) if xs.len() >= 2 => xs,
+                    _ => return None,
+                };
+                prev.into_iter()
+                    .filter(|&(a, b)| {
+                        a < xs.len()
+                            && b < xs.len()
+                            && relation_holds(relation, &m1, &m2, &xs[a], &xs[b])
+                    })
+                    .collect()
+            }
         };
         if next_surviving.is_empty() {
             return None;

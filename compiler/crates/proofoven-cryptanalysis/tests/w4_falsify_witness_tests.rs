@@ -688,3 +688,229 @@ fn guarded_vig(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
         vig_rep.diagnostics
     );
 }
+
+// ---------------------------------------------------------------------------
+// 6. Wave W4 Red-Team Regression Tests (Bugs #6, #9, #11, #18, #19)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rt_bug06_brk22_no_zero_absorbing_bypass_and_gf_mul_clean() {
+    // (a) Weak standalone 2-arg byte cipher returning 0 on k == 0 MUST still be caught by BRK-22.
+    let evil_byte = r#"
+level L1
+fn evil_byte(k: Byte, m: Byte) -> Byte:
+  if k == 0:
+    return 0
+  return ((m * 3 + 7) xor k) & 0xFF
+"#;
+    let rep_evil = run_src(evil_byte);
+    assert_eq!(rep_evil.verdict, OvenVerdict::Burnt, "evil_byte must burn");
+    assert!(
+        rep_evil
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-22" && w.reexecuted_verified),
+        "evil_byte with k==0->0 must still be caught by BRK-22: {:?}",
+        rep_evil.witnesses
+    );
+
+    // (b) Weak 8-bit S-box cipher with both k==0->0 and m==0->0 and identity k==1/m==1
+    // MUST still be caught by BRK-22 (fails commutativity/distributivity).
+    let evil_sbox = r#"
+level L1
+fn evil_sbox_8bit(k: Bits(8), m: Bits(8)) -> Bits(8):
+  if k == 0 or m == 0:
+    return 0
+  if k == 1:
+    return m
+  if m == 1:
+    return k
+  return ((m * 5 + 11) xor k) & 0xFF
+"#;
+    let rep_sbox = run_src(evil_sbox);
+    assert_eq!(rep_sbox.verdict, OvenVerdict::Burnt, "evil_sbox_8bit must burn");
+    assert!(
+        rep_sbox
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-22" && w.reexecuted_verified),
+        "evil_sbox_8bit must still be caught by BRK-22: {:?}",
+        rep_sbox.witnesses
+    );
+
+    // (c) Standalone GF(2^8) multiplication (matching lc01_cipher_lab.oven) must NOT false-flag.
+    let gf_mul_src = r#"
+level L1
+fn gf_xtime(a: Byte) -> Byte:
+  hi = (a >> 7) & 0x01
+  return ((a << 1) & 0xff) xor (if hi == 1 then 0x1b else 0x00)
+fn gf_mul(a: Byte, b: Byte) -> Byte:
+  p = 0x00:8
+  aa = a
+  bb = b
+  for _ in 0..8:
+    if (bb & 0x01) == 1:
+      p = p xor aa
+    aa = gf_xtime(aa)
+    bb = bb >> 1
+  return p
+"#;
+    let rep_gf = run_src(gf_mul_src);
+    assert!(
+        rep_gf.witnesses.iter().all(|w| w.attack_id != "BRK-22"),
+        "genuine GF(2^8) gf_mul must not trigger BRK-22: {:?}",
+        rep_gf.witnesses
+    );
+
+    // (d) Genuine bitwise AND operator must NOT false-flag.
+    let bit_and_src = r#"
+level L1
+fn mask_and(a: Byte, b: Byte) -> Byte:
+  return a & b
+"#;
+    let rep_and = run_src(bit_and_src);
+    assert!(
+        rep_and.witnesses.iter().all(|w| w.attack_id != "BRK-22"),
+        "genuine bitwise AND must not trigger BRK-22: {:?}",
+        rep_and.witnesses
+    );
+}
+
+#[test]
+fn rt_bug09_rational_simplification_and_div_by_zero_fail_closed() {
+    // (a) Division by symbolically zero denominator must fail closed (no false E_REDUCTION_FALSIFIED).
+    let div_zero = r#"
+level L3
+theorem t_div_zero
+  claim: G0 === G1
+  bound: 0
+proof:
+  G0 ~> G1 by egg | loss: q_H / (q_H - q_H)
+  G1 ~> G2 by egg | loss: (q_H - q_H) / (q_H - q_H)
+"#;
+    let rep_dz = run_src(div_zero);
+    assert!(
+        rep_dz.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"),
+        "division by zero must fail closed without false E_REDUCTION_FALSIFIED: {:?}",
+        rep_dz.diagnostics
+    );
+
+    // (b) Common scalar and polynomial factors in rational losses must cancel to 0 cleanly.
+    let rat_cancel = r#"
+level L3
+theorem t_rat_cancel
+  claim: G0 === G1
+  bound: 0
+proof:
+  G0 ~> G1 by egg | loss: (2 * q_H) / (2 * q_H + 2) - q_H / (q_H + 1)
+  G1 ~> G2 by egg | loss: ((q_H + 1) * a) / ((q_H + 1) * b) - a / b
+"#;
+    let rep_rc = run_src(rat_cancel);
+    assert!(
+        rep_rc.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"),
+        "equivalent rational losses must cancel to 0: {:?}",
+        rep_rc.diagnostics
+    );
+
+    // (c) Genuine non-zero rational loss q_H / (q_H + 1) vs bound: 0 MUST still falsify.
+    let rat_nonzero = r#"
+level L3
+theorem t_rat_nonzero
+  claim: G0 === G1
+  bound: 0
+proof:
+  G0 ~> G1 by admit("missing") | loss: q_H / (q_H + 1)
+"#;
+    let rep_nz = run_src(rat_nonzero);
+    assert_eq!(rep_nz.verdict, OvenVerdict::Burnt);
+    assert!(
+        rep_nz.diagnostics.iter().any(|d| d.code == "E_REDUCTION_FALSIFIED"),
+        "non-zero rational loss q_H / (q_H + 1) vs bound 0 must falsify: {:?}",
+        rep_nz.diagnostics
+    );
+}
+
+#[test]
+fn rt_bug11_brk21_cca_prp_cca_matrix() {
+    let rep = run_fixture("specs/17-verified-reliability/oracles/fixtures/w4/w4_10_witness_rename_indcca.oven");
+    let w_cca = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-21-CCA")
+        .expect("3r Feistel emits BRK-21-CCA");
+
+    assert!(witness_refutes_claim(w_cca, "PRP_CCA(Feistel3)", "CCA", None));
+    assert!(witness_refutes_claim(w_cca, "Feistel3 is PRP_CCA2", "chosen-ciphertext", None));
+    assert!(witness_refutes_claim(w_cca, "PRPCCA(Feistel3)", "active", None));
+    assert!(witness_refutes_claim(w_cca, "SYM_IND_CCA(Feistel3)", "CCA", None));
+    assert!(!witness_refutes_claim(
+        w_cca,
+        "PRP_CCA(Feistel3)",
+        "chosen-plaintext adversary (CPA, PPT)",
+        None
+    ));
+    assert!(!witness_refutes_claim(w_cca, "PRP_CCA(Feistel3)", "CPA", None));
+    assert!(!witness_refutes_claim(w_cca, "PRP_CCA(Feistel3)", "passive", None));
+    assert!(!witness_refutes_claim(w_cca, "PRP(Feistel3)", "CPA", None));
+}
+
+#[test]
+fn rt_bug18_dead_nonce_does_not_silence_short_nonce_warning() {
+    let dead_wide_nonce = r#"
+level L1
+scheme DeadWideNonce is SymEnc:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), nonce: Bits(96), m: Bits(128)):
+    let _dead = nonce
+    r <-$ Bits(8)
+    return m xor r
+  fn decrypt(k: Bits(128), nonce: Bits(96), c):
+    return c
+"#;
+    assert!(
+        scheme_warning_codes(dead_wide_nonce).contains(&"W_SCHEME_SHORT_NONCE".to_string()),
+        "dead `let _dead = nonce;` must NOT silence W_SCHEME_SHORT_NONCE, got: {:?}",
+        scheme_warning_codes(dead_wide_nonce)
+    );
+
+    let live_wide_nonce = r#"
+level L1
+scheme LiveWideNonce is SymEnc:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), nonce: Bits(96), m: Bits(128)):
+    r <-$ Bits(8)
+    return (nonce, m xor r)
+  fn decrypt(k: Bits(128), nonce: Bits(96), c):
+    (n, ct) = c
+    return ct
+"#;
+    assert!(
+        !scheme_warning_codes(live_wide_nonce).contains(&"W_SCHEME_SHORT_NONCE".to_string()),
+        "live 96-bit nonce flowing into ciphertext must NOT trigger W_SCHEME_SHORT_NONCE, got: {:?}",
+        scheme_warning_codes(live_wide_nonce)
+    );
+}
+
+#[test]
+fn rt_bug19_tuple20_two_time_pad_at_indices_17_and_19() {
+    let ttp20 = r#"
+level L1
+fn ttp_twenty(m1: Bits(128), m2: Bits(128)):
+  pad <-$ Bits(128)
+  c1 = m1 xor pad
+  c2 = m2 xor pad
+  return (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, c1, 18, c2)
+"#;
+    let rep = run_src(ttp20);
+    assert_eq!(rep.verdict, OvenVerdict::Burnt, "20-tuple TTP at (17, 19) must burn");
+    let w = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-25" && w.reexecuted_verified)
+        .expect("20-tuple TTP at (17, 19) must emit verified BRK-25");
+    assert_eq!(w.observed_advantage, Some(1.0));
+}
