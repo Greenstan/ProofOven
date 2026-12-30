@@ -53,7 +53,8 @@ use proofoven_certcheck::core_v3_sim::emit_lean_v3_sim_module;
 use proofoven_certcheck::{
     check_certificate, check_certificate_json, check_certificate_v2,
     check_certificate_v2_json_with_limits, compute_cert_blake3, compute_cert_v2_blake3,
-    CertCheckResult, CheckLimits, ProofCertificateV1, ProofCertificateV2, RejectReason, RigorLevel,
+    CertCheckResult, CheckLimits, HopEvidence, ProofCertificateV1, ProofCertificateV2,
+    RejectReason, RigorLevel, ALLOWED_LEAN_AXIOMS,
 };
 use proofoven_lean_bridge::certcheck_bridge::parse_rat_bound;
 use proofoven_lean_bridge::{
@@ -7998,6 +7999,207 @@ fn bind_claim_endpoints_and_hops(
     mismatches
 }
 
+/// G7: Structurally bind V1 hop `evidence` endpoints against the canonical re-synthesized
+/// certificate from `--source` (forbids substituting `0 == 0` / `x == x`, swapping real↔ideal
+/// traces, or changing reduction assumptions/factors while allowing any valid kernel-checked
+/// rewrite `steps` connecting the exact canonical endpoints).
+fn bind_hop_evidence_v1(
+    cert_idx: usize,
+    theorem_name: &str,
+    hop_idx: usize,
+    ce: &HopEvidence,
+    re: &HopEvidence,
+    mismatches: &mut Vec<String>,
+) {
+    match (ce, re) {
+        (
+            HopEvidence::CryptoExprEquiv {
+                lhs: c_lhs,
+                rhs: c_rhs,
+                ..
+            },
+            HopEvidence::CryptoExprEquiv {
+                lhs: r_lhs,
+                rhs: r_rhs,
+                ..
+            },
+        ) => {
+            if c_lhs != r_lhs || c_rhs != r_rhs {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: CryptoExprEquiv endpoints mismatch against recompiled source (forged lhs/rhs)"
+                ));
+            }
+        }
+        (HopEvidence::Reduction(cr), HopEvidence::Reduction(rr)) => {
+            if cr.assumption_name != rr.assumption_name {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction assumption_name mismatch (cert=`{}`, source=`{}`)",
+                    cr.assumption_name, rr.assumption_name
+                ));
+            }
+            if cr.advantage_factor != rr.advantage_factor {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction advantage_factor mismatch (cert={:?}, source={:?})",
+                    cr.advantage_factor, rr.advantage_factor
+                ));
+            }
+            if canonical_bound(cr.reduction_loss_term.clone())
+                != canonical_bound(rr.reduction_loss_term.clone())
+            {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction reduction_loss_term mismatch"
+                ));
+            }
+            match (&cr.real_endpoint_trace, &rr.real_endpoint_trace) {
+                (Some(ct), Some(rt)) => {
+                    if ct.lhs != rt.lhs || ct.rhs != rt.rhs {
+                        mismatches.push(format!(
+                            "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction real_endpoint_trace endpoints mismatch against recompiled source"
+                        ));
+                    }
+                }
+                (None, None) => {}
+                _ => {
+                    mismatches.push(format!(
+                        "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction real_endpoint_trace presence mismatch against recompiled source"
+                    ));
+                }
+            }
+            match (&cr.ideal_endpoint_trace, &rr.ideal_endpoint_trace) {
+                (Some(ct), Some(rt)) => {
+                    if ct.lhs != rt.lhs || ct.rhs != rt.rhs {
+                        mismatches.push(format!(
+                            "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction ideal_endpoint_trace endpoints mismatch against recompiled source"
+                        ));
+                    }
+                }
+                (None, None) => {}
+                _ => {
+                    mismatches.push(format!(
+                        "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction ideal_endpoint_trace presence mismatch against recompiled source"
+                    ));
+                }
+            }
+        }
+        (
+            HopEvidence::HybridLift {
+                count_expr: cc,
+                inner: ci,
+            },
+            HopEvidence::HybridLift {
+                count_expr: rc,
+                inner: ri,
+            },
+        ) => {
+            if cc != rc {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: HybridLift count_expr mismatch (cert=`{cc}`, source=`{rc}`)"
+                ));
+            }
+            bind_hop_evidence_v1(cert_idx, theorem_name, hop_idx, ci, ri, mismatches);
+        }
+        (HopEvidence::CaseSplit { branches: cb }, HopEvidence::CaseSplit { branches: rb }) => {
+            if cb.len() != rb.len() {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: CaseSplit branch count mismatch (cert={}, source={})",
+                    cb.len(),
+                    rb.len()
+                ));
+            } else {
+                for (c_br, r_br) in cb.iter().zip(rb.iter()) {
+                    bind_hop_evidence_v1(cert_idx, theorem_name, hop_idx, c_br, r_br, mismatches);
+                }
+            }
+        }
+        (HopEvidence::BadEvent(c), HopEvidence::BadEvent(r)) => {
+            if c != r {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: BadEvent evidence mismatch against recompiled source"
+                ));
+            }
+        }
+        (HopEvidence::Statistical(c), HopEvidence::Statistical(r)) => {
+            if c != r {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Statistical evidence mismatch against recompiled source"
+                ));
+            }
+        }
+        (HopEvidence::QromO2h(c), HopEvidence::QromO2h(r)) => {
+            if c != r {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: QromO2h evidence mismatch against recompiled source"
+                ));
+            }
+        }
+        (HopEvidence::HCoeff(c), HopEvidence::HCoeff(r)) => {
+            if c != r {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: HCoeff evidence mismatch against recompiled source"
+                ));
+            }
+        }
+        (HopEvidence::Indiff(c), HopEvidence::Indiff(r)) => {
+            if c != r {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Indiff evidence mismatch against recompiled source"
+                ));
+            }
+        }
+        (HopEvidence::Agm(c), HopEvidence::Agm(r)) => {
+            if c != r {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Agm evidence mismatch against recompiled source"
+                ));
+            }
+        }
+        (HopEvidence::LeanWitness(c), HopEvidence::LeanWitness(r)) => {
+            if c.theorem_name != r.theorem_name {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: LeanWitness theorem_name mismatch (cert=`{}`, source=`{}`)",
+                    c.theorem_name, r.theorem_name
+                ));
+            }
+            if c.axioms.is_empty()
+                || c.axioms
+                    .iter()
+                    .any(|ax| !ALLOWED_LEAN_AXIOMS.contains(&ax.as_str()))
+            {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: LeanWitness has empty or non-standard axioms ({:?})",
+                    c.axioms
+                ));
+            }
+        }
+        (HopEvidence::LratUnsat { cnf: cc, .. }, HopEvidence::LratUnsat { cnf: rc, .. }) => {
+            if cc != rc {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: LratUnsat CNF mismatch against recompiled source"
+                ));
+            }
+        }
+        (
+            HopEvidence::LegacyRewriteEquiv {
+                lhs: cl, rhs: cr, ..
+            },
+            HopEvidence::LegacyRewriteEquiv {
+                lhs: rl, rhs: rr, ..
+            },
+        ) => {
+            if cl != rl || cr != rr {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: LegacyRewriteEquiv endpoints mismatch against recompiled source"
+                ));
+            }
+        }
+        _ => {
+            mismatches.push(format!(
+                "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: evidence variant mismatch against recompiled source"
+            ));
+        }
+    }
+}
+
 fn check_cert_source_binding(
     certs: &[ProofCertificateV1],
     compiled: &proofoven_ir::CompileResult,
@@ -8062,6 +8264,18 @@ fn check_cert_source_binding(
             ));
         }
     }
+
+    // G7: Re-synthesize canonical V1 certificate(s) from `--source` to bind hop `evidence`
+    // endpoints (CryptoExprEquiv lhs/rhs, Reduction real/ideal traces) and `axioms`!
+    let (recompiled_v1, recompiled_v1_errs) =
+        emit_certcheck_v1_with_errors(ir, &prover_report, require_l3);
+    for (thm_name, err) in &recompiled_v1_errs {
+        mismatches.push(format!(
+            "source `{}` theorem `{thm_name}` failed canonical V1 re-synthesis: {err}",
+            source_path.display()
+        ));
+    }
+
     let source_games = proofoven_lean_bridge::certcheck_v2_bridge::source_game_ir_map(ir);
     for (idx, cert) in certs.iter().enumerate() {
         // 1) Cryptographic TypedIR BLAKE3 digest binding
@@ -8163,6 +8377,68 @@ fn check_cert_source_binding(
             &cert_hops,
             &source_games,
         ));
+
+        // 7) G7: Enforce non-empty standard axioms list (rejects tampered `axioms: []` or custom axioms).
+        if cert.axioms.is_empty() {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): `axioms` list is empty (tampered/missing Lean axiom audit)",
+                cert.theorem_name
+            ));
+        } else {
+            for ax in &cert.axioms {
+                if !ALLOWED_LEAN_AXIOMS.contains(&ax.as_str()) {
+                    mismatches.push(format!(
+                        "cert[{idx}] (`{}`): forbidden/non-standard axiom `{ax}` in `axioms`",
+                        cert.theorem_name
+                    ));
+                }
+            }
+        }
+
+        // 8) G7: Bind EVERY hop's `from_game`, `to_game`, `loss`, AND `evidence` endpoints
+        //    against the canonical re-synthesized V1 certificate from `--source`!
+        let Some(rc) = recompiled_v1
+            .iter()
+            .find(|r| r.theorem_name == cert.theorem_name)
+        else {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): no canonical re-synthesized V1 certificate found in source `{}`",
+                cert.theorem_name,
+                source_path.display()
+            ));
+            continue;
+        };
+        if cert.hops.len() != rc.hops.len() {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): hop count mismatch against recompiled V1 cert (cert={}, source={})",
+                cert.theorem_name,
+                cert.hops.len(),
+                rc.hops.len()
+            ));
+        } else {
+            for (hop_idx, (ch, rh)) in cert.hops.iter().zip(rc.hops.iter()).enumerate() {
+                if ch.from_game != rh.from_game || ch.to_game != rh.to_game {
+                    mismatches.push(format!(
+                        "cert[{idx}] (`{}`) hop[{hop_idx}]: endpoints mismatch against recompiled V1 cert (cert={}->{}, source={}->{})",
+                        cert.theorem_name, ch.from_game, ch.to_game, rh.from_game, rh.to_game
+                    ));
+                }
+                if canonical_bound(ch.loss.clone()) != canonical_bound(rh.loss.clone()) {
+                    mismatches.push(format!(
+                        "cert[{idx}] (`{}`) hop[{hop_idx}]: loss mismatch against recompiled V1 cert",
+                        cert.theorem_name
+                    ));
+                }
+                bind_hop_evidence_v1(
+                    idx,
+                    &cert.theorem_name,
+                    hop_idx,
+                    &ch.evidence,
+                    &rh.evidence,
+                    &mut mismatches,
+                );
+            }
+        }
     }
     mismatches
 }
@@ -8532,50 +8808,87 @@ fn check_cert_v3_source_binding(
         }
     }
 
+    // G3: Re-synthesize EVERY declared theorem in `--source` (NEVER skip theorems on the same
+    // `scheme_name`, and NEVER let a single `HybridKemDem` cert cover multiple theorems!).
     let mut recompiled: Vec<(String, Option<String>, V3AnySynthesisOutcome)> = Vec::new();
     for thm in &prover_report.theorems {
-        if theorem_targets_v3(thm) {
-            let scheme_name = thm
-                .scheme_notion_claim
-                .as_ref()
-                .map(|c| c.scheme_name.clone());
-            let synth = synthesize_any_v3_for_theorem(ir, thm);
-            recompiled.push((thm.theorem_name.clone(), scheme_name, synth));
+        let scheme_name = thm
+            .scheme_notion_claim
+            .as_ref()
+            .map(|c| c.scheme_name.clone());
+        let synth = synthesize_any_v3_for_theorem(ir, thm);
+        if !synth.rust_accepted || synth.certificate.is_none() {
+            let detail = synth
+                .failure_reason
+                .as_deref()
+                .unwrap_or("recompiled source theorem failed V3 verification");
+            mismatches.push(format!(
+                "source `{}` theorem `{}` failed V3 re-synthesis ({detail})",
+                src_path.display(),
+                thm.theorem_name
+            ));
+        }
+        recompiled.push((thm.theorem_name.clone(), scheme_name, synth));
+    }
+    for thm_item in &ir.theorem_items {
+        if !prover_report
+            .theorems
+            .iter()
+            .any(|t| t.theorem_name == thm_item.name)
+        {
+            mismatches.push(format!(
+                "source `{}` declares theorem `{}` which was not proved/re-synthesized",
+                src_path.display(),
+                thm_item.name
+            ));
         }
     }
 
-    // W1-P2-29: Reject if `--source` declares theorem(s) not covered by `certs`.
-    for thm in &prover_report.theorems {
-        let thm_scheme = thm
-            .scheme_notion_claim
-            .as_ref()
-            .map(|c| c.scheme_name.as_str());
-        let covered = certs.iter().any(|cert| {
-            cert_covers_theorem(cert.theorem_name(), &thm.theorem_name)
-                || matches!(cert, V3AnyCert::HybridKemDem(h) if thm_scheme == Some(h.scheme_name.as_str()))
+    // G3 / W1-P2-29: Enforce strict 1-to-1 coverage between EVERY theorem in `--source` and
+    // distinct certificates in `certs` (so a single `HybridKemDem` cert cannot cover a 2nd
+    // theorem like `hybrid_pke_false_ind_cca2` on the same `scheme_name`!).
+    // SEAM: wire theorem_name/notion_name matching for HybridKemDem after Track A merge
+    let mut cert_to_recompiled: Vec<Option<usize>> = vec![None; certs.len()];
+    let mut used_certs: Vec<bool> = vec![false; certs.len()];
+
+    for (r_idx, (thm_name, scheme_name, synth)) in recompiled.iter().enumerate() {
+        // First prefer exact kind + name + digest match on an unused cert.
+        let exact_ci = certs.iter().enumerate().position(|(ci, cert)| {
+            !used_certs[ci]
+                && synth.certificate.as_ref().is_some_and(|rc| {
+                    rc.kind_label() == cert.kind_label()
+                        && rc.theorem_name() == cert.theorem_name()
+                        && rc.core_blake3() == cert.core_blake3()
+                })
         });
-        if !covered {
+        // Fallback: match by theorem name (or unique HybridKemDem scheme_name) on an unused cert
+        // so tampered digest/metadata still produces precise mismatch diagnostics.
+        let fallback_ci = exact_ci.or_else(|| {
+            certs.iter().enumerate().position(|(ci, cert)| {
+                if used_certs[ci] {
+                    return false;
+                }
+                if cert_covers_theorem(cert.theorem_name(), thm_name) {
+                    return true;
+                }
+                // SEAM: wire theorem_name/notion_name after Track A merge
+                matches!(cert, V3AnyCert::HybridKemDem(h) if scheme_name.as_deref() == Some(h.scheme_name.as_str()))
+            })
+        });
+
+        if let Some(ci) = fallback_ci {
+            used_certs[ci] = true;
+            cert_to_recompiled[ci] = Some(r_idx);
+        } else {
             mismatches.push(format!(
-                "source `{}` declares theorem `{}` which is not covered by certificate(s)",
-                src_path.display(),
-                thm.theorem_name
+                "source `{}` declares theorem `{thm_name}` which is not covered by a distinct certificate in `certs`",
+                src_path.display()
             ));
         }
     }
 
     for (idx, cert) in certs.iter().enumerate() {
-        let matched = recompiled.iter().find(|(thm_name, scheme_name, synth)| {
-            if let Some(ref rc) = synth.certificate
-                && rc.kind_label() == cert.kind_label()
-                && rc.theorem_name() == cert.theorem_name()
-            {
-                return true;
-            }
-            if thm_name == cert.theorem_name() {
-                return true;
-            }
-            matches!(cert, V3AnyCert::HybridKemDem(h) if scheme_name.as_deref() == Some(h.scheme_name.as_str()))
-        });
+        let matched = cert_to_recompiled[idx].map(|r_idx| &recompiled[r_idx]);
 
         let Some((_thm_name, _scheme_name, synth)) = matched else {
             mismatches.push(format!(

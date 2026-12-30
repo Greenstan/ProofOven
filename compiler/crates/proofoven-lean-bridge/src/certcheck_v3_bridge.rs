@@ -21,9 +21,13 @@ use proofoven_certcheck::core_v3::{
 use proofoven_ir::TypedIr;
 use proofoven_prover::estimator::RefineProfile;
 use proofoven_prover::{
-    SchemeNotionClaimInfo, TheoremProofReport, STD_ASSUMP_DDH_SRC, STD_NOTION_IND_CPA_SRC,
+    lookup_std_assumption, lookup_std_notion, SchemeNotionClaimInfo, TheoremProofReport,
+    STD_ASSUMP_DDH_SRC, STD_NOTION_IND_CPA_SRC,
 };
-use proofoven_syntax::{parse, BinOp, CallArg, Expr, Param, Pattern, Spanned, Stmt, TopDecl, UnaryOp};
+use proofoven_syntax::{
+    parse, BinOp, CallArg, Expr, LambdaBody, Param, Pattern, Spanned, Stmt, TopDecl, TypeArg,
+    TypeExpr, UnaryOp,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -285,6 +289,752 @@ pub(crate) fn check_v3_theorem_l3_no_admit(
                     "theorem `{}` proof contains `by admit(...)` (forbidden at L3)",
                     thm_report.theorem_name
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ============================================================================
+// G1: Span-Free Canonical AST Equality & Stdlib Assumption/Notion Shadowing Guard
+// ============================================================================
+
+pub(crate) fn normalize_assumption_name(raw: &str) -> String {
+    raw.split('(')
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .replace('-', "_")
+        .to_ascii_uppercase()
+}
+
+pub(crate) fn type_arg_eq_ignore_span(a: &TypeArg, b: &TypeArg) -> bool {
+    match (a, b) {
+        (TypeArg::Type(t1), TypeArg::Type(t2)) => type_expr_eq_ignore_span(t1, t2),
+        (TypeArg::Expr(e1), TypeArg::Expr(e2)) => expr_eq_ignore_span(&e1.node, &e2.node),
+        (
+            TypeArg::Named {
+                name: n1,
+                value: v1,
+            },
+            TypeArg::Named {
+                name: n2,
+                value: v2,
+            },
+        ) => n1 == n2 && type_arg_eq_ignore_span(v1, v2),
+        (TypeArg::Star, TypeArg::Star) => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn type_expr_eq_ignore_span(a: &TypeExpr, b: &TypeExpr) -> bool {
+    match (a, b) {
+        (
+            TypeExpr::Named { path: p1, args: a1 },
+            TypeExpr::Named { path: p2, args: a2 },
+        ) => {
+            p1 == p2
+                && a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2.iter())
+                    .all(|(x, y)| type_arg_eq_ignore_span(x, y))
+        }
+        (TypeExpr::Bits(e1), TypeExpr::Bits(e2)) => match (e1, e2) {
+            (Some(x), Some(y)) => expr_eq_ignore_span(&x.node, &y.node),
+            (None, None) => true,
+            _ => false,
+        },
+        (TypeExpr::Word(e1), TypeExpr::Word(e2)) => expr_eq_ignore_span(&e1.node, &e2.node),
+        (
+            TypeExpr::Array { elem: e1, len: l1 },
+            TypeExpr::Array { elem: e2, len: l2 },
+        ) => {
+            type_expr_eq_ignore_span(e1, e2)
+                && match (l1, l2) {
+                    (Some(x), Some(y)) => expr_eq_ignore_span(&x.node, &y.node),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        (TypeExpr::Tuple(t1), TypeExpr::Tuple(t2)) => {
+            t1.len() == t2.len()
+                && t1
+                    .iter()
+                    .zip(t2.iter())
+                    .all(|(x, y)| type_expr_eq_ignore_span(x, y))
+        }
+        (
+            TypeExpr::Fn {
+                params: p1,
+                ret: r1,
+            },
+            TypeExpr::Fn {
+                params: p2,
+                ret: r2,
+            },
+        ) => {
+            p1.len() == p2.len()
+                && p1
+                    .iter()
+                    .zip(p2.iter())
+                    .all(|(x, y)| type_expr_eq_ignore_span(x, y))
+                && type_expr_eq_ignore_span(r1, r2)
+        }
+        (
+            TypeExpr::Circuit {
+                input: i1,
+                output: o1,
+            },
+            TypeExpr::Circuit {
+                input: i2,
+                output: o2,
+            },
+        ) => type_expr_eq_ignore_span(i1, i2) && type_expr_eq_ignore_span(o1, o2),
+        (
+            TypeExpr::Share {
+                inner: i1,
+                threshold: t1,
+            },
+            TypeExpr::Share {
+                inner: i2,
+                threshold: t2,
+            },
+        ) => type_expr_eq_ignore_span(i1, i2) && expr_eq_ignore_span(&t1.node, &t2.node),
+        _ => false,
+    }
+}
+
+pub(crate) fn param_eq_ignore_span(a: &Param, b: &Param) -> bool {
+    a.name == b.name
+        && a.is_secparam == b.is_secparam
+        && a.is_const == b.is_const
+        && match (&a.ty, &b.ty) {
+            (Some(t1), Some(t2)) => type_expr_eq_ignore_span(t1, t2),
+            (None, None) => true,
+            _ => false,
+        }
+        && match (&a.default, &b.default) {
+            (Some(d1), Some(d2)) => expr_eq_ignore_span(&d1.node, &d2.node),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+pub(crate) fn pattern_eq_ignore_span(a: &Pattern, b: &Pattern) -> bool {
+    match (a, b) {
+        (Pattern::Ident(x), Pattern::Ident(y)) => x == y,
+        (Pattern::Wildcard, Pattern::Wildcard) => true,
+        (Pattern::Tuple(xs), Pattern::Tuple(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys.iter())
+                    .all(|(x, y)| pattern_eq_ignore_span(x, y))
+        }
+        (
+            Pattern::Index {
+                base: b1,
+                index: i1,
+            },
+            Pattern::Index {
+                base: b2,
+                index: i2,
+            },
+        ) => b1 == b2 && expr_eq_ignore_span(&i1.node, &i2.node),
+        (
+            Pattern::Field {
+                base: b1,
+                field: f1,
+            },
+            Pattern::Field {
+                base: b2,
+                field: f2,
+            },
+        ) => b1 == b2 && f1 == f2,
+        (Pattern::Literal(e1), Pattern::Literal(e2)) => expr_eq_ignore_span(&e1.node, &e2.node),
+        (
+            Pattern::Constructor { name: n1, args: a1 },
+            Pattern::Constructor { name: n2, args: a2 },
+        ) => {
+            n1 == n2
+                && a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2.iter())
+                    .all(|(x, y)| pattern_eq_ignore_span(x, y))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn call_arg_eq_ignore_span(a: &CallArg, b: &CallArg) -> bool {
+    a.name == b.name && expr_eq_ignore_span(&a.value.node, &b.value.node)
+}
+
+pub(crate) fn lambda_body_eq_ignore_span(a: &LambdaBody, b: &LambdaBody) -> bool {
+    match (a, b) {
+        (LambdaBody::Expr(e1), LambdaBody::Expr(e2)) => expr_eq_ignore_span(&e1.node, &e2.node),
+        (LambdaBody::Block(s1), LambdaBody::Block(s2)) => stmts_eq_ignore_span(s1, s2),
+        _ => false,
+    }
+}
+
+fn opt_spanned_expr_eq(a: &Option<Box<Spanned<Expr>>>, b: &Option<Box<Spanned<Expr>>>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => expr_eq_ignore_span(&x.node, &y.node),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn expr_eq_ignore_span(a: &Expr, b: &Expr) -> bool {
+    match (a, b) {
+        (Expr::Int(x), Expr::Int(y)) => x == y,
+        (Expr::BigInt(x), Expr::BigInt(y)) => x == y,
+        (Expr::Float(x), Expr::Float(y)) => x.to_bits() == y.to_bits(),
+        (Expr::Bool(x), Expr::Bool(y)) => x == y,
+        (Expr::Str(x), Expr::Str(y)) => x == y,
+        (
+            Expr::Bits {
+                raw: r1,
+                width: w1,
+            },
+            Expr::Bits {
+                raw: r2,
+                width: w2,
+            },
+        ) => r1 == r2 && w1 == w2,
+        (Expr::HexBytes(x), Expr::HexBytes(y)) => x == y,
+        (Expr::Ident(x), Expr::Ident(y)) => x == y,
+        (
+            Expr::Unary { op: o1, expr: e1 },
+            Expr::Unary { op: o2, expr: e2 },
+        ) => o1 == o2 && expr_eq_ignore_span(&e1.node, &e2.node),
+        (
+            Expr::Binary {
+                op: o1,
+                lhs: l1,
+                rhs: r1,
+            },
+            Expr::Binary {
+                op: o2,
+                lhs: l2,
+                rhs: r2,
+            },
+        ) => {
+            o1 == o2
+                && expr_eq_ignore_span(&l1.node, &l2.node)
+                && expr_eq_ignore_span(&r1.node, &r2.node)
+        }
+        (
+            Expr::Call {
+                callee: c1,
+                using: u1,
+                args: a1,
+            },
+            Expr::Call {
+                callee: c2,
+                using: u2,
+                args: a2,
+            },
+        ) => {
+            expr_eq_ignore_span(&c1.node, &c2.node)
+                && u1.len() == u2.len()
+                && u1
+                    .iter()
+                    .zip(u2.iter())
+                    .all(|((k1, v1), (k2, v2))| k1 == k2 && expr_eq_ignore_span(&v1.node, &v2.node))
+                && a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2.iter())
+                    .all(|(x, y)| call_arg_eq_ignore_span(x, y))
+        }
+        (
+            Expr::Field {
+                base: b1,
+                field: f1,
+            },
+            Expr::Field {
+                base: b2,
+                field: f2,
+            },
+        ) => f1 == f2 && expr_eq_ignore_span(&b1.node, &b2.node),
+        (
+            Expr::Index {
+                base: b1,
+                index: i1,
+            },
+            Expr::Index {
+                base: b2,
+                index: i2,
+            },
+        ) => expr_eq_ignore_span(&b1.node, &b2.node) && expr_eq_ignore_span(&i1.node, &i2.node),
+        (
+            Expr::Slice {
+                base: b1,
+                start: s1,
+                end: e1,
+            },
+            Expr::Slice {
+                base: b2,
+                start: s2,
+                end: e2,
+            },
+        ) => {
+            expr_eq_ignore_span(&b1.node, &b2.node)
+                && opt_spanned_expr_eq(s1, s2)
+                && opt_spanned_expr_eq(e1, e2)
+        }
+        (
+            Expr::Range {
+                start: s1,
+                end: e1,
+                inclusive: i1,
+            },
+            Expr::Range {
+                start: s2,
+                end: e2,
+                inclusive: i2,
+            },
+        ) => {
+            i1 == i2
+                && expr_eq_ignore_span(&s1.node, &s2.node)
+                && expr_eq_ignore_span(&e1.node, &e2.node)
+        }
+        (Expr::Tuple(xs), Expr::Tuple(ys))
+        | (Expr::List(xs), Expr::List(ys))
+        | (Expr::Set(xs), Expr::Set(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys.iter())
+                    .all(|(x, y)| expr_eq_ignore_span(&x.node, &y.node))
+        }
+        (Expr::Map(xs), Expr::Map(ys)) => {
+            xs.len() == ys.len()
+                && xs.iter().zip(ys.iter()).all(|((k1, v1), (k2, v2))| {
+                    expr_eq_ignore_span(&k1.node, &k2.node)
+                        && expr_eq_ignore_span(&v1.node, &v2.node)
+                })
+        }
+        (
+            Expr::ListComp {
+                elem: e1,
+                var: v1,
+                iter: i1,
+                filter: f1,
+            },
+            Expr::ListComp {
+                elem: e2,
+                var: v2,
+                iter: i2,
+                filter: f2,
+            },
+        )
+        | (
+            Expr::SetComp {
+                elem: e1,
+                var: v1,
+                iter: i1,
+                filter: f1,
+            },
+            Expr::SetComp {
+                elem: e2,
+                var: v2,
+                iter: i2,
+                filter: f2,
+            },
+        ) => {
+            expr_eq_ignore_span(&e1.node, &e2.node)
+                && pattern_eq_ignore_span(v1, v2)
+                && expr_eq_ignore_span(&i1.node, &i2.node)
+                && opt_spanned_expr_eq(f1, f2)
+        }
+        (
+            Expr::Lambda {
+                params: p1,
+                body: b1,
+            },
+            Expr::Lambda {
+                params: p2,
+                body: b2,
+            },
+        ) => {
+            p1.len() == p2.len()
+                && p1
+                    .iter()
+                    .zip(p2.iter())
+                    .all(|(x, y)| param_eq_ignore_span(x, y))
+                && lambda_body_eq_ignore_span(b1, b2)
+        }
+        (Expr::InlineSample(e1), Expr::InlineSample(e2))
+        | (Expr::Card(e1), Expr::Card(e2))
+        | (Expr::Prob(e1), Expr::Prob(e2)) => expr_eq_ignore_span(&e1.node, &e2.node),
+        (
+            Expr::IfExpr {
+                cond: c1,
+                then_expr: t1,
+                else_expr: e1,
+            },
+            Expr::IfExpr {
+                cond: c2,
+                then_expr: t2,
+                else_expr: e2,
+            },
+        ) => {
+            expr_eq_ignore_span(&c1.node, &c2.node)
+                && expr_eq_ignore_span(&t1.node, &t2.node)
+                && expr_eq_ignore_span(&e1.node, &e2.node)
+        }
+        (
+            Expr::Realizes { proto: p1, func: f1 },
+            Expr::Realizes { proto: p2, func: f2 },
+        ) => expr_eq_ignore_span(&p1.node, &p2.node) && expr_eq_ignore_span(&f1.node, &f2.node),
+        (
+            Expr::Indiff {
+                construction: c1,
+                ideal: i1,
+                simulator: s1,
+            },
+            Expr::Indiff {
+                construction: c2,
+                ideal: i2,
+                simulator: s2,
+            },
+        ) => {
+            expr_eq_ignore_span(&c1.node, &c2.node)
+                && expr_eq_ignore_span(&i1.node, &i2.node)
+                && opt_spanned_expr_eq(s1, s2)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn stmt_eq_ignore_span(a: &Stmt, b: &Stmt) -> bool {
+    match (a, b) {
+        (
+            Stmt::Assign {
+                pattern: p1,
+                ty: t1,
+                value: v1,
+            },
+            Stmt::Assign {
+                pattern: p2,
+                ty: t2,
+                value: v2,
+            },
+        ) => {
+            pattern_eq_ignore_span(p1, p2)
+                && match (t1, t2) {
+                    (Some(x), Some(y)) => type_expr_eq_ignore_span(x, y),
+                    (None, None) => true,
+                    _ => false,
+                }
+                && expr_eq_ignore_span(&v1.node, &v2.node)
+        }
+        (
+            Stmt::Sample {
+                pattern: p1,
+                dist: d1,
+            },
+            Stmt::Sample {
+                pattern: p2,
+                dist: d2,
+            },
+        ) => pattern_eq_ignore_span(p1, p2) && expr_eq_ignore_span(&d1.node, &d2.node),
+        (
+            Stmt::Recv {
+                pattern: p1,
+                source: s1,
+                from_recv: f1,
+            },
+            Stmt::Recv {
+                pattern: p2,
+                source: s2,
+                from_recv: f2,
+            },
+        ) => f1 == f2 && pattern_eq_ignore_span(p1, p2) && expr_eq_ignore_span(&s1.node, &s2.node),
+        (
+            Stmt::Verify {
+                cond: c1,
+                abort_msg: m1,
+            },
+            Stmt::Verify {
+                cond: c2,
+                abort_msg: m2,
+            },
+        ) => m1 == m2 && expr_eq_ignore_span(&c1.node, &c2.node),
+        (
+            Stmt::Assert { cond: c1, msg: m1 },
+            Stmt::Assert { cond: c2, msg: m2 },
+        ) => m1 == m2 && expr_eq_ignore_span(&c1.node, &c2.node),
+        (Stmt::Print(xs), Stmt::Print(ys)) | (Stmt::Log(xs), Stmt::Log(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys.iter())
+                    .all(|(x, y)| expr_eq_ignore_span(&x.node, &y.node))
+        }
+        (Stmt::Output(e1), Stmt::Output(e2))
+        | (Stmt::Yield(e1), Stmt::Yield(e2))
+        | (Stmt::StepRound { round: e1 }, Stmt::StepRound { round: e2 })
+        | (Stmt::Expr(e1), Stmt::Expr(e2)) => expr_eq_ignore_span(&e1.node, &e2.node),
+        (
+            Stmt::Deliver { party: p1, msg: m1 },
+            Stmt::Deliver { party: p2, msg: m2 },
+        ) => p1 == p2 && expr_eq_ignore_span(&m1.node, &m2.node),
+        (Stmt::Leak(a1), Stmt::Leak(a2)) | (Stmt::Plot { args: a1 }, Stmt::Plot { args: a2 }) => {
+            a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2.iter())
+                    .all(|(x, y)| call_arg_eq_ignore_span(x, y))
+        }
+        (
+            Stmt::Send { msg: m1, to: t1 },
+            Stmt::Send { msg: m2, to: t2 },
+        ) => t1 == t2 && expr_eq_ignore_span(&m1.node, &m2.node),
+        (Stmt::Return(e1), Stmt::Return(e2)) | (Stmt::Break(e1), Stmt::Break(e2)) => {
+            match (e1, e2) {
+                (Some(x), Some(y)) => expr_eq_ignore_span(&x.node, &y.node),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        (Stmt::Abort(m1), Stmt::Abort(m2)) => m1 == m2,
+        (Stmt::Continue, Stmt::Continue) => true,
+        (
+            Stmt::For {
+                var: v1,
+                iter: i1,
+                body: b1,
+            },
+            Stmt::For {
+                var: v2,
+                iter: i2,
+                body: b2,
+            },
+        ) => {
+            pattern_eq_ignore_span(v1, v2)
+                && expr_eq_ignore_span(&i1.node, &i2.node)
+                && stmts_eq_ignore_span(b1, b2)
+        }
+        (
+            Stmt::While {
+                cond: c1,
+                expected_iters: e1,
+                body: b1,
+            },
+            Stmt::While {
+                cond: c2,
+                expected_iters: e2,
+                body: b2,
+            },
+        ) => {
+            expr_eq_ignore_span(&c1.node, &c2.node)
+                && match (e1, e2) {
+                    (Some(x), Some(y)) => expr_eq_ignore_span(&x.node, &y.node),
+                    (None, None) => true,
+                    _ => false,
+                }
+                && stmts_eq_ignore_span(b1, b2)
+        }
+        (Stmt::Loop { body: b1 }, Stmt::Loop { body: b2 }) => stmts_eq_ignore_span(b1, b2),
+        (
+            Stmt::If {
+                cond: c1,
+                then_branch: t1,
+                else_branch: e1,
+            },
+            Stmt::If {
+                cond: c2,
+                then_branch: t2,
+                else_branch: e2,
+            },
+        ) => {
+            expr_eq_ignore_span(&c1.node, &c2.node)
+                && stmts_eq_ignore_span(t1, t2)
+                && match (e1, e2) {
+                    (Some(x), Some(y)) => stmts_eq_ignore_span(x, y),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        (
+            Stmt::Match {
+                scrutinee: s1,
+                arms: a1,
+            },
+            Stmt::Match {
+                scrutinee: s2,
+                arms: a2,
+            },
+        ) => {
+            expr_eq_ignore_span(&s1.node, &s2.node)
+                && a1.len() == a2.len()
+                && a1.iter().zip(a2.iter()).all(|((p1, b1), (p2, b2))| {
+                    pattern_eq_ignore_span(p1, p2) && stmts_eq_ignore_span(b1, b2)
+                })
+        }
+        (
+            Stmt::Time {
+                expr: e1,
+                iters: i1,
+                device: d1,
+            },
+            Stmt::Time {
+                expr: e2,
+                iters: i2,
+                device: d2,
+            },
+        ) => {
+            expr_eq_ignore_span(&e1.node, &e2.node)
+                && match (i1, i2) {
+                    (Some(x), Some(y)) => expr_eq_ignore_span(&x.node, &y.node),
+                    (None, None) => true,
+                    _ => false,
+                }
+                && d1 == d2
+        }
+        (
+            Stmt::BigO {
+                target: t1,
+                vary: v1,
+            },
+            Stmt::BigO {
+                target: t2,
+                vary: v2,
+            },
+        ) => {
+            expr_eq_ignore_span(&t1.node, &t2.node)
+                && v1.len() == v2.len()
+                && v1
+                    .iter()
+                    .zip(v2.iter())
+                    .all(|((k1, e1), (k2, e2))| k1 == k2 && expr_eq_ignore_span(&e1.node, &e2.node))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn stmts_eq_ignore_span(a: &[Spanned<Stmt>], b: &[Spanned<Stmt>]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| stmt_eq_ignore_span(&x.node, &y.node))
+}
+
+/// Extract `(real_body, ideal_body)` from an assumption's nested `games`.
+pub(crate) fn extract_assumption_real_ideal<'a>(
+    games: &'a [Spanned<TopDecl>],
+) -> (Option<&'a [Spanned<Stmt>]>, Option<&'a [Spanned<Stmt>]>) {
+    let mut real_body = None;
+    let mut ideal_body = None;
+    for g in games {
+        if let TopDecl::Game { name, body, .. } = &g.node {
+            if name.eq_ignore_ascii_case("Real") {
+                real_body = Some(body.as_slice());
+            } else if name.eq_ignore_ascii_case("Ideal") {
+                ideal_body = Some(body.as_slice());
+            }
+        }
+    }
+    (real_body, ideal_body)
+}
+
+/// G1: Reject any local `assumption <Name>` that shadows a stdlib assumption (e.g. `DDH`, `PRF`,
+/// `PRP`, `CDH`, etc.) unless its `Real` and `Ideal` games are span-free structurally equivalent
+/// to the canonical stdlib definition.
+pub(crate) fn check_no_invalid_stdlib_assumption_shadowing(
+    decls: &[&Spanned<TopDecl>],
+    referenced_assump: &str,
+) -> Result<(), String> {
+    let want_norm = normalize_assumption_name(referenced_assump);
+    for d in decls {
+        if let TopDecl::Assumption {
+            name, body, games, ..
+        } = &d.node
+        {
+            if normalize_assumption_name(name) != want_norm {
+                continue;
+            }
+            let Some(std_spec) = lookup_std_assumption(&want_norm) else {
+                // Non-stdlib assumption base shadowing a built-in slice primitive (e.g. `BlockCipher`):
+                return Err(format!(
+                    "local assumption `{name}` shadows built-in assumption `{referenced_assump}`"
+                ));
+            };
+            let std_ast = parse(std_spec.source).map_err(|e| {
+                format!("failed to parse std.assump.{}: {e:?}", std_spec.name)
+            })?;
+            let std_decl = std_ast.items.iter().find_map(|it| match &it.node {
+                TopDecl::Assumption {
+                    body: sb,
+                    games: sg,
+                    ..
+                } => Some((sb.as_slice(), sg.as_slice())),
+                _ => None,
+            });
+            let Some((std_body, std_games)) = std_decl else {
+                return Err(format!(
+                    "local assumption `{name}` shadows stdlib `{}`",
+                    std_spec.name
+                ));
+            };
+            if !stmts_eq_ignore_span(body, std_body) || games.len() != std_games.len() {
+                return Err(format!(
+                    "local assumption `{name}` shadows stdlib `{}` with non-canonical definition",
+                    std_spec.name
+                ));
+            }
+            let (loc_real, loc_ideal) = extract_assumption_real_ideal(games);
+            let (std_real, std_ideal) = extract_assumption_real_ideal(std_games);
+            let matches_canonical = match ((loc_real, std_real), (loc_ideal, std_ideal)) {
+                ((Some(lr), Some(sr)), (Some(li), Some(si))) => {
+                    stmts_eq_ignore_span(lr, sr) && stmts_eq_ignore_span(li, si)
+                }
+                ((None, None), (None, None)) => stmts_eq_ignore_span(body, std_body),
+                _ => false,
+            };
+            if !matches_canonical {
+                return Err(format!(
+                    "local assumption `{name}` shadows stdlib `{}` with non-canonical Real/Ideal games",
+                    std_spec.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// G1: Reject any local `game <Notion>` that shadows a stdlib security notion (e.g. `IND_CPA`,
+/// `EUF_CMA`) with a non-canonical game body.
+pub(crate) fn check_no_invalid_stdlib_notion_shadowing(
+    decls: &[&Spanned<TopDecl>],
+    referenced_notion: &str,
+) -> Result<(), String> {
+    let want_norm = normalize_assumption_name(referenced_notion);
+    let Some(std_spec) = lookup_std_notion(&want_norm) else {
+        return Ok(());
+    };
+    let std_ast = parse(std_spec.source)
+        .map_err(|e| format!("failed to parse std.notions.{}: {e:?}", std_spec.name))?;
+    let std_body = std_ast.items.iter().find_map(|it| match &it.node {
+        TopDecl::Game { body, .. } => Some(body.as_slice()),
+        _ => None,
+    });
+    for d in decls {
+        if let TopDecl::Game { name, body, .. } = &d.node {
+            if normalize_assumption_name(name) == want_norm {
+                let matches = std_body.is_some_and(|sb| stmts_eq_ignore_span(body, sb));
+                if !matches {
+                    return Err(format!(
+                        "local game `{name}` shadows stdlib notion `{}` with non-canonical definition",
+                        std_spec.name
+                    ));
+                }
             }
         }
     }
@@ -1737,6 +2487,10 @@ pub fn lower_scheme_ind_cpa_ddh_to_core_v3(
     }
 
     let decls = collect_theorem_scope_decls(&ir.ast.items, theorem_name);
+
+    // G1: Reject local vacuous/modified shadowing of stdlib `DDH` or `IND_CPA`.
+    check_no_invalid_stdlib_assumption_shadowing(&decls, &assumption_base)?;
+    check_no_invalid_stdlib_notion_shadowing(&decls, notion_name)?;
 
     // AUD-PRV-2: Check theorem's `assuming` header and reduction's `for <assump>` target match group!
     let thm_assumptions: Vec<String> = decls
