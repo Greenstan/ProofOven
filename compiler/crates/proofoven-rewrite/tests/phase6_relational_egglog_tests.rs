@@ -158,14 +158,26 @@ fn relational_datalog_fact_store_derivation_and_invalidation() {
 
 #[test]
 fn relational_frame_fresh_comm_positive_and_negative_guards() {
-    let lhs = "(frame_bind a ea (frame_bind b eb (pair a b)))";
-    let rhs = "(frame_bind b eb (frame_bind a ea (pair a b)))";
+    let lhs = "(frame_bind a (fresh_frame ea) (frame_bind b (fresh_frame eb) (pair a b)))";
+    let rhs = "(frame_bind b (fresh_frame eb) (frame_bind a (fresh_frame ea) (pair a b)))";
 
     // Positive: fresh(a) ∧ fresh(b) => Datalog derives indep(a, b) => rw_frame_fresh_comm fires!
     let mut good = RelationalFactStore::new();
     good.assert_fresh("a").assert_fresh("b");
     let tr = assert_proved_rel(lhs, rhs, &good);
     assert!(tr.used_rules.contains(&"rw_frame_fresh_comm".to_string()));
+
+    // Negative 0 (G10 parity): bare `frame_bind` or `unused_frame` constructor MUST NOT commute!
+    assert_blocked_rel(
+        "(frame_bind a ea (frame_bind b eb (pair a b)))",
+        "(frame_bind b eb (frame_bind a ea (pair a b)))",
+        &good,
+    );
+    assert_blocked_rel(
+        "(frame_bind a (unused_frame ea) (frame_bind b (unused_frame eb) (pair a b)))",
+        "(frame_bind b (unused_frame eb) (frame_bind a (unused_frame ea) (pair a b)))",
+        &good,
+    );
 
     // Negative 1: no fresh facts => strictly blocked!
     let empty = RelationalFactStore::new();
@@ -177,8 +189,8 @@ fn relational_frame_fresh_comm_positive_and_negative_guards() {
     assert_blocked_rel(lhs, rhs, &reused);
 
     // Negative 3: `a` reused syntactically twice in body => seed marks reused(a) => blocked!
-    let reused_lhs = "(frame_bind a ea (frame_bind b eb (pair (xor a m1) (xor a b))))";
-    let reused_rhs = "(frame_bind b eb (frame_bind a ea (pair (xor a m1) (xor a b))))";
+    let reused_lhs = "(frame_bind a (fresh_frame ea) (frame_bind b (fresh_frame eb) (pair (xor a m1) (xor a b))))";
+    let reused_rhs = "(frame_bind b (fresh_frame eb) (frame_bind a (fresh_frame ea) (pair (xor a m1) (xor a b))))";
     assert_blocked_rel(reused_lhs, reused_rhs, &good);
 
     // Negative 4: explicit dependency `dependent(a, b)` blocks independence => blocked!
@@ -187,8 +199,8 @@ fn relational_frame_fresh_comm_positive_and_negative_guards() {
     assert_blocked_rel(lhs, rhs, &dep);
 
     // Negative 5: data flow `a` free in `eb` => blocked!
-    let dep_lhs = "(frame_bind a ea (frame_bind b (xor a c) (pair a b)))";
-    let dep_rhs = "(frame_bind b (xor a c) (frame_bind a ea (pair a b)))";
+    let dep_lhs = "(frame_bind a (fresh_frame ea) (frame_bind b (fresh_frame (xor a c)) (pair a b)))";
+    let dep_rhs = "(frame_bind b (fresh_frame (xor a c)) (frame_bind a (fresh_frame ea) (pair a b)))";
     assert_blocked_rel(dep_lhs, dep_rhs, &good);
 }
 
@@ -239,27 +251,31 @@ fn relational_disjoint_table_swap_and_reprogram_positive_and_negative_guards() {
 
 #[test]
 fn relational_indep_drop_unused_and_game_dead_assign_positive_and_negative_guards() {
-    // Positive: unused fresh `x`, pure RHS `(xor a b)`, body `y` => drops!
+    // Positive: unused fresh `x`, pure RHS `(unused_frame (xor a b))`, body `y` => drops!
     let mut facts = RelationalFactStore::new();
     facts.assert_fresh("x").assert_pure("y");
-    let tr = assert_proved_rel("(frame_bind x (xor a b) y)", "y", &facts);
+    let tr = assert_proved_rel("(frame_bind x (unused_frame (xor a b)) y)", "y", &facts);
     assert!(tr.used_rules.contains(&"rw_frame_indep_drop_unused".to_string()));
 
+    // Negative 0 (G10 parity): bare `frame_bind` or `fresh_frame` constructor MUST NOT drop!
+    assert_blocked_rel("(frame_bind x (xor a b) y)", "y", &facts);
+    assert_blocked_rel("(frame_bind x (fresh_frame (xor a b)) y)", "y", &facts);
+
     // Negative 1: impure RHS `(ro tag a)` => strictly blocked!
-    assert_blocked_rel("(frame_bind x (ro tag a) y)", "y", &facts);
+    assert_blocked_rel("(frame_bind x (unused_frame (ro tag a)) y)", "y", &facts);
 
     // Negative 2: explicitly marked `impure(a)` => strictly blocked!
     let mut imp = facts.clone();
     imp.assert_impure("a");
-    assert_blocked_rel("(frame_bind x (xor a b) y)", "y", &imp);
+    assert_blocked_rel("(frame_bind x (unused_frame (xor a b)) y)", "y", &imp);
 
     // Negative 3: `dependent(x, y)` => strictly blocked!
     let mut dep = RelationalFactStore::new();
     dep.assert_fresh("x").assert_pure("y").assert_dependent("x", "y");
-    assert_blocked_rel("(frame_bind x (xor a b) y)", "y", &dep);
+    assert_blocked_rel("(frame_bind x (unused_frame (xor a b)) y)", "y", &dep);
 
     // Negative 4: `x` used in body => strictly blocked!
-    assert_blocked_rel("(frame_bind x (xor a b) (xor x y))", "(xor x y)", &facts);
+    assert_blocked_rel("(frame_bind x (unused_frame (xor a b)) (xor x y))", "(xor x y)", &facts);
 
     // Game dead assign elim: pure RHS succeeds, impure RHS blocked!
     let tr_game = assert_proved("(game_let tmp (xor a b) out)", "out");
@@ -528,7 +544,7 @@ fn egg_152_rule_saturation_benchmark_under_25ms_and_memory_ceiling_stress() {
         ("(bsub (badd x y) (bmul 2 (and x y)))", "(xor x y)"),
         ("(badd (and x y) (or x y))", "(badd x y)"),
         ("(rotl (rotr x k) k)", "x"),
-        ("(frame_bind fa ea (frame_bind fb eb (pair fa fb)))", "(frame_bind fb eb (frame_bind fa ea (pair fa fb)))"),
+        ("(frame_bind fa (fresh_frame ea) (frame_bind fb (fresh_frame eb) (pair fa fb)))", "(frame_bind fb (fresh_frame eb) (frame_bind fa (fresh_frame ea) (pair fa fb)))"),
         ("(table_put T1 k1 v1 (table_put T2 k2 v2 rest))", "(table_put T2 k2 v2 (table_put T1 k1 v1 rest))"),
         ("(ro_reprogram T1 k1 v1 (ro_lookup T2 k2))", "(ro_lookup T2 k2)"),
         ("(ro_commit tag_r x_r tape_r)", "(presample_val tag_r x_r tape_r)"),
@@ -632,6 +648,7 @@ fn egg_152_rule_saturation_benchmark_under_25ms_and_memory_ceiling_stress() {
         }],
         used_rules: vec!["rw_frame_disjoint_table_swap".to_string()],
         replayed_valid: false,
+        reversed: false,
     };
     assert!(replay_trace(&forged).is_err());
 }

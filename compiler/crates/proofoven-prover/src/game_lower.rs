@@ -445,7 +445,7 @@ fn is_native_grammar_app(fn_name: &str, arity: usize) -> bool {
         "$bvlit" | "opaque_args" if arity == 2
     ) || matches!(
         (fn_name, arity),
-        ("neg" | "bneg" | "bnot" | "not" | "ginv" | "inv" | "ntt" | "intt" | "ro_hash" | "sponge_pad" | "chop" | "md_chop" | "blind_handle" | "fst" | "snd", 1)
+        ("neg" | "bneg" | "bnot" | "not" | "ginv" | "inv" | "ntt" | "intt" | "ro_hash" | "sponge_pad" | "chop" | "md_chop" | "blind_handle" | "fst" | "snd" | "fresh_frame" | "unused_frame", 1)
             | ("xor" | "and" | "or" | "badd" | "bsub" | "bmul" | "rotl" | "rotr" | "shl" | "shr" | "concat" | "add" | "sub" | "mul" | "pow" | "mod" | "gexp" | "gmul" | "pairing" | "tdp_eval" | "tdp_inv" | "pedersen_commit" | "gl_bit" | "pair" | "seq" | "ro" | "lazy_ro" | "eager_ro" | "presample" | "indep_ro" | "ro_repeat" | "comp" | "pkg_seq" | "par" | "hybrid" | "inline" | "prf_stretch" | "prg_stretch" | "tape_read" | "tape_step" | "ro_lookup" | "itree_reject" | "pr_bad" | "perm_eval" | "bc_eval" | "sim_perm" | "lazy_perm" | "ggm_encode" | "ggm_handle", 2)
             | ("ro_dom_sep" | "paillier_rerand" | "gm_rerand" | "elgamal_rerand" | "lwe_sample" | "fo_enc" | "fo_derand_enc" | "frame_bind" | "ro_commit" | "presample_val" | "itree_branch" | "game_let" | "game_rename" | "effect_bind" | "hcoeff_adv" | "good_ratio" | "em_enc" | "cbc_block" | "chop_md" | "md_comp", 3)
             | ("aead_enc" | "aead_dec" | "table_put" | "ro_reprogram" | "sponge_absorb" | "agm_rep" | "agm_pair_check" | "kzg_open" | "kzg_pair", 4)
@@ -2678,26 +2678,31 @@ fn preserve_branch_and_loop_mutations(
                     .collect();
                 let already_has_barriers = !mutated.is_empty()
                     && rest.len() >= mutated.len()
-                    && mutated.iter().enumerate().all(|(k, mv)| {
-                        matches!(
-                            &rest[k],
-                            CanonStmt::Assign {
-                                var,
-                                rhs: CanonExpr::Call { callee, .. }
-                            } if var == mv && callee == "__loop_mut"
-                        )
+                    && mutated.iter().all(|mv| {
+                        rest[..mutated.len()].iter().any(|s| {
+                            matches!(
+                                s,
+                                CanonStmt::Assign {
+                                    var,
+                                    rhs: CanonExpr::Call { callee, args }
+                                } if callee == "__loop_mut"
+                                    && (var == mv
+                                        || matches!(args.first(), Some(CanonExpr::Var(a)) if a == mv))
+                            )
+                        })
                     });
                 let mut loop_def = defined.clone();
                 loop_def.insert(var.clone());
-                let mut nb = preserve_branch_and_loop_mutations(body, &loop_def, depth + 1);
-                if !mutated.is_empty() && !matches!(nb.last(), Some(CanonStmt::Return(_))) {
+                let mut raw_body = body.clone();
+                if !mutated.is_empty() && !branch_definitely_returns(&raw_body) {
                     let ret_expr = if mutated.len() == 1 {
                         CanonExpr::Var(mutated[0].clone())
                     } else {
                         CanonExpr::Tuple(mutated.iter().cloned().map(CanonExpr::Var).collect())
                     };
-                    nb.push(CanonStmt::Return(Some(ret_expr)));
+                    raw_body.push(CanonStmt::Return(Some(ret_expr)));
                 }
+                let nb = preserve_branch_and_loop_mutations(&raw_body, &loop_def, depth + 1);
                 out.push(CanonStmt::For {
                     var: var.clone(),
                     iter: iter.clone(),
@@ -2732,24 +2737,29 @@ fn preserve_branch_and_loop_mutations(
                     .collect();
                 let already_has_barriers = !mutated.is_empty()
                     && rest.len() >= mutated.len()
-                    && mutated.iter().enumerate().all(|(k, mv)| {
-                        matches!(
-                            &rest[k],
-                            CanonStmt::Assign {
-                                var,
-                                rhs: CanonExpr::Call { callee, .. }
-                            } if var == mv && callee == "__loop_mut"
-                        )
+                    && mutated.iter().all(|mv| {
+                        rest[..mutated.len()].iter().any(|s| {
+                            matches!(
+                                s,
+                                CanonStmt::Assign {
+                                    var,
+                                    rhs: CanonExpr::Call { callee, args }
+                                } if callee == "__loop_mut"
+                                    && (var == mv
+                                        || matches!(args.first(), Some(CanonExpr::Var(a)) if a == mv))
+                            )
+                        })
                     });
-                let mut nb = preserve_branch_and_loop_mutations(body, &defined, depth + 1);
-                if !mutated.is_empty() && !matches!(nb.last(), Some(CanonStmt::Return(_))) {
+                let mut raw_body = body.clone();
+                if !mutated.is_empty() && !branch_definitely_returns(&raw_body) {
                     let ret_expr = if mutated.len() == 1 {
                         CanonExpr::Var(mutated[0].clone())
                     } else {
                         CanonExpr::Tuple(mutated.iter().cloned().map(CanonExpr::Var).collect())
                     };
-                    nb.push(CanonStmt::Return(Some(ret_expr)));
+                    raw_body.push(CanonStmt::Return(Some(ret_expr)));
                 }
+                let nb = preserve_branch_and_loop_mutations(&raw_body, &defined, depth + 1);
                 out.push(CanonStmt::While {
                     cond: cond.clone(),
                     expected_iters: expected_iters.clone(),
@@ -2926,8 +2936,9 @@ fn tag_impure_calls_in_lazy_expr(
             if !is_pure_expr_with_params(&rebuilt, effect_params) {
                 let id = *counter;
                 *counter += 1;
+                let base = callee.split_once("$eff_").map(|(b, _)| b).unwrap_or(callee.as_str());
                 CanonExpr::Call {
-                    callee: format!("{callee}$eff_{id}"),
+                    callee: format!("{base}$eff_{id}"),
                     args: match rebuilt {
                         CanonExpr::Call { args, .. } => args,
                         _ => unreachable!(),
@@ -3111,12 +3122,15 @@ pub fn canonicalize_game_decl(name: &str, stmts: &[Spanned<Stmt>]) -> CanonGame 
 
 /// Lower a `CanonExpr` into a deep-embedded `DeepCryptoExpr`.
 pub fn lower_canon_expr_to_crypto_expr(expr: &CanonExpr) -> DeepCryptoExpr {
-    lower_canon_expr_to_crypto_expr_env(expr, &BTreeMap::new())
+    let empty_set = BTreeSet::new();
+    lower_canon_expr_to_crypto_expr_env(expr, &BTreeMap::new(), &empty_set, &empty_set)
 }
 
 fn lower_canon_expr_to_crypto_expr_env(
     expr: &CanonExpr,
     var_types: &BTreeMap<String, String>,
+    group_vars: &BTreeSet<String>,
+    non_group_vars: &BTreeSet<String>,
 ) -> DeepCryptoExpr {
     match expr {
         CanonExpr::Int(0) => DeepCryptoExpr::Const(DeepCryptoConst::Zero),
@@ -3143,7 +3157,12 @@ fn lower_canon_expr_to_crypto_expr_env(
             DeepCryptoExpr::Var(mapped)
         }
         CanonExpr::Unary { op, expr } => {
-            let inner = lower_canon_expr_to_crypto_expr_env(expr, var_types);
+            let inner = lower_canon_expr_to_crypto_expr_env(
+                expr,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             match op {
                 CanonUnaryOp::Neg => DeepCryptoExpr::UnOp(DeepCryptoUnOp::Neg, Box::new(inner)),
                 CanonUnaryOp::BitNot => {
@@ -3154,8 +3173,8 @@ fn lower_canon_expr_to_crypto_expr_env(
             }
         }
         CanonExpr::Binary { op, lhs, rhs } => {
-            let l = lower_canon_expr_to_crypto_expr_env(lhs, var_types);
-            let r = lower_canon_expr_to_crypto_expr_env(rhs, var_types);
+            let l = lower_canon_expr_to_crypto_expr_env(lhs, var_types, group_vars, non_group_vars);
+            let r = lower_canon_expr_to_crypto_expr_env(rhs, var_types, group_vars, non_group_vars);
             let cop = match op {
                 CanonBinOp::Xor => Some(DeepCryptoBinOp::Xor),
                 CanonBinOp::BitAnd => Some(DeepCryptoBinOp::BvAnd),
@@ -3165,20 +3184,23 @@ fn lower_canon_expr_to_crypto_expr_env(
                 CanonBinOp::Add => Some(DeepCryptoBinOp::ModAdd),
                 CanonBinOp::Sub => Some(DeepCryptoBinOp::ModSub),
                 CanonBinOp::Mul => {
-                    if is_group_crypto_expr(&l) || is_group_crypto_expr(&r) {
+                    if is_group_crypto_expr_with_vars(&l, group_vars, non_group_vars)
+                        || is_group_crypto_expr_with_vars(&r, group_vars, non_group_vars)
+                    {
                         Some(DeepCryptoBinOp::Gmul)
                     } else {
                         Some(DeepCryptoBinOp::ModMul)
                     }
                 }
                 CanonBinOp::Pow => {
-                    // AUD-PRV-22: Never lower ModInt / Z(n) / integer exponentiation to group
-                    // exponentiation `Gexp` (where `(g^a)^b = g^(a*b)` is unsound when exponents
-                    // wrap mod n instead of mod phi(n)).
-                    if is_modint_or_scalar_expr(&l) {
-                        None
-                    } else {
+                    // G12 (RT-GW1-3): Fail-closed positive group typing! Emit `Gexp` ONLY
+                    // when the base is positively known to be a group element (generator,
+                    // group expression, or tracked group-typed local/param). Every scalar,
+                    // ModInt, integer, or unknown base lowers to opaque `op_Pow`.
+                    if is_group_crypto_expr_with_vars(&l, group_vars, non_group_vars) {
                         Some(DeepCryptoBinOp::Gexp)
+                    } else {
+                        None
                     }
                 }
                 CanonBinOp::RotL => Some(DeepCryptoBinOp::Rotl),
@@ -3196,7 +3218,9 @@ fn lower_canon_expr_to_crypto_expr_env(
         CanonExpr::Call { callee, args } => {
             let lowered: Vec<DeepCryptoExpr> = args
                 .iter()
-                .map(|a| lower_canon_expr_to_crypto_expr_env(a, var_types))
+                .map(|a| {
+                    lower_canon_expr_to_crypto_expr_env(a, var_types, group_vars, non_group_vars)
+                })
                 .collect();
             let low = callee.to_ascii_lowercase();
             if lowered.len() == 2 {
@@ -3276,7 +3300,9 @@ fn lower_canon_expr_to_crypto_expr_env(
             // on 3+-tuple `by reduce` endpoint rewrites!
             let lowered: Vec<DeepCryptoExpr> = xs
                 .iter()
-                .map(|x| lower_canon_expr_to_crypto_expr_env(x, var_types))
+                .map(|x| {
+                    lower_canon_expr_to_crypto_expr_env(x, var_types, group_vars, non_group_vars)
+                })
                 .collect();
             if lowered.len() >= 2 {
                 let mut iter = lowered.into_iter().rev();
@@ -3298,19 +3324,38 @@ fn lower_canon_expr_to_crypto_expr_env(
         } => DeepCryptoExpr::App(
             "ite".to_string(),
             vec![
-                lower_canon_expr_to_crypto_expr_env(cond, var_types),
-                lower_canon_expr_to_crypto_expr_env(then_expr, var_types),
-                lower_canon_expr_to_crypto_expr_env(else_expr, var_types),
+                lower_canon_expr_to_crypto_expr_env(cond, var_types, group_vars, non_group_vars),
+                lower_canon_expr_to_crypto_expr_env(
+                    then_expr,
+                    var_types,
+                    group_vars,
+                    non_group_vars,
+                ),
+                lower_canon_expr_to_crypto_expr_env(
+                    else_expr,
+                    var_types,
+                    group_vars,
+                    non_group_vars,
+                ),
             ],
         ),
         CanonExpr::Lambda { params, body } => {
             let mut inner_env = var_types.clone();
+            let mut inner_group_vars = group_vars.clone();
+            let mut inner_non_group_vars = non_group_vars.clone();
             for p in params {
                 inner_env.remove(p);
+                inner_group_vars.remove(p);
+                inner_non_group_vars.insert(p.clone());
             }
             let mut args: Vec<DeepCryptoExpr> =
                 params.iter().map(|p| DeepCryptoExpr::Var(p.clone())).collect();
-            args.push(lower_canon_expr_to_crypto_expr_env(body, &inner_env));
+            args.push(lower_canon_expr_to_crypto_expr_env(
+                body,
+                &inner_env,
+                &inner_group_vars,
+                &inner_non_group_vars,
+            ));
             DeepCryptoExpr::App("lambda".to_string(), args)
         }
     }
@@ -3325,7 +3370,7 @@ fn lower_canon_expr_to_crypto_expr_env(
 pub fn lower_canon_stmts_to_crypto_expr(stmts: &[CanonStmt]) -> DeepCryptoExpr {
     let empty = BTreeSet::new();
     let types = BTreeMap::new();
-    lower_canon_stmts_rec(stmts, &empty, &types)
+    lower_canon_stmts_rec(stmts, &empty, &types, &empty, &empty)
 }
 
 pub fn lower_canon_stmts_to_crypto_expr_with_params(
@@ -3333,7 +3378,8 @@ pub fn lower_canon_stmts_to_crypto_expr_with_params(
     effect_params: &BTreeSet<String>,
 ) -> DeepCryptoExpr {
     let types = BTreeMap::new();
-    lower_canon_stmts_rec(stmts, effect_params, &types)
+    let empty = BTreeSet::new();
+    lower_canon_stmts_rec(stmts, effect_params, &types, &empty, &empty)
 }
 
 fn collect_expr_arm_assigns(expr: &CanonExpr, out: &mut BTreeSet<String>) {
@@ -3412,10 +3458,26 @@ fn expr_calls_var(e: &DeepCryptoExpr, var: &str) -> bool {
     }
 }
 
+fn is_group_sample_dist(dist: &CanonExpr) -> bool {
+    match dist {
+        CanonExpr::Var(s) => matches!(s.as_str(), "G" | "G1" | "G2" | "GT" | "Group" | "GroupElem"),
+        CanonExpr::Call { callee, args } => {
+            let low = callee.to_ascii_lowercase();
+            matches!(
+                low.as_str(),
+                "field.elem" | "field.element" | "field.point" | "field.g1" | "field.g2" | "field.gt"
+            ) && args.len() == 1
+        }
+        _ => false,
+    }
+}
+
 fn lower_canon_stmts_rec(
     stmts: &[CanonStmt],
     effect_params: &BTreeSet<String>,
     var_types: &BTreeMap<String, String>,
+    group_vars: &BTreeSet<String>,
+    non_group_vars: &BTreeSet<String>,
 ) -> DeepCryptoExpr {
     let Some((first, rest)) = stmts.split_first() else {
         // W1-P2-23: Fall-through without explicit `return` must NEVER collapse to `Zero` (`return 0`).
@@ -3424,13 +3486,32 @@ fn lower_canon_stmts_rec(
     match first {
         CanonStmt::Return(e) => e
             .as_ref()
-            .map(|x| lower_canon_expr_to_crypto_expr_env(x, var_types))
+            .map(|x| lower_canon_expr_to_crypto_expr_env(x, var_types, group_vars, non_group_vars))
             .unwrap_or_else(|| DeepCryptoExpr::Var("$unit$".to_string())),
         CanonStmt::Assign { var, rhs } => {
-            let r = lower_canon_expr_to_crypto_expr_env(rhs, var_types);
+            let r = lower_canon_expr_to_crypto_expr_env(rhs, var_types, group_vars, non_group_vars);
             let mut rest_env = var_types.clone();
             rest_env.remove(var);
-            let b = lower_canon_stmts_rec(rest, effect_params, &rest_env);
+            // G12 (RT-GW1-3): Forward domain propagation across assignments so group-typed
+            // bindings (`h = g^a`, `pk = G.g ^ sk`, `c2 = m * g^r`) propagate positive group
+            // typing into `rest`, while non-group bindings (`x = 2 % 17`, `h = 2 % 17`)
+            // explicitly shadow any default generator name and stay non-group.
+            let mut rest_group_vars = group_vars.clone();
+            let mut rest_non_group_vars = non_group_vars.clone();
+            if is_group_crypto_expr_with_vars(&r, group_vars, non_group_vars) {
+                rest_group_vars.insert(var.clone());
+                rest_non_group_vars.remove(var);
+            } else {
+                rest_group_vars.remove(var);
+                rest_non_group_vars.insert(var.clone());
+            }
+            let b = lower_canon_stmts_rec(
+                rest,
+                effect_params,
+                &rest_env,
+                &rest_group_vars,
+                &rest_non_group_vars,
+            );
             if !is_pure_expr_with_params(rhs, effect_params)
                 || stmts_mutates_var(rest, var)
                 || matches!(rhs, CanonExpr::Lambda { .. })
@@ -3454,10 +3535,25 @@ fn lower_canon_stmts_rec(
             }
         }
         CanonStmt::Recv { var, source } => {
-            let r = lower_canon_expr_to_crypto_expr_env(source, var_types);
+            let r = lower_canon_expr_to_crypto_expr_env(
+                source,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             let mut rest_env = var_types.clone();
             rest_env.remove(var);
-            let b = lower_canon_stmts_rec(rest, effect_params, &rest_env);
+            let mut rest_group_vars = group_vars.clone();
+            let mut rest_non_group_vars = non_group_vars.clone();
+            rest_group_vars.remove(var);
+            rest_non_group_vars.insert(var.clone());
+            let b = lower_canon_stmts_rec(
+                rest,
+                effect_params,
+                &rest_env,
+                &rest_group_vars,
+                &rest_non_group_vars,
+            );
             DeepCryptoExpr::App(
                 "effect_bind".to_string(),
                 vec![DeepCryptoExpr::Var(var.clone()), r, b],
@@ -3474,12 +3570,42 @@ fn lower_canon_stmts_rec(
             };
             let mut rest_env = var_types.clone();
             rest_env.insert(var.clone(), tagged_var.clone());
-            let b = lower_canon_stmts_rec(rest, effect_params, &rest_env);
+            let mut rest_group_vars = group_vars.clone();
+            let mut rest_non_group_vars = non_group_vars.clone();
+            if is_group_sample_dist(dist) {
+                rest_group_vars.insert(tagged_var.clone());
+                rest_non_group_vars.remove(&tagged_var);
+                rest_group_vars.insert(var.clone());
+                rest_non_group_vars.remove(var);
+            } else {
+                rest_group_vars.remove(&tagged_var);
+                rest_non_group_vars.insert(tagged_var.clone());
+                rest_group_vars.remove(var);
+                rest_non_group_vars.insert(var.clone());
+            }
+            let b = lower_canon_stmts_rec(
+                rest,
+                effect_params,
+                &rest_env,
+                &rest_group_vars,
+                &rest_non_group_vars,
+            );
             DeepCryptoExpr::Sample(tagged_var, dist_name, Box::new(b))
         }
         CanonStmt::Verify { cond, .. } => {
-            let c = lower_canon_expr_to_crypto_expr_env(cond, var_types);
-            let b = lower_canon_stmts_rec(rest, effect_params, var_types);
+            let c = lower_canon_expr_to_crypto_expr_env(
+                cond,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
+            let b = lower_canon_stmts_rec(
+                rest,
+                effect_params,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             DeepCryptoExpr::App("verify".to_string(), vec![c, b])
         }
         CanonStmt::If {
@@ -3487,30 +3613,59 @@ fn lower_canon_stmts_rec(
             then_branch,
             else_branch,
         } => {
-            let c = lower_canon_expr_to_crypto_expr_env(cond, var_types);
+            let c = lower_canon_expr_to_crypto_expr_env(
+                cond,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             // W1-P2-23: Thread `rest` into any branch that does not definitely return so early
             // returns skip `rest` while fall-through branches execute `rest`.
             if !rest.is_empty()
                 && (branch_may_return(then_branch) || branch_may_return(else_branch))
             {
                 let t = if branch_definitely_returns(then_branch) {
-                    lower_canon_stmts_rec(then_branch, effect_params, var_types)
+                    lower_canon_stmts_rec(
+                        then_branch,
+                        effect_params,
+                        var_types,
+                        group_vars,
+                        non_group_vars,
+                    )
                 } else {
                     let mut tb = then_branch.clone();
                     tb.extend_from_slice(rest);
-                    lower_canon_stmts_rec(&tb, effect_params, var_types)
+                    lower_canon_stmts_rec(&tb, effect_params, var_types, group_vars, non_group_vars)
                 };
                 let e = if branch_definitely_returns(else_branch) {
-                    lower_canon_stmts_rec(else_branch, effect_params, var_types)
+                    lower_canon_stmts_rec(
+                        else_branch,
+                        effect_params,
+                        var_types,
+                        group_vars,
+                        non_group_vars,
+                    )
                 } else {
                     let mut eb = else_branch.clone();
                     eb.extend_from_slice(rest);
-                    lower_canon_stmts_rec(&eb, effect_params, var_types)
+                    lower_canon_stmts_rec(&eb, effect_params, var_types, group_vars, non_group_vars)
                 };
                 return DeepCryptoExpr::App("ite".to_string(), vec![c, t, e]);
             }
-            let t = lower_canon_stmts_rec(then_branch, effect_params, var_types);
-            let e = lower_canon_stmts_rec(else_branch, effect_params, var_types);
+            let t = lower_canon_stmts_rec(
+                then_branch,
+                effect_params,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
+            let e = lower_canon_stmts_rec(
+                else_branch,
+                effect_params,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             let branch_expr = DeepCryptoExpr::App("ite".to_string(), vec![c, t, e]);
             if rest.is_empty() {
                 branch_expr
@@ -3519,16 +3674,37 @@ fn lower_canon_stmts_rec(
                     "seq".to_string(),
                     vec![
                         branch_expr,
-                        lower_canon_stmts_rec(rest, effect_params, var_types),
+                        lower_canon_stmts_rec(
+                            rest,
+                            effect_params,
+                            var_types,
+                            group_vars,
+                            non_group_vars,
+                        ),
                     ],
                 )
             }
         }
         CanonStmt::For { var, iter, body } => {
-            let it = lower_canon_expr_to_crypto_expr_env(iter, var_types);
+            let it = lower_canon_expr_to_crypto_expr_env(
+                iter,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             let mut body_env = var_types.clone();
             body_env.remove(var);
-            let bd = lower_canon_stmts_rec(body, effect_params, &body_env);
+            let mut body_group_vars = group_vars.clone();
+            let mut body_non_group_vars = non_group_vars.clone();
+            body_group_vars.remove(var);
+            body_non_group_vars.insert(var.clone());
+            let bd = lower_canon_stmts_rec(
+                body,
+                effect_params,
+                &body_env,
+                &body_group_vars,
+                &body_non_group_vars,
+            );
             let loop_expr = DeepCryptoExpr::App(
                 "for".to_string(),
                 vec![DeepCryptoExpr::Var(var.clone()), it, bd],
@@ -3540,14 +3716,31 @@ fn lower_canon_stmts_rec(
                     "seq".to_string(),
                     vec![
                         loop_expr,
-                        lower_canon_stmts_rec(rest, effect_params, var_types),
+                        lower_canon_stmts_rec(
+                            rest,
+                            effect_params,
+                            var_types,
+                            group_vars,
+                            non_group_vars,
+                        ),
                     ],
                 )
             }
         }
         CanonStmt::While { cond, body, .. } => {
-            let c = lower_canon_expr_to_crypto_expr_env(cond, var_types);
-            let bd = lower_canon_stmts_rec(body, effect_params, var_types);
+            let c = lower_canon_expr_to_crypto_expr_env(
+                cond,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
+            let bd = lower_canon_stmts_rec(
+                body,
+                effect_params,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             let loop_expr = DeepCryptoExpr::App("while".to_string(), vec![c, bd]);
             if rest.is_empty() {
                 loop_expr
@@ -3556,13 +3749,24 @@ fn lower_canon_stmts_rec(
                     "seq".to_string(),
                     vec![
                         loop_expr,
-                        lower_canon_stmts_rec(rest, effect_params, var_types),
+                        lower_canon_stmts_rec(
+                            rest,
+                            effect_params,
+                            var_types,
+                            group_vars,
+                            non_group_vars,
+                        ),
                     ],
                 )
             }
         }
         CanonStmt::Send { to, msg } => {
-            let m = lower_canon_expr_to_crypto_expr_env(msg, var_types);
+            let m = lower_canon_expr_to_crypto_expr_env(
+                msg,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             let send_expr = DeepCryptoExpr::App(
                 "send".to_string(),
                 vec![DeepCryptoExpr::Const(DeepCryptoConst::Sym(to.clone())), m],
@@ -3574,56 +3778,50 @@ fn lower_canon_stmts_rec(
                     "seq".to_string(),
                     vec![
                         send_expr,
-                        lower_canon_stmts_rec(rest, effect_params, var_types),
+                        lower_canon_stmts_rec(
+                            rest,
+                            effect_params,
+                            var_types,
+                            group_vars,
+                            non_group_vars,
+                        ),
                     ],
                 )
             }
         }
         CanonStmt::EffectExpr(e) => {
-            let ex = lower_canon_expr_to_crypto_expr_env(e, var_types);
+            let ex = lower_canon_expr_to_crypto_expr_env(
+                e,
+                var_types,
+                group_vars,
+                non_group_vars,
+            );
             if rest.is_empty() {
                 ex
             } else {
                 DeepCryptoExpr::App(
                     "seq".to_string(),
-                    vec![ex, lower_canon_stmts_rec(rest, effect_params, var_types)],
+                    vec![
+                        ex,
+                        lower_canon_stmts_rec(
+                            rest,
+                            effect_params,
+                            var_types,
+                            group_vars,
+                            non_group_vars,
+                        ),
+                    ],
                 )
             }
         }
     }
 }
 
-fn is_modint_or_scalar_expr(e: &DeepCryptoExpr) -> bool {
-    match e {
-        DeepCryptoExpr::Const(
-            DeepCryptoConst::Zero | DeepCryptoConst::One | DeepCryptoConst::Nat(_),
-        ) => true,
-        DeepCryptoExpr::Var(v) => v.contains("$t$z$") || v.contains("$t$s$"),
-        DeepCryptoExpr::App(f, args) => {
-            let low = f.to_ascii_lowercase();
-            if matches!(low.as_str(), "z" | "zmod" | "modint" | "mod_pow") {
-                return true;
-            }
-            if f == "__apply" {
-                if let Some(DeepCryptoExpr::App(cf, _)) = args.first() {
-                    let clow = cf.to_ascii_lowercase();
-                    if matches!(clow.as_str(), "z" | "zmod" | "modint") {
-                        return true;
-                    }
-                }
-            }
-            false
-        }
-        DeepCryptoExpr::BinOp(
-            DeepCryptoBinOp::ModAdd | DeepCryptoBinOp::ModSub | DeepCryptoBinOp::ModMul,
-            _,
-            _,
-        ) => true,
-        _ => false,
-    }
-}
-
-fn is_group_crypto_expr(e: &DeepCryptoExpr) -> bool {
+fn is_group_crypto_expr_with_vars(
+    e: &DeepCryptoExpr,
+    group_vars: &BTreeSet<String>,
+    non_group_vars: &BTreeSet<String>,
+) -> bool {
     match e {
         DeepCryptoExpr::BinOp(
             DeepCryptoBinOp::Gexp | DeepCryptoBinOp::Gmul | DeepCryptoBinOp::Pairing,
@@ -3632,7 +3830,36 @@ fn is_group_crypto_expr(e: &DeepCryptoExpr) -> bool {
         )
         | DeepCryptoExpr::UnOp(DeepCryptoUnOp::GrpInv, _)
         | DeepCryptoExpr::Const(DeepCryptoConst::Id) => true,
-        DeepCryptoExpr::Var(v) => v == "g",
+        DeepCryptoExpr::Var(v) => {
+            if non_group_vars.contains(v) {
+                return false;
+            }
+            if group_vars.contains(v) || v.contains("$grp$") {
+                return true;
+            }
+            matches!(
+                v.as_str(),
+                "g" | "h" | "g1" | "g2" | "G.g" | "H.g" | "G.g1" | "G.g2" | "G.h"
+            )
+        }
+        DeepCryptoExpr::App(f, args) => match f.as_str() {
+            "field.g"
+            | "field.h"
+            | "field.g1"
+            | "field.g2"
+            | "field.gen"
+            | "field.generator"
+            | "field.id"
+            | "field.identity" => args.len() == 1,
+            "pedersen_commit"
+            | "elgamal_dec"
+            | "elgamal_rerand"
+            | "paillier_rerand"
+            | "gm_rerand"
+            | "agm_rep"
+            | "agm_pair_check" => true,
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -4398,12 +4625,39 @@ pub fn check_adjacent_games_equiv_with_context(
     p2: &[String],
     t2: &BTreeMap<String, String>,
 ) -> GameEquivResult {
+    let empty_groups = BTreeSet::new();
+    check_adjacent_games_equiv_with_group_context(
+        g1,
+        p1,
+        t1,
+        &empty_groups,
+        g2,
+        p2,
+        t2,
+        &empty_groups,
+    )
+}
+
+/// Full context-aware equivalence checker additionally carrying positively group-typed game
+/// parameters (`G12`, e.g. `pk: G.Elem`, `h: GroupElem`).
+#[allow(clippy::too_many_arguments)]
+pub fn check_adjacent_games_equiv_with_group_context(
+    g1: &[Spanned<Stmt>],
+    p1: &[String],
+    t1: &BTreeMap<String, String>,
+    grp1: &BTreeSet<String>,
+    g2: &[Spanned<Stmt>],
+    p2: &[String],
+    t2: &BTreeMap<String, String>,
+    grp2: &BTreeSet<String>,
+) -> GameEquivResult {
     let eff1: BTreeSet<String> = p1.iter().cloned().collect();
     let eff2: BTreeSet<String> = p2.iter().cloned().collect();
     let c1 = canonicalize_game_stmts_with_params(g1, &eff1);
     let c2 = canonicalize_game_stmts_with_params(g2, &eff2);
-    let raw1 = lower_canon_stmts_rec(&c1, &eff1, t1);
-    let raw2 = lower_canon_stmts_rec(&c2, &eff2, t2);
+    let empty_non_group = BTreeSet::new();
+    let raw1 = lower_canon_stmts_rec(&c1, &eff1, t1, grp1, &empty_non_group);
+    let raw2 = lower_canon_stmts_rec(&c2, &eff2, t2, grp2, &empty_non_group);
     let (cb1, cb2) = canonical_binder_pair(&raw1, &raw2);
     let e1 = normalize_sample_binders_for_rewrite(&cb1);
     let e2_raw = normalize_sample_binders_for_rewrite(&cb2);
@@ -4560,6 +4814,7 @@ fn try_prove_under_matching_samples(
         steps: wrapped_steps,
         used_rules: inner_trace.used_rules,
         replayed_valid: true,
+        reversed: inner_trace.reversed,
     })
 }
 
@@ -4586,8 +4841,45 @@ pub struct ResolvedGame {
     pub body: Vec<Spanned<Stmt>>,
     /// Declared game parameter type tags (e.g. `m: Bits(256)` -> `m$t$b$256`, `DEEP-KRN-12`).
     pub param_types: BTreeMap<String, String>,
+    /// Declared game parameters positively typed as group elements (`G.Elem`, `GroupElem`, `PrimeOrderGroup`).
+    pub group_params: BTreeSet<String>,
     /// Validation errors detected while resolving `with:` inheritance/patches (`R3-PRV-09`).
     pub patch_errors: Vec<String>,
+}
+
+/// Extract parameter names positively typed as group elements (e.g. `pk: G.Elem`, `h: GroupElem`).
+pub fn extract_param_group_vars(params: &[Param]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for p in params {
+        let Some(ty) = &p.ty else { continue };
+        let is_group = match ty {
+            TypeExpr::Named { path, .. } => {
+                let last = path.last().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+                let qualified_elem = path.len() >= 2
+                    && matches!(
+                        last.as_str(),
+                        "elem" | "element" | "point" | "groupelem" | "g1" | "g2" | "gt"
+                    );
+                qualified_elem
+                    || matches!(
+                        last.as_str(),
+                        "groupelem"
+                            | "groupelement"
+                            | "primeordergroup"
+                            | "group"
+                            | "curvepoint"
+                            | "g1"
+                            | "g2"
+                            | "gt"
+                    )
+            }
+            _ => false,
+        };
+        if is_group {
+            out.insert(p.name.clone());
+        }
+    }
+    out
 }
 
 /// Extract typed variable names (`m$t$b$256`, `x$t$z$17`, `y$t$s$5`) from declared game params.
@@ -5144,6 +5436,7 @@ pub fn collect_resolved_games(decls: &[&Spanned<TopDecl>]) -> BTreeMap<String, R
     struct RawGame<'a> {
         params: Vec<String>,
         param_types: BTreeMap<String, String>,
+        group_params: BTreeSet<String>,
         base: Option<&'a Spanned<Expr>>,
         patches: &'a [Spanned<GamePatch>],
         body: &'a [Spanned<Stmt>],
@@ -5165,6 +5458,7 @@ pub fn collect_resolved_games(decls: &[&Spanned<TopDecl>]) -> BTreeMap<String, R
                 RawGame {
                     params: params.iter().map(|p| p.name.clone()).collect(),
                     param_types: extract_param_types(params),
+                    group_params: extract_param_group_vars(params),
                     base: base.as_ref(),
                     patches: patches.as_slice(),
                     body: body.as_slice(),
@@ -5190,31 +5484,32 @@ pub fn collect_resolved_games(decls: &[&Spanned<TopDecl>]) -> BTreeMap<String, R
                 params: rg.params.clone(),
                 body: rg.body.to_vec(),
                 param_types: rg.param_types.clone(),
+                group_params: rg.group_params.clone(),
                 patch_errors: vec![format!("cyclic game inheritance involving '{name}'")],
             };
         }
         let mut errors = Vec::new();
-        let (base_params, base_types, base_stmts) =
+        let (base_params, base_types, base_groups, base_stmts) =
             if let Some(base_expr) = rg.base {
                 if let Some(bn) = extract_base_game_name(&base_expr.node) {
                     if raw.contains_key(&bn) {
                         let res = resolve_rec(&bn, raw, cache, visiting);
                         errors.extend(res.patch_errors);
-                        (res.params, res.param_types, res.body)
+                        (res.params, res.param_types, res.group_params, res.body)
                     } else {
                         errors.push(format!(
                             "game '{name}' inherits from unknown base game '{bn}'"
                         ));
-                        (Vec::new(), BTreeMap::new(), Vec::new())
+                        (Vec::new(), BTreeMap::new(), BTreeSet::new(), Vec::new())
                     }
                 } else {
                     errors.push(format!(
                         "game '{name}' has invalid base game expression"
                     ));
-                    (Vec::new(), BTreeMap::new(), Vec::new())
+                    (Vec::new(), BTreeMap::new(), BTreeSet::new(), Vec::new())
                 }
             } else {
-                (Vec::new(), BTreeMap::new(), Vec::new())
+                (Vec::new(), BTreeMap::new(), BTreeSet::new(), Vec::new())
             };
         visiting.remove(name);
 
@@ -5227,12 +5522,15 @@ pub fn collect_resolved_games(decls: &[&Spanned<TopDecl>]) -> BTreeMap<String, R
         for (k, v) in &rg.param_types {
             param_types.insert(k.clone(), v.clone());
         }
+        let mut group_params = base_groups;
+        group_params.extend(rg.group_params.iter().cloned());
         let (body, patch_errs) = apply_game_patches_checked(&base_stmts, rg.patches, rg.body);
         errors.extend(patch_errs);
         let resolved = ResolvedGame {
             params,
             body,
             param_types,
+            group_params,
             patch_errors: errors,
         };
         cache.insert(name.to_string(), resolved.clone());
@@ -5256,21 +5554,26 @@ pub fn resolve_local_game(
     known_games: &BTreeMap<String, ResolvedGame>,
 ) -> ResolvedGame {
     let mut errors = Vec::new();
-    let (params, param_types, base_stmts) = if let Some(b) = base {
+    let (params, param_types, group_params, base_stmts) = if let Some(b) = base {
         if let Some(bn) = extract_base_game_name(&b.node) {
             if let Some(g) = known_games.get(&bn) {
                 errors.extend(g.patch_errors.clone());
-                (g.params.clone(), g.param_types.clone(), g.body.clone())
+                (
+                    g.params.clone(),
+                    g.param_types.clone(),
+                    g.group_params.clone(),
+                    g.body.clone(),
+                )
             } else {
                 errors.push(format!("local game inherits from unknown base game '{bn}'"));
-                (Vec::new(), BTreeMap::new(), Vec::new())
+                (Vec::new(), BTreeMap::new(), BTreeSet::new(), Vec::new())
             }
         } else {
             errors.push("local game has invalid base game expression".to_string());
-            (Vec::new(), BTreeMap::new(), Vec::new())
+            (Vec::new(), BTreeMap::new(), BTreeSet::new(), Vec::new())
         }
     } else {
-        (Vec::new(), BTreeMap::new(), Vec::new())
+        (Vec::new(), BTreeMap::new(), BTreeSet::new(), Vec::new())
     };
     let (resolved_body, patch_errs) = apply_game_patches_checked(&base_stmts, patches, body);
     errors.extend(patch_errs);
@@ -5278,6 +5581,7 @@ pub fn resolve_local_game(
         params,
         body: resolved_body,
         param_types,
+        group_params,
         patch_errors: errors,
     }
 }
@@ -6674,6 +6978,7 @@ fn equiv_result_to_endpoint_trace(res: GameEquivResult) -> Result<ReductionEndpo
             steps: Vec::new(),
             used_rules: vec!["rw_game_alpha_rename".to_string()],
             replayed_valid: true,
+            reversed: false,
         }),
         GameEquivResult::RewriteProved {
             lhs_expr,
@@ -6685,6 +6990,7 @@ fn equiv_result_to_endpoint_trace(res: GameEquivResult) -> Result<ReductionEndpo
             steps: trace.steps,
             used_rules: trace.used_rules,
             replayed_valid: trace.replayed_valid,
+            reversed: trace.reversed,
         }),
         GameEquivResult::NotEquivalent {
             lhs_expr,

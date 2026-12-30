@@ -236,17 +236,18 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             "is_sym(?k) && !free_in(?k, ?m) && count(?k, body) == 1 && typed_uniform(?d, ZqStar) && same_modulus(?k, ?m) && unit_constant(?m, q)",
         ),
         // Phase 6.4a: Relational Stateful-Frame & ITree Distributional Rules (+4)
+        // G10 parity: disjoint `fresh_frame` / `unused_frame` constructors prevent frame collapse.
         meta(
             "rw_frame_fresh_comm",
             Distributional,
-            "(frame_bind ?a ?ea (frame_bind ?b ?eb ?body))",
-            "(frame_bind ?b ?eb (frame_bind ?a ?ea ?body))",
+            "(frame_bind ?a (fresh_frame ?ea) (frame_bind ?b (fresh_frame ?eb) ?body))",
+            "(frame_bind ?b (fresh_frame ?eb) (frame_bind ?a (fresh_frame ?ea) ?body))",
             "is_sym(?a) && is_sym(?b) && ?a != ?b && fresh(?a) && fresh(?b) && indep(?a, ?b) && !free_in(?a, ?eb) && !free_in(?b, ?ea)",
         ),
         meta(
             "rw_frame_indep_drop_unused",
             Distributional,
-            "(frame_bind ?x ?e ?body)",
+            "(frame_bind ?x (unused_frame ?e) ?body)",
             "?body",
             "is_sym(?x) && !free_in(?x, ?body) && pure(?e) && indep(?x, ?body)",
         ),
@@ -1799,10 +1800,11 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 },
             ),
             // Phase 6.4a: Relational Stateful-Frame & ITree Distributional Rules (+4)
+            // G10 parity: disjoint `fresh_frame` / `unused_frame` constructors prevent frame collapse.
             mk_cond_rw(
                 "rw_frame_fresh_comm",
-                "(frame_bind ?a ?ea (frame_bind ?b ?eb ?body))",
-                "(frame_bind ?b ?eb (frame_bind ?a ?ea ?body))",
+                "(frame_bind ?a (fresh_frame ?ea) (frame_bind ?b (fresh_frame ?eb) ?body))",
+                "(frame_bind ?b (fresh_frame ?eb) (frame_bind ?a (fresh_frame ?ea) ?body))",
                 RelationalFreshCommGuard {
                     a: var("?a"),
                     ea: var("?ea"),
@@ -1812,7 +1814,7 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
             ),
             mk_cond_rw(
                 "rw_frame_indep_drop_unused",
-                "(frame_bind ?x ?e ?body)",
+                "(frame_bind ?x (unused_frame ?e) ?body)",
                 "?body",
                 RelationalIndepDropGuard {
                     x: var("?x"),

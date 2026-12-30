@@ -91,6 +91,8 @@ define_language! {
 
         // Phase 6.4a: Relational Frames / Presampling / ITree / Game AST
         "frame_bind"          = FrameBind([Id; 3]),
+        "fresh_frame"         = FreshFrame(Id),
+        "unused_frame"        = UnusedFrame(Id),
         "table_put"           = TablePut([Id; 4]),
         "ro_commit"           = RoCommit([Id; 3]),
         "presample_val"       = PresampleVal([Id; 3]),
@@ -723,6 +725,8 @@ impl CryptoAnalysis {
             | CryptoLang::PrfStretch(_)
             | CryptoLang::PrgStretch(_)
             | CryptoLang::FrameBind(_)
+            | CryptoLang::FreshFrame(_)
+            | CryptoLang::UnusedFrame(_)
             | CryptoLang::TablePut(_)
             | CryptoLang::RoCommit(_)
             | CryptoLang::PresampleVal(_)

@@ -19,9 +19,9 @@ pub use bound_algebra::{
 };
 pub use cegis::{synthesize_simulator, CegisResult, SimTemplate};
 pub use estimator::{
-    curve_order_bits, estimate_gnfs, estimate_mlwe_core_svp, estimate_pollard_rho,
-    estimate_sis_core_svp, estimate_symmetric, estimate_theorem, estimate_theorem_with_issues,
-    is_shor_broken_assumption, EstimatorIssue, RefineProfile,
+    assumption_game_min_key_bits, curve_order_bits, estimate_gnfs, estimate_mlwe_core_svp,
+    estimate_pollard_rho, estimate_sis_core_svp, estimate_symmetric, estimate_theorem,
+    estimate_theorem_with_issues, is_shor_broken_assumption, EstimatorIssue, RefineProfile,
 };
 pub use game_lower::{
     builtin_assumption_games, canonicalize_canon_stmts, canonicalize_game_decl,
