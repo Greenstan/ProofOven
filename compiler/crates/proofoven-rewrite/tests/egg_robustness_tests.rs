@@ -762,8 +762,8 @@ fn egg_65_rule_batch_scaling_and_memory_ceiling_stress() {
             "msg",
         ),
         (
-            "(kem_decaps kem_sk$kp$1 (kem_encaps kem_pk$kp$1 kem_r))",
-            "(kem_ss kem_pk$kp$1 kem_r)",
+            "(kem_decaps sk$kp$1 (kem_encaps pk$kp$1 kem_r))",
+            "(kem_ss pk$kp$1 kem_r)",
         ),
         (
             "(pkg_seq (pkg_seq pkg_p pkg_q) pkg_r)",
@@ -916,9 +916,9 @@ fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
             "(sample k $zq$17 k)",
         ),
         ("(sample k $zqstar$17 (mul 1 k))", "(sample k $zqstar$17 k)"),
-        ("(paillier_dec sk_p$kp$1 (paillier_rerand pk_p$kp$1 c_p r_p))", "(paillier_dec sk_p$kp$1 c_p)"),
-        ("(elgamal_dec sk_eg$kp$1 (elgamal_rerand pk_eg$kp$1 c_eg r_eg))", "(elgamal_dec sk_eg$kp$1 c_eg)"),
-        ("(gm_dec sk_gm$kp$1 (gm_rerand pk_gm$kp$1 c_gm r_gm))", "(gm_dec sk_gm$kp$1 c_gm)"),
+        ("(paillier_dec sk$kp$2 (paillier_rerand pk$kp$2 c_p r_p))", "(paillier_dec sk$kp$2 c_p)"),
+        ("(elgamal_dec sk$kp$3 (elgamal_rerand pk$kp$3 c_eg r_eg))", "(elgamal_dec sk$kp$3 c_eg)"),
+        ("(gm_dec sk$kp$4 (gm_rerand pk$kp$4 c_gm r_gm))", "(gm_dec sk$kp$4 c_gm)"),
         ("(xor (gl_bit bv_x 0) bv_y)", "bv_y"),
         // Family 4: Stateful Package / Oracle / AEAD / FO / Hybrid
         ("(pkg_seq id_pkg (pkg_seq pkg_p id_pkg))", "pkg_p"),

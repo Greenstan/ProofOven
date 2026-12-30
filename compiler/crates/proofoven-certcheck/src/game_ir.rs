@@ -6,11 +6,91 @@
 
 use crate::cert::CheckLimits;
 use crate::crypto_expr::{
-    rename_free_var, replay_crypto_expr_steps, subst_expr, validate_expr_limits, CryptoConst,
-    CryptoExpr, CryptoExprStep,
+    extract_canonical_key_pair_id, has_sample, rename_free_var, replay_crypto_expr_steps,
+    subst_expr, validate_expr_limits, CryptoConst, CryptoExpr, CryptoExprStep, CryptoUnOp,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Returns `true` iff `s` contains the key-pair provenance tag `"$kp$"` (`RT3-2-1`).
+pub fn contains_kp_tag(s: &str) -> bool {
+    s.contains("$kp$")
+}
+
+fn is_canonical_keygen_fn(fn_name: &str) -> bool {
+    matches!(
+        fn_name,
+        "keygen" | "kem_keygen" | "pke_keygen" | "tdp_keygen"
+    )
+}
+
+fn kp_id_of_var(v: &str) -> Option<&str> {
+    extract_canonical_key_pair_id("pk", v)
+        .or_else(|| extract_canonical_key_pair_id("sk", v))
+        .or_else(|| extract_canonical_key_pair_id("td", v))
+}
+
+/// Validate that any `GameStmt::Assign` targeting a `"$kp$"`-tagged identifier uses an exact
+/// canonical role (`pk$kp$<id>` / `sk$kp$<id>` / `td$kp$<id>`) and pure keygen projection (`RT3-2-1`).
+fn valid_kp_assign(var: &str, expr: &CryptoExpr) -> bool {
+    if !contains_kp_tag(var) {
+        return true;
+    }
+    match expr {
+        CryptoExpr::UnOp(CryptoUnOp::ProjFst, inner) => match inner.as_ref() {
+            CryptoExpr::App(fn_name, _) => {
+                extract_canonical_key_pair_id("pk", var).is_some()
+                    && is_canonical_keygen_fn(fn_name)
+                    && !has_sample(expr)
+            }
+            _ => false,
+        },
+        CryptoExpr::UnOp(CryptoUnOp::ProjSnd, inner) => match inner.as_ref() {
+            CryptoExpr::App(fn_name, _) => {
+                (extract_canonical_key_pair_id("sk", var).is_some()
+                    || extract_canonical_key_pair_id("td", var).is_some())
+                    && is_canonical_keygen_fn(fn_name)
+                    && !has_sample(expr)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn is_loop_bound_ident(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// If `bound_expr` (trimmed) is a symbolic identifier (not a numeric literal), return `Some(ident)`
+/// so `stmt_reads`, `collect_stmts_all_vars`, `callee_is_closed`, and `rename_var_in_stmts` track it (`RT3-2-2`).
+fn loop_bound_var(bound_expr: &str) -> Option<&str> {
+    let t = bound_expr.trim();
+    if is_loop_bound_ident(t) {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+/// Validate `GameStmt::Loop` `bound_expr` ↔ `bound_val` consistency (`RT3-2-2`),
+/// mirroring `GameIr.isValidLoopBound` 1-to-1.
+fn is_valid_loop_bound(bound_expr: &str, bound_val: u64) -> bool {
+    let t = bound_expr.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.bytes().all(|b| b.is_ascii_digit()) {
+        // Pure non-negative ASCII decimal literal: must parse equal to `bound_val`.
+        return t.parse::<u64>().ok() == Some(bound_val);
+    }
+    is_loop_bound_ident(t)
+}
 
 /// Maximum supported exponent `n` for exact `2^n` rational denominators (`<= 1024`).
 pub const MAX_POW2_BITS: u64 = 1024;
@@ -158,6 +238,12 @@ pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), Stri
         if p.trim().is_empty() {
             return Err(format!("game `{}` has empty param identifier", g.name));
         }
+        if contains_kp_tag(p) {
+            return Err(format!(
+                "game `{}` param `{p}` cannot carry `$kp$` key-pair provenance tag",
+                g.name
+            ));
+        }
         if !seen_params.insert(p.as_str()) {
             return Err(format!("game `{}` has duplicate param `{p}`", g.name));
         }
@@ -180,6 +266,7 @@ pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), Stri
 
     let mut stack: Vec<(&[GameStmt], usize)> = vec![(&g.stmts, 1)];
     let mut total_stmts: usize = 0;
+    let mut kp_keygens: BTreeMap<&str, &CryptoExpr> = BTreeMap::new();
 
     while let Some((stmts, depth)) = stack.pop() {
         if depth > limits.max_expr_depth {
@@ -201,12 +288,40 @@ pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), Stri
                     if var.trim().is_empty() {
                         return Err(format!("game `{}` has empty Assign var", g.name));
                     }
+                    if !valid_kp_assign(var, expr) {
+                        return Err(format!(
+                            "game `{}` illegally assigns `$kp$`-tagged variable `{var}` without canonical keygen projection",
+                            g.name
+                        ));
+                    }
+                    if let Some(kp_id) = kp_id_of_var(var) {
+                        if let CryptoExpr::UnOp(
+                            CryptoUnOp::ProjFst | CryptoUnOp::ProjSnd,
+                            app_expr,
+                        ) = expr
+                        {
+                            if let Some(prev) = kp_keygens.insert(kp_id, app_expr.as_ref()) {
+                                if prev != app_expr.as_ref() {
+                                    return Err(format!(
+                                        "game `{}` has conflicting keygen expressions for `$kp${kp_id}`",
+                                        g.name
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     validate_expr_limits(expr, limits.max_expr_depth, limits.max_expr_nodes)
                         .map_err(|e| format!("game `{}` Assign expr: {e}", g.name))?;
                 }
                 GameStmt::Sample { var, domain } => {
                     if var.trim().is_empty() {
                         return Err(format!("game `{}` has empty Sample var", g.name));
+                    }
+                    if contains_kp_tag(var) {
+                        return Err(format!(
+                            "game `{}` illegally samples into `$kp$`-tagged variable `{var}`",
+                            g.name
+                        ));
                     }
                     if !domain.is_valid() {
                         return Err(format!(
@@ -225,9 +340,26 @@ pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), Stri
                     stack.push((else_stmts, depth + 1));
                     stack.push((then_stmts, depth + 1));
                 }
-                GameStmt::Loop { idx_var, body, .. } => {
+                GameStmt::Loop {
+                    bound_expr,
+                    bound_val,
+                    idx_var,
+                    body,
+                } => {
                     if idx_var.trim().is_empty() {
                         return Err(format!("game `{}` has empty Loop idx_var", g.name));
+                    }
+                    if contains_kp_tag(idx_var) {
+                        return Err(format!(
+                            "game `{}` illegally uses `$kp$`-tagged variable `{idx_var}` as Loop idx_var",
+                            g.name
+                        ));
+                    }
+                    if !is_valid_loop_bound(bound_expr, *bound_val) {
+                        return Err(format!(
+                            "game `{}` has invalid or mismatched Loop bound_expr `{bound_expr}` vs bound_val `{bound_val}`",
+                            g.name
+                        ));
                     }
                     stack.push((body, depth + 1));
                 }
@@ -242,17 +374,33 @@ pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), Stri
                             g.name
                         ));
                     }
+                    if contains_kp_tag(dst) {
+                        return Err(format!(
+                            "game `{}` illegally assigns `$kp$`-tagged variable `{dst}` via OracleCall",
+                            g.name
+                        ));
+                    }
                     for arg in args {
                         validate_expr_limits(arg, limits.max_expr_depth, limits.max_expr_nodes)
                             .map_err(|e| format!("game `{}` OracleCall arg: {e}", g.name))?;
                     }
                 }
                 GameStmt::AdvCall {
-                    dst, adv_id, args, ..
+                    dst,
+                    adv_id,
+                    args,
+                    write_state,
+                    ..
                 } => {
                     if dst.trim().is_empty() || adv_id.trim().is_empty() {
                         return Err(format!(
                             "game `{}` has empty AdvCall dst or adv_id",
+                            g.name
+                        ));
+                    }
+                    if contains_kp_tag(dst) || write_state.iter().any(|w| contains_kp_tag(w)) {
+                        return Err(format!(
+                            "game `{}` illegally mutates `$kp$`-tagged variable via AdvCall",
                             g.name
                         ));
                     }
@@ -264,6 +412,12 @@ pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), Stri
                 GameStmt::SetFlag { bad_flag } => {
                     if bad_flag.trim().is_empty() {
                         return Err(format!("game `{}` has empty SetFlag bad_flag", g.name));
+                    }
+                    if contains_kp_tag(bad_flag) {
+                        return Err(format!(
+                            "game `{}` illegally uses `$kp$`-tagged variable `{bad_flag}` as SetFlag",
+                            g.name
+                        ));
                     }
                 }
                 GameStmt::Return { expr } => {
@@ -369,7 +523,15 @@ pub fn stmt_reads(stmt: &GameStmt) -> BTreeSet<String> {
             out.extend(stmts_reads(then_stmts));
             out.extend(stmts_reads(else_stmts));
         }
-        GameStmt::Loop { idx_var, body, .. } => {
+        GameStmt::Loop {
+            bound_expr,
+            idx_var,
+            body,
+            ..
+        } => {
+            if let Some(bv) = loop_bound_var(bound_expr) {
+                out.insert(bv.to_string());
+            }
             let mut body_reads = stmts_reads(body);
             body_reads.remove(idx_var.as_str());
             out.extend(body_reads);
@@ -471,7 +633,15 @@ fn collect_stmts_all_vars(stmts: &[GameStmt], out: &mut BTreeSet<String>) {
                 collect_stmts_all_vars(then_stmts, out);
                 collect_stmts_all_vars(else_stmts, out);
             }
-            GameStmt::Loop { idx_var, body, .. } => {
+            GameStmt::Loop {
+                bound_expr,
+                idx_var,
+                body,
+                ..
+            } => {
+                if let Some(bv) = loop_bound_var(bound_expr) {
+                    out.insert(bv.to_string());
+                }
                 out.insert(idx_var.clone());
                 collect_stmts_all_vars(body, out);
             }
@@ -558,7 +728,11 @@ fn rename_var_in_stmts(stmts: &[GameStmt], old_var: &str, new_var: &str) -> Vec<
                 idx_var,
                 body,
             } => GameStmt::Loop {
-                bound_expr: bound_expr.clone(),
+                bound_expr: if loop_bound_var(bound_expr) == Some(old_var) {
+                    new_var.to_string()
+                } else {
+                    bound_expr.clone()
+                },
                 bound_val: *bound_val,
                 idx_var: rename_ident(idx_var, old_var, new_var),
                 body: rename_var_in_stmts(body, old_var, new_var),
@@ -669,7 +843,15 @@ fn var_is_locally_bound_in_stmts(stmts: &[GameStmt], var: &str) -> bool {
                         bound = true;
                     }
                 }
-                GameStmt::Loop { idx_var, body, .. } => {
+                GameStmt::Loop {
+                    bound_expr,
+                    idx_var,
+                    body,
+                    ..
+                } => {
+                    if !bound && loop_bound_var(bound_expr) == Some(var) {
+                        return (false, bound);
+                    }
                     if idx_var == var {
                         // Loop binds `idx_var` locally inside its body.
                         continue;
@@ -908,7 +1090,17 @@ fn stmt_closed_under(stmt: &GameStmt, bound: &BTreeSet<String>) -> (bool, BTreeS
             }
             (true, next)
         }
-        GameStmt::Loop { idx_var, body, .. } => {
+        GameStmt::Loop {
+            bound_expr,
+            idx_var,
+            body,
+            ..
+        } => {
+            if let Some(bv) = loop_bound_var(bound_expr) {
+                if !bound.contains(bv) {
+                    return (false, bound.clone());
+                }
+            }
             let mut loop_bound = bound.clone();
             loop_bound.insert(idx_var.clone());
             let (ok_b, _) = stmts_closed_under(body, &loop_bound);
@@ -1344,12 +1536,15 @@ fn stmts_has_oracle_call(stmts: &[GameStmt]) -> bool {
     })
 }
 
-/// Infer the proven bit-width of variable `var` from `prefix_stmts` (`RT-W1-9`),
-/// mirroring `GameIr.inferVarBitsRev` 1-to-1 (strictly fail-closed: returns `None` for any
-/// untracked or non-`Bits` variable).
+/// Infer the proven bit-width of variable `var` from `prefix_stmts` (`RT-W1-9`, `Opus R2-3`),
+/// mirroring `GameIr.inferVarBitsRev` 1-to-1 (strictly fail-closed: stops immediately at any
+/// opaque `OracleCall` and returns `None` for any untracked or non-`Bits` variable).
 fn infer_var_bits(var: &str, prefix_stmts: &[GameStmt]) -> Option<u64> {
     let mut cur = var;
     for stmt in prefix_stmts.iter().rev() {
+        if stmts_has_oracle_call(std::slice::from_ref(stmt)) {
+            return None;
+        }
         match stmt {
             GameStmt::Sample { var: x, domain } if x == cur => {
                 return match domain {
@@ -1476,6 +1671,12 @@ pub fn apply_prhl_step(
                 return Err(format!(
                     "AlphaRename rejected: private_state variable `{old_var}` is shared with OracleCall in game `{}`",
                     g.name
+                ));
+            }
+            // RT3-2-1: Cannot forge or break `$kp$` key-pair provenance via AlphaRename.
+            if contains_kp_tag(old_var) || contains_kp_tag(new_var) {
+                return Err(format!(
+                    "AlphaRename rejected: cannot rename `$kp$`-tagged identifier (`{old_var}` -> `{new_var}`)"
                 ));
             }
             if game_all_vars(g).contains(new_var.as_str()) {
@@ -1648,10 +1849,11 @@ pub fn apply_prhl_step(
                         "BijectiveSample parameter `{fv}` is mutated after stmt_idx {stmt_idx}"
                     ));
                 }
-                // RT2-2-1: An `OracleCall` in `rest` may mutate any `fv ∈ g.private_state`.
-                if g.private_state.iter().any(|p| p == fv) && rest_has_oracle {
+                // RT2-2-1 / Opus R2-4: An opaque `OracleCall` in `rest` has `GameEnv -> GameEnv`
+                // semantics and may mutate ANY variable (regardless of whether `fv` is listed in `g.private_state`).
+                if rest_has_oracle {
                     return Err(format!(
-                        "BijectiveSample rejected: private_state parameter `{fv}` may be mutated via OracleCall after stmt_idx {stmt_idx}"
+                        "BijectiveSample rejected: parameter `{fv}` may be mutated via OracleCall after stmt_idx {stmt_idx}"
                     ));
                 }
             }
@@ -1810,10 +2012,10 @@ pub fn apply_prhl_step(
                 ));
             };
             let GameStmt::Loop {
+                bound_expr,
                 bound_val,
                 idx_var,
                 body,
-                ..
             } = stmt
             else {
                 return Err(format!(
@@ -1829,6 +2031,12 @@ pub fn apply_prhl_step(
             }
             if idx_var.trim().is_empty() {
                 return Err("LoopUnroll requires non-empty idx_var".to_string());
+            }
+            // RT3-2-2: Require exact canonical decimal agreement between `bound_expr` and `bound_val`.
+            if bound_expr.trim() != bound_val.to_string() {
+                return Err(format!(
+                    "LoopUnroll rejected: bound_expr `{bound_expr}` does not match canonical bound_val `{bound_val}`"
+                ));
             }
             // R4-PRV-04 / R2-LEAN-05 / RT2-2-1: Reject unrolling if the loop body writes `idx_var`
             // (including inside `If` branches or `SetFlag`), if `idx_var` is read after the loop,

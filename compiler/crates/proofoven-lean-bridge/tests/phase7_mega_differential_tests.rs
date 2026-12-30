@@ -327,7 +327,7 @@ fn instantiate_guarded_rule_pair(rule: &proofoven_certcheck::RewriteRule) -> (Cr
                 "k".to_string(),
                 CryptoExpr::App(
                     "indep_reject_param".into(),
-                    vec![CryptoExpr::Var("bound_k".into())],
+                    vec![CryptoExpr::Const(CryptoConst::Nat(1))],
                 ),
             );
         }

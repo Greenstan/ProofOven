@@ -17,6 +17,8 @@ pub const CORRECT_MAX_EXHAUSTIVE: u128 = 100_000;
 pub const MAX_CORRECT_EXPR_DEPTH: usize = 512;
 pub const MAX_CORRECT_EXPR_NODES: usize = 250_000;
 pub const MAX_CORRECT_LIST_LEN: u64 = 10_000;
+/// Uniform Lean-safe exhaustive list-length cap matching `CoreV3Correct.lean::MAX_EXHAUSTIVE_LIST_LEN` (`RT3-2-3`).
+pub const MAX_EXHAUSTIVE_LIST_LEN: u64 = 64;
 pub const MAX_CORRECT_SHIFT_BITS: usize = 4_096;
 
 // ============================================================================
@@ -695,9 +697,9 @@ fn msg_list_below(q: u64, s: &CCScheme) -> bool {
 }
 
 fn list_cartesian(vals: &[CVal], n: u64) -> Option<Vec<Vec<CVal>>> {
-    // AUD-COR-42: Fail closed (`None`) instead of returning empty `Vec` when `n > MAX_CORRECT_LIST_LEN`
-    // or when the element domain is empty (prevents vacuous `.all()` acceptance).
-    if vals.is_empty() || n > MAX_CORRECT_LIST_LEN {
+    // AUD-COR-42 / RT3-2-3: Fail closed (`None`) instead of returning empty `Vec` when
+    // `n > MAX_EXHAUSTIVE_LIST_LEN` or when the element domain is empty (exact Lean parity).
+    if vals.is_empty() || n > MAX_EXHAUSTIVE_LIST_LEN {
         return None;
     }
     let mut acc = vec![Vec::new()];
@@ -742,7 +744,7 @@ fn finite_values(d: &CDomain) -> Option<Vec<CVal>> {
             Some(out)
         }
         CDomain::ListOf(elem, Some(n)) => {
-            if *n > MAX_CORRECT_LIST_LEN {
+            if *n > MAX_EXHAUSTIVE_LIST_LEN {
                 return None;
             }
             let xs = finite_values(elem)?;
@@ -771,8 +773,9 @@ fn domain_size_capped(cap: u128, d: &CDomain) -> Option<u128> {
             if p <= cap { Some(p) } else { None }
         }
         CDomain::ListOf(elem, Some(n)) => {
-            // AUD-COR-42 / AUD-COR-44: Cap list length and handle `se == 1` in O(1).
-            if *n > MAX_CORRECT_LIST_LEN {
+            // AUD-COR-42 / AUD-COR-44 / RT3-2-3: Enforce uniform Lean-safe exhaustive list-length cap
+            // (`MAX_EXHAUSTIVE_LIST_LEN = 64`) and handle `se == 1` in O(1), matching `CoreV3Correct.lean` 1-to-1.
+            if *n > MAX_EXHAUSTIVE_LIST_LEN {
                 return None;
             }
             let se = domain_size_capped(cap, elem)?;

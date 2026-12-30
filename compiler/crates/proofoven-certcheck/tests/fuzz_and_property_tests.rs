@@ -352,7 +352,10 @@ fn seed_guarded_rule_subst(rule_id: &str, subst: &mut BTreeMap<String, CryptoExp
         "rw_itree_reject_uniform" => {
             subst.insert(
                 "k".into(),
-                CryptoExpr::App("indep_reject_param".into(), vec![CryptoExpr::Var("bound_k".into())]),
+                CryptoExpr::App(
+                    "indep_reject_param".into(),
+                    vec![CryptoExpr::Const(CryptoConst::Nat(1))],
+                ),
             );
         }
         "rw_tdp_eval_invert" | "rw_tdp_invert_eval" => {

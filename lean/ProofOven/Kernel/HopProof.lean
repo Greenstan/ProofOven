@@ -19,6 +19,36 @@ namespace ProofOven.Kernel
 ## 1. Exact Non-Negative Rational Arithmetic (`NonNegRat`)
 -/
 
+/-- Exact bit length of a natural number matching Rust `BigUint::bits()` 1-to-1
+    (`0` has bit length `0`; `n > 0` has bit length `⌊log₂ n⌋ + 1`). -/
+def natBitLen (n : Nat) : Nat :=
+  if n == 0 then 0 else n.log2 + 1
+
+/-- Default rational bit-width ceiling matching Rust `CheckLimits::default().max_rat_bits = 4096`
+    (`Opus R2-6`). -/
+def DEFAULT_MAX_RAT_BITS : Nat := 4096
+
+/-- Repeated-squaring `2 ^ k` helper that stays strictly within Lean 4's default
+    `exponentiation.threshold = 256` so `by decide` reduces in O(log k) GMP multiplications
+    with zero warnings and zero recursion blowup (`Opus R2-6`). -/
+def fastPow2Aux : Nat → Nat → Nat
+  | 0, _ => 1
+  | fuel + 1, k =>
+      if k ≤ 256 then 2 ^ k
+      else
+        let half := fastPow2Aux fuel (k / 2)
+        if k % 2 == 0 then half * half else 2 * (half * half)
+
+def fastPow2 (k : Nat) : Nat := fastPow2Aux 64 k
+
+/-- Precomputed `2 ^ 4096` threshold (`natBitLen n ≤ 4096 ↔ n < defaultRatBitLimit`). -/
+def defaultRatBitLimit : Nat :=
+  let p256  := 2 ^ 256
+  let p512  := p256 * p256
+  let p1024 := p512 * p512
+  let p2048 := p1024 * p1024
+  p2048 * p2048
+
 /-- Exact non-negative rational number `num / den` with `den > 0`. -/
 structure NonNegRat where
   num    : Nat
@@ -27,6 +57,12 @@ structure NonNegRat where
   deriving DecidableEq, Repr
 
 namespace NonNegRat
+
+/-- Returns `true` iff both `num` and `den` fit within `maxBits` bits (`num < 2^maxBits ∧ den < 2^maxBits`),
+    matching Rust `NonNegRat::check_bits(max_bits)` 1-to-1 (`Opus R2-6`). -/
+def withinBitLimit (r : NonNegRat) (maxBits : Nat := DEFAULT_MAX_RAT_BITS) : Bool :=
+  let lim := if maxBits == DEFAULT_MAX_RAT_BITS then defaultRatBitLimit else fastPow2 maxBits
+  decide (r.num < lim && r.den < lim)
 
 def zero : NonNegRat := ⟨0, 1, Nat.zero_lt_one⟩
 
@@ -123,6 +159,12 @@ structure RatBound where
 namespace RatBound
 
 def zero : RatBound := { constPart := NonNegRat.zero, symTerms := [] }
+
+/-- Returns `true` iff `constPart` and every symbolic coefficient fit within `maxBits` bits
+    (`Opus R2-6`, matching Rust `RatBound::check_bits(max_bits)` 1-to-1). -/
+def withinBitLimit (b : RatBound) (maxBits : Nat := DEFAULT_MAX_RAT_BITS) : Bool :=
+  b.constPart.withinBitLimit maxBits &&
+  b.symTerms.all (fun p => p.2.withinBitLimit maxBits)
 
 /-- Returns `true` iff `b` represents exact zero (`constPart.num == 0` and all symbolic coefficients `0`). -/
 def isZeroBool (b : RatBound) : Bool :=
@@ -660,6 +702,23 @@ def sumHopLosses : List HopProof → RatBound
   | []      => RatBound.zero
   | h :: hs => h.loss.add (sumHopLosses hs)
 
+/-- Check that every rational embedded in `HopEvidence` fits within `maxBits` bits (`Opus R2-6`). -/
+def HopEvidence.withinBitLimit (maxBits : Nat := DEFAULT_MAX_RAT_BITS) : HopEvidence → Bool
+  | .assumptionReduction ev =>
+      ev.advantageFactor.withinBitLimit maxBits &&
+      ev.reductionLossTerm.withinBitLimit maxBits
+  | .badEvent ev => ev.prBadBound.withinBitLimit maxBits
+  | .statistical ev => ev.distanceMax.withinBitLimit maxBits
+  | .hCoeff ev =>
+      ev.badTranscriptBound.withinBitLimit maxBits &&
+      ev.goodRatioDeficit.withinBitLimit maxBits &&
+      ev.totalBound.withinBitLimit maxBits
+  | .indiff ev => ev.indiffBound.withinBitLimit maxBits
+  | .agm ev => ev.extractionBound.withinBitLimit maxBits
+  | .qromO2h ev => ev.extractBound.withinBitLimit maxBits
+  | .hybridLift _ inner => inner.withinBitLimit maxBits
+  | _ => true
+
 /-- Check that consecutive game hops link continuously (`h₁.toGame == h₂.fromGame`). -/
 def checkGameContinuity : List HopProof → Bool
   | []             => true
@@ -670,11 +729,13 @@ def checkGameContinuity : List HopProof → Bool
     1. Every hop carries valid, admit-free `HopEvidence` whose evidence bound is dominated by
        `h.loss` (including rewrite trace replay against the 120-rule manifest and full LRAT
        UNSAT checking where present).
-    2. Consecutive hops chain continuously (`toGame == next.fromGame`).
+    2. Consecutive hops chain continuously (`toGame == next.fromGame`), and all rationals
+       fit within `DEFAULT_MAX_RAT_BITS = 4096` (`Opus R2-6`).
     3. The accumulated hop losses `sumHopLosses hops` are bounded by `claimed`. -/
 def checkHopChain (hops : List HopProof) (claimed : RatBound) : Bool :=
   hops.all (fun h => h.evidence.isValidFor h.loss) &&
-  checkGameContinuity hops &&
+  (checkGameContinuity hops && claimed.withinBitLimit &&
+    hops.all (fun h => h.loss.withinBitLimit && h.evidence.withinBitLimit)) &&
   (sumHopLosses hops).leBool claimed
 
 /-- Full L3 hop-chain verification predicate with assumption declaration enforcement:

@@ -564,6 +564,41 @@ def checkHopChainV2 (games : List (String × GameIr)) (declaredAssumptions : Lis
   checkHopsValidV2 games declaredAssumptions hops &&
   (sumHopLossesV2 hops).leBool claimed
 
+/-- Check that every rational in a `PrBadProof` fits within `maxBits` bits (`Opus R2-6`). -/
+def PrBadProof.withinBitLimit (maxBits : Nat := DEFAULT_MAX_RAT_BITS) : PrBadProof → Bool
+  | .failureEvent _ fp => fp.withinBitLimit maxBits
+  | _ => true
+
+/-- Check that every rational in a `StatRuleV2` fits within `maxBits` bits (`Opus R2-6`). -/
+def StatRuleV2.withinBitLimit (maxBits : Nat := DEFAULT_MAX_RAT_BITS) : StatRuleV2 → Bool
+  | .failureUnionBound _ perStep => perStep.withinBitLimit maxBits
+  | _ => true
+
+/-- Check that every rational in a `HopEvidenceV2` fits within `maxBits` bits (`Opus R2-6`). -/
+def HopEvidenceV2.withinBitLimit (maxBits : Nat := DEFAULT_MAX_RAT_BITS) : HopEvidenceV2 → Bool
+  | .programEquiv _ => true
+  | .badEventV2 _ pf b => pf.withinBitLimit maxBits && b.withinBitLimit maxBits
+  | .reductionV2 _ _ _ _ _ advFactor redLoss _ =>
+      advFactor.withinBitLimit maxBits && redLoss.withinBitLimit maxBits
+  | .statisticalV2 rule dist => rule.withinBitLimit maxBits && dist.withinBitLimit maxBits
+  | .hybridLiftV2 _ _ _ _ _ stepLoss stepEv =>
+      stepLoss.withinBitLimit maxBits && stepEv.withinBitLimit maxBits
+  | .qromO2hV2 _ _ _ gp eb => gp.withinBitLimit maxBits && eb.withinBitLimit maxBits
+  | .hCoeffV2 _ pf b g =>
+      pf.withinBitLimit maxBits && b.withinBitLimit maxBits && g.withinBitLimit maxBits
+  | .indiffV2 _ _ _ _ _ _ d => d.withinBitLimit maxBits
+  | .agmV2 _ _ _ _ _ eb _ => eb.withinBitLimit maxBits
+  | .treeForkingV2 _ _ _ eb => eb.withinBitLimit maxBits
+  | .lratUnsatV2 _ _ => true
+  | .leanWitnessV2 _ _ => true
+
+/-- Check that `claimedBound` and every hop loss / evidence rational in `cert` fit within
+    `maxBits` bits (`Opus R2-6`, matching Rust `CheckLimits::default().max_rat_bits = 4096`). -/
+def ProofCertificateV2.withinBitLimit (cert : ProofCertificateV2)
+    (maxBits : Nat := DEFAULT_MAX_RAT_BITS) : Bool :=
+  cert.claimedBound.withinBitLimit maxBits &&
+  cert.hops.all (fun h => h.loss.withinBitLimit maxBits && h.evidence.withinBitLimit maxBits)
+
 /-- Top-level executable verifier for a full `ProofCertificateV2`, matching
     Rust `proofoven-certcheck::check_certificate_v2` 1-to-1. -/
 def ProofCertificateV2.check (cert : ProofCertificateV2) : Bool :=
@@ -573,7 +608,7 @@ def ProofCertificateV2.check (cert : ProofCertificateV2) : Bool :=
   !isBlankStr cert.theoremName &&
   !isBlankStr cert.claimStart &&
   !isBlankStr cert.claimEnd &&
-  cert.games.all (fun p => p.2.isValid) &&
+  (cert.games.all (fun p => p.2.isValid) && cert.withinBitLimit) &&
   checkHopChainV2 cert.games cert.declaredAssumptions cert.claimStart cert.claimEnd
     cert.hops cert.claimedBound &&
   cert.lratProofs.all (fun p => cnfNoZeroLit p.1 && Lrat.checkLrat p.1 p.2)

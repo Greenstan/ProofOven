@@ -729,13 +729,27 @@ impl Condition<CryptoLang, CryptoAnalysis> for PureVarsGuard {
     }
 }
 
+/// Extract canonical key-pair provenance `<id>` from `<role>$kp$<id>` where `<id>` is
+/// non-empty ASCII alphanumeric/underscore (exact 1-to-1 mirror of `CryptoExpr.lean`, `RT3-2-1`).
+pub(crate) fn extract_canonical_key_pair_id<'a>(role: &str, name: &'a str) -> Option<&'a str> {
+    let rest = name.strip_prefix(role)?.strip_prefix("$kp$")?;
+    if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
 /// Guard for key-pair dependent rules (`rw_tdp_*`, `rw_kem_encaps_decaps_roundtrip`,
-/// `rw_*_rerand_dec`): requires `?pk` and `?sk` to carry a matching `$kp$<id>` provenance tag
-/// so unrelated keys can never invert or decrypt each other (`DEEP-KRN-13`).
+/// `rw_*_rerand_dec`): requires `?pk` and `?sk` to carry exact canonical `<role>$kp$<id>`
+/// provenance tags with matching `<id>`, AND requires all `pure_vars` to be pure (`DEEP-KRN-13`, `RT3-2-1`).
 #[derive(Debug, Clone)]
 struct KeyPairGuard {
     pk: Var,
     sk: Var,
+    pk_role: &'static str,
+    sk_role: &'static str,
+    pure_vars: Vec<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for KeyPairGuard {
@@ -745,15 +759,24 @@ impl Condition<CryptoLang, CryptoAnalysis> for KeyPairGuard {
         _eclass: egg::Id,
         subst: &Subst,
     ) -> bool {
+        for &pv in &self.pure_vars {
+            if !egraph.analysis.facts.is_pure_eclass(egraph, subst[pv]) {
+                return false;
+            }
+        }
         let Some(pk_sym) = egraph[subst[self.pk]].data.symbol else {
             return false;
         };
         let Some(sk_sym) = egraph[subst[self.sk]].data.symbol else {
             return false;
         };
-        let pk_kp = pk_sym.as_str().rsplit_once("$kp$").map(|(_, id)| id);
-        let sk_kp = sk_sym.as_str().rsplit_once("$kp$").map(|(_, id)| id);
-        matches!((pk_kp, sk_kp), (Some(a), Some(b)) if !a.is_empty() && a == b)
+        match (
+            extract_canonical_key_pair_id(self.pk_role, pk_sym.as_str()),
+            extract_canonical_key_pair_id(self.sk_role, sk_sym.as_str()),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
@@ -1463,13 +1486,25 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_tdp_eval_invert",
                 "(tdp_inv ?td (tdp_eval ?pk ?x))",
                 "?x",
-                KeyPairGuard { pk: var("?pk"), sk: var("?td") },
+                KeyPairGuard {
+                    pk: var("?pk"),
+                    sk: var("?td"),
+                    pk_role: "pk",
+                    sk_role: "td",
+                    pure_vars: vec![],
+                },
             ),
             mk_cond_rw(
                 "rw_tdp_invert_eval",
                 "(tdp_eval ?pk (tdp_inv ?td ?y))",
                 "?y",
-                KeyPairGuard { pk: var("?pk"), sk: var("?td") },
+                KeyPairGuard {
+                    pk: var("?pk"),
+                    sk: var("?td"),
+                    pk_role: "pk",
+                    sk_role: "td",
+                    pure_vars: vec![],
+                },
             ),
             mk_cond_rw("rw_ntt_intt_inv", "(intt (ntt ?x))", "?x", NttPolyGuard { x: var("?x") }),
             mk_cond_rw("rw_intt_ntt_inv", "(ntt (intt ?x))", "?x", NttPolyGuard { x: var("?x") }),
@@ -1564,19 +1599,37 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_paillier_rerand_dec",
                 "(paillier_dec ?sk (paillier_rerand ?pk ?c ?r))",
                 "(paillier_dec ?sk ?c)",
-                KeyPairGuard { pk: var("?pk"), sk: var("?sk") },
+                KeyPairGuard {
+                    pk: var("?pk"),
+                    sk: var("?sk"),
+                    pk_role: "pk",
+                    sk_role: "sk",
+                    pure_vars: vec![var("?pk"), var("?c"), var("?r")],
+                },
             ),
             mk_cond_rw(
                 "rw_elgamal_rerand_dec",
                 "(elgamal_dec ?sk (elgamal_rerand ?pk ?c ?r))",
                 "(elgamal_dec ?sk ?c)",
-                KeyPairGuard { pk: var("?pk"), sk: var("?sk") },
+                KeyPairGuard {
+                    pk: var("?pk"),
+                    sk: var("?sk"),
+                    pk_role: "pk",
+                    sk_role: "sk",
+                    pure_vars: vec![var("?pk"), var("?c"), var("?r")],
+                },
             ),
             mk_cond_rw(
                 "rw_gm_rerand_dec",
                 "(gm_dec ?sk (gm_rerand ?pk ?c ?r))",
                 "(gm_dec ?sk ?c)",
-                KeyPairGuard { pk: var("?pk"), sk: var("?sk") },
+                KeyPairGuard {
+                    pk: var("?pk"),
+                    sk: var("?sk"),
+                    pk_role: "pk",
+                    sk_role: "sk",
+                    pure_vars: vec![var("?pk"), var("?c"), var("?r")],
+                },
             ),
             mk_cond_rw("rw_gl_bit_zero", "(gl_bit ?x 0)", "0", SortGuard::uniform(Sort::BitVec, &["?x"])),
 
@@ -2022,7 +2075,13 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_kem_encaps_decaps_roundtrip",
                 "(kem_decaps ?sk (kem_encaps ?pk ?r))",
                 "(kem_ss ?pk ?r)",
-                KeyPairGuard { pk: var("?pk"), sk: var("?sk") },
+                KeyPairGuard {
+                    pk: var("?pk"),
+                    sk: var("?sk"),
+                    pk_role: "pk",
+                    sk_role: "sk",
+                    pure_vars: vec![var("?pk"), var("?r")],
+                },
             ),
             mk_cond_rw(
                 "rw_pkg_seq_assoc",

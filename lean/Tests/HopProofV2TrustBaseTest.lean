@@ -420,13 +420,160 @@ theorem rt2_2_3_itree_reject_uniform_rejects_impure_indep_param :
     = none := by
   decide
 
-theorem rt2_2_3_itree_reject_uniform_accepts_indep_param :
+theorem rt2_2_3_itree_reject_uniform_rejects_free_var_in_indep_param :
     (do
       let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
       CryptoExpr.applyRuleRoot rule .forward
         (.app "reject_cond_dist"
           [.var "rs0", .app "indep_reject_param" [.var "bound"]]))
+    = none := by
+  decide
+
+theorem opus_r2_5_itree_reject_uniform_accepts_closed_pure_indep_param :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist"
+          [.var "rs0", .app "indep_reject_param" [.const (.nat 1)]]))
     = some (.app "uniform_accepted" [.var "rs0"]) := by
+  decide
+
+-- RT3-2-1: Canonical key-pair provenance, rerand purity, and GameIr `$kp$` validation.
+theorem rt3_2_1_kem_rejects_noncanonical_prefixes :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_kem_encaps_decaps_roundtrip"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "kem_decaps" [.var "sk_mallory$kp$1",
+          .unOp .projFst (.app "kem_encaps" [.var "pk_alice$kp$1", .const .one])]))
+    = none := by
+  decide
+
+theorem rt3_2_1_rerand_rejects_impure_r :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_paillier_rerand_dec"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.binOp .dec (.var "sk$kp$1")
+          (.app "paillier_rerand" [.var "pk$kp$1", .var "ct",
+            .sample "s" "BitVec" (.var "s")])))
+    = none := by
+  decide
+
+def gRt321ForgedKp : GameIr := {
+  name := "G_ForgedKp"
+  params := []
+  privateState := []
+  stmts := [
+    .assign "sk_mallory$kp$1" (.const (.nat 99)),
+    .ret (.var "sk_mallory$kp$1")
+  ]
+}
+
+def gRt321ValidKg : GameIr := {
+  name := "G_ValidKg"
+  params := []
+  privateState := []
+  stmts := [
+    .sample "seed" (.bits 128),
+    .assign "pk$kp$1" (.unOp .projFst (.app "kem_keygen" [.var "seed"])),
+    .assign "sk$kp$1" (.unOp .projSnd (.app "kem_keygen" [.var "seed"])),
+    .ret (.var "pk$kp$1")
+  ]
+}
+
+theorem rt3_2_1_game_ir_kp_validation :
+    gRt321ForgedKp.isValid = false ∧ gRt321ValidKg.isValid = true := by
+  decide
+
+-- RT3-2-2: Loop `boundExpr` ↔ `boundVal` consistency & free-var closedness.
+def gRt322Desync : GameIr := {
+  name := "G_ZeroIterLoop"
+  params := []
+  privateState := []
+  stmts := [
+    .assign "acc" (.const .zero),
+    .loop "0" 1 "i" [.assign "acc" (.const .one)],
+    .ret (.var "acc")
+  ]
+}
+
+def oRt322OpenLoop : GameIr := {
+  name := "O_OpenLoop"
+  params := []
+  privateState := []
+  stmts := [
+    .loop "n" 0 "i" [],
+    .ret (.const .zero)
+  ]
+}
+
+theorem rt3_2_2_loop_bound_consistency :
+    gRt322Desync.isValid = false ∧
+    GameIr.applyPrhlStep gRt322Desync (.loopUnroll 1) = none ∧
+    GameIr.calleeIsClosed oRt322OpenLoop = false := by
+  decide
+
+-- Opus R2-3 & R2-4: Opaque OracleCall stops `inferVarBitsRev` and blocks `bijectiveSample` free params.
+def gOpusR23 : GameIr := {
+  name := "G_R2_3"
+  params := []
+  privateState := []
+  stmts := [
+    .sample "u" (.bits 1),
+    .oracleCall "d" "O_MutateU" [],
+    .sample "k" (.bits 1),
+    .ret (.binOp .xor (.var "k") (.var "u"))
+  ]
+}
+
+def opusR23CancelStep : CryptoExpr.CryptoExprStep := {
+  ruleId := "rw_xor_cancel_right"
+  dir := .forward
+  path := []
+  before := .binOp .xor (.binOp .xor (.var "p") (.var "u")) (.var "u")
+  after := .var "p"
+}
+
+theorem opus_r2_3_infer_bits_stops_at_oracle :
+    let xorPu := CryptoExpr.binOp .xor (.var "p") (.var "u")
+    GameIr.applyPrhlStep gOpusR23
+      (.bijectiveSample 2 "k" "p" xorPu xorPu [opusR23CancelStep] [opusR23CancelStep]) = none := by
+  decide
+
+def gOpusR24 : GameIr := { gRt221ZeroConst with privateState := [] }
+
+theorem opus_r2_4_bijective_sample_blocks_non_private_param_with_oracle :
+    let xorUs := CryptoExpr.binOp .xor (.var "u") (.var "s")
+    GameIr.applyPrhlStep gOpusR24
+      (.bijectiveSample 1 "k" "u" xorUs xorUs [rt221CancelStep] [rt221CancelStep]) = none := by
+  decide
+
+-- Opus R2-6: `max_rat_bits = 4096` enforced identically in Lean `ProofCertificateV2.check` & `checkHopChain`.
+def hugeRat4200 : NonNegRat :=
+  NonNegRat.mkPos 1 (defaultRatBitLimit * (2 ^ 104))
+
+def certV2HugeRat : ProofCertificateV2 := {
+  schemaVersion := 2
+  rigorLevel := .L3
+  protocolName := "P"
+  theoremName := "T"
+  claimStart := "G0"
+  claimEnd := "G0"
+  games := [("G0", g0)]
+  declaredAssumptions := []
+  claimedBound := RatBound.ofRat hugeRat4200
+  hops := []
+  lratProofs := []
+}
+
+theorem opus_r2_6_v2_huge_rat_rejected :
+    certV2HugeRat.check = false ∧
+    checkHopChain [] (RatBound.ofRat hugeRat4200) = false := by
+  decide
+
+-- Control: exactly 4096 bits (`2^4096 - 1`) is accepted, `2^4096` (4097 bits) is rejected.
+theorem opus_r2_6_exact_4096_boundary :
+    (NonNegRat.mkPos 1 (defaultRatBitLimit - 1)).withinBitLimit = true ∧
+    (NonNegRat.mkPos 1 defaultRatBitLimit).withinBitLimit = false := by
   decide
 
 end Tests.HopProofV2TrustBaseTest
