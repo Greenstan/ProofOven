@@ -1960,12 +1960,57 @@ private def isUnchoppedMerkleDamgard (construction : String) : Bool :=
                 containsChars norm "widepipe".data
   isMd && !hasMit
 
+private def isPqFamilyBase (base : List Char) : Bool :=
+  let s := String.mk base
+  s == "mlwe" || s == "rlwe" || s == "lwe" || s == "msis" || s == "sis" || s == "ringsis" ||
+  s == "mlkem" || s == "mlkem512" || s == "mlkem768" || s == "mlkem1024" ||
+  s == "kyber" || s == "kyber512" || s == "kyber768" || s == "kyber1024" ||
+  s == "mldsa" || s == "mldsa44" || s == "mldsa65" || s == "mldsa87" ||
+  s == "dilithium" || s == "dilithium2" || s == "dilithium3" || s == "dilithium5" ||
+  s == "slhdsa" || s == "slhdsa128" || s == "slhdsa192" || s == "slhdsa256" ||
+  s == "sphincs" || s == "ntru" || s == "ntcf" || s == "latticetlp" ||
+  s == "pqtlp" || s == "lweltp" || s == "mlweltp" || s == "fndsa" || s == "falcon"
+
+private def splitTopLevelPipeAux : List Char → Nat → List Char → List (List Char) → Option (List (List Char))
+  | [], depth, cur, acc =>
+      if depth != 0 then none
+      else some (acc ++ [cur.reverse])
+  | ch :: rest, depth, cur, acc =>
+      if ch == '(' || ch == '[' || ch == '{' then
+        splitTopLevelPipeAux rest (depth + 1) (ch :: cur) acc
+      else if ch == ')' || ch == ']' || ch == '}' then
+        if depth == 0 then none
+        else splitTopLevelPipeAux rest (depth - 1) (ch :: cur) acc
+      else if ch == '|' && depth == 0 then
+        splitTopLevelPipeAux rest 0 [] (acc ++ [cur.reverse])
+      else
+        splitTopLevelPipeAux rest depth (ch :: cur) acc
+
+private def takeBeforeParen : List Char → List Char
+  | [] => []
+  | '(' :: _ => []
+  | c :: cs => c :: takeBeforeParen cs
+
+private def stripStdAssumpPrefix (cs : List Char) : List Char :=
+  let pref := "std.assump.".data
+  if startsWithChars cs pref then cs.drop pref.length else cs
+
+private def normDisjunctBase (cs : List Char) : List Char :=
+  let trimmed := cs.dropWhile (fun c => c == ' ' || c == '\t' || c == '\n' || c == '\r')
+  let lc := trimmed.map toLowerAsciiChar
+  let noPrefix := stripStdAssumpPrefix lc
+  let beforeParen := takeBeforeParen noPrefix
+  (beforeParen.filter isAsciiAlphaNum).map toLowerAsciiChar
+
 private def isPqHybridStr (s : String) : Bool :=
-  let hasPq := containsSub s "mlwe" || containsSub s "lwe" || containsSub s "msis" ||
-               containsSub s "ml-kem" || containsSub s "ml_kem" || containsSub s "ml-dsa" ||
-               containsSub s "kyber" || containsSub s "dilithium" || containsSub s "pq"
-  let hasHyb := containsSub s "hybrid" || containsSub s "+"
-  hasPq && hasHyb
+  match splitTopLevelPipeAux s.data 0 [] [] with
+  | none => false
+  | some parts =>
+      if parts.length < 2 then false
+      else
+        let bases := parts.map normDisjunctBase
+        if bases.any List.isEmpty then false
+        else bases.any isPqFamilyBase
 
 private def isPqHybridAssumption (assump : String) (declared : List String) : Bool :=
   isPqHybridStr assump || declared.any isPqHybridStr

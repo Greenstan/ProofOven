@@ -104,6 +104,8 @@ pub struct ComplexityEstimate {
     pub target_bits: f64,
     #[serde(default)]
     pub quantum_mode: bool,
+    #[serde(default)]
+    pub meets_target: bool,
     pub overall_provable_bits: f64,
     pub tightness_gap_bits: f64,
     pub bottleneck: String,

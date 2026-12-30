@@ -44,6 +44,16 @@ pub struct ResolvedAssumptionArg {
     pub meta: Option<AssumptionMeta>,
     /// True for a locally declared `assumption` with no catalog metadata.
     pub user_declared_assumption: bool,
+    /// Concrete hash output bit width for CR/CRHF output-cap enforcement (`AUD-CA-2`).
+    pub hash_out_bits: Option<f64>,
+    /// Named assumption arguments (`MLWE(q=3329, k=1, n=256, eta=2)`, `AUD-EST-11`).
+    pub named_params: BTreeMap<String, String>,
+    /// True when instantiated over a full multiplicative group `Z_p^*` (`B07`/`F07`).
+    pub is_multiplicative_zp_star: bool,
+    /// True when instantiated over a symmetric (Type-1) bilinear pairing (`DEEP-LAT-13`).
+    pub is_symmetric_pairing: bool,
+    /// Bit length of `p` when instantiated over `Z_p^*(p)` (`AUD-EST-02`).
+    pub zp_star_bits: Option<f64>,
 }
 
 /// Parsed deployment profile and parameters extracted from a `refine` block
@@ -54,13 +64,18 @@ pub struct RefineProfile {
     pub quantum_target: bool,
     pub metric: Option<SecurityMetric>,
     pub delta: Option<f64>,
+    pub q: Option<f64>,
     pub q_h: Option<f64>,
     pub lambda: Option<f64>,
+    pub decl_lambda: Option<f64>,
     pub lambda_explicit_in_refine: bool,
     pub ro_output_bits: Option<f64>,
     pub group_param: Option<String>,
     pub algebra_order_bits: Option<f64>,
     pub algebra_secparam: Option<f64>,
+    pub algebra_is_multiplicative_group: bool,
+    pub algebra_is_symmetric_pairing: bool,
+    pub algebra_zp_star_bits: Option<f64>,
     pub algebra_ambiguous_bare_ints: Vec<(String, f64, Span)>,
     pub rsa_bits: Option<f64>,
     pub sym_param: Option<String>,
@@ -68,10 +83,15 @@ pub struct RefineProfile {
     pub param_n: Option<u32>,
     pub param_k: Option<u32>,
     pub param_q: Option<u64>,
+    pub param_q_log2: Option<f64>,
+    pub param_m: Option<usize>,
     pub param_eta: Option<f64>,
     pub param_sigma: Option<f64>,
+    pub param_secret_sigma: Option<f64>,
     pub param_beta_sis: Option<f64>,
     pub explicit_params: BTreeMap<String, String>,
+    pub invalid_profile_params: Vec<(String, String)>,
+    pub invalid_params: Vec<(String, String)>,
     pub estimators: BTreeMap<String, String>,
     pub declared_assumptions: BTreeSet<String>,
     /// Minimum sampled key/secret entropy bits introspected from declared
@@ -81,6 +101,8 @@ pub struct RefineProfile {
     pub resolved_assumptions: BTreeMap<String, ResolvedAssumptionArg>,
     /// Effective symmetric/scheme key-space bit length `log2|K|` for the theorem.
     pub scheme_key_bits: Option<f64>,
+    /// Concrete hash output bit width for CR/CRHF output-cap enforcement (`AUD-CA-2`).
+    pub scheme_hash_out_bits: Option<f64>,
     /// True when the theorem has no `bound:` and no proof-hop loss to estimate.
     pub bound_missing: bool,
 }
@@ -966,6 +988,7 @@ pub fn estimate_theorem_with_issues(
                 metric,
                 target_bits,
                 quantum_mode: is_quantum,
+                meets_target: false,
                 overall_provable_bits: 0.0,
                 tightness_gap_bits: 0.0,
                 bottleneck: "Unknown (missing bound)".to_string(),
@@ -986,6 +1009,7 @@ pub fn estimate_theorem_with_issues(
                 metric,
                 target_bits,
                 quantum_mode: is_quantum,
+                meets_target: true,
                 overall_provable_bits: f64::INFINITY,
                 tightness_gap_bits: 0.0,
                 bottleneck: "None (Information-Theoretic Perfect)".to_string(),
@@ -1464,6 +1488,7 @@ pub fn estimate_theorem_with_issues(
             metric,
             target_bits,
             quantum_mode: is_quantum,
+            meets_target: worst_provable > 0.0 && worst_provable + 1e-6 >= target_bits,
             overall_provable_bits: round1(worst_provable),
             tightness_gap_bits: round1(worst_gap),
             bottleneck,

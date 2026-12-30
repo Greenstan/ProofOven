@@ -612,7 +612,7 @@ fn cert_09_agm(quantum_threat: bool) -> ProofCertificateV2 {
     );
     let g1 = simple_game("G1", vec![GameStmt::Return { expr: c0() }]);
     let assump = if quantum_threat {
-        "DDH+MLWE_Hybrid"
+        "DDH | MLWE"
     } else {
         "q_SDH"
     };
