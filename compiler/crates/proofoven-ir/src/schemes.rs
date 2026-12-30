@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::attrs::has_attr;
-use crate::flow::ProgramFlowAnalysis;
+use crate::flow::{FunctionFlowSummary, ProgramFlowAnalysis};
 use crate::primitives::{lookup_primitive_or_alias, ViewTrait};
 use crate::type_canon::{canonicalize_type, types_compatible, CanonType, TypeAliasTable};
 
@@ -3723,7 +3723,7 @@ fn check_body_warnings(
                     });
                 } else {
                     // 5. W_SCHEME_SHORT_NONCE: flag narrow (< 64-bit) nonces/IVs (`AUD-CA-3`).
-                    check_short_nonce_warnings(scheme_name, enc, roles, warnings);
+                    check_short_nonce_warnings(scheme_name, enc, roles, summary, warnings);
                 }
             }
         }
@@ -3843,6 +3843,7 @@ fn check_short_nonce_warnings(
     scheme_name: &str,
     enc: &MethodRecord<'_>,
     roles: Option<&InferredRoles>,
+    summary: Option<&FunctionFlowSummary>,
     warnings: &mut Vec<SchemeDiag>,
 ) {
     let Some(body) = enc.body else {
@@ -3888,7 +3889,13 @@ fn check_short_nonce_warnings(
             .fold(0.0f64, f64::max);
         let has_wide_nonce_param = roles.is_some_and(|r| {
             [&r.nonce, &r.iv].into_iter().flatten().any(|pn| {
-                read_idents.contains(pn)
+                let flows_to_output = summary.is_some_and(|sum| {
+                    sum.params
+                        .iter()
+                        .zip(sum.param_flows.iter())
+                        .any(|(p, pf)| p == pn && pf.flows_to_output)
+                });
+                flows_to_output
                     && find_param(&enc.info, pn)
                         .and_then(|p| canon_entropy_bits(&p.canon_ty))
                         .is_some_and(|b| b >= MIN_NONCE_ENTROPY_BITS)

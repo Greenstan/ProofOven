@@ -424,15 +424,35 @@ fn falsify_finite_dist_named(
 
 /// Canonical symbolic multivariate polynomial `sum_i coeff_i * prod_j atom_j^{e_ij}`.
 type FactorKey = BTreeMap<String, u32>;
-type SymExpr = BTreeMap<FactorKey, BigRat>;
+type SymPoly = BTreeMap<FactorKey, BigRat>;
+
+/// Canonical symbolic rational function `num / den` (`den != 0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SymRat {
+    num: SymPoly,
+    den: SymPoly,
+}
+
+enum SymEval {
+    Val(SymRat),
+    /// Encountered a denominator that simplifies to exact 0 (e.g. `q_H / (q_H - q_H)`).
+    DivByZero,
+    /// Unmodeled expression or exceeded symbolic term/bit limits.
+    Unknown,
+}
 
 const MAX_SYM_TERMS: usize = 256;
+const MAX_SYM_LCM_BITS: u64 = 4096;
 
-fn sym_zero() -> SymExpr {
+fn sym_zero() -> SymPoly {
     BTreeMap::new()
 }
 
-fn sym_const(c: BigRat) -> SymExpr {
+fn sym_one() -> SymPoly {
+    sym_const(BigRat::one())
+}
+
+fn sym_const(c: BigRat) -> SymPoly {
     let mut m = BTreeMap::new();
     if !c.is_zero() {
         m.insert(BTreeMap::new(), c);
@@ -440,7 +460,7 @@ fn sym_const(c: BigRat) -> SymExpr {
     m
 }
 
-fn sym_atom(name: String) -> SymExpr {
+fn sym_atom(name: String) -> SymPoly {
     let mut fk = BTreeMap::new();
     fk.insert(name, 1);
     let mut m = BTreeMap::new();
@@ -448,7 +468,7 @@ fn sym_atom(name: String) -> SymExpr {
     m
 }
 
-fn sym_add(lhs: &SymExpr, rhs: &SymExpr) -> Option<SymExpr> {
+fn sym_add(lhs: &SymPoly, rhs: &SymPoly) -> Option<SymPoly> {
     let mut out = lhs.clone();
     for (k, v) in rhs {
         let updated = out
@@ -467,11 +487,11 @@ fn sym_add(lhs: &SymExpr, rhs: &SymExpr) -> Option<SymExpr> {
     Some(out)
 }
 
-fn sym_neg(e: &SymExpr) -> SymExpr {
+fn sym_neg(e: &SymPoly) -> SymPoly {
     e.iter().map(|(k, v)| (k.clone(), v.neg())).collect()
 }
 
-fn sym_mul(lhs: &SymExpr, rhs: &SymExpr) -> Option<SymExpr> {
+fn sym_mul(lhs: &SymPoly, rhs: &SymPoly) -> Option<SymPoly> {
     if lhs.is_empty() || rhs.is_empty() {
         return Some(sym_zero());
     }
@@ -505,7 +525,7 @@ fn sym_mul(lhs: &SymExpr, rhs: &SymExpr) -> Option<SymExpr> {
     Some(out)
 }
 
-fn sym_as_const(e: &SymExpr) -> Option<BigRat> {
+fn sym_as_const(e: &SymPoly) -> Option<BigRat> {
     if e.is_empty() {
         return Some(BigRat::zero());
     }
@@ -515,104 +535,363 @@ fn sym_as_const(e: &SymExpr) -> Option<BigRat> {
     None
 }
 
-fn eval_sym(expr: &Expr) -> Option<SymExpr> {
+fn sym_scale_bigint(p: &SymPoly, factor: &BigRat) -> SymPoly {
+    if factor.is_zero() {
+        return sym_zero();
+    }
+    p.iter()
+        .filter_map(|(k, v)| {
+            let s = v.mul(factor);
+            if s.is_zero() {
+                None
+            } else {
+                Some((k.clone(), s))
+            }
+        })
+        .collect()
+}
+
+/// Normalize `(num, den)` (`den != 0`):
+/// 1. Return `0 / 1` when `num == 0`.
+/// 2. Clear rational coefficient denominators via their LCM and divide out common integer content GCD.
+/// 3. Cancel common monomial factors shared by every term of both `num` and `den`.
+/// 4. Normalize sign so the leading (last in BTreeMap order) term of `den` is positive.
+fn sym_rat_normalize(mut num: SymPoly, mut den: SymPoly) -> SymRat {
+    if num.is_empty() {
+        return SymRat {
+            num: sym_zero(),
+            den: sym_one(),
+        };
+    }
+
+    // Clear rational denominators and cancel shared integer content when bounded.
+    let mut lcm = BigUint::one();
+    let mut can_clear = num.len() + den.len() <= MAX_SYM_TERMS * 2;
+    if can_clear {
+        for c in num.values().chain(den.values()) {
+            let g = lcm.gcd(&c.den);
+            let next_bits = lcm.bits() + c.den.bits() - g.bits();
+            if next_bits > MAX_SYM_LCM_BITS {
+                can_clear = false;
+                break;
+            }
+            lcm = (&lcm / g) * &c.den;
+        }
+    }
+    if can_clear && !lcm.is_zero() {
+        let scale = BigRat::from_bigint(BigInt::from(lcm));
+        let num_int = sym_scale_bigint(&num, &scale);
+        let den_int = sym_scale_bigint(&den, &scale);
+        if num_int.values().chain(den_int.values()).all(|c| c.den.is_one()) {
+            let mut content = BigUint::zero();
+            for c in num_int.values().chain(den_int.values()) {
+                let mag = c.num.magnitude();
+                content = if content.is_zero() {
+                    mag.clone()
+                } else {
+                    content.gcd(mag)
+                };
+                if content.is_one() {
+                    break;
+                }
+            }
+            if content > BigUint::one() {
+                let inv = BigRat::new(BigInt::one(), content).unwrap_or_else(BigRat::one);
+                num = sym_scale_bigint(&num_int, &inv);
+                den = sym_scale_bigint(&den_int, &inv);
+            } else {
+                num = num_int;
+                den = den_int;
+            }
+        }
+    }
+
+    // Cancel common monomial factors across all terms of both `num` and `den`.
+    if let Some((first_key, _)) = num.iter().next() {
+        let mut common: BTreeMap<String, u32> = BTreeMap::new();
+        for (atom, &exp) in first_key {
+            let mut min_exp = exp;
+            for fk in num.keys().chain(den.keys()) {
+                let e = fk.get(atom).copied().unwrap_or(0);
+                min_exp = min_exp.min(e);
+                if min_exp == 0 {
+                    break;
+                }
+            }
+            if min_exp > 0 {
+                common.insert(atom.clone(), min_exp);
+            }
+        }
+        if !common.is_empty() {
+            let strip = |poly: SymPoly| -> SymPoly {
+                poly.into_iter()
+                    .map(|(mut fk, coeff)| {
+                        for (atom, &dec) in &common {
+                            if let Some(e) = fk.get_mut(atom) {
+                                *e -= dec;
+                                if *e == 0 {
+                                    fk.remove(atom);
+                                }
+                            }
+                        }
+                        (fk, coeff)
+                    })
+                    .collect()
+            };
+            num = strip(num);
+            den = strip(den);
+        }
+    }
+
+    // Canonicalize sign of `den` so equal ratios share identical `(num, den)`.
+    if den
+        .iter()
+        .next_back()
+        .is_some_and(|(_, coeff)| coeff.num.is_negative())
+    {
+        num = sym_neg(&num);
+        den = sym_neg(&den);
+    }
+
+    if num == den {
+        return SymRat {
+            num: sym_one(),
+            den: sym_one(),
+        };
+    }
+    SymRat { num, den }
+}
+
+impl SymRat {
+    fn zero() -> Self {
+        Self {
+            num: sym_zero(),
+            den: sym_one(),
+        }
+    }
+
+    fn from_poly(p: SymPoly) -> Self {
+        if p.is_empty() {
+            Self::zero()
+        } else {
+            Self {
+                num: p,
+                den: sym_one(),
+            }
+        }
+    }
+
+    fn from_const(c: BigRat) -> Self {
+        Self::from_poly(sym_const(c))
+    }
+
+    fn from_atom(name: String) -> Self {
+        Self::from_poly(sym_atom(name))
+    }
+
+    fn neg(&self) -> Self {
+        Self {
+            num: sym_neg(&self.num),
+            den: self.den.clone(),
+        }
+    }
+
+    fn add(&self, rhs: &Self) -> Option<Self> {
+        if self.num.is_empty() {
+            return Some(rhs.clone());
+        }
+        if rhs.num.is_empty() {
+            return Some(self.clone());
+        }
+        if self.den == rhs.den {
+            let num = sym_add(&self.num, &rhs.num)?;
+            return Some(sym_rat_normalize(num, self.den.clone()));
+        }
+        let n1 = sym_mul(&self.num, &rhs.den)?;
+        let n2 = sym_mul(&rhs.num, &self.den)?;
+        let num = sym_add(&n1, &n2)?;
+        if num.is_empty() {
+            return Some(Self::zero());
+        }
+        let den = sym_mul(&self.den, &rhs.den)?;
+        Some(sym_rat_normalize(num, den))
+    }
+
+    fn mul(&self, rhs: &Self) -> Option<Self> {
+        if self.num.is_empty() || rhs.num.is_empty() {
+            return Some(Self::zero());
+        }
+        let num = sym_mul(&self.num, &rhs.num)?;
+        let den = sym_mul(&self.den, &rhs.den)?;
+        Some(sym_rat_normalize(num, den))
+    }
+
+    fn div(&self, rhs: &Self) -> SymEval {
+        if rhs.num.is_empty() {
+            return SymEval::DivByZero;
+        }
+        if self.num.is_empty() {
+            return SymEval::Val(Self::zero());
+        }
+        let (Some(num), Some(den)) = (
+            sym_mul(&self.num, &rhs.den),
+            sym_mul(&self.den, &rhs.num),
+        ) else {
+            return SymEval::Unknown;
+        };
+        SymEval::Val(sym_rat_normalize(num, den))
+    }
+
+    fn as_const(&self) -> Option<BigRat> {
+        if self.num.is_empty() {
+            return Some(BigRat::zero());
+        }
+        let n = sym_as_const(&self.num)?;
+        let d = sym_as_const(&self.den)?;
+        n.div(&d)
+    }
+}
+
+fn eval_sym(expr: &Expr) -> SymEval {
     match expr {
-        Expr::Int(n) => Some(sym_const(BigRat::from_bigint(BigInt::from(*n)))),
-        Expr::BigInt(raw) => Some(sym_const(BigRat::from_bigint(parse_bigint_literal(raw)?))),
-        Expr::Float(f) => Some(sym_const(parse_decimal_rat(*f)?)),
+        Expr::Int(n) => SymEval::Val(SymRat::from_const(BigRat::from_bigint(BigInt::from(*n)))),
+        Expr::BigInt(raw) => match parse_bigint_literal(raw) {
+            Some(n) => SymEval::Val(SymRat::from_const(BigRat::from_bigint(n))),
+            None => SymEval::Unknown,
+        },
+        Expr::Float(f) => match parse_decimal_rat(*f) {
+            Some(r) => SymEval::Val(SymRat::from_const(r)),
+            None => SymEval::Unknown,
+        },
         Expr::Unary {
             op: UnaryOp::Neg,
             expr: inner,
-        } => Some(sym_neg(&eval_sym(&inner.node)?)),
+        } => match eval_sym(&inner.node) {
+            SymEval::Val(sr) => SymEval::Val(sr.neg()),
+            err => err,
+        },
         Expr::Binary {
             op: BinOp::Add,
             lhs,
             rhs,
-        } => sym_add(&eval_sym(&lhs.node)?, &eval_sym(&rhs.node)?),
+        } => {
+            let l = match eval_sym(&lhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            let r = match eval_sym(&rhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            l.add(&r).map_or(SymEval::Unknown, SymEval::Val)
+        }
         Expr::Binary {
             op: BinOp::Sub,
             lhs,
             rhs,
         } => {
-            let l = eval_sym(&lhs.node)?;
-            let r = eval_sym(&rhs.node)?;
-            sym_add(&l, &sym_neg(&r))
+            let l = match eval_sym(&lhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            let r = match eval_sym(&rhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            l.add(&r.neg()).map_or(SymEval::Unknown, SymEval::Val)
         }
         Expr::Binary {
             op: BinOp::Mul,
             lhs,
             rhs,
         } => {
-            let l = eval_sym(&lhs.node)?;
-            let r = eval_sym(&rhs.node)?;
-            sym_mul(&l, &r)
+            let l = match eval_sym(&lhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            let r = match eval_sym(&rhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            l.mul(&r).map_or(SymEval::Unknown, SymEval::Val)
         }
         Expr::Binary {
             op: BinOp::Div,
             lhs,
             rhs,
         } => {
-            let l = eval_sym(&lhs.node)?;
-            let r = eval_sym(&rhs.node)?;
-            if r.is_empty() {
-                return None;
-            }
-            if l.is_empty() {
-                return Some(sym_zero());
-            }
-            if let Some(rc) = sym_as_const(&r) {
-                let inv = BigRat::one().div(&rc)?;
-                return sym_mul(&l, &sym_const(inv));
-            }
-            if l == r {
-                return Some(sym_const(BigRat::one()));
-            }
-            // Keep opaque normalized rational atom so `expr - expr` still cancels to 0.
-            let norm_key = format!(
-                "({})/({})",
-                format_sym_compact(&l),
-                format_sym_compact(&r)
-            );
-            Some(sym_atom(norm_key))
+            let l = match eval_sym(&lhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            let r = match eval_sym(&rhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            l.div(&r)
         }
         Expr::Binary {
             op: BinOp::Pow,
             lhs,
             rhs,
         } => {
-            let l = eval_sym(&lhs.node)?;
-            let r = eval_sym(&rhs.node)?;
-            if let Some(rc) = sym_as_const(&r) {
+            let l = match eval_sym(&lhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            let r = match eval_sym(&rhs.node) {
+                SymEval::Val(v) => v,
+                err => return err,
+            };
+            if let Some(rc) = r.as_const() {
                 if rc.den.is_one() && !rc.num.is_negative() {
                     if let Some(exp) = rc.num.to_u32() {
-                        if let Some(lc) = sym_as_const(&l) {
-                            return Some(sym_const(lc.pow_u32(exp)?));
+                        if let Some(lc) = l.as_const() {
+                            return match lc.pow_u32(exp) {
+                                Some(p) => SymEval::Val(SymRat::from_const(p)),
+                                None => SymEval::Unknown,
+                            };
                         }
                         if exp == 0 {
-                            return Some(sym_const(BigRat::one()));
+                            return SymEval::Val(SymRat::from_const(BigRat::one()));
                         }
-                        if exp <= 8 && l.len() <= 8 {
-                            let mut acc = sym_const(BigRat::one());
+                        if exp <= 8 && l.num.len() <= 8 && l.den.len() <= 8 {
+                            let mut acc = SymRat::from_const(BigRat::one());
                             for _ in 0..exp {
-                                acc = sym_mul(&acc, &l)?;
+                                match acc.mul(&l) {
+                                    Some(next) => acc = next,
+                                    None => return SymEval::Unknown,
+                                }
                             }
-                            return Some(acc);
+                            return SymEval::Val(acc);
                         }
                     }
                 }
             }
-            Some(sym_atom(format!(
+            SymEval::Val(SymRat::from_atom(format!(
                 "({})^({})",
-                format_sym_compact(&l),
-                format_sym_compact(&r)
+                format_sym_rat_compact(&l),
+                format_sym_rat_compact(&r)
             )))
         }
-        Expr::Ident(s) => Some(sym_atom(s.clone())),
-        other => Some(sym_atom(format_expr_compact(other))),
+        Expr::Ident(s) => SymEval::Val(SymRat::from_atom(s.clone())),
+        other => SymEval::Val(SymRat::from_atom(format_expr_compact(other))),
     }
 }
 
-fn format_sym_compact(e: &SymExpr) -> String {
+fn format_sym_rat_compact(sr: &SymRat) -> String {
+    if sr.den == sym_one() {
+        format_sym_compact(&sr.num)
+    } else {
+        format!(
+            "({})/({})",
+            format_sym_compact(&sr.num),
+            format_sym_compact(&sr.den)
+        )
+    }
+}
+
+fn format_sym_compact(e: &SymPoly) -> String {
     let mut parts = Vec::with_capacity(e.len());
     for (fk, coeff) in e {
         if fk.is_empty() {
@@ -640,11 +919,10 @@ fn format_sym_compact(e: &SymExpr) -> String {
 }
 
 fn eval_exact_rat(expr: &Expr) -> Option<BigRat> {
-    eval_sym(expr).and_then(|s| sym_as_const(&s))
-}
-
-fn is_identically_zero(expr: &Expr) -> bool {
-    eval_sym(expr).is_some_and(|s| s.is_empty())
+    match eval_sym(expr) {
+        SymEval::Val(sr) => sr.as_const(),
+        SymEval::DivByZero | SymEval::Unknown => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1201,9 +1479,17 @@ fn inspect_theorem(
                         return;
                     }
                 }
-            } else if bound_is_zero && !is_identically_zero(&loss_expr.node) {
-                // Non-zero symbolic loss (e.g., Adv(DDH(G))) contradicts claimed `bound: 0`.
-                // Identically-zero symbolic differences like `q_H - q_H` cancel above (`AUD-CA-65`).
+            } else if bound_is_zero {
+                // Non-zero symbolic loss (e.g., Adv(DDH(G)), q_H / (q_H + 1)) contradicts claimed
+                // `bound: 0`. Identically-zero rational differences (e.g., `q_H - q_H`,
+                // `(2*q_H)/(2*q_H+2) - q_H/(q_H+1)`) cancel above. Division by zero or unmodeled
+                // expressions fail closed without fabricating a verified falsification.
+                let SymEval::Val(sr) = eval_sym(&loss_expr.node) else {
+                    continue;
+                };
+                if sr.num.is_empty() {
+                    continue;
+                }
                 let loss_text = format_expr_compact(&loss_expr.node);
                 if !loss_text.trim().is_empty() && loss_text.trim() != "0" {
                     let summary = format!(
