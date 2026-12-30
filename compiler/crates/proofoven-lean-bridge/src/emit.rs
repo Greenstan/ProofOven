@@ -1376,8 +1376,11 @@ fn emit_opt_reduction_endpoint_trace(opt: Option<&ReductionEndpointTraceIR>) -> 
     let Some(trace) = opt else {
         return "none".to_string();
     };
-    let lhs_lean = trace.lhs.to_lean();
-    let rhs_lean = trace.rhs.to_lean();
+    let (lhs_lean, rhs_lean) = if trace.reversed {
+        (trace.rhs.to_lean(), trace.lhs.to_lean())
+    } else {
+        (trace.lhs.to_lean(), trace.rhs.to_lean())
+    };
     let steps = trace
         .steps
         .iter()
@@ -1600,11 +1603,19 @@ fn emit_rewrite_trace_evidence(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        format!(
-            "(.cryptoExprEquiv {} {} [{steps}])",
-            lhs_expr.to_lean(),
-            rhs_expr.to_lean()
-        )
+        if trace.reversed {
+            format!(
+                "(.cryptoExprEquiv {} {} [{steps}] true)",
+                lhs_expr.to_lean(),
+                rhs_expr.to_lean()
+            )
+        } else {
+            format!(
+                "(.cryptoExprEquiv {} {} [{steps}])",
+                lhs_expr.to_lean(),
+                rhs_expr.to_lean()
+            )
+        }
     } else if trace.lhs == trace.rhs && !trace.lhs.trim().is_empty() {
         let expr = sexp_to_deep_crypto_expr(&trace.lhs);
         let e_lean = expr.to_lean();

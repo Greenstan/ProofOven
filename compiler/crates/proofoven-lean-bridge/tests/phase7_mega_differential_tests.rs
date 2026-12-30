@@ -107,6 +107,7 @@ fn build_single_rule_cert(
                     dir: RewriteDir::Forward,
                     path: ExprPath::Here,
                 }],
+                reversed: false,
             },
         }],
         axioms: vec![
@@ -308,11 +309,17 @@ fn instantiate_guarded_rule_pair(rule: &proofoven_certcheck::RewriteRule) -> (Cr
         "rw_frame_fresh_comm" => {
             subst.insert(
                 "s1".to_string(),
-                CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs1".into())]),
+                CryptoExpr::App("fresh_frame".into(), vec![CryptoExpr::Var("fs1".into())]),
             );
             subst.insert(
                 "s2".to_string(),
-                CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs2".into())]),
+                CryptoExpr::App("fresh_frame".into(), vec![CryptoExpr::Var("fs2".into())]),
+            );
+        }
+        "rw_frame_indep_drop_unused" => {
+            subst.insert(
+                "s".to_string(),
+                CryptoExpr::App("unused_frame".into(), vec![CryptoExpr::Var("uf1".into())]),
             );
         }
         _ => return (rule.lhs.clone(), rule.rhs.clone()),

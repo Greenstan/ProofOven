@@ -3383,15 +3383,134 @@ fn scan_inline_samples_expr(
     }
 }
 
+fn collect_expr_idents_all(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(n) => {
+            out.insert(n.clone());
+        }
+        Expr::Unary { expr, .. }
+        | Expr::Card(expr)
+        | Expr::Prob(expr)
+        | Expr::InlineSample(expr) => collect_expr_idents_all(&expr.node, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_idents_all(&lhs.node, out);
+            collect_expr_idents_all(&rhs.node, out);
+        }
+        Expr::Call { callee, args, using } => {
+            collect_expr_idents_all(&callee.node, out);
+            for a in args {
+                collect_expr_idents_all(&a.value.node, out);
+            }
+            for (_, e) in using {
+                collect_expr_idents_all(&e.node, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_expr_idents_all(&base.node, out),
+        Expr::Index { base, index } => {
+            collect_expr_idents_all(&base.node, out);
+            collect_expr_idents_all(&index.node, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_expr_idents_all(&x.node, out);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_idents_all(&cond.node, out);
+            collect_expr_idents_all(&then_expr.node, out);
+            collect_expr_idents_all(&else_expr.node, out);
+        }
+        _ => {}
+    }
+}
+
+/// Collect identifiers passed into any computation (call/op/index/field/branch/assignment),
+/// excluding variables returned bare (or as bare tuple elements) in `return`/`output`/`yield`.
+fn collect_return_computed_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(_) => {}
+        Expr::Tuple(xs) | Expr::List(xs) => {
+            for x in xs {
+                collect_return_computed_idents(&x.node, out);
+            }
+        }
+        other => collect_expr_idents_all(other, out),
+    }
+}
+
+fn collect_computed_idents_stmts(
+    stmts: &[proofoven_syntax::Spanned<Stmt>],
+    out: &mut BTreeSet<String>,
+) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { value, .. } => collect_expr_idents_all(&value.node, out),
+            Stmt::Recv { source, .. } => collect_expr_idents_all(&source.node, out),
+            Stmt::Return(Some(e)) | Stmt::Output(e) | Stmt::Yield(e) => {
+                collect_return_computed_idents(&e.node, out);
+            }
+            Stmt::Expr(e) => collect_expr_idents_all(&e.node, out),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                collect_expr_idents_all(&cond.node, out);
+                collect_computed_idents_stmts(then_branch, out);
+                if let Some(eb) = else_branch {
+                    collect_computed_idents_stmts(eb, out);
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                collect_expr_idents_all(&iter.node, out);
+                collect_computed_idents_stmts(body, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_expr_idents_all(&cond.node, out);
+                collect_computed_idents_stmts(body, out);
+            }
+            Stmt::Loop { body } => collect_computed_idents_stmts(body, out),
+            Stmt::Match { scrutinee, arms } => {
+                collect_expr_idents_all(&scrutinee.node, out);
+                for (_, body) in arms {
+                    collect_computed_idents_stmts(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn pattern_any_in(pat: &proofoven_syntax::Pattern, set: &BTreeSet<String>) -> bool {
+    match pat {
+        proofoven_syntax::Pattern::Ident(n) => set.contains(n),
+        proofoven_syntax::Pattern::Tuple(xs) => xs.iter().any(|p| pattern_any_in(p, set)),
+        _ => false,
+    }
+}
+
 fn scan_assumption_game_samples(
     stmts: &[proofoven_syntax::Spanned<Stmt>],
     cond_vars: &BTreeSet<String>,
+    ideal_computed_vars: Option<&BTreeSet<String>>,
     env: &crate::keyspace::NumericEnv,
     out: &mut Vec<f64>,
 ) {
     for s in stmts {
         match &s.node {
             Stmt::Sample { pattern, dist } => {
+                // In an `Ideal` game, a uniformly sampled random output (e.g. Goldreich-Levin
+                // `bit <-$ Bits(1); return (F(pre), bit)`) that is returned bare and never fed
+                // into any primitive/operation is an idealized output domain, NOT a secret key.
+                if let Some(computed) = ideal_computed_vars {
+                    if !pattern_any_in(pattern, computed) {
+                        continue;
+                    }
+                }
                 if let Some(bits) = sample_dist_key_bits(&dist.node, Some(pattern), cond_vars, env) {
                     out.push(bits);
                 }
@@ -3399,7 +3518,9 @@ fn scan_assumption_game_samples(
             Stmt::Assign { value, .. } => scan_inline_samples_expr(&value.node, cond_vars, env, out),
             Stmt::Recv { source, .. } => scan_inline_samples_expr(&source.node, cond_vars, env, out),
             Stmt::Return(Some(e)) | Stmt::Output(e) | Stmt::Yield(e) => {
-                scan_inline_samples_expr(&e.node, cond_vars, env, out);
+                if ideal_computed_vars.is_none() {
+                    scan_inline_samples_expr(&e.node, cond_vars, env, out);
+                }
             }
             Stmt::Expr(e) => scan_inline_samples_expr(&e.node, cond_vars, env, out),
             Stmt::If {
@@ -3408,28 +3529,35 @@ fn scan_assumption_game_samples(
                 else_branch,
             } => {
                 scan_inline_samples_expr(&cond.node, cond_vars, env, out);
-                scan_assumption_game_samples(then_branch, cond_vars, env, out);
+                scan_assumption_game_samples(then_branch, cond_vars, ideal_computed_vars, env, out);
                 if let Some(eb) = else_branch {
-                    scan_assumption_game_samples(eb, cond_vars, env, out);
+                    scan_assumption_game_samples(eb, cond_vars, ideal_computed_vars, env, out);
                 }
             }
             Stmt::For { iter, body, .. } => {
                 scan_inline_samples_expr(&iter.node, cond_vars, env, out);
-                scan_assumption_game_samples(body, cond_vars, env, out);
+                scan_assumption_game_samples(body, cond_vars, ideal_computed_vars, env, out);
             }
             Stmt::While { cond, body, .. } => {
                 scan_inline_samples_expr(&cond.node, cond_vars, env, out);
-                scan_assumption_game_samples(body, cond_vars, env, out);
+                scan_assumption_game_samples(body, cond_vars, ideal_computed_vars, env, out);
             }
-            Stmt::Loop { body } => scan_assumption_game_samples(body, cond_vars, env, out),
+            Stmt::Loop { body } => {
+                scan_assumption_game_samples(body, cond_vars, ideal_computed_vars, env, out);
+            }
             Stmt::Match { arms, .. } => {
                 for (_, body) in arms {
-                    scan_assumption_game_samples(body, cond_vars, env, out);
+                    scan_assumption_game_samples(body, cond_vars, ideal_computed_vars, env, out);
                 }
             }
             _ => {}
         }
     }
+}
+
+fn is_ideal_assumption_game_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    low == "ideal" || low.starts_with("ideal_") || low.ends_with("_ideal")
 }
 
 fn assumption_games_min_key_bits(
@@ -3438,10 +3566,16 @@ fn assumption_games_min_key_bits(
 ) -> Option<f64> {
     let mut caps = Vec::new();
     for g in games {
-        if let TopDecl::Game { body, .. } = &g.node {
+        if let TopDecl::Game { name, body, .. } = &g.node {
             let mut cond_vars = BTreeSet::new();
             collect_if_cond_idents_stmts(body, &mut cond_vars);
-            scan_assumption_game_samples(body, &cond_vars, env, &mut caps);
+            if is_ideal_assumption_game_name(name) {
+                let mut computed_vars = BTreeSet::new();
+                collect_computed_idents_stmts(body, &mut computed_vars);
+                scan_assumption_game_samples(body, &cond_vars, Some(&computed_vars), env, &mut caps);
+            } else {
+                scan_assumption_game_samples(body, &cond_vars, None, env, &mut caps);
+            }
         }
     }
     caps.into_iter().reduce(f64::min)

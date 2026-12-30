@@ -619,7 +619,12 @@ fn convert_rewrite_trace(
                 path,
             });
         }
-        return HopEvidence::CryptoExprEquiv { lhs, rhs, steps };
+        return HopEvidence::CryptoExprEquiv {
+            lhs,
+            rhs,
+            steps,
+            reversed: trace.reversed,
+        };
     }
 
     if trace.lhs == trace.rhs && !trace.lhs.trim().is_empty() {
@@ -628,6 +633,7 @@ fn convert_rewrite_trace(
             lhs: expr.clone(),
             rhs: expr,
             steps: Vec::new(),
+            reversed: false,
         };
     }
 
@@ -642,6 +648,7 @@ fn convert_rewrite_trace(
                     dir: RewriteDir::Forward,
                     path: ExprPath::Here,
                 }],
+                reversed: false,
             };
         }
     }
@@ -875,6 +882,7 @@ fn convert_hop_evidence(
                         dir: RewriteDir::Forward,
                         path: ExprPath::Here,
                     }],
+                    reversed: false,
                 };
             }
         }
@@ -940,7 +948,15 @@ fn convert_reduction_endpoint_trace(
             path,
         });
     }
-    ReductionEndpointTrace { lhs, rhs, steps }
+    if trace.reversed {
+        ReductionEndpointTrace {
+            lhs: rhs,
+            rhs: lhs,
+            steps,
+        }
+    } else {
+        ReductionEndpointTrace { lhs, rhs, steps }
+    }
 }
 
 fn build_reduction(
@@ -1556,13 +1572,27 @@ fn lean_hop_evidence_and_extra(
     declared_assumptions_ident: &str,
 ) -> (String, String) {
     match evidence {
-        HopEvidence::CryptoExprEquiv { lhs, rhs, steps } => {
-            let (steps_lit, fresh_check) = lean_crypto_expr_steps(lhs, rhs, steps);
-            let ev_lean = format!(
-                ".cryptoExprEquiv {} {} {steps_lit}",
-                lean_crypto_expr(lhs),
-                lean_crypto_expr(rhs)
-            );
+        HopEvidence::CryptoExprEquiv {
+            lhs,
+            rhs,
+            steps,
+            reversed,
+        } => {
+            let (start_expr, end_expr) = if *reversed { (rhs, lhs) } else { (lhs, rhs) };
+            let (steps_lit, fresh_check) = lean_crypto_expr_steps(start_expr, end_expr, steps);
+            let ev_lean = if *reversed {
+                format!(
+                    ".cryptoExprEquiv {} {} {steps_lit} true",
+                    lean_crypto_expr(lhs),
+                    lean_crypto_expr(rhs)
+                )
+            } else {
+                format!(
+                    ".cryptoExprEquiv {} {} {steps_lit}",
+                    lean_crypto_expr(lhs),
+                    lean_crypto_expr(rhs)
+                )
+            };
             let extra = format!(
                 "(isZeroRatBound ({}) && {fresh_check})",
                 lean_rat_bound(hop_loss)

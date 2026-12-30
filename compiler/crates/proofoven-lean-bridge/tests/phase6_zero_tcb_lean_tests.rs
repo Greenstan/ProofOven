@@ -518,6 +518,7 @@ fn live_lean4_rejects_tampered_crypto_expr_and_paradigm_certificates() {
                     }],
                     used_rules: vec!["rw_xor_cancel_right".to_string()],
                     replayed_valid: false,
+                    reversed: false,
                 }),
                 reduction_real_trace: None,
                 reduction_ideal_trace: None,

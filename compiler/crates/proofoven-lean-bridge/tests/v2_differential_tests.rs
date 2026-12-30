@@ -145,7 +145,7 @@ fn cert_01_program_equiv() -> ProofCertificateV2 {
         params: vec!["arg".to_string()],
         private_state: vec!["helper_sk".to_string()],
         stmts: vec![GameStmt::Return {
-            expr: bin(CryptoBinOp::Xor, v("arg"), v("k")),
+            expr: bin(CryptoBinOp::Xor, v("arg"), v("helper_sk")),
         }],
     };
     let g0 = simple_game(

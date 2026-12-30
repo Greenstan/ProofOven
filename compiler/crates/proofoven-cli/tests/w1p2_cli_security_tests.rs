@@ -949,6 +949,7 @@ module V1Equiv:
         lhs: CryptoExpr::Const(CryptoConst::Zero),
         rhs: CryptoExpr::Const(CryptoConst::Zero),
         steps: Vec::new(),
+        reversed: false,
     };
     forged_zero.seal_pure_digest();
     let f_zero = write_file(

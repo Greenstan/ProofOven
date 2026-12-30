@@ -79,7 +79,7 @@ impl V3AnyCert {
             V3AnyCert::IndCpaDdh(c) => &c.theorem_name,
             V3AnyCert::EufCmaMac(c) => &c.theorem_name,
             V3AnyCert::Simulation(c) => &c.theorem_name,
-            V3AnyCert::HybridKemDem(c) => &c.scheme_name,
+            V3AnyCert::HybridKemDem(c) => &c.theorem_name,
         }
     }
 
@@ -5239,7 +5239,6 @@ pub fn synthesize_v3_hybrid_for_theorem(
     if let Err(err) = check_no_invalid_stdlib_notion_shadowing(&decls, &notion_name) {
         return fail(err);
     }
-    // SEAM: wire theorem_name/notion_name into ProofCertificateV3Hybrid after Track A merge
 
     let scheme_decl = decls.iter().find_map(|d| match &d.node {
         TopDecl::Scheme {
@@ -5379,7 +5378,9 @@ pub fn synthesize_v3_hybrid_for_theorem(
     let mut cert = ProofCertificateV3Hybrid {
         schema_version: CORE_V3_HYBRID_SCHEMA_VERSION,
         kind: CORE_V3_HYBRID_KIND.to_string(),
+        theorem_name: thm_report.theorem_name.clone(),
         scheme_name: scheme_name.clone(),
+        notion_name: notion_name.clone(),
         kem_param: kem_assump.clone(),
         dem_param: dem_assump.clone(),
         real_cipher_expr,

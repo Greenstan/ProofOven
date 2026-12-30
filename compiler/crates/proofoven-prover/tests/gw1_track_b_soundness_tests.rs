@@ -451,4 +451,40 @@ refine weak_ot_ind:
         strong_comp.meets_target,
         "128-bit OT_IND must meet classical 128-bit target: {strong_comp:?}"
     );
+
+    // Ideal 1-bit hard-core predicate output (`bit <-$ Bits(1); return (F(pre), bit)`) in
+    // `game Ideal` MUST NOT falsely cap `OWF(F)` to 1 bit, whereas a 1-bit secret actually
+    // fed into a primitive in `game Ideal` MUST still be capped to 1.0 bit!
+    let gl_src = r#"
+level L2
+
+assumption OWF(F):
+  game Real:
+    pre <-$ OwfDom
+    return (F(pre), hc(pre))
+  game Ideal:
+    pre <-$ OwfDom
+    bit <-$ Bits(1)
+    return (F(pre), bit)
+
+assumption ReversedWeak(F):
+  game Real:
+    y <-$ Bits(128)
+    return y
+  game Ideal:
+    k <-$ Bits(1)
+    return F(k)
+"#;
+    let gl_ast = parse(gl_src).expect("GL OWF test must parse");
+    let gl_compiled = lower_and_check(gl_ast);
+    assert_eq!(
+        assumption_game_min_key_bits(&gl_compiled.ir, "OWF(F)"),
+        None,
+        "bare idealized 1-bit hard-core predicate in game Ideal must NOT cap OWF(F) to 1 bit"
+    );
+    assert_eq!(
+        assumption_game_min_key_bits(&gl_compiled.ir, "ReversedWeak(F)"),
+        Some(1.0),
+        "1-bit secret fed into primitive in game Ideal MUST still cap to 1.0 bit"
+    );
 }

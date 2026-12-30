@@ -148,6 +148,7 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                         dir: RewriteDir::Forward,
                         path: ExprPath::bin_r(ExprPath::Here),
                     }],
+                    reversed: false,
                 },
             },
             HopProof {
@@ -166,6 +167,7 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
                         dir: RewriteDir::Forward,
                         path: ExprPath::Here,
                     }],
+                    reversed: false,
                 },
             },
             HopProof {
@@ -584,6 +586,7 @@ proof:
                         dir: RewriteDir::Forward,
                         path: ExprPath::Here,
                     }],
+                    reversed: false,
                 },
             ),
             true,
@@ -796,6 +799,7 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                     dir: RewriteDir::Forward,
                     path: ExprPath::Here,
                 }],
+                reversed: false,
             },
         );
         push_tamper("T16_forged_crypto_expr_output", c, true);
@@ -815,6 +819,7 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                     dir: RewriteDir::Forward,
                     path: ExprPath::Here,
                 }],
+                reversed: false,
             },
         );
         push_tamper("T17_unknown_rewrite_rule", c, true);
@@ -848,6 +853,7 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                     dir: RewriteDir::Backward,
                     path: ExprPath::Here,
                 }],
+                reversed: false,
             },
         );
         push_tamper("T19_wrong_rewrite_dir", c, true);
@@ -877,6 +883,7 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                     dir: RewriteDir::Forward,
                     path: ExprPath::Here,
                 }],
+                reversed: false,
             },
         );
         push_tamper("T20_otp_variable_capture_forgery", c, true);
@@ -902,6 +909,7 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                     dir: RewriteDir::Forward,
                     path: ExprPath::Here,
                 }],
+                reversed: false,
             },
         );
         push_tamper("T21_dead_assign_capture_forgery", c, true);
@@ -1386,6 +1394,7 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
                     dir: RewriteDir::Forward,
                     path: ExprPath::bin_l(ExprPath::Here),
                 }],
+                reversed: false,
             },
         );
         push_tamper("T53_wrong_path_binl_on_unop", c, true);

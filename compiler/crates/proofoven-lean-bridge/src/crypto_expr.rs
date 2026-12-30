@@ -243,7 +243,7 @@ fn canonical_rule_table() -> Vec<RulePat> {
         r("rw_indiff_sponge_absorb_pad", app("sponge_absorb", vec![v("s"), un(SpongePad, v("m"))]), app("sponge_ro_view", vec![v("s"), v("m")])),
         r("rw_indiff_md_chop_domain", un(MdChop, app("md_iter", vec![v("iv"), v("m")])), app("md_chop_ro", vec![v("iv"), v("m")])),
         r("rw_indiff_sim_lazy_perm", bin(IndiffSim, v("P"), app("pinv", vec![v("P"), v("y")])), v("y")),
-        r("rw_agm_linear_rep_expand", bin(AgmLinRep, v("srs"), v("coeffs")), bin(Gexp, v("g"), app("eval_poly", vec![v("coeffs"), v("tau")]))),
+        r("rw_agm_linear_rep_expand", bin(AgmLinRep, v("srs"), v("coeffs")), bin(Gexp, app("srs_gen", vec![v("srs")]), app("eval_poly", vec![v("coeffs"), app("srs_tau", vec![v("srs")])]))),
         r("rw_agm_pairing_poly_check", bin(AgmPairCheck, v("p1"), v("p2")), app("poly_zero_at_tau", vec![v("p1"), v("p2")])),
         r("rw_agm_kzg_eval_open", bin(KzgOpen, v("C"), v("pi")), app("kzg_verified", vec![v("C"), v("pi")])),
         r("rw_ggm_blind_handle_iso", un(BlindHandle, un(BlindHandle, v("h"))), v("h")),

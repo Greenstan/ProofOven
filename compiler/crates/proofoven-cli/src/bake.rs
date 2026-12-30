@@ -8847,11 +8847,10 @@ fn check_cert_v3_source_binding(
     // G3 / W1-P2-29: Enforce strict 1-to-1 coverage between EVERY theorem in `--source` and
     // distinct certificates in `certs` (so a single `HybridKemDem` cert cannot cover a 2nd
     // theorem like `hybrid_pke_false_ind_cca2` on the same `scheme_name`!).
-    // SEAM: wire theorem_name/notion_name matching for HybridKemDem after Track A merge
     let mut cert_to_recompiled: Vec<Option<usize>> = vec![None; certs.len()];
     let mut used_certs: Vec<bool> = vec![false; certs.len()];
 
-    for (r_idx, (thm_name, scheme_name, synth)) in recompiled.iter().enumerate() {
+    for (r_idx, (thm_name, _scheme_name, synth)) in recompiled.iter().enumerate() {
         // First prefer exact kind + name + digest match on an unused cert.
         let exact_ci = certs.iter().enumerate().position(|(ci, cert)| {
             !used_certs[ci]
@@ -8861,18 +8860,11 @@ fn check_cert_v3_source_binding(
                         && rc.core_blake3() == cert.core_blake3()
                 })
         });
-        // Fallback: match by theorem name (or unique HybridKemDem scheme_name) on an unused cert
-        // so tampered digest/metadata still produces precise mismatch diagnostics.
+        // Fallback: match by theorem name on an unused cert so tampered digest/metadata
+        // still produces precise mismatch diagnostics.
         let fallback_ci = exact_ci.or_else(|| {
             certs.iter().enumerate().position(|(ci, cert)| {
-                if used_certs[ci] {
-                    return false;
-                }
-                if cert_covers_theorem(cert.theorem_name(), thm_name) {
-                    return true;
-                }
-                // SEAM: wire theorem_name/notion_name after Track A merge
-                matches!(cert, V3AnyCert::HybridKemDem(h) if scheme_name.as_deref() == Some(h.scheme_name.as_str()))
+                !used_certs[ci] && cert_covers_theorem(cert.theorem_name(), thm_name)
             })
         });
 
@@ -9019,7 +9011,9 @@ fn check_cert_v3_source_binding(
                 }
                 (V3AnyCert::HybridKemDem(c), V3AnyCert::HybridKemDem(r)) => {
                     for (field, cv, rv) in [
+                        ("theorem_name", c.theorem_name.as_str(), r.theorem_name.as_str()),
                         ("scheme_name", c.scheme_name.as_str(), r.scheme_name.as_str()),
+                        ("notion_name", c.notion_name.as_str(), r.notion_name.as_str()),
                         ("kem_param", c.kem_param.as_str(), r.kem_param.as_str()),
                         ("dem_param", c.dem_param.as_str(), r.dem_param.as_str()),
                     ] {

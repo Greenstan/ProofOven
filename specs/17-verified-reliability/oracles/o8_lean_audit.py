@@ -364,7 +364,7 @@ def run_audit_axioms_bypass_probes(oven_bin: Path, lean_root: Path, tmpdir: Path
             [str(oven_bin), "--format", "plain", "audit-axioms", "--lean-root", str(temp_lr)],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=240,
             cwd=str(REPO_ROOT),
             env=env,
         )

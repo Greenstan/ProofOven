@@ -101,6 +101,7 @@ fn valid_crypto_hop(from: &str, to: &str, detail: &str) -> HopVerification {
             }],
             used_rules: vec!["rw_xor_cancel_right".to_string()],
             replayed_valid: true,
+            reversed: false,
         }),
         detail,
     )
@@ -866,6 +867,7 @@ fn live_hop_proof_deep_rewrite_and_exact_rat_bound_positive_and_negative() {
                 }],
                 used_rules: vec!["rw_fake_unsound_magic".to_string()],
                 replayed_valid: false,
+                reversed: false,
             }),
             "bogus rewrite rule",
         )],

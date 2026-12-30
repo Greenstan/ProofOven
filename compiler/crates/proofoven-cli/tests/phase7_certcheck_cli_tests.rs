@@ -611,6 +611,7 @@ fn pc02_source_binding_binds_claim_endpoint_games_and_hop_chain() {
             lhs: CryptoExpr::Var("x".into()),
             rhs: CryptoExpr::Var("x".into()),
             steps: Vec::new(),
+            reversed: false,
         },
     }];
     trivial.seal_pure_digest();
