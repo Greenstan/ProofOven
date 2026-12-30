@@ -149,11 +149,10 @@ fn extract_features(proto: &ProtoView<'_>, ir: &TypedIr) -> ProtoFeatures {
     let threat_lower = threat.to_ascii_lowercase();
     let is_malicious = threat_lower.contains("malicious") || threat_lower.contains("active");
 
-    let has_rom = !oracles.is_empty()
-        || oracles.iter().any(|o| {
-            let l = o.to_ascii_lowercase();
-            l.contains("rom") || l.contains("randomoracle")
-        });
+    let has_rom = oracles.iter().any(|o| {
+        let l = o.to_ascii_lowercase();
+        l.contains("rom") || l.contains("randomoracle")
+    });
 
     let has_zkp_extract = requires.iter().any(|r| {
         let l = r.to_ascii_lowercase();
@@ -363,6 +362,9 @@ fn check_template_counterexamples(template: SimTemplate, f: &ProtoFeatures) -> V
             }
         }
         SimTemplate::RewindingZk => {
+            if !f.is_sigma_rewinding {
+                cex.push("protocol_lacks_3round_sigma_structure".to_string());
+            }
             if f.has_zkp_extract {
                 cex.push("straight_line_zkp_extractor_required".to_string());
             }
@@ -377,13 +379,16 @@ fn check_template_counterexamples(template: SimTemplate, f: &ProtoFeatures) -> V
             if f.has_zkp_extract {
                 cex.push("malicious_zkp_requires_extractor_ideal".to_string());
             }
-            if !f.has_rom && f.is_malicious {
-                cex.push("no_rom_to_program_under_malicious_threat".to_string());
+            if !f.has_rom {
+                cex.push("no_rom_to_program".to_string());
             }
         }
         SimTemplate::ExtractorIdeal => {
-            // Most general straight-line simulator: combines ZKP.Extract, ideal functionality
-            // query, HVZK.Sim, and optional lazy ROM table.
+            // Requires a ZKP extraction mechanism or HVZK/ideal sub-protocol; an arbitrary
+            // malicious protocol without ZKP/HVZK/ROM cannot be blindly simulated (`R4-PRV-08`).
+            if f.is_malicious && !f.has_zkp_extract && !f.has_hvzk {
+                cex.push("malicious_protocol_lacks_zkp_extractor_or_hvzk".to_string());
+            }
         }
     }
     cex

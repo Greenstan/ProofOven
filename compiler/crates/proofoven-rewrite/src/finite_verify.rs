@@ -1,4 +1,4 @@
-use crate::lang::{parse_expr, root_id, CryptoLang};
+use crate::lang::{parse_dist_token, parse_expr, root_id, CryptoLang, DomainType};
 use egg::{Id, RecExpr};
 use std::collections::BTreeMap;
 
@@ -14,7 +14,7 @@ pub enum FiniteDomain {
 impl FiniteDomain {
     pub fn modulus(self) -> u64 {
         match self {
-            FiniteDomain::Bits(w) => 1u64 << w,
+            FiniteDomain::Bits(w) => 1u64.checked_shl(w).unwrap_or(u64::MAX),
             FiniteDomain::Zq(q) => q,
         }
     }
@@ -102,6 +102,13 @@ pub fn eval_dist(
     env: &BTreeMap<String, Val>,
 ) -> Result<ExactDist, String> {
     let expr = parse_expr(expr_str)?;
+    if let FiniteDomain::Bits(w) = domain {
+        if w == 0 || w > 6 {
+            return Err(format!(
+                "finite domain Bits({w}) out of supported range 1..=6"
+            ));
+        }
+    }
     let q = domain.modulus();
     if q == 0 || q > 64 {
         return Err(format!("finite domain modulus {q} out of supported range 1..=64"));
@@ -230,21 +237,38 @@ fn eval_node(
         CryptoLang::Symbol(sym) => {
             if let Some(val) = env.get(sym.as_str()) {
                 Ok(ExactDist::point(val.clone()))
+            } else if let Some(dom) = parse_dist_token(sym.as_str()) {
+                eval_typed_dist_token(dom, q)
             } else {
                 Ok(ExactDist::point(Val::Tag(sym.as_str().to_string())))
             }
         }
         CryptoLang::Xor([a, b]) => {
+            if matches!(domain, FiniteDomain::Zq(m) if !m.is_power_of_two()) {
+                return Err(format!(
+                    "bitwise xor is not associative on non-power-of-2 modulus {q}"
+                ));
+            }
             combine_binary(expr, *a, *b, domain, env, |x, y| {
                 Ok(Val::Int((as_int(x, q)? ^ as_int(y, q)?) % q))
             })
         }
         CryptoLang::And([a, b]) => {
+            if matches!(domain, FiniteDomain::Zq(m) if !m.is_power_of_two()) {
+                return Err(format!(
+                    "bitwise and is not sound on non-power-of-2 modulus {q}"
+                ));
+            }
             combine_binary(expr, *a, *b, domain, env, |x, y| {
                 Ok(Val::Int((as_int(x, q)? & as_int(y, q)?) % q))
             })
         }
         CryptoLang::Or([a, b]) => {
+            if matches!(domain, FiniteDomain::Zq(m) if !m.is_power_of_two()) {
+                return Err(format!(
+                    "bitwise or is not sound on non-power-of-2 modulus {q}"
+                ));
+            }
             combine_binary(expr, *a, *b, domain, env, |x, y| {
                 Ok(Val::Int((as_int(x, q)? | as_int(y, q)?) % q))
             })
@@ -318,6 +342,7 @@ fn eval_node(
                 total: q as u128,
             })
         }
+        CryptoLang::UniformZqStar => eval_zqstar_dist(q),
         CryptoLang::Sample([var, dist, body]) => {
             let CryptoLang::Symbol(binder) = expr[*var] else {
                 return Err("sample binder must be a symbol".to_string());
@@ -377,5 +402,63 @@ fn eval_node(
             })
         }
         other => Err(format!("finite evaluator does not directly evaluate operator '{other}'")),
+    }
+}
+
+fn eval_zqstar_dist(q: u64) -> Result<ExactDist, String> {
+    if q < 2 || q > 64 {
+        return Err(format!("ZqStar modulus {q} out of supported range 2..=64"));
+    }
+    let mut weights = BTreeMap::new();
+    for v in 1..q {
+        if gcd_u128(v as u128, q as u128) == 1 {
+            weights.insert(Val::Int(v), 1);
+        }
+    }
+    let total = weights.len() as u128;
+    if total == 0 {
+        return Err(format!("ZqStar({q}) has empty multiplicative unit group"));
+    }
+    Ok(ExactDist { weights, total })
+}
+
+fn eval_typed_dist_token(dom: DomainType, ambient_q: u64) -> Result<ExactDist, String> {
+    match dom {
+        DomainType::BitVec(w) => {
+            if w == 0 || w > 6 {
+                return Err(format!(
+                    "typed distribution $bits${w} out of finite supported range 1..=6"
+                ));
+            }
+            let m = 1u64 << w;
+            let mut weights = BTreeMap::new();
+            for v in 0..m {
+                weights.insert(Val::Int(v), 1);
+            }
+            Ok(ExactDist {
+                weights,
+                total: m as u128,
+            })
+        }
+        DomainType::ZMod(q) => {
+            let eff_q = if q == 0 { ambient_q } else { q };
+            if eff_q == 0 || eff_q > 64 {
+                return Err(format!(
+                    "typed distribution $zq${q} out of finite supported range 1..=64"
+                ));
+            }
+            let mut weights = BTreeMap::new();
+            for v in 0..eff_q {
+                weights.insert(Val::Int(v), 1);
+            }
+            Ok(ExactDist {
+                weights,
+                total: eff_q as u128,
+            })
+        }
+        DomainType::ZqStar(q) => {
+            let eff_q = if q == 0 { ambient_q } else { q };
+            eval_zqstar_dist(eff_q)
+        }
     }
 }

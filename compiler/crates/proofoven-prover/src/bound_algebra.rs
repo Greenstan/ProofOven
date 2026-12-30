@@ -410,6 +410,33 @@ impl BigNat {
         let (m, shift) = self.top_bits_f64();
         scale_f64_pow2(m, shift)
     }
+
+    /// Integer square root `floor(sqrt(self))` using binary Newton iteration.
+    pub fn isqrt(&self) -> Self {
+        if self.is_zero() || self.is_one() {
+            return self.clone();
+        }
+        let bits = self.bit_len();
+        let mut x = Self::pow2(((bits + 1) / 2) as u32);
+        loop {
+            let (q, _) = self.div_rem(&x);
+            let next = x.add(&q).shr_bits(1);
+            if next >= x {
+                return x;
+            }
+            x = next;
+        }
+    }
+
+    /// Exact integer square root if `self` is a perfect square, else `None`.
+    pub fn exact_isqrt(&self) -> Option<Self> {
+        let r = self.isqrt();
+        if r.mul(&r) == *self {
+            Some(r)
+        } else {
+            None
+        }
+    }
 }
 
 impl Ord for BigNat {
@@ -734,6 +761,45 @@ impl ExactRat {
         }
     }
 
+    /// Exact rational square root if `self >= 0` is a perfect square of rationals.
+    pub fn exact_sqrt(&self) -> Option<Self> {
+        if self.is_neg() {
+            return None;
+        }
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        let rn = self.num.exact_isqrt()?;
+        let rd = self.den.exact_isqrt()?;
+        Self::from_bignat_ratio(false, rn, rd)
+    }
+
+    /// Exact square root if rational, otherwise a tight, strictly-positive rational
+    /// upper approximation `r >= sqrt(self)` with >= 53 bits of precision (never
+    /// underflows to 0 even for `1 / 2^2001`).
+    pub fn sqrt_exact_or_upper(&self) -> Option<Self> {
+        if self.is_neg() {
+            return None;
+        }
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        if let Some(exact) = self.exact_sqrt() {
+            return Some(exact);
+        }
+        // Compute ceil(sqrt(num * den * 2^(2*P))) / (den * 2^P) with P chosen so
+        // the shifted radicand has >= 110 bits (55 bits of root precision).
+        let prod = self.num.mul(&self.den);
+        let p_bits: usize = 64;
+        let scaled = prod.shl_bits(2 * p_bits);
+        let mut r = scaled.isqrt();
+        if r.mul(&r) < scaled {
+            r = r.add(&BigNat::one());
+        }
+        let den = self.den.shl_bits(p_bits);
+        Self::from_bignat_ratio(false, r, den)
+    }
+
     /// `-log2(|self|)` computed from the exact numerator/denominator bit lengths.
     /// Used by the estimator for tiny exact constants (e.g. `1 / 2^10000`)
     /// that would underflow `f64`.
@@ -860,19 +926,9 @@ impl AdvKey {
     }
 
     pub fn matches_claim(&self, claim: &AdvKey) -> bool {
-        if self.name.eq_ignore_ascii_case(&claim.name) {
-            return true;
-        }
-        // Allow `Adv(DDH)` to match `Adv(DDH(G))` or vice-versa when base names match
-        // and one omits type/group parameters.
-        let s_has_paren = self.name.contains('(');
-        let c_has_paren = claim.name.contains('(');
-        if s_has_paren != c_has_paren
-            && self.base_name().eq_ignore_ascii_case(claim.base_name())
-        {
-            return true;
-        }
-        false
+        // Require exact canonical assumption name match (case-insensitive) including any
+        // type/group parameters — never wildcard bare `DDH` against `DDH(G)` (`AUD-PRV-2`).
+        self.name.eq_ignore_ascii_case(&claim.name)
     }
 }
 
@@ -1040,38 +1096,150 @@ impl SymCoeff {
 
     /// Exact rational check `self <= other` under the standard assumption that positive
     /// symbolic parameters (`delta`, `q_H`, `q`, `n`, `U`, ...) satisfy `var >= 1`.
+    /// Rejects any negative term in `other` (`DEEP-LAT-05`), and splits consumption across
+    /// exact matches plus dominating higher-degree monomials (`AUD-PRV-24`).
     pub fn is_le(&self, other: &SymCoeff) -> bool {
+        self.try_subtract_from(other).is_some()
+    }
+
+    /// Attempt to cover `self` using `other` (assuming all symbolic vars >= 1), returning
+    /// the remaining unused positive budget `other - self` on success, or `None` if `self`
+    /// cannot be proved `<= other`. Rejects any negative term in `other`.
+    pub fn try_subtract_from(&self, other: &SymCoeff) -> Option<SymCoeff> {
+        if other.has_negative_term() {
+            return None;
+        }
         if self.is_zero() {
-            return !other.has_negative_term();
+            return Some(other.clone());
         }
         if other.is_zero() {
-            return self.exact_terms.values().all(|v| !v.is_pos());
+            if self.exact_terms.values().all(|v| !v.is_pos()) {
+                return Some(SymCoeff::default());
+            }
+            return None;
         }
         let mut remaining_other = other.exact_terms.clone();
-        for (sm, sv) in &self.exact_terms {
-            if !sv.is_pos() {
-                continue;
-            }
+        // Process higher-degree required monomials first so exact/tight dominators are
+        // reserved for them before lower-degree terms consume them.
+        let mut req_terms: Vec<(&BTreeMap<String, u32>, &ExactRat)> = self
+            .exact_terms
+            .iter()
+            .filter(|(_, v)| v.is_pos())
+            .collect();
+        req_terms.sort_by(|(m1, _), (m2, _)| {
+            let d1: u32 = m1.values().sum();
+            let d2: u32 = m2.values().sum();
+            d2.cmp(&d1).then_with(|| m1.cmp(m2))
+        });
+
+        for (sm, sv) in req_terms {
+            let mut need = sv.clone();
+            // 1. Consume exact monomial match first (up to available budget).
             if let Some(ov) = remaining_other.get_mut(sm) {
-                if *ov >= *sv {
-                    *ov = ov.sub(sv);
-                    continue;
+                if ov.is_pos() {
+                    if *ov >= need {
+                        *ov = ov.sub(&need);
+                        need = ExactRat::zero();
+                    } else {
+                        need = need.sub(ov);
+                        *ov = ExactRat::zero();
+                    }
                 }
-                return false;
             }
-            let dominator = remaining_other
-                .iter()
-                .find(|(om, ov)| *ov >= sv && mono_dominates(om, sm))
-                .map(|(om, _)| om.clone());
-            if let Some(dom_key) = dominator {
-                if let Some(ov) = remaining_other.get_mut(&dom_key) {
-                    *ov = ov.sub(sv);
+            // 2. Consume remaining need from dominating higher-degree monomials (smallest degree first).
+            if need.is_pos() {
+                let mut doms: Vec<BTreeMap<String, u32>> = remaining_other
+                    .iter()
+                    .filter(|(om, ov)| *om != sm && ov.is_pos() && mono_dominates(om, sm))
+                    .map(|(om, _)| om.clone())
+                    .collect();
+                doms.sort_by(|m1, m2| {
+                    let d1: u32 = m1.values().sum();
+                    let d2: u32 = m2.values().sum();
+                    d1.cmp(&d2).then_with(|| m1.cmp(m2))
+                });
+                for dom_key in doms {
+                    if !need.is_pos() {
+                        break;
+                    }
+                    if let Some(ov) = remaining_other.get_mut(&dom_key) {
+                        if *ov >= need {
+                            *ov = ov.sub(&need);
+                            need = ExactRat::zero();
+                        } else {
+                            need = need.sub(ov);
+                            *ov = ExactRat::zero();
+                        }
+                    }
                 }
-            } else {
-                return false;
+            }
+            if need.is_pos() {
+                return None;
             }
         }
-        true
+        let mut rem = SymCoeff {
+            exact_terms: remaining_other,
+            terms: BTreeMap::new(),
+        };
+        rem.sync_f64_cache();
+        Some(rem)
+    }
+
+    /// Raise a `SymCoeff` polynomial to a small non-negative integer power `exp`.
+    pub fn pow_u32(&self, mut exp: u32) -> Option<Self> {
+        if exp > 32 {
+            return None;
+        }
+        let mut acc = Self::constant_exact(ExactRat::one());
+        let mut base = self.clone();
+        while exp > 0 {
+            if exp & 1 == 1 {
+                acc = acc.mul(&base);
+                if acc.exact_terms.len() > 256 {
+                    return None;
+                }
+            }
+            exp >>= 1;
+            if exp > 0 {
+                base = base.mul(&base);
+                if base.exact_terms.len() > 256 {
+                    return None;
+                }
+            }
+        }
+        Some(acc)
+    }
+
+    /// Conservative/exact square root of a non-negative `SymCoeff` multiplier:
+    /// `sqrt(sum_i c_i * prod_j v_j^{p_{ij}}) <= sum_i sqrt(c_i) * prod_j v_j^{ceil(p_{ij}/2)}`
+    /// (exact for single-term perfect squares like `1/16 -> 1/4`, `16 * q^2 -> 4 * q`).
+    pub fn sqrt_upper(&self) -> Option<Self> {
+        if self.has_negative_term() {
+            return None;
+        }
+        let mut out = Self::default();
+        for (mono, val) in &self.exact_terms {
+            if !val.is_pos() {
+                continue;
+            }
+            let r = val.sqrt_exact_or_upper()?;
+            let mut new_mono = BTreeMap::new();
+            for (v, &p) in mono {
+                let hp = (p + 1) / 2;
+                if hp > 0 {
+                    new_mono.insert(v.clone(), hp);
+                }
+            }
+            let next = match out.exact_terms.get(&new_mono) {
+                Some(existing) => existing.add(&r),
+                None => r,
+            };
+            if !next.is_zero() {
+                out.exact_terms.insert(new_mono, next);
+            }
+        }
+        out.sync_f64_cache();
+        Some(out)
     }
 
     /// True if `self` involves any symbolic variable (like `delta`, `q_H`, `U`) that `other` omits.
@@ -1165,7 +1333,13 @@ impl StatTerm {
     pub fn format_atom(&self) -> String {
         match self {
             StatTerm::Pow2Ratio { numer, pow2_sym } => {
-                format!("{numer} / 2^{pow2_sym}")
+                let needs_parens = (numer.contains(" + ") || numer.contains(" - "))
+                    && !(numer.starts_with('(') && numer.ends_with(')'));
+                if needs_parens {
+                    format!("({numer}) / 2^{pow2_sym}")
+                } else {
+                    format!("{numer} / 2^{pow2_sym}")
+                }
             }
             StatTerm::Negl(p) => format!("negl({p})"),
             StatTerm::Raw(r) => r.clone(),
@@ -1462,15 +1636,41 @@ impl BoundExpr {
             if is_pure_const {
                 out.insert_stat_term(t.clone(), v.mul(&const_val));
             } else {
+                let fac_str = if factor.exact_terms.len() > 1 {
+                    format!("({})", factor.format_inline())
+                } else {
+                    factor.format_inline()
+                };
                 let scaled_term = match t {
-                    StatTerm::Pow2Ratio { numer, pow2_sym } => StatTerm::Pow2Ratio {
-                        numer: format!("{} * {}", factor.format_inline(), numer),
-                        pow2_sym: pow2_sym.clone(),
-                    },
-                    StatTerm::Negl(p) => StatTerm::Negl(p.clone()),
-                    StatTerm::Raw(r) => {
-                        StatTerm::Raw(format!("{} * {r}", factor.format_inline()))
+                    StatTerm::Pow2Ratio { numer, pow2_sym } => {
+                        let combined = if let (Some(np), Some(p)) =
+                            (parse_numer_as_poly(numer), Some(factor))
+                        {
+                            let prod = np.mul(p);
+                            let (c_fac, n_str) = poly_to_coeff_and_numer(&prod);
+                            out.insert_stat_term(
+                                StatTerm::Pow2Ratio {
+                                    numer: n_str,
+                                    pow2_sym: pow2_sym.clone(),
+                                },
+                                v.mul(&c_fac),
+                            );
+                            continue;
+                        } else {
+                            let n_wrapped = if numer.contains(" + ") || numer.contains(" - ") {
+                                format!("({numer})")
+                            } else {
+                                numer.clone()
+                            };
+                            format!("{fac_str} * {n_wrapped}")
+                        };
+                        StatTerm::Pow2Ratio {
+                            numer: combined,
+                            pow2_sym: pow2_sym.clone(),
+                        }
                     }
+                    StatTerm::Negl(p) => StatTerm::Negl(p.clone()),
+                    StatTerm::Raw(r) => StatTerm::Raw(format!("{fac_str} * {r}")),
                 };
                 out.insert_stat_term(scaled_term, v.clone());
             }
@@ -1507,17 +1707,33 @@ impl BoundExpr {
     /// Zero `f64` epsilon tolerance: `1 / 2^256 <= 0` ALWAYS fails!
     pub fn check_le(&self, claimed: &BoundExpr) -> Vec<BoundMismatch> {
         let mut errs = Vec::new();
-        if self.is_zero() {
-            if claimed.has_negative_term() {
-                errs.push(BoundMismatch::ConstantExceeded {
-                    summed: ExactRat::zero(),
-                    claimed: claimed.exact_constant.clone(),
-                });
+        // Always reject any negative term in the claimed bound (`DEEP-LAT-05`),
+        // whether `self` is zero or non-zero.
+        if claimed.has_negative_term() {
+            errs.push(BoundMismatch::ConstantExceeded {
+                summed: self.exact_constant.clone(),
+                claimed: claimed.exact_constant.clone(),
+            });
+            return errs;
+        }
+        // Reject invalid arithmetic sentinels in either bound (`AUD-PRV-9`).
+        for st in self.exact_stat_terms.keys().chain(claimed.exact_stat_terms.keys()) {
+            if let StatTerm::Raw(r) = st {
+                if r.starts_with("invalid_") {
+                    errs.push(BoundMismatch::MissingStatTerm {
+                        term: r.clone(),
+                        coeff: "1".to_string(),
+                    });
+                    return errs;
+                }
             }
+        }
+        if self.is_zero() {
             return errs;
         }
         if claimed.is_zero() {
-            if !self.has_negative_term() || self.exact_constant.is_pos()
+            if !self.has_negative_term()
+                || self.exact_constant.is_pos()
                 || self.adv_terms.values().any(|c| !c.is_zero())
                 || self.exact_stat_terms.values().any(ExactRat::is_pos)
             {
@@ -1536,18 +1752,20 @@ impl BoundExpr {
             });
         }
 
-        // 2. Assumption terms check
+        // 2. Assumption terms check — consume matched positive budget so one claimed
+        // term can NEVER be reused to discharge multiple obligations (`AUD-PRV-01`).
+        let mut rem_adv = claimed.adv_terms.clone();
         for (sk, sc) in &self.adv_terms {
             if sc.is_zero() {
                 continue;
             }
-            let matched = claimed
-                .adv_terms
-                .iter()
-                .filter(|(ck, _)| sk.matches_claim(ck))
-                .collect::<Vec<_>>();
+            let matching_keys: Vec<AdvKey> = rem_adv
+                .keys()
+                .filter(|ck| sk.matches_claim(ck))
+                .cloned()
+                .collect();
 
-            if matched.is_empty() {
+            if matching_keys.is_empty() {
                 errs.push(BoundMismatch::DroppedAssumption {
                     assumption: sk.name.clone(),
                     summed_coeff: sc.format_inline(),
@@ -1556,69 +1774,147 @@ impl BoundExpr {
             }
 
             // Since Adv in [0,1], smaller exponent means larger upper bound: Adv^(1/2) >= Adv^1.
-            let best = matched
+            let eligible_keys: Vec<AdvKey> = matching_keys
                 .iter()
-                .find(|(ck, _)| ck.root_exponent_le(sk));
-            let Some((_ck, cc)) = best else {
-                let (ck, _) = matched[0];
+                .filter(|ck| ck.root_exponent_le(sk))
+                .cloned()
+                .collect();
+            if eligible_keys.is_empty() {
+                let ck = &matching_keys[0];
                 errs.push(BoundMismatch::RootExponentMismatch {
                     assumption: sk.name.clone(),
                     summed_exp: format!("{}/{}", sk.exp_num, sk.exp_den),
                     claimed_exp: format!("{}/{}", ck.exp_num, ck.exp_den),
                 });
                 continue;
-            };
+            }
 
-            if !sc.is_le(cc) {
-                if let Some(missing) = sc.has_missing_multiplier_in(cc) {
+            // Try to discharge `sc` from one matching claimed key (consuming its budget).
+            let mut discharged = false;
+            for ck in &eligible_keys {
+                if let Some(cc) = rem_adv.get(ck) {
+                    if let Some(leftover) = sc.try_subtract_from(cc) {
+                        rem_adv.insert(ck.clone(), leftover);
+                        discharged = true;
+                        break;
+                    }
+                }
+            }
+            if !discharged {
+                let best_cc = rem_adv
+                    .get(&eligible_keys[0])
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(missing) = sc.has_missing_multiplier_in(&best_cc) {
                     errs.push(BoundMismatch::UndercountedMultiplier {
                         assumption: sk.name.clone(),
                         missing,
                         summed_coeff: sc.format_inline(),
-                        claimed_coeff: cc.format_inline(),
+                        claimed_coeff: best_cc.format_inline(),
                     });
                 } else {
                     errs.push(BoundMismatch::CoefficientExceeded {
                         term: format!("Adv({})", sk.name),
                         summed_coeff: sc.format_inline(),
-                        claimed_coeff: cc.format_inline(),
+                        claimed_coeff: best_cc.format_inline(),
                     });
                 }
             }
         }
 
-        // 3. Statistical terms check (100% exact rational comparison!)
+        // 3. Statistical terms check (100% exact rational + polynomial multiset comparison,
+        // consuming matched positive budget from `rem_stat`).
+        let mut rem_stat = claimed.exact_stat_terms.clone();
         for (st, sv) in &self.exact_stat_terms {
             if !sv.is_pos() {
                 continue;
             }
             let covered = match st {
                 StatTerm::Pow2Ratio { numer, pow2_sym } => {
-                    if let Some(cv) = claimed.exact_stat_terms.get(st) {
-                        if sv <= cv {
+                    // 3a. Exact key match (consume if sufficient).
+                    let exact_ok = if let Some(cv) = rem_stat.get_mut(st) {
+                        if *sv <= *cv {
+                            *cv = cv.sub(sv);
                             true
                         } else {
-                            errs.push(BoundMismatch::CoefficientExceeded {
-                                term: st.format_atom(),
-                                summed_coeff: sv.format_exact(),
-                                claimed_coeff: cv.format_exact(),
-                            });
-                            true
+                            false
                         }
                     } else {
-                        let negl_covers = claimed.exact_stat_terms.keys().any(|ct| match ct {
-                            StatTerm::Negl(p) => p == pow2_sym || p == "lambda",
-                            _ => false,
-                        });
-                        let ratio_covers =
-                            claimed.exact_stat_terms.iter().any(|(ct, cv)| match ct {
-                                StatTerm::Pow2Ratio {
-                                    numer: cn,
-                                    pow2_sym: cp,
-                                } => cp == pow2_sym && sv <= cv && numer_dominated_by(numer, cn),
+                        false
+                    };
+                    if exact_ok {
+                        true
+                    } else {
+                        // 3b. `negl(p)` covers ONLY symbolic `2^p` with polynomial numerator
+                        // (NEVER fixed concrete `2^20` and NEVER `2^lambda / 2^lambda`, `AUD-PRV-3`, `AUD-BOUND-01`).
+                        let sym_denom = !pow2_sym.is_empty()
+                            && !pow2_sym.chars().all(|c| c.is_ascii_digit());
+                        let poly_numer = is_polynomial_numer(numer);
+                        let negl_covers = sym_denom
+                            && poly_numer
+                            && claimed.exact_stat_terms.keys().any(|ct| match ct {
+                                StatTerm::Negl(p) => p == pow2_sym,
                                 _ => false,
                             });
-                        negl_covers || ratio_covers
+                        if negl_covers {
+                            true
+                        } else {
+                            // 3c. Dominating Pow2Ratio in `rem_stat` (same symbolic exponent,
+                            // OR concrete `s_bits >= c_bits` such as `q_V/2^128 <= q_V/2^64` `AUD-PRV-8`).
+                            let mut matched_dom: Option<(StatTerm, ExactRat)> = None;
+                            let s_bits = pow2_sym.parse::<u32>().ok();
+                            for (ct, cv) in &rem_stat {
+                                if !cv.is_pos() {
+                                    continue;
+                                }
+                                let StatTerm::Pow2Ratio {
+                                    numer: cn,
+                                    pow2_sym: cp,
+                                } = ct
+                                else {
+                                    continue;
+                                };
+                                let eff_sv = if cp == pow2_sym {
+                                    sv.clone()
+                                } else if let (Some(sb), Some(cb)) =
+                                    (s_bits, cp.parse::<u32>().ok())
+                                {
+                                    if sb >= cb {
+                                        let diff = i32::try_from(sb - cb).unwrap_or(i32::MAX);
+                                        if diff <= 16_384 {
+                                            sv.mul(&ExactRat::pow2_i32(-diff))
+                                        } else {
+                                            continue;
+                                        }
+                                    } else {
+                                        continue;
+                                    }
+                                } else {
+                                    continue;
+                                };
+                                if let Some(used_cv) =
+                                    numer_poly_consume(&eff_sv, numer, cv, cn)
+                                {
+                                    matched_dom = Some((ct.clone(), used_cv));
+                                    break;
+                                }
+                            }
+                            if let Some((ct_key, used)) = matched_dom {
+                                if let Some(cv) = rem_stat.get_mut(&ct_key) {
+                                    *cv = cv.sub(&used);
+                                }
+                                true
+                            } else if let Some(cv) = claimed.exact_stat_terms.get(st) {
+                                errs.push(BoundMismatch::CoefficientExceeded {
+                                    term: st.format_atom(),
+                                    summed_coeff: sv.format_exact(),
+                                    claimed_coeff: cv.format_exact(),
+                                });
+                                true
+                            } else {
+                                false
+                            }
+                        }
                     }
                 }
                 StatTerm::Negl(p) => claimed.exact_stat_terms.keys().any(|ct| match ct {
@@ -1626,8 +1922,9 @@ impl BoundExpr {
                     _ => false,
                 }),
                 StatTerm::Raw(r) => {
-                    if let Some(cv) = claimed.exact_stat_terms.get(st) {
-                        if sv <= cv {
+                    if let Some(cv) = rem_stat.get_mut(st) {
+                        if *sv <= *cv {
+                            *cv = cv.sub(sv);
                             true
                         } else {
                             errs.push(BoundMismatch::CoefficientExceeded {
@@ -1668,6 +1965,8 @@ impl BoundExpr {
             };
             if c.is_constant_one() {
                 parts.push(adv_str);
+            } else if c.exact_terms.len() > 1 {
+                parts.push(format!("({}) * {adv_str}", c.format_inline()));
             } else {
                 parts.push(format!("{} * {adv_str}", c.format_inline()));
             }
@@ -1755,9 +2054,27 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             rhs,
         } => {
             // Pure exact rational constants (including `1/4`, `1/2`, `1 / 2^256`, `3 / 2^512`)!
-            if let (Some(n), Some(d)) = (eval_const_exact(&lhs.node), eval_const_exact(&rhs.node)) {
-                if let Some(q) = n.div(&d) {
-                    return BoundExpr::constant_exact(q);
+            if let Some(d) = eval_const_exact(&rhs.node) {
+                if d.is_zero() {
+                    let mut out = BoundExpr::zero();
+                    out.insert_stat_term(
+                        StatTerm::Raw("invalid_div_by_zero".to_string()),
+                        ExactRat::one(),
+                    );
+                    return out;
+                }
+                if let Some(n) = eval_const_exact(&lhs.node) {
+                    if let Some(q) = n.div(&d) {
+                        return BoundExpr::constant_exact(q);
+                    }
+                }
+            }
+            // Exact cancellation `2^(sym + o1) / 2^(sym + o2) = 2^(o1 - o2)` (e.g. `2^lambda / 2^lambda = 1`).
+            if let (Some((lsym, loff)), Some((rsym, roff))) =
+                (parse_pow2_expr(&lhs.node), parse_pow2_expr(&rhs.node))
+            {
+                if lsym == rsym {
+                    return BoundExpr::constant_exact(ExactRat::pow2_i32(loff - roff));
                 }
             }
             // Ratio over `2^(sym + offset)` or `2^k` (k >= 16) with symbolic numerator,
@@ -1789,25 +2106,11 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             lhs,
             rhs,
         } => {
-            // `Adv(X)^(1/2)`
+            // `X^(1/2)` — uses the same sound `apply_sqrt` as `sqrt(X)` (`DEEP-LAT-04`, `AUD-PRV-46`).
             if let Some(exp_r) = eval_const_exact(&rhs.node) {
                 let half = ExactRat::from_ratio(1, 2).unwrap();
                 if exp_r == half {
-                    let inner = parse_bound_ast(&lhs.node);
-                    let mut out = BoundExpr::zero();
-                    for (k, c) in inner.adv_terms {
-                        out.adv_terms.insert(
-                            AdvKey {
-                                name: k.name,
-                                exp_num: 1,
-                                exp_den: 2,
-                            },
-                            c,
-                        );
-                    }
-                    if !out.adv_terms.is_empty() {
-                        return out;
-                    }
+                    return apply_sqrt(parse_bound_ast(&lhs.node));
                 }
                 if let Some(base) = eval_const_exact(&lhs.node) {
                     if let Some(exp_i) = exp_r.to_i64_if_int().and_then(|e| i32::try_from(e).ok()) {
@@ -1833,24 +2136,7 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             }
             if cname.eq_ignore_ascii_case("sqrt") {
                 if let Some(a0) = args.first() {
-                    let inner = parse_bound_ast(&a0.value.node);
-                    if !inner.adv_terms.is_empty() {
-                        let mut out = BoundExpr::zero();
-                        for (k, c) in inner.adv_terms {
-                            out.adv_terms.insert(
-                                AdvKey {
-                                    name: k.name,
-                                    exp_num: k.exp_num,
-                                    exp_den: k.exp_den * 2,
-                                },
-                                c,
-                            );
-                        }
-                        return out;
-                    }
-                    if inner.exact_constant.is_pos() {
-                        return BoundExpr::constant(inner.exact_constant.to_f64().sqrt());
-                    }
+                    return apply_sqrt(parse_bound_ast(&a0.value.node));
                 }
             }
             if cname.eq_ignore_ascii_case("negl") {
@@ -1935,8 +2221,9 @@ pub fn parse_bound_str(input: &str) -> BoundExpr {
 }
 
 /// Extract a symbolic multiplier coefficient from a range expression like `1..=delta`,
-/// `0..delta`, `1..=4`, or `0..q_H`.
-pub fn extract_hybrid_multiplier(range_expr: &Expr) -> SymCoeff {
+/// `0..delta`, `0..=N`, `-5..N`, `1..=4`, or `0..q_H`.
+/// Returns `Err` for reversed or empty concrete ranges (`R3-PRV-13`).
+pub fn try_extract_hybrid_multiplier(range_expr: &Expr) -> Result<SymCoeff, String> {
     match range_expr {
         Expr::Range {
             start,
@@ -1949,20 +2236,36 @@ pub fn extract_hybrid_multiplier(range_expr: &Expr) -> SymCoeff {
                 if *inclusive {
                     count = count.add(&ExactRat::one());
                 }
-                let one = ExactRat::one();
-                if count < one {
-                    count = one;
+                if !count.is_pos() {
+                    return Err(format!(
+                        "empty or reversed hybrid range '{}': step count is {}",
+                        format_expr_compact(range_expr),
+                        count.format_exact()
+                    ));
                 }
-                return SymCoeff::constant_exact(count);
+                return Ok(SymCoeff::constant_exact(count));
             }
-            if let Some(c) = expr_as_sym_coeff(&end.node) {
-                return c;
+            let end_c = expr_as_sym_coeff(&end.node)
+                .unwrap_or_else(|| SymCoeff::var(format_expr_compact(&end.node)));
+            let start_c = expr_as_sym_coeff(&start.node)
+                .unwrap_or_else(|| SymCoeff::var(format_expr_compact(&start.node)));
+            let minus_one = ExactRat::from_i64(-1);
+            let mut count = end_c;
+            count.add_assign(&start_c.scale_exact(&minus_one));
+            if *inclusive {
+                count.add_assign(&SymCoeff::constant_exact(ExactRat::one()));
             }
-            SymCoeff::var(format_expr_compact(&end.node))
+            Ok(count)
         }
-        _ => expr_as_sym_coeff(range_expr)
-            .unwrap_or_else(|| SymCoeff::var(format_expr_compact(range_expr))),
+        _ => Ok(expr_as_sym_coeff(range_expr)
+            .unwrap_or_else(|| SymCoeff::var(format_expr_compact(range_expr)))),
     }
+}
+
+/// Extract a symbolic multiplier coefficient from a range expression (`R3-PRV-13`).
+/// For reversed/empty concrete ranges returns `SymCoeff::zero()` (never silently clamps to `1`).
+pub fn extract_hybrid_multiplier(range_expr: &Expr) -> SymCoeff {
+    try_extract_hybrid_multiplier(range_expr).unwrap_or_default()
 }
 
 /// Format an AST expression compactly (used across `prover.rs` and `bound_algebra.rs`).
@@ -2022,11 +2325,19 @@ pub fn format_expr_compact(expr: &Expr) -> String {
                 BinOp::After => "after",
             };
             if matches!(op, BinOp::Pow) {
-                format!(
-                    "{}^{}",
-                    format_expr_compact(&lhs.node),
-                    format_expr_compact(&rhs.node)
-                )
+                let l_str = format_expr_compact(&lhs.node);
+                let l_wrapped = if matches!(lhs.node, Expr::Binary { .. } | Expr::Unary { .. }) {
+                    format!("({l_str})")
+                } else {
+                    l_str
+                };
+                let r_str = format_expr_compact(&rhs.node);
+                let r_wrapped = if matches!(rhs.node, Expr::Binary { .. }) {
+                    format!("({r_str})")
+                } else {
+                    r_str
+                };
+                format!("{l_wrapped}^{r_wrapped}")
             } else {
                 format!(
                     "{} {op_s} {}",
@@ -2151,12 +2462,95 @@ fn eval_const_exact(expr: &Expr) -> Option<ExactRat> {
     }
 }
 
+fn apply_sqrt(inner: BoundExpr) -> BoundExpr {
+    if inner.is_zero() {
+        return BoundExpr::zero();
+    }
+    if inner.has_negative_term() {
+        let mut out = BoundExpr::zero();
+        out.insert_stat_term(
+            StatTerm::Raw("invalid_sqrt_negative".to_string()),
+            ExactRat::one(),
+        );
+        return out;
+    }
+    let mut out = BoundExpr::zero();
+    // 1. Constant part: NEVER dropped, NEVER underflows `1/2^2000` to 0 (`DEEP-LAT-04`).
+    if inner.exact_constant.is_pos() {
+        if let Some(r) = inner.exact_constant.sqrt_exact_or_upper() {
+            out.exact_constant = r;
+        }
+    }
+    // 2. Advantage terms: halve exponent AND square-root the coefficient (`AUD-PRV-46`).
+    for (k, c) in inner.adv_terms {
+        if c.is_zero() {
+            continue;
+        }
+        let c_sqrt = match c.sqrt_upper() {
+            Some(s) => s,
+            None => {
+                out.insert_stat_term(
+                    StatTerm::Raw("invalid_sqrt_negative".to_string()),
+                    ExactRat::one(),
+                );
+                return out;
+            }
+        };
+        let new_key = AdvKey {
+            name: k.name,
+            exp_num: k.exp_num,
+            exp_den: k.exp_den.saturating_mul(2),
+        };
+        out.adv_terms.entry(new_key).or_default().add_assign(&c_sqrt);
+    }
+    // 3. Statistical terms: NEVER dropped when taking sqrt (`DEEP-LAT-04`).
+    for (st, v) in inner.exact_stat_terms {
+        if !v.is_pos() {
+            continue;
+        }
+        let v_sqrt = v.sqrt_exact_or_upper().unwrap_or_else(ExactRat::one);
+        match st {
+            StatTerm::Pow2Ratio { numer, pow2_sym } => {
+                if let Some(bits) = pow2_sym.parse::<u32>().ok().filter(|b| b % 2 == 0) {
+                    if let Some(np) = parse_numer_as_poly(&numer).and_then(|p| p.sqrt_upper()) {
+                        let (cf, n_str) = poly_to_coeff_and_numer(&np);
+                        out.insert_stat_term(
+                            StatTerm::Pow2Ratio {
+                                numer: n_str,
+                                pow2_sym: (bits / 2).to_string(),
+                            },
+                            v_sqrt.mul(&cf),
+                        );
+                        continue;
+                    }
+                }
+                out.insert_stat_term(
+                    StatTerm::Raw(format!("sqrt({numer} / 2^{pow2_sym})")),
+                    v_sqrt,
+                );
+            }
+            StatTerm::Negl(p) => {
+                out.insert_stat_term(StatTerm::Negl(p), v_sqrt);
+            }
+            StatTerm::Raw(r) => {
+                out.insert_stat_term(StatTerm::Raw(format!("sqrt({r})")), v_sqrt);
+            }
+        }
+    }
+    out.sync_f64_cache();
+    out
+}
+
 fn expr_as_sym_coeff(expr: &Expr) -> Option<SymCoeff> {
     if let Some(v) = eval_const_exact(expr) {
         return Some(SymCoeff::constant_exact(v));
     }
     match expr {
         Expr::Ident(id) => Some(SymCoeff::var(id.clone())),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => Some(expr_as_sym_coeff(&inner.node)?.scale_exact(&ExactRat::from_i64(-1))),
         Expr::Binary {
             op: BinOp::Mul,
             lhs,
@@ -2172,21 +2566,25 @@ fn expr_as_sym_coeff(expr: &Expr) -> Option<SymCoeff> {
             Some(l)
         }
         Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            let mut l = expr_as_sym_coeff(&lhs.node)?;
+            let r = expr_as_sym_coeff(&rhs.node)?.scale_exact(&ExactRat::from_i64(-1));
+            l.add_assign(&r);
+            Some(l)
+        }
+        Expr::Binary {
             op: BinOp::Pow,
             lhs,
             rhs,
         } => {
-            if let (Expr::Ident(id), Some(p)) = (&lhs.node, eval_const_exact(&rhs.node)) {
+            if let Some(p) = eval_const_exact(&rhs.node) {
                 if let Some(pi) = p.to_i64_if_int() {
-                    if pi >= 0 && pi <= i64::from(u32::MAX) {
-                        let mut mono = BTreeMap::new();
-                        if pi > 0 {
-                            mono.insert(id.clone(), pi as u32);
-                        }
-                        let mut out = SymCoeff::default();
-                        out.exact_terms.insert(mono, ExactRat::one());
-                        out.sync_f64_cache();
-                        return Some(out);
+                    if pi >= 0 && pi <= 32 {
+                        let base = expr_as_sym_coeff(&lhs.node)?;
+                        return base.pow_u32(pi as u32);
                     }
                 }
             }
@@ -2242,8 +2640,35 @@ fn parse_pow2_expr(expr: &Expr) -> Option<(String, i32)> {
     }
 }
 
+fn poly_to_coeff_and_numer(poly: &SymCoeff) -> (ExactRat, String) {
+    if poly.is_zero() {
+        return (ExactRat::zero(), "0".to_string());
+    }
+    if poly.exact_terms.len() == 1 {
+        let (mono, val) = poly.exact_terms.iter().next().unwrap();
+        let mstr = format_mono(mono);
+        if mstr.is_empty() {
+            return (val.clone(), "1".to_string());
+        }
+        return (val.clone(), mstr);
+    }
+    (ExactRat::one(), poly.format_inline())
+}
+
+fn parse_numer_as_poly(s: &str) -> Option<SymCoeff> {
+    let parsed = proofoven_syntax::parse_expr(s.trim()).ok()?;
+    expr_as_sym_coeff(&parsed.node)
+}
+
+fn is_polynomial_numer(s: &str) -> bool {
+    parse_numer_as_poly(s).is_some()
+}
+
 fn normalize_numer_expr(expr: &Expr) -> (ExactRat, String) {
     match expr {
+        // Preserve compact `(delta + q_H)^2` and `(q * delta)^2` forms so `estimator.rs`
+        // recognizes squared collision terms, while `numer_poly_consume` still expands
+        // both sides to exact `SymCoeff` polynomials during `check_le` (`AUD-PRV-4`).
         Expr::Binary {
             op: BinOp::Pow,
             lhs,
@@ -2253,7 +2678,11 @@ fn normalize_numer_expr(expr: &Expr) -> (ExactRat, String) {
             collect_add_terms(&lhs.node, &mut terms);
             terms.sort();
             let base_str = if terms.len() == 1 {
-                terms[0].clone()
+                if matches!(lhs.node, Expr::Binary { .. } | Expr::Unary { .. }) {
+                    format!("({})", terms[0])
+                } else {
+                    terms[0].clone()
+                }
             } else {
                 format!("({})", terms.join(" + "))
             };
@@ -2275,9 +2704,18 @@ fn normalize_numer_expr(expr: &Expr) -> (ExactRat, String) {
                 let (lc, ln) = normalize_numer_expr(&lhs.node);
                 return (c.mul(&lc), ln);
             }
+            if let Some(poly) = expr_as_sym_coeff(expr) {
+                return poly_to_coeff_and_numer(&poly);
+            }
             (ExactRat::one(), format_expr_compact(expr))
         }
-        _ => (ExactRat::one(), format_expr_compact(expr)),
+        _ => {
+            // Normalize linear sums like `q_H + q_H -> (2, "q_H")` (`AUD-PRV-01`, `AUD-BOUND-02`).
+            if let Some(poly) = expr_as_sym_coeff(expr) {
+                return poly_to_coeff_and_numer(&poly);
+            }
+            (ExactRat::one(), format_expr_compact(expr))
+        }
     }
 }
 
@@ -2295,34 +2733,26 @@ fn collect_add_terms(expr: &Expr, out: &mut Vec<String>) {
     }
 }
 
-fn numer_dominated_by(small: &str, big: &str) -> bool {
+/// Check whether `sv * small <= cv * big` using exact polynomial comparison (multiset/coefficient
+/// aware), returning the fraction of `cv` consumed on success (`AUD-PRV-01`, `AUD-PRV-47`, `AUD-PRV-48`).
+fn numer_poly_consume(sv: &ExactRat, small: &str, cv: &ExactRat, big: &str) -> Option<ExactRat> {
     if small == big {
-        return true;
+        return (*sv <= *cv).then_some(sv.clone());
     }
-    let (sb, sp) = split_base_pow(small);
-    let (bb, bp) = split_base_pow(big);
-    if sp == bp {
-        let s_atoms: Vec<&str> = sb
-            .trim_matches(|c| c == '(' || c == ')')
-            .split('+')
-            .map(str::trim)
-            .collect();
-        let b_atoms: Vec<&str> = bb
-            .trim_matches(|c| c == '(' || c == ')')
-            .split('+')
-            .map(str::trim)
-            .collect();
-        return s_atoms.iter().all(|a| b_atoms.contains(a));
+    if let (Some(sp), Some(bp)) = (parse_numer_as_poly(small), parse_numer_as_poly(big)) {
+        let lhs_poly = sp.scale_exact(sv);
+        let rhs_poly = bp.scale_exact(cv);
+        if lhs_poly.is_le(&rhs_poly) {
+            // Compute the tightest fraction of `cv` needed (at most `cv`):
+            // if `sv <= cv` and `sp <= bp`, consuming `sv` leaves `cv - sv`; else consume full `cv`.
+            if *sv <= *cv && sp.is_le(&bp) {
+                return Some(sv.clone());
+            }
+            return Some(cv.clone());
+        }
+        return None;
     }
-    false
-}
-
-fn split_base_pow(s: &str) -> (&str, &str) {
-    if let Some((b, p)) = s.rsplit_once('^') {
-        (b.trim(), p.trim())
-    } else {
-        (s.trim(), "1")
-    }
+    None
 }
 
 fn split_top_level_plus(s: &str) -> Vec<&str> {

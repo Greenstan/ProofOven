@@ -190,18 +190,37 @@ fn prf08_case_kinds_are_closed_and_using_requires_declared_simulator() {
 
 #[test]
 fn prf10_perfect_equivalence_only_accepts_replay_and_stat_hops_need_loss() {
-    let perf_stat = format!(
+    // R2-UX-04: Zero-loss `stat_tvd | loss: 0` on `===` must NOT falsely burn with
+    // `E_PROVER_PERF_NONZERO_BOUND`; at L2 it degrades to `ParBaked` via unchecked tactic.
+    let perf_stat_zero = format!(
         "{}theorem t\n  claim: G0 === G1\n  bound: 0\nproof:\n  G0 ~> G1 by stat_tvd (x) | loss: 0\n",
         base_games()
     );
-    let (_compiled, rep) = compile(&perf_stat);
+    let (_compiled, rep_zero) = compile(&perf_stat_zero);
+    let thm_zero = &rep_zero.theorems[0];
+    assert_eq!(thm_zero.verdict, OvenVerdict::ParBaked);
+    assert!(
+        !thm_zero
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_PERF_NONZERO_BOUND"),
+        "zero-loss stat_tvd on === must not emit E_PROVER_PERF_NONZERO_BOUND: {:?}",
+        thm_zero.diagnostics
+    );
+
+    // Non-zero loss on `===` MUST still burn with `E_PROVER_PERF_NONZERO_BOUND`!
+    let perf_stat_nonzero = format!(
+        "{}theorem t\n  claim: G0 === G1\n  bound: 0\nproof:\n  G0 ~> G1 by stat_tvd (x) | loss: 1 / 2^128\n",
+        base_games()
+    );
+    let (_compiled, rep) = compile(&perf_stat_nonzero);
     let thm = &rep.theorems[0];
     assert_eq!(thm.verdict, OvenVerdict::Burnt);
     assert!(
         thm.diagnostics
             .iter()
             .any(|d| d.code == "E_PROVER_PERF_NONZERO_BOUND" && d.message.contains("stat_tvd")),
-        "expected E_PROVER_PERF_NONZERO_BOUND for non-replay tactic: {:?}",
+        "expected E_PROVER_PERF_NONZERO_BOUND for nonzero stat_tvd on ===: {:?}",
         thm.diagnostics
     );
 

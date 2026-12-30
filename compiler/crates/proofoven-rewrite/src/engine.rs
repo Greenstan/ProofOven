@@ -1,12 +1,14 @@
 use crate::lang::{
     alpha_equiv, alpha_normalize, bitvec_width_at_least, bitvec_width_covers, bound_var_names,
     extract_subtree, infer_dist_domain, infer_subtree_domain, infer_subtree_sort,
-    is_untyped_free_symbol, parse_expr, recexpr_free_vars, rename_bound_vars, root_id,
-    subtree_free_vars, subtree_var_counts, CryptoAnalysis, CryptoLang, DomainType, Sort,
-    DEFAULT_GAME_MESSAGE_BITS,
+    is_const_tag_symbol, is_symbolic_zmod, is_untyped_free_symbol, parse_expr,
+    parse_group_order_tag, recexpr_free_vars, rename_bound_vars, root_id, subtree_free_vars,
+    subtree_var_counts, CryptoAnalysis, CryptoLang, DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
 };
 use crate::relational::RelationalFactStore;
-use crate::rules::{all_rules, decode_egg_rule_name, rule_manifest, rules_for_stratum};
+use crate::rules::{
+    all_rules, decode_egg_rule_name, effect_sample_swap_rules, rule_manifest, rules_for_stratum,
+};
 use crate::types::{
     EggBudget, EquivOutcome, MbaSimplification, RewriteProofTrace, RewriteStep, RewriteStratum,
 };
@@ -191,10 +193,14 @@ fn run_stratified(
     }
 
     let s1 = rules_for_stratum(RewriteStratum::Algebraic);
-    let s2 = rules_for_stratum(RewriteStratum::Distributional);
+    let mut s2 = rules_for_stratum(RewriteStratum::Distributional);
     let s3 = rules_for_stratum(RewriteStratum::OracleRom);
     let s4 = rules_for_stratum(RewriteStratum::PackageHop);
-    let all = all_rules();
+    let mut all = all_rules();
+    if expr_has_effect_bind(search_lhs) || expr_has_effect_bind(search_rhs) {
+        s2.extend(effect_sample_swap_rules());
+        all.extend(effect_sample_swap_rules());
+    }
 
     // Schedule: S1 -> S2 -> S3 -> S4 -> Combined (for cross-stratum interplay).
     let phases: Vec<(&str, &[egg::Rewrite<CryptoLang, CryptoAnalysis>], usize)> = vec![
@@ -770,8 +776,10 @@ pub fn replay_trace_with_facts(
         .map(|m| (m.id.clone(), m))
         .collect();
 
+    let is_known_rule = |id: &str| manifest.contains_key(id) || id == "rw_effect_sample_swap";
+
     for r in &trace.used_rules {
-        if !manifest.contains_key(r) {
+        if !is_known_rule(r) {
             return Err(format!("unregistered rule '{r}' in used_rules"));
         }
     }
@@ -807,7 +815,14 @@ pub fn replay_trace_with_facts(
     }
 
     for (idx, step) in trace.steps.iter().enumerate() {
-        let Some(meta) = manifest.get(&step.rule_id) else {
+        let (lhs_pat_str, rhs_pat_str) = if let Some(meta) = manifest.get(&step.rule_id) {
+            (meta.lhs_pattern.as_str(), meta.rhs_pattern.as_str())
+        } else if step.rule_id == "rw_effect_sample_swap" {
+            (
+                "(effect_bind ?y ?e (sample ?x ?d ?b))",
+                "(sample ?x ?d (effect_bind ?y ?e ?b))",
+            )
+        } else {
             return Err(format!("step {idx}: unregistered rule_id '{}'", step.rule_id));
         };
         if !trace.used_rules.contains(&step.rule_id) {
@@ -838,9 +853,9 @@ pub fn replay_trace_with_facts(
         }
 
         let (src_pat_str, dst_pat_str) = if step.direction == "forward" {
-            (meta.lhs_pattern.as_str(), meta.rhs_pattern.as_str())
+            (lhs_pat_str, rhs_pat_str)
         } else {
-            (meta.rhs_pattern.as_str(), meta.lhs_pattern.as_str())
+            (rhs_pat_str, lhs_pat_str)
         };
         let src_pat: Pattern<CryptoLang> = src_pat_str
             .parse()
@@ -1038,11 +1053,13 @@ fn check_rule_side_condition(
     } else {
         (after, after_env)
     };
-    // Typed-domain conflict guard shared by algebraic / oracle / package rewrite rules:
+    // Typed-domain conflict guard shared by single-domain algebraic / package rewrite rules:
     // known bit widths / moduli among matched operands must agree; unknown domains stay
     // unknown. Distributional rules manage their own typed side conditions (e.g. OTP key
-    // width may exceed the message width), so they are checked only by their dedicated guards.
-    let is_distributional = matches!(
+    // width may exceed the message width), and heterogeneous multi-argument primitive rules
+    // (such as AEAD with 128-bit key + 96-bit nonce + arbitrary AAD/message) legitimately
+    // take distinct bit widths across different parameter slots.
+    let skip_uniform_width_check = matches!(
         rule_id,
         "rw_otp_mask_elim"
             | "rw_add_mask_elim"
@@ -1059,8 +1076,18 @@ fn check_rule_side_condition(
             | "rw_itree_reject_unroll"
             | "rw_itree_reject_uniform"
             | "rw_kem_implicit_reject_uniform"
+            | "rw_effect_sample_swap"
+            | "rw_aead_enc_dec_roundtrip"
+            | "rw_aead_aad_mismatch_reject"
+            | "rw_kem_encaps_decaps_roundtrip"
+            | "rw_ro_consistent"
+            | "rw_ro_domain_split"
+            | "rw_ro_lazy_eager"
+            | "rw_ro_reprogram_hit"
+            | "rw_ro_reprogram_miss"
+            | "rw_prf_eval_consistent"
     );
-    if !is_distributional {
+    if !skip_uniform_width_check {
         let mut bv_width: Option<u64> = None;
         let mut zm_mod: Option<u64> = None;
         for &id in active_env.values() {
@@ -1075,7 +1102,7 @@ fn check_rule_side_condition(
                             bv_width = Some(w);
                         }
                     }
-                    DomainType::ZMod(q) => {
+                    DomainType::ZMod(q) | DomainType::ZqStar(q) => {
                         if let Some(prev) = zm_mod {
                             if prev != q {
                                 return false;
@@ -1084,7 +1111,6 @@ fn check_rule_side_condition(
                             zm_mod = Some(q);
                         }
                     }
-                    DomainType::ZqStar(_) => {}
                 }
             }
         }
@@ -1120,19 +1146,12 @@ fn check_rule_side_condition(
                 }
                 "rw_add_mask_elim" | "rw_add_mask_left_elim" => {
                     let DomainType::ZMod(kq) = key_dom else { return false };
-                    match msg_dom {
-                        Some(DomainType::ZMod(mq)) => mq == kq,
-                        None => matches!(
-                            &expr[m_id],
-                            CryptoLang::Const(_) | CryptoLang::Zero | CryptoLang::One
-                        ),
-                        _ => false,
-                    }
+                    matches!(msg_dom, Some(DomainType::ZMod(mq)) if mq == kq)
                 }
                 "rw_mul_mask_left_elim" => {
                     let DomainType::ZqStar(q) = key_dom else { return false };
                     let domain_ok = match msg_dom {
-                        Some(DomainType::ZMod(mq)) => mq == q,
+                        Some(DomainType::ZMod(mq) | DomainType::ZqStar(mq)) => mq == q,
                         None => true,
                         _ => false,
                     };
@@ -1154,17 +1173,72 @@ fn check_rule_side_condition(
                 _ => false,
             }
         }
-        "rw_kem_implicit_reject_uniform" => {
-            let Some(s_id) = get_var_id(active_env, "?s") else { return false };
-            let Some(ct_id) = get_var_id(active_env, "?ct") else { return false };
-            let Some(d_id) = get_var_id(active_env, "?d") else { return false };
-            let Some(s_sym) = get_bare_sym(expr, s_id) else { return false };
-            let fv = subtree_free_vars(expr, ct_id);
-            let counts = subtree_var_counts(expr, ct_id);
-            if fv.contains(&s_sym) || counts.get(&s_sym).copied().unwrap_or(0) != 0 {
+        "rw_kem_implicit_reject_uniform"
+        | "rw_prf_prg_stretch_equiv"
+        | "rw_ro_domain_sep_comm"
+        | "rw_itree_reject_uniform"
+        | "rw_ntt_zero"
+        | "rw_intt_zero"
+        | "rw_paillier_add_hom"
+        | "rw_gm_xor_hom"
+        | "rw_elgamal_mul_hom" => false,
+        "rw_tdp_eval_invert" | "rw_tdp_invert_eval" => {
+            let (Some(pk_id), Some(td_id)) =
+                (get_var_id(active_env, "?pk"), get_var_id(active_env, "?td"))
+            else {
+                return false;
+            };
+            let (Some(pk_s), Some(td_s)) = (get_bare_sym(expr, pk_id), get_bare_sym(expr, td_id))
+            else {
+                return false;
+            };
+            let a = pk_s.as_str().rsplit_once("$kp$").map(|(_, id)| id);
+            let b = td_s.as_str().rsplit_once("$kp$").map(|(_, id)| id);
+            matches!((a, b), (Some(x), Some(y)) if !x.is_empty() && x == y)
+        }
+        "rw_kem_encaps_decaps_roundtrip"
+        | "rw_paillier_rerand_dec"
+        | "rw_elgamal_rerand_dec"
+        | "rw_gm_rerand_dec" => {
+            let (Some(pk_id), Some(sk_id)) =
+                (get_var_id(active_env, "?pk"), get_var_id(active_env, "?sk"))
+            else {
+                return false;
+            };
+            let (Some(pk_s), Some(sk_s)) = (get_bare_sym(expr, pk_id), get_bare_sym(expr, sk_id))
+            else {
+                return false;
+            };
+            let a = pk_s.as_str().rsplit_once("$kp$").map(|(_, id)| id);
+            let b = sk_s.as_str().rsplit_once("$kp$").map(|(_, id)| id);
+            matches!((a, b), (Some(x), Some(y)) if !x.is_empty() && x == y)
+        }
+        "rw_ntt_intt_inv" | "rw_intt_ntt_inv" => {
+            let Some(x_id) = get_var_id(active_env, "?x") else { return false };
+            if !infer_subtree_sort(expr, x_id).is_compatible(Sort::ZMod) {
                 return false;
             }
-            matches!(infer_dist_domain(expr, d_id), Some(DomainType::BitVec(w)) if w > 0)
+            match &expr[x_id] {
+                CryptoLang::Ntt(_) | CryptoLang::Intt(_) => true,
+                CryptoLang::Symbol(sym) => sym.as_str().contains("$ntt$"),
+                _ => false,
+            }
+        }
+        "rw_effect_sample_swap" => {
+            let (Some(x_id), Some(d_id), Some(y_id), Some(e_id)) = (
+                get_var_id(active_env, "?x"),
+                get_var_id(active_env, "?d"),
+                get_var_id(active_env, "?y"),
+                get_var_id(active_env, "?e"),
+            ) else {
+                return false;
+            };
+            let (Some(sx), Some(sy)) = (get_bare_sym(expr, x_id), get_bare_sym(expr, y_id)) else {
+                return false;
+            };
+            sx != sy
+                && !subtree_free_vars(expr, e_id).contains(&sx)
+                && !subtree_free_vars(expr, d_id).contains(&sy)
         }
         "rw_gexp_blind" => {
             let Some(r_id) = get_var_id(active_env, "?r") else { return false };
@@ -1183,7 +1257,16 @@ fn check_rule_side_condition(
             let Some(DomainType::ZMod(q)) = infer_dist_domain(expr, d_id) else {
                 return false;
             };
-            matches!(infer_subtree_domain(expr, x_id), Some(DomainType::ZMod(qm)) if qm == q)
+            if !matches!(infer_subtree_domain(expr, x_id), Some(DomainType::ZMod(qm)) if qm == q) {
+                return false;
+            }
+            if is_symbolic_zmod(q) {
+                true
+            } else {
+                get_bare_sym(expr, g_id)
+                    .and_then(|s| parse_group_order_tag(s.as_str()))
+                    == Some(q)
+            }
         }
         "rw_dead_sample_elim" | "rw_dead_sample_elim_zq" => {
             let Some(k_id) = get_var_id(active_env, "?k") else { return false };
@@ -1204,10 +1287,17 @@ fn check_rule_side_condition(
             let Some(d_id) = get_var_id(active_env, "?d") else { return false };
             let Some(body_id) = get_var_id(active_env, "?body") else { return false };
             let Some(k_sym) = get_bare_sym(expr, k_id) else { return false };
-            !matches!(
-                expr[d_id],
-                CryptoLang::Uniform | CryptoLang::UniformZq | CryptoLang::UniformZqStar
-            ) && !subtree_free_vars(expr, body_id).contains(&k_sym)
+            if subtree_free_vars(expr, body_id).contains(&k_sym) {
+                return false;
+            }
+            let pure_ok = if let Some(f) = facts {
+                f.is_pure_subtree(expr, d_id)
+            } else {
+                RelationalFactStore::new().is_pure_subtree(expr, d_id)
+            };
+            pure_ok
+                && get_bare_sym(expr, d_id)
+                    .is_some_and(|s| s.as_str().starts_with("$dist$nonempty$"))
         }
         "rw_sample_commute" => {
             let (Some(a_id), Some(b_id), Some(da_id), Some(db_id)) = (
@@ -1225,7 +1315,7 @@ fn check_rule_side_condition(
                 && !subtree_free_vars(before, db_id).contains(&sa)
                 && !subtree_free_vars(before, da_id).contains(&sb)
         }
-        "rw_ro_domain_split" | "rw_ro_domain_sep_comm" => {
+        "rw_ro_domain_split" => {
             let (Some(t1_id), Some(t2_id)) = (get_var_id(env, "?t1"), get_var_id(env, "?t2")) else {
                 return false;
             };
@@ -1240,12 +1330,23 @@ fn check_rule_side_condition(
             else {
                 return false;
             };
-            let (Some(s1), Some(s2)) =
-                (get_bare_sym(expr, ad1_id), get_bare_sym(expr, ad2_id))
-            else {
-                return false;
+            let const_val = |id: Id| match expr[id] {
+                CryptoLang::Zero => Some(0i64),
+                CryptoLang::One => Some(1i64),
+                CryptoLang::Const(c) => Some(c),
+                _ => None,
             };
-            s1 != s2
+            if let (Some(c1), Some(c2)) = (const_val(ad1_id), const_val(ad2_id)) {
+                return c1 != c2;
+            }
+            if let (Some(s1), Some(s2)) =
+                (get_bare_sym(expr, ad1_id), get_bare_sym(expr, ad2_id))
+            {
+                return is_const_tag_symbol(s1.as_str())
+                    && is_const_tag_symbol(s2.as_str())
+                    && s1 != s2;
+            }
+            false
         }
         "rw_xor_comm"
         | "rw_xor_assoc"
@@ -1315,8 +1416,6 @@ fn check_rule_side_condition(
         | "rw_mod_neg_inv"
         | "rw_mod_sub_self"
         | "rw_mod_sub_cancel"
-        | "rw_ntt_intt_inv"
-        | "rw_intt_ntt_inv"
         | "rw_mod_add_zero_left"
         | "rw_mod_mul_one_left"
         | "rw_mod_mul_zero_left"
@@ -1326,8 +1425,6 @@ fn check_rule_side_condition(
         | "rw_mod_dist_left"
         | "rw_mod_dist_right"
         | "rw_ntt_add_hom"
-        | "rw_ntt_zero"
-        | "rw_intt_zero"
         | "rw_lwe_sample_add_zero" => {
             active_env
                 .values()
@@ -1345,50 +1442,86 @@ fn check_rule_side_condition(
         | "rw_grp_mul_id_left"
         | "rw_grp_inv_id"
         | "rw_grp_mul_inv_left"
-        | "rw_pairing_inv_left"
+        | "rw_commit_pedersen_zero" => {
+            let has_gt = active_env
+                .values()
+                .any(|&id| infer_subtree_sort(expr, id) == Sort::GroupGT);
+            let target = if has_gt { Sort::GroupGT } else { Sort::Group };
+            active_env.values().all(|&id| {
+                if target == Sort::GroupGT && matches!(expr[id], CryptoLang::GId) {
+                    true
+                } else {
+                    infer_subtree_sort(expr, id).is_compatible(target)
+                }
+            })
+        }
+        "rw_pairing_inv_left"
         | "rw_pairing_inv_right"
         | "rw_pairing_id_left"
         | "rw_pairing_id_right"
-        | "rw_pairing_mul_left"
-        | "rw_commit_pedersen_zero" => {
+        | "rw_pairing_mul_left" => {
             active_env
                 .values()
                 .all(|&id| infer_subtree_sort(expr, id).is_compatible(Sort::Group))
         }
         "rw_gexp_add" | "rw_gexp_mul" => {
-            let g_ok = get_var_id(active_env, "?g")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
-            let a_ok = get_var_id(active_env, "?a")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
-            let b_ok = get_var_id(active_env, "?b")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
-            g_ok && a_ok && b_ok
+            let Some(g_id) = get_var_id(active_env, "?g") else { return false };
+            let Some(a_id) = get_var_id(active_env, "?a") else { return false };
+            let Some(b_id) = get_var_id(active_env, "?b") else { return false };
+            let g_ok = infer_subtree_sort(expr, g_id).is_any_group();
+            let a_ok = infer_subtree_sort(expr, a_id).is_compatible(Sort::ZMod);
+            let b_ok = infer_subtree_sort(expr, b_id).is_compatible(Sort::ZMod);
+            if !(g_ok && a_ok && b_ok) {
+                return false;
+            }
+            let base_order = get_bare_sym(expr, g_id).and_then(|s| parse_group_order_tag(s.as_str()));
+            for eid in [a_id, b_id] {
+                if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = infer_subtree_domain(expr, eid) {
+                    if !is_symbolic_zmod(q) && base_order != Some(q) {
+                        return false;
+                    }
+                }
+            }
+            true
         }
         "rw_grp_exp_mul_dist" => {
             let g_ok = get_var_id(active_env, "?g")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_any_group());
             let h_ok = get_var_id(active_env, "?h")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
+                .is_some_and(|id| infer_subtree_sort(expr, id).is_any_group());
             let a_ok = get_var_id(active_env, "?a")
                 .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
             g_ok && h_ok && a_ok
         }
         "rw_grp_exp_neg" => {
-            let g_ok = get_var_id(active_env, "?g")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
-            let a_ok = get_var_id(active_env, "?a")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
-            g_ok && a_ok
+            let Some(g_id) = get_var_id(active_env, "?g") else { return false };
+            let Some(a_id) = get_var_id(active_env, "?a") else { return false };
+            if !(infer_subtree_sort(expr, g_id).is_any_group()
+                && infer_subtree_sort(expr, a_id).is_compatible(Sort::ZMod))
+            {
+                return false;
+            }
+            let base_order = get_bare_sym(expr, g_id).and_then(|s| parse_group_order_tag(s.as_str()));
+            if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = infer_subtree_domain(expr, a_id) {
+                if !is_symbolic_zmod(q) && base_order != Some(q) {
+                    return false;
+                }
+            }
+            true
         }
         "rw_commit_pedersen_hom" => {
             ["?m1", "?r1", "?m2", "?r2"].iter().all(|v| {
-                get_var_id(active_env, v)
-                    .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod))
+                get_var_id(active_env, v).is_some_and(|id| {
+                    if !infer_subtree_sort(expr, id).is_compatible(Sort::ZMod) {
+                        return false;
+                    }
+                    if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = infer_subtree_domain(expr, id) {
+                        is_symbolic_zmod(q)
+                    } else {
+                        true
+                    }
+                })
             })
-        }
-        "rw_paillier_rerand_dec" | "rw_elgamal_rerand_dec" | "rw_gm_rerand_dec" => {
-            get_var_id(active_env, "?c")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group))
         }
         "rw_pairing_bilin_left" => {
             let g1_ok = get_var_id(active_env, "?g1")
@@ -1407,13 +1540,6 @@ fn check_rule_side_condition(
             let b_ok = get_var_id(active_env, "?b")
                 .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::ZMod));
             g1_ok && g2_ok && b_ok
-        }
-        "rw_paillier_add_hom" | "rw_gm_xor_hom" | "rw_elgamal_mul_hom" => {
-            let c1_ok = get_var_id(active_env, "?c1")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
-            let c2_ok = get_var_id(active_env, "?c2")
-                .is_some_and(|id| infer_subtree_sort(expr, id).is_compatible(Sort::Group));
-            c1_ok && c2_ok
         }
         "rw_ssp_comp_assoc"
         | "rw_ssp_comp_id_left"
@@ -1470,7 +1596,7 @@ fn check_rule_side_condition(
             if let Some(f) = facts {
                 f.is_fresh(sa) && f.is_fresh(sb) && f.are_indep(sa, sb)
             } else {
-                true
+                false
             }
         }
         "rw_frame_disjoint_table_swap" | "rw_presample_reprogram_disjoint" => {
@@ -1488,7 +1614,7 @@ fn check_rule_side_condition(
             if let Some(f) = facts {
                 f.are_disjoint(s1, s2)
             } else {
-                true
+                false
             }
         }
         "rw_frame_indep_drop_unused" => {
@@ -1509,7 +1635,7 @@ fn check_rule_side_condition(
             if let Some(f) = facts {
                 f.is_pure_subtree(expr, e_id) && f.is_indep_of_vars(sx, &body_fv)
             } else {
-                RelationalFactStore::new().is_pure_subtree(expr, e_id)
+                false
             }
         }
         "rw_game_dead_assign_elim" => {
@@ -1549,7 +1675,7 @@ fn check_rule_side_condition(
             if let Some(f) = facts {
                 !f.is_reused(sy)
             } else {
-                true
+                false
             }
         }
         _ => true,
@@ -1673,7 +1799,8 @@ pub fn expr_to_sexp(expr: &Expr) -> String {
             let inner = expr_to_sexp(&expr.node);
             match op {
                 UnaryOp::Neg => format!("(neg {inner})"),
-                UnaryOp::BitNot | UnaryOp::Not => format!("(xor {inner} 1)"),
+                UnaryOp::BitNot => format!("(bnot {inner})"),
+                UnaryOp::Not => format!("(xor {inner} 1)"),
                 UnaryOp::Inv => format!("(pow {inner} (neg 1))"),
             }
         }
@@ -1743,6 +1870,12 @@ fn expr_has_mba_arith(expr: &RecExpr<CryptoLang>) -> bool {
     expr.as_ref()
         .iter()
         .any(|n| matches!(n, CryptoLang::BAdd(_) | CryptoLang::BMul(_) | CryptoLang::BNeg(_)))
+}
+
+fn expr_has_effect_bind(expr: &RecExpr<CryptoLang>) -> bool {
+    expr.as_ref()
+        .iter()
+        .any(|n| matches!(n, CryptoLang::EffectBind(_)))
 }
 
 fn expr_has_relational_ops(expr: &RecExpr<CryptoLang>) -> bool {

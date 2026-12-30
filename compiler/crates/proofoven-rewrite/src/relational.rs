@@ -63,6 +63,8 @@ pub fn is_effectful_node(node: &CryptoLang) -> bool {
             | CryptoLang::SimPerm(_)
             | CryptoLang::LazyPerm(_)
             | CryptoLang::Sample(_)
+            | CryptoLang::EffectBind(_)
+            | CryptoLang::OpaqueCall(_)
     )
 }
 
@@ -169,12 +171,11 @@ impl RelationalFactStore {
     }
 
     /// Assert `reused(var)` — strictly revokes `fresh(var)`.
+    /// Negative invalidation facts are soundness-critical and are never dropped at `max_facts`.
     pub fn assert_reused(&mut self, var: &str) -> &mut Self {
         let sym = Symbol::from(var.trim());
         self.fresh.remove(&sym);
-        if self.total_facts() < self.max_facts {
-            self.reused.insert(sym);
-        }
+        self.reused.insert(sym);
         self
     }
 
@@ -193,14 +194,13 @@ impl RelationalFactStore {
     }
 
     /// Assert `overlap(dom(t1), dom(t2))` — strictly revokes `disjoint(dom(t1), dom(t2))`.
+    /// Negative invalidation facts are soundness-critical and are never dropped at `max_facts`.
     pub fn assert_overlap(&mut self, t1: &str, t2: &str) -> &mut Self {
         let s1 = Symbol::from(t1.trim());
         let s2 = Symbol::from(t2.trim());
         let pair = canon_pair(s1, s2);
         self.disjoint.remove(&pair);
-        if self.total_facts() < self.max_facts {
-            self.overlap.insert(pair);
-        }
+        self.overlap.insert(pair);
         self
     }
 
@@ -219,14 +219,13 @@ impl RelationalFactStore {
     }
 
     /// Assert `dependent(x, y)` — strictly revokes `indep(x, y)`.
+    /// Negative invalidation facts are soundness-critical and are never dropped at `max_facts`.
     pub fn assert_dependent(&mut self, x: &str, y: &str) -> &mut Self {
         let sx = Symbol::from(x.trim());
         let sy = Symbol::from(y.trim());
         let pair = canon_pair(sx, sy);
         self.indep.remove(&pair);
-        if self.total_facts() < self.max_facts {
-            self.dependent.insert(pair);
-        }
+        self.dependent.insert(pair);
         self
     }
 
@@ -240,12 +239,11 @@ impl RelationalFactStore {
     }
 
     /// Assert `impure(expr)` — strictly revokes `pure(expr)`.
+    /// Negative invalidation facts are soundness-critical and are never dropped at `max_facts`.
     pub fn assert_impure(&mut self, expr: &str) -> &mut Self {
         let key = expr.trim().to_string();
         self.pure_exprs.remove(&key);
-        if self.total_facts() < self.max_facts {
-            self.impure_exprs.insert(key);
-        }
+        self.impure_exprs.insert(key);
         self
     }
 
@@ -387,7 +385,38 @@ impl RelationalFactStore {
     /// Returns the number of newly derived facts.
     pub fn saturate_datalog(&mut self) -> usize {
         let mut total_added = 0usize;
-        // Phase 1: enforce strict negative invalidation priority.
+        // Phase 1: transitive closure of `dependent` (soundness-critical negative facts),
+        // then enforce strict negative invalidation priority.
+        loop {
+            let dep_vec: Vec<(Symbol, Symbol)> = self.dependent.iter().copied().collect();
+            let mut new_deps: Vec<(Symbol, Symbol)> = Vec::new();
+            for &(a, b) in &dep_vec {
+                for &(c, d) in &dep_vec {
+                    let cand = if b == c && a != d {
+                        Some(canon_pair(a, d))
+                    } else if b == d && a != c {
+                        Some(canon_pair(a, c))
+                    } else if a == c && b != d {
+                        Some(canon_pair(b, d))
+                    } else if a == d && b != c {
+                        Some(canon_pair(b, c))
+                    } else {
+                        None
+                    };
+                    if let Some(p) = cand {
+                        if !self.dependent.contains(&p) {
+                            new_deps.push(p);
+                        }
+                    }
+                }
+            }
+            if new_deps.is_empty() {
+                break;
+            }
+            for p in new_deps {
+                self.dependent.insert(p);
+            }
+        }
         for sym in &self.reused {
             self.fresh.remove(sym);
         }
@@ -476,7 +505,8 @@ impl RelationalFactStore {
         match &expr[id] {
             CryptoLang::FrameBind([var_id, rhs_id, body_id])
             | CryptoLang::GameLet([var_id, rhs_id, body_id])
-            | CryptoLang::Sample([var_id, rhs_id, body_id]) => {
+            | CryptoLang::Sample([var_id, rhs_id, body_id])
+            | CryptoLang::EffectBind([var_id, rhs_id, body_id]) => {
                 if let CryptoLang::Symbol(v_sym) = expr[*var_id] {
                     // Any free variable in RHS induces a dependency `dependent(v, fv)`.
                     for fv in subtree_free_vars(expr, *rhs_id) {

@@ -284,11 +284,18 @@ fn all_new_presampling_itree_game_hcoeff_indiff_agm_ggm_rules_prove_and_replay()
     );
     assert!(tr_unroll.used_rules.contains(&"rw_itree_reject_unroll".to_string()));
 
-    let tr_filt = assert_proved("(itree_reject U pred)", "(uniform_filt pred)");
-    assert!(tr_filt.used_rules.contains(&"rw_itree_reject_uniform".to_string()));
-
-    let tr_alpha = assert_proved("(game_rename x y (game_let x rhs x))", "(game_let y rhs y)");
+    // `rw_game_alpha_rename` is relational and requires facts during replay (R3-PRV-12).
+    let alpha_facts = RelationalFactStore::new();
+    let tr_alpha = assert_proved_rel(
+        "(game_rename x y (game_let x rhs x))",
+        "(game_let y rhs y)",
+        &alpha_facts,
+    );
     assert!(tr_alpha.used_rules.contains(&"rw_game_alpha_rename".to_string()));
+    assert!(
+        replay_trace(&tr_alpha).is_err(),
+        "replay_trace(facts=None) must fail closed on relational rw_game_alpha_rename (R3-PRV-12)"
+    );
 
     // H-Coeff / Indiff
     let tr_hsplit = assert_proved(
@@ -525,7 +532,6 @@ fn egg_152_rule_saturation_benchmark_under_25ms_and_memory_ceiling_stress() {
         ("(table_put T1 k1 v1 (table_put T2 k2 v2 rest))", "(table_put T2 k2 v2 (table_put T1 k1 v1 rest))"),
         ("(ro_reprogram T1 k1 v1 (ro_lookup T2 k2))", "(ro_lookup T2 k2)"),
         ("(ro_commit tag_r x_r tape_r)", "(presample_val tag_r x_r tape_r)"),
-        ("(itree_reject U pred_u)", "(uniform_filt pred_u)"),
         ("(em_enc k_em p_em x_em)", "(xor (perm_eval p_em (xor x_em k_em)) k_em)"),
         ("(sponge_absorb f_sp r_sp c_sp m_sp)", "(perm_eval f_sp (pair (xor r_sp m_sp) c_sp))"),
         ("(agm_rep g1 a1 g2 a2)", "(gmul (gexp g1 a1) (gexp g2 a2))"),
