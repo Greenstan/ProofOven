@@ -987,6 +987,150 @@ fn escape_lean_str(s: &str) -> String {
 /// `ProofOven.Kernel.CryptoExpr.canonicalRuleTable`, and `RewriteSoundness.lean`.
 pub const EXPECTED_REWRITE_RULE_COUNT: usize = 153;
 
+/// Pinned core kernel certificate checkers audited directly inside the kernel-replayed
+/// Lean 4 `Environment` (`RT3-4-1` + Opus R2 hardening: independent of editable `AxiomAudit.lean`).
+/// Each checker must exist as a `.defnInfo` and pass structural non-degeneracy inspection
+/// (rejecting constant `fun _ => true`/`false`, reflexive `==`/`!=`, constant-branch `match`/`if`,
+/// and wrapper indirections).
+const PINNED_KERNEL_CHECKERS: &[&str] = &[
+    "ProofOven.Kernel.CoreV3.checkReductionCertV3",
+    "ProofOven.Kernel.CoreV3.checkEquivSteps",
+    "ProofOven.Kernel.CoreV3.checkIdealHalf",
+    "ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3",
+    "ProofOven.Kernel.CoreV3Sim.checkSimCertV3",
+    "ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3",
+    "ProofOven.Kernel.CoreV3Correct.checkProof",
+    "ProofOven.Kernel.checkHopChain",
+    "ProofOven.Kernel.checkCryptoExprHopChain",
+    "ProofOven.Kernel.checkHopChainV2",
+    "ProofOven.Kernel.Lrat.checkLrat",
+    "ProofOven.Kernel.CryptoExpr.replayCryptoExprSteps",
+    "ProofOven.Kernel.CryptoExpr.matchPat",
+    "ProofOven.Kernel.CryptoExpr.applyRuleRoot",
+    "ProofOven.Kernel.CryptoExpr.applyRuleAt",
+    "ProofOven.Kernel.TreeForking.checkTreeForkingClaim",
+];
+
+/// Pinned `(soundness_theorem, paired_checker)` manifest audited directly in the kernel-replayed
+/// Lean 4 `Environment`. Every entry must exist as a `.thmInfo`, reference its paired checker in
+/// its hypotheses, have a non-trivial non-tautological domain-bearing conclusion, and contain no
+/// absurd hypotheses (`False`, `true = false`, etc.).
+const PINNED_KERNEL_SOUNDNESS_THEOREMS: &[(&str, &str)] = &[
+    (
+        "ProofOven.Kernel.CoreV3.checkReductionCertV3_sound",
+        "ProofOven.Kernel.CoreV3.checkReductionCertV3",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3.checkReductionCertV3_ddh_linked_sound",
+        "ProofOven.Kernel.CoreV3.checkReductionCertV3",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3.checkEquivSteps_sound",
+        "ProofOven.Kernel.CoreV3.checkEquivSteps",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3.checkIdealHalf_sound",
+        "ProofOven.Kernel.CoreV3.checkIdealHalf",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3_sound",
+        "ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3_unified_sound",
+        "ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3Sim.checkSimCertV3_sound",
+        "ProofOven.Kernel.CoreV3Sim.checkSimCertV3",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_sound",
+        "ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_sound_with_ideal_half",
+        "ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_bit_guess_sound",
+        "ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3Correct.checkProof_sound",
+        "ProofOven.Kernel.CoreV3Correct.checkProof",
+    ),
+    (
+        "ProofOven.Kernel.CoreV3Correct.checkProof_sound_nonEmpty",
+        "ProofOven.Kernel.CoreV3Correct.checkProof",
+    ),
+    (
+        "ProofOven.Kernel.hop_chain_bound_sound",
+        "ProofOven.Kernel.checkHopChain",
+    ),
+    (
+        "ProofOven.Kernel.hop_chain_reduction_sound",
+        "ProofOven.Kernel.checkHopChain",
+    ),
+    (
+        "ProofOven.Kernel.hop_chain_crypto_expr_sound",
+        "ProofOven.Kernel.checkHopChain",
+    ),
+    (
+        "ProofOven.Kernel.checkCryptoExprHopChain_sound",
+        "ProofOven.Kernel.checkCryptoExprHopChain",
+    ),
+    (
+        "ProofOven.Metatheory.GameIrSoundness.checkHopChainV2_sound",
+        "ProofOven.Kernel.checkHopChainV2",
+    ),
+    (
+        "ProofOven.Kernel.Lrat.checkLrat_sound",
+        "ProofOven.Kernel.Lrat.checkLrat",
+    ),
+    (
+        "ProofOven.Kernel.CryptoExpr.replayCryptoExprSteps_sound",
+        "ProofOven.Kernel.CryptoExpr.replayCryptoExprSteps",
+    ),
+    (
+        "ProofOven.Kernel.CryptoExpr.matchPat_sound",
+        "ProofOven.Kernel.CryptoExpr.matchPat",
+    ),
+    (
+        "ProofOven.Kernel.CryptoExpr.applyRuleRoot_sound",
+        "ProofOven.Kernel.CryptoExpr.applyRuleRoot",
+    ),
+    (
+        "ProofOven.Kernel.CryptoExpr.applyRuleAt_sound",
+        "ProofOven.Kernel.CryptoExpr.applyRuleAt",
+    ),
+    (
+        "ProofOven.Kernel.TreeForking.checkTreeForkingClaim_sound",
+        "ProofOven.Kernel.TreeForking.checkTreeForkingClaim",
+    ),
+];
+
+/// Pinned standalone metatheory and non-vacuity witness theorems that must exist as genuine
+/// non-trivial `.thmInfo`s in the kernel-replayed `Environment`.
+const PINNED_STANDALONE_SOUNDNESS_THEOREMS: &[&str] = &[
+    "ProofOven.Kernel.CryptoExpr.guardedCanonicalTableValid_non_trivial",
+    "ProofOven.Metatheory.GameIrSoundness.program_equiv_sound",
+    "ProofOven.Metatheory.GameIrSoundness.reduction_v2_sound",
+    "ProofOven.Metatheory.GameIrSoundness.hybrid_lift_v2_sound",
+    "ProofOven.Metatheory.GameIrSoundness.statistical_v2_sound",
+    "ProofOven.Metatheory.GameIrSoundness.identical_until_bad_non_vacuous",
+    "ProofOven.Kernel.AsyncUC.broken_secret_leak_not_uc_realizes",
+];
+
+fn lean_name_expr(dotted: &str) -> String {
+    let elems = dotted
+        .split('.')
+        .map(escape_lean_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("mkMod [{elems}]")
+}
+
 /// Audit kernel Environment hygiene across EVERY `.lean` module under `lean/ProofOven/**`
 /// (loaded as pure `.olean` data via `Lean.importModules` — zero `import ProofOven.*` in the
 /// audit elaborator!) plus the 1-to-1 rewrite-rule bijection between `proofoven-rewrite` and
@@ -1017,7 +1161,7 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         BTreeSet::new()
     };
 
-    let (mut bijection_ok, missing_lean_proofs, extra_lean_proofs) =
+    let (mut bijection_ok, mut missing_lean_proofs, extra_lean_proofs) =
         compute_bijection(&rust_ids, &lean_ids);
     if rust_ids.len() != EXPECTED_REWRITE_RULE_COUNT
         || all_rules_count < EXPECTED_REWRITE_RULE_COUNT
@@ -1175,8 +1319,295 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
             .map(|p| format!("    System.FilePath.mk {}", escape_lean_str(&p.to_string_lossy())))
             .collect();
 
+        let expected_rule_entries: Vec<String> = rust_ids
+            .iter()
+            .map(|rid| format!("    {}", escape_lean_str(rid)))
+            .collect();
+
+        let pinned_checker_entries: Vec<String> = PINNED_KERNEL_CHECKERS
+            .iter()
+            .map(|name| format!("    {}", lean_name_expr(name)))
+            .collect();
+
+        let pinned_soundness_entries: Vec<String> = PINNED_KERNEL_SOUNDNESS_THEOREMS
+            .iter()
+            .map(|(thm, chk)| format!("    ({}, {})", lean_name_expr(thm), lean_name_expr(chk)))
+            .collect();
+
+        let pinned_standalone_entries: Vec<String> = PINNED_STANDALONE_SOUNDNESS_THEOREMS
+            .iter()
+            .map(|thm| format!("    {}", lean_name_expr(thm)))
+            .collect();
+
         let mut snippet = String::new();
-        snippet.push_str("import Lean\nopen Lean in\n#eval show IO Unit from do\n");
+        snippet.push_str(
+            r#"import Lean
+open Lean
+
+private def auditStripMData : Expr → Expr
+  | .mdata _ e => auditStripMData e
+  | e => e
+
+private partial def auditStripBindersCollect (hyps : List Expr) : Expr → List Expr × Expr
+  | .mdata _ e => auditStripBindersCollect hyps e
+  | .forallE _ dom body _ =>
+      let hyps' := (dom :: hyps).map (fun h => h.liftLooseBVars 0 1)
+      auditStripBindersCollect hyps' body
+  | .letE _ _ _ body _ =>
+      let hyps' := hyps.map (fun h => h.liftLooseBVars 0 1)
+      auditStripBindersCollect hyps' body
+  | e => (hyps, e)
+
+private def auditBetaApply (fn : Expr) (args : Array Expr) : Expr :=
+  let rec go (e : Expr) (i : Nat) : Expr :=
+    if h : i < args.size then
+      match auditStripMData e with
+      | .lam _ _ body _ => go (body.instantiate1 args[i]) (i + 1)
+      | _ => mkAppN e (args.extract i args.size)
+    else e
+  go fn 0
+
+private def auditUnfoldHeadOnce (env : Environment) (e : Expr) : Option Expr :=
+  let e := auditStripMData e
+  let fn := auditStripMData e.getAppFn
+  let args := e.getAppArgs
+  match fn with
+  | .const n _ =>
+      if n == ``True || n == ``False || n == ``Eq || n == ``HEq || n == ``Iff ||
+         n == ``And || n == ``Or || n == ``Not || n == ``Exists || n == ``Nonempty ||
+         n == ``LE.le || n == ``GE.ge then
+        none
+      else
+        match env.find? n with
+        | some (.defnInfo v) => some (auditBetaApply v.value args)
+        | _ => none
+  | _ => none
+
+private def auditTrivialReason (env : Environment) (hyps : List Expr) : Nat → Expr → Option String
+  | 0, _ => none
+  | fuel + 1, e =>
+    let e := auditStripMData e
+    if hyps.any (fun h => auditStripMData h == e) then some "taut_hyp"
+    else
+      match e with
+      | .forallE _ dom b _ =>
+          let hyps' := (dom :: hyps).map (fun h => h.liftLooseBVars 0 1)
+          auditTrivialReason env hyps' fuel b
+      | .letE _ _ _ b _ =>
+          let hyps' := hyps.map (fun h => h.liftLooseBVars 0 1)
+          auditTrivialReason env hyps' fuel b
+      | .bvar _ => some "bare_bvar"
+      | .fvar _ => some "bare_fvar"
+      | .sort _ => some "bare_sort"
+      | .lit _ => some "bare_lit"
+      | _ =>
+          let fn := auditStripMData e.getAppFn
+          let args := e.getAppArgs
+          match fn with
+          | .proj _ _ _ => none
+          | .const n _ =>
+              if n == ``True || n == ``False || n == ``Unit || n == ``PUnit ||
+                 n == ``Empty || n == ``PEmpty then
+                some s!"const:{n}"
+              else if n == ``Eq && args.size == 3 then
+                if auditStripMData args[1]! == auditStripMData args[2]! then some "refl_eq" else none
+              else if n == ``HEq && args.size == 4 then
+                if auditStripMData args[1]! == auditStripMData args[3]! then some "refl_heq" else none
+              else if n == ``Iff && args.size == 2 then
+                let l := auditStripMData args[0]!
+                let r := auditStripMData args[1]!
+                if l == r then some "refl_iff"
+                else match auditTrivialReason env hyps fuel l, auditTrivialReason env hyps fuel r with
+                     | some r1, some r2 => some s!"trivial_iff({r1},{r2})"
+                     | _, _ => none
+              else if (n == ``LE.le || n == ``GE.ge) && args.size == 4 then
+                if auditStripMData args[2]! == auditStripMData args[3]! then some "refl_le" else none
+              else if n == ``And && args.size == 2 then
+                match auditTrivialReason env hyps fuel args[0]! with
+                | some r => some s!"and_l({r})"
+                | none => (auditTrivialReason env hyps fuel args[1]!).map (fun r => s!"and_r({r})")
+              else if n == ``Or && args.size == 2 then
+                match auditTrivialReason env hyps fuel args[0]! with
+                | some r => some s!"or_l({r})"
+                | none => (auditTrivialReason env hyps fuel args[1]!).map (fun r => s!"or_r({r})")
+              else if n == ``Not && args.size == 1 then
+                let inner := auditStripMData args[0]!
+                if inner.isConstOf ``False || inner.isConstOf ``Empty || inner.isConstOf ``PEmpty then
+                  some "not_false"
+                else none
+              else if n == ``Nonempty && args.size == 1 then
+                let inner := auditStripMData args[0]!
+                let ifn := auditStripMData inner.getAppFn
+                match ifn with
+                | .const cn _ =>
+                    if cn == ``True || cn == ``Unit || cn == ``PUnit ||
+                       cn == ``Nat || cn == ``Bool || cn == ``Int || cn == ``String then
+                      some s!"trivial_nonempty:{cn}"
+                    else none
+                | _ => some "nonempty_nonconst"
+              else if n == ``Exists && args.size == 2 then
+                match auditStripMData args[1]! with
+                | .lam _ _ b _ =>
+                    let hyps' := hyps.map (fun h => h.liftLooseBVars 0 1)
+                    (auditTrivialReason env hyps' fuel b).map (fun r => s!"exists({r})")
+                | other => (auditTrivialReason env hyps fuel other).map (fun r => s!"exists_other({r})")
+              else
+                match auditUnfoldHeadOnce env e with
+                | some unfolded => (auditTrivialReason env hyps fuel unfolded).map (fun r => s!"unfold({n}->{r})")
+                | none => none
+          | other => some s!"nonconst_fn:{other.ctorName}"
+
+private def auditIsAbsurdHyp (env : Environment) (e : Expr) : Bool :=
+  let (_, body) := auditStripBindersCollect [] e
+  let body := auditStripMData body
+  let fn := auditStripMData body.getAppFn
+  let args := body.getAppArgs
+  match fn with
+  | .const n _ =>
+      if n == ``False || n == ``Empty || n == ``PEmpty then true
+      else if n == ``Eq && args.size == 3 then
+        let l := auditStripMData args[1]!
+        let r := auditStripMData args[2]!
+        (l.isConstOf ``Bool.true && r.isConstOf ``Bool.false) ||
+        (l.isConstOf ``Bool.false && r.isConstOf ``Bool.true) ||
+        (match l, r with
+         | .lit a, .lit b => a != b
+         | _, _ => false) ||
+        (l.isConstOf ``Nat.zero && (auditStripMData r.getAppFn).isConstOf ``Nat.succ) ||
+        ((auditStripMData l.getAppFn).isConstOf ``Nat.succ && r.isConstOf ``Nat.zero) ||
+        ((auditStripMData l.getAppFn).isConstOf ``Option.none && (auditStripMData r.getAppFn).isConstOf ``Option.some) ||
+        ((auditStripMData l.getAppFn).isConstOf ``Option.some && (auditStripMData r.getAppFn).isConstOf ``Option.none)
+      else if n == ``Not && args.size == 1 then
+        (auditTrivialReason env [] 4 args[0]!).isSome
+      else false
+  | _ => false
+
+private def auditHasStrictDomainConst (e : Expr) : Bool :=
+  e.getUsedConstants.any fun n =>
+    let s := n.toString
+    s.startsWith "ProofOven." || s.startsWith "BitVec"
+
+private partial def auditStripLams : Expr → Nat × Expr
+  | .mdata _ e => auditStripLams e
+  | .lam _ _ body _ =>
+      let (n, b) := auditStripLams body
+      (n + 1, b)
+  | e => (0, e)
+
+private def auditConstBoolVal (env : Environment) : Nat → Expr → Option Bool
+  | 0, _ => none
+  | fuel + 1, e =>
+    let e := auditStripMData e
+    if e.isConstOf ``Bool.true then some true
+    else if e.isConstOf ``Bool.false then some false
+    else
+      let fn := auditStripMData e.getAppFn
+      let args := e.getAppArgs
+      match fn with
+      | .const n _ =>
+          if n == ``Bool.not && args.size == 1 then
+            (auditConstBoolVal env fuel args[0]!).map (!·)
+          else if n == ``BEq.beq && args.size >= 4 then
+            if auditStripMData args[2]! == auditStripMData args[3]! then some true else none
+          else if n == ``bne && args.size >= 4 then
+            if auditStripMData args[2]! == auditStripMData args[3]! then some false else none
+          else if (n == ``Bool.and || n == ``and) && args.size == 2 then
+            let l := auditConstBoolVal env fuel args[0]!
+            let r := auditConstBoolVal env fuel args[1]!
+            if l == some false || r == some false then some false
+            else if l == some true && r == some true then some true
+            else none
+          else if (n == ``Bool.or || n == ``or) && args.size == 2 then
+            let l := auditConstBoolVal env fuel args[0]!
+            let r := auditConstBoolVal env fuel args[1]!
+            if l == some true || r == some true then some true
+            else if l == some false && r == some false then some false
+            else none
+          else if (n == ``ite || n == ``dite) && args.size >= 5 then
+            let t := auditConstBoolVal env fuel args[3]!
+            let f := auditConstBoolVal env fuel args[4]!
+            if t.isSome && t == f then t else none
+          else if n == ``cond && args.size >= 4 then
+            let t := auditConstBoolVal env fuel args[2]!
+            let f := auditConstBoolVal env fuel args[3]!
+            if t.isSome && t == f then t else none
+          else if n == ``decide && args.size >= 1 then
+            if (auditTrivialReason env [] 4 args[0]!).isSome then some true else none
+          else
+            let isMatchLike := match n with
+              | .str _ s => s.startsWith "match_" || s == "casesOn"
+              | _ => false
+            if isMatchLike && args.size >= 2 then
+              let branchVals := (args.extract 1 args.size).filterMap fun a =>
+                match auditStripMData a with
+                | .lam _ _ _ _ => some (auditConstBoolVal env fuel (auditStripLams a).2)
+                | _ => none
+              if !branchVals.isEmpty && branchVals.all (· == some true) then some true
+              else if !branchVals.isEmpty && branchVals.all (· == some false) then some false
+              else none
+            else
+              match env.find? n with
+              | some (.defnInfo d) => auditConstBoolVal env fuel (auditBetaApply d.value args)
+              | _ => none
+      | _ => none
+
+private def auditIsDegenerateChecker (env : Environment) (ci : ConstantInfo) : Bool :=
+  match ci with
+  | .defnInfo v =>
+      let (arity, body) := auditStripLams v.value
+      let body := auditStripMData body
+      if arity == 0 || !body.hasLooseBVars then true
+      else if (auditConstBoolVal env 6 body).isSome then true
+      else
+        let fn := auditStripMData body.getAppFn
+        let args := body.getAppArgs
+        match fn with
+        | .const n _ =>
+            if (n == ``ite || n == ``dite) && args.size >= 5 then
+              auditStripMData args[3]! == auditStripMData args[4]!
+            else if n == ``cond && args.size >= 4 then
+              auditStripMData args[2]! == auditStripMData args[3]!
+            else false
+        | _ => false
+  | _ => true
+
+private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → List String
+  | e =>
+    let e := auditStripMData e
+    match e with
+    | .const n _ =>
+        match env.find? n with
+        | some (.defnInfo v) => auditExtractRuleIdsFromExpr env v.value
+        | _ => []
+    | .app _ _ =>
+        let fn := auditStripMData e.getAppFn
+        let args := e.getAppArgs
+        match fn with
+        | .const `HAppend.hAppend _ =>
+            if args.size >= 6 then
+              auditExtractRuleIdsFromExpr env args[4]! ++ auditExtractRuleIdsFromExpr env args[5]!
+            else []
+        | .const `List.append _ =>
+            if args.size >= 3 then
+              auditExtractRuleIdsFromExpr env args[1]! ++ auditExtractRuleIdsFromExpr env args[2]!
+            else []
+        | .const `List.cons _ =>
+            if args.size >= 3 then
+              auditExtractRuleIdsFromExpr env args[1]! ++ auditExtractRuleIdsFromExpr env args[2]!
+            else []
+        | .const `List.nil _ => []
+        | .const `ProofOven.Kernel.CryptoExpr.RewriteRule.mk _ =>
+            if args.size >= 1 then
+              match auditStripMData args[0]! with
+              | .lit (.strVal s) => [s]
+              | _ => []
+            else []
+        | _ => []
+    | _ => []
+
+#eval show IO Unit from do
+"#,
+        );
         snippet.push_str("  initSearchPath (← findSysroot)\n");
         snippet.push_str("  let mkMod (parts : List String) : Name :=\n");
         snippet.push_str("    parts.foldl Name.str Name.anonymous\n");
@@ -1185,6 +1616,18 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         snippet.push_str("\n  ]\n");
         snippet.push_str("  let extraOleanPaths : Array System.FilePath := #[\n");
         snippet.push_str(&extra_olean_entries.join(",\n"));
+        snippet.push_str("\n  ]\n");
+        snippet.push_str("  let expectedRuleIds : Array String := #[\n");
+        snippet.push_str(&expected_rule_entries.join(",\n"));
+        snippet.push_str("\n  ]\n");
+        snippet.push_str("  let pinnedCheckers : Array Name := #[\n");
+        snippet.push_str(&pinned_checker_entries.join(",\n"));
+        snippet.push_str("\n  ]\n");
+        snippet.push_str("  let pinnedSoundnessThms : Array (Name × Name) := #[\n");
+        snippet.push_str(&pinned_soundness_entries.join(",\n"));
+        snippet.push_str("\n  ]\n");
+        snippet.push_str("  let pinnedStandaloneThms : Array Name := #[\n");
+        snippet.push_str(&pinned_standalone_entries.join(",\n"));
         snippet.push_str("\n  ]\n");
         snippet.push_str(
             r#"  let sysrootReal ← IO.FS.realPath (← findSysroot)
@@ -1507,6 +1950,11 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
     if baseImportSet.isEmpty then #[{ module := `Init }]
     else baseImportSet.toArray.map (fun m => { module := m })
   let mut replayedCount : Nat := 0
+  let mut envBijectionOk : Bool := true
+  let mut rwVerifiedCount : Nat := 0
+  let mut checkersVerifiedCount : Nat := 0
+  let mut pinnedVerifiedCount : Nat := 0
+  let mut missingRwIds : List String := []
   try
     let baseEnv ← importModules baseImports {}
     for (name, _) in newConstants.toList do
@@ -1514,6 +1962,135 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         forbiddenFound := s!"core_constant_shadow:{name}" :: forbiddenFound
     let replayedEnv ← baseEnv.replay newConstants
     replayedCount := newConstants.size
+    -- RT3-4-1 Check A: Compiled `canonicalRuleTable` ↔ `expectedRuleIds` ↔ `RewriteSoundness.<id>_sound`
+    -- non-triviality audit strictly inside the kernel-replayed `replayedEnv`.
+    let tableName := mkMod ["ProofOven", "Kernel", "CryptoExpr", "canonicalRuleTable"]
+    let compiledRuleIds : List String :=
+      match replayedEnv.find? tableName with
+      | some (.defnInfo v) => auditExtractRuleIdsFromExpr replayedEnv v.value
+      | _ => []
+    if compiledRuleIds.isEmpty then
+      envBijectionOk := false
+      forbiddenFound := "canonical_table_missing:ProofOven.Kernel.CryptoExpr.canonicalRuleTable" :: forbiddenFound
+    else
+      let dedupCompiled := compiledRuleIds.eraseDups
+      if dedupCompiled.length != compiledRuleIds.length then
+        envBijectionOk := false
+        forbiddenFound := s!"canonical_table_mismatch:duplicate_entries({compiledRuleIds.length}->{dedupCompiled.length})" :: forbiddenFound
+      if compiledRuleIds.length != expectedRuleIds.size then
+        envBijectionOk := false
+        forbiddenFound := s!"canonical_table_mismatch:len({compiledRuleIds.length}!={expectedRuleIds.size})" :: forbiddenFound
+      for rid in expectedRuleIds do
+        if !compiledRuleIds.contains rid then
+          envBijectionOk := false
+          forbiddenFound := s!"canonical_table_mismatch:missing_in_lean:{rid}" :: forbiddenFound
+      for rid in dedupCompiled do
+        if !expectedRuleIds.contains rid then
+          envBijectionOk := false
+          forbiddenFound := s!"canonical_table_mismatch:extra_in_lean:{rid}" :: forbiddenFound
+    let rwNs := mkMod ["ProofOven", "Metatheory", "RewriteSoundness"]
+    let allCheckRuleIds := (expectedRuleIds.toList ++ compiledRuleIds).eraseDups
+    for rid in allCheckRuleIds do
+      let thmName := Name.str rwNs (rid ++ "_sound")
+      match replayedEnv.find? thmName with
+      | some (.thmInfo v) =>
+          let (hyps, concl) := auditStripBindersCollect [] v.type
+          match auditTrivialReason replayedEnv hyps 6 concl with
+          | some reason =>
+              envBijectionOk := false
+              missingRwIds := rid :: missingRwIds
+              forbiddenFound := s!"vacuous_soundness_thm:{rid}:{reason}" :: forbiddenFound
+          | none =>
+              if hyps.any (auditIsAbsurdHyp replayedEnv) then
+                envBijectionOk := false
+                missingRwIds := rid :: missingRwIds
+                forbiddenFound := s!"vacuous_soundness_thm:{rid}:absurd_hyp" :: forbiddenFound
+              else if !concl.hasLooseBVars then
+                envBijectionOk := false
+                missingRwIds := rid :: missingRwIds
+                forbiddenFound := s!"vacuous_soundness_thm:{rid}:closed_const_concl" :: forbiddenFound
+              else if !auditHasStrictDomainConst concl then
+                envBijectionOk := false
+                missingRwIds := rid :: missingRwIds
+                forbiddenFound := s!"vacuous_soundness_thm:{rid}:no_domain_const" :: forbiddenFound
+              else
+                rwVerifiedCount := rwVerifiedCount + 1
+      | some _ =>
+          envBijectionOk := false
+          missingRwIds := rid :: missingRwIds
+          forbiddenFound := s!"vacuous_soundness_thm:{rid}:not_thm_info" :: forbiddenFound
+      | none =>
+          envBijectionOk := false
+          missingRwIds := rid :: missingRwIds
+          forbiddenFound := s!"missing_soundness_thm:{rid}" :: forbiddenFound
+    -- RT3-4-1 + Opus R2 Check B: Pinned kernel certificate checker non-degeneracy audit.
+    for chkName in pinnedCheckers do
+      match replayedEnv.find? chkName with
+      | some ci =>
+          if auditIsDegenerateChecker replayedEnv ci then
+            forbiddenFound := s!"degenerate_kernel_checker:{chkName}" :: forbiddenFound
+          else
+            checkersVerifiedCount := checkersVerifiedCount + 1
+      | none =>
+          forbiddenFound := s!"missing_kernel_checker:{chkName}" :: forbiddenFound
+    -- RT3-4-1 + Opus R2 Check C: Pinned kernel soundness theorems (hardcoded manifest, independent
+    -- of editable `AxiomAudit.lean`) — must exist as `.thmInfo`, reference paired checker in
+    -- hypotheses, and prove a non-trivial domain-bearing conclusion.
+    for (thmName, chkName) in pinnedSoundnessThms do
+      match replayedEnv.find? thmName with
+      | some (.thmInfo v) =>
+          let (hyps, concl) := auditStripBindersCollect [] v.type
+          let hypUsesChk := hyps.any fun h => h.getUsedConstants.contains chkName
+          if !hypUsesChk then
+            forbiddenFound := s!"unlinked_kernel_soundness_thm:{thmName}:{chkName}" :: forbiddenFound
+          else
+            match auditTrivialReason replayedEnv hyps 6 concl with
+            | some reason =>
+                forbiddenFound := s!"vacuous_soundness_thm:{thmName}:{reason}" :: forbiddenFound
+            | none =>
+                if hyps.any (auditIsAbsurdHyp replayedEnv) then
+                  forbiddenFound := s!"vacuous_soundness_thm:{thmName}:absurd_hyp" :: forbiddenFound
+                else if !concl.hasLooseBVars then
+                  forbiddenFound := s!"vacuous_soundness_thm:{thmName}:closed_const_concl" :: forbiddenFound
+                else if !auditHasStrictDomainConst concl then
+                  forbiddenFound := s!"vacuous_soundness_thm:{thmName}:no_domain_const" :: forbiddenFound
+                else
+                  pinnedVerifiedCount := pinnedVerifiedCount + 1
+      | some _ =>
+          forbiddenFound := s!"vacuous_soundness_thm:{thmName}:not_thm_info" :: forbiddenFound
+      | none =>
+          forbiddenFound := s!"missing_kernel_soundness_thm:{thmName}" :: forbiddenFound
+    for thmName in pinnedStandaloneThms do
+      match replayedEnv.find? thmName with
+      | some (.thmInfo v) =>
+          let (hyps, concl) := auditStripBindersCollect [] v.type
+          match auditTrivialReason replayedEnv hyps 6 concl with
+          | some reason =>
+              forbiddenFound := s!"vacuous_soundness_thm:{thmName}:{reason}" :: forbiddenFound
+          | none =>
+              if hyps.any (auditIsAbsurdHyp replayedEnv) then
+                forbiddenFound := s!"vacuous_soundness_thm:{thmName}:absurd_hyp" :: forbiddenFound
+              else if !auditHasStrictDomainConst concl then
+                forbiddenFound := s!"vacuous_soundness_thm:{thmName}:no_domain_const" :: forbiddenFound
+              else
+                pinnedVerifiedCount := pinnedVerifiedCount + 1
+      | some _ =>
+          forbiddenFound := s!"vacuous_soundness_thm:{thmName}:not_thm_info" :: forbiddenFound
+      | none =>
+          forbiddenFound := s!"missing_kernel_soundness_thm:{thmName}" :: forbiddenFound
+    -- RT3-4-1 + Opus R2 Check D: Blanket sweep over EVERY `*_sound` theorem in `ProofOven.Kernel.*`
+    -- and `ProofOven.Metatheory.*` inside `newConstants` to reject ANY vacuous soundness theorem.
+    for (name, ci) in newConstants.toList do
+      let ns := name.toString
+      if (ns.startsWith "ProofOven.Kernel." || ns.startsWith "ProofOven.Metatheory.") && ns.endsWith "_sound" then
+        match ci with
+        | .thmInfo v =>
+            let (hyps, concl) := auditStripBindersCollect [] v.type
+            if let some reason := auditTrivialReason replayedEnv hyps 6 concl then
+              forbiddenFound := s!"vacuous_soundness_thm:{ns}:{reason}" :: forbiddenFound
+            else if hyps.any (auditIsAbsurdHyp replayedEnv) then
+              forbiddenFound := s!"vacuous_soundness_thm:{ns}:absurd_hyp" :: forbiddenFound
+        | _ => pure ()
     if !allExtraConsts.isEmpty then
       let mut extraReplayConsts : Std.HashMap Name ConstantInfo := {}
       for (name, cinfo) in allExtraConsts.toList do
@@ -1534,11 +2111,18 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
             eb.replay newConstants
         let _ ← extraBaseEnv.replay extraReplayConsts
   catch e =>
+    envBijectionOk := false
     let msg := (toString e).replace "\n" " "
     forbiddenFound := s!"kernel_replay_failed:{msg}" :: forbiddenFound
   IO.println s!"AUDIT_ENV_CHECKED|{checkedCount}"
   IO.println s!"AUDIT_ENV_MODS|{requestedMods.size}"
   IO.println s!"AUDIT_ENV_REPLAYED|{replayedCount}"
+  IO.println s!"AUDIT_ENV_BIJECTION_OK|{envBijectionOk}"
+  IO.println s!"AUDIT_ENV_RW_VERIFIED|{rwVerifiedCount}"
+  IO.println s!"AUDIT_ENV_CHECKERS_VERIFIED|{checkersVerifiedCount}"
+  IO.println s!"AUDIT_ENV_PINNED_VERIFIED|{pinnedVerifiedCount}"
+  for rid in missingRwIds.eraseDups do
+    IO.println s!"AUDIT_ENV_MISSING_RW|{rid}"
   for f in forbiddenFound.eraseDups do
     IO.println s!"AUDIT_ENV_FORBIDDEN|{f}"
 "#,
@@ -1560,6 +2144,11 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         let mut env_checked: usize = 0;
         let mut env_mods: usize = 0;
         let mut env_replayed: usize = 0;
+        let mut env_bijection_ok: bool = false;
+        let mut env_rw_verified: usize = 0;
+        let mut env_checkers_verified: usize = 0;
+        let mut env_pinned_verified: usize = 0;
+        let mut missing_set: BTreeSet<String> = missing_lean_proofs.into_iter().collect();
         for line in stdout.lines() {
             if let Some(cnt) = line.strip_prefix("AUDIT_ENV_CHECKED|") {
                 env_checked = cnt.trim().parse().unwrap_or(0);
@@ -1567,6 +2156,19 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
                 env_mods = cnt.trim().parse().unwrap_or(0);
             } else if let Some(cnt) = line.strip_prefix("AUDIT_ENV_REPLAYED|") {
                 env_replayed = cnt.trim().parse().unwrap_or(0);
+            } else if let Some(flag) = line.strip_prefix("AUDIT_ENV_BIJECTION_OK|") {
+                env_bijection_ok = flag.trim() == "true";
+            } else if let Some(cnt) = line.strip_prefix("AUDIT_ENV_RW_VERIFIED|") {
+                env_rw_verified = cnt.trim().parse().unwrap_or(0);
+            } else if let Some(cnt) = line.strip_prefix("AUDIT_ENV_CHECKERS_VERIFIED|") {
+                env_checkers_verified = cnt.trim().parse().unwrap_or(0);
+            } else if let Some(cnt) = line.strip_prefix("AUDIT_ENV_PINNED_VERIFIED|") {
+                env_pinned_verified = cnt.trim().parse().unwrap_or(0);
+            } else if let Some(rid) = line.strip_prefix("AUDIT_ENV_MISSING_RW|") {
+                let r = rid.trim();
+                if !r.is_empty() {
+                    missing_set.insert(r.to_string());
+                }
             } else if let Some(forb) = line.strip_prefix("AUDIT_ENV_FORBIDDEN|") {
                 let f = forb.trim();
                 if !f.is_empty() {
@@ -1574,15 +2176,55 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
                 }
             }
         }
+        missing_lean_proofs = missing_set.into_iter().collect();
         if env_checked == 0 || env_mods != requested_modules.len() {
             forbidden_axioms.insert("LeanEnvAuditEmpty".to_string());
         }
-        if env_replayed == 0
-            && !forbidden_axioms
-                .iter()
-                .any(|f| f.starts_with("kernel_replay_failed:"))
-        {
+        let has_replay_err = forbidden_axioms
+            .iter()
+            .any(|f| f.starts_with("kernel_replay_failed:"));
+        if env_replayed == 0 && !has_replay_err {
             forbidden_axioms.insert("kernel_replay_failed:no_constants_replayed".to_string());
+        }
+        if !env_bijection_ok || env_rw_verified != EXPECTED_REWRITE_RULE_COUNT {
+            bijection_ok = false;
+            if !has_replay_err
+                && !forbidden_axioms.iter().any(|f| {
+                    f.starts_with("vacuous_soundness_thm:")
+                        || f.starts_with("missing_soundness_thm:")
+                        || f.starts_with("canonical_table_")
+                })
+            {
+                forbidden_axioms.insert(format!(
+                    "compiled_bijection_unverified:{env_rw_verified}/{EXPECTED_REWRITE_RULE_COUNT}"
+                ));
+            }
+        }
+        if env_checkers_verified != PINNED_KERNEL_CHECKERS.len()
+            && !has_replay_err
+            && !forbidden_axioms.iter().any(|f| {
+                f.starts_with("degenerate_kernel_checker:")
+                    || f.starts_with("missing_kernel_checker:")
+            })
+        {
+            forbidden_axioms.insert(format!(
+                "kernel_checkers_unverified:{env_checkers_verified}/{}",
+                PINNED_KERNEL_CHECKERS.len()
+            ));
+        }
+        let expected_pinned_total =
+            PINNED_KERNEL_SOUNDNESS_THEOREMS.len() + PINNED_STANDALONE_SOUNDNESS_THEOREMS.len();
+        if env_pinned_verified != expected_pinned_total
+            && !has_replay_err
+            && !forbidden_axioms.iter().any(|f| {
+                f.starts_with("missing_kernel_soundness_thm:")
+                    || f.starts_with("unlinked_kernel_soundness_thm:")
+                    || f.starts_with("vacuous_soundness_thm:")
+            })
+        {
+            forbidden_axioms.insert(format!(
+                "kernel_soundness_theorems_unverified:{env_pinned_verified}/{expected_pinned_total}"
+            ));
         }
     }
 

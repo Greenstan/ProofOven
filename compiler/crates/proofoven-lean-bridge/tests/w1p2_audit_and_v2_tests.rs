@@ -676,3 +676,224 @@ fn rt2_4_1_custom_build_dir_tests_and_rogue_oleans_defeated() {
         let _ = fs::remove_dir_all(&clean_custom);
     }
 }
+
+#[test]
+fn rt3_4_1_vacuous_soundness_and_degenerate_checkers_rejected() {
+    let (tmp_root, _guard) = clone_lean_workspace_temp("rt3_4_1");
+
+    let rw_path = tmp_root.join("ProofOven/Metatheory/RewriteSoundness.lean");
+    let orig_rw = fs::read_to_string(&rw_path).expect("read RewriteSoundness.lean");
+    let orig_rw_xor_self = "theorem rw_xor_self_sound {n : Nat} (a : BitVec n) :\n    a ^^^ a = 0#n :=\n  BitVec.xor_self";
+    assert!(
+        orig_rw.contains(orig_rw_xor_self),
+        "expected canonical rw_xor_self_sound snippet in RewriteSoundness.lean"
+    );
+
+    // 1. Exact RT3-4-1 reproducer: `theorem rw_xor_self_sound : True := trivial`
+    {
+        let poisoned = orig_rw.replacen(
+            orig_rw_xor_self,
+            "theorem rw_xor_self_sound : True :=\n  trivial",
+            1,
+        );
+        fs::write(&rw_path, &poisoned).unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed && !rep.bijection_ok,
+            "RT3-4-1: `theorem rw_xor_self_sound : True := trivial` MUST fail audit and bijection: {rep:?}"
+        );
+        assert!(
+            rep.missing_lean_proofs.iter().any(|r| r == "rw_xor_self"),
+            "RT3-4-1: expected rw_xor_self in missing_lean_proofs, got: {:?}",
+            rep.missing_lean_proofs
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("vacuous_soundness_thm:rw_xor_self:const:True"),
+            "RT3-4-1: expected vacuous_soundness_thm:rw_xor_self:const:True, got:\n{joined}"
+        );
+    }
+
+    // 2. Reflexive equality reproducer: `theorem rw_xor_self_sound (a : Nat) : a = a := rfl`
+    {
+        let poisoned = orig_rw.replacen(
+            orig_rw_xor_self,
+            "theorem rw_xor_self_sound (a : Nat) : a = a :=\n  rfl",
+            1,
+        );
+        fs::write(&rw_path, &poisoned).unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed && !rep.bijection_ok,
+            "RT3-4-1: `theorem rw_xor_self_sound (a : Nat) : a = a := rfl` MUST fail audit: {rep:?}"
+        );
+        assert!(
+            rep.missing_lean_proofs.iter().any(|r| r == "rw_xor_self"),
+            "RT3-4-1: expected rw_xor_self in missing_lean_proofs, got: {:?}",
+            rep.missing_lean_proofs
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("vacuous_soundness_thm:rw_xor_self:refl_eq"),
+            "RT3-4-1: expected vacuous_soundness_thm:rw_xor_self:refl_eq, got:\n{joined}"
+        );
+    }
+
+    // 3. Def-wrapper evasion attempt: `def fakeRwProp ... := True` + `theorem rw_xor_self_sound : fakeRwProp a := trivial`
+    {
+        let poisoned = orig_rw.replacen(
+            orig_rw_xor_self,
+            "def fakeRwProp {n : Nat} (_ : BitVec n) : Prop := True\ntheorem rw_xor_self_sound {n : Nat} (a : BitVec n) : fakeRwProp a :=\n  trivial",
+            1,
+        );
+        fs::write(&rw_path, &poisoned).unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed && !rep.bijection_ok,
+            "RT3-4-1: wrapped `def fakeRwProp := True` MUST be caught via head unfolding: {rep:?}"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("vacuous_soundness_thm:rw_xor_self:unfold("),
+            "RT3-4-1: expected unfolded vacuous finding, got:\n{joined}"
+        );
+    }
+
+    // Restore RewriteSoundness.lean before testing CoreV3Hybrid attacks
+    fs::write(&rw_path, &orig_rw).unwrap();
+
+    let hybrid_path = tmp_root.join("ProofOven/Kernel/CoreV3Hybrid.lean");
+    let orig_hybrid = fs::read_to_string(&hybrid_path).expect("read CoreV3Hybrid.lean");
+    let axiom_audit_path = tmp_root.join("ProofOven/Metatheory/AxiomAudit.lean");
+    let orig_axiom_audit = fs::read_to_string(&axiom_audit_path).expect("read AxiomAudit.lean");
+
+    let hybrid_checker_start = orig_hybrid
+        .find("def checkHybridCertV3 (cert : HybridCertV3) : Bool :=")
+        .expect("find checkHybridCertV3");
+    let hybrid_witness_start = orig_hybrid
+        .find("/-! ## 7. Concrete Non-Vacuity Witness")
+        .expect("find witness section in CoreV3Hybrid.lean");
+    let hybrid_prefix = &orig_hybrid[..hybrid_checker_start];
+    let hybrid_suffix = &orig_hybrid[hybrid_witness_start..];
+
+    // 4. Opus R2 attack: `checkHybridCertV3 := fun _ => true` + vacuous `True := trivial` theorems
+    {
+        let poisoned_hybrid = format!(
+            "{hybrid_prefix}\
+def checkHybridCertV3 (_cert : HybridCertV3) : Bool := true
+
+theorem checkHybridCertV3_sound (cert : HybridCertV3)
+    (_h : checkHybridCertV3 cert = true) (_M : KemDemModel) : True := trivial
+
+theorem checkHybridCertV3_sound_with_ideal_half (cert : HybridCertV3)
+    (_h : checkHybridCertV3 cert = true) (_M : KemDemModel) : True := trivial
+
+theorem checkHybridCertV3_bit_guess_sound (cert : HybridCertV3)
+    (_h : checkHybridCertV3 cert = true) (_M : KemDemModel) : True := trivial
+
+{hybrid_suffix}"
+        );
+        fs::write(&hybrid_path, &poisoned_hybrid).unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "Opus R2: `checkHybridCertV3 := true` + vacuous `_sound : True` MUST fail audit: {rep:?}"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("degenerate_kernel_checker:ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3"),
+            "Opus R2: expected degenerate_kernel_checker for checkHybridCertV3, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("vacuous_soundness_thm:ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_sound:const:True"),
+            "Opus R2: expected vacuous_soundness_thm for checkHybridCertV3_sound, got:\n{joined}"
+        );
+    }
+
+    // 5. Opus R2 attack: always-false checker (`:= false`, making real soundness theorems compile
+    //    vacuously via `cases h`) PLUS deleting a pinned theorem from BOTH `CoreV3Hybrid.lean` and
+    //    editable `AxiomAudit.lean`!
+    {
+        let poisoned_hybrid = format!(
+            "{hybrid_prefix}\
+def checkHybridCertV3 (_cert : HybridCertV3) : Bool := false
+
+theorem checkHybridCertV3_sound (cert : HybridCertV3)
+    (h : checkHybridCertV3 cert = true) (M : KemDemModel) :
+    natDist (evalHybridGame M cert.realCipherExpr) (evalHybridGame M cert.idealCipherExpr) ≤
+      cert.claimedKemCoeff * kemAdv M + cert.claimedDemCoeff * demAdv M := by
+  cases h
+
+theorem checkHybridCertV3_sound_with_ideal_half (cert : HybridCertV3)
+    (h : checkHybridCertV3 cert = true) (M : KemDemModel) :
+    natDist (evalHybridGame M cert.realCipherExpr) (evalHybridGame M cert.idealCipherExpr) ≤
+      cert.claimedKemCoeff * kemAdv M + cert.claimedDemCoeff * demAdv M ∧
+    2 * evalHybridGame M cert.idealCipherExpr = totalHybridOutcomes M := by
+  cases h
+
+{hybrid_suffix}"
+        );
+        let poisoned_axiom_audit = orig_axiom_audit.replace(
+            "    `ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_bit_guess_sound,\n",
+            "",
+        );
+        fs::write(&hybrid_path, &poisoned_hybrid).unwrap();
+        fs::write(&axiom_audit_path, &poisoned_axiom_audit).unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "Opus R2: `checkHybridCertV3 := false` + deleted pinned theorem MUST fail audit: {rep:?}"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("degenerate_kernel_checker:ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3"),
+            "Opus R2: expected degenerate_kernel_checker for always-false checkHybridCertV3, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("missing_kernel_soundness_thm:ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_bit_guess_sound"),
+            "Opus R2: expected missing_kernel_soundness_thm even after deleting from AxiomAudit.lean, got:\n{joined}"
+        );
+    }
+
+    // 6. Tautological conclusion (`h : P → P`) + reflexive `==` checker bypass attempt
+    {
+        fs::write(&axiom_audit_path, &orig_axiom_audit).unwrap();
+        let poisoned_hybrid = format!(
+            "{hybrid_prefix}\
+def checkHybridCertV3 (cert : HybridCertV3) : Bool := cert.theoremName == cert.theoremName
+
+theorem checkHybridCertV3_sound (cert : HybridCertV3)
+    (h : checkHybridCertV3 cert = true) (_M : KemDemModel) :
+    checkHybridCertV3 cert = true := h
+
+theorem checkHybridCertV3_sound_with_ideal_half (cert : HybridCertV3)
+    (h : checkHybridCertV3 cert = true) (_M : KemDemModel) :
+    checkHybridCertV3 cert = true := h
+
+theorem checkHybridCertV3_bit_guess_sound (cert : HybridCertV3)
+    (h : checkHybridCertV3 cert = true) (_M : KemDemModel) :
+    checkHybridCertV3 cert = true := h
+
+{hybrid_suffix}"
+        );
+        fs::write(&hybrid_path, &poisoned_hybrid).unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "RT3-4-1: reflexive `==` checker + `h : P → P` tautological theorem MUST fail audit: {rep:?}"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("degenerate_kernel_checker:ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3"),
+            "RT3-4-1: expected degenerate_kernel_checker on reflexive `==`, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("vacuous_soundness_thm:ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_sound:taut_hyp"),
+            "RT3-4-1: expected taut_hyp on `h : checkHybridCertV3 cert = true → checkHybridCertV3 cert = true`, got:\n{joined}"
+        );
+    }
+
+    // Restore original files
+    fs::write(&hybrid_path, &orig_hybrid).unwrap();
+    fs::write(&axiom_audit_path, &orig_axiom_audit).unwrap();
+}
