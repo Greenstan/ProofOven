@@ -31,7 +31,7 @@ home-directory path. Scratch work goes in `$TMPDIR/proofoven-*` or a gitignored
 This prompt lives at `specs/23-website-and-docs/orchestrator_prompt.md`.
 
 ==============================================================================
-## 0. The seven problems this sweep fixes
+## 0. The eight problems this sweep fixes
 
 1. **Drift.** The docs describe behaviour, syntax, flags, results, counts and
    features that the current compiler does not have (or vice versa). Every
@@ -72,6 +72,16 @@ This prompt lives at `specs/23-website-and-docs/orchestrator_prompt.md`.
    the docs say so where the user meets it (the spec 22 product philosophy:
    IMPLEMENTED, or visibly IN PROGRESS / COMING SOON and fail closed, or
    ABSENT).
+8. **Theory.** The docs say how to use a concept but rarely what the concept
+   is in the field. The site is also where readers learn cryptography (that
+   is why pages carry Further Reading resources), so every concept page gets
+   a collapsible **Theory** section with the formal background: definitions
+   written in LaTeX, the security game or experiment, the advantage and
+   the bound, the relevant theorems, diagrams of the construction or
+   protocol where they help, and how the concept relates to its
+   neighbours. Reference pages such as the assumptions page also teach the
+   foundations they depend on: complexity classes, P versus NP, reductions,
+   and how the assumptions imply or separate from each other. See §6.9.
 
 And the prose must not read like generated marketing: no em dashes, no
 "it's not X, it's Y" constructions, no stock AI phrasing. See Appendix B.
@@ -125,6 +135,14 @@ And the prose must not read like generated marketing: no em dashes, no
     "Unmeasured" is written where nothing was measured.
 12. **Don't delete or silently change a documented guarantee.** If a claim
     cannot be kept, say so to the user, correct the docs, and record why.
+13. **The docs teach the concepts as well as the tool.** A reader should be
+    able to learn what a PRF, IND-CCA, DDH, a simulator or a hybrid argument
+    is from the site, with the formal definition one click away. The
+    practical part of a page (syntax, effects, examples) comes first; the
+    Theory section (§6.9) holds the formal background and is collapsed by
+    default, so it stays out of the way of readers who only need the tool.
+    Theory is held to the same accuracy standard as everything else (§6.6):
+    every definition and theorem has a reference with a locator.
 
 ==============================================================================
 ## 2. Deliverables and where things live
@@ -140,6 +158,8 @@ And the prose must not read like generated marketing: no em dashes, no
                                      errors, overpromises, style violations, broken links
         ia.md                        current pages, sizes, concepts per page, problems
         site.md                      routes, generators, data sources, tests
+        theory.tsv                   every concept -> page -> Theory block state,
+                                     definitions covered, references (§6.9)
         evidence/                    command logs and outputs
       plan/
         ia_plan.md                   old pages -> new pages, routes, redirects, nav
@@ -147,6 +167,9 @@ And the prose must not read like generated marketing: no em dashes, no
         work_packages.md             WP-xx
         tests.md                     docs test plan and the scripts
         style_rules.md               Appendix B made operational
+        theory_plan.md               Theory block syntax and rendering, notation
+                                     conventions, per-page theory outlines, the
+                                     foundations pages (§6.9)
       docs-tests/                    scripts: code blocks, links, coverage, effect,
                                      style, site build (may live in repository
                                      scripts/ with a pointer here)
@@ -154,6 +177,8 @@ And the prose must not read like generated marketing: no em dashes, no
         drift.md                     per area: what was wrong and what changed
         surface_coverage.md          totals and remaining undocumented items
         crypto_accuracy.md           every corrected/checked statement, with sources
+        theory.md                    Theory coverage, the reviewer's sign-off per
+                                     block, waivers with reasons
         examples.md                  what is covered, with run results
         status_registry.md           every feature's status (implemented /
                                      experimental / in progress / absent)
@@ -318,13 +343,40 @@ presets, the highlighters, styles, and the existing tests. Record:
   markdown or the compiler (duplicate sources of truth);
 - what is generated from which file, and whether a wrong doc can still render;
 - what the website claims about unimplemented features (the playground is an
-  obvious place to check).
+  obvious place to check);
+- how math is rendered today (the content plugin uses `remark-math` and
+  `rehype-katex`; raw HTML is disabled with `allowDangerousHtml: false`, so a
+  `<details>` element in markdown does not render) and how Further Reading
+  items are extracted (`FurtherReadingItem` in the docs bundle). The Theory
+  block (§6.9) builds on both.
+
+### 4.6 Theory inventory (`inventory/theory.tsv`)
+
+List every concept the docs present (each guide concept page, each
+reference entry for a security-relevant keyword or clause, each stdlib
+primitive, assumption and notion, each proof technique, each cryptanalysis
+technique and estimator). For each, record whether the current docs give
+any formal background, and what the Theory block must contain.
+
+    id            T-<nnn>
+    concept       name (e.g. PRF, IND-CPA, DDH, semi-honest corruption,
+                  hybrid argument, differential cryptanalysis, core-SVP)
+    page          target page (from the IA plan)
+    current       NONE | INFORMAL | PARTIAL | FORMAL
+    must_define   the formal objects the block defines (game, advantage,
+                  relation, distribution, theorem)
+    relates_to    concepts it implies, is implied by, or is separated from
+    references    textbook/paper with locator (chapter, section, definition
+                  or theorem number)
+    tool_model    how ProofOven models the concept and where that differs
+                  from the textbook definition
+    state         TODO | DRAFTED | REVIEWED | WAIVED (reason)
 
 ==============================================================================
 ## 5. Phase 2 --- Plan (no repository edits outside the spec folder)
 
 Write `plan/ia_plan.md`, `plan/page_contract.md`, `plan/work_packages.md`,
-`plan/tests.md`, `plan/style_rules.md`.
+`plan/tests.md`, `plan/style_rules.md`, `plan/theory_plan.md`.
 
 **The page plan.** Define the target information architecture and map every
 existing page to its replacement pages. At minimum:
@@ -361,6 +413,16 @@ existing page to its replacement pages. At minimum:
   with a scenario and a simulation/security claim (pick something that works
   today); an attack with a replayed witness; an estimator run; one
   from-scratch primitive. Every example is tested.
+- a **Foundations** section (learning material, §6.9.4): notation and
+  conventions, complexity classes and P versus NP, reductions, security
+  games and advantages, idealised models, simulation-based security, and the
+  assumption landscape. Concept pages link into it instead of re-deriving
+  the basics.
+
+**The theory plan** (`plan/theory_plan.md`): the Theory block syntax and how
+the content plugin renders it (§6.9.2), the notation page, the outline of
+each Foundations page, and for every row of `inventory/theory.tsv` the
+definitions, theorems and references its block will contain.
 
 The plan defines the URL scheme, redirects for moved pages, navigation,
 search, and the front matter. The site has its own routes and docs bundle;
@@ -373,7 +435,8 @@ criteria, and a fallback if a claim can't be verified. The first WP is the
 docs test harness (so drift fixes are measured). Then the drift fixes,
 then sectioning/IA, then definitions and CLI, then implementation
 cross-links and the prover section, then examples, then crypto accuracy and
-overpromising, then style, then the site.
+overpromising, then the Theory block renderer, the Foundations pages and
+the Theory sections (§6.9), then style, then the site.
 
 **No-effect surface items (§7.3).** List every COSMETIC/NONE and STUB item
 with the effect test output. For each, propose one of:
@@ -396,6 +459,12 @@ The plan states that docs will not describe a no-effect item as working.
 - the crypto-accuracy scope and the reviewer;
 - the list of pages that will get full rewrites (potentially the whole
   English text of the site).
+
+- the Theory block syntax and renderer, the Foundations page list, and the
+  theory scope: which concepts get full formal treatment, which get a short
+  block that links to Foundations, and any proposed waivers;
+- any new site dependency the Theory block needs (for example
+  `remark-directive`), with its size.
 
 Before approval: only `specs/23-website-and-docs/` is edited.
 
@@ -554,6 +623,282 @@ constructions, and decorative headings. Preserve the product's own terms and
 code formatting. Match the dialect already used in the repo for identifiers
 and file names.
 
+### 6.9 Theory sections and Foundations
+
+The docs are also a place to read and understand cryptography. Each page
+already lists Further Reading resources; the Theory section is the formal
+material between the practical page and those resources. A reader who opens
+it gets the definitions, equations and relationships the concept rests on,
+in standard notation, with a reference for each.
+
+#### 6.9.1 What a Theory section is
+
+- Every concept page (guide concept pages, stdlib primitive, assumption and
+  notion entries, proof technique pages, cryptanalysis and estimator pages,
+  the semantics and certificate pages in Architecture) has one Theory
+  section per concept. A reference entry for a security-relevant keyword or
+  clause (threat level, corruption mode, adversary class, model, threshold)
+  has a short Theory section, or links to the Foundations page that defines
+  the term.
+- It is **collapsed by default**, placed after the practical content
+  (semantics, examples, errors) and before Further Reading, with the
+  summary line "Theory: <concept>".
+- Contents, in this order, omitting what does not apply:
+  1. **Intuition.** One short paragraph in plain language.
+  2. **Syntax of the object.** The algorithms, their inputs, outputs and
+     domains, for example a symmetric encryption scheme
+     $\Pi = (\mathsf{Gen}, \mathsf{Enc}, \mathsf{Dec})$ with
+     $\mathsf{Gen}(1^\lambda) \to k$, and correctness:
+     $\Pr[\mathsf{Dec}_k(\mathsf{Enc}_k(m)) = m] = 1$ for all $k$ in the
+     support of $\mathsf{Gen}$ and all $m \in \mathcal{M}$.
+  3. **Formal definition.** The security experiment written as a game
+     (pseudocode in a display block or a table), the adversary's oracles and
+     restrictions, the advantage, and the security statement in both forms
+     where both are standard:
+     asymptotic, $\mathsf{Adv}^{\mathrm{ind\text{-}cpa}}_{\Pi}(\mathcal{A}) =
+     \left|\Pr[\mathsf{Exp}^{\mathrm{ind\text{-}cpa}}_{\Pi,\mathcal{A}}(\lambda) = 1] - \tfrac12\right|
+     \le \mathsf{negl}(\lambda)$ for every PPT $\mathcal{A}$; and concrete,
+     $(t, q, \varepsilon)$-security. Use LaTeX for every formula. State
+     whether the definition is information-theoretic, statistical or
+     computational.
+  4. **Key results.** The theorems a reader needs, each with its statement,
+     its bound, and either a proof sketch or a reference with a locator. For
+     example the PRP/PRF switching lemma
+     $\left|\Pr[\mathcal{A}^{\pi} = 1] - \Pr[\mathcal{A}^{f} = 1]\right| \le \frac{q(q-1)}{2^{n+1}}$,
+     the difference lemma, the hybrid argument with its factor $q$ loss, the
+     birthday bound, the Fiat-Shamir transform in the ROM.
+  5. **Relationships.** What the concept implies, what implies it, known
+     separations and open questions (for example IND-CCA $\Rightarrow$
+     IND-CPA, and the converse fails; a PRP is a PRF up to the switching
+     lemma bound; EUF-CMA versus SUF-CMA). Link each related concept to its
+     page.
+  6. **How ProofOven models it.** The catalog id, the game or notion the
+     prover checks, the Lean definition if there is one (with link), and the
+     differences from the textbook definition: what is simplified, what is
+     symbolic, what is not modelled (for example a symbolic advantage term in
+     a `bound:` clause versus a concrete $(t, \varepsilon)$ statement, or a
+     model that ignores timing). This part is checked against the code like
+     any other claim.
+  7. **Common mistakes.** Misreadings the literature warns about (for
+     example "DDH holds in every group", "hash functions are random
+     oracles", "semi-honest security implies malicious security").
+  8. **References.** Book or paper with chapter, section, definition or
+     theorem number. These also appear in Further Reading.
+- **Diagrams.** Where a picture explains the concept, the Theory section
+  includes one, placed next to the definition it illustrates. Typical cases:
+  the construction of a scheme or mode (Feistel network, CBC, CTR, GCM,
+  Merkle-Damgard, sponge, HMAC's nested structure, KEM/DEM composition,
+  Fiat-Shamir), a protocol's message flow as a sequence chart
+  (Diffie-Hellman, ElGamal, Schnorr identification, 1-of-2 OT, garbled
+  circuit evaluation), the security game (challenger, adversary, oracles and
+  what crosses between them), a chain of game hops, the real and ideal
+  worlds of a simulation-based definition, and the implication diagrams for
+  notions and assumptions. Rules:
+  - the diagram uses the same names and notation as the formal definition
+    next to it, and says what it leaves out;
+  - it has alt text that describes the content and a caption;
+  - its source is in the repository (SVG, or a text source and the SVG
+    generated from it), so it can be reviewed and changed with the text.
+    Where ProofOven itself can produce the picture from an `.oven` file
+    (check what the CLI, the LaTeX export and the GUI can render at this
+    commit), generate it from the example so it stays in sync, and say so
+    in the caption;
+  - it is readable in the site's light and dark themes and at mobile width;
+  - the cryptographic reviewer checks it like a formula: a wrong arrow, a
+    missing input or a misplaced key is a crypto error.
+- Theory content is subject to §6.6 in full. A definition that is close to
+  the textbook but wrong (quantifier order, a missing $\mathsf{negl}$ term,
+  the wrong oracle access, a missing restriction such as "the adversary may
+  not query the challenge ciphertext", a bound off by a factor) is a
+  critical crypto error.
+- No proof is claimed that is not given or referenced. "It can be shown"
+  without a reference is not allowed.
+
+#### 6.9.2 Syntax and rendering
+
+- Markdown cannot use raw HTML here (the content plugin sets
+  `allowDangerousHtml: false`). Define one block syntax for Theory sections
+  in the docs markdown, for example a container directive:
+
+      :::theory{title="Pseudorandom functions"}
+      ...markdown with $inline$ and $$display$$ math...
+      :::
+
+  and render it in `website/src/lib/content-plugin.ts` as a native
+  `<details class="po-theory">` with a `<summary>`, so it works without
+  JavaScript. If this needs `remark-directive`, ask first (§12); a small
+  hand-written transform in the plugin is an acceptable alternative.
+- Math uses the existing `remark-math` and `rehype-katex` pipeline. Define
+  the shared macros once (for example `\negl`, `\Adv`, `\Exp`, `\getsr` for
+  $\xleftarrow{\$}$, `\PPT`, `\poly`) in one KaTeX macros file used by the
+  site and by the docs tests.
+- Each block gets a stable anchor (`#theory-<slug>`). Opening the page at
+  that anchor expands the block. The page TOC lists it. Search indexes the
+  block text, labelled as Theory, and a search hit opens it.
+- A page-level "expand all theory" control and print styles that expand
+  every block.
+- Diagrams: the site has no diagram tooling at the snapshot (no Mermaid,
+  Graphviz or TikZ dependency; `website/public/` holds only logos and icons).
+  Store diagram files under one directory (for example
+  `docs/assets/diagrams/`, with the text sources beside the SVGs), confirm
+  that markdown image links in `docs/` resolve both in the site bundle and
+  on GitHub, and make the content plugin copy or inline them. Adding a
+  generator such as Mermaid or Graphviz is a dependency decision for the
+  user (§12); hand-written or pre-generated SVG checked into the repository
+  needs no new dependency.
+- Theory blocks may contain `.oven` examples; those follow the runner rules
+  of §7.1 like any other code block.
+- GitHub renders the raw markdown in `docs/`; check the directive degrades
+  to readable text there (the directive markers visible, the content
+  intact).
+
+#### 6.9.3 Notation and conventions page
+
+One canonical page in Foundations fixes the notation every Theory section
+uses: security parameter $\lambda$ and $1^\lambda$; negligible functions
+($\mu$ is negligible if for every polynomial $p$ there is $N$ with
+$\mu(\lambda) < 1/p(\lambda)$ for all $\lambda > N$); PPT algorithms;
+uniform sampling $x \xleftarrow{\$} S$; algorithm output $y \leftarrow
+\mathcal{A}(x)$; oracle access $\mathcal{A}^{\mathcal{O}}$; experiments and
+advantages; computational and statistical indistinguishability
+($\approx_c$, $\approx_s$) and statistical distance; concrete security
+$(t, q, \varepsilon)$ and bit security. Pages link here instead of
+redefining these terms. The notation matches the main references (Boneh and
+Shoup; Katz and Lindell); where they differ, say which one is used.
+
+#### 6.9.4 Foundations section
+
+Reference pages that teach the background many pages share. Each page
+follows the page contract with the theory content inline (these pages are
+the theory), plus a short practical part: where the concept appears in
+ProofOven. At minimum:
+
+- **Notation and conventions** (§6.9.3).
+- **Complexity classes and P versus NP.** P, NP (as languages with
+  polynomial-time verifiable witnesses:
+  $L \in \mathsf{NP} \iff \exists$ a poly-time $V$ and polynomial $p$ with
+  $x \in L \iff \exists w, |w| \le p(|x|), V(x, w) = 1$), coNP,
+  NP-completeness, BPP, P/poly and non-uniform adversaries, BQP. Why
+  cryptography needs average-case hardness and worst-case hardness is not
+  enough. What is known: if one-way functions exist then
+  $\mathsf{P} \neq \mathsf{NP}$; the converse is open; $\mathsf{P} =
+  \mathsf{NP}$ would break every computationally secure scheme (state the
+  precise sense: the adversary's search problem is in NP) and leave
+  information-theoretic constructions intact. Impagliazzo's five worlds as
+  the map of possibilities. Each statement carries a reference (for example
+  Arora and Barak; Goldreich, Foundations of Cryptography Vol. 1;
+  Impagliazzo 1995).
+- **One-way functions and what follows from them.** The definition, and the
+  chain of results: OWF $\Rightarrow$ PRG (Hastad, Impagliazzo, Levin,
+  Luby) $\Rightarrow$ PRF (Goldreich, Goldwasser, Micali) $\Rightarrow$
+  PRP (Luby and Rackoff), and from these symmetric encryption, MACs and
+  signatures (Naor and Yung; Rompel). What is not known from OWF alone, with
+  the black-box separations: public-key encryption and key agreement
+  (Impagliazzo and Rudich), collision-resistant hashing (Simon). Label
+  which arrows are proofs, which are black-box separations, and which are
+  open.
+- **Reductions and security proofs.** What a reduction is, the
+  contrapositive reading, tightness and the loss factor, concrete versus
+  asymptotic statements, how a loss turns into bits of security. Game
+  hopping and the difference lemma, hybrid arguments. Link to the proof
+  pages that implement these in ProofOven.
+- **Security games and notions.** The general shape of an experiment, the
+  standard notion families (IND-CPA, IND-CCA1/2, EUF-CMA, SUF-CMA,
+  PRF/PRP security, collision resistance, preimage and second preimage) and
+  the implication and separation diagram between them.
+- **Idealised models.** Standard model, random oracle model, quantum random
+  oracle model, generic group model, algebraic group model, ideal cipher
+  model: what each assumes, what each lets a proof do (programming,
+  observing queries, extraction), and the known limits (for example
+  Canetti, Goldreich and Halevi on uninstantiable ROM schemes; Shoup's
+  $\Omega(\sqrt{p})$ generic lower bound for discrete log).
+- **Simulation-based security.** Real and ideal executions, the simulator,
+  semi-honest and malicious adversaries, static and adaptive corruption,
+  thresholds such as $t$-of-$n$, composition (sequential, UC). State the
+  definitions formally (the distributions that must be indistinguishable)
+  and link the protocol, scenario and threat-model pages.
+- **Quantum adversaries.** BQP, Shor (factoring and discrete log in
+  polynomial time), Grover (generic quadratic speedup for search and its
+  effect on key sizes), what "post-quantum" means and does not mean.
+
+#### 6.9.5 The assumptions page as a teaching page
+
+The assumptions page (`docs/stdlib/assumptions.md` or its successor) is the
+model for the rest. Besides each assumption's ProofOven entry it must:
+
+- open with (or link at the top to) the Foundations pages on complexity, P
+  versus NP, reductions and idealised models, so the reader knows what an
+  assumption is and why the field needs them;
+- give for each assumption the formal problem: the instance distribution,
+  what the adversary must output, and the advantage. For example, for a
+  cyclic group $\mathbb{G} = \langle g \rangle$ of prime order $p$, DDH is
+  hard if
+  $\left|\Pr[\mathcal{A}(g, g^a, g^b, g^{ab}) = 1] - \Pr[\mathcal{A}(g, g^a, g^b, g^{c}) = 1]\right| \le \mathsf{negl}(\lambda)$
+  for $a, b, c \xleftarrow{\$} \mathbb{Z}_p$, and the analogous statements
+  for DLOG, CDH, RSA, factoring, LWE (with its parameters $n, q, \chi$ and
+  the search and decision forms), Ring-LWE and Module-LWE, SIS, and every
+  other assumption in the catalog at this commit;
+- distinguish search from decision versions, worst-case from average-case,
+  and the role of random self-reducibility;
+- explain how the assumptions relate, with a diagram whose arrows are
+  labelled by their status. For example: hardness of DDH implies hardness
+  of CDH, which implies hardness of DLOG, in the same group (DDH is the
+  stronger assumption); DDH is easy in groups with a symmetric pairing while
+  CDH is believed hard there (gap groups); breaking factoring breaks RSA,
+  and the converse is open; Rabin squaring is equivalent to factoring;
+  search and decision LWE are equivalent for suitable parameters; LWE has
+  worst-case to average-case reductions from lattice problems such as
+  GapSVP and SIVP (Regev, quantum; Peikert, classical, for some
+  parameters); Shor's algorithm breaks factoring, RSA, DLOG, CDH and DDH,
+  while no polynomial-time quantum algorithm is known for LWE. Write the
+  direction of each implication explicitly; "X $\Rightarrow$ Y" between
+  assumptions is ambiguous and must say whether it means "X hard implies Y
+  hard";
+- check the page's own implication chain (the snapshot writes
+  `SXDH ==> DDH ==> CDH ==> DLOG`) against both the literature and the
+  code that uses it, and say what the notation means;
+- explain hybrid and combined assumptions ("either holds") formally, and
+  what the combiner must satisfy for that to be true;
+- connect each assumption to concrete security: the best known attacks, the
+  resulting bit-security estimates and their caveats, and what `oven
+  estimate` computes (link the estimator page and its Theory section).
+
+#### 6.9.6 Other areas: what the Theory covers
+
+Use these as the minimum outline in `plan/theory_plan.md`; add what the
+inventory finds.
+
+- Language and semantics: the probabilistic semantics of programs
+  (distributions over outputs, sampling), equivalence of games, what
+  `~=` and `~>` mean formally, the semantic core of spec 15.
+- Primitives: PRG, PRF, PRP and block ciphers, MAC, hash function
+  properties, symmetric and public-key encryption, KEM and DEM, signatures,
+  commitments (hiding and binding, each perfect, statistical or
+  computational), secret sharing, oblivious transfer (with the formal
+  1-of-2 OT functionality), garbled circuits, zero-knowledge proofs
+  (completeness, soundness, zero knowledge, special soundness, proofs of
+  knowledge and the extractor).
+- Notions and threat models: each notion's game, the adversary classes and
+  what PPT means formally, corruption modes and thresholds.
+- Proofs: game hopping, the difference lemma, hybrids, reductions,
+  bad-event arguments, the forking lemma where used, what a certificate
+  proves (link the certificate and Lean pages; state the soundness theorem
+  being relied on and its assumptions).
+- Cryptanalysis and estimation: generic attacks (brute force, birthday,
+  meet-in-the-middle, Pollard rho), differential and linear cryptanalysis
+  (differential probability, linear bias, the piling-up lemma), lattice
+  reduction and the core-SVP methodology with its caveats, what bit security
+  means and how estimates are rounded.
+
+#### 6.9.7 Who writes and checks it
+
+Theory blocks are written by authors with cryptography background and
+reviewed by the cryptographic reviewer (§8), who signs off each block in
+`reports/theory.md`. A block is done when its formulas render (§7.5), its
+references exist and support the statement at the stated locator, its "How
+ProofOven models it" part matches the code, and the reviewer has found no
+error.
+
 ==============================================================================
 ## 7. Phase 4 --- Tests, generated checks, CI
 
@@ -610,7 +955,24 @@ possible to waive a hit only with a recorded reason (code identifiers and
 quoted text may be exempt). Report the baseline count and the final count;
 CI fails on new violations.
 
-### 7.5 CI
+### 7.5 Theory checks
+
+- Theory coverage: every row of `inventory/theory.tsv` is REVIEWED or
+  WAIVED with a reason; every concept page has its Theory block. The script
+  prints the missing list and exits non-zero.
+- Math rendering: every formula in `docs/**` and the site content renders
+  with KaTeX in strict mode with `throwOnError: true` and the shared macros
+  file, so an unknown macro or a syntax error fails the build.
+- Rendering: the Theory directive produces a `<details>` element, collapsed
+  by default; the anchor opens it; the TOC and the search index contain it;
+  print styles expand it. Covered by website tests.
+- References: every Theory block has at least one reference with a locator,
+  and every reference URL passes the link check.
+- Diagrams: every image referenced from the docs exists, has non-empty alt
+  text and a caption, and has its source file in the repository; generated
+  diagrams are regenerated in CI and compared, so a stale picture fails.
+
+### 7.6 CI
 
 Add these checks to the repository CI (`.github/workflows/ci.yml` or the
 current workflow) and document how to run them locally. The docs tests must
@@ -629,6 +991,11 @@ describe).
   - find a cryptographic statement that is wrong, misleading or missing its
     assumptions; find a reference that does not support the claim or does
     not exist;
+  - find a Theory block whose formal definition or theorem is wrong (wrong
+    quantifiers, missing restriction, wrong oracle access, wrong bound,
+    implication written in the wrong direction), a diagram that does not
+    match its definition, or whose "How ProofOven
+    models it" part does not match the code;
   - follow the docs as a new user and try to complete the main tasks: write
     and run a scheme, a protocol with a scenario, a proof, an attack, an
     estimation; use each option from the option pages; report every step
@@ -703,7 +1070,16 @@ and the auditor reproduced its evidence.
 7. Style lint passes with no unexplained violations; the docs tests, coverage,
    link, style and site checks are in CI and pass; the baseline vs final counts
    are reported.
-8. The red team, the independent auditor and the external gate found no open
+8. Every concept page has a reviewed, collapsible Theory section with formal
+   LaTeX definitions, key results, relationships, how ProofOven models the
+   concept, and references with locators, or a recorded waiver; schemes,
+   protocols and games that benefit from a picture have a reviewed diagram. The
+   Foundations section exists (notation, complexity and P versus NP, one-way
+   functions, reductions, notions, idealised models, simulation-based
+   security, quantum adversaries), and the assumptions page explains the
+   complexity background and how the assumptions relate. The theory checks
+   (§7.5) pass.
+9. The red team, the independent auditor and the external gate found no open
    confirmed critical problem; cleanup is done; the final report is delivered.
 
 ==============================================================================
@@ -719,15 +1095,19 @@ and the auditor reproduced its evidence.
   references; run the examples; check the page contract.
 - **Example/runner engineer**: builds the docs code-block runner and the
   link/coverage/style checks; adds CI.
+- **Theory authors** (cryptography background): write the Foundations
+  pages and Theory blocks from `plan/theory_plan.md`, with references and
+  locators, and the "How ProofOven models it" part from the code.
 - **Cryptographic reviewer** (not the author of the crypto sections): checks
-  all security/definition content against references; writes the accuracy
-  report.
+  all security/definition content against references, including every
+  Theory block and Foundations page; writes the accuracy report and signs
+  off `reports/theory.md`.
 - **Red team**: as in §8.
 - **Independent auditor**: as in §8.
 - **External reviewers** (user-run): spec 17 prompts plus the spec 23
   addendum.
 
-Every subagent gets the seven problems (§0), the principles (§1), the page
+Every subagent gets the eight problems (§0), the principles (§1), the page
 contract, the style rules (Appendix B), its exact scope, and the current
 evidence. Exploration and audit agents are read-only. Write agents work on
 non-overlapping files or their own worktree. Never let an author approve
@@ -760,7 +1140,7 @@ page contract.
 
 At the end of each phase and after each major cluster of pages: what changed;
 evidence (commands and real outputs); counts (drift rows closed, surface
-items covered, code blocks passing/failing, style hits, broken links, pages
+items covered, Theory blocks reviewed/waived/missing, code blocks passing/failing, style hits, broken links, pages
 before/after); new findings by severity; decisions needed; anything that
 could not be verified and why. Never claim a page is accurate unless it was
 tested or verified by someone other than its author.
@@ -819,7 +1199,8 @@ Short declarative sentences. Concrete nouns and verbs. No performance.
 Mechanically checked by the style lint (must pass):
 - **No em dash (U+2014) or en dash (U+2013) used as sentence punctuation.**
   Use a comma, a colon, parentheses, or split the sentence. Hyphens in
-  compound words, code, and minus signs in math are fine.
+  compound words, code, and minus signs in math are fine. Math (inline and
+  display) is exempt from the prose rules.
 - **No "not X, it's Y" rhetoric**: "it's not X, it's Y", "this isn't X; it's
   Y", "not just X but Y", "more than just X", "X is not about Y, it's about Z".
   State what the thing is.
@@ -875,10 +1256,17 @@ prerequisites).
 7. Source: links to the implementation (GitHub, file/symbol) and to related
    pages; status (implemented / experimental / in progress) where relevant.
 8. Limitations / scope notes.
+9. Theory (collapsed by default, §6.9): intuition, formal definitions in
+   LaTeX, diagrams of the construction, protocol or game where they help,
+   key results, relationships, how ProofOven models it, common
+   mistakes, references with locators.
+10. Further Reading: the resources, including every reference the Theory
+    section cites.
 
 Reference entries for keywords/operators/flags are a condensed version:
 definition, effect (runtime/security/diagnostic), default, example, source
-link, guide link.
+link, guide link, and a short Theory block or a link to the Foundations page
+that defines the term.
 
 ==============================================================================
 ## Appendix D --- Evidence schemas
