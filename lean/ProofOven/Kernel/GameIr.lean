@@ -489,8 +489,19 @@ mutual
     | s :: ss => stmtIsValid s && stmtsAreValid ss
 end
 
-/-- Structural well-formedness of a `GameIr` (non-blank identifiers, valid sampling domains). -/
+/-- Check that a list of variable identifiers contains no duplicates. -/
+def noDupStr : List String → Bool
+  | [] => true
+  | x :: xs => !xs.contains x && noDupStr xs
+
+/-- Structural well-formedness of a `GameIr` (non-blank/distinct `params` and `privateState`,
+    non-blank statement identifiers, valid sampling domains; matching Rust `validate_game_limits`
+    1-to-1, closing `RT2-2-2`). -/
 def isValid (g : GameIr) : Bool :=
+  !g.params.any isBlankStr &&
+  noDupStr g.params &&
+  !g.privateState.any isBlankStr &&
+  noDupStr g.privateState &&
   stmtsAreValid g.stmts
 
 /-- All variable names referenced or declared anywhere in a `GameIr`. -/
@@ -616,10 +627,6 @@ def spliceCalleeCall (dst : String) (args : List CryptoExpr) (callee : GameIr) :
     | none => none
   else none
 
-def noDupStr : List String → Bool
-  | [] => true
-  | x :: xs => !xs.contains x && noDupStr xs
-
 -- Forward path-sensitive closedness check for callee inlining (`G9`, `RT-2-2`):
 -- verifies every variable read in `stmts` before being written belongs to `bound`.
 mutual
@@ -679,7 +686,7 @@ def inlineOracleAt (stmts : List GameStmt) (idx : Nat) (callee : GameIr)
   | some (.oracleCall dst oName args) =>
       let callerVars := stmtsAllVars stmts ++ ctxPrivate
       let calleeFootprint := callee.params ++ callee.privateState ++ stmtsWrites callee.stmts
-      if callee.name == oName && noDupStr callee.params &&
+      if callee.name == oName && (noDupStr callee.params && noDupStr callee.privateState) &&
          calleeIsClosed callee &&
          listsDisjoint callee.privateState callerVars &&
          listsDisjoint calleeFootprint callerVars then
@@ -766,7 +773,11 @@ end
     (`count == 1`, `!inLoop`), and prohibiting caller-variable clobbering (`R4-PRV-01/02`, `RT3-W1-06`). -/
 def inlineAllOracleCalls (ctx : GameIr) (oracleName : String) (callee : GameIr) :
     Option GameIr :=
-  if calleeIsClosed callee && listsDisjoint callee.privateState (gameAllVars ctx) then
+  if !isBlankStr oracleName &&
+     noDupStr ctx.privateState &&
+     noDupStr callee.privateState &&
+     calleeIsClosed callee &&
+     listsDisjoint callee.privateState (gameAllVars ctx) then
     match inlineCallsInStmts oracleName callee (ctx.params ++ ctx.privateState) false ctx.stmts with
     | some (newStmts, 1) =>
         some { ctx with
@@ -782,26 +793,23 @@ theorem inlineAllOracleCalls_isolated (ctx callee gOut : GameIr) (oracleName : S
     listsDisjoint callee.privateState (gameAllVars ctx) = true ∧
     gOut.params = ctx.params := by
   unfold inlineAllOracleCalls at h
-  cases hc : calleeIsClosed callee with
-  | false => simp [hc] at h
-  | true =>
-      cases hd : listsDisjoint callee.privateState (gameAllVars ctx) with
-      | false => simp [hc, hd] at h
-      | true =>
-          simp only [hc, hd, Bool.and_self, ↓reduceIte] at h
-          cases hi : inlineCallsInStmts oracleName callee (ctx.params ++ ctx.privateState) false ctx.stmts with
-          | none => rw [hi] at h; cases h
-          | some res =>
-              rcases res with ⟨newStmts, cnt⟩
-              rw [hi] at h
-              cases cnt with
-              | zero => cases h
-              | succ k =>
-                  cases k with
-                  | zero =>
-                      cases h
-                      exact ⟨rfl, rfl⟩
-                  | succ _ => cases h
+  split at h
+  · rename_i hcond
+    simp only [Bool.and_eq_true] at hcond
+    cases hi : inlineCallsInStmts oracleName callee (ctx.params ++ ctx.privateState) false ctx.stmts with
+    | none => rw [hi] at h; cases h
+    | some res =>
+        rcases res with ⟨newStmts, cnt⟩
+        rw [hi] at h
+        cases cnt with
+        | zero => cases h
+        | succ k =>
+            cases k with
+            | zero =>
+                cases h
+                exact ⟨hcond.2, rfl⟩
+            | succ _ => cases h
+  · cases h
 
 /-!
 ## 4. Verified pRHL Transformation Steps (`PrhlStep`, `applyPrhlStep`, `replayPrhlSteps`)
@@ -962,7 +970,8 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
   | .alphaRename oldVar newVar =>
       if isBlankStr oldVar || isBlankStr newVar || oldVar == newVar ||
          g.params.contains oldVar || (gameAllVars g).contains newVar ||
-         !isLocallyBoundInStmts oldVar g.stmts then
+         (!isLocallyBoundInStmts oldVar g.stmts ||
+          (g.privateState.contains oldVar && stmtsHasOracleCall g.stmts)) then
         none
       else
         some { g with
@@ -1004,12 +1013,15 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
               let tailWrites := stmtsWrites tail
               let fwdFree := (exprFreeVars fwdExpr).filter (· != paramVar)
               let invFree := (exprFreeVars invExpr).filter (· != paramVar)
+              let tailHasOracle := stmtsHasOracleCall tail
               if !exprPreservesDomain pref dom paramVar fwdExpr ||
                  tailWrites.contains var ||
-                 (g.privateState.contains var && stmtsHasOracleCall tail) ||
+                 (g.privateState.contains var && tailHasOracle) ||
                  advReadsVarInStmts var tail ||
-                 fwdFree.any (fun u => u == var || tailWrites.contains u) ||
-                 invFree.any (fun u => u == var || tailWrites.contains u) then
+                 fwdFree.any (fun u => u == var || tailWrites.contains u ||
+                   (g.privateState.contains u && tailHasOracle)) ||
+                 invFree.any (fun u => u == var || tailWrites.contains u ||
+                   (g.privateState.contains u && tailHasOracle)) then
                 none
               else
                 let comp1 := substVarInExpr paramVar invExpr fwdExpr
@@ -1050,7 +1062,11 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
       | some (.loop _ boundVal idxVar body) =>
           let tail := g.stmts.drop (stmtIdx + 1)
           if !isBlankStr idxVar && decide (0 < boundVal) && decide (boundVal ≤ 16) &&
-             !(stmtsReads tail).contains idxVar && !(stmtsWrites body).contains idxVar then
+             !(stmtsReads tail).contains idxVar &&
+             (!(stmtsWrites body).contains idxVar &&
+              !(g.privateState.contains idxVar &&
+                (stmtsHasOracleCall body || stmtsHasOracleCall tail)) &&
+              !advReadsVarInStmts idxVar body) then
             let unrolled := (List.range boundVal).flatMap (fun i =>
               substVarInStmts idxVar (.const (.nat i)) body)
             some { g with stmts := g.stmts.take stmtIdx ++ unrolled ++ tail }

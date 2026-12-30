@@ -149,9 +149,35 @@ pub enum PrhlStep {
     },
 }
 
-/// Iteratively validate resource limits (nesting depth, total statements, sampling domains,
-/// and all embedded `CryptoExpr` limits) on a `GameIr`.
+/// Iteratively validate resource limits (nesting depth, total statements, non-blank/distinct
+/// `params` and `private_state`, sampling domains, and all embedded `CryptoExpr` limits) on a
+/// `GameIr`, mirroring `GameIr.isValid` 1-to-1 (`RT2-2-2`).
 pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), String> {
+    let mut seen_params = BTreeSet::new();
+    for p in &g.params {
+        if p.trim().is_empty() {
+            return Err(format!("game `{}` has empty param identifier", g.name));
+        }
+        if !seen_params.insert(p.as_str()) {
+            return Err(format!("game `{}` has duplicate param `{p}`", g.name));
+        }
+    }
+    let mut seen_priv = BTreeSet::new();
+    for pv in &g.private_state {
+        if pv.trim().is_empty() {
+            return Err(format!(
+                "game `{}` has empty private_state identifier",
+                g.name
+            ));
+        }
+        if !seen_priv.insert(pv.as_str()) {
+            return Err(format!(
+                "game `{}` has duplicate private_state `{pv}`",
+                g.name
+            ));
+        }
+    }
+
     let mut stack: Vec<(&[GameStmt], usize)> = vec![(&g.stmts, 1)];
     let mut total_stmts: usize = 0;
 
@@ -1078,6 +1104,16 @@ pub fn inline_oracle_at(
         ));
     }
 
+    let mut seen_callee_priv = BTreeSet::new();
+    for priv_v in &callee.private_state {
+        if !seen_callee_priv.insert(priv_v.as_str()) {
+            return Err(format!(
+                "callee `{}` has duplicate private_state `{}`",
+                callee.name, priv_v
+            ));
+        }
+    }
+
     let mut ctx_vars: BTreeSet<String> = ctx_private.iter().cloned().collect();
     collect_stmts_all_vars(stmts, &mut ctx_vars);
     for priv_v in &callee.private_state {
@@ -1232,6 +1268,25 @@ pub fn inline_all_oracle_calls(
         return Err("oracle_name must be non-empty".to_string());
     }
 
+    let mut seen_ctx_priv = BTreeSet::new();
+    for pv in &ctx.private_state {
+        if !seen_ctx_priv.insert(pv.as_str()) {
+            return Err(format!(
+                "reduction context `{}` has duplicate private_state `{pv}`",
+                ctx.name
+            ));
+        }
+    }
+    let mut seen_callee_priv = BTreeSet::new();
+    for pv in &callee.private_state {
+        if !seen_callee_priv.insert(pv.as_str()) {
+            return Err(format!(
+                "callee `{}` has duplicate private_state `{pv}`",
+                callee.name
+            ));
+        }
+    }
+
     let ctx_vars = game_all_vars(ctx);
     for priv_v in &callee.private_state {
         if ctx_vars.contains(priv_v.as_str()) {
@@ -1266,11 +1321,7 @@ pub fn inline_all_oracle_calls(
     }
 
     let mut private_state = ctx.private_state.clone();
-    for pv in &callee.private_state {
-        if !private_state.contains(pv) {
-            private_state.push(pv.clone());
-        }
-    }
+    private_state.extend(callee.private_state.iter().cloned());
 
     Ok(GameIr {
         name: ctx.name.clone(),
@@ -1420,6 +1471,13 @@ pub fn apply_prhl_step(
                     g.name
                 ));
             }
+            // RT2-2-1: Cannot rename a `private_state` variable shared with an `OracleCall`.
+            if g.private_state.iter().any(|p| p == old_var) && stmts_has_oracle_call(&g.stmts) {
+                return Err(format!(
+                    "AlphaRename rejected: private_state variable `{old_var}` is shared with OracleCall in game `{}`",
+                    g.name
+                ));
+            }
             if game_all_vars(g).contains(new_var.as_str()) {
                 return Err(format!(
                     "AlphaRename target `{new_var}` already occurs in game `{}` (variable capture)",
@@ -1562,7 +1620,8 @@ pub fn apply_prhl_step(
                     "BijectiveSample variable `{var}` is overwritten after stmt_idx {stmt_idx}"
                 ));
             }
-            if g.private_state.iter().any(|p| p == var) && stmts_has_oracle_call(rest) {
+            let rest_has_oracle = stmts_has_oracle_call(rest);
+            if g.private_state.iter().any(|p| p == var) && rest_has_oracle {
                 return Err(format!(
                     "BijectiveSample rejected: private_state variable `{var}` is observable via OracleCall after stmt_idx {stmt_idx}"
                 ));
@@ -1587,6 +1646,12 @@ pub fn apply_prhl_step(
                 if rest_writes.contains(fv.as_str()) {
                     return Err(format!(
                         "BijectiveSample parameter `{fv}` is mutated after stmt_idx {stmt_idx}"
+                    ));
+                }
+                // RT2-2-1: An `OracleCall` in `rest` may mutate any `fv ∈ g.private_state`.
+                if g.private_state.iter().any(|p| p == fv) && rest_has_oracle {
+                    return Err(format!(
+                        "BijectiveSample rejected: private_state parameter `{fv}` may be mutated via OracleCall after stmt_idx {stmt_idx}"
                     ));
                 }
             }
@@ -1727,11 +1792,7 @@ pub fn apply_prhl_step(
             }
             let new_stmts = inline_oracle_at(&g.stmts, *stmt_idx, callee, &caller_protected)?;
             let mut private_state = g.private_state.clone();
-            for pv in &callee.private_state {
-                if !private_state.contains(pv) {
-                    private_state.push(pv.clone());
-                }
-            }
+            private_state.extend(callee.private_state.iter().cloned());
             GameIr {
                 name: g.name.clone(),
                 params: g.params.clone(),
@@ -1769,16 +1830,26 @@ pub fn apply_prhl_step(
             if idx_var.trim().is_empty() {
                 return Err("LoopUnroll requires non-empty idx_var".to_string());
             }
-            // R4-PRV-04 / R2-LEAN-05: Reject unrolling if the loop body writes `idx_var`
-            // (including inside `If` branches or `SetFlag`) or if `idx_var` is read after the loop.
+            // R4-PRV-04 / R2-LEAN-05 / RT2-2-1: Reject unrolling if the loop body writes `idx_var`
+            // (including inside `If` branches or `SetFlag`), if `idx_var` is read after the loop,
+            // or if `idx_var` is observable via `OracleCall` (as `private_state`) or `AdvCall`.
+            let tail = &g.stmts[*stmt_idx + 1..];
             if stmts_writes(body).contains(idx_var.as_str()) {
                 return Err(format!(
                     "LoopUnroll rejected: loop body mutates index variable `{idx_var}`"
                 ));
             }
-            if stmts_reads(&g.stmts[*stmt_idx + 1..]).contains(idx_var.as_str()) {
+            if stmts_reads(tail).contains(idx_var.as_str()) {
                 return Err(format!(
                     "LoopUnroll rejected: loop index `{idx_var}` is read after the loop"
+                ));
+            }
+            if (g.private_state.iter().any(|p| p == idx_var)
+                && (stmts_has_oracle_call(body) || stmts_has_oracle_call(tail)))
+                || adv_reads_var_in_stmts(body, idx_var)
+            {
+                return Err(format!(
+                    "LoopUnroll rejected: loop index `{idx_var}` is observable via OracleCall/AdvCall"
                 ));
             }
 

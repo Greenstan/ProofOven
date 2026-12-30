@@ -263,7 +263,7 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             Distributional,
             "(itree_reject U ?pred)",
             "(uniform_filt ?pred)",
-            "none",
+            "pure(?rs) && is_indep_reject_param(?k)",
         ),
 
         // ── Stratum 3: Guarded Oracle / ROM (5 rules) ─────────────────────────────
@@ -395,14 +395,14 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             PackageHop,
             "(aead_dec ?k ?n ?ad2 (aead_enc ?k ?n ?ad1 ?m))",
             "bot",
-            "is_sym(?ad1) && is_sym(?ad2) && ?ad1 != ?ad2",
+            "is_sym(?ad1) && is_sym(?ad2) && ?ad1 != ?ad2 && pure(?k) && pure(?n) && pure(?m)",
         ),
         meta(
             "rw_kem_implicit_reject_uniform",
             PackageHop,
             "(sample ?s ?d (kem_implicit_reject ?s ?ct))",
             "(sample ?s ?d ?s)",
-            "is_sym(?s) && !free_in(?s, ?ct) && count(?s, body) == 1 && typed_uniform(?d, BitVec)",
+            "is_sym(?s) && !free_in(?s, ?ct) && pure(?ct) && count(?s, body) == 1 && typed_uniform(?d, BitVec)",
         ),
         meta(
             "rw_fo_derand_enc_equiv",
@@ -670,11 +670,13 @@ impl Condition<CryptoLang, CryptoAnalysis> for NttPolyGuard {
 
 /// Guard for `rw_aead_aad_mismatch_reject`: requires `?ad1` and `?ad2` to be provably distinct
 /// concrete constant values (numeric constants or literal string/bytes tags), NEVER unconstrained
-/// free variables that could alias at runtime (`R3-PRV-05`).
+/// free variables that could alias at runtime (`R3-PRV-05`), and requires dropped arguments
+/// (`pure_vars`) to be pure (`RT2-2-3`).
 #[derive(Debug, Clone)]
 struct DistinctConstTagsGuard {
     t1: Var,
     t2: Var,
+    pure_vars: Vec<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for DistinctConstTagsGuard {
@@ -684,6 +686,11 @@ impl Condition<CryptoLang, CryptoAnalysis> for DistinctConstTagsGuard {
         _eclass: egg::Id,
         subst: &Subst,
     ) -> bool {
+        for &pv in &self.pure_vars {
+            if !egraph.analysis.facts.is_pure_eclass(egraph, subst[pv]) {
+                return false;
+            }
+        }
         let id1 = subst[self.t1];
         let id2 = subst[self.t2];
         if id1 == id2 {
@@ -700,6 +707,25 @@ impl Condition<CryptoLang, CryptoAnalysis> for DistinctConstTagsGuard {
                 && s1 != s2;
         }
         false
+    }
+}
+
+/// Guard requiring all specified metavariables to be pure (`RT2-2-3`).
+#[derive(Debug, Clone)]
+struct PureVarsGuard {
+    vars: Vec<Var>,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for PureVarsGuard {
+    fn check(
+        &self,
+        egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        _eclass: egg::Id,
+        subst: &Subst,
+    ) -> bool {
+        self.vars
+            .iter()
+            .all(|&v| egraph.analysis.facts.is_pure_eclass(egraph, subst[v]))
     }
 }
 
@@ -1984,10 +2010,13 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(par ?q ?p)",
                 SortGuard::uniform(Sort::Pkg, &["?p", "?q"]),
             ),
-            mk_rw(
+            mk_cond_rw(
                 "rw_aead_enc_dec_roundtrip",
                 "(aead_dec ?k ?n ?ad (aead_enc ?k ?n ?ad ?m))",
                 "?m",
+                PureVarsGuard {
+                    vars: vec![var("?k"), var("?n"), var("?ad")],
+                },
             ),
             mk_cond_rw(
                 "rw_kem_encaps_decaps_roundtrip",
@@ -2027,6 +2056,7 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 DistinctConstTagsGuard {
                     t1: var("?ad1"),
                     t2: var("?ad2"),
+                    pure_vars: vec![var("?k"), var("?n"), var("?m")],
                 },
             ),
             mk_cond_rw(

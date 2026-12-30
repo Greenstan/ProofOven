@@ -881,6 +881,7 @@ inductive RuleSideCond where
   | unitConstMeta (metaVar : String)
   | isFreshFrame (metaVar : String)
   | isUnusedFrame (metaVar : String)
+  | isIndepRejectParam (metaVar : String)
   | distinctVarMeta (metaA metaB : String)
   | varMetaNotFreeIn (varMeta targetMeta : String)
   | keyPairMeta (pkMeta skMeta : String)
@@ -917,6 +918,10 @@ def evalSideCond (σ : Subst) : RuleSideCond → Bool
   | .isUnusedFrame metaVar =>
       match resolveMeta σ metaVar with
       | .app "unused_frame" _ => true
+      | _ => false
+  | .isIndepRejectParam metaVar =>
+      match resolveMeta σ metaVar with
+      | .app "indep_reject_param" [arg] => !hasSample arg
       | _ => false
   | .distinctVarMeta metaA metaB =>
       match resolveMeta σ metaA, resolveMeta σ metaB with
@@ -1416,10 +1421,11 @@ def rules_s34 : List RewriteRule := [
   ⟨"rw_pkg_seq_id_right", .binOp .pkgSeq (v "P") cid, v "P", .none⟩,
   ⟨"rw_aead_aad_mismatch_reject",
     .app "aead_dec" [v "k", v "n", v "ad2", .app "aead_enc" [v "k", v "n", v "ad1", v "m"]],
-    cbot, .both (.distinctConstMeta "ad1" "ad2") (p2 "k" "n")⟩,
+    cbot, .both (.distinctConstMeta "ad1" "ad2") (.both (p2 "k" "n") (p1 "m"))⟩,
   ⟨"rw_kem_implicit_reject_uniform",
     .sample "s" "BitVec" (.app "kem_reject" [v "s", v "ct"]),
-    .sample "s" "BitVec" (v "s"), .both (.isBoundVar "s") (.notFreeIn "s" "ct")⟩,
+    .sample "s" "BitVec" (v "s"),
+    .both (.isBoundVar "s") (.both (.notFreeIn "s" "ct") (p1 "ct"))⟩,
   ⟨"rw_fo_derand_enc_equiv",
     .app "pke_enc" [v "pk", v "m", .binOp .roQuery (v "tag") (v "m")],
     .app "fo_derand_enc" [v "pk", v "tag", v "m"], p2 "pk" "m"⟩,
@@ -1478,11 +1484,11 @@ def rules_p6_rest : List RewriteRule := [
     .app "tbl_upd" [.app "tbl_upd" [v "t", v "k2", v "v2"], v "k1", v "v1"],
     .distinctConstMeta "k1" "k2"⟩,
   ⟨"rw_frame_indep_drop_unused", .unOp .projFst (.binOp .frameSep (v "m") (v "s")), v "m",
-    .isUnusedFrame "s"⟩,
+    .both (.isUnusedFrame "s") (p1 "s")⟩,
   ⟨"rw_presample_ro_commit", .binOp .presampleCommit (v "t") (v "k"),
                              .app "lazy_ro_draw" [v "t", v "k"], .none⟩,
   ⟨"rw_presample_tape_advance", .app "tape_advance" [.app "tape_push" [v "k", v "val", v "t"]],
-                                v "t", .none⟩,
+                                v "t", p2 "k" "val"⟩,
   ⟨"rw_presample_reprogram_disjoint",
     .app "tape_lookup" [.binOp .presampleReprogram (v "t") (v "kv"), v "k"],
     .app "tape_lookup" [v "t", v "k"],
@@ -1490,10 +1496,12 @@ def rules_p6_rest : List RewriteRule := [
   ⟨"rw_itree_reject_unroll", .binOp .rejectUnroll (v "rs") (v "k"),
                              .app "reject_step" [v "rs", v "k"], .none⟩,
   ⟨"rw_itree_reject_uniform", .app "reject_cond_dist" [v "rs", v "k"],
-                              .app "uniform_accepted" [v "rs"], p2 "rs" "k"⟩,
+                              .app "uniform_accepted" [v "rs"],
+                              .both (p1 "rs") (.isIndepRejectParam "k")⟩,
   ⟨"rw_game_alpha_rename", .letBind "x" (v "r") (v "b"), .letBind "y" (v "r") (v "b"),
     .both (.notFreeIn "x" "b") (.notFreeIn "y" "b")⟩,
-  ⟨"rw_game_dead_assign_elim", .letBind "x" (v "r") (v "b"), v "b", .notFreeIn "x" "b"⟩,
+  ⟨"rw_game_dead_assign_elim", .letBind "x" (v "r") (v "b"), v "b",
+    .both (.notFreeIn "x" "b") (p1 "r")⟩,
 
   -- Phase 6: H-Coeff / Indiff / AGM / GGM (10)
   ⟨"rw_hcoeff_good_bad_split", .binOp .hcoeffSplit (v "E") (v "bad"),
@@ -3183,14 +3191,14 @@ private theorem boolDist_valid_p6_rest : ∀ r ∈ rules_p6_rest, GuardedRuleVal
         evalBoolDist_update_unused ρ "y" (fun _ => false) _ hsc.2,
         evalBoolDist_update_unused ρ "y" (fun _ => true) _ hsc.2]
     exact BoolDist.equiv_refl _
-  · simp only [evalSideCond, Bool.not_eq_true'] at hsc
+  · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
     change BoolDist.equiv
       (BoolDist.mix (evalBoolDist ρ (resolveMeta σ "r") p)
         (evalBoolDist (updateEnv ρ "x" (fun _ => false)) (resolveMeta σ "b") p)
         (evalBoolDist (updateEnv ρ "x" (fun _ => true)) (resolveMeta σ "b") p))
       (evalBoolDist ρ (resolveMeta σ "b") p)
-    rw [evalBoolDist_update_unused ρ "x" (fun _ => false) _ hsc,
-        evalBoolDist_update_unused ρ "x" (fun _ => true) _ hsc]
+    rw [evalBoolDist_update_unused ρ "x" (fun _ => false) _ hsc.1,
+        evalBoolDist_update_unused ρ "x" (fun _ => true) _ hsc.1]
     exact BoolDist.mix_const _ _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _

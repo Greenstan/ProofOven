@@ -1166,3 +1166,293 @@ fn g13_symmetric_reversed_crypto_expr_equiv_hop() {
     let parsed: ProofCertificateV1 = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, cert_fwd);
 }
+
+// ============================================================================
+// G-W1 Round 2 Regression Tests (`RT2-2-1`, `RT2-2-2`, `RT2-2-3`)
+// ============================================================================
+
+#[test]
+fn rt2_2_1_private_state_oracle_aliasing_rejected_across_prhl_steps() {
+    use proofoven_certcheck::{CryptoBinOp, CryptoExprStep, ExprPath, RewriteDir};
+
+    let lim = CheckLimits::default();
+
+    // 1. Exact `RT2-2-1` exploit: BijectiveSample with `fwd_expr = u ^ s` where `s ∈ private_state`
+    // and `rest` contains an `OracleCall` (`O_Copy(k)`) that can mutate `s`!
+    let xor_ks = CryptoExpr::BinOp(CryptoBinOp::Xor, Box::new(v("k")), Box::new(v("s")));
+    let xor_us = CryptoExpr::BinOp(CryptoBinOp::Xor, Box::new(v("u")), Box::new(v("s")));
+    let g_zero_const = GameIr {
+        name: "G_ZeroConst".into(),
+        params: vec![],
+        private_state: vec!["s".into()],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "s".into(),
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+            GameStmt::Sample {
+                var: "k".into(),
+                domain: Domain::Bits { n: 8 },
+            },
+            GameStmt::OracleCall {
+                dst: "d".into(),
+                oracle_name: "O_Copy".into(),
+                args: vec![v("k")],
+            },
+            GameStmt::Return { expr: xor_ks },
+        ],
+    };
+    let cancel_step = CryptoExprStep {
+        rule_id: "rw_xor_cancel_right".into(),
+        dir: RewriteDir::Forward,
+        path: ExprPath::Here,
+    };
+    let bij_step = PrhlStep::BijectiveSample {
+        stmt_idx: 1,
+        var: "k".into(),
+        param_var: "u".into(),
+        fwd_expr: xor_us.clone(),
+        inv_expr: xor_us,
+        fwd_inv_steps: vec![cancel_step.clone()],
+        inv_fwd_steps: vec![cancel_step],
+    };
+    assert!(
+        apply_prhl_step(&g_zero_const, &bij_step, &lim).is_err(),
+        "RT2-2-1: BijectiveSample MUST reject private_state parameter `s` when OracleCall occurs in tail"
+    );
+
+    // Control: when `s` is NOT in `private_state`, the same BijectiveSample succeeds.
+    let mut g_non_priv = g_zero_const.clone();
+    g_non_priv.private_state.clear();
+    assert!(
+        apply_prhl_step(&g_non_priv, &bij_step, &lim).is_ok(),
+        "RT2-2-1 control: BijectiveSample with non-private parameter `s` should succeed"
+    );
+
+    // 2. AlphaRename of a `private_state` variable when an `OracleCall` is present MUST fail.
+    assert!(
+        apply_prhl_step(
+            &g_zero_const,
+            &PrhlStep::AlphaRename {
+                old_var: "s".into(),
+                new_var: "s_fresh".into(),
+            },
+            &lim
+        )
+        .is_err(),
+        "RT2-2-1: AlphaRename MUST reject renaming private_state `s` when OracleCall is present"
+    );
+
+    // 3. LoopUnroll with `idx_var ∈ private_state` and an `OracleCall` inside body MUST fail.
+    let g_loop_oracle = GameIr {
+        name: "G_LoopOracle".into(),
+        params: vec![],
+        private_state: vec!["i".into()],
+        stmts: vec![
+            GameStmt::Loop {
+                bound_expr: "2".into(),
+                bound_val: 2,
+                idx_var: "i".into(),
+                body: vec![GameStmt::OracleCall {
+                    dst: "d".into(),
+                    oracle_name: "O_ReadIdx".into(),
+                    args: vec![],
+                }],
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+        ],
+    };
+    assert!(
+        apply_prhl_step(&g_loop_oracle, &PrhlStep::LoopUnroll { stmt_idx: 0 }, &lim).is_err(),
+        "RT2-2-1: LoopUnroll MUST reject private_state idx_var with OracleCall in loop body"
+    );
+
+    // 4. DeadAssignElim on `private_state` before OracleCall MUST fail (regression check).
+    assert!(
+        apply_prhl_step(&g_zero_const, &PrhlStep::DeadAssignElim { stmt_idx: 0 }, &lim).is_err(),
+        "RT2-2-1: DeadAssignElim MUST reject eliminating write to private_state `s` before OracleCall"
+    );
+
+    // 5. SwapIndependent involving an OracleCall MUST fail (regression check).
+    assert!(
+        apply_prhl_step(&g_zero_const, &PrhlStep::SwapIndependent { stmt_idx: 1 }, &lim).is_err(),
+        "RT2-2-1: SwapIndependent MUST reject swapping Sample with OracleCall"
+    );
+}
+
+#[test]
+fn rt2_2_2_duplicate_params_and_private_state_rejected_identically() {
+    let lim = CheckLimits::default();
+
+    // 1. Duplicate `private_state: ["s", "s"]` rejected in `validate_game_limits` & `InlineCall`
+    let o_dup_priv = GameIr {
+        name: "O_DupPriv".into(),
+        params: vec![],
+        private_state: vec!["s".into(), "s".into()],
+        stmts: vec![GameStmt::Return { expr: v("s") }],
+    };
+    assert!(
+        proofoven_certcheck::validate_game_limits(&o_dup_priv, &lim).is_err(),
+        "RT2-2-2: validate_game_limits MUST reject duplicate private_state"
+    );
+
+    let g_caller = GameIr {
+        name: "G_Caller".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::OracleCall {
+                dst: "y".into(),
+                oracle_name: "O_DupPriv".into(),
+                args: vec![],
+            },
+            GameStmt::Return { expr: v("y") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(
+            &g_caller,
+            &PrhlStep::InlineCall {
+                stmt_idx: 0,
+                callee: o_dup_priv.clone(),
+            },
+            &lim
+        )
+        .is_err(),
+        "RT2-2-2: InlineCall MUST reject callee with duplicate private_state"
+    );
+    assert!(
+        proofoven_certcheck::inline_all_oracle_calls(&g_caller, "O_DupPriv", &o_dup_priv).is_err(),
+        "RT2-2-2: inline_all_oracle_calls MUST reject callee with duplicate private_state"
+    );
+
+    // 2. Duplicate `params: ["x", "x"]` rejected in `validate_game_limits`
+    let g_dup_param = GameIr {
+        name: "G_DupParam".into(),
+        params: vec!["x".into(), "x".into()],
+        private_state: vec![],
+        stmts: vec![GameStmt::Return { expr: v("x") }],
+    };
+    assert!(
+        proofoven_certcheck::validate_game_limits(&g_dup_param, &lim).is_err(),
+        "RT2-2-2: validate_game_limits MUST reject duplicate params"
+    );
+
+    // 3. Control: clean `private_state: ["s"]` succeeds identically with `["s"]` merge.
+    let o_clean = GameIr {
+        name: "O_Clean".into(),
+        params: vec![],
+        private_state: vec!["s".into()],
+        stmts: vec![GameStmt::Return { expr: v("s") }],
+    };
+    let g_caller_clean = GameIr {
+        name: "G_CallerClean".into(),
+        params: vec![],
+        private_state: vec!["c".into()],
+        stmts: vec![
+            GameStmt::OracleCall {
+                dst: "y".into(),
+                oracle_name: "O_Clean".into(),
+                args: vec![],
+            },
+            GameStmt::Return { expr: v("y") },
+        ],
+    };
+    let merged = apply_prhl_step(
+        &g_caller_clean,
+        &PrhlStep::InlineCall {
+            stmt_idx: 0,
+            callee: o_clean,
+        },
+        &lim,
+    )
+    .expect("clean InlineCall should succeed");
+    assert_eq!(merged.private_state, vec!["c".to_string(), "s".to_string()]);
+}
+
+#[test]
+fn rt2_2_3_forward_itree_reject_uniform_requires_indep_reject_param() {
+    use proofoven_certcheck::{lookup_rule_ref, RewriteDir};
+
+    let rw_itree = lookup_rule_ref("rw_itree_reject_uniform").unwrap();
+
+    // 1. Exact `RT2-2-3` exploit: raw `Var("secret_key")` MUST be rejected forward!
+    let secret_erasure = CryptoExpr::App(
+        "reject_cond_dist".into(),
+        vec![v("rs0"), v("secret_key")],
+    );
+    assert_eq!(
+        apply_rule_root(rw_itree, RewriteDir::Forward, &secret_erasure),
+        None,
+        "RT2-2-3: forward rw_itree_reject_uniform MUST reject raw Var(\"secret_key\")"
+    );
+
+    // 2. Impure `indep_reject_param(Sample(...))` MUST be rejected!
+    let sampled = CryptoExpr::Sample("s".into(), "BitVec".into(), Box::new(v("s")));
+    let impure_wrapped = CryptoExpr::App(
+        "reject_cond_dist".into(),
+        vec![
+            v("rs0"),
+            CryptoExpr::App("indep_reject_param".into(), vec![sampled.clone()]),
+        ],
+    );
+    assert_eq!(
+        apply_rule_root(rw_itree, RewriteDir::Forward, &impure_wrapped),
+        None,
+        "RT2-2-3: forward rw_itree_reject_uniform MUST reject impure indep_reject_param"
+    );
+
+    // 3. Valid `indep_reject_param(bound)` with pure `rs0` MUST be accepted!
+    let valid_reject = CryptoExpr::App(
+        "reject_cond_dist".into(),
+        vec![
+            v("rs0"),
+            CryptoExpr::App("indep_reject_param".into(), vec![v("bound")]),
+        ],
+    );
+    assert_eq!(
+        apply_rule_root(rw_itree, RewriteDir::Forward, &valid_reject),
+        Some(CryptoExpr::App("uniform_accepted".into(), vec![v("rs0")])),
+        "RT2-2-3: forward rw_itree_reject_uniform MUST accept pure indep_reject_param"
+    );
+
+    // 4. Audit checks: `rw_aead_aad_mismatch_reject` rejects impure `m`, and
+    // `rw_kem_implicit_reject_uniform` rejects impure `ct`.
+    let rw_aead = lookup_rule_ref("rw_aead_aad_mismatch_reject").unwrap();
+    let impure_aead = CryptoExpr::App(
+        "aead_dec".into(),
+        vec![
+            v("k"),
+            v("n"),
+            CryptoExpr::Const(CryptoConst::Sym("ad2".into())),
+            CryptoExpr::App(
+                "aead_enc".into(),
+                vec![
+                    v("k"),
+                    v("n"),
+                    CryptoExpr::Const(CryptoConst::Sym("ad1".into())),
+                    sampled.clone(),
+                ],
+            ),
+        ],
+    );
+    assert_eq!(
+        apply_rule_root(rw_aead, RewriteDir::Forward, &impure_aead),
+        None,
+        "RT2-2-3 audit: rw_aead_aad_mismatch_reject MUST reject impure m"
+    );
+
+    let rw_kem = lookup_rule_ref("rw_kem_implicit_reject_uniform").unwrap();
+    let impure_kem = CryptoExpr::Sample(
+        "s".into(),
+        "BitVec".into(),
+        Box::new(CryptoExpr::App("kem_reject".into(), vec![v("s"), sampled])),
+    );
+    assert_eq!(
+        apply_rule_root(rw_kem, RewriteDir::Forward, &impure_kem),
+        None,
+        "RT2-2-3 audit: rw_kem_implicit_reject_uniform MUST reject impure ct"
+    );
+}

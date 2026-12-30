@@ -322,6 +322,15 @@ fn instantiate_guarded_rule_pair(rule: &proofoven_certcheck::RewriteRule) -> (Cr
                 CryptoExpr::App("unused_frame".into(), vec![CryptoExpr::Var("uf1".into())]),
             );
         }
+        "rw_itree_reject_uniform" => {
+            subst.insert(
+                "k".to_string(),
+                CryptoExpr::App(
+                    "indep_reject_param".into(),
+                    vec![CryptoExpr::Var("bound_k".into())],
+                ),
+            );
+        }
         _ => return (rule.lhs.clone(), rule.rhs.clone()),
     }
     (

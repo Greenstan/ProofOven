@@ -668,6 +668,14 @@ fn check_binder_freshness(
     let is_unused_frame = |m: &str| -> bool {
         matches!(resolve(m), CryptoExpr::App(f, _) if f == "unused_frame")
     };
+    let is_indep_reject_param = |m: &str| -> bool {
+        match resolve(m) {
+            CryptoExpr::App(f, args) if f == "indep_reject_param" && args.len() == 1 => {
+                !has_sample(&args[0])
+            }
+            _ => false,
+        }
+    };
     let distinct_var_meta = |a: &str, b: &str| -> bool {
         match (resolve(a), resolve(b)) {
             (CryptoExpr::Var(va), CryptoExpr::Var(vb)) => va != vb,
@@ -746,19 +754,20 @@ fn check_binder_freshness(
         "rw_gexp_blind" => not_free("r", "g") && not_free("r", "x"),
         "rw_dead_sample_elim" | "rw_dead_sample_elim_zq" => not_free("k", "body"),
         "rw_sample_unused_elim" => not_free("x", "body"),
-        "rw_kem_implicit_reject_uniform" => not_free("s", "ct"),
+        "rw_kem_implicit_reject_uniform" => not_free("s", "ct") && pure_meta("ct"),
         "rw_hcoeff_cbc_iv_xor" => not_free("iv", "k") && not_free("iv", "m"),
-        "rw_game_dead_assign_elim" => not_free("x", "b"),
+        "rw_game_dead_assign_elim" => not_free("x", "b") && pure_meta("r"),
         "rw_game_alpha_rename" => not_free("x", "b") && not_free("y", "b"),
         // Distinct-constant & frame-state guarded rules
         "rw_aead_aad_mismatch_reject" => {
-            distinct_const("ad1", "ad2") && pure_meta("k") && pure_meta("n")
+            distinct_const("ad1", "ad2") && pure_meta("k") && pure_meta("n") && pure_meta("m")
         }
         "rw_frame_disjoint_table_swap" => distinct_const("k1", "k2"),
         "rw_presample_reprogram_disjoint" => distinct_const("kv", "k"),
+        "rw_presample_tape_advance" => pure_meta("k") && pure_meta("val"),
         "rw_frame_fresh_comm" => is_fresh_frame("s1") && is_fresh_frame("s2"),
-        "rw_frame_indep_drop_unused" => is_unused_frame("s"),
-        "rw_itree_reject_uniform" => pure_meta("rs") && pure_meta("k"),
+        "rw_frame_indep_drop_unused" => is_unused_frame("s") && pure_meta("s"),
+        "rw_itree_reject_uniform" => pure_meta("rs") && is_indep_reject_param("k"),
         "rw_agm_linear_rep_expand" => pure_meta("srs"),
         // KI-02 Part 3 / W1-P2-08: rw_effect_sample_swap
         "rw_effect_sample_swap" => {

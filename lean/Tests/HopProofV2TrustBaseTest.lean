@@ -325,4 +325,108 @@ theorem g13_reversed_crypto_expr_equiv_accepted :
     (HopEvidence.cryptoExprEquiv lhs rhs [step] true).isValidFor zeroBound = true := by
   decide
 
+-- RT2-2-1: BijectiveSample parameter `s ∈ privateState` with OracleCall in tail MUST be rejected,
+-- as must AlphaRename of `privateState` with OracleCall and LoopUnroll of `privateState` idxVar.
+def gRt221ZeroConst : GameIr := {
+  name := "G_ZeroConst"
+  params := []
+  privateState := ["s"]
+  stmts := [
+    .assign "s" (.const .zero),
+    .sample "k" (.bits 8),
+    .oracleCall "d" "O_Copy" [.var "k"],
+    .ret (.binOp .xor (.var "k") (.var "s"))
+  ]
+}
+
+def rt221CancelStep : CryptoExpr.CryptoExprStep := {
+  ruleId := "rw_xor_cancel_right"
+  dir := .forward
+  path := []
+  before := .binOp .xor (.binOp .xor (.var "u") (.var "s")) (.var "s")
+  after := .var "u"
+}
+
+theorem rt2_2_1_bijective_sample_private_param_oracle_rejected :
+    let xorUs := CryptoExpr.binOp .xor (.var "u") (.var "s")
+    GameIr.applyPrhlStep gRt221ZeroConst
+      (.bijectiveSample 1 "k" "u" xorUs xorUs [rt221CancelStep] [rt221CancelStep]) = none := by
+  decide
+
+theorem rt2_2_1_alpha_rename_private_with_oracle_rejected :
+    GameIr.applyPrhlStep gRt221ZeroConst (.alphaRename "s" "s_fresh") = none := by
+  decide
+
+def gRt221LoopOracle : GameIr := {
+  name := "G_LoopOracle"
+  params := []
+  privateState := ["i"]
+  stmts := [
+    .loop "2" 2 "i" [.oracleCall "d" "O_ReadIdx" []],
+    .ret (.const .zero)
+  ]
+}
+
+theorem rt2_2_1_loop_unroll_private_idx_oracle_rejected :
+    GameIr.applyPrhlStep gRt221LoopOracle (.loopUnroll 0) = none := by
+  decide
+
+-- RT2-2-2: Duplicate `privateState` and `params` rejected in `GameIr.isValid`, `inlineOracleAt`,
+-- and `inlineAllOracleCalls` (exact 1-to-1 Rust ↔ Lean parity).
+def oDupPriv : GameIr := {
+  name := "O_DupPriv"
+  params := []
+  privateState := ["s", "s"]
+  stmts := [.ret (.var "s")]
+}
+
+def gDupParams : GameIr := {
+  name := "G_DupParams"
+  params := ["x", "x"]
+  privateState := []
+  stmts := [.ret (.var "x")]
+}
+
+def gRt222Caller : GameIr := {
+  name := "G_RT222Caller"
+  params := []
+  privateState := []
+  stmts := [.oracleCall "y" "O_DupPriv" [], .ret (.var "y")]
+}
+
+theorem rt2_2_2_dup_private_state_invalid :
+    oDupPriv.isValid = false ∧
+    gDupParams.isValid = false ∧
+    GameIr.applyPrhlStep gRt222Caller (.inlineCall 0 oDupPriv) = none ∧
+    GameIr.inlineAllOracleCalls gRt222Caller "O_DupPriv" oDupPriv = none := by
+  decide
+
+-- RT2-2-3: Forward `rw_itree_reject_uniform` rejects raw `Var "secret_key"` and impure
+-- `indep_reject_param`, and accepts pure `indep_reject_param(...)`.
+theorem rt2_2_3_itree_reject_uniform_rejects_raw_secret :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist" [.var "rs0", .var "secret_key"]))
+    = none := by
+  decide
+
+theorem rt2_2_3_itree_reject_uniform_rejects_impure_indep_param :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist"
+          [.var "rs0", .app "indep_reject_param" [.sample "s" "BitVec" (.var "s")]]))
+    = none := by
+  decide
+
+theorem rt2_2_3_itree_reject_uniform_accepts_indep_param :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist"
+          [.var "rs0", .app "indep_reject_param" [.var "bound"]]))
+    = some (.app "uniform_accepted" [.var "rs0"]) := by
+  decide
+
 end Tests.HopProofV2TrustBaseTest

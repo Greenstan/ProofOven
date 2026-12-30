@@ -1408,7 +1408,32 @@ fn check_rule_side_condition(
             };
             s1 != s2
         }
+        "rw_aead_enc_dec_roundtrip" => {
+            let pure_check = |id: Id| {
+                if let Some(f) = facts {
+                    f.is_pure_subtree(expr, id)
+                } else {
+                    RelationalFactStore::new().is_pure_subtree(expr, id)
+                }
+            };
+            ["?k", "?n", "?ad"]
+                .iter()
+                .all(|v| get_var_id(active_env, v).is_some_and(pure_check))
+        }
         "rw_aead_aad_mismatch_reject" => {
+            let pure_check = |id: Id| {
+                if let Some(f) = facts {
+                    f.is_pure_subtree(expr, id)
+                } else {
+                    RelationalFactStore::new().is_pure_subtree(expr, id)
+                }
+            };
+            if !["?k", "?n", "?m"]
+                .iter()
+                .all(|v| get_var_id(active_env, v).is_some_and(pure_check))
+            {
+                return false;
+            }
             let (Some(ad1_id), Some(ad2_id)) =
                 (get_var_id(active_env, "?ad1"), get_var_id(active_env, "?ad2"))
             else {
