@@ -266,6 +266,119 @@ struct BakeResponse {
     error: Option<String>,
 }
 
+/// Fold every `Severity::Error` diagnostic into an accumulated `OvenVerdict`, taking the
+/// worst (highest-severity) verdict impact. Any `Severity::Error` whose declared
+/// `verdict_impact` is non-failing (`Baked`/`Proofed`/`NoClaims`/`ParBaked`) is promoted
+/// fail-closed to `OvenVerdict::Raw` so an error diagnostic can NEVER yield a passing verdict.
+fn fold_error_diagnostics(base: OvenVerdict, diags: &[DiagnosticEnvelope]) -> (OvenVerdict, bool) {
+    let mut worst = base;
+    let mut has_error = false;
+    for d in diags {
+        if d.severity == Severity::Error {
+            has_error = true;
+            let impact = match d.verdict_impact {
+                OvenVerdict::Baked
+                | OvenVerdict::Proofed
+                | OvenVerdict::NoClaims
+                | OvenVerdict::ParBaked => OvenVerdict::Raw,
+                failing => failing,
+            };
+            if impact > worst {
+                worst = impact;
+            }
+        }
+    }
+    (worst, has_error)
+}
+
+/// Return true if `v` represents a failing bake outcome (`Raw`, `Burnt`, `BurntWeak`, `Underbaked`).
+fn is_failing_verdict(v: OvenVerdict) -> bool {
+    matches!(
+        v,
+        OvenVerdict::Raw
+            | OvenVerdict::Burnt
+            | OvenVerdict::BurntWeak
+            | OvenVerdict::Underbaked
+    )
+}
+
+/// Cap browser WASM verdicts: the browser build never runs the Lean 4 kernel, so it
+/// can never award `Baked`. Clean results without theorems/protocols report `NoClaims`,
+/// and clean results with claims report `Proofed`.
+fn cap_wasm_verdict(v: OvenVerdict, has_claims: bool) -> OvenVerdict {
+    match v {
+        OvenVerdict::Baked => {
+            if has_claims {
+                OvenVerdict::Proofed
+            } else {
+                OvenVerdict::NoClaims
+            }
+        }
+        other => other,
+    }
+}
+
+/// Outcome of the shared fail-closed Stage 1 (preheat/typecheck) + Stage 2 (L1 falsifier) gate
+/// used by all WASM `bake*` entrypoints (`S17-A-05`).
+struct WasmPreProverOutcome {
+    failed: bool,
+    verdict: OvenVerdict,
+    diagnostics: Vec<WasmDiag>,
+    stage2_report: Option<serde_json::Value>,
+}
+
+fn run_wasm_stage1_stage2_gate(
+    source: &str,
+    compiled: &proofoven_ir::CompileResult,
+) -> WasmPreProverOutcome {
+    let mut all_diags = env_diags_to_wasm(source, &compiled.diagnostics);
+    let (stage1_verdict, stage1_has_errors) =
+        fold_error_diagnostics(OvenVerdict::Baked, &compiled.diagnostics);
+
+    // If Stage 1 produced syntax/type/structural `Raw` errors, fail closed immediately
+    // before running Stage 2 on ill-typed IR.
+    if stage1_verdict == OvenVerdict::Raw {
+        return WasmPreProverOutcome {
+            failed: true,
+            verdict: stage1_verdict,
+            diagnostics: all_diags,
+            stage2_report: None,
+        };
+    }
+
+    // Stage 2: run L1 falsifier attacks (bounded classical, protocol, cipher, reduction probes).
+    let analysis = run_l1_falsifier(&compiled.ir);
+    all_diags.extend(env_diags_to_wasm(source, &analysis.diagnostics));
+
+    let (mut combined_verdict, stage2_has_errors) =
+        fold_error_diagnostics(stage1_verdict, &analysis.diagnostics);
+    if is_failing_verdict(analysis.verdict) && analysis.verdict > combined_verdict {
+        combined_verdict = analysis.verdict;
+    }
+    if analysis.witnesses.iter().any(|w| w.reexecuted_verified)
+        && OvenVerdict::Burnt > combined_verdict
+    {
+        combined_verdict = OvenVerdict::Burnt;
+    }
+
+    let failed = stage1_has_errors || stage2_has_errors || is_failing_verdict(combined_verdict);
+    let stage2_report = if failed {
+        Some(serde_json::json!({
+            "attack_witnesses": analysis.witnesses,
+            "horizon": analysis.horizon,
+        }))
+    } else {
+        None
+    };
+
+    WasmPreProverOutcome {
+        failed,
+        verdict: combined_verdict,
+        diagnostics: all_diags,
+        stage2_report,
+    }
+}
+
 #[wasm_bindgen]
 pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
     let ast = match parse(source) {
@@ -273,7 +386,7 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
         Err(errs) => {
             return to_json(&BakeResponse {
                 ok: false,
-                verdict: "RAW".to_string(),
+                verdict: "Raw".to_string(),
                 diagnostics: parse_errors_to_diags(source, &errs),
                 report: serde_json::Value::Null,
                 lean_code: None,
@@ -283,29 +396,41 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
     };
 
     let compiled = lower_and_check(ast);
+    let gate = run_wasm_stage1_stage2_gate(source, &compiled);
+    let mut all_diags = gate.diagnostics;
+    if gate.failed {
+        return to_json(&BakeResponse {
+            ok: false,
+            verdict: format!("{:?}", gate.verdict),
+            diagnostics: all_diags,
+            report: gate.stage2_report.unwrap_or(serde_json::Value::Null),
+            lean_code: None,
+            error: None,
+        });
+    }
+
     let mut cfg = ProverConfig::default();
     cfg.target_bits = if target_bits > 0.0 { target_bits } else { 128.0 };
     cfg.quantum = quantum;
 
     let report = prove_ir(&compiled.ir, &cfg);
-    let mut all_diags = env_diags_to_wasm(source, &compiled.diagnostics);
     all_diags.extend(env_diags_to_wasm(source, &report.diagnostics));
 
-    let lean_code = Some(emit_lean_certificate(&compiled.ir, &report));
-    // The browser build never runs the Lean 4 kernel, so it can never certify:
-    // a clean prover result is reported as `Proofed`, not `Baked`.
-    let verdict = match report.verdict {
-        proofoven_ir::OvenVerdict::Baked => format!("{:?}", proofoven_ir::OvenVerdict::Proofed),
-        other => format!("{other:?}"),
+    let (folded_verdict, stage3_has_errors) =
+        fold_error_diagnostics(report.verdict, &report.diagnostics);
+    let has_claims =
+        !compiled.ir.theorem_items.is_empty() || !compiled.ir.proto_items.is_empty();
+    let final_verdict = cap_wasm_verdict(folded_verdict, has_claims);
+    let ok = !stage3_has_errors && !is_failing_verdict(final_verdict);
+    let lean_code = if ok {
+        Some(emit_lean_certificate(&compiled.ir, &report))
+    } else {
+        None
     };
-    let ok = !matches!(
-        report.verdict,
-        proofoven_ir::OvenVerdict::Raw | proofoven_ir::OvenVerdict::Burnt
-    );
 
     to_json(&BakeResponse {
         ok,
-        verdict,
+        verdict: format!("{final_verdict:?}"),
         diagnostics: all_diags,
         report: serde_json::to_value(&report).unwrap_or(serde_json::Value::Null),
         lean_code,
@@ -1199,43 +1324,13 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
     let blake3_digest = Some(compiled.ir.blake3_digest.clone());
     let proof_pure_digest = Some(compiled.ir.proof_pure_digest.clone());
 
-    let mut all_diags = env_diags_to_wasm(src, &compiled.diagnostics);
-    let has_preheat_error = compiled.diagnostics.iter().any(|d| {
-        d.severity == Severity::Error
-            && matches!(d.verdict_impact, OvenVerdict::Raw | OvenVerdict::Underbaked)
-    });
-    if has_preheat_error {
-        let worst = compiled
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .map(|d| d.verdict_impact)
-            .next()
-            .unwrap_or(OvenVerdict::Raw);
+    // Stages 1 + 2: shared fail-closed preheat/typecheck + L1 falsifier gate (`S17-A-05`).
+    let gate = run_wasm_stage1_stage2_gate(src, &compiled);
+    let mut all_diags = gate.diagnostics;
+    if gate.failed {
         return to_json(&BakeCertifyRustResponse {
             ok: false,
-            verdict: format!("{worst:?}"),
-            certified_rust: false,
-            level: level_str,
-            blake3_digest,
-            proof_pure_digest,
-            certificates: Vec::new(),
-            cert_results: Vec::new(),
-            diagnostics: all_diags,
-            error: None,
-        });
-    }
-
-    // Stage 2: L1 Falsifier
-    let analysis = run_l1_falsifier(&compiled.ir);
-    all_diags.extend(env_diags_to_wasm(src, &analysis.diagnostics));
-    if matches!(
-        analysis.verdict,
-        OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Underbaked
-    ) {
-        return to_json(&BakeCertifyRustResponse {
-            ok: false,
-            verdict: format!("{:?}", analysis.verdict),
+            verdict: format!("{:?}", gate.verdict),
             certified_rust: false,
             level: level_str,
             blake3_digest,
@@ -1257,6 +1352,9 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
     let report = prove_ir(&compiled.ir, &cfg);
     all_diags.extend(env_diags_to_wasm(src, &report.diagnostics));
 
+    let (folded_verdict, stage3_has_errors) =
+        fold_error_diagnostics(report.verdict, &report.diagnostics);
+
     // Stage 4: Pure-Rust `proofoven-certcheck` certification
     let certificates = emit_certcheck_v1(&compiled.ir, &report, level == Level::L3);
     let limits = CheckLimits::default();
@@ -1267,29 +1365,26 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
 
     let all_certs_accepted =
         !cert_results.is_empty() && cert_results.iter().all(|r| r.accepted);
+    let has_claims =
+        !compiled.ir.theorem_items.is_empty() || !compiled.ir.proto_items.is_empty();
 
-    let (verdict, certified_rust, ok) = if report.verdict != OvenVerdict::Baked {
-        (
-            format!("{:?}", report.verdict),
-            false,
-            !matches!(
-                report.verdict,
-                OvenVerdict::Raw | OvenVerdict::Burnt | OvenVerdict::Underbaked
-            ),
-        )
+    let (verdict, certified_rust, ok) = if stage3_has_errors || is_failing_verdict(folded_verdict) {
+        (format!("{folded_verdict:?}"), false, false)
+    } else if folded_verdict != OvenVerdict::Baked {
+        (format!("{folded_verdict:?}"), false, true)
     } else if level == Level::L3 {
         // Spec 15 §6 (F1): `Baked` / `certified_rust = true` is reserved for V3 semantic
         // certificates (Slice 1). Structural V1 certificates remain checked via `cert_results`
-        // but cap the interim verdict at `Proofed`.
-        if all_certs_accepted {
-            ("Proofed".to_string(), false, true)
-        } else if cert_results.is_empty() {
-            ("Proofed".to_string(), false, true)
-        } else {
+        // but cap the interim verdict at `Proofed` (or `NoClaims` if claimless).
+        if !cert_results.is_empty() && !all_certs_accepted {
             ("Burnt".to_string(), false, false)
+        } else {
+            let capped = cap_wasm_verdict(OvenVerdict::Baked, has_claims);
+            (format!("{capped:?}"), false, true)
         }
     } else {
-        ("Proofed".to_string(), false, true)
+        let capped = cap_wasm_verdict(OvenVerdict::Baked, has_claims);
+        (format!("{capped:?}"), false, true)
     };
 
     to_json(&BakeCertifyRustResponse {
@@ -1442,5 +1537,118 @@ protocol BrokenHashDiff:
         assert_eq!(leak["ok"], true);
         assert_eq!(leak["all_equivalent"], false);
         assert_eq!(leak["entries"][0]["status"], "distinguished");
+    }
+
+    #[test]
+    fn s17_a_05_bake_l2_and_certify_rust_fail_closed_on_stage1_errors() {
+        // 1. Stage 1 type/undefined-identifier error (`Raw`): must NEVER return ok: true / "Proofed".
+        let ill_typed = r#"
+level L2
+fn broken(x: Int) -> Int:
+  return undefined_var + x
+"#;
+        let l2_raw: serde_json::Value =
+            serde_json::from_str(&bake_l2(ill_typed, 128.0, false)).expect("valid JSON");
+        assert_eq!(l2_raw["ok"], false, "bake_l2 must fail closed on Stage 1 error: {l2_raw}");
+        assert_ne!(l2_raw["verdict"], "Proofed");
+        assert_ne!(l2_raw["verdict"], "Baked");
+        assert!(l2_raw["lean_code"].is_null(), "failing bake_l2 must not emit lean_code");
+
+        let rust_raw: serde_json::Value =
+            serde_json::from_str(&bake_and_certify_rust(ill_typed, false)).expect("valid JSON");
+        assert_eq!(rust_raw["ok"], false, "bake_and_certify_rust must fail closed: {rust_raw}");
+        assert_eq!(rust_raw["certified_rust"], false);
+        assert_ne!(rust_raw["verdict"], "Proofed");
+        assert_ne!(rust_raw["verdict"], "Baked");
+
+        // 2. Stage 1 `Burnt` error (`E_TYPE_NONCE_REUSE` two-time pad):
+        // previously dropped by BOTH `bake_l2` and `bake_and_certify_rust`!
+        let nonce_reuse = r#"
+level L2
+fn ttp(m1: Bits(128), m2: Bits(128)):
+  pad <-$ Bits(128)
+  c1 = m1 xor pad
+  c2 = m2 xor pad
+  return (c1, c2)
+"#;
+        let l2_burnt: serde_json::Value =
+            serde_json::from_str(&bake_l2(nonce_reuse, 128.0, false)).expect("valid JSON");
+        assert_eq!(l2_burnt["ok"], false, "bake_l2 must fail closed on Stage 1 Burnt: {l2_burnt}");
+        assert_eq!(l2_burnt["verdict"], "Burnt");
+        assert!(l2_burnt["lean_code"].is_null());
+
+        let rust_burnt: serde_json::Value =
+            serde_json::from_str(&bake_and_certify_rust(nonce_reuse, false)).expect("valid JSON");
+        assert_eq!(
+            rust_burnt["ok"], false,
+            "bake_and_certify_rust must fold Stage 1 Burnt errors: {rust_burnt}"
+        );
+        assert_eq!(rust_burnt["verdict"], "Burnt");
+        assert_eq!(rust_burnt["certified_rust"], false);
+    }
+
+    #[test]
+    fn s17_a_05_bake_l2_runs_stage2_l1_falsifier_on_broken_cipher() {
+        // Broken 8-bit toy cipher with ZERO Stage 1 errors: Stage 2 L1 falsifier (`BRK-22`)
+        // MUST catch it and burn the specification instead of returning `ok: true` / `"Proofed"`.
+        let broken_cipher = r#"
+level L2
+fn toy_enc(k: Byte, m: Byte) -> Byte:
+  return ((m xor k) + 90) % 256
+"#;
+        let chk: serde_json::Value =
+            serde_json::from_str(&check(broken_cipher)).expect("valid JSON");
+        assert_eq!(
+            chk["ok"], true,
+            "fixture must pass Stage 1 cleanly so Stage 2 is exercised: {chk}"
+        );
+
+        let l2_out: serde_json::Value =
+            serde_json::from_str(&bake_l2(broken_cipher, 128.0, false)).expect("valid JSON");
+        assert_eq!(
+            l2_out["ok"], false,
+            "bake_l2 must run Stage 2 L1 falsifier and fail closed on broken cipher: {l2_out}"
+        );
+        assert_eq!(l2_out["verdict"], "Burnt");
+        assert!(l2_out["lean_code"].is_null());
+        assert!(
+            l2_out["report"]["attack_witnesses"]
+                .as_array()
+                .is_some_and(|ws| !ws.is_empty()),
+            "expected concrete Stage 2 attack witness in bake_l2 report: {l2_out}"
+        );
+
+        let rust_out: serde_json::Value =
+            serde_json::from_str(&bake_and_certify_rust(broken_cipher, false)).expect("valid JSON");
+        assert_eq!(rust_out["ok"], false);
+        assert_eq!(rust_out["verdict"], "Burnt");
+        assert_eq!(rust_out["certified_rust"], false);
+    }
+
+    #[test]
+    fn s17_a_05_bake_l2_and_certify_rust_fail_closed_on_underbaked_and_burnt_weak() {
+        // L2 theorem claiming 128-bit target with a weak 32-bit bound / underbaked reduction.
+        let broken_thm = r#"
+level L3
+theorem broken_admit
+  claim: G0 ~= G1
+  bound: 0
+proof:
+  G0 ~> G1 by admit("missing")
+"#;
+        let l2_out: serde_json::Value =
+            serde_json::from_str(&bake_l2(broken_thm, 128.0, false)).expect("valid JSON");
+        assert_eq!(
+            l2_out["ok"], false,
+            "bake_l2 must return ok: false on L3 admit (Underbaked/Burnt): {l2_out}"
+        );
+        assert!(l2_out["lean_code"].is_null());
+        assert_ne!(l2_out["verdict"], "Proofed");
+        assert_ne!(l2_out["verdict"], "Baked");
+
+        let rust_out: serde_json::Value =
+            serde_json::from_str(&bake_and_certify_rust(broken_thm, false)).expect("valid JSON");
+        assert_eq!(rust_out["ok"], false);
+        assert_eq!(rust_out["certified_rust"], false);
     }
 }
