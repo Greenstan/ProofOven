@@ -8,7 +8,7 @@ use num_traits::{One, Zero};
 use proofoven_cryptanalysis::targeted::{
     audit_targets, batch_gcd_shared_factors, parse_bigint, parse_targets_json, select_key,
     AttackBudget, AuditPolicy, ConcreteTarget, CustomSBoxTarget, DiscreteLogTarget,
-    EcdsaHnpTarget, EcdsaSample, KeyCandidate, PartialPrimeHint,
+    EcdsaHnpTarget, EcdsaPublicKey, EcdsaSample, KeyCandidate, PartialPrimeHint,
     RsaBroadcastTarget, RsaCommonModulusTarget, RsaCongruence, RsaKeyTarget, RsaModuliTarget,
     SelectionPolicy, SmallLweTarget,
 };
@@ -1361,4 +1361,335 @@ fn r2_slv_03_lwe_noiseless_uniform_secret_and_negative() {
         block_size: None,
     }));
     assert!(rep_neg.witnesses.is_empty());
+}
+
+// ===========================================================================
+// Wave W4 Red-Team regression tests (Bugs #7, #8, #12, #13, #17)
+// ===========================================================================
+
+#[test]
+fn w4_rt_bug07_safe_256_and_512_large_e_rsa_fast_and_vulnerable_recovers() {
+    // Safe 256-bit and 512-bit large-e RSA keys (distant primes, immune to Fermat)
+    // must terminate cleanly in < 5s (0 FP).
+    let p256 = next_prime(&((BigInt::one() << 127usize) + bi("0x1111222233334444555566667777888")));
+    let q256 = next_prime(&((BigInt::one() << 127usize) + bi("0x6999888877776666555544443333222")));
+    let n256 = &p256 * &q256;
+    let e256_safe = next_prime(&((BigInt::one() << 250usize) + bi("99991")));
+    let t256 = Instant::now();
+    let rep256 = audit_one(ConcreteTarget::RsaKey(RsaKeyTarget::public(n256, e256_safe)));
+    let el256 = t256.elapsed();
+    eprintln!("w4_rt_bug07 safe 256b large-e: {el256:?}");
+    assert!(rep256.witnesses.is_empty());
+    assert!(el256.as_secs_f64() < 5.0, "safe 256-bit large-e RSA took {el256:?}");
+
+    let p512 = next_prime(&((BigInt::one() << 255usize) + bi("0x123456789abcdef0123456789abcdef0123456789abcdef0")));
+    let q512 = next_prime(&((BigInt::one() << 255usize) + bi("0x6789abcdef0123456789abcdef0123456789abcdef012345")));
+    let n512 = &p512 * &q512;
+    let e512_safe = next_prime(&((BigInt::one() << 506usize) + bi("123457")));
+    let t512 = Instant::now();
+    let rep512 = audit_one(ConcreteTarget::RsaKey(RsaKeyTarget::public(n512, e512_safe)));
+    let el512 = t512.elapsed();
+    eprintln!("w4_rt_bug07 safe 512b large-e: {el512:?}");
+    assert!(rep512.witnesses.is_empty());
+    assert!(el512.as_secs_f64() < 5.0, "safe 512-bit large-e RSA took {el512:?}");
+
+    // Vulnerable 256-bit key with delta ≈ 0.2627 still recovers BRK-RSA-BONEH-DURFEE.
+    let p_v = next_prime(&((BigInt::one() << 127usize) + bi("0x123456789abcdef0123456789abc")));
+    let q_v = next_prime(&((BigInt::one() << 127usize) + bi("0x6789abcdef0123456789abcdef01")));
+    let n_v = &p_v * &q_v;
+    let phi_v = (&p_v - BigInt::one()) * (&q_v - BigInt::one());
+    let mut d_v = (BigInt::one() << 66usize) + bi("1337");
+    while !d_v.gcd(&phi_v).is_one() {
+        d_v += BigInt::from(2u32);
+    }
+    let e_v = mod_inv(&d_v, &phi_v).unwrap();
+    let tv = Instant::now();
+    let rep_v = audit_one(ConcreteTarget::RsaKey(RsaKeyTarget::public(n_v, e_v)));
+    eprintln!("w4_rt_bug07 vuln 256b: {:?}", tv.elapsed());
+    assert!(rep_v.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-BONEH-DURFEE"));
+}
+
+#[test]
+fn w4_rt_bug08_hastad_3x256_unplanted_fast_and_planted_recovers() {
+    let p1 = next_prime(&((BigInt::one() << 127usize) + bi("101")));
+    let q1 = next_prime(&((BigInt::one() << 127usize) + bi("1000003")));
+    let p2 = next_prime(&((BigInt::one() << 127usize) + bi("2000003")));
+    let q2 = next_prime(&((BigInt::one() << 127usize) + bi("3000017")));
+    let p3 = next_prime(&((BigInt::one() << 127usize) + bi("4000037")));
+    let q3 = next_prime(&((BigInt::one() << 127usize) + bi("5000011")));
+    let n1 = &p1 * &q1;
+    let n2 = &p2 * &q2;
+    let n3 = &p3 * &q3;
+
+    // Unplanted 3x256-bit linearly padded Håstad must finish cleanly in < 5s (0 FP).
+    let unplanted = vec![
+        RsaCongruence {
+            c: bi("0x1234567890abcdef1234567890abcdef"),
+            n: n1.clone(),
+            a: Some(bi("3")),
+            b: Some(bi("17")),
+        },
+        RsaCongruence {
+            c: bi("0x234567890abcdef1234567890abcdef1"),
+            n: n2.clone(),
+            a: Some(bi("5")),
+            b: Some(bi("29")),
+        },
+        RsaCongruence {
+            c: bi("0x34567890abcdef1234567890abcdef12"),
+            n: n3.clone(),
+            a: Some(bi("7")),
+            b: Some(bi("43")),
+        },
+    ];
+    let t_u = Instant::now();
+    let rep_u = audit_one(ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
+        label: Some("hastad_unplanted_3x256".to_string()),
+        e: 3,
+        pairs: unplanted,
+    }));
+    let el_u = t_u.elapsed();
+    eprintln!("w4_rt_bug08 unplanted 3x256: {el_u:?}");
+    assert!(!rep_u.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-HASTAD"));
+    assert!(el_u.as_secs_f64() < 5.0, "unplanted 3x256 hastad took {el_u:?}");
+
+    // Planted 3x256-bit linear-padded Håstad still recovers BRK-RSA-HASTAD.
+    let m = bi("0x0123456789abcdef0123456789abcdef");
+    let planted: Vec<RsaCongruence> = [
+        (bi("3"), bi("17"), n1),
+        (bi("5"), bi("29"), n2),
+        (bi("7"), bi("43"), n3),
+    ]
+    .into_iter()
+    .map(|(a, b, n)| RsaCongruence {
+        c: mod_norm(&(&a * &m + &b), &n).modpow(&BigInt::from(3u32), &n),
+        n,
+        a: Some(a),
+        b: Some(b),
+    })
+    .collect();
+    let t_p = Instant::now();
+    let rep_p = audit_one(ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
+        label: Some("hastad_planted_3x256".to_string()),
+        e: 3,
+        pairs: planted,
+    }));
+    eprintln!("w4_rt_bug08 planted 3x256: {:?}", t_p.elapsed());
+    let wp = rep_p
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-RSA-HASTAD")
+        .expect("planted 3x256 hastad must recover");
+    assert_eq!(wp.recovered_secret.as_deref(), Some(format!("m=0x{:x}", m).as_str()));
+}
+
+#[test]
+fn w4_rt_bug12_multiprime_rsa_validates_dp_dq_qinv() {
+    let p = next_prime(&((BigInt::one() << 63usize) + bi("101")));
+    let q = next_prime(&((BigInt::one() << 63usize) + bi("1000003")));
+    let r = next_prime(&((BigInt::one() << 63usize) + bi("2000003")));
+    let n = &p * &q * &r;
+    let e = bi("65537");
+    let lcm = lcm_big(&lcm_big(&(&p - 1), &(&q - 1)), &(&r - 1));
+    let d = mod_inv(&e, &lcm).unwrap();
+    let dp = mod_norm(&d, &(&p - 1));
+    let dq = mod_norm(&d, &(&q - 1));
+    let qinv = mod_inv(&q, &p).unwrap();
+
+    let base_key = |dp_v, dq_v, qinv_v, label: &str| {
+        let mut t = RsaKeyTarget::public(n.clone(), e.clone());
+        t.label = Some(label.to_string());
+        t.d = Some(d.clone());
+        t.primes = vec![p.clone(), q.clone(), r.clone()];
+        t.dp = dp_v;
+        t.dq = dq_v;
+        t.qinv = qinv_v;
+        ConcreteTarget::RsaKey(t)
+    };
+
+    // Valid 3-prime CRT exponents pass cleanly (0 BRK-RSA-CRT).
+    let rep_ok = audit_one(base_key(Some(dp.clone()), Some(dq.clone()), Some(qinv.clone()), "mp_valid"));
+    assert!(
+        !rep_ok.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-CRT"),
+        "valid 3-prime CRT must pass: {:?}",
+        rep_ok.targets[0].checks
+    );
+
+    // Bogus dp, dq, qinv with valid d MUST emit BRK-RSA-CRT.
+    let rep_bogus_all = audit_one(base_key(Some(bi("12345")), Some(bi("54321")), Some(bi("999")), "mp_bogus_all"));
+    assert!(rep_bogus_all.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-CRT"));
+
+    // Individual mismatches also emit BRK-RSA-CRT.
+    let rep_dp = audit_one(base_key(Some(bi("12345")), Some(dq.clone()), Some(qinv.clone()), "mp_bad_dp"));
+    assert!(rep_dp.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-CRT"));
+    let rep_dq = audit_one(base_key(Some(dp.clone()), Some(bi("54321")), Some(qinv.clone()), "mp_bad_dq"));
+    assert!(rep_dq.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-CRT"));
+    let rep_qi = audit_one(base_key(Some(dp), Some(dq), Some(bi("999")), "mp_bad_qinv"));
+    assert!(rep_qi.witnesses.iter().any(|w| w.attack_id == "BRK-RSA-CRT"));
+}
+
+#[test]
+fn w4_rt_bug13_ecdsa_nonce_reuse_survives_unrelated_malformed_sample() {
+    let q = bi("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+    let d_true = bi("0x123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef1");
+    let k = bi("0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef012345678");
+    let (rx, _) = secp256k1_mul_g(&k);
+    let r = mod_norm(&rx, &q);
+    let z1 = bi("0x1111111111111111111111111111111111111111111111111111111111111111");
+    let z2 = bi("0x2222222222222222222222222222222222222222222222222222222222222222");
+    let k_inv = mod_inv(&k, &q).unwrap();
+    let half_q = &q >> 1usize;
+    let s1_raw = mod_norm(&(&k_inv * (&z1 + &r * &d_true)), &q);
+    let s2_raw = mod_norm(&(&k_inv * (&z2 + &r * &d_true)), &q);
+    // Force opposite low-S parities (one negated: s -> q - s) to exercise BIP-62 low-S reuse too.
+    let s1 = if s1_raw > half_q { &q - &s1_raw } else { s1_raw };
+    let s2 = if s2_raw <= half_q { &q - &s2_raw } else { s2_raw };
+    let (pkx, pky) = secp256k1_mul_g(&d_true);
+    let pk_obj = EcdsaPublicKey {
+        curve: "secp256k1".to_string(),
+        x: Some(pkx),
+        y: Some(pky),
+        exp: None,
+        inf: false,
+    };
+
+    let samples = vec![
+        EcdsaSample { r: r.clone(), s: s1, z: z1, leaked_value: None },
+        EcdsaSample { r: r.clone(), s: s2, z: z2, leaked_value: None },
+        // Unrelated malformed samples (s = 0, r = 0, s >= q) must not abort recovery!
+        EcdsaSample { r: bi("0x999"), s: BigInt::zero(), z: bi("0x555"), leaked_value: None },
+        EcdsaSample { r: BigInt::zero(), s: bi("0x777"), z: bi("0x333"), leaked_value: None },
+        EcdsaSample { r: bi("0x888"), s: &q + BigInt::one(), z: bi("0x444"), leaked_value: None },
+    ];
+
+    for (label, pk) in [("with_pk", Some(pk_obj)), ("no_pk", None)] {
+        let rep = audit_one(ConcreteTarget::EcdsaHnp(EcdsaHnpTarget {
+            label: Some(format!("secp256k1_malformed_{label}")),
+            curve_order_q: q.clone(),
+            samples: samples.clone(),
+            leaked_msb_bits: None,
+            leaked_lsb_bits: None,
+            public_key: pk,
+            bkz_block_size: None,
+        }));
+        let w = rep
+            .witnesses
+            .iter()
+            .find(|w| w.attack_id == "BRK-ECDSA-HNP")
+            .unwrap_or_else(|| panic!("expected recovery for {label}: {:?}", rep.targets[0].checks));
+        assert_eq!(w.recovered_secret.as_deref(), Some(format!("sk=0x{:x}", d_true).as_str()));
+        assert!(
+            rep.diagnostics.iter().any(|d| d.code == "W_KEY_EC_INVALID"),
+            "expected warning diagnostic when malformed samples are skipped"
+        );
+    }
+
+    // Negative (0 FP): only malformed samples sharing r must recover nothing.
+    let rep_bad = audit_one(ConcreteTarget::EcdsaHnp(EcdsaHnpTarget {
+        label: Some("only_malformed".to_string()),
+        curve_order_q: q,
+        samples: vec![
+            EcdsaSample { r: r.clone(), s: BigInt::zero(), z: bi("0x1"), leaked_value: None },
+            EcdsaSample { r, s: BigInt::zero(), z: bi("0x2"), leaked_value: None },
+        ],
+        leaked_msb_bits: None,
+        leaked_lsb_bits: None,
+        public_key: None,
+        bkz_block_size: None,
+    }));
+    assert!(rep_bad.witnesses.is_empty());
+}
+
+#[test]
+fn w4_rt_bug17_schnorr_negated_nonce_reuse_and_zero_fp() {
+    let q = bi("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+    let d_true = bi("0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    let k = bi("0x0fedcba9876543210fedcba9876543210fedcba9876543210fedcba987654321");
+    let (rx, _) = secp256k1_mul_g(&k);
+    let r_pt = mod_norm(&rx, &q);
+    let (pkx, pky) = secp256k1_mul_g(&d_true);
+    let pk_obj = EcdsaPublicKey {
+        curve: "secp256k1".to_string(),
+        x: Some(pkx),
+        y: Some(pky),
+        exp: None,
+        inf: false,
+    };
+    let z1 = bi("0x1111111111111111111111111111111111111111111111111111111111111111");
+    let z2 = bi("0x3333333333333333333333333333333333333333333333333333333333333333");
+    let expected = format!("sk=0x{:x}", d_true);
+
+    // Case 1: s1 = k + z1*d, s2 = -k + z2*d (BIP-340 even-Y nonce negation)
+    let s1_pos = mod_norm(&(&k + &z1 * &d_true), &q);
+    let s2_pos = mod_norm(&(-&k + &z2 * &d_true), &q);
+    // Case 2: s1 = k - z1*d, s2 = -k - z2*d
+    let s1_neg = mod_norm(&(&k - &z1 * &d_true), &q);
+    let s2_neg = mod_norm(&(-&k - &z2 * &d_true), &q);
+
+    for (label, s1, s2, pk) in [
+        ("pos_with_pk", s1_pos.clone(), s2_pos.clone(), Some(pk_obj.clone())),
+        ("pos_curve_no_pk", s1_pos.clone(), s2_pos.clone(), None),
+        ("neg_with_pk", s1_neg, s2_neg, Some(pk_obj.clone())),
+    ] {
+        let rep = audit_one(ConcreteTarget::EcdsaHnp(EcdsaHnpTarget {
+            label: Some(format!("schnorr_neg_nonce_{label}")),
+            curve_order_q: q.clone(),
+            samples: vec![
+                EcdsaSample { r: r_pt.clone(), s: s1, z: z1.clone(), leaked_value: None },
+                EcdsaSample { r: r_pt.clone(), s: s2, z: z2.clone(), leaked_value: None },
+            ],
+            leaked_msb_bits: None,
+            leaked_lsb_bits: None,
+            public_key: pk,
+            bkz_block_size: None,
+        }));
+        let w = rep
+            .witnesses
+            .iter()
+            .find(|w| w.attack_id == "BRK-ECDSA-HNP")
+            .unwrap_or_else(|| panic!("expected recovery for {label}: {:?}", rep.targets[0].checks));
+        assert_eq!(w.recovered_secret.as_deref(), Some(expected.as_str()));
+    }
+
+    // Negative 1 (0 FP): arbitrary hash r without public_key must NOT fabricate a secret.
+    let r_hash = bi("0x7777777777777777777777777777777777777777777777777777777777777777");
+    let rep_no_pk = audit_one(ConcreteTarget::EcdsaHnp(EcdsaHnpTarget {
+        label: Some("schnorr_neg_no_pk_hash_r".to_string()),
+        curve_order_q: q.clone(),
+        samples: vec![
+            EcdsaSample { r: r_hash.clone(), s: s1_pos, z: z1.clone(), leaked_value: None },
+            EcdsaSample { r: r_hash, s: s2_pos, z: z2.clone(), leaked_value: None },
+        ],
+        leaked_msb_bits: None,
+        leaked_lsb_bits: None,
+        public_key: None,
+        bkz_block_size: None,
+    }));
+    assert!(rep_no_pk.witnesses.is_empty());
+
+    // Negative 2 (0 FP): distinct nonces even with same r and public_key must NOT falsely recover.
+    let k2 = bi("0x55556666777788889999aaaabbbbccccddddeeeeffff00001111222233334444");
+    let rep_distinct = audit_one(ConcreteTarget::EcdsaHnp(EcdsaHnpTarget {
+        label: Some("schnorr_distinct_nonces".to_string()),
+        curve_order_q: q.clone(),
+        samples: vec![
+            EcdsaSample {
+                r: r_pt.clone(),
+                s: mod_norm(&(&k + &z1 * &d_true), &q),
+                z: z1,
+                leaked_value: None,
+            },
+            EcdsaSample {
+                r: r_pt,
+                s: mod_norm(&(&k2 + &z2 * &d_true), &q),
+                z: z2,
+                leaked_value: None,
+            },
+        ],
+        leaked_msb_bits: None,
+        leaked_lsb_bits: None,
+        public_key: Some(pk_obj),
+        bkz_block_size: None,
+    }));
+    assert!(rep_distinct.witnesses.is_empty());
 }

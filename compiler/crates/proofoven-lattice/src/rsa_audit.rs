@@ -1,4 +1,4 @@
-use crate::lll::lll_reduce;
+use crate::lll::{lll_reduce, lll_reduce_with_transform_budget_deadline};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -299,6 +299,23 @@ pub fn coppersmith_small_root(
     x_bound: &BigInt,
     m: usize,
 ) -> Vec<BigInt> {
+    let mut ops = u64::MAX;
+    coppersmith_small_root_with_budget(n, monic_coeffs, x_bound, m, 200_000, &mut ops, None)
+}
+
+/// Budget- and deadline-bounded variant of [`coppersmith_small_root`].
+/// Enforces `max_swaps`, `max_ops`, and optional wall-clock `deadline` inside LLL
+/// reduction (including high-precision/exact GSO fallback), returning `vec![]`
+/// cleanly on exhaustion without hanging.
+pub fn coppersmith_small_root_with_budget(
+    n: &BigInt,
+    monic_coeffs: &[BigInt],
+    x_bound: &BigInt,
+    m: usize,
+    max_swaps: usize,
+    max_ops: &mut u64,
+    deadline: Option<std::time::Instant>,
+) -> Vec<BigInt> {
     if n <= &BigInt::one() || monic_coeffs.len() < 2 || x_bound.is_negative() || m == 0 {
         return vec![];
     }
@@ -308,6 +325,9 @@ pub fn coppersmith_small_root(
         } else {
             vec![]
         };
+    }
+    if *max_ops == 0 || deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+        return vec![];
     }
     let d = monic_coeffs.len() - 1;
     let t = (m * d).min(6);
@@ -352,9 +372,16 @@ pub fn coppersmith_small_root(
         basis.push(row);
     }
 
-    let reduced = lll_reduce(&basis, 0.99);
+    let (reduced, _, budget_hit) =
+        lll_reduce_with_transform_budget_deadline(&basis, 0.99, max_swaps, max_ops, deadline);
+    if budget_hit {
+        return vec![];
+    }
     let mut verified = Vec::new();
     for row in reduced.iter().take(4) {
+        if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+            break;
+        }
         // Unscale by X^k to recover h(x)
         let mut poly = Vec::with_capacity(dim);
         let mut valid = true;

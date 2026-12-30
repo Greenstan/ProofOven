@@ -1,6 +1,8 @@
-use crate::lll::{dot_bigint_unit_vec, round_scaled_f64_to_bigint, scale_f64_pow2, ScaledGso};
+use crate::lll::{
+    dot_bigint_unit_vec, frexp_pos, round_scaled_f64_to_bigint, scale_f64_pow2, ScaledGso,
+};
 use num_bigint::BigInt;
-use num_traits::{One, ToPrimitive, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 
 /// Unbiased uniform integer in `[0, bound)` using rejection sampling.
 fn uniform_u64_below(bound: u64, next_u64: &mut impl FnMut() -> u64) -> u64 {
@@ -105,6 +107,29 @@ fn normalized_gaussian_accept_prob(abs_diff: f64, abs_min_diff: f64, sigma: f64)
     }
 }
 
+/// Compute `|x| / sigma` without overflowing `f64` even when `|x| > f64::MAX`
+/// (e.g. `sigma` near `f64::MAX` and `|x| <= 14 * sigma`).
+fn bigint_abs_div_f64(x: &BigInt, sigma: f64) -> f64 {
+    if x.is_zero() {
+        return 0.0;
+    }
+    let bits = x.bits();
+    let (x_m, x_e) = if bits <= 53 {
+        let xf = x.abs().to_f64().unwrap_or(0.0);
+        if xf == 0.0 {
+            return 0.0;
+        }
+        frexp_pos(xf)
+    } else {
+        let drop = bits - 53;
+        let top = (x.abs() >> drop).to_u64().unwrap_or(1) as f64;
+        let (tm, te) = frexp_pos(top);
+        (tm, te + (drop as i64))
+    };
+    let (s_m, s_e) = frexp_pos(sigma);
+    scale_f64_pow2(x_m / s_m, x_e - s_e)
+}
+
 /// Exact rejection sampler for the 1D discrete Gaussian distribution over `Z`
 /// centered at `center` with standard deviation `sigma`:
 ///
@@ -113,7 +138,8 @@ fn normalized_gaussian_accept_prob(abs_diff: f64, abs_min_diff: f64, sigma: f64)
 /// Normalized around the discrete mode (`nearest = round(center)`) so acceptance
 /// probability at the mode is always `1.0` (never hangs even when `sigma << 1` and
 /// `center` is half-integer), with exact dynamic `BigInt` tail window `±14 * sigma`
-/// (tail mass `< 2^-140`, zero `1e12` truncation).
+/// (tail mass `< 2^-140`, zero `1e12` truncation, and exact IEEE-754 exponent
+/// decomposition when `14.0 * sigma` overflows `f64`).
 pub fn sample_discrete_gaussian_z(
     center: f64,
     sigma: f64,
@@ -136,13 +162,20 @@ pub fn sample_discrete_gaussian_z(
     // Dynamic tail ±14 * sigma (tail mass < 2^-140); floor/ceil guarantee both
     // floor(c_frac) and ceil(c_frac) are always inside [lo_off, hi_off].
     let tail = 14.0 * sigma;
-    if !tail.is_finite() {
-        return c_int;
-    }
-    let lo_f = (c_frac - tail).floor();
-    let hi_f = (c_frac + tail).ceil();
-    let lo_off = round_scaled_f64_to_bigint(lo_f, 0);
-    let hi_off = round_scaled_f64_to_bigint(hi_f, 0);
+    let (lo_off, hi_off) = if tail.is_finite() {
+        let lo_f = (c_frac - tail).floor();
+        let hi_f = (c_frac + tail).ceil();
+        (
+            round_scaled_f64_to_bigint(lo_f, 0),
+            round_scaled_f64_to_bigint(hi_f, 0),
+        )
+    } else {
+        // 14 * sigma overflowed f64: compute exact ceil(14 * sigma) in BigInt via
+        // IEEE-754 exponent decomposition (sig_m in [1, 2) => 14 * sig_m in [14, 28)).
+        let (sig_m, sig_e) = frexp_pos(sigma);
+        let tail_hi = round_scaled_f64_to_bigint(14.0 * sig_m, sig_e) + BigInt::one();
+        (-&tail_hi, tail_hi + BigInt::one())
+    };
     let width: BigInt = &hi_off - &lo_off + BigInt::one();
 
     if width <= BigInt::one() {
@@ -161,12 +194,24 @@ pub fn sample_discrete_gaussian_z(
         }
     }
 
-    // Arbitrary-width BigInt path (sigma > 6e17): zero truncation, constant ~7% acceptance rate.
+    // Arbitrary-width BigInt path (sigma > 6e17, up to f64::MAX): zero truncation
+    // and zero f64 overflow bias.
     loop {
         let off = &lo_off + uniform_bigint_below(&width, next_u64);
-        let off_f = off.to_f64().unwrap_or(0.0);
-        let abs_diff = (off_f - c_frac).abs();
-        let prob = normalized_gaussian_accept_prob(abs_diff, abs_min_diff, sigma);
+        let prob = if off.bits() <= 1020 {
+            let off_f = off.to_f64().unwrap_or(0.0);
+            let abs_diff = (off_f - c_frac).abs();
+            normalized_gaussian_accept_prob(abs_diff, abs_min_diff, sigma)
+        } else {
+            // |off| >= 2^1019 => sigma > 2^1015, so c_frac / sigma < 2^-1015 is below f64 ulp.
+            let ratio = bigint_abs_div_f64(&off, sigma);
+            if !ratio.is_finite() {
+                0.0
+            } else {
+                let exponent = -0.5 * ratio * ratio;
+                if exponent < -745.0 { 0.0 } else { exponent.exp() }
+            }
+        };
         if uniform_f64(next_u64) < prob {
             return c_int + off;
         }

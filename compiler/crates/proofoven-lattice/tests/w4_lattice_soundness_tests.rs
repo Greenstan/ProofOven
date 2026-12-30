@@ -2,13 +2,14 @@ use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use proofoven_lattice::{
-    babai_nearest_plane, babai_rounding, bkz_reduce_with_transform, boneh_durfee_factor, contains,
-    coppersmith_factor_roots, coppersmith_small_root, cvp_enum, det_bigint, det_sq, dual_scaled,
+    babai_nearest_plane, babai_rounding, bkz_reduce_with_transform, boneh_durfee_factor,
+    boneh_durfee_factor_with_deadline, contains, coppersmith_factor_roots, coppersmith_small_root,
+    coppersmith_small_root_with_budget, cvp_enum, det_bigint, det_sq, dual_scaled,
     gpv_smoothing_param_z, gram_schmidt, is_full_rank, knapsack_lattice, lattice_rank,
-    lll_reduce_with_transform_budget, mat_mul_bigint, roca_fingerprint,
-    sample_discrete_gaussian_lattice, sample_discrete_gaussian_z, satisfies_gpv_smoothing,
-    solve_hnp_lattice, svp_enum, vec_norm_sq, verify_lovasz, wiener_continued_fraction_check,
-    HnpSample,
+    lll_reduce_with_transform_budget, lll_reduce_with_transform_budget_deadline, mat_mul_bigint,
+    roca_fingerprint, sample_discrete_gaussian_lattice, sample_discrete_gaussian_z,
+    satisfies_gpv_smoothing, solve_hnp_lattice, svp_enum, vec_norm_sq, verify_lovasz,
+    wiener_continued_fraction_check, HnpSample,
 };
 
 fn bi(s: &str) -> BigInt {
@@ -646,5 +647,138 @@ fn coppersmith_x_bound_zero_catches_exact_zero_root_and_rejects_nonzero() {
     // Factor roots: f(x) = x + 7 -> gcd(7, n) = 1
     assert!(
         coppersmith_factor_roots(&n, &[BigInt::from(7), BigInt::one()], &zero, 2, 1).is_empty()
+    );
+}
+
+// ===========================================================================
+// 8. Wave W4 Red-Team: Bug #7, #8, #14 (bounded LLL/BD/Coppersmith, huge sigma)
+// ===========================================================================
+
+#[test]
+fn w4_rt_bug07_boneh_durfee_honors_ops_and_deadline_on_safe_large_e() {
+    use std::time::{Duration, Instant};
+    // 256-bit and 512-bit safe RSA moduli with large e (~N)
+    let n256 = bi("0xb396adc5a2533fa91f4209f54af3a2ac1cd1bc5dcb817d8f460b6f7c3595b535");
+    let e256 = bi("0x8123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdf1");
+    let n512 = bi(
+        "0x9f18c6c6f3c2c277a964e52d0503378f0b17ddb4cdad7cb2bd517fc1c86d668d\
+         887027595873817f6038646438c3ce71ccbf98c80e319110faabe894b11027b1",
+    );
+    let e512 = bi(
+        "0x7fedcba9876543210fedcba9876543210fedcba9876543210fedcba987654321\
+         0fedcba9876543210fedcba9876543210fedcba9876543210fedcba987654323",
+    );
+
+    // Tight ops cap (above initial lattice estimate, below full LLL completion)
+    // must enter lll_reduce_hp and abort there while strictly consuming ops.
+    let mut ops_small = 100_000u64;
+    let t0 = Instant::now();
+    assert_eq!(
+        boneh_durfee_factor(&n256, &e256, 0.27, 6, 2, &mut ops_small),
+        None
+    );
+    assert!(ops_small < 100_000, "ops_small must be decremented inside lll_reduce_hp");
+    assert!(t0.elapsed() < Duration::from_secs(5), "safe 256-bit BD took {:?}", t0.elapsed());
+
+    // Deadline cap aborts cleanly well under 5s even with huge ops budget.
+    for (label, n, e) in [("256b", &n256, &e256), ("512b", &n512, &e512)] {
+        let mut ops = 500_000_000u64;
+        let dl = Instant::now() + Duration::from_millis(400);
+        let start = Instant::now();
+        assert_eq!(
+            boneh_durfee_factor_with_deadline(n, e, 0.275, 7, 3, &mut ops, Some(dl)),
+            None
+        );
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(5), "safe {label} BD took {elapsed:?}");
+        assert!(ops < 500_000_000, "ops must be accounted for {label}");
+    }
+}
+
+#[test]
+fn w4_rt_bug08_coppersmith_and_lll_honor_ops_and_deadline() {
+    use std::time::{Duration, Instant};
+    // 768-bit modulus (product of three 256-bit moduli) with unplanted monic cubic.
+    let n = bi(
+        "0x9f18c6c6f3c2c277a964e52d0503378f0b17ddb4cdad7cb2bd517fc1c86d668d\
+         887027595873817f6038646438c3ce71ccbf98c80e319110faabe894b11027b1\
+         123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef1",
+    );
+    let c0 = bi(
+        "0x3141592653589793238462643383279502884197169399375105820974944592\
+         3078164062862089986280348253421170679821480865132823066470938446",
+    );
+    let c1 = bi("0x2718281828459045235360287471352662497757247093699959574966967627");
+    let c2 = bi("0x1618033988749894848204586834365638117720309179805762862135448622");
+    let coeffs = [c0, c1, c2, BigInt::one()];
+    let x_bound = BigInt::one() << 180usize;
+
+    let mut ops = 500_000u64;
+    let dl = Instant::now() + Duration::from_millis(400);
+    let start = Instant::now();
+    let roots = coppersmith_small_root_with_budget(&n, &coeffs, &x_bound, 4, 20_000, &mut ops, Some(dl));
+    let elapsed = start.elapsed();
+    assert!(roots.is_empty());
+    assert!(ops < 500_000);
+    assert!(elapsed < Duration::from_secs(5), "unplanted Coppersmith took {elapsed:?}");
+
+    // Direct deadline abort on lll_reduce_with_transform_budget_deadline returns budget_hit=true.
+    let basis = vec![
+        vec![BigInt::one() << 300usize, BigInt::from(3u32), BigInt::from(5u32)],
+        vec![BigInt::from(7u32), BigInt::one() << 300usize, BigInt::from(11u32)],
+        vec![BigInt::from(13u32), BigInt::from(17u32), BigInt::one() << 300usize],
+    ];
+    let mut tiny_ops = 0u64;
+    let (_, _, hit) = lll_reduce_with_transform_budget_deadline(&basis, 0.99, 10_000, &mut tiny_ops, None);
+    assert!(hit, "zero ops budget must report budget_hit=true");
+}
+
+#[test]
+fn w4_rt_bug14_discrete_gaussian_extreme_sigma_no_point_mass_collapse() {
+    let mut rng = SplitMix64::new(0x1414_1414);
+    let mut samples = Vec::with_capacity(32);
+    for _ in 0..32 {
+        samples.push(sample_discrete_gaussian_z(0.5, 1e308, &mut || rng.next_u64()));
+    }
+    let first = &samples[0];
+    assert!(
+        samples.iter().any(|s| s != first),
+        "sample_discrete_gaussian_z(0.5, 1e308) collapsed to constant {first}"
+    );
+    let max_bits = samples.iter().map(|s| s.bits()).max().unwrap_or(0);
+    assert!(
+        max_bits >= 1000,
+        "expected ~1023-bit spread for sigma=1e308, got max_bits={max_bits}"
+    );
+    // Also verify f64::MAX stays finite/non-degenerate (zero clipping crash).
+    let mut rng2 = SplitMix64::new(0x2828_2828);
+    let s_max: Vec<BigInt> = (0..16)
+        .map(|_| sample_discrete_gaussian_z(0.0, f64::MAX, &mut || rng2.next_u64()))
+        .collect();
+    assert!(s_max.iter().any(|s| s != &s_max[0]));
+
+    // Skewed 2D integer lattice with det = -1 and ||b0|| ≈ 1e20 => ||b*_1|| ≈ 1e-20:
+    //  - At sigma = 1e288, sigma_i ≈ 1e308 (finite, > f64::MAX / 14) -> must NOT collapse to point mass.
+    //  - At sigma = 1e295, sigma_i overflows f64 -> must fail closed with Err.
+    let big = BigInt::from(10u64).pow(20);
+    let skewed = vec![
+        vec![big.clone(), BigInt::one()],
+        vec![&big + BigInt::one(), BigInt::one()],
+    ];
+    let center = vec![BigInt::zero(), BigInt::zero()];
+    let mut rng3 = SplitMix64::new(0x3636_3636);
+    let lat_samples: Vec<Vec<BigInt>> = (0..16)
+        .map(|_| {
+            sample_discrete_gaussian_lattice(&skewed, &center, 1e288, &mut || rng3.next_u64())
+                .expect("finite sigma_i ~ 1e308 must succeed without collapse")
+        })
+        .collect();
+    assert!(
+        lat_samples.iter().any(|v| v != &lat_samples[0]),
+        "sample_discrete_gaussian_lattice collapsed to point mass at sigma_i ~ 1e308"
+    );
+    assert!(
+        sample_discrete_gaussian_lattice(&skewed, &center, 1e295, &mut || rng3.next_u64()).is_err(),
+        "overflowing sigma_i must return Err rather than silently collapsing"
     );
 }
