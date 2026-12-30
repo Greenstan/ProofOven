@@ -7794,22 +7794,19 @@ fn flatten_source_decls<'a>(
     }
 }
 
-/// Resolve the source theorem's claimed game endpoints (`lhs ~= rhs`) from the AST.
-fn source_theorem_claim_endpoints(
-    ir: &TypedIr,
-    base_theorem_name: &str,
-) -> Option<(String, String, bool)> {
+/// Collect `(theorem_name, optional_claim_endpoints)` in exact DFS declaration order from the AST,
+/// preserving distinct ordinal entries when multiple modules declare theorems with the same name (`Opus R2-8`).
+fn source_theorem_ast_decls(ir: &TypedIr) -> Vec<(String, Option<(String, String, bool)>)> {
     let mut all = Vec::new();
     flatten_source_decls(&ir.ast.items, &mut all);
+    let mut out = Vec::new();
     for d in all {
         match &d.node {
-            TopDecl::Theorem { name, headers, .. }
-            | TopDecl::Lemma { name, headers, .. }
-                if name == base_theorem_name =>
-            {
-                if let Some(claim) = &headers.claim {
+            TopDecl::Theorem { name, headers, .. } | TopDecl::Lemma { name, headers, .. } => {
+                let endpoints = headers.claim.as_ref().and_then(|claim| {
                     if let Expr::Binary {
-                        op: BinOp::Indist
+                        op:
+                            BinOp::Indist
                             | BinOp::IndistComp
                             | BinOp::IndistStat
                             | BinOp::IndistPerf,
@@ -7817,19 +7814,129 @@ fn source_theorem_claim_endpoints(
                         rhs,
                     } = &claim.node
                     {
-                        return Some((
+                        Some((
                             proofoven_prover::bound_algebra::format_expr_compact(&lhs.node),
                             proofoven_prover::bound_algebra::format_expr_compact(&rhs.node),
                             proofoven_prover::game_lower::expr_eq_ignore_span(&lhs.node, &rhs.node),
-                        ));
+                        ))
+                    } else {
+                        None
                     }
-                }
-                return None;
+                });
+                out.push((name.clone(), endpoints));
             }
             _ => {}
         }
     }
-    None
+    out
+}
+
+#[derive(Debug, Clone)]
+struct ExpectedCertSlot {
+    thm_idx: usize,
+    report_thm_idx: Option<usize>,
+    ast_thm_idx: Option<usize>,
+    base_theorem_name: String,
+    cert_name: String,
+    case_suffix: Option<String>,
+}
+
+/// Build the exact ordinal `(thm_idx, case)` certificate slots for `--source` (`Opus R2-7` & `R2-8`),
+/// pairing each `ir.theorem_items[thm_idx]` 1-to-1 with its own `prover_report.theorems[report_thm_idx]`
+/// and `ast_theorems[ast_thm_idx]` by occurrence order rather than first-match `.find(|t| t.name == ...)`.
+fn expected_per_case_cert_slots(
+    ir: &TypedIr,
+    prover_report: &ProverReport,
+    ast_theorems: &[(String, Option<(String, String, bool)>)],
+) -> Vec<ExpectedCertSlot> {
+    let mut used_report = vec![false; prover_report.theorems.len()];
+    let mut used_ast = vec![false; ast_theorems.len()];
+    let mut slots = Vec::new();
+
+    for (thm_idx, thm_item) in ir.theorem_items.iter().enumerate() {
+        let report_thm_idx = prover_report
+            .theorems
+            .iter()
+            .enumerate()
+            .find(|(ri, rt)| !used_report[*ri] && rt.theorem_name == thm_item.name)
+            .map(|(ri, _)| {
+                used_report[ri] = true;
+                ri
+            });
+        let ast_thm_idx = ast_theorems
+            .iter()
+            .enumerate()
+            .find(|(ai, (aname, _))| !used_ast[*ai] && *aname == thm_item.name)
+            .map(|(ai, _)| {
+                used_ast[ai] = true;
+                ai
+            });
+
+        let mut case_names: Vec<&str> = Vec::new();
+        if let Some(ri) = report_thm_idx {
+            for h in &prover_report.theorems[ri].hops {
+                if !case_names.contains(&h.case_name.as_str()) {
+                    case_names.push(h.case_name.as_str());
+                }
+            }
+        }
+        if case_names.len() > 1 {
+            for case_name in case_names {
+                let sanitized = proofoven_lean_bridge::emit::sanitize_ident(case_name);
+                slots.push(ExpectedCertSlot {
+                    thm_idx,
+                    report_thm_idx,
+                    ast_thm_idx,
+                    base_theorem_name: thm_item.name.clone(),
+                    cert_name: format!("{}__{}", thm_item.name, sanitized),
+                    case_suffix: Some(sanitized),
+                });
+            }
+        } else {
+            slots.push(ExpectedCertSlot {
+                thm_idx,
+                report_thm_idx,
+                ast_thm_idx,
+                base_theorem_name: thm_item.name.clone(),
+                cert_name: thm_item.name.clone(),
+                case_suffix: None,
+            });
+        }
+    }
+    slots
+}
+
+/// Match a bundle certificate to an unmatched `ExpectedCertSlot`, preferring an exact
+/// `(cert_name, claim_start, claim_end)` match so reordered bundles, `T`+`case` vs `T__case`
+/// collisions (`Opus R2-7`), and same-named theorems across modules (`Opus R2-8`) each bind
+/// to their exact slot without hijacking another theorem.
+fn match_expected_cert_slot(
+    cert_theorem_name: &str,
+    cert_claim_start: &str,
+    cert_claim_end: &str,
+    expected_slots: &[ExpectedCertSlot],
+    matched_slots: &[bool],
+    ast_theorems: &[(String, Option<(String, String, bool)>)],
+) -> Option<usize> {
+    // 1. Prefer exact `(cert_name, claim_start, claim_end)` match among unmatched slots.
+    if let Some((slot_idx, _)) = expected_slots.iter().enumerate().find(|(si, slot)| {
+        !matched_slots[*si]
+            && slot.cert_name == cert_theorem_name
+            && slot
+                .ast_thm_idx
+                .and_then(|ai| ast_theorems.get(ai))
+                .and_then(|(_, ep)| ep.as_ref())
+                .is_some_and(|(lhs, rhs, _)| lhs == cert_claim_start && rhs == cert_claim_end)
+    }) {
+        return Some(slot_idx);
+    }
+    // 2. Fallback to exact `cert_name` among unmatched slots (so tampered endpoints are checked
+    //    against that slot's own source theorem and rejected with an explicit mismatch).
+    expected_slots
+        .iter()
+        .enumerate()
+        .find(|(si, slot)| !matched_slots[*si] && slot.cert_name == cert_theorem_name)
+        .map(|(si, _)| si)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7844,26 +7951,22 @@ fn canonical_bound(mut b: proofoven_certcheck::RatBound) -> proofoven_certcheck:
     b
 }
 
-/// Extract the mechanically verified source proof hop chain for a theorem (or one of its
-/// sanitized multi-case sub-certificates) from a fresh prover run over the `--source` IR.
-fn source_theorem_hops(
+/// Extract the mechanically verified source proof hop chain for a specific ordinal
+/// `ExpectedCertSlot` from a fresh prover run over `--source` (`Opus R2-7` & `R2-8`).
+fn source_theorem_hops_for_slot(
     report: &ProverReport,
-    base_theorem_name: &str,
-    cert_theorem_name: &str,
+    slot: &ExpectedCertSlot,
 ) -> Result<Vec<SourceHopBinding>, String> {
-    let thm = report
-        .theorems
-        .iter()
-        .find(|t| t.theorem_name == base_theorem_name)
-        .ok_or_else(|| format!("theorem `{base_theorem_name}` not found in prover report"))?;
-    let case_suffix = if cert_theorem_name == base_theorem_name {
-        None
-    } else {
-        cert_theorem_name
-            .strip_prefix(&format!("{base_theorem_name}__"))
-            .map(ToOwned::to_owned)
-    };
-    let selected: Vec<&proofoven_prover::HopVerification> = match &case_suffix {
+    let thm = slot
+        .report_thm_idx
+        .and_then(|ri| report.theorems.get(ri))
+        .ok_or_else(|| {
+            format!(
+                "theorem `{}` (slot #{}) not found in prover report",
+                slot.base_theorem_name, slot.thm_idx
+            )
+        })?;
+    let selected: Vec<&proofoven_prover::HopVerification> = match &slot.case_suffix {
         None => thm.hops.iter().collect(),
         Some(suffix) => thm
             .hops
@@ -7871,18 +7974,18 @@ fn source_theorem_hops(
             .filter(|h| proofoven_lean_bridge::emit::sanitize_ident(&h.case_name) == *suffix)
             .collect(),
     };
-    if case_suffix.is_some() && selected.is_empty() && !thm.hops.is_empty() {
+    if slot.case_suffix.is_some() && selected.is_empty() && !thm.hops.is_empty() {
         return Err(format!(
             "source proof case `{}` not found for theorem `{}`",
-            cert_theorem_name, base_theorem_name
+            slot.cert_name, slot.base_theorem_name
         ));
     }
     let mut out = Vec::with_capacity(selected.len());
     for (i, h) in selected.iter().enumerate() {
         if h.status != HopStatus::Verified {
             return Err(format!(
-                "source theorem `{base_theorem_name}` hop[{i}] ({} ~> {}) is not mechanically verified (status {:?})",
-                h.from_game, h.to_game, h.status
+                "source theorem `{}` hop[{i}] ({} ~> {}) is not mechanically verified (status {:?})",
+                slot.base_theorem_name, h.from_game, h.to_game, h.status
             ));
         }
         out.push(SourceHopBinding {
@@ -7898,9 +8001,9 @@ fn source_theorem_hops(
 fn bind_claim_endpoints_and_hops(
     cert_idx: usize,
     cert_theorem_name: &str,
-    base_theorem_name: &str,
+    slot: &ExpectedCertSlot,
     source_path: &Path,
-    ir: &TypedIr,
+    ast_theorems: &[(String, Option<(String, String, bool)>)],
     prover_report: &ProverReport,
     cert_claim_start: &str,
     cert_claim_end: &str,
@@ -7908,8 +8011,11 @@ fn bind_claim_endpoints_and_hops(
     source_games: &BTreeMap<String, proofoven_certcheck::GameIr>,
 ) -> Vec<String> {
     let mut mismatches = Vec::new();
-    let src_claim = source_theorem_claim_endpoints(ir, base_theorem_name);
-    let src_hops = match source_theorem_hops(prover_report, base_theorem_name, cert_theorem_name) {
+    let src_claim = slot
+        .ast_thm_idx
+        .and_then(|ai| ast_theorems.get(ai))
+        .and_then(|(_, ep)| ep.clone());
+    let src_hops = match source_theorem_hops_for_slot(prover_report, slot) {
         Ok(h) => h,
         Err(e) => {
             mismatches.push(format!(
@@ -8035,6 +8141,13 @@ fn bind_hop_evidence_v1(
                 mismatches.push(format!(
                     "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction assumption_name mismatch (cert=`{}`, source=`{}`)",
                     cr.assumption_name, rr.assumption_name
+                ));
+            }
+            // RT-GW1-9: Bind `Reduction.adversary_name` so forged/altered adversary names fail closed!
+            if cr.adversary_name != rr.adversary_name {
+                mismatches.push(format!(
+                    "cert[{cert_idx}] (`{theorem_name}`) hop[{hop_idx}]: Reduction adversary_name mismatch (cert=`{}`, source=`{}`)",
+                    cr.adversary_name, rr.adversary_name
                 ));
             }
             if cr.advantage_factor != rr.advantage_factor {
@@ -8200,39 +8313,6 @@ fn bind_hop_evidence_v1(
     }
 }
 
-/// Compute the exact list of expected per-case `(theorem, case)` certificate names for `--source`,
-/// matching `emit_certcheck_v1_with_errors` and `emit_certcheck_v2_with_errors` 1-to-1.
-fn expected_per_case_cert_names(ir: &TypedIr, prover_report: &ProverReport) -> Vec<String> {
-    let mut expected = Vec::new();
-    let mut covered_theorems = BTreeSet::new();
-    for thm in &prover_report.theorems {
-        covered_theorems.insert(thm.theorem_name.as_str());
-        let mut case_names: Vec<&str> = Vec::new();
-        for h in &thm.hops {
-            if !case_names.contains(&h.case_name.as_str()) {
-                case_names.push(h.case_name.as_str());
-            }
-        }
-        if case_names.len() > 1 {
-            for case_name in case_names {
-                expected.push(format!(
-                    "{}__{}",
-                    thm.theorem_name,
-                    proofoven_lean_bridge::emit::sanitize_ident(case_name)
-                ));
-            }
-        } else {
-            expected.push(thm.theorem_name.clone());
-        }
-    }
-    for thm in &ir.theorem_items {
-        if !covered_theorems.contains(thm.name.as_str()) {
-            expected.push(thm.name.clone());
-        }
-    }
-    expected
-}
-
 fn check_cert_source_binding(
     certs: &[ProofCertificateV1],
     compiled: &proofoven_ir::CompileResult,
@@ -8285,21 +8365,13 @@ fn check_cert_source_binding(
             ));
         }
     }
-    for thm in &ir.theorem_items {
-        if !certs
-            .iter()
-            .any(|c| cert_covers_theorem(&c.theorem_name, &thm.name))
-        {
-            mismatches.push(format!(
-                "source `{}` declares theorem `{}` which is not covered by certificate(s)",
-                source_path.display(),
-                thm.name
-            ));
-        }
-    }
+    // G7 / RT2-2-4 / Opus R2-7 & R2-8: Build exact ordinal `(thm_idx, case)` slots AND
+    // re-synthesize canonical V1 certificate(s) from `--source` to enforce an exact 1-to-1
+    // bijection without prefix-collision hijacking or duplicate-module shadowing!
+    let ast_theorems = source_theorem_ast_decls(ir);
+    let expected_slots = expected_per_case_cert_slots(ir, &prover_report, &ast_theorems);
+    let mut matched_slots = vec![false; expected_slots.len()];
 
-    // G7 / RT2-2-4: Re-synthesize canonical V1 certificate(s) from `--source` to enforce an
-    // exact 1-to-1 per-case bijection AND bind hop `evidence` endpoints and `axioms`!
     let (recompiled_v1, recompiled_v1_errs) =
         emit_certcheck_v1_with_errors(ir, &prover_report, require_l3);
     for (thm_name, err) in &recompiled_v1_errs {
@@ -8334,23 +8406,37 @@ fn check_cert_source_binding(
             ));
         }
 
-        // 3) Theorem name binding (supports single-case `thm` and multi-case `thm__case`)
-        let matched_thm = ir.theorem_items.iter().find(|t| {
-            t.name == cert.theorem_name
-                || cert
-                    .theorem_name
-                    .starts_with(&format!("{}__", t.name))
-        });
-        let Some(thm) = matched_thm else {
-            let available: Vec<&str> = ir.theorem_items.iter().map(|t| t.name.as_str()).collect();
-            mismatches.push(format!(
-                "cert[{idx}]: theorem `{}` not declared in source `{}` (declared: [{}])",
-                cert.theorem_name,
-                source_path.display(),
-                available.join(", ")
-            ));
+        // 3) Exact ordinal `(thm_idx, case)` slot binding (Opus R2-7 & R2-8: prevents `T` + `case`
+        //    vs `T__case` collision AND duplicate-name multi-module theorem shadowing!).
+        let Some(slot_idx) = match_expected_cert_slot(
+            &cert.theorem_name,
+            &cert.claim_start,
+            &cert.claim_end,
+            &expected_slots,
+            &matched_slots,
+            &ast_theorems,
+        ) else {
+            if expected_slots.iter().any(|s| s.cert_name == cert.theorem_name) {
+                mismatches.push(format!(
+                    "cert[{idx}] (`{}`): duplicate V1 certificate for theorem/case already matched in source `{}`",
+                    cert.theorem_name,
+                    source_path.display()
+                ));
+            } else {
+                let available: Vec<&str> =
+                    expected_slots.iter().map(|s| s.cert_name.as_str()).collect();
+                mismatches.push(format!(
+                    "cert[{idx}]: theorem `{}` not declared in source `{}` (expected: [{}])",
+                    cert.theorem_name,
+                    source_path.display(),
+                    available.join(", ")
+                ));
+            }
             continue;
         };
+        matched_slots[slot_idx] = true;
+        let slot = &expected_slots[slot_idx];
+        let thm = &ir.theorem_items[slot.thm_idx];
 
         // 4) Declared assumptions binding (reject added/weakened or omitted assumptions)
         let src_assumptions: std::collections::BTreeSet<String> = thm
@@ -8389,7 +8475,7 @@ fn check_cert_source_binding(
             ));
         }
 
-        // 6) Claim endpoints, endpoint games, and hop chain bound to source theorem/proof
+        // 6) Claim endpoints, endpoint games, and hop chain bound to this exact source theorem/slot
         let cert_hops: Vec<SourceHopBinding> = cert
             .hops
             .iter()
@@ -8402,9 +8488,9 @@ fn check_cert_source_binding(
         mismatches.extend(bind_claim_endpoints_and_hops(
             idx,
             &cert.theorem_name,
-            &thm.name,
+            slot,
             source_path,
-            ir,
+            &ast_theorems,
             &prover_report,
             &cert.claim_start,
             &cert.claim_end,
@@ -8429,12 +8515,25 @@ fn check_cert_source_binding(
             }
         }
 
-        // 8) G7 / RT2-2-4: Exact 1-to-1 bijection against recompiled per-case V1 certificates,
-        //    binding EVERY hop's `from_game`, `to_game`, `loss`, AND `evidence` endpoints!
+        // 8) G7 / RT2-2-4 / Opus R2-7 & R2-8: Exact 1-to-1 bijection against recompiled per-case
+        //    V1 certificates, binding EVERY hop's `from_game`, `to_game`, `loss`, AND `evidence`!
         let rc_pos = recompiled_v1
             .iter()
             .enumerate()
-            .find(|(rc_idx, r)| !matched_recompiled[*rc_idx] && r.theorem_name == cert.theorem_name)
+            .find(|(rc_idx, r)| {
+                !matched_recompiled[*rc_idx]
+                    && r.theorem_name == cert.theorem_name
+                    && r.claim_start == cert.claim_start
+                    && r.claim_end == cert.claim_end
+            })
+            .or_else(|| {
+                recompiled_v1
+                    .iter()
+                    .enumerate()
+                    .find(|(rc_idx, r)| {
+                        !matched_recompiled[*rc_idx] && r.theorem_name == cert.theorem_name
+                    })
+            })
             .map(|(rc_idx, _)| rc_idx);
         let Some(rc_idx) = rc_pos else {
             if recompiled_v1
@@ -8457,6 +8556,12 @@ fn check_cert_source_binding(
         };
         matched_recompiled[rc_idx] = true;
         let rc = &recompiled_v1[rc_idx];
+        if cert.claim_start != rc.claim_start || cert.claim_end != rc.claim_end {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): claim endpoints mismatch against recompiled V1 cert (cert={} ~> {}, source={} ~> {})",
+                cert.theorem_name, cert.claim_start, cert.claim_end, rc.claim_start, rc.claim_end
+            ));
+        }
         if cert.hops.len() != rc.hops.len() {
             mismatches.push(format!(
                 "cert[{idx}] (`{}`): hop count mismatch against recompiled V1 cert (cert={}, source={})",
@@ -8490,7 +8595,18 @@ fn check_cert_source_binding(
         }
     }
 
-    // RT2-2-4: Every re-synthesized per-case V1 certificate MUST be covered (no partial omission!).
+    // RT2-2-4 / Opus R2-7 & R2-8: Every expected `(thm_idx, case)` slot and every re-synthesized
+    // V1 certificate MUST be covered (no partial omission!).
+    for (slot_idx, slot) in expected_slots.iter().enumerate() {
+        if !matched_slots[slot_idx] {
+            mismatches.push(format!(
+                "source `{}` declares theorem/case `{}` (from `{}`) which is omitted from V1 certificate bundle",
+                source_path.display(),
+                slot.cert_name,
+                slot.base_theorem_name
+            ));
+        }
+    }
     for (rc_idx, rc) in recompiled_v1.iter().enumerate() {
         if !matched_recompiled[rc_idx] {
             mismatches.push(format!(
@@ -8555,23 +8671,12 @@ fn check_cert_v2_source_binding(
             ));
         }
     }
-    for thm in &ir.theorem_items {
-        if !certs
-            .iter()
-            .any(|c| cert_covers_theorem(&c.theorem_name, &thm.name))
-        {
-            mismatches.push(format!(
-                "source `{}` declares theorem `{}` which is not covered by certificate(s)",
-                source_path.display(),
-                thm.name
-            ));
-        }
-    }
-
-    // RT2-2-4: Compute the full expected per-case `(theorem, case)` certificate names and enforce
-    // an exact 1-to-1 bijection with `certs` (rejecting omitted cases, duplicates, and extras!).
-    let expected_v2_names = expected_per_case_cert_names(ir, &prover_report);
-    let mut matched_expected = vec![false; expected_v2_names.len()];
+    // RT2-2-4 / Opus R2-7 & R2-8: Compute the exact ordinal `(thm_idx, case)` slots and enforce
+    // an exact 1-to-1 bijection with `certs` (rejecting omitted cases, duplicates, `T`+`case` vs
+    // `T__case` collisions, and duplicate-name multi-module theorem shadowing!).
+    let ast_theorems = source_theorem_ast_decls(ir);
+    let expected_slots = expected_per_case_cert_slots(ir, &prover_report, &ast_theorems);
+    let mut matched_slots = vec![false; expected_slots.len()];
 
     let source_games = proofoven_lean_bridge::certcheck_v2_bridge::source_game_ir_map(ir);
     for (idx, cert) in certs.iter().enumerate() {
@@ -8597,45 +8702,36 @@ fn check_cert_v2_source_binding(
             ));
         }
 
-        // 3) Exact 1-to-1 per-case theorem name binding (single-case `thm` or multi-case `thm__case`)
-        let exp_pos = expected_v2_names
-            .iter()
-            .enumerate()
-            .find(|(exp_idx, name)| !matched_expected[*exp_idx] && **name == cert.theorem_name)
-            .map(|(exp_idx, _)| exp_idx);
-        if let Some(exp_idx) = exp_pos {
-            matched_expected[exp_idx] = true;
-        } else if expected_v2_names.iter().any(|n| n == &cert.theorem_name) {
-            mismatches.push(format!(
-                "cert[{idx}] (`{}`): duplicate V2 certificate for theorem/case already matched in source `{}`",
-                cert.theorem_name,
-                source_path.display()
-            ));
-        } else {
-            mismatches.push(format!(
-                "cert[{idx}] (`{}`): does not match any expected per-case theorem in source `{}` (expected: [{}])",
-                cert.theorem_name,
-                source_path.display(),
-                expected_v2_names.join(", ")
-            ));
-        }
-
-        let matched_thm = ir.theorem_items.iter().find(|t| {
-            t.name == cert.theorem_name
-                || cert
-                    .theorem_name
-                    .starts_with(&format!("{}__", t.name))
-        });
-        let Some(thm) = matched_thm else {
-            let available: Vec<&str> = ir.theorem_items.iter().map(|t| t.name.as_str()).collect();
-            mismatches.push(format!(
-                "cert[{idx}]: theorem `{}` not declared in source `{}` (declared: [{}])",
-                cert.theorem_name,
-                source_path.display(),
-                available.join(", ")
-            ));
+        // 3) Exact ordinal `(thm_idx, case)` slot binding (single-case `thm` or multi-case `thm__case`)
+        let Some(slot_idx) = match_expected_cert_slot(
+            &cert.theorem_name,
+            &cert.claim_start,
+            &cert.claim_end,
+            &expected_slots,
+            &matched_slots,
+            &ast_theorems,
+        ) else {
+            if expected_slots.iter().any(|s| s.cert_name == cert.theorem_name) {
+                mismatches.push(format!(
+                    "cert[{idx}] (`{}`): duplicate V2 certificate for theorem/case already matched in source `{}`",
+                    cert.theorem_name,
+                    source_path.display()
+                ));
+            } else {
+                let expected_names: Vec<&str> =
+                    expected_slots.iter().map(|s| s.cert_name.as_str()).collect();
+                mismatches.push(format!(
+                    "cert[{idx}] (`{}`): does not match any expected per-case theorem in source `{}` (expected: [{}])",
+                    cert.theorem_name,
+                    source_path.display(),
+                    expected_names.join(", ")
+                ));
+            }
             continue;
         };
+        matched_slots[slot_idx] = true;
+        let slot = &expected_slots[slot_idx];
+        let thm = &ir.theorem_items[slot.thm_idx];
 
         // 4) Declared assumptions binding
         let src_assumptions: BTreeSet<String> = thm
@@ -8690,7 +8786,7 @@ fn check_cert_v2_source_binding(
             }
         }
 
-        // 7) Claim endpoints and hop chain bound to source theorem/proof
+        // 7) Claim endpoints and hop chain bound to this exact source theorem/slot
         let cert_hops: Vec<SourceHopBinding> = cert
             .hops
             .iter()
@@ -8703,9 +8799,9 @@ fn check_cert_v2_source_binding(
         mismatches.extend(bind_claim_endpoints_and_hops(
             idx,
             &cert.theorem_name,
-            &thm.name,
+            slot,
             source_path,
-            ir,
+            &ast_theorems,
             &prover_report,
             &cert.claim_start,
             &cert.claim_end,
@@ -8731,12 +8827,14 @@ fn check_cert_v2_source_binding(
         }
     }
 
-    // RT2-2-4: Every expected per-case V2 certificate MUST be present (no partial omission!).
-    for (exp_idx, exp_name) in expected_v2_names.iter().enumerate() {
-        if !matched_expected[exp_idx] {
+    // RT2-2-4 / Opus R2-7 & R2-8: Every expected `(thm_idx, case)` V2 slot MUST be present!
+    for (slot_idx, slot) in expected_slots.iter().enumerate() {
+        if !matched_slots[slot_idx] {
             mismatches.push(format!(
-                "source `{}` requires V2 certificate `{exp_name}` which is omitted from certificate bundle",
-                source_path.display()
+                "source `{}` requires V2 certificate `{}` (from `{}`) which is omitted from certificate bundle",
+                source_path.display(),
+                slot.cert_name,
+                slot.base_theorem_name
             ));
         }
     }

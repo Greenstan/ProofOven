@@ -1632,3 +1632,921 @@ module MultiCaseBijection(secparam lambda = 128):
     );
     assert_eq!(parse_json(&rej_v2_ax)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
 }
+
+#[test]
+fn rt3_1_1_slice3_sim_corrupted_party_view_union_and_bidirectional_outputs() {
+    let (dir, _guard) = make_temp_dir("rt3_1_1_sim_view");
+    let honest_shamir =
+        fs::read_to_string(repo_root().join("tests/phase11_slices234/shamir_2of3_sim_v3.oven"))
+            .expect("read shamir fixture");
+    let honest_otp =
+        fs::read_to_string(repo_root().join("tests/phase11_slices234/otp_f_smt_sim_v3.oven"))
+            .expect("read otp fixture");
+
+    // Positive controls: honest Shamir and honest OTP bake cleanly.
+    let f_ok_s = write_file(&dir, "honest_shamir.oven", &honest_shamir);
+    let o_ok_s = run_oven(&["bake", f_ok_s.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        o_ok_s.status.code(),
+        Some(0),
+        "honest Shamir must pass:\n{}",
+        String::from_utf8_lossy(&o_ok_s.stdout)
+    );
+    let f_ok_o = write_file(&dir, "honest_otp.oven", &honest_otp);
+    let o_ok_o = run_oven(&["bake", f_ok_o.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        o_ok_o.status.code(),
+        Some(0),
+        "honest OTP must pass:\n{}",
+        String::from_utf8_lossy(&o_ok_o.stdout)
+    );
+
+    // Exploit A: `P2` executes `leaked = secret` + `output secret` while `P1 -> P2: s2` is non-empty!
+    let mut_a = honest_shamir.replace(
+        "      P2:\n        output s2",
+        "      P2:\n        leaked = secret\n        output secret",
+    );
+    assert_ne!(mut_a, honest_shamir);
+    let fa = write_file(&dir, "shamir_p2_leaked_and_output_secret.oven", &mut_a);
+    let oa = run_oven(&["bake", fa.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        oa.status.code(),
+        Some(0),
+        "RT3-1-1A: Shamir P2 `leaked = secret; output secret` MUST be rejected:\n{}",
+        String::from_utf8_lossy(&oa.stdout)
+    );
+
+    // Exploit B: `P2` executes `leaked = secret` WITHOUT changing `output s2`!
+    let mut_b = honest_shamir.replace(
+        "      P2:\n        output s2",
+        "      P2:\n        leaked = secret\n        output s2",
+    );
+    assert_ne!(mut_b, honest_shamir);
+    let fb = write_file(&dir, "shamir_p2_leaked_only.oven", &mut_b);
+    let ob = run_oven(&["bake", fb.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        ob.status.code(),
+        Some(0),
+        "RT3-1-1B: Shamir P2 `leaked = secret` without output change MUST be rejected:\n{}",
+        String::from_utf8_lossy(&ob.stdout)
+    );
+
+    // Exploit C: `P2` executes `output secret` WITHOUT `leaked = secret`!
+    let mut_c = honest_shamir.replace(
+        "      P2:\n        output s2",
+        "      P2:\n        output secret",
+    );
+    assert_ne!(mut_c, honest_shamir);
+    let fc = write_file(&dir, "shamir_p2_output_secret_only.oven", &mut_c);
+    let oc = run_oven(&["bake", fc.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        oc.status.code(),
+        Some(0),
+        "RT3-1-1C: Shamir P2 `output secret` MUST be rejected:\n{}",
+        String::from_utf8_lossy(&oc.stdout)
+    );
+
+    // Exploit D: `P2` emits undeclared event `output Done(s2)` not in `F_SecretShare`!
+    let mut_d = honest_shamir.replace(
+        "      P2:\n        output s2",
+        "      P2:\n        output Done(s2)",
+    );
+    assert_ne!(mut_d, honest_shamir);
+    let fd = write_file(&dir, "shamir_p2_undeclared_event.oven", &mut_d);
+    let od = run_oven(&["bake", fd.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        od.status.code(),
+        Some(0),
+        "RT3-1-1D: Shamir P2 undeclared event `output Done(s2)` MUST be rejected:\n{}",
+        String::from_utf8_lossy(&od.stdout)
+    );
+}
+
+#[test]
+fn rt3_1_2_slice1_pke_canonical_role_aliases_and_mandatory_decrypt() {
+    let (dir, _guard) = make_temp_dir("rt3_1_2_pke_roles");
+    let base = r#"level L3
+import std.notions.IND_CPA
+import std.assump.DDH
+
+module ElGamalAliasDemo(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  scheme MyElGamal is PKE:
+    keygen() -> (G.Elem, G.Scalar):
+      sk <-$ G.Scalar
+      return (G.g ^ sk, sk)
+    encrypt(pk: G.Elem, m: G.Elem) -> (G.Elem, G.Elem):
+      r <-$ G.Scalar
+      return (G.g ^ r, m * pk ^ r)
+    __DECRYPT_METHOD__
+
+  reduction R(A) for DDH(G):
+    distinguish(X, Y, Z):
+      (m0, m1) <- A.choose(X)
+      b <-$ Bool
+      b2 <- A.guess((Y, (if b then m1 else m0) * Z))
+      return b2 == b
+
+  theorem elgamal_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: MyElGamal is IND_CPA
+    bound: Adv(DDH(G))
+  proof:
+    by reduce DDH(G) using R
+
+  refine elgamal_cpa:
+    target: classical 128 bits
+    params: G = P256
+"#;
+
+    // Positive control: valid `dec` alias passes!
+    let ok_dec = base.replace(
+        "__DECRYPT_METHOD__",
+        "dec(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:\n      (c1, c2) = c\n      return c2 * (c1 ^ sk)^-1",
+    );
+    let f_ok = write_file(&dir, "elgamal_dec_ok.oven", &ok_dec);
+    let o_ok = run_oven(&["bake", f_ok.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        o_ok.status.code(),
+        Some(0),
+        "RT3-1-2 positive control (`dec` alias with valid decrypt) must pass:\n{}",
+        String::from_utf8_lossy(&o_ok.stdout)
+    );
+
+    // Exploit A: `dec` alias with broken decrypt (`return c2`) MUST be rejected!
+    let bad_dec = base.replace(
+        "__DECRYPT_METHOD__",
+        "dec(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:\n      (c1, c2) = c\n      return c2",
+    );
+    let fa = write_file(&dir, "elgamal_dec_broken.oven", &bad_dec);
+    let oa = run_oven(&["bake", fa.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        oa.status.code(),
+        Some(0),
+        "RT3-1-2A: `dec` alias with broken decrypt MUST be rejected:\n{}",
+        String::from_utf8_lossy(&oa.stdout)
+    );
+
+    // Exploit B: `decipher` alias with broken decrypt MUST be rejected!
+    let bad_decipher = base.replace(
+        "__DECRYPT_METHOD__",
+        "decipher(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:\n      (c1, c2) = c\n      return c2",
+    );
+    let fb = write_file(&dir, "elgamal_decipher_broken.oven", &bad_decipher);
+    let ob = run_oven(&["bake", fb.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        ob.status.code(),
+        Some(0),
+        "RT3-1-2B: `decipher` alias with broken decrypt MUST be rejected:\n{}",
+        String::from_utf8_lossy(&ob.stdout)
+    );
+
+    // Exploit C: PKE scheme omitting `decrypt` altogether MUST be rejected!
+    let missing_dec = base.replace("    __DECRYPT_METHOD__\n", "");
+    let fc = write_file(&dir, "elgamal_no_decrypt.oven", &missing_dec);
+    let oc = run_oven(&["bake", fc.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        oc.status.code(),
+        Some(0),
+        "RT3-1-2C: PKE scheme omitting decrypt MUST be rejected:\n{}",
+        String::from_utf8_lossy(&oc.stdout)
+    );
+}
+
+#[test]
+fn rt3_1_3_correct_v3_no_ring_contagion_from_mod() {
+    let (dir, _guard) = make_temp_dir("rt3_1_3_mod_poison");
+
+    // Exploit A: `BrokenModPoison25` — `(pt % 25) + (key % 26)` evaluates `24 + 24 = 48`, NOT `23`!
+    let poison_src = r#"level L3
+@no_auto_test
+scheme BrokenModPoison25 is SymEnc:
+  fn keygen() -> Z_25:
+    k <-$ Z_25
+    return k
+  fn encrypt(pt: Z_25, key: Z_25) -> Byte:
+    return (pt % 25) + (key % 26)
+  fn decrypt(ct: Byte, key: Z_25) -> Z_25:
+    if ct == 48:
+      return 0
+    else:
+      return (ct + 25 - key) % 25
+"#;
+    let fa = write_file(&dir, "broken_mod_poison_25.oven", poison_src);
+    let oa = run_oven(&["bake", fa.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        oa.status.code(),
+        Some(0),
+        "RT3-1-3A: BrokenModPoison25 `(pt % 25) + (key % 26)` MUST be rejected:\n{}",
+        String::from_utf8_lossy(&oa.stdout)
+    );
+
+    // Exploit B: Even with `-> Z_25` return type, `(pt % 25) + (key % 26)` must NOT invent outer `% 25`!
+    let poison_z25 = r#"level L3
+@no_auto_test
+scheme BrokenModPoisonZ25 is SymEnc:
+  fn keygen() -> Z_25:
+    k <-$ Z_25
+    return k
+  fn encrypt(pt: Z_25, key: Z_25) -> Z_25:
+    return (pt % 25) + (key % 26)
+  fn decrypt(ct: Z_25, key: Z_25) -> Z_25:
+    if ct == 48:
+      return 0
+    else:
+      return (ct + 25 - key) % 25
+"#;
+    let fb = write_file(&dir, "broken_mod_poison_z25.oven", poison_z25);
+    let ob = run_oven(&["bake", fb.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        ob.status.code(),
+        Some(0),
+        "RT3-1-3B: `(pt % 25) + (key % 26)` returning Z_25 MUST be rejected:\n{}",
+        String::from_utf8_lossy(&ob.stdout)
+    );
+
+    // Positive control: genuine `SmallShift` with explicit `% 26` passes!
+    let ok_shift = r#"level L3
+scheme ValidShift26:
+  fn keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+  fn encrypt(pt: Z_26, key: Z_26) -> Z_26:
+    return (pt + key) % 26
+  fn decrypt(ct: Z_26, key: Z_26) -> Z_26:
+    return (ct + 26 - key) % 26
+"#;
+    let fok = write_file(&dir, "valid_shift_26.oven", ok_shift);
+    let ook = run_oven(&["bake", fok.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        ook.status.code(),
+        Some(0),
+        "RT3-1-3 positive control must pass:\n{}",
+        String::from_utf8_lossy(&ook.stdout)
+    );
+}
+
+#[test]
+fn rt_gw1_8_and_opus_r2_1_mac_reduction_assign_recv_symmetry_and_sample_clear() {
+    let (dir, _guard) = make_temp_dir("rt_gw1_8_r2_1_mac");
+    let honest_mac =
+        fs::read_to_string(repo_root().join("tests/phase11_slices234/prf_mac_euf_cma_v3.oven"))
+            .expect("read prf_mac fixture");
+
+    // Positive control (`RT-GW1-8`): `m_q = A.query()` (Assign `=`) WITH `Q = Q union {m_q}` passes!
+    let assign_ok = honest_mac.replace("m_q <- A.query()", "m_q = A.query()");
+    assert_ne!(assign_ok, honest_mac);
+    let f_ok = write_file(&dir, "mac_assign_ok.oven", &assign_ok);
+    let o_ok = run_oven(&["bake", f_ok.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        o_ok.status.code(),
+        Some(0),
+        "RT-GW1-8 positive control (`m_q = A.query()` with Q update) must pass:\n{}",
+        String::from_utf8_lossy(&o_ok.stdout)
+    );
+
+    // Exploit A (`RT-GW1-8`): `m_q = A.query()` WITHOUT `Q = Q union {m_q}` MUST be rejected!
+    let assign_no_q = assign_ok.replace("      Q = Q union {m_q}\n", "");
+    assert_ne!(assign_no_q, assign_ok);
+    let fa = write_file(&dir, "mac_assign_no_q.oven", &assign_no_q);
+    let oa = run_oven(&["bake", fa.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        oa.status.code(),
+        Some(0),
+        "RT-GW1-8: `m_q = A.query()` omitting `Q = Q union {{m_q}}` MUST be rejected:\n{}",
+        String::from_utf8_lossy(&oa.stdout)
+    );
+
+    // Exploit B (`Opus R2-1`): Overwriting `t <-$ Bits(128)` via `Stmt::Sample` after `A.forge` MUST be rejected!
+    let sample_overwrite_t = honest_mac.replace(
+        "      return t == f(m) and not (m in Q)",
+        "      t <-$ Bits(128)\n      return t == f(m) and not (m in Q)",
+    );
+    assert_ne!(sample_overwrite_t, honest_mac);
+    let fb = write_file(&dir, "mac_sample_overwrite_t.oven", &sample_overwrite_t);
+    let ob = run_oven(&["bake", fb.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        ob.status.code(),
+        Some(0),
+        "Opus R2-1: `t <-$ Bits(128)` clobbering forgery tag MUST be rejected:\n{}",
+        String::from_utf8_lossy(&ob.stdout)
+    );
+
+    // Exploit C (`Opus R2-1`): Overwriting `Q <-$ Bits(128)` via `Stmt::Sample` after `Q = Q union {m_q}` MUST be rejected!
+    let sample_overwrite_q = honest_mac.replace(
+        "      return t == f(m) and not (m in Q)",
+        "      Q <-$ Bits(128)\n      return t == f(m) and not (m in Q)",
+    );
+    assert_ne!(sample_overwrite_q, honest_mac);
+    let fc = write_file(&dir, "mac_sample_overwrite_q.oven", &sample_overwrite_q);
+    let oc = run_oven(&["bake", fc.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        oc.status.code(),
+        Some(0),
+        "Opus R2-1: `Q <-$ Bits(128)` clobbering query set MUST be rejected:\n{}",
+        String::from_utf8_lossy(&oc.stdout)
+    );
+}
+
+#[test]
+fn opus_r2_2_duplicate_assumption_games_rejected() {
+    let (dir, _guard) = make_temp_dir("opus_r2_2_dup_assump_games");
+    let honest_hybrid = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven"),
+    )
+    .expect("read hybrid fixture");
+
+    // Exploit A: Duplicate `game real` inside local `assumption OT_IND(D)` (case-insensitive collision)!
+    let dup_dem_games = honest_hybrid.replace(
+        "  game Ideal(A: adversary):",
+        "  game real(A: adversary):\n    return false\n\n  game Ideal(A: adversary):",
+    );
+    assert_ne!(dup_dem_games, honest_hybrid);
+    let fa = write_file(&dir, "hybrid_dup_dem_real.oven", &dup_dem_games);
+    let oa = run_oven(&["bake", fa.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        oa.status.code(),
+        Some(0),
+        "Opus R2-2A: duplicate `Real`/`real` games in local DEM assumption MUST be rejected:\n{}",
+        String::from_utf8_lossy(&oa.stdout)
+    );
+
+    // Exploit B: Local `assumption DDH(G)` with duplicate `game Real` + `game real` shadowing stdlib DDH!
+    let honest_elgamal =
+        fs::read_to_string(repo_root().join("tests/phase11_slice1/elgamal_ind_cpa_v3.oven"))
+            .expect("read elgamal fixture");
+    let dup_ddh = honest_elgamal.replace(
+        "  scheme MyElGamal is PKE:",
+        r#"  assumption DDH(G):
+    game Real(A):
+      return false
+    game real(A):
+      a <-$ G.Scalar
+      b <-$ G.Scalar
+      return A.distinguish(G.g ^ a, G.g ^ b, G.g ^ (a * b))
+    game Ideal(A):
+      a <-$ G.Scalar
+      b <-$ G.Scalar
+      c <-$ G.Scalar
+      return A.distinguish(G.g ^ a, G.g ^ b, G.g ^ c)
+
+  scheme MyElGamal is PKE:"#,
+    );
+    assert_ne!(dup_ddh, honest_elgamal);
+    let fb = write_file(&dir, "elgamal_dup_ddh_real.oven", &dup_ddh);
+    let ob = run_oven(&["bake", fb.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        ob.status.code(),
+        Some(0),
+        "Opus R2-2B: duplicate `Real`/`real` games in local DDH assumption MUST be rejected:\n{}",
+        String::from_utf8_lossy(&ob.stdout)
+    );
+}
+
+#[test]
+fn rt_gw1_9_v1_source_binding_rejects_forged_reduction_adversary_name() {
+    use proofoven_certcheck::{HopEvidence, ProofCertificateV1};
+
+    let (dir, _guard) = make_temp_dir("rt_gw1_9_adv_name");
+    let src = repo_root().join("tests/phase09/elgamal_ddh_verified_reduction.oven");
+
+    let cert_path = dir.join("v1_red_adv.cert.json");
+    let bk = run_oven(&[
+        "bake",
+        src.to_str().unwrap(),
+        "--certify-rust",
+        "--emit-cert",
+        cert_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        bk.status.code(),
+        Some(0),
+        "RT-GW1-9 positive bake failed:\n{}",
+        String::from_utf8_lossy(&bk.stdout)
+    );
+
+    // Positive control: canonical cert passes `verify-cert --source`.
+    let ok = run_oven(&[
+        "verify-cert",
+        cert_path.to_str().unwrap(),
+        "--source",
+        src.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "RT-GW1-9 positive verify-cert --source must pass:\n{}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+
+    // Exploit: Tamper ONLY `ReductionEvidence.adversary_name` and re-seal digest!
+    let mut cert: ProofCertificateV1 =
+        serde_json::from_str(&fs::read_to_string(&cert_path).unwrap()).expect("parse v1 cert");
+    let mut mutated = false;
+    for hop in &mut cert.hops {
+        if let HopEvidence::Reduction(ref mut r) = hop.evidence {
+            r.adversary_name = "ForgedAdversaryB".to_string();
+            mutated = true;
+        }
+    }
+    assert!(mutated, "expected a Reduction hop in V1 cert");
+    cert.seal_pure_digest();
+    let forged_path = write_file(
+        &dir,
+        "v1_red_adv_forged.cert.json",
+        &serde_json::to_string_pretty(&cert).unwrap(),
+    );
+    let rej = run_oven(&[
+        "verify-cert",
+        forged_path.to_str().unwrap(),
+        "--source",
+        src.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        rej.status.code(),
+        Some(0),
+        "RT-GW1-9: tampered `Reduction.adversary_name` MUST fail verify-cert --source:\n{}",
+        String::from_utf8_lossy(&rej.stdout)
+    );
+    let rj = parse_json(&rej);
+    assert_eq!(rj["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "{rj}");
+    let reasons = rj["source_mismatch_reasons"]
+        .as_array()
+        .expect("source_mismatch_reasons")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        reasons.contains("adversary_name"),
+        "RT-GW1-9: expected `adversary_name` in mismatch reasons:\n{reasons}"
+    );
+}
+
+#[test]
+fn opus_r2_7_and_r2_8_v1_v2_theorem_case_collision_and_duplicate_module_theorems() {
+    let (dir, _guard) = make_temp_dir("opus_r2_7_r2_8");
+
+    // 1. Opus R2-7: `theorem T` (cases `honest`, `sim`, claim `G0 === G1`) collides in name with
+    //    `theorem T__honest` (single-case, claim `X0 === X1`)!
+    let r2_7_src = write_file(
+        &dir,
+        "r2_7_collision.oven",
+        r#"level L3
+module R27Collision(secparam lambda = 128):
+  game G0:
+    x <-$ Bits(128)
+    y <-$ Bits(128)
+    return x xor y
+
+  game G1:
+    y <-$ Bits(128)
+    x <-$ Bits(128)
+    return x xor y
+
+  game X0:
+    a <-$ Bits(128)
+    b <-$ Bits(128)
+    return a xor b
+
+  game X1:
+    b <-$ Bits(128)
+    a <-$ Bits(128)
+    return a xor b
+
+  theorem T
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 0
+  proof:
+    case honest:
+      G0 ~> G1 by egg | loss: 0
+    case sim:
+      G0 ~> G1 by egg | loss: 0
+
+  theorem T__honest
+    threat unbounded passive adversary
+    claim: X0 === X1
+    bound: 0
+  proof:
+    X0 ~> X1 by egg | loss: 0
+"#,
+    );
+
+    for (tag, extra_flags) in [
+        ("v1", vec!["--certify-rust"]),
+        ("v2", vec!["--cert-v2", "--certify-rust"]),
+    ] {
+        let cert_file = dir.join(format!("r2_7_{tag}.cert.json"));
+        let mut args = vec!["bake", r2_7_src.to_str().unwrap()];
+        args.extend(extra_flags);
+        args.extend(["--emit-cert", cert_file.to_str().unwrap(), "--format", "json"]);
+        let bk = run_oven(&args);
+        assert_eq!(
+            bk.status.code(),
+            Some(0),
+            "[R2-7 {tag}] bake failed:\n{}",
+            String::from_utf8_lossy(&bk.stdout)
+        );
+        let arr: Vec<Value> =
+            serde_json::from_str(&fs::read_to_string(&cert_file).unwrap()).expect("cert array");
+        assert_eq!(arr.len(), 3, "[R2-7 {tag}] expected 3 certs (T__honest, T__sim, T__honest)");
+
+        // Positive control: honest 3-cert bundle passes!
+        let ok = run_oven(&[
+            "verify-cert",
+            cert_file.to_str().unwrap(),
+            "--source",
+            r2_7_src.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            ok.status.code(),
+            Some(0),
+            "[R2-7 {tag}] honest 3-cert bundle must pass:\n{}",
+            String::from_utf8_lossy(&ok.stdout)
+        );
+
+        // Exploit: replace `theorem T__honest` (arr[2], X0 === X1) with a copy of `T`'s `case honest` (arr[0], G0 === G1)!
+        let forged = write_file(
+            &dir,
+            &format!("r2_7_forged_{tag}.cert.json"),
+            &serde_json::to_string_pretty(&vec![arr[0].clone(), arr[1].clone(), arr[0].clone()])
+                .unwrap(),
+        );
+        let rej = run_oven(&[
+            "verify-cert",
+            forged.to_str().unwrap(),
+            "--source",
+            r2_7_src.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_ne!(
+            rej.status.code(),
+            Some(0),
+            "[R2-7 {tag}] duplicating T's `case honest` cert to forge `theorem T__honest` MUST fail:\n{}",
+            String::from_utf8_lossy(&rej.stdout)
+        );
+        assert_eq!(parse_json(&rej)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+    }
+
+    // 2. Opus R2-8: Two modules `ModA` and `ModB` both declare `theorem same_thm` with different claims!
+    let mod_a_src = r#"level L3
+module ModA(secparam lambda = 128):
+  game A0:
+    x <-$ Bits(128)
+    y <-$ Bits(128)
+    return x xor y
+
+  game A1:
+    y <-$ Bits(128)
+    x <-$ Bits(128)
+    return x xor y
+
+  theorem same_thm
+    threat unbounded passive adversary
+    claim: A0 === A1
+    bound: 0
+  proof:
+    A0 ~> A1 by egg | loss: 0
+"#;
+    let mod_b_src = r#"level L3
+module ModB(secparam lambda = 128):
+  game B0:
+    u <-$ Bits(128)
+    v <-$ Bits(128)
+    return u xor v
+
+  game B1:
+    v <-$ Bits(128)
+    u <-$ Bits(128)
+    return u xor v
+
+  theorem same_thm
+    threat unbounded passive adversary
+    claim: B0 === B1
+    bound: 0
+  proof:
+    B0 ~> B1 by egg | loss: 0
+"#;
+    let r2_8_combined_text = format!(
+        "{mod_a_src}\n{}",
+        mod_b_src.strip_prefix("level L3\n").unwrap()
+    );
+    let r2_8_mod_a = write_file(&dir, "r2_8_mod_a.oven", mod_a_src);
+    let r2_8_mod_b = write_file(&dir, "r2_8_mod_b.oven", mod_b_src);
+    let r2_8_src = write_file(&dir, "r2_8_dup_modules.oven", &r2_8_combined_text);
+
+    // Compute exact `typed_ir_blake3` of the combined 2-module file so our crafted
+    // `[certA, certA]` exploit and `[certA, certB]` positive control pass digest checks
+    // and directly exercise ordinal slot binding (`Opus R2-8`)!
+    let combined_digest = {
+        let ast = proofoven_syntax::parse(&r2_8_combined_text).expect("parse combined");
+        proofoven_ir::lower_and_check(ast).ir.blake3_digest
+    };
+
+    // V1: bake ModA and ModB separately, rebind `typed_ir_blake3` to combined file
+    let v1_a_path = dir.join("r2_8_v1_a.cert.json");
+    let v1_b_path = dir.join("r2_8_v1_b.cert.json");
+    assert_eq!(
+        run_oven(&["bake", r2_8_mod_a.to_str().unwrap(), "--certify-rust", "--emit-cert", v1_a_path.to_str().unwrap(), "--format", "json"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        run_oven(&["bake", r2_8_mod_b.to_str().unwrap(), "--certify-rust", "--emit-cert", v1_b_path.to_str().unwrap(), "--format", "json"]).status.code(),
+        Some(0)
+    );
+    let mut v1_a: proofoven_certcheck::ProofCertificateV1 =
+        serde_json::from_str(&fs::read_to_string(&v1_a_path).unwrap()).unwrap();
+    let mut v1_b: proofoven_certcheck::ProofCertificateV1 =
+        serde_json::from_str(&fs::read_to_string(&v1_b_path).unwrap()).unwrap();
+    v1_a.typed_ir_blake3 = combined_digest.clone();
+    v1_a.seal_pure_digest();
+    v1_b.typed_ir_blake3 = combined_digest.clone();
+    v1_b.seal_pure_digest();
+
+    // V1 Exploit (`Opus R2-8`): `[certA, certA]` MUST fail `verify-cert --source`!
+    let v1_dup = write_file(
+        &dir,
+        "r2_8_dup_v1.cert.json",
+        &serde_json::to_string_pretty(&vec![v1_a.clone(), v1_a.clone()]).unwrap(),
+    );
+    let rej_v1 = run_oven(&[
+        "verify-cert",
+        v1_dup.to_str().unwrap(),
+        "--source",
+        r2_8_src.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        rej_v1.status.code(),
+        Some(0),
+        "[R2-8 v1] duplicating ModA.same_thm [certA, certA] to shadow ModB.same_thm MUST fail:\n{}",
+        String::from_utf8_lossy(&rej_v1.stdout)
+    );
+    let rj_v1 = parse_json(&rej_v1);
+    assert_eq!(rj_v1["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "{rj_v1}");
+    let reasons_v1 = rj_v1["source_mismatch_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        reasons_v1.contains("B0") && reasons_v1.contains("B1"),
+        "[R2-8 v1] expected mismatch against ModB's B0 ~> B1:\n{reasons_v1}"
+    );
+
+    // V2: bake ModA and ModB separately, rebind `typed_ir_blake3` to combined file
+    let v2_a_path = dir.join("r2_8_v2_a.cert.json");
+    let v2_b_path = dir.join("r2_8_v2_b.cert.json");
+    assert_eq!(
+        run_oven(&["bake", r2_8_mod_a.to_str().unwrap(), "--cert-v2", "--certify-rust", "--emit-cert", v2_a_path.to_str().unwrap(), "--format", "json"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        run_oven(&["bake", r2_8_mod_b.to_str().unwrap(), "--cert-v2", "--certify-rust", "--emit-cert", v2_b_path.to_str().unwrap(), "--format", "json"]).status.code(),
+        Some(0)
+    );
+    let mut v2_a: proofoven_certcheck::ProofCertificateV2 =
+        serde_json::from_str(&fs::read_to_string(&v2_a_path).unwrap()).unwrap();
+    let mut v2_b: proofoven_certcheck::ProofCertificateV2 =
+        serde_json::from_str(&fs::read_to_string(&v2_b_path).unwrap()).unwrap();
+    v2_a.typed_ir_blake3 = combined_digest.clone();
+    v2_a.seal_pure_digest();
+    v2_b.typed_ir_blake3 = combined_digest;
+    v2_b.seal_pure_digest();
+
+    // V2 Positive controls: BOTH `[certA, certB]` and reversed `[certB, certA]` pass!
+    for (label, pair) in [
+        ("fwd", vec![v2_a.clone(), v2_b.clone()]),
+        ("rev", vec![v2_b.clone(), v2_a.clone()]),
+    ] {
+        let p = write_file(
+            &dir,
+            &format!("r2_8_{label}_v2.cert.json"),
+            &serde_json::to_string_pretty(&pair).unwrap(),
+        );
+        let ok = run_oven(&[
+            "verify-cert",
+            p.to_str().unwrap(),
+            "--source",
+            r2_8_src.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            ok.status.code(),
+            Some(0),
+            "[R2-8 v2 {label}] valid 2-module bundle must pass:\n{}",
+            String::from_utf8_lossy(&ok.stdout)
+        );
+    }
+
+    // V2 Exploit (`Opus R2-8`): `[certA, certA]` MUST fail `verify-cert --source`!
+    let v2_dup = write_file(
+        &dir,
+        "r2_8_dup_v2.cert.json",
+        &serde_json::to_string_pretty(&vec![v2_a.clone(), v2_a.clone()]).unwrap(),
+    );
+    let rej_v2 = run_oven(&[
+        "verify-cert",
+        v2_dup.to_str().unwrap(),
+        "--source",
+        r2_8_src.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        rej_v2.status.code(),
+        Some(0),
+        "[R2-8 v2] duplicating ModA.same_thm [certA, certA] to shadow ModB.same_thm MUST fail:\n{}",
+        String::from_utf8_lossy(&rej_v2.stdout)
+    );
+    let rj_v2 = parse_json(&rej_v2);
+    assert_eq!(rj_v2["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "{rj_v2}");
+    let reasons_v2 = rj_v2["source_mismatch_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        reasons_v2.contains("B0") && reasons_v2.contains("B1"),
+        "[R2-8 v2] expected mismatch against ModB's B0 ~> B1:\n{reasons_v2}"
+    );
+}
+
+#[test]
+fn opus_r2_9_correctness_cert_source_binding_rejects_source_with_security_theorems() {
+    let (dir, _guard) = make_temp_dir("opus_r2_9_correct_thm");
+    let pure_scheme_src = r#"level L3
+
+scheme SmallShiftOnly:
+  fn keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+  fn encrypt(pt: Z_26, key: Z_26) -> Z_26:
+    return (pt + key) % 26
+  fn decrypt(ct: Z_26, key: Z_26) -> Z_26:
+    return (ct + 26 - key) % 26
+"#;
+    let pure_file = write_file(&dir, "pure_scheme.oven", pure_scheme_src);
+    let cert_path = dir.join("pure_scheme.correct.cert.json");
+    let bk = run_oven(&[
+        "bake",
+        pure_file.to_str().unwrap(),
+        "--no-lean",
+        "--emit-cert",
+        cert_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        bk.status.code(),
+        Some(0),
+        "Opus R2-9 pure scheme bake failed:\n{}",
+        String::from_utf8_lossy(&bk.stdout)
+    );
+
+    // Positive control: correctness cert verifies cleanly against pure scheme source!
+    let ok = run_oven(&[
+        "verify-cert",
+        cert_path.to_str().unwrap(),
+        "--source",
+        pure_file.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "Opus R2-9 positive control must pass:\n{}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+
+    // Exploit: same scheme PLUS an extra security `theorem extra_thm` in `--source`!
+    let with_thm_src = format!(
+        "{pure_scheme_src}\n\
+game G0:\n  x <-$ Bits(128)\n  return x\n\
+game G1:\n  x <-$ Bits(128)\n  return x\n\
+theorem extra_thm\n  threat unbounded passive adversary\n  claim: G0 === G1\n  bound: 0\nproof:\n  G0 ~> G1 by egg | loss: 0\n"
+    );
+    let with_thm_file = write_file(&dir, "scheme_plus_theorem.oven", &with_thm_src);
+    let rej = run_oven(&[
+        "verify-cert",
+        cert_path.to_str().unwrap(),
+        "--source",
+        with_thm_file.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        rej.status.code(),
+        Some(0),
+        "Opus R2-9: correctness-only cert MUST fail verify-cert --source when source declares security theorem `extra_thm`:\n{}",
+        String::from_utf8_lossy(&rej.stdout)
+    );
+    let rj = parse_json(&rej);
+    assert_eq!(rj["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "{rj}");
+    let reasons = rj["source_mismatch_reasons"]
+        .as_array()
+        .expect("source_mismatch_reasons")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        reasons.contains("extra_thm"),
+        "Opus R2-9: expected `extra_thm` in mismatch reasons:\n{reasons}"
+    );
+}
+
+#[test]
+fn rt3_2_3_correct_v3_verify_cert_returns_exit_code_4_on_lean_divergence() {
+    let (dir, _guard) = make_temp_dir("rt3_2_3_exit4");
+    let src = write_file(
+        &dir,
+        "small_shift_div.oven",
+        r#"level L3
+
+scheme SmallShiftDiv:
+  fn keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+  fn encrypt(pt: Z_26, key: Z_26) -> Z_26:
+    return (pt + key) % 26
+  fn decrypt(ct: Z_26, key: Z_26) -> Z_26:
+    return (ct + 26 - key) % 26
+"#,
+    );
+    let cert_path = dir.join("small_shift_div.correct.cert.json");
+    let bk = run_oven(&[
+        "bake",
+        src.to_str().unwrap(),
+        "--no-lean",
+        "--emit-cert",
+        cert_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(bk.status.code(), Some(0));
+
+    // Create a minimal bogus `--lean-root` directory (has `lakefile.lean` so `find_lean_root`
+    // accepts it, but lacks `ProofOven.Kernel.CoreV3Correct`), inducing a Rust=true vs Lean=false
+    // divergence to verify exit code 4 and `E_CERTCHECK_LEAN_DIVERGENCE` reporting.
+    let bogus_lean = dir.join("bogus_lean");
+    fs::create_dir_all(&bogus_lean).expect("create bogus lean root");
+    fs::write(bogus_lean.join("lakefile.lean"), "-- empty bogus lakefile\n")
+        .expect("write bogus lakefile");
+
+    let out_json = run_oven(&[
+        "verify-cert",
+        cert_path.to_str().unwrap(),
+        "--both",
+        "--lean-root",
+        bogus_lean.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        out_json.status.code(),
+        Some(4),
+        "RT3-2-3: Rust/Lean divergence on ProofCertificateV3Correct MUST exit with code 4:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_json.stdout),
+        String::from_utf8_lossy(&out_json.stderr)
+    );
+    let j = parse_json(&out_json);
+    assert_eq!(j["agreed"], false, "{j}");
+    assert_eq!(j["parity_status"], "E_CERTCHECK_LEAN_DIVERGENCE", "{j}");
+    assert_eq!(j["diagnostic_code"], "E_CERTCHECK_LEAN_DIVERGENCE", "{j}");
+
+    let out_plain = run_oven(&[
+        "verify-cert",
+        cert_path.to_str().unwrap(),
+        "--both",
+        "--lean-root",
+        bogus_lean.to_str().unwrap(),
+        "--format",
+        "plain",
+    ]);
+    assert_eq!(out_plain.status.code(), Some(4));
+    let plain = String::from_utf8_lossy(&out_plain.stdout);
+    assert!(
+        plain.contains("E_CERTCHECK_LEAN_DIVERGENCE"),
+        "RT3-2-3: plain output must report E_CERTCHECK_LEAN_DIVERGENCE:\n{plain}"
+    );
+}

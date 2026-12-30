@@ -1048,6 +1048,21 @@ fn validate_mac_reduction(
         }
     };
 
+    fn collect_pattern_idents(pat: &Pattern, out: &mut Vec<String>) {
+        match pat {
+            Pattern::Ident(v) => out.push(v.clone()),
+            Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
+                for p in ps {
+                    collect_pattern_idents(p, out);
+                }
+            }
+            Pattern::Index { base, .. } | Pattern::Field { base, .. } => {
+                out.push(base.clone());
+            }
+            Pattern::Wildcard | Pattern::Literal(_) => {}
+        }
+    }
+
     for sp in stmts {
         if ret_verified.is_some() {
             return Err(format!(
@@ -1055,166 +1070,19 @@ fn validate_mac_reduction(
             ));
         }
         match &sp.node {
-            Stmt::Assign { pattern, value, .. } => {
-                if let Pattern::Ident(v) = pattern {
-                    // Compute new provenance BEFORE clearing `v` so `Q = Q union {m_q}` reads old `Q`.
-                    let new_qset: Option<BTreeSet<usize>> = match &value.node {
-                        Expr::Set(elems) => {
-                            let mut s = BTreeSet::new();
-                            let mut all_ok = true;
-                            for it in elems {
-                                if let Expr::Ident(m) = &it.node
-                                    && let Some(&qid) = queried_msg_vars.get(m)
-                                {
-                                    s.insert(qid);
-                                } else {
-                                    all_ok = false;
-                                }
-                            }
-                            if elems.is_empty() || all_ok {
-                                Some(s)
-                            } else {
-                                None
-                            }
-                        }
-                        Expr::Binary {
-                            op: BinOp::Union,
-                            lhs,
-                            rhs,
-                        } => {
-                            let update_set = |base_expr: &Expr,
-                                              added_expr: &Expr,
-                                              qs: &BTreeMap<String, BTreeSet<usize>>,
-                                              qmsgs: &BTreeMap<String, usize>|
-                             -> Option<BTreeSet<usize>> {
-                                let Expr::Ident(base_q) = base_expr else {
-                                    return None;
-                                };
-                                let mut elems = qs.get(base_q)?.clone();
-                                match added_expr {
-                                    Expr::Set(items) => {
-                                        for it in items {
-                                            if let Expr::Ident(m) = &it.node
-                                                && let Some(&qid) = qmsgs.get(m)
-                                            {
-                                                elems.insert(qid);
-                                            }
-                                        }
-                                    }
-                                    Expr::Ident(m) => {
-                                        if let Some(&qid) = qmsgs.get(m) {
-                                            elems.insert(qid);
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                Some(elems)
-                            };
-                            update_set(&lhs.node, &rhs.node, &query_sets, &queried_msg_vars)
-                                .or_else(|| {
-                                    update_set(&rhs.node, &lhs.node, &query_sets, &queried_msg_vars)
-                                })
-                        }
-                        Expr::Ident(src) => query_sets.get(src).cloned(),
-                        _ => None,
-                    };
-
-                    let new_query_msg: Option<usize> = match &value.node {
-                        Expr::Ident(src) => queried_msg_vars.get(src).copied(),
-                        _ => None,
-                    };
-
-                    let new_query_tag: Option<usize> =
-                        if let Some(arg_v) = oracle_call_arg_ident(&value.node, &oracle_var) {
-                            queried_msg_vars.get(arg_v).copied()
-                        } else if let Expr::Ident(src) = &value.node {
-                            query_tag_vars.get(src).copied()
-                        } else {
-                            None
-                        };
-
-                    let mut new_forged_tag = false;
-                    let mut new_tag_eq = false;
-                    let mut new_fresh = MacFreshConjunct::NotFresh;
-                    if let Some((ref fm, ref ft)) = forged_pair {
-                        if is_oracle_call_on_var(&value.node, &oracle_var, fm)
-                            || matches!(&value.node, Expr::Ident(src) if forged_oracle_tag_vars.contains(src))
-                        {
-                            new_forged_tag = true;
-                        }
-                        if is_single_forged_tag_check(
-                            &value.node,
-                            &oracle_var,
-                            fm,
-                            ft,
-                            &forged_oracle_tag_vars,
-                            &tag_eq_vars,
-                        ) {
-                            new_tag_eq = true;
-                        }
-                        let valid_qs: BTreeSet<String> = query_sets
-                            .iter()
-                            .filter(|(_, tracked)| {
-                                !all_queried_ids.is_empty() && all_queried_ids.is_subset(tracked)
-                            })
-                            .map(|(k, _)| k.clone())
-                            .collect();
-                        new_fresh = classify_single_fresh_guard(
-                            &value.node,
-                            fm,
-                            &query_sets,
-                            &valid_qs,
-                            &fresh_vars,
-                            &incomplete_fresh_vars,
-                        );
-                    }
-
-                    clear_var(
-                        v,
-                        &mut query_sets,
-                        &mut queried_msg_vars,
-                        &mut query_tag_vars,
-                        &mut forged_pair,
-                        &mut forged_oracle_tag_vars,
-                        &mut tag_eq_vars,
-                        &mut fresh_vars,
-                        &mut incomplete_fresh_vars,
-                    );
-
-                    if let Some(qs) = new_qset {
-                        query_sets.insert(v.clone(), qs);
-                    }
-                    if let Some(qid) = new_query_msg {
-                        queried_msg_vars.insert(v.clone(), qid);
-                    }
-                    if let Some(qid) = new_query_tag {
-                        query_tag_vars.insert(v.clone(), qid);
-                    }
-                    if new_forged_tag {
-                        forged_oracle_tag_vars.insert(v.clone());
-                    }
-                    if new_tag_eq {
-                        tag_eq_vars.insert(v.clone());
-                    }
-                    match new_fresh {
-                        MacFreshConjunct::Valid => {
-                            fresh_vars.insert(v.clone());
-                        }
-                        MacFreshConjunct::IncompleteSet => {
-                            incomplete_fresh_vars.insert(v.clone());
-                        }
-                        MacFreshConjunct::NotFresh => {}
-                    }
-                } else {
-                    return Err(format!(
-                        "MAC reduction `{reduction_name}` has unsupported assignment pattern `{pattern:?}`"
-                    ));
-                }
+            // RT-GW1-8: Handle `Stmt::Assign` (`=`) and `Stmt::Recv` (`<-`) identically so
+            // `A.query()`, `A.forge(...)`, `f(m_q)`, and `Q` updates can NEVER diverge!
+            Stmt::Assign {
+                pattern,
+                value: rhs,
+                ..
             }
-            Stmt::Recv {
-                pattern, source, ..
+            | Stmt::Recv {
+                pattern,
+                source: rhs,
+                ..
             } => {
-                if let Expr::Call { callee, args, .. } = &source.node {
+                if let Expr::Call { callee, args, .. } = &rhs.node {
                     let is_adv_query = matches!(
                         &callee.node,
                         Expr::Field { base, field }
@@ -1249,9 +1117,10 @@ fn validate_mac_reduction(
                         let qid = next_query_id;
                         queried_msg_vars.insert(mq.clone(), qid);
                         all_queried_ids.insert(qid);
+                        continue;
                     } else if is_adv_forge {
                         // RT2-1-4: Require true EUF-CMA tagging oracle simulation BEFORE `A.forge`:
-                        // at least one `m_q <- A.query()`, every queried `m_q` answered via `f(m_q)`,
+                        // at least one `m_q <- A.query()` (or `=`), every queried `m_q` answered via `f(m_q)`,
                         // and the resulting oracle tag(s) passed into `A.forge(...)` (NEVER constants!).
                         if all_queried_ids.is_empty() {
                             return Err(format!(
@@ -1317,6 +1186,7 @@ fn validate_mac_reduction(
                                         &mut incomplete_fresh_vars,
                                     );
                                     forged_pair = Some((m_star.clone(), t_star.clone()));
+                                    continue;
                                 } else {
                                     return Err(format!(
                                         "MAC reduction `{reduction_name}` adversary forgery must bind `(m, t)` identifiers"
@@ -1329,33 +1199,187 @@ fn validate_mac_reduction(
                                 ));
                             }
                         }
-                    } else if let Pattern::Ident(v) = pattern {
-                        let new_qtag = oracle_call_arg_ident(&source.node, &oracle_var)
-                            .and_then(|arg_v| queried_msg_vars.get(arg_v).copied());
-                        let new_ftag = forged_pair
-                            .as_ref()
-                            .is_some_and(|(fm, _)| is_oracle_call_on_var(&source.node, &oracle_var, fm));
-                        clear_var(
-                            v,
-                            &mut query_sets,
-                            &mut queried_msg_vars,
-                            &mut query_tag_vars,
-                            &mut forged_pair,
-                            &mut forged_oracle_tag_vars,
-                            &mut tag_eq_vars,
-                            &mut fresh_vars,
-                            &mut incomplete_fresh_vars,
-                        );
-                        if let Some(qid) = new_qtag {
-                            query_tag_vars.insert(v.clone(), qid);
-                        }
-                        if new_ftag {
-                            forged_oracle_tag_vars.insert(v.clone());
-                        }
                     }
                 }
+
+                if let Pattern::Ident(v) = pattern {
+                    // Compute new provenance BEFORE clearing `v` so `Q = Q union {m_q}` reads old `Q`.
+                    let new_qset: Option<BTreeSet<usize>> = match &rhs.node {
+                        Expr::Set(elems) => {
+                            let mut s = BTreeSet::new();
+                            let mut all_ok = true;
+                            for it in elems {
+                                if let Expr::Ident(m) = &it.node
+                                    && let Some(&qid) = queried_msg_vars.get(m)
+                                {
+                                    s.insert(qid);
+                                } else {
+                                    all_ok = false;
+                                }
+                            }
+                            if elems.is_empty() || all_ok {
+                                Some(s)
+                            } else {
+                                None
+                            }
+                        }
+                        Expr::Binary {
+                            op: BinOp::Union,
+                            lhs,
+                            rhs: union_rhs,
+                        } => {
+                            let update_set = |base_expr: &Expr,
+                                              added_expr: &Expr,
+                                              qs: &BTreeMap<String, BTreeSet<usize>>,
+                                              qmsgs: &BTreeMap<String, usize>|
+                             -> Option<BTreeSet<usize>> {
+                                let Expr::Ident(base_q) = base_expr else {
+                                    return None;
+                                };
+                                let mut elems = qs.get(base_q)?.clone();
+                                match added_expr {
+                                    Expr::Set(items) => {
+                                        for it in items {
+                                            if let Expr::Ident(m) = &it.node
+                                                && let Some(&qid) = qmsgs.get(m)
+                                            {
+                                                elems.insert(qid);
+                                            }
+                                        }
+                                    }
+                                    Expr::Ident(m) => {
+                                        if let Some(&qid) = qmsgs.get(m) {
+                                            elems.insert(qid);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                Some(elems)
+                            };
+                            update_set(&lhs.node, &union_rhs.node, &query_sets, &queried_msg_vars)
+                                .or_else(|| {
+                                    update_set(
+                                        &union_rhs.node,
+                                        &lhs.node,
+                                        &query_sets,
+                                        &queried_msg_vars,
+                                    )
+                                })
+                        }
+                        Expr::Ident(src) => query_sets.get(src).cloned(),
+                        _ => None,
+                    };
+
+                    let new_query_msg: Option<usize> = match &rhs.node {
+                        Expr::Ident(src) => queried_msg_vars.get(src).copied(),
+                        _ => None,
+                    };
+
+                    let new_query_tag: Option<usize> =
+                        if let Some(arg_v) = oracle_call_arg_ident(&rhs.node, &oracle_var) {
+                            queried_msg_vars.get(arg_v).copied()
+                        } else if let Expr::Ident(src) = &rhs.node {
+                            query_tag_vars.get(src).copied()
+                        } else {
+                            None
+                        };
+
+                    let mut new_forged_tag = false;
+                    let mut new_tag_eq = false;
+                    let mut new_fresh = MacFreshConjunct::NotFresh;
+                    if let Some((ref fm, ref ft)) = forged_pair {
+                        if is_oracle_call_on_var(&rhs.node, &oracle_var, fm)
+                            || matches!(&rhs.node, Expr::Ident(src) if forged_oracle_tag_vars.contains(src))
+                        {
+                            new_forged_tag = true;
+                        }
+                        if is_single_forged_tag_check(
+                            &rhs.node,
+                            &oracle_var,
+                            fm,
+                            ft,
+                            &forged_oracle_tag_vars,
+                            &tag_eq_vars,
+                        ) {
+                            new_tag_eq = true;
+                        }
+                        let valid_qs: BTreeSet<String> = query_sets
+                            .iter()
+                            .filter(|(_, tracked)| {
+                                !all_queried_ids.is_empty() && all_queried_ids.is_subset(tracked)
+                            })
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        new_fresh = classify_single_fresh_guard(
+                            &rhs.node,
+                            fm,
+                            &query_sets,
+                            &valid_qs,
+                            &fresh_vars,
+                            &incomplete_fresh_vars,
+                        );
+                    }
+
+                    clear_var(
+                        v,
+                        &mut query_sets,
+                        &mut queried_msg_vars,
+                        &mut query_tag_vars,
+                        &mut forged_pair,
+                        &mut forged_oracle_tag_vars,
+                        &mut tag_eq_vars,
+                        &mut fresh_vars,
+                        &mut incomplete_fresh_vars,
+                    );
+
+                    if let Some(qs) = new_qset {
+                        query_sets.insert(v.clone(), qs);
+                    }
+                    if let Some(qid) = new_query_msg {
+                        queried_msg_vars.insert(v.clone(), qid);
+                    }
+                    if let Some(qid) = new_query_tag {
+                        query_tag_vars.insert(v.clone(), qid);
+                    }
+                    if new_forged_tag {
+                        forged_oracle_tag_vars.insert(v.clone());
+                    }
+                    if new_tag_eq {
+                        tag_eq_vars.insert(v.clone());
+                    }
+                    match new_fresh {
+                        MacFreshConjunct::Valid => {
+                            fresh_vars.insert(v.clone());
+                        }
+                        MacFreshConjunct::IncompleteSet => {
+                            incomplete_fresh_vars.insert(v.clone());
+                        }
+                        MacFreshConjunct::NotFresh => {}
+                    }
+                } else {
+                    return Err(format!(
+                        "MAC reduction `{reduction_name}` has unsupported assignment pattern `{pattern:?}`"
+                    ));
+                }
             }
-            Stmt::Sample { .. } => {}
+            // Opus R2-1: `Stmt::Sample` MUST clear previous provenance of every bound identifier!
+            Stmt::Sample { pattern, .. } => {
+                let mut bound_vars = Vec::new();
+                collect_pattern_idents(pattern, &mut bound_vars);
+                for v in &bound_vars {
+                    clear_var(
+                        v,
+                        &mut query_sets,
+                        &mut queried_msg_vars,
+                        &mut query_tag_vars,
+                        &mut forged_pair,
+                        &mut forged_oracle_tag_vars,
+                        &mut tag_eq_vars,
+                        &mut fresh_vars,
+                        &mut incomplete_fresh_vars,
+                    );
+                }
+            }
             Stmt::Return(Some(expr)) => {
                 let Some((ref fm, ref ft)) = forged_pair else {
                     return Err(format!(
@@ -2162,6 +2186,8 @@ struct ProtoViewInfo {
     sample_vars: Vec<String>,
     /// Chronological per-party snapshots of lowered variables at assignment time.
     party_assigns_lowered: BTreeMap<String, Vec<(String, SimExpr)>>,
+    /// Chronological per-party raw AST RHS expressions of assignments (`RT3-1-1`).
+    party_assigns_raw: BTreeMap<String, Vec<(String, Expr)>>,
     /// Current chronological SSA environment of lowered expressions.
     cur_env: BTreeMap<String, SimExpr>,
     /// Current chronological raw AST environment (for honest output verification).
@@ -2172,6 +2198,8 @@ struct ProtoViewInfo {
     sends_from_lowered: BTreeMap<String, Vec<SimExpr>>,
     /// Recorded `output Event(payload)` statements per party (with chronological raw env snapshot).
     party_outputs: BTreeMap<String, Vec<(Option<String>, Expr, BTreeMap<String, Expr>)>>,
+    /// Chronologically lowered payload of each `output` statement per party (`RT3-1-1`).
+    party_outputs_lowered: BTreeMap<String, Vec<(Option<String>, SimExpr)>>,
 }
 
 /// Lower a protocol expression chronologically using `cur_env`, validating every `% rhs` modulus
@@ -2409,6 +2437,10 @@ fn collect_proto_view_info_ssa(
                                 .entry(party.clone())
                                 .or_default()
                                 .push((v.clone(), lowered));
+                            info.party_assigns_raw
+                                .entry(party.clone())
+                                .or_default()
+                                .push((v.clone(), value.node.clone()));
                         }
                         Stmt::Output(expr) => {
                             let (ev_name, payload) = match &expr.node {
@@ -2425,11 +2457,34 @@ fn collect_proto_view_info_ssa(
                                 }
                                 other => (None, other.clone()),
                             };
+                            let lowered_payload = if let Some(q) = info.modulus {
+                                let sample_set: BTreeSet<String> =
+                                    info.sample_vars.iter().cloned().collect();
+                                lower_real_sim_expr_ssa(
+                                    &payload,
+                                    q,
+                                    honest_inputs,
+                                    &sample_set,
+                                    declared_leakage,
+                                    &info.cur_env,
+                                )?
+                            } else {
+                                SimExpr::WrongSimOp {
+                                    tag: format!(
+                                        "output_before_sample:{}",
+                                        format_expr_compact(&payload)
+                                    ),
+                                }
+                            };
                             info.party_outputs.entry(party.clone()).or_default().push((
-                                ev_name,
+                                ev_name.clone(),
                                 payload,
                                 info.cur_raw_env.clone(),
                             ));
+                            info.party_outputs_lowered
+                                .entry(party.clone())
+                                .or_default()
+                                .push((ev_name, lowered_payload));
                         }
                         other => {
                             return Err(format!(
@@ -2737,24 +2792,29 @@ fn collect_free_raw_vars(
     }
 }
 
-/// AUD-SIM-2 / DEEP-KRN-03 / G5: Universally verify protocol honest `output` statements match
-/// functionality `deliver(party, Event(payload))` statements over ALL of `Z(q)`!
-/// 1. First reduces both expressions to canonical symbolic affine normal form `AffineModQ` (proves
-///    universal equality over ALL `(inputs, samples) ∈ Z_q^k` for ANY modulus `q`, even `2^128`).
-/// 2. For non-linear expressions (e.g. `(pt * pt * pt) % 7`), verifies exhaustively over EVERY
-///    assignment in `Z_q^k` when `q <= 64` and `q^k <= 4096`, failing closed on any counterexample
-///    or non-linear expression over larger domains.
+/// AUD-SIM-2 / DEEP-KRN-03 / G5 / RT3-1-1: Universally verify protocol honest `output`
+/// statements match functionality `deliver(party, Event(payload))` statements BIDIRECTIONALLY
+/// over ALL of `Z(q)`!
+/// 1. Forward (`deliveries ⊆ party_outputs`): every `deliver(party, ...)` is produced with
+///    universally equal payload mod `q` (canonical `AffineModQ`, or exhaustive over `Z_q^k`).
+/// 2. Reverse (`party_outputs ⊆ deliveries`): every protocol `output` on EVERY party must
+///    either match a declared `deliver(party, ...)` OR be a bare pass-through of an already-
+///    simulated received message in `sends_to_lowered[party]` (e.g. `P2: output s2` in Shamir).
+///    Rejects any extra/undeclared protocol `output` such as `P2: output secret`!
 fn validate_sim_honest_outputs(
     deliveries: &[FuncDelivery],
     honest_inputs: &BTreeMap<String, String>,
     sample_vars: &[String],
     q: u64,
     party_outputs: &BTreeMap<String, Vec<(Option<String>, Expr, BTreeMap<String, Expr>)>>,
+    party_outputs_lowered: &BTreeMap<String, Vec<(Option<String>, SimExpr)>>,
+    sends_to_lowered: &BTreeMap<String, Vec<SimExpr>>,
 ) -> Result<(), String> {
     let mut known_vars: BTreeSet<String> = honest_inputs.keys().cloned().collect();
     for sv in sample_vars {
         known_vars.insert(sv.clone());
     }
+    let mut matched_outputs: BTreeSet<(String, usize)> = BTreeSet::new();
 
     for del in deliveries {
         let Some(outputs) = party_outputs.get(&del.party) else {
@@ -2763,17 +2823,21 @@ fn validate_sim_honest_outputs(
                 del.party, del.party
             ));
         };
-        let matched = outputs.iter().find(|(ev, _, _)| match (&del.event_name, ev) {
-            (Some(want), Some(got)) => want == got,
-            (None, _) => true,
-            _ => false,
-        });
-        let Some((_, out_payload, raw_env)) = matched else {
+        let matched = outputs
+            .iter()
+            .enumerate()
+            .find(|(_, (ev, _, _))| match (&del.event_name, ev) {
+                (Some(want), Some(got)) => want == got,
+                (None, _) => true,
+                _ => false,
+            });
+        let Some((out_idx, (_, out_payload, raw_env))) = matched else {
             return Err(format!(
                 "functionality delivers `{:?}` to `{}` which is not output by `{}` in protocol",
                 del.event_name, del.party, del.party
             ));
         };
+        matched_outputs.insert((del.party.clone(), out_idx));
 
         // 1. Universal symbolic affine verification over Z(q).
         let mut v1 = BTreeSet::new();
@@ -2849,6 +2913,32 @@ fn validate_sim_honest_outputs(
                         format_expr_compact(&del.payload_expr),
                     ));
                 }
+            }
+        }
+    }
+
+    // RT3-1-1: Reverse coverage (`party_outputs ⊆ deliveries`): reject any undeclared protocol
+    // `output` statement on any party that does not match a functionality `deliver(party, ...)`
+    // (allowing only bare pass-through `output share` where `share` is already in `sends_to[party]`
+    // and therefore already proven simulatable with TVD = 0).
+    for (party, outputs) in party_outputs {
+        let received = sends_to_lowered.get(party);
+        let lowered_outs = party_outputs_lowered.get(party);
+        for (idx, (ev_name, out_payload, _)) in outputs.iter().enumerate() {
+            if matched_outputs.contains(&(party.clone(), idx)) {
+                continue;
+            }
+            let is_received_share_passthrough = ev_name.is_none()
+                && received.is_some_and(|msgs| {
+                    lowered_outs
+                        .and_then(|lo| lo.get(idx))
+                        .is_some_and(|(_, lowered_expr)| msgs.contains(lowered_expr))
+                });
+            if !is_received_share_passthrough {
+                return Err(format!(
+                    "protocol party `{party}` emits undeclared output `{}` with no matching `deliver({party}, ...)` in functionality",
+                    format_expr_compact(out_payload)
+                ));
             }
         }
     }
@@ -3066,39 +3156,215 @@ fn lower_sim_body(
     Ok((q_sim, sim_sample_var, sim_view))
 }
 
-/// DEEP-KRN-01 / DEEP-KRN-02: Collect ALL observed expressions for a single corrupted party
-/// (NEVER dropping a second sent message via `.first()`!).
+fn collect_raw_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(n) => {
+            out.insert(n.clone());
+        }
+        Expr::Unary { expr: inner, .. } | Expr::Card(inner) | Expr::InlineSample(inner) => {
+            collect_raw_expr_idents(&inner.node, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_raw_expr_idents(&lhs.node, out);
+            collect_raw_expr_idents(&rhs.node, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_raw_expr_idents(&x.node, out);
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            collect_raw_expr_idents(&callee.node, out);
+            for a in args {
+                collect_raw_expr_idents(&a.value.node, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_raw_expr_idents(&base.node, out),
+        Expr::Index { base, index } => {
+            collect_raw_expr_idents(&base.node, out);
+            collect_raw_expr_idents(&index.node, out);
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_raw_expr_idents(&cond.node, out);
+            collect_raw_expr_idents(&then_expr.node, out);
+            collect_raw_expr_idents(&else_expr.node, out);
+        }
+        _ => {}
+    }
+}
+
+fn expr_references_foreign_honest_input(
+    expr: &Expr,
+    party: &str,
+    honest_inputs: &BTreeMap<String, String>,
+) -> bool {
+    let mut idents = BTreeSet::new();
+    collect_raw_expr_idents(expr, &mut idents);
+    idents
+        .iter()
+        .any(|id| honest_inputs.get(id).is_some_and(|owner| owner != party))
+}
+
+fn party_output_matches_delivery(
+    party: &str,
+    ev_name: &Option<String>,
+    deliveries: &[FuncDelivery],
+) -> bool {
+    deliveries.iter().any(|del| {
+        del.party == party
+            && match (&del.event_name, ev_name) {
+                (Some(want), Some(got)) => want == got,
+                (None, _) => true,
+                _ => false,
+            }
+    })
+}
+
+/// Collect local variables assigned by `party` that exist strictly to compute a declared
+/// `deliver(party, ...)` output (and NEVER directly reference another party's honest input).
+fn collect_delivery_only_vars(
+    party: &str,
+    proto_info: &ProtoViewInfo,
+    deliveries: &[FuncDelivery],
+    honest_inputs: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let Some(outputs) = proto_info.party_outputs.get(party) else {
+        return BTreeSet::new();
+    };
+    let Some(raw_assigns) = proto_info.party_assigns_raw.get(party) else {
+        return BTreeSet::new();
+    };
+    let mut local_map: BTreeMap<&str, &Expr> = BTreeMap::new();
+    for (v, rhs) in raw_assigns {
+        local_map.insert(v.as_str(), rhs);
+    }
+
+    let mut worklist: Vec<String> = Vec::new();
+    for (ev_name, payload, _) in outputs {
+        if party_output_matches_delivery(party, ev_name, deliveries)
+            && !expr_references_foreign_honest_input(payload, party, honest_inputs)
+        {
+            let mut ids = BTreeSet::new();
+            collect_raw_expr_idents(payload, &mut ids);
+            worklist.extend(ids);
+        }
+    }
+
+    let mut delivery_vars = BTreeSet::new();
+    while let Some(var) = worklist.pop() {
+        if let Some(&rhs) = local_map.get(var.as_str()) {
+            if expr_references_foreign_honest_input(rhs, party, honest_inputs) {
+                continue;
+            }
+            if delivery_vars.insert(var) {
+                let mut deps = BTreeSet::new();
+                collect_raw_expr_idents(rhs, &mut deps);
+                worklist.extend(deps);
+            }
+        }
+    }
+    delivery_vars
+}
+
+/// DEEP-KRN-01 / DEEP-KRN-02 / RT3-1-1: Collect the UNION of ALL observed expressions for a
+/// single corrupted party (received messages + sent messages + non-delivery local assignments +
+/// undeclared outputs) — NEVER dropping `party_assigns_lowered` or `party_outputs_lowered` or
+/// `sends_from_lowered` just because `sends_to_lowered` is non-empty!
 fn collect_party_real_views(
     party: &str,
     party_idx: u64,
     proto_info: &ProtoViewInfo,
+    deliveries: &[FuncDelivery],
+    honest_inputs: &BTreeMap<String, String>,
 ) -> Vec<SimExpr> {
-    // 1. ALL messages received by `party` via `-> party: msg`.
-    if let Some(msgs) = proto_info.sends_to_lowered.get(party) {
-        if !msgs.is_empty() {
-            return msgs.clone();
+    let mut views: Vec<SimExpr> = Vec::new();
+    let mut push_unique = |e: SimExpr| {
+        if !views.contains(&e) {
+            views.push(e);
         }
-    }
-    // 2. Party's own indexed share (e.g. `s1` for P1) PLUS any non-share messages it sent.
+    };
+
+    let owns_input = honest_inputs.values().any(|owner| owner == party);
+    let sends_to = proto_info.sends_to_lowered.get(party);
+    let has_sends_to = sends_to.is_some_and(|m| !m.is_empty());
+    let sends_from = proto_info.sends_from_lowered.get(party);
     let indexed_name = format!("s{party_idx}");
+    let delivery_vars = collect_delivery_only_vars(party, proto_info, deliveries, honest_inputs);
+
+    // 1. Base transcript view:
+    //    - All messages received by `party` (`-> party: msg`),
+    //    - Otherwise `party`'s own indexed share (`s{party_idx}`) if present,
+    //    - Otherwise all messages sent by `party` (`party -> ...: msg`).
+    if let Some(msgs) = sends_to
+        && !msgs.is_empty()
+    {
+        for m in msgs {
+            push_unique(m.clone());
+        }
+    } else if let Some(assigns) = proto_info.party_assigns_lowered.get(party)
+        && let Some((_, rhs)) = assigns.iter().rev().find(|(v, _)| v == &indexed_name)
+    {
+        push_unique(rhs.clone());
+    } else if let Some(msgs) = sends_from
+        && !msgs.is_empty()
+    {
+        for m in msgs {
+            push_unique(m.clone());
+        }
+    }
+
+    // 2. Union ANY messages sent by `party` when `party` also received messages (never drop!).
+    if has_sends_to
+        && let Some(msgs) = sends_from
+    {
+        for m in msgs {
+            push_unique(m.clone());
+        }
+    }
+
+    // 3. Union ALL local assignments in `party`'s block that are NOT purely computing a declared
+    //    functionality delivery and NOT the dealer's own outgoing share generation.
     if let Some(assigns) = proto_info.party_assigns_lowered.get(party) {
-        if let Some((_, rhs)) = assigns.iter().rev().find(|(v, _)| v == &indexed_name) {
-            return vec![rhs.clone()];
+        let raw_assigns = proto_info.party_assigns_raw.get(party);
+        for (i, (var, lowered)) in assigns.iter().enumerate() {
+            let raw_rhs = raw_assigns.and_then(|r| r.get(i)).map(|(_, e)| e);
+            let refs_foreign = raw_rhs
+                .is_some_and(|rhs| expr_references_foreign_honest_input(rhs, party, honest_inputs));
+            if delivery_vars.contains(var) && !refs_foreign {
+                continue;
+            }
+            let is_dealer_share_or_sent = owns_input
+                && !has_sends_to
+                && !refs_foreign
+                && (var == &indexed_name
+                    || sends_from.is_some_and(|sf| sf.contains(lowered)));
+            if is_dealer_share_or_sent {
+                continue;
+            }
+            push_unique(lowered.clone());
         }
     }
-    // 3. ALL messages sent by `party` (e.g. `Sender -> Receiver: ct; Sender -> Receiver: msg`).
-    if let Some(msgs) = proto_info.sends_from_lowered.get(party) {
-        if !msgs.is_empty() {
-            return msgs.clone();
+
+    // 4. Union ALL protocol `output` payloads on `party` that are NOT legitimate declared
+    //    functionality deliveries (e.g., catches `P2: output secret` with non-zero TVD!).
+    if let Some(outputs_lowered) = proto_info.party_outputs_lowered.get(party) {
+        let raw_outputs = proto_info.party_outputs.get(party);
+        for (i, (ev_name, lowered_out)) in outputs_lowered.iter().enumerate() {
+            let raw_payload = raw_outputs.and_then(|ro| ro.get(i)).map(|(_, p, _)| p);
+            let refs_foreign = raw_payload
+                .is_some_and(|p| expr_references_foreign_honest_input(p, party, honest_inputs));
+            if party_output_matches_delivery(party, ev_name, deliveries) && !refs_foreign {
+                continue;
+            }
+            push_unique(lowered_out.clone());
         }
     }
-    // 4. Fallback to all assignments in party block.
-    if let Some(assigns) = proto_info.party_assigns_lowered.get(party) {
-        if !assigns.is_empty() {
-            return assigns.iter().map(|(_, e)| e.clone()).collect();
-        }
-    }
-    Vec::new()
+
+    views
 }
 
 /// Combine ALL views across ALL corrupted parties into a single `SimExpr` (nested `Pair`s if > 1).
@@ -3407,11 +3673,13 @@ pub fn synthesize_v3_sim_for_theorem(
         modulus: None,
         sample_vars: Vec::new(),
         party_assigns_lowered: BTreeMap::new(),
+        party_assigns_raw: BTreeMap::new(),
         cur_env: BTreeMap::new(),
         cur_raw_env: BTreeMap::new(),
         sends_to_lowered: BTreeMap::new(),
         sends_from_lowered: BTreeMap::new(),
         party_outputs: BTreeMap::new(),
+        party_outputs_lowered: BTreeMap::new(),
     };
     if let Err(err) = collect_proto_view_info_ssa(
         proto_body,
@@ -3499,11 +3767,17 @@ pub fn synthesize_v3_sim_for_theorem(
             ));
         }
 
-        // DEEP-KRN-01 & DEEP-KRN-02: Collect ALL observed views across ALL corrupted parties!
+        // DEEP-KRN-01 & DEEP-KRN-02 & RT3-1-1: Collect UNION of ALL observed views across ALL corrupted parties!
         let mut all_views: Vec<SimExpr> = Vec::new();
         for p_name in &corrupted_names {
             let p_idx = party_idx_map[p_name];
-            let p_views = collect_party_real_views(p_name, p_idx, &proto_info);
+            let p_views = collect_party_real_views(
+                p_name,
+                p_idx,
+                &proto_info,
+                &deliveries,
+                &honest_inputs,
+            );
             if p_views.is_empty() {
                 all_views.push(SimExpr::WrongSimOp {
                     tag: format!("missing_real_view:{p_name}"),
@@ -3590,6 +3864,8 @@ pub fn synthesize_v3_sim_for_theorem(
         &proto_info.sample_vars,
         proto_modulus,
         &proto_info.party_outputs,
+        &proto_info.party_outputs_lowered,
+        &proto_info.sends_to_lowered,
     ) {
         return fail(err);
     }
@@ -4345,11 +4621,17 @@ fn assumption_is_trivially_vacuous(decls: &[&Spanned<TopDecl>], assump_base: &st
     for d in decls {
         if let TopDecl::Assumption { name, games, .. } = &d.node {
             if normalize_assumption_name(name) == want_norm {
-                let (real_body, ideal_body) = extract_assumption_real_ideal(games);
-                if let (Some(rb), Some(ib)) = (real_body, ideal_body) {
-                    if stmts_eq_ignore_span(rb, ib) {
+                match extract_assumption_real_ideal(games) {
+                    Ok((Some(rb), Some(ib))) => {
+                        if stmts_eq_ignore_span(rb, ib) {
+                            return true;
+                        }
+                    }
+                    Err(_) => {
+                        // Opus R2-2: Duplicate game names inside an assumption fail closed!
                         return true;
                     }
+                    _ => {}
                 }
             }
         }
@@ -4695,6 +4977,7 @@ fn validate_local_dem_assumption(
                 .first()
                 .map(|p| p.name.as_str())
                 .ok_or_else(|| format!("local DEM assumption `{name}` missing DEM parameter"))?;
+            let mut seen_game_names: BTreeSet<String> = BTreeSet::new();
             let mut real_game: Option<(&str, &[Spanned<Stmt>])> = None;
             let mut ideal_game: Option<(&str, &[Spanned<Stmt>])> = None;
             for g in games {
@@ -4705,13 +4988,19 @@ fn validate_local_dem_assumption(
                     ..
                 } = &g.node
                 {
+                    let low = gname.to_ascii_lowercase();
+                    if !seen_game_names.insert(low.clone()) {
+                        return Err(format!(
+                            "local DEM assumption `{name}` declares duplicate game `{gname}` (case-insensitive collision)"
+                        ));
+                    }
                     let adv = gparams
                         .first()
                         .map(|p| p.name.as_str())
                         .unwrap_or("A");
-                    if gname.eq_ignore_ascii_case("Real") {
+                    if low == "real" {
                         real_game = Some((adv, gbody.as_slice()));
-                    } else if gname.eq_ignore_ascii_case("Ideal") {
+                    } else if low == "ideal" {
                         ideal_game = Some((adv, gbody.as_slice()));
                     }
                 }
@@ -4802,6 +5091,7 @@ fn validate_local_kem_assumption(
                 .first()
                 .map(|p| p.name.as_str())
                 .ok_or_else(|| format!("local KEM assumption `{name}` missing KEM parameter"))?;
+            let mut seen_game_names: BTreeSet<String> = BTreeSet::new();
             let mut real_game: Option<(&str, &[Spanned<Stmt>])> = None;
             let mut ideal_game: Option<(&str, &[Spanned<Stmt>])> = None;
             for g in games {
@@ -4812,13 +5102,19 @@ fn validate_local_kem_assumption(
                     ..
                 } = &g.node
                 {
+                    let low = gname.to_ascii_lowercase();
+                    if !seen_game_names.insert(low.clone()) {
+                        return Err(format!(
+                            "local KEM assumption `{name}` declares duplicate game `{gname}` (case-insensitive collision)"
+                        ));
+                    }
                     let adv = gparams
                         .first()
                         .map(|p| p.name.as_str())
                         .unwrap_or("A");
-                    if gname.eq_ignore_ascii_case("Real") {
+                    if low == "real" {
                         real_game = Some((adv, gbody.as_slice()));
-                    } else if gname.eq_ignore_ascii_case("Ideal") {
+                    } else if low == "ideal" {
                         ideal_game = Some((adv, gbody.as_slice()));
                     }
                 }

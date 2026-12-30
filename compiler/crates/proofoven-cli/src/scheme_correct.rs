@@ -624,6 +624,16 @@ fn verify_correct_source_binding(
             ));
         }
     }
+    // Opus R2-9: A correctness-only `ProofCertificateV3Correct` bundle does NOT certify security
+    // `theorem`/`lemma` claims in `--source`. Reject whenever `--source` declares any theorems!
+    if !ir.theorem_items.is_empty() {
+        let names: Vec<&str> = ir.theorem_items.iter().map(|t| t.name.as_str()).collect();
+        mismatches.push(format!(
+            "source `{}` declares security theorem(s) [{}] which are not covered by correctness-only ProofCertificateV3Correct",
+            src_path.display(),
+            names.join(", ")
+        ));
+    }
     // W1-P2-29: Require all concrete encrypt/decrypt schemes in `--source` to be covered.
     for scheme in &ir.schemes {
         let Some(kind) = concrete_scheme_kind(scheme) else {
@@ -854,7 +864,13 @@ pub(crate) fn cmd_verify_correct_cert(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let exit_code = if accepted && agreed { 0 } else { 3 };
+        let exit_code = if !agreed {
+            4
+        } else if accepted {
+            0
+        } else {
+            3
+        };
         if as_json {
             let lean_json: Vec<serde_json::Value> = lean_results
                 .iter()
@@ -882,6 +898,8 @@ pub(crate) fn cmd_verify_correct_cert(
                 "rust_ok": rust_ok,
                 "lean_ok": lean_ok,
                 "agreed": agreed,
+                "parity_status": if agreed { "PARITY_OK" } else { proofoven_lean_bridge::E_CERTCHECK_LEAN_DIVERGENCE },
+                "diagnostic_code": if !agreed { Some(proofoven_lean_bridge::E_CERTCHECK_LEAN_DIVERGENCE) } else { None },
                 "axioms": all_axioms,
                 "forbidden_axioms": forbidden_axioms,
                 "rust_elapsed_us": rust_elapsed_us,
@@ -891,11 +909,18 @@ pub(crate) fn cmd_verify_correct_cert(
             });
             println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
         } else {
+            let verdict_label = if !agreed {
+                cfg.crimson(proofoven_lean_bridge::E_CERTCHECK_LEAN_DIVERGENCE)
+            } else if accepted {
+                cfg.emerald("✓ ACCEPTED (ProofCertificateV3Correct · Dual-Certified: Rust + Lean 4)")
+            } else {
+                cfg.crimson("✗ REJECTED (ProofCertificateV3Correct)")
+            };
             let mut lines = vec![
                 format!("File     {}", cfg.bold(&cert_path.display().to_string())),
                 "Schema   ProofCertificateV3Correct (schema_version = 3, kind = correctness, ProofOven.Kernel.CoreV3Correct)".to_string(),
                 format!("Digest   {}", cfg.cyan(&first_core)),
-                format!("Verdict  {}", if accepted && agreed { cfg.emerald("✓ ACCEPTED (ProofCertificateV3Correct · Dual-Certified: Rust + Lean 4)") } else { cfg.crimson("✗ REJECTED (ProofCertificateV3Correct)") }),
+                format!("Verdict  {verdict_label}"),
                 format!("Axioms   [{}] (forbidden: {})", all_axioms.join(", "), forbidden_axioms.len()),
                 format!("Latency  proofoven-certcheck: {rust_elapsed_us} µs  ·  live Lean 4: {total_lean_ms} ms"),
             ];
@@ -909,11 +934,18 @@ pub(crate) fn cmd_verify_correct_cert(
                     lines.push(format!("  Lean error: {err}"));
                 }
             }
+            let badge = if !agreed {
+                proofoven_lean_bridge::E_CERTCHECK_LEAN_DIVERGENCE
+            } else if accepted {
+                "✓ ACCEPTED"
+            } else {
+                "✗ REJECTED"
+            };
             print!(
                 "{}",
                 render_card(
                     "ProofOven Verify-Cert V3Correct",
-                    if accepted && agreed { "✓ ACCEPTED" } else { "✗ REJECTED" },
+                    badge,
                     &[lines],
                     cfg,
                     Some(if accepted && agreed { (52, 211, 153) } else { cfg.verdict_border_rgb(OvenVerdict::Burnt) }),
