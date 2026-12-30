@@ -145,6 +145,9 @@ fn parse_rsa_private_key_der(der: &[u8]) -> Result<RsaKeyTarget, String> {
     }
     let n = seq.read_integer()?;
     let e = seq.read_integer()?;
+    if n <= BigInt::from(1) || e <= BigInt::from(1) {
+        return Err("invalid RSA private key (n or e <= 1)".to_string());
+    }
     let d = seq.read_integer()?;
     let p = seq.read_integer()?;
     let q = seq.read_integer()?;
@@ -153,11 +156,29 @@ fn parse_rsa_private_key_der(der: &[u8]) -> Result<RsaKeyTarget, String> {
     let qinv = seq.read_integer()?;
     let mut key = RsaKeyTarget::public(n, e);
     key.d = Some(d);
-    key.p = Some(p);
-    key.q = Some(q);
+    key.p = Some(p.clone());
+    key.q = Some(q.clone());
     key.dp = Some(dp);
     key.dq = Some(dq);
     key.qinv = Some(qinv);
+    if version == BigInt::from(1) {
+        if seq.pos >= seq.data.len() {
+            return Err("RFC 8017 version=1 RSA private key missing otherPrimeInfos".to_string());
+        }
+        let mut others = seq.read_sequence()?;
+        let mut primes = vec![p, q];
+        while others.pos < others.data.len() {
+            let mut info = others.read_sequence()?;
+            let r = info.read_integer()?;
+            let _exp = info.read_integer()?;
+            let _coeff = info.read_integer()?;
+            primes.push(r);
+        }
+        if primes.len() < 3 {
+            return Err("RFC 8017 version=1 RSA private key requires at least one otherPrimeInfo".to_string());
+        }
+        key.primes = primes;
+    }
     Ok(key)
 }
 
@@ -290,28 +311,70 @@ fn parse_der_any(der: &[u8], pem_label: Option<&str>) -> Result<RsaKeyTarget, St
         .map_err(|_| "could not decode DER as an RSA public/private key or X.509 certificate".to_string())
 }
 
-fn parse_pem_rsa(raw: &str) -> Result<RsaKeyTarget, String> {
+fn parse_pem_rsa_all(raw: &str) -> Result<Vec<RsaKeyTarget>, String> {
     let mut label: Option<String> = None;
     let mut body = String::new();
+    let mut encrypted_header = false;
+    let mut out = Vec::new();
+    let mut saw_any = false;
     for line in raw.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("-----BEGIN ") {
+            if label.is_some() {
+                return Err("nested PEM BEGIN without matching END".to_string());
+            }
             let Some(l) = rest.strip_suffix("-----") else {
                 return Err("malformed PEM BEGIN line".to_string());
             };
             label = Some(l.to_string());
             body.clear();
-        } else if t.starts_with("-----END ") {
+            encrypted_header = false;
+        } else if let Some(rest) = t.strip_prefix("-----END ") {
             let Some(l) = label.take() else {
                 return Err("PEM END without BEGIN".to_string());
             };
-            let der = base64_decode(&body)?;
-            return parse_der_any(&der, Some(&l));
+            let Some(end_label) = rest.strip_suffix("-----") else {
+                return Err("malformed PEM END line".to_string());
+            };
+            if end_label != l {
+                return Err(format!("PEM END `{end_label}` does not match BEGIN `{l}`"));
+            }
+            saw_any = true;
+            if encrypted_header || l.contains("ENCRYPTED") {
+                return Err(
+                    "encrypted PEM keys are not supported; decrypt the key before passing it"
+                        .to_string(),
+                );
+            }
+            if l == "OPENSSH PRIVATE KEY" {
+                let block = format!(
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\n{body}\n-----END OPENSSH PRIVATE KEY-----\n"
+                );
+                out.push(parse_openssh_private_rsa(&block)?);
+            } else {
+                let der = base64_decode(&body)?;
+                out.push(parse_der_any(&der, Some(&l))?);
+            }
         } else if label.is_some() {
-            body.push_str(t);
+            let upper = t.to_ascii_uppercase();
+            if upper.starts_with("PROC-TYPE:") && upper.contains("ENCRYPTED")
+                || upper.starts_with("DEK-INFO:")
+            {
+                encrypted_header = true;
+            } else {
+                body.push_str(t);
+            }
         }
+        // RFC 7468 pre-encapsulation text (comments, Bag Attributes, whitespace)
+        // outside BEGIN/END boundaries is ignored.
     }
-    Err("PEM block has no END line".to_string())
+    if label.is_some() {
+        return Err("PEM block has no END line".to_string());
+    }
+    if !saw_any || out.is_empty() {
+        return Err("no PEM key block found".to_string());
+    }
+    Ok(out)
 }
 
 fn parse_openssh_rsa(raw: &str) -> Result<RsaKeyTarget, String> {
@@ -332,8 +395,8 @@ fn parse_openssh_rsa(raw: &str) -> Result<RsaKeyTarget, String> {
     }
     let (_le, e_bytes) = read_ssh_string(&mut d)?;
     let (_ln, n_bytes) = read_ssh_string(&mut d)?;
-    let e = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&e_bytes));
-    let n = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&n_bytes));
+    let e = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(e_bytes)?);
+    let n = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(n_bytes)?);
     if n <= BigInt::from(1) || e <= BigInt::from(1) {
         return Err("invalid ssh-rsa key (n or e <= 1)".to_string());
     }
@@ -359,11 +422,14 @@ fn read_ssh_string<'a>(d: &mut Der<'a>) -> Result<(usize, &'a [u8]), String> {
     Ok((len, out))
 }
 
-fn trim_mpint(bytes: &[u8]) -> &[u8] {
+fn trim_mpint(bytes: &[u8]) -> Result<&[u8], String> {
+    if !bytes.is_empty() && bytes[0] & 0x80 != 0 {
+        return Err("negative OpenSSH mpint where non-negative RSA integer expected".to_string());
+    }
     if bytes.len() > 1 && bytes[0] == 0 {
-        &bytes[1..]
+        Ok(&bytes[1..])
     } else {
-        bytes
+        Ok(bytes)
     }
 }
 
@@ -442,13 +508,18 @@ fn parse_openssh_private_rsa(raw: &str) -> Result<RsaKeyTarget, String> {
     let (_, iqmp_b) = read_ssh_string(&mut d)?;
     let (_, p_b) = read_ssh_string(&mut d)?;
     let (_, q_b) = read_ssh_string(&mut d)?;
-    let n = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&n_b));
-    let e = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&e_b));
-    let d_exp = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&d_b));
-    let qinv = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&iqmp_b));
-    let p = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&p_b));
-    let q = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(&q_b));
-    if n <= BigInt::from(1) || e <= BigInt::from(1) || &p * &q != n {
+    let n = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(n_b)?);
+    let e = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(e_b)?);
+    let d_exp = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(d_b)?);
+    let qinv = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(iqmp_b)?);
+    let p = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(p_b)?);
+    let q = BigInt::from_bytes_be(num_bigint::Sign::Plus, trim_mpint(q_b)?);
+    if n <= BigInt::from(1)
+        || e <= BigInt::from(1)
+        || p <= BigInt::one()
+        || q <= BigInt::one()
+        || &p * &q != n
+    {
         return Err("invalid OpenSSH RSA private key parameters".to_string());
     }
     let mut key = RsaKeyTarget::public(n, e);
@@ -480,29 +551,35 @@ fn read_ssh_u32(d: &mut Der<'_>) -> Result<u32, String> {
     Ok(v)
 }
 
-/// Decode an RSA key from PEM, raw DER, or OpenSSH public-key text.
-pub fn parse_rsa_key_text(raw: &str) -> Result<RsaKeyTarget, String> {
+/// Decode all RSA keys from a PEM bundle (tolerating RFC 7468 pre-encapsulation
+/// text), raw OpenSSH private key block, or OpenSSH public-key line.
+pub fn parse_rsa_keys_text(raw: &str) -> Result<Vec<RsaKeyTarget>, String> {
     let trimmed = raw.trim();
-    if trimmed.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----") {
-        return parse_openssh_private_rsa(trimmed);
-    }
-    if trimmed.starts_with("-----BEGIN ") {
-        return parse_pem_rsa(trimmed);
+    if trimmed.contains("-----BEGIN ") {
+        return parse_pem_rsa_all(trimmed);
     }
     if trimmed.starts_with("ssh-rsa ") || trimmed.starts_with("ssh-ed25519 ") || trimmed.starts_with("ecdsa-") {
-        return parse_openssh_rsa(trimmed);
+        return Ok(vec![parse_openssh_rsa(trimmed)?]);
     }
     // Try OpenSSH if it looks like `<type> <base64>`.
     let mut it = trimmed.split_whitespace();
     if let (Some(first), Some(_second)) = (it.next(), it.next())
         && first.contains('-')
     {
-        return parse_openssh_rsa(trimmed);
+        return Ok(vec![parse_openssh_rsa(trimmed)?]);
     }
     Err("unrecognized key text (expected PEM or OpenSSH ssh-rsa)".to_string())
 }
 
-/// Load a key file (PEM/DER/OpenSSH text) into a single-target document,
+/// Decode an RSA key from PEM, raw DER, or OpenSSH public-key text.
+pub fn parse_rsa_key_text(raw: &str) -> Result<RsaKeyTarget, String> {
+    parse_rsa_keys_text(raw)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no RSA key found in input".to_string())
+}
+
+/// Load a key file (PEM/PEM bundle/DER/OpenSSH text) into a target document,
 /// applying optional Mode-B parameter overrides.
 pub fn load_rsa_key_file(
     path: &Path,
@@ -510,26 +587,43 @@ pub fn load_rsa_key_file(
 ) -> Result<TargetDocument, String> {
     let bytes = fs::read(path)
         .map_err(|e| format!("failed to read key file `{}`: {e}", path.display()))?;
-    let mut key = if let Ok(text) = std::str::from_utf8(&bytes) {
-        parse_rsa_key_text(text).or_else(|text_err| {
-            parse_der_any(&bytes, None).map_err(|der_err| {
-                format!("{text_err}; raw DER decode also failed: {der_err}")
-            })
+    let keys = if let Ok(text) = std::str::from_utf8(&bytes) {
+        parse_rsa_keys_text(text).or_else(|text_err| {
+            parse_der_any(&bytes, None)
+                .map(|k| vec![k])
+                .map_err(|der_err| {
+                    format!("{text_err}; raw DER decode also failed: {der_err}")
+                })
         })?
     } else {
-        parse_der_any(&bytes, None)?
+        vec![parse_der_any(&bytes, None)?]
     };
-    key.label = Some(
-        path.file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.display().to_string()),
-    );
-    let mut target = ConcreteTarget::RsaKey(key);
+    let base_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string());
+    let multi = keys.len() > 1;
+    let mut targets: Vec<ConcreteTarget> = keys
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut key)| {
+            key.label = Some(if multi {
+                format!("{base_name}[{i}]")
+            } else {
+                base_name.clone()
+            });
+            ConcreteTarget::RsaKey(key)
+        })
+        .collect();
     if !params.is_empty() {
-        apply_target_params(&mut target, params)?;
+        if targets.len() == 1 {
+            apply_target_params(&mut targets[0], params)?;
+        } else {
+            crate::targeted_oven::apply_params_multi(&mut targets, params)?;
+        }
     }
     Ok(TargetDocument {
-        targets: vec![target],
+        targets,
         candidates: None,
     })
 }
