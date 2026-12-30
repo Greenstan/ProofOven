@@ -69,50 +69,52 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
 
     let orig_count = formula.clauses.len();
     let cap = orig_count.saturating_add(proof.steps.len());
-    let mut db: HashMap<usize, Vec<Lit>> = HashMap::with_capacity(cap);
+    // Coordinate-compress variable IDs so sparse huge literals (e.g. `i32::MAX`)
+    // or inflated `formula.num_vars` never trigger unbounded allocations.
+    let mut var_to_idx: HashMap<u32, usize> = HashMap::new();
+    let mut intern = |lit: Lit| -> Result<(usize, bool), String> {
+        if lit == 0 || lit == i32::MIN {
+            return Err(format!("invalid literal {lit}"));
+        }
+        let var = lit.unsigned_abs();
+        let next_id = var_to_idx.len();
+        let idx = *var_to_idx.entry(var).or_insert(next_id);
+        Ok((idx, lit > 0))
+    };
 
+    let mut db: HashMap<usize, Vec<(usize, bool)>> = HashMap::with_capacity(cap);
     for (idx, clause) in formula.clauses.iter().enumerate() {
         let mut dedup = Vec::with_capacity(clause.len());
         for &lit in clause {
-            if lit == 0 || lit == i32::MIN {
-                return Err(format!(
+            let enc = intern(lit).map_err(|_| {
+                format!(
                     "original clause {} contains invalid literal {lit}",
                     idx + 1
-                ));
-            }
-            if !dedup.contains(&lit) {
-                dedup.push(lit);
+                )
+            })?;
+            if !dedup.contains(&enc) {
+                dedup.push(enc);
             }
         }
         db.insert(idx + 1, dedup);
     }
 
-    // Assignment vector: 0 = unassigned, 1 = true, -1 = false (indexed by var 1..=n).
-    let mut max_var = formula.num_vars;
-    for clause in &formula.clauses {
-        for &lit in clause {
-            max_var = max_var.max(lit.unsigned_abs() as usize);
-        }
-    }
+    let mut step_clauses: Vec<Vec<(usize, bool)>> = Vec::with_capacity(proof.steps.len());
     for step in &proof.steps {
+        let mut enc_clause = Vec::with_capacity(step.clause.len());
         for &lit in &step.clause {
-            if lit == 0 || lit == i32::MIN {
-                return Err(format!(
-                    "step {}: contains invalid literal {lit}",
-                    step.id
-                ));
-            }
-            max_var = max_var.max(lit.unsigned_abs() as usize);
+            let enc = intern(lit)
+                .map_err(|_| format!("step {}: contains invalid literal {lit}", step.id))?;
+            enc_clause.push(enc);
         }
+        step_clauses.push(enc_clause);
     }
 
-    let assign_len = max_var
-        .checked_add(1)
-        .ok_or_else(|| "variable index overflow in LRAT verifier".to_string())?;
-    let mut assignment: Vec<i8> = vec![0; assign_len];
+    // Assignment vector: 0 = unassigned, 1 = true, -1 = false (indexed by dense var id).
+    let mut assignment: Vec<i8> = vec![0; var_to_idx.len()];
     let mut trail: Vec<usize> = Vec::new();
 
-    for step in &proof.steps {
+    for (step, enc_clause) in proof.steps.iter().zip(step_clauses.into_iter()) {
         if step.id == 0 || step.id <= orig_count {
             return Err(format!(
                 "step {}: invalid clause id (must be > original clause count {})",
@@ -131,9 +133,8 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
 
         // Assume the negation of every literal in `step.clause`.
         let mut tautology = false;
-        for &lit in &step.clause {
-            let var = lit.unsigned_abs() as usize;
-            let negated_val: i8 = if lit > 0 { -1 } else { 1 };
+        for &(var, is_pos) in &enc_clause {
+            let negated_val: i8 = if is_pos { -1 } else { 1 };
             if assignment[var] == 0 {
                 assignment[var] = negated_val;
                 trail.push(var);
@@ -159,14 +160,13 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
                 })?;
 
                 let mut satisfied = false;
-                let mut unit_lit: Option<Lit> = None;
+                let mut unit_lit: Option<(usize, bool)> = None;
                 let mut unassigned_count = 0usize;
 
-                for &lit in hint_clause {
-                    let var = lit.unsigned_abs() as usize;
+                for &(var, is_pos) in hint_clause {
                     let val = assignment[var];
-                    let is_true = (lit > 0 && val == 1) || (lit < 0 && val == -1);
-                    let is_false = (lit > 0 && val == -1) || (lit < 0 && val == 1);
+                    let is_true = (is_pos && val == 1) || (!is_pos && val == -1);
+                    let is_false = (is_pos && val == -1) || (!is_pos && val == 1);
 
                     if is_true {
                         satisfied = true;
@@ -175,10 +175,10 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
                     if !is_false {
                         match unit_lit {
                             None => {
-                                unit_lit = Some(lit);
+                                unit_lit = Some((var, is_pos));
                                 unassigned_count = 1;
                             }
-                            Some(prev) if prev == lit => {
+                            Some(prev) if prev == (var, is_pos) => {
                                 // Duplicate identical literal in clause.
                             }
                             Some(_) => {
@@ -209,9 +209,9 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
                         break;
                     }
                     1 => {
-                        let u = unit_lit.expect("unassigned_count == 1 implies Some(lit)");
-                        let var = u.unsigned_abs() as usize;
-                        let val: i8 = if u > 0 { 1 } else { -1 };
+                        let (var, is_pos) =
+                            unit_lit.expect("unassigned_count == 1 implies Some(lit)");
+                        let val: i8 = if is_pos { 1 } else { -1 };
                         assignment[var] = val;
                         trail.push(var);
                     }
@@ -238,10 +238,10 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
         }
         trail.clear();
 
-        let mut dedup_step = Vec::with_capacity(step.clause.len());
-        for &lit in &step.clause {
-            if !dedup_step.contains(&lit) {
-                dedup_step.push(lit);
+        let mut dedup_step = Vec::with_capacity(enc_clause.len());
+        for enc in enc_clause {
+            if !dedup_step.contains(&enc) {
+                dedup_step.push(enc);
             }
         }
         db.insert(step.id, dedup_step);

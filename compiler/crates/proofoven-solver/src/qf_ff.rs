@@ -1154,6 +1154,29 @@ pub enum UniquenessResult {
     Unknown,
 }
 
+/// Evaluate a polynomial mod `p`, returning `None` if any variable occurring in
+/// `poly` is absent from `assignment` (never silently defaults missing vars to `0`).
+fn eval_poly_checked(poly: &FpPoly, assignment: &BTreeMap<String, BigInt>) -> Option<BigInt> {
+    let mut acc = BigInt::zero();
+    for (m, c) in &poly.terms {
+        let mut term_val = c.clone();
+        for (v, &e) in &m.0 {
+            let raw = assignment.get(v)?;
+            let v_val = mod_norm(raw, &poly.prime);
+            let pwr = if e == 1 {
+                v_val
+            } else if e == 2 {
+                mod_mul(&v_val, &v_val, &poly.prime)
+            } else {
+                v_val.modpow(&BigInt::from(e), &poly.prime)
+            };
+            term_val = mod_mul(&term_val, &pwr, &poly.prime);
+        }
+        acc = mod_add(&acc, &term_val, &poly.prime);
+    }
+    Some(acc)
+}
+
 fn verify_qfff_model(
     polys: &[FpPoly],
     model: &BTreeMap<String, BigInt>,
@@ -1163,7 +1186,9 @@ fn verify_qfff_model(
         .iter()
         .map(|(k, v)| (k.clone(), mod_norm(v, prime)))
         .collect();
-    polys.iter().all(|p| p.eval(&norm_model).is_zero())
+    polys
+        .iter()
+        .all(|p| eval_poly_checked(p, &norm_model).is_some_and(|v| v.is_zero()))
 }
 
 /// Find a linear equation `c * var + rest = 0` where `var` does not appear in `rest`,
@@ -1338,7 +1363,9 @@ fn solve_qfff_inner(
             rem_vars.remove(&var);
             match solve_qfff_inner(&next_polys, &rem_vars, prime, budget, nodes_left) {
                 QfFfResult::Sat(mut sub_model) => {
-                    let val = rhs.eval(&sub_model);
+                    let Some(val) = eval_poly_checked(&rhs, &sub_model) else {
+                        return QfFfResult::Unknown;
+                    };
                     sub_model.insert(var, val);
                     return QfFfResult::Sat(sub_model);
                 }
@@ -1727,7 +1754,9 @@ fn verify_full_witness(
     for (k, v) in public_assign {
         full.insert(k.clone(), mod_norm(v, prime));
     }
-    polys.iter().all(|p| p.eval(&full).is_zero())
+    polys
+        .iter()
+        .all(|p| eval_poly_checked(p, &full).is_some_and(|v| v.is_zero()))
 }
 
 /// Sparse Gauss-Jordan RREF over `F_p` using minimum-nnz row selection and Markowitz /
@@ -2377,26 +2406,32 @@ fn compute_determined_closure(
     determined
 }
 
-/// Evaluate a constant-coefficient linear defining equation `c * target + rest(known) == 0`
-/// for `target` mod `prime`.
-fn solve_linear_var_value(
+/// Evaluate a uniquely defining equation `c * target^exp + rest(known) == 0`
+/// for `target` mod `prime`, where `exp == 1` or `gcd(exp, p - 1) == 1`.
+/// Returns `None` if any variable in `rest` is missing from `known` or the
+/// equation does not match the expected single-power form.
+fn solve_defining_var_value(
     poly: &FpPoly,
     target: &str,
+    exp: u32,
     known: &BTreeMap<String, BigInt>,
     prime: &BigInt,
 ) -> Option<BigInt> {
+    if exp == 0 {
+        return None;
+    }
     let mut target_coeff = BigInt::zero();
     let mut rest_val = BigInt::zero();
     for (m, c) in &poly.terms {
         if let Some(&e) = m.0.get(target) {
-            if e != 1 || m.0.len() != 1 {
+            if e != exp || m.0.len() != 1 {
                 return None;
             }
             target_coeff = mod_add(&target_coeff, c, prime);
         } else {
             let mut tv = c.clone();
             for (v, &e) in &m.0 {
-                let val = known.get(v)?;
+                let val = mod_norm(known.get(v)?, prime);
                 let pwr = val.modpow(&BigInt::from(e), prime);
                 tv = mod_mul(&tv, &pwr, prime);
             }
@@ -2404,12 +2439,20 @@ fn solve_linear_var_value(
         }
     }
     let inv = mod_inv(&target_coeff, prime)?;
-    Some(mod_mul(&mod_neg(&rest_val, prime), &inv, prime))
+    let rhs = mod_mul(&mod_neg(&rest_val, prime), &inv, prime);
+    if exp == 1 || *prime == BigInt::from(2) {
+        return Some(rhs);
+    }
+    let p_minus_1 = prime - BigInt::one();
+    let exp_inv = mod_inv(&BigInt::from(exp), &p_minus_1)?;
+    Some(rhs.modpow(&exp_inv, prime))
 }
 
 /// Exact exhaustive injectivity check when all remaining undetermined witness variables
 /// belong to small univariate finite domains (e.g. boolean bits `b_i*(b_i - 1) == 0`) with
-/// Cartesian product `<= 1024` and all remaining public variables linearly defined by them.
+/// Cartesian product `<= 1024`, and every variable referenced by `rem_polys` (including
+/// any already-`determined` witness variables and public variables) can be uniquely
+/// derived from `fd_domains` via an exact deterministic evaluation plan over `polys`.
 fn check_finite_domain_uniqueness(
     polys: &[FpPoly],
     public_vars: &BTreeSet<String>,
@@ -2420,6 +2463,8 @@ fn check_finite_domain_uniqueness(
     prime: &BigInt,
     budget: SolverBudget,
 ) -> Option<UniversalCheck> {
+    use std::collections::VecDeque;
+
     let rem_polys: Vec<&FpPoly> = polys
         .iter()
         .filter(|p| {
@@ -2478,23 +2523,26 @@ fn check_finite_domain_uniqueness(
         return None;
     }
 
-    // Collect public variables appearing in `rem_polys` and ensure each can be linearly
-    // solved from `fd_domains` alone.
-    let mut pub_in_rem: Vec<String> = Vec::new();
+    // Collect all variables referenced by `rem_polys` (public, already-determined witness,
+    // and any remaining undetermined witness variables). Every one must be present in
+    // `assign` before evaluating `rem_polys`.
+    let mut pub_in_rem: BTreeSet<String> = BTreeSet::new();
+    let mut det_in_rem: BTreeSet<String> = BTreeSet::new();
+    let mut all_rem_vars: BTreeSet<String> = BTreeSet::new();
     for p in &rem_polys {
         for v in p.vars() {
-            if public_vars.contains(&v) && !pub_in_rem.contains(&v) {
-                pub_in_rem.push(v);
+            if public_vars.contains(&v) {
+                pub_in_rem.insert(v.clone());
+            } else if determined.contains(&v) {
+                det_in_rem.insert(v.clone());
             }
+            all_rem_vars.insert(v);
         }
     }
-    pub_in_rem.sort();
-
-    let mut solve_plan: Vec<(String, usize)> = Vec::new();
-    let mut known_for_pub: BTreeSet<String> = fd_domains.keys().cloned().collect();
     let needed: BTreeSet<String> = pub_in_rem
         .iter()
         .cloned()
+        .chain(det_in_rem.iter().cloned())
         .chain(
             all_witness_vars
                 .iter()
@@ -2502,28 +2550,97 @@ fn check_finite_domain_uniqueness(
                 .cloned(),
         )
         .collect();
-    while !needed.is_subset(&known_for_pub) {
-        let mut progressed = false;
-        for (idx, p) in rem_polys.iter().enumerate() {
-            let und: Vec<String> = p
-                .vars()
-                .into_iter()
-                .filter(|v| !known_for_pub.contains(v))
-                .collect();
-            if und.len() == 1
-                && needed.contains(&und[0])
-                && poly_uniquely_defines_var(p, &und[0], &known_for_pub, prime)
-                    .is_some_and(|(e, _)| e == 1)
-            {
-                known_for_pub.insert(und[0].clone());
-                solve_plan.push((und[0].clone(), idx));
-                progressed = true;
+
+    // Build an exact forward deterministic evaluation plan over ALL non-zero `polys`
+    // starting from `fd_domains`, covering both `needed` (incl. `determined` witness
+    // variables like `d = p0^2` referenced by `rem_polys`) and all vars in `rem_polys`.
+    let mut known_vars: BTreeSet<String> = fd_domains.keys().cloned().collect();
+    let mut var_to_polys: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut und_vars_of_poly: Vec<BTreeSet<String>> = vec![BTreeSet::new(); polys.len()];
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut in_queue: Vec<bool> = vec![false; polys.len()];
+
+    for (idx, p) in polys.iter().enumerate() {
+        if p.is_zero() {
+            continue;
+        }
+        for m in p.terms.keys() {
+            for v in m.0.keys() {
+                if !known_vars.contains(v) && und_vars_of_poly[idx].insert(v.clone()) {
+                    var_to_polys.entry(v.clone()).or_default().push(idx);
+                }
             }
         }
-        if !progressed {
-            return None;
+        if und_vars_of_poly[idx].len() == 1 {
+            queue.push_back(idx);
+            in_queue[idx] = true;
         }
     }
+
+    let mut raw_plan: Vec<(String, usize, u32)> = Vec::new();
+    while !needed.is_subset(&known_vars) || !all_rem_vars.is_subset(&known_vars) {
+        let Some(idx) = queue.pop_front() else {
+            return None;
+        };
+        in_queue[idx] = false;
+        if und_vars_of_poly[idx].len() != 1 {
+            continue;
+        }
+        let target = und_vars_of_poly[idx]
+            .iter()
+            .next()
+            .expect("len == 1")
+            .clone();
+        if let Some((exp, _)) = poly_uniquely_defines_var(&polys[idx], &target, &known_vars, prime)
+            && known_vars.insert(target.clone())
+        {
+            raw_plan.push((target.clone(), idx, exp));
+            if let Some(adj) = var_to_polys.get(&target) {
+                for &pidx in adj {
+                    und_vars_of_poly[pidx].remove(&target);
+                    if und_vars_of_poly[pidx].len() == 1 && !in_queue[pidx] {
+                        queue.push_back(pidx);
+                        in_queue[pidx] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Backward-slice `raw_plan` so only equations actually needed for `needed ∪ all_rem_vars`
+    // are executed during enumeration.
+    let mut required: BTreeSet<String> = needed
+        .union(&all_rem_vars)
+        .filter(|v| !fd_domains.contains_key(*v))
+        .cloned()
+        .collect();
+    let mut solve_plan: Vec<(String, usize, u32)> = Vec::new();
+    for (target, pidx, exp) in raw_plan.into_iter().rev() {
+        if required.contains(&target) {
+            for v in polys[pidx].vars() {
+                if v != target && !fd_domains.contains_key(&v) {
+                    required.insert(v);
+                }
+            }
+            solve_plan.push((target, pidx, exp));
+        }
+    }
+    solve_plan.reverse();
+
+    // Every public variable participating in `rem_polys` or in any step of `solve_plan`
+    // must be included in the collision key so distinct public inputs never alias.
+    let mut key_pub_set: BTreeSet<String> = pub_in_rem;
+    for (target, pidx, _) in &solve_plan {
+        if public_vars.contains(target) {
+            key_pub_set.insert(target.clone());
+        }
+        for v in polys[*pidx].vars() {
+            if public_vars.contains(&v) {
+                key_pub_set.insert(v);
+            }
+        }
+    }
+    let key_pub_vars: Vec<String> = key_pub_set.into_iter().collect();
 
     let fd_vars: Vec<(String, Vec<BigInt>)> = fd_domains.into_iter().collect();
     let mut seen_pub: BTreeMap<Vec<BigInt>, BTreeMap<String, BigInt>> = BTreeMap::new();
@@ -2535,19 +2652,35 @@ fn check_finite_domain_uniqueness(
             assign.insert(v.clone(), dom[tuple_idx[i]].clone());
         }
         let mut ok = true;
-        for (target, ridx) in &solve_plan {
-            let Some(val) = solve_linear_var_value(rem_polys[*ridx], target, &assign, prime)
+        for (target, pidx, exp) in &solve_plan {
+            let Some(val) = solve_defining_var_value(&polys[*pidx], target, *exp, &assign, prime)
             else {
                 ok = false;
                 break;
             };
             assign.insert(target.clone(), val);
         }
-        if ok && rem_polys.iter().all(|p| p.eval(&assign).is_zero()) {
-            let pub_key: Vec<BigInt> = pub_in_rem
-                .iter()
-                .map(|pv| assign[pv].clone())
-                .collect();
+        let mut rem_satisfied = ok;
+        if rem_satisfied {
+            for p in &rem_polys {
+                // Fail closed if any variable in `rem_polys` is ever missing from `assign`.
+                let Some(val) = eval_poly_checked(p, &assign) else {
+                    return None;
+                };
+                if !val.is_zero() {
+                    rem_satisfied = false;
+                    break;
+                }
+            }
+        }
+        if rem_satisfied {
+            let mut pub_key = Vec::with_capacity(key_pub_vars.len());
+            for pv in &key_pub_vars {
+                let Some(val) = assign.get(pv) else {
+                    return None;
+                };
+                pub_key.push(val.clone());
+            }
             if let Some(prev_assign) = seen_pub.get(&pub_key) {
                 let differs = fd_vars
                     .iter()
@@ -2576,8 +2709,8 @@ fn check_finite_domain_uniqueness(
                                 witness_2.insert(k.clone(), v.clone());
                             }
                         }
-                        if verify_full_witness(polys, &BTreeMap::new(), &witness_1, prime)
-                            && verify_full_witness(polys, &BTreeMap::new(), &witness_2, prime)
+                        if verify_full_witness(polys, &cex_pub, &witness_1, prime)
+                            && verify_full_witness(polys, &cex_pub, &witness_2, prime)
                             && witness_1 != witness_2
                         {
                             return Some(UniversalCheck::CounterExample(
@@ -2589,15 +2722,16 @@ fn check_finite_domain_uniqueness(
                             ));
                         }
                     }
-                    // Fallback: directly verify the two colliding assignments if all polys hold.
+                    // Fallback: directly verify the two colliding assignments if all polys hold
+                    // with every variable explicitly assigned (no silent-zero defaults).
                     let mut w1 = prev_assign.clone();
                     let mut w2 = assign.clone();
                     for (k, v) in &cex_pub {
                         w1.entry(k.clone()).or_insert_with(|| v.clone());
                         w2.entry(k.clone()).or_insert_with(|| v.clone());
                     }
-                    if verify_full_witness(polys, &BTreeMap::new(), &w1, prime)
-                        && verify_full_witness(polys, &BTreeMap::new(), &w2, prime)
+                    if verify_full_witness(polys, &cex_pub, &w1, prime)
+                        && verify_full_witness(polys, &cex_pub, &w2, prime)
                         && w1 != w2
                     {
                         let free_vars: Vec<String> = all_witness_vars

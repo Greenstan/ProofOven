@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use num_bigint::BigInt;
-use num_traits::Zero;
+use num_traits::{One, Zero};
 use proofoven_solver::{
     Ac4Result, ArithConstraint, BvExpr, CnfFormula, FpPoly, GroebnerResult, LinExpr, LratProof,
     LratStep, LraResult, MilpModel, MilpSense, MilpStatus, QfFfResult, Rat, SatResult,
     SolverBudget, UfConstraint, UfTerm, UfliaResult, UniquenessResult, check_qfff_uniqueness,
-    groebner_basis, is_prime_bigint, solve_ac4_linear_first, solve_lra, solve_milp_fallback,
-    solve_qfff, solve_sat, solve_uflia, univariate_roots, verify_lrat,
+    groebner_basis, is_prime_bigint, solve_ac4_linear_first, solve_lra, solve_milp,
+    solve_milp_fallback, solve_qfff, solve_sat, solve_uflia, univariate_roots, verify_lrat,
 };
 
 #[cfg(feature = "bundled-cadical")]
@@ -984,4 +984,309 @@ fn bv_expr_eval_guards_out_of_range_extract_and_shifts() {
     assert_eq!(BvExpr::ShrConst(Box::new(wide.clone()), 64).eval(&env), 0);
     assert_eq!(BvExpr::RotLConst(Box::new(wide.clone()), 3).eval(&env), 0);
     assert_eq!(BvExpr::RotRConst(Box::new(wide), 3).eval(&env), 0);
+}
+
+// ============================================================================
+// 6. Wave W4 Red-Team Regressions (QF_FF determined-var eval, MILP cancellation, LRAT sparse IDs)
+// ============================================================================
+
+#[test]
+fn qf_ff_finite_domain_check_tracks_determined_vars_without_silent_zero() {
+    let p = BigInt::from(17u32);
+    let one = FpPoly::constant(BigInt::from(1u32), p.clone());
+    let p0 = FpPoly::var("p0", p.clone());
+    let p1 = FpPoly::var("p1", p.clone());
+    let d = FpPoly::var("d", p.clone());
+    let b0 = FpPoly::var("b0", p.clone());
+    let b1 = FpPoly::var("b1", p.clone());
+    let two = FpPoly::constant(BigInt::from(2u32), p.clone());
+
+    // Exact Bug #1 repro over F_17:
+    //   d - p0^2 = 0, b0*(b0 - 1) = 0, b1*(b1 - 1) = 0, p0 - b0 - b1 = 0, b0*(d - 1) = 0
+    // At p0 = 1 (d = 1), both (d=1, b0=0, b1=1) and (d=1, b0=1, b1=0) are valid.
+    let repro_polys = vec![
+        d.sub(&p0.mul(&p0)),
+        b0.mul(&b0.sub(&one)),
+        b1.mul(&b1.sub(&one)),
+        p0.sub(&b0).sub(&b1),
+        b0.mul(&d.sub(&one)),
+    ];
+    let priv_vars = vec!["d".to_string(), "b0".to_string(), "b1".to_string()];
+    let pub0 = BTreeMap::from([("p0".to_string(), BigInt::zero())]);
+    match solve_ac4_linear_first(&repro_polys, &pub0, &priv_vars, &p, SolverBudget::default()) {
+        Ac4Result::UnderConstrained {
+            witness_1,
+            witness_2,
+            ..
+        } => {
+            assert_witness_pair_valid(&repro_polys, &BTreeMap::new(), &priv_vars, &witness_1, &witness_2);
+            assert_eq!(witness_1.get("p0"), Some(&BigInt::one()));
+            assert_eq!(witness_2.get("p0"), Some(&BigInt::one()));
+            assert_eq!(witness_1.get("d"), Some(&BigInt::one()));
+            assert_eq!(witness_2.get("d"), Some(&BigInt::one()));
+        }
+        other => panic!("expected UnderConstrained on F_17 repro, got {other:?}"),
+    }
+
+    // Variant where `d` depends on a second public input `p1` absent from `rem_polys`.
+    let pub2_polys = vec![
+        d.sub(&p0).sub(&p1),
+        b0.mul(&b0.sub(&one)),
+        b1.mul(&b1.sub(&one)),
+        p0.sub(&b0).sub(&b1),
+        b0.mul(&d.sub(&one)),
+    ];
+    let pub01 = BTreeMap::from([
+        ("p0".to_string(), BigInt::zero()),
+        ("p1".to_string(), BigInt::zero()),
+    ]);
+    let res_pub2 =
+        solve_ac4_linear_first(&pub2_polys, &pub01, &priv_vars, &p, SolverBudget::default());
+    assert!(
+        !matches!(res_pub2, Ac4Result::UniquelyDetermined { .. }),
+        "must not certify UniquelyDetermined when d depends on unfixed public p1, got {res_pub2:?}"
+    );
+    if let Ac4Result::UnderConstrained {
+        witness_1,
+        witness_2,
+        ..
+    } = res_pub2
+    {
+        assert_witness_pair_valid(&pub2_polys, &BTreeMap::new(), &priv_vars, &witness_1, &witness_2);
+    }
+
+    // Variant where `d` is pinned by a bijective power `d^3 - p0 = 0` over F_17 (gcd(3, 16) = 1).
+    let cube_polys = vec![
+        d.mul(&d).mul(&d).sub(&p0),
+        b0.mul(&b0.sub(&one)),
+        b1.mul(&b1.sub(&one)),
+        p0.sub(&b0).sub(&b1),
+        b0.mul(&d.sub(&one)),
+    ];
+    match solve_ac4_linear_first(&cube_polys, &pub0, &priv_vars, &p, SolverBudget::default()) {
+        Ac4Result::UnderConstrained {
+            witness_1,
+            witness_2,
+            ..
+        } => {
+            assert_witness_pair_valid(&cube_polys, &BTreeMap::new(), &priv_vars, &witness_1, &witness_2);
+            assert_eq!(witness_1.get("p0"), Some(&BigInt::one()));
+            assert_eq!(witness_2.get("p0"), Some(&BigInt::one()));
+        }
+        other => panic!("expected UnderConstrained on bijective-power F_17 repro, got {other:?}"),
+    }
+
+    // Positive unique control 1:
+    //   d - p0^2 = 0, b0*(b0-1)=0, b1*(b1-1)=0, p0 - b0 - b1 = 0, b0*(d-1) + (1-b0)*d = 0
+    // Solutions: p0=0 -> (0,0,0), p0=1 -> (1,1,0), p0=2 -> unsat. Unique for every p0 in F_17.
+    let unique_polys_1 = vec![
+        d.sub(&p0.mul(&p0)),
+        b0.mul(&b0.sub(&one)),
+        b1.mul(&b1.sub(&one)),
+        p0.sub(&b0).sub(&b1),
+        b0.mul(&d.sub(&one)).add(&one.sub(&b0).mul(&d)),
+    ];
+    let pub1 = BTreeMap::from([("p0".to_string(), BigInt::one())]);
+    for pub_pt in [&pub0, &pub1] {
+        match solve_ac4_linear_first(&unique_polys_1, pub_pt, &priv_vars, &p, SolverBudget::default())
+        {
+            Ac4Result::UniquelyDetermined { solved_vars, .. } => {
+                assert_eq!(solved_vars.get("d"), Some(&pub_pt["p0"]));
+                assert_eq!(solved_vars.get("b0"), Some(&pub_pt["p0"]));
+                assert_eq!(solved_vars.get("b1"), Some(&BigInt::zero()));
+            }
+            other => panic!("expected UniquelyDetermined on positive control 1, got {other:?}"),
+        }
+    }
+
+    // Positive unique control 2:
+    //   d - p0^2 = 0, b0*(b0-1)=0, b1*(b1-1)=0, p0 - b0 - 2*b1 = 0, b0*(d-1) = 0
+    // Solutions: p0=0 -> (0,0,0), p0=1 -> (1,1,0), p0=2 -> (4,0,1), p0=3 -> unsat.
+    let unique_polys_2 = vec![
+        d.sub(&p0.mul(&p0)),
+        b0.mul(&b0.sub(&one)),
+        b1.mul(&b1.sub(&one)),
+        p0.sub(&b0).sub(&two.mul(&b1)),
+        b0.mul(&d.sub(&one)),
+    ];
+    match solve_ac4_linear_first(&unique_polys_2, &pub0, &priv_vars, &p, SolverBudget::default()) {
+        Ac4Result::UniquelyDetermined { solved_vars, .. } => {
+            assert_eq!(solved_vars.get("d"), Some(&BigInt::zero()));
+            assert_eq!(solved_vars.get("b0"), Some(&BigInt::zero()));
+            assert_eq!(solved_vars.get("b1"), Some(&BigInt::zero()));
+        }
+        other => panic!("expected UniquelyDetermined on positive control 2, got {other:?}"),
+    }
+}
+
+#[test]
+fn milp_exact_verifier_and_fbbt_resist_term_cancellation() {
+    // Bug #2 repro: 1e16*y + 1.0*x - 1e16*z <= 0.5 with x = y = z = 1 (true LHS = 1.0 > 0.5).
+    let mut inf_le = MilpModel::new(MilpSense::Minimize);
+    let x = inf_le.add_integer_var("x", 1.0, 1.0, 1.0);
+    let y = inf_le.add_integer_var("y", 1.0, 1.0, 0.0);
+    let z = inf_le.add_integer_var("z", 1.0, 1.0, 0.0);
+    inf_le.add_le(vec![(y, 1e16), (x, 1.0), (z, -1e16)], 0.5);
+
+    let fb_le = solve_milp_fallback(&inf_le).expect("fallback le solve");
+    assert_eq!(fb_le.status, MilpStatus::Infeasible);
+    let best_le = solve_milp(&inf_le).expect("best le solve");
+    assert_ne!(
+        best_le.status,
+        MilpStatus::Optimal,
+        "must not accept strictly infeasible cancelling LE row as Optimal: {best_le:?}"
+    );
+
+    // Symmetric GE and EQ cancelling violations.
+    let mut inf_ge = MilpModel::new(MilpSense::Minimize);
+    let gx = inf_ge.add_binary_var("x", 1.0);
+    let gy = inf_ge.add_binary_var("y", 0.0);
+    let gz = inf_ge.add_binary_var("z", 0.0);
+    inf_ge.add_ge(vec![(gx, 1.0)], 1.0);
+    inf_ge.add_ge(vec![(gy, 1.0)], 1.0);
+    inf_ge.add_ge(vec![(gz, 1.0)], 1.0);
+    inf_ge.add_ge(vec![(gy, 1e16), (gx, 1.0), (gz, -1e16)], 1.5);
+    assert_eq!(
+        solve_milp_fallback(&inf_ge).unwrap().status,
+        MilpStatus::Infeasible
+    );
+    assert_ne!(solve_milp(&inf_ge).unwrap().status, MilpStatus::Optimal);
+
+    let mut inf_eq = MilpModel::new(MilpSense::Minimize);
+    let ex = inf_eq.add_integer_var("x", 1.0, 1.0, 1.0);
+    let ey = inf_eq.add_integer_var("y", 1.0, 1.0, 0.0);
+    let ez = inf_eq.add_integer_var("z", 1.0, 1.0, 0.0);
+    inf_eq.add_eq(vec![(ey, 1e16), (ex, 1.0), (ez, -1e16)], 0.0);
+    assert_eq!(
+        solve_milp_fallback(&inf_eq).unwrap().status,
+        MilpStatus::Infeasible
+    );
+    assert_ne!(solve_milp(&inf_eq).unwrap().status, MilpStatus::Optimal);
+
+    // Duplicate cancelling terms on the same variable: 1e16*x + 1.0*x - 1e16*x <= 0.5 with x = 1.
+    let mut dup_inf = MilpModel::new(MilpSense::Minimize);
+    let dx = dup_inf.add_integer_var("x", 1.0, 1.0, 1.0);
+    dup_inf.add_le(vec![(dx, 1e16), (dx, 1.0), (dx, -1e16)], 0.5);
+    assert_eq!(
+        solve_milp_fallback(&dup_inf).unwrap().status,
+        MilpStatus::Infeasible
+    );
+    assert_ne!(solve_milp(&dup_inf).unwrap().status, MilpStatus::Optimal);
+
+    // Cancelling objective: min (1e16*y + 1.0*x - 1e16*z) with x = y = z = 1 => obj = 1.0 (not 0.0).
+    let mut obj_m = MilpModel::new(MilpSense::Minimize);
+    let ox = obj_m.add_integer_var("x", 1.0, 1.0, 1.0);
+    let oy = obj_m.add_integer_var("y", 1.0, 1.0, 1e16);
+    let oz = obj_m.add_integer_var("z", 1.0, 1.0, -1e16);
+    let _ = (ox, oy, oz);
+    let fb_obj = solve_milp_fallback(&obj_m).expect("fallback obj solve");
+    assert_eq!(fb_obj.status, MilpStatus::Optimal);
+    assert!((fb_obj.objective_value - 1.0).abs() < 1e-9);
+    let best_obj = solve_milp(&obj_m).expect("best obj solve");
+    if best_obj.status == MilpStatus::Optimal {
+        assert!((best_obj.objective_value - 1.0).abs() < 1e-6);
+    }
+
+    // Cancelling row with continuous variable x in [0, 1]: max x s.t. 1e16*y + x - 1e16*z <= 0.5.
+    let mut cont = MilpModel::new(MilpSense::Maximize);
+    let cx = cont.add_continuous_var("x", 0.0, 1.0, 1.0);
+    let cy = cont.add_integer_var("y", 1.0, 1.0, 0.0);
+    let cz = cont.add_integer_var("z", 1.0, 1.0, 0.0);
+    cont.add_le(vec![(cy, 1e16), (cx, 1.0), (cz, -1e16)], 0.5);
+    let fb_cont = solve_milp_fallback(&cont).expect("fallback continuous cancelling solve");
+    assert_eq!(fb_cont.status, MilpStatus::Optimal);
+    assert!((fb_cont.value(cx) - 0.5).abs() < 1e-6);
+    assert!((fb_cont.objective_value - 0.5).abs() < 1e-6);
+    let best_cont = solve_milp(&cont).expect("best continuous cancelling solve");
+    if best_cont.status == MilpStatus::Optimal {
+        assert!((best_cont.value(cx) - 0.5).abs() < 1e-6);
+        assert!((best_cont.objective_value - 0.5).abs() < 1e-6);
+    }
+
+    // Feasible cancelling control: 1e16*y + 0.0*x - 1e16*z <= 0.5 with x = y = z = 1 (true LHS = 0.0).
+    let mut feas = MilpModel::new(MilpSense::Minimize);
+    let fx = feas.add_integer_var("x", 1.0, 1.0, 1.0);
+    let fy = feas.add_integer_var("y", 1.0, 1.0, 0.0);
+    let fz = feas.add_integer_var("z", 1.0, 1.0, 0.0);
+    feas.add_le(vec![(fy, 1e16), (fx, 0.0), (fz, -1e16)], 0.5);
+
+    let fb_feas = solve_milp_fallback(&feas).expect("fallback feasible cancelling control");
+    assert_eq!(fb_feas.status, MilpStatus::Optimal);
+    assert!((fb_feas.objective_value - 1.0).abs() < 1e-9);
+    let best_feas = solve_milp(&feas).expect("best feasible cancelling control");
+    assert_eq!(best_feas.status, MilpStatus::Optimal);
+    assert!((best_feas.objective_value - 1.0).abs() < 1e-9);
+
+    // 1e14 scale (below HiGHS's 1e15 large_matrix_value cap) exercises HiGHS directly
+    // against exact rational `verify_milp_solution` (old tol would have been ~2000.0!).
+    #[cfg(feature = "bundled-highs")]
+    {
+        let mut h_inf = MilpModel::new(MilpSense::Minimize);
+        let hx = h_inf.add_integer_var("x", 1.0, 1.0, 1.0);
+        let hy = h_inf.add_integer_var("y", 1.0, 1.0, 0.0);
+        let hz = h_inf.add_integer_var("z", 1.0, 1.0, 0.0);
+        h_inf.add_le(vec![(hy, 1e14), (hx, 1.0), (hz, -1e14)], 0.5);
+        let h_res = solve_milp_highs(&h_inf).expect("HiGHS 1e14 infeasible solve");
+        assert_ne!(
+            h_res.status,
+            MilpStatus::Optimal,
+            "HiGHS 1e14 infeasible cancelling row must not verify as Optimal: {h_res:?}"
+        );
+
+        let mut h_feas = MilpModel::new(MilpSense::Minimize);
+        let hfx = h_feas.add_integer_var("x", 1.0, 1.0, 1.0);
+        let hfy = h_feas.add_integer_var("y", 1.0, 1.0, 0.0);
+        let hfz = h_feas.add_integer_var("z", 1.0, 1.0, 0.0);
+        h_feas.add_le(vec![(hfy, 1e14), (hfx, 0.0), (hfz, -1e14)], 0.5);
+        let hf_res = solve_milp_highs(&h_feas).expect("HiGHS 1e14 feasible control");
+        assert_eq!(hf_res.status, MilpStatus::Optimal);
+        assert!((hf_res.objective_value - 1.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn lrat_verifier_handles_sparse_huge_literals_without_oom() {
+    // Forged proof step containing literal i32::MAX must return Err cleanly (no OOM).
+    let base = CnfFormula {
+        num_vars: 1,
+        clauses: vec![vec![1], vec![-1]],
+    };
+    let forged = LratProof {
+        steps: vec![LratStep {
+            id: 3,
+            clause: vec![i32::MAX],
+            hints: vec![1, 2],
+        }],
+    };
+    assert!(verify_lrat(&base, &forged).is_err());
+
+    // Valid sparse proof using i32::MAX and -i32::MAX verifies in O(1) memory.
+    let sparse_f = CnfFormula {
+        num_vars: i32::MAX as usize,
+        clauses: vec![vec![i32::MAX], vec![-i32::MAX]],
+    };
+    let sparse_proof = LratProof {
+        steps: vec![LratStep {
+            id: 3,
+            clause: vec![],
+            hints: vec![1, 2],
+        }],
+    };
+    verify_lrat(&sparse_f, &sparse_proof)
+        .expect("sparse LRAT proof with i32::MAX must verify cleanly without OOM");
+
+    // Inflated formula.num_vars must not drive allocation size.
+    let inflated_f = CnfFormula {
+        num_vars: usize::MAX,
+        clauses: vec![vec![1], vec![-1]],
+    };
+    let ok_proof = LratProof {
+        steps: vec![LratStep {
+            id: 3,
+            clause: vec![],
+            hints: vec![1, 2],
+        }],
+    };
+    verify_lrat(&inflated_f, &ok_proof)
+        .expect("inflated num_vars must not OOM in verify_lrat");
 }
