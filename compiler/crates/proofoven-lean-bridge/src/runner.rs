@@ -238,8 +238,35 @@ pub fn find_forbidden_axioms(axioms_used: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Extract all explicit `#print axioms <ident>` targets declared outside comments/strings.
+fn extract_print_axiom_targets(lean_source: &str) -> Vec<String> {
+    let cleaned = crate::audit::strip_comments_and_strings(lean_source);
+    let mut targets = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("#print") {
+            let mut toks = rest.split_whitespace();
+            if toks.next() == Some("axioms") {
+                if let Some(raw) = toks.next() {
+                    let name: String = raw
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.' || *c == '\'')
+                        .collect();
+                    if !name.is_empty() {
+                        targets.push(name);
+                    }
+                }
+            }
+        }
+    }
+    targets
+}
+
 /// Verify an arbitrary Lean 4 source snippet against `lean_root` via `lake env lean --stdin`,
 /// parsing `#print axioms` output and caching clean verified results in memory by `BLAKE3(lean_source)`.
+///
+/// S17-A-12: Fails closed (`axiom_audit_clean = false`) unless `#print axioms <target>` output
+/// actually appeared in Lean's output for every target (and at least one audited theorem exists).
 pub fn verify_lean_source(
     module_name: &str,
     lean_source: &str,
@@ -270,9 +297,21 @@ pub fn verify_lean_source(
         format!("{stdout}\n{raw_stderr}")
     };
 
-    let (axioms_used, _) = parse_printed_axioms(&combined);
+    let expected_targets = extract_print_axiom_targets(lean_source);
+    let (axioms_used, per_theorem) = parse_printed_axioms(&combined);
     let forbidden = find_forbidden_axioms(&axioms_used);
-    let axiom_audit_clean = forbidden.is_empty();
+    let missing_targets: Vec<String> = expected_targets
+        .iter()
+        .filter(|target| {
+            let suffix = format!(".{target}");
+            !per_theorem
+                .iter()
+                .any(|(printed, _)| printed == *target || printed.ends_with(&suffix))
+        })
+        .cloned()
+        .collect();
+    let has_audit_confirmation = !per_theorem.is_empty() && missing_targets.is_empty();
+    let axiom_audit_clean = forbidden.is_empty() && has_audit_confirmation;
     let verified = exit_ok && axiom_audit_clean;
 
     let mut diag_stderr = String::new();
@@ -285,7 +324,7 @@ pub fn verify_lean_source(
         }
         diag_stderr.push_str(stdout.trim_end());
     }
-    if !axiom_audit_clean {
+    if !forbidden.is_empty() {
         if !diag_stderr.is_empty() {
             diag_stderr.push('\n');
         }
@@ -293,6 +332,21 @@ pub fn verify_lean_source(
             "E_LEAN_AXIOM_AUDIT_FAIL: forbidden axioms detected: [{}]",
             forbidden.join(", ")
         ));
+    }
+    if !has_audit_confirmation {
+        if !diag_stderr.is_empty() {
+            diag_stderr.push('\n');
+        }
+        if per_theorem.is_empty() {
+            diag_stderr.push_str(
+                "E_LEAN_AXIOM_AUDIT_FAIL: missing `#print axioms` confirmation in Lean output (fail closed)",
+            );
+        } else {
+            diag_stderr.push_str(&format!(
+                "E_LEAN_AXIOM_AUDIT_FAIL: missing `#print axioms` output for target(s): [{}]",
+                missing_targets.join(", ")
+            ));
+        }
     }
 
     let result = LeanCertResult {

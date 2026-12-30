@@ -89,6 +89,7 @@ pub struct LoweredCoreV3Bundle {
     pub real_game: CoreProg,
     pub ddh_real_composed: CoreProg,
     pub ddh_ideal_composed: CoreProg,
+    pub decrypt_check_error: Option<String>,
 }
 
 // ============================================================================
@@ -140,39 +141,265 @@ impl ReductionCostCounters {
     }
 }
 
-pub(crate) fn flatten_top_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<TopDecl>>) {
+fn flatten_non_module_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<TopDecl>>) {
     for item in items {
+        if matches!(item.node, TopDecl::Module { .. }) {
+            continue;
+        }
         out.push(item);
         match &item.node {
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
+            TopDecl::Algebra { body, .. }
             | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => flatten_top_decls(body, out),
-            TopDecl::Assumption { games, .. } => flatten_top_decls(games, out),
+            | TopDecl::Impl { body, .. } => flatten_non_module_decls(body, out),
+            TopDecl::Assumption { games, .. } => flatten_non_module_decls(games, out),
             _ => {}
         }
     }
 }
 
+fn module_contains_theorem(items: &[Spanned<TopDecl>], theorem_name: &str) -> bool {
+    items.iter().any(|item| match &item.node {
+        TopDecl::Theorem { name, .. } => name == theorem_name,
+        TopDecl::Module { body, .. } => module_contains_theorem(body, theorem_name),
+        _ => false,
+    })
+}
+
+/// R3-BRG-01 / AUD-PRV-6: Collect declarations strictly visible to `theorem_name`
+/// (its enclosing module body first, followed by top-level non-module declarations).
+/// Sibling modules are NEVER included, eliminating cross-module unqualified shadowing.
+pub(crate) fn collect_theorem_scope_decls<'a>(
+    items: &'a [Spanned<TopDecl>],
+    theorem_name: &str,
+) -> Vec<&'a Spanned<TopDecl>> {
+    fn find_enclosing<'a>(
+        items: &'a [Spanned<TopDecl>],
+        theorem_name: &str,
+    ) -> Option<&'a [Spanned<TopDecl>]> {
+        for item in items {
+            if let TopDecl::Module { body, .. } = &item.node {
+                if let Some(inner) = find_enclosing(body, theorem_name) {
+                    return Some(inner);
+                }
+                if module_contains_theorem(body, theorem_name) {
+                    return Some(body.as_slice());
+                }
+            }
+        }
+        None
+    }
+
+    let mut out = Vec::new();
+    if let Some(mod_body) = find_enclosing(items, theorem_name) {
+        flatten_non_module_decls(mod_body, &mut out);
+    }
+    flatten_non_module_decls(items, &mut out);
+    out
+}
+
+/// R5-PRV-03: Resolve `refine` statements for `theorem_name`, failing closed if BOTH
+/// an external `refine <thm>:` and an inline `theorem ... refine:` block exist (or
+/// if multiple external `refine` blocks target the same theorem).
+pub(crate) fn find_refine_stmts_checked<'a>(
+    decls: &[&'a Spanned<TopDecl>],
+    theorem_name: &str,
+) -> Result<Option<&'a [Spanned<Stmt>]>, String> {
+    let mut external: Vec<&'a [Spanned<Stmt>]> = Vec::new();
+    let mut inline: Option<&'a [Spanned<Stmt>]> = None;
+
+    for d in decls {
+        match &d.node {
+            TopDecl::Refine { target, body } if target == theorem_name => {
+                // Deduplicate identical pointer slices (when top-level + module overlap)
+                let ptr = body.as_ptr();
+                if !external.iter().any(|s| s.as_ptr() == ptr) {
+                    external.push(body.as_slice());
+                }
+            }
+            TopDecl::Theorem { name, refine, .. }
+                if name == theorem_name && !refine.is_empty() =>
+            {
+                inline = Some(refine.as_slice());
+            }
+            _ => {}
+        }
+    }
+
+    if external.len() > 1 {
+        return Err(format!(
+            "duplicate external `refine` blocks for theorem `{theorem_name}`"
+        ));
+    }
+    if !external.is_empty() && inline.is_some() {
+        return Err(format!(
+            "conflicting external `refine {theorem_name}:` and inline `theorem {theorem_name} ... refine:` blocks (split-brain forbidden)"
+        ));
+    }
+    Ok(external.into_iter().next().or(inline))
+}
+
+fn proof_items_contain_admit(items: &[Spanned<proofoven_syntax::ProofItem>]) -> bool {
+    for item in items {
+        match &item.node {
+            proofoven_syntax::ProofItem::ByStrategy(strat) => {
+                if strat.kind.eq_ignore_ascii_case("admit") {
+                    return true;
+                }
+            }
+            proofoven_syntax::ProofItem::HopChain { hops, .. } => {
+                if hops
+                    .iter()
+                    .any(|hop| hop.strategy.kind.eq_ignore_ascii_case("admit"))
+                {
+                    return true;
+                }
+            }
+            proofoven_syntax::ProofItem::Case { body, .. } => {
+                if proof_items_contain_admit(body) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// AUD-CRT-1: Reject V3 semantic certification whenever the source is below L3 or the
+/// theorem contains any open `by admit(...)`.
+pub(crate) fn check_v3_theorem_l3_no_admit(
+    ir: &TypedIr,
+    decls: &[&Spanned<TopDecl>],
+    thm_report: &TheoremProofReport,
+) -> Result<(), String> {
+    if ir.level != proofoven_syntax::Level::L3 {
+        return Err(format!(
+            "V3 semantic certification requires `level L3`, found `{:?}`",
+            ir.level
+        ));
+    }
+    for d in decls {
+        if let TopDecl::Theorem { name, proof, .. } = &d.node {
+            if name == &thm_report.theorem_name && proof_items_contain_admit(proof) {
+                return Err(format!(
+                    "theorem `{}` proof contains `by admit(...)` (forbidden at L3)",
+                    thm_report.theorem_name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// AUD-KRN-01: Extract `@roles(...)` key-value bindings (e.g. `@roles(msg="m", pk="pk")`)
+/// from an attribute list.
+pub(crate) fn extract_roles_map(attrs: &[proofoven_syntax::Attr]) -> BTreeMap<String, String> {
+    let mut roles = BTreeMap::new();
+    for attr in attrs {
+        if attr.name == "roles" {
+            for arg in &attr.args {
+                if let Some(role_key) = &arg.name {
+                    let val = match &arg.value.node {
+                        Expr::Str(s) => Some(s.clone()),
+                        Expr::Ident(s) => Some(s.clone()),
+                        _ => None,
+                    };
+                    if let Some(v) = val {
+                        roles.insert(role_key.clone(), v);
+                    }
+                }
+            }
+        }
+    }
+    roles
+}
+
+/// AUD-KRN-01: Order call arguments against formal parameter names (honoring named arguments
+/// like `f(pt = k, key = m)` and rejecting duplicate or unknown named arguments).
+pub(crate) fn bind_call_args_by_names<'a>(
+    args: &'a [CallArg],
+    param_names: &[&str],
+) -> Result<Vec<&'a Spanned<Expr>>, String> {
+    if args.len() != param_names.len() {
+        return Err(format!(
+            "arity mismatch: expected {} args, got {}",
+            param_names.len(),
+            args.len()
+        ));
+    }
+    let has_named = args.iter().any(|a| a.name.is_some());
+    if !has_named {
+        return Ok(args.iter().map(|a| &a.value).collect());
+    }
+    let mut slots: Vec<Option<&'a Spanned<Expr>>> = vec![None; param_names.len()];
+    let mut next_pos = 0usize;
+    for arg in args {
+        if let Some(name) = &arg.name {
+            let Some(pos) = param_names.iter().position(|p| p == name) else {
+                return Err(format!(
+                    "unknown named argument `{name}` (expected one of [{}])",
+                    param_names.join(", ")
+                ));
+            };
+            if slots[pos].is_some() {
+                return Err(format!("duplicate argument for parameter `{name}`"));
+            }
+            slots[pos] = Some(&arg.value);
+        } else {
+            while next_pos < slots.len() && slots[next_pos].is_some() {
+                next_pos += 1;
+            }
+            if next_pos >= slots.len() {
+                return Err("too many positional arguments".to_string());
+            }
+            slots[next_pos] = Some(&arg.value);
+            next_pos += 1;
+        }
+    }
+    slots
+        .into_iter()
+        .enumerate()
+        .map(|(i, opt)| opt.ok_or_else(|| format!("missing argument for parameter `{}`", param_names[i])))
+        .collect()
+}
+
+struct SchemeMethodsV3<'a> {
+    keygen: FnDeclRef<'a>,
+    encrypt: FnDeclRef<'a>,
+    decrypt: Option<FnDeclRef<'a>>,
+    roles: BTreeMap<String, String>,
+}
+
 fn find_scheme_methods<'a>(
     decls: &[&'a Spanned<TopDecl>],
     scheme_name: &str,
-) -> Result<(FnDeclRef<'a>, FnDeclRef<'a>), String> {
-    let scheme_body = decls.iter().find_map(|d| match &d.node {
-        TopDecl::Scheme { name, body, .. } if name == scheme_name => Some(body.as_slice()),
+) -> Result<SchemeMethodsV3<'a>, String> {
+    let scheme_decl = decls.iter().find_map(|d| match &d.node {
+        TopDecl::Scheme {
+            attrs, name, body, ..
+        } if name == scheme_name => Some((attrs.as_slice(), body.as_slice())),
         _ => None,
     });
-    let Some(body) = scheme_body else {
+    let Some((scheme_attrs, body)) = scheme_decl else {
         return Err(format!("scheme `{scheme_name}` not found in module AST"));
     };
 
+    let mut roles = extract_roles_map(scheme_attrs);
     let mut keygen = None;
     let mut encrypt = None;
+    let mut decrypt = None;
     for item in body {
         if let TopDecl::Fn {
-            name, params, body, ..
+            attrs,
+            name,
+            params,
+            body,
+            ..
         } = &item.node
         {
+            for (k, v) in extract_roles_map(attrs) {
+                roles.insert(k, v);
+            }
             match name.as_str() {
                 "keygen" => {
                     keygen = Some(FnDeclRef {
@@ -186,6 +413,12 @@ fn find_scheme_methods<'a>(
                         body: body.as_slice(),
                     });
                 }
+                "decrypt" => {
+                    decrypt = Some(FnDeclRef {
+                        params: params.as_slice(),
+                        body: body.as_slice(),
+                    });
+                }
                 _ => {}
             }
         }
@@ -193,24 +426,37 @@ fn find_scheme_methods<'a>(
 
     let kg = keygen.ok_or_else(|| format!("scheme `{scheme_name}` missing `keygen` method"))?;
     let enc = encrypt.ok_or_else(|| format!("scheme `{scheme_name}` missing `encrypt` method"))?;
-    Ok((kg, enc))
+    Ok(SchemeMethodsV3 {
+        keygen: kg,
+        encrypt: enc,
+        decrypt,
+        roles,
+    })
 }
 
 fn find_reduction_distinguish<'a>(
     decls: &[&'a Spanned<TopDecl>],
     reduction_name: &str,
-) -> Result<(String, FnDeclRef<'a>), String> {
+) -> Result<(String, Option<String>, FnDeclRef<'a>), String> {
     let red = decls.iter().find_map(|d| match &d.node {
         TopDecl::Reduction {
             name,
             params,
+            assumption,
             body,
             methods,
             ..
-        } if name == reduction_name => Some((params.as_slice(), body.as_slice(), methods.as_slice())),
+        } if name == reduction_name => Some((
+            params.as_slice(),
+            assumption
+                .as_ref()
+                .map(|a| proofoven_prover::bound_algebra::format_expr_compact(&a.node)),
+            body.as_slice(),
+            methods.as_slice(),
+        )),
         _ => None,
     });
-    let Some((red_params, red_body, methods)) = red else {
+    let Some((red_params, red_assumption, red_body, methods)) = red else {
         return Err(format!(
             "reduction `{reduction_name}` not found in module AST"
         ));
@@ -229,6 +475,7 @@ fn find_reduction_distinguish<'a>(
             if name == "distinguish" {
                 return Ok((
                     adv_param,
+                    red_assumption,
                     FnDeclRef {
                         params: params.as_slice(),
                         body: body.as_slice(),
@@ -241,6 +488,7 @@ fn find_reduction_distinguish<'a>(
     if !red_body.is_empty() {
         return Ok((
             adv_param,
+            red_assumption,
             FnDeclRef {
                 params: red_params,
                 body: red_body,
@@ -270,21 +518,76 @@ fn parse_assumption_base_and_group(assumption_name: &str) -> (String, Option<Str
     }
 }
 
+fn is_known_prime_order_group_instance(name: &str) -> bool {
+    let norm: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        norm.as_str(),
+        "p192"
+            | "nistp192"
+            | "secp192r1"
+            | "p224"
+            | "nistp224"
+            | "secp224r1"
+            | "p256"
+            | "nistp256"
+            | "secp256r1"
+            | "p384"
+            | "nistp384"
+            | "secp384r1"
+            | "p521"
+            | "nistp521"
+            | "secp521r1"
+            | "secp256k1"
+            | "curve25519"
+            | "ristretto255"
+            | "ed25519"
+            | "x25519"
+            | "ed448"
+            | "x448"
+            | "bls12381"
+            | "bn254"
+            | "pallas"
+            | "vesta"
+            | "starkcurve"
+            | "goldilocks"
+    )
+}
+
+fn is_supported_prime_order_algebra_bound(bound: &str) -> bool {
+    let base = bound.split('(').next().unwrap_or(bound).trim();
+    matches!(
+        base,
+        "PrimeOrderGroup" | "CyclicGroup" | "EllipticCurve" | "PrimeOrderCyclicGroup"
+    )
+}
+
 fn find_algebra_and_trusted_instance(
     decls: &[&Spanned<TopDecl>],
     source: &str,
     theorem_name: &str,
     preferred_group: Option<&str>,
-) -> (String, Option<String>) {
+) -> Result<(String, Option<String>), String> {
     let mut group_name = preferred_group.map(ToOwned::to_owned);
     let mut algebra_bound = "PrimeOrderGroup".to_string();
+    let mut found_algebra = false;
 
     for d in decls {
         if let TopDecl::Algebra { name, bounds, .. } = &d.node {
             let matches_pref = preferred_group.map_or(true, |g| g == name);
             if matches_pref {
+                found_algebra = true;
                 group_name = Some(name.clone());
                 if let Some(first_bound) = bounds.first() {
+                    // DEEP-KRN-08: Reject non-prime-order algebras like `Z_p_star` where DDH is broken.
+                    if !is_supported_prime_order_algebra_bound(first_bound) {
+                        return Err(format!(
+                            "algebra `{name}` declares unsupported group bound `{first_bound}` for CoreV3 DDH (requires PrimeOrderGroup)"
+                        ));
+                    }
                     let base_bound = first_bound
                         .split('(')
                         .next()
@@ -298,41 +601,43 @@ fn find_algebra_and_trusted_instance(
             }
         }
     }
-    let group_name = group_name.unwrap_or_else(|| "G".to_string());
-
-    let mut refine_stmts: Option<&[Spanned<Stmt>]> = None;
-    for d in decls {
-        match &d.node {
-            TopDecl::Refine { target, body } if target == theorem_name => {
-                refine_stmts = Some(body.as_slice());
-                break;
-            }
-            TopDecl::Theorem { name, refine, .. }
-                if name == theorem_name && !refine.is_empty() =>
-            {
-                refine_stmts = Some(refine.as_slice());
-                break;
-            }
-            _ => {}
+    if let Some(pref) = preferred_group {
+        if !found_algebra {
+            return Err(format!(
+                "algebra `{pref}` referenced by DDH({pref}) is not declared in theorem scope"
+            ));
         }
     }
+    let group_name = group_name.unwrap_or_else(|| "G".to_string());
 
-    let trusted_instance = refine_stmts.and_then(|stmts| {
-        let profile = RefineProfile::from_refine_stmts(stmts, source);
-        let raw_val = profile
-            .explicit_params
-            .get(&group_name)
-            .cloned()
-            .or_else(|| profile.group_param.clone())?;
-        let cleaned = raw_val.trim();
-        if cleaned.is_empty() {
-            None
-        } else {
-            Some(format!("{cleaned} satisfies {algebra_bound}"))
+    let refine_stmts = find_refine_stmts_checked(decls, theorem_name)?;
+
+    let trusted_instance = match refine_stmts {
+        Some(stmts) => {
+            let profile = RefineProfile::from_refine_stmts(stmts, source);
+            let raw_val = profile
+                .explicit_params
+                .get(&group_name)
+                .cloned()
+                .or_else(|| profile.group_param.clone());
+            match raw_val {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let cleaned = raw.trim();
+                    // DEEP-KRN-08: Reject unknown/dummy group instances (`DummyTinyGroup`, `bogus`, etc.).
+                    if !is_known_prime_order_group_instance(cleaned) {
+                        return Err(format!(
+                            "unknown or non-prime-order group parameter `{group_name} = {cleaned}` in refine block"
+                        ));
+                    }
+                    Some(format!("{cleaned} satisfies {algebra_bound}"))
+                }
+                _ => None,
+            }
         }
-    });
+        None => None,
+    };
 
-    (group_name, trusted_instance)
+    Ok((group_name, trusted_instance))
 }
 
 fn extract_claim_from_ast(
@@ -482,10 +787,14 @@ impl CoreV3Lowerer {
         count_ops: bool,
     ) -> CoreExpr {
         match expr {
-            Expr::Ident(name) => scope
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| CoreExpr::Var(name.clone())),
+            // AUD-V3-01: NEVER fall back to `CoreExpr::Var(name)` on an unbound identifier!
+            // That previously let module-level `const sk = 7` be captured by `keygen`'s secret `sk`.
+            Expr::Ident(name) => scope.get(name).cloned().unwrap_or_else(|| {
+                CoreExpr::WrongOp {
+                    tag: format!("unbound_ident:{name}"),
+                    args: Vec::new(),
+                }
+            }),
             Expr::Bool(b) => CoreExpr::BoolLit(*b),
             Expr::Int(n) if *n >= 0 => CoreExpr::NatLit(*n as u64),
             Expr::Int(n) => CoreExpr::WrongOp {
@@ -900,11 +1209,269 @@ impl CoreV3Lowerer {
     }
 }
 
+/// Bind `(pk, m)` arguments to `encrypt` honoring `@roles(...)` metadata (`AUD-KRN-01`).
+fn order_encrypt_args_with_roles(
+    encrypt: FnDeclRef<'_>,
+    pk_expr: CoreExpr,
+    msg_expr: CoreExpr,
+    roles: &BTreeMap<String, String>,
+) -> Result<Vec<CoreExpr>, String> {
+    if encrypt.params.len() != 2 {
+        return Err(format!(
+            "encrypt expects 2 parameters (pk, m), found {}",
+            encrypt.params.len()
+        ));
+    }
+    let pk_role = roles
+        .get("pk")
+        .or_else(|| roles.get("key"))
+        .or_else(|| roles.get("public_key"));
+    let msg_role = roles
+        .get("msg")
+        .or_else(|| roles.get("m"))
+        .or_else(|| roles.get("plaintext"));
+    if pk_role.is_some() || msg_role.is_some() {
+        let p0 = &encrypt.params[0].name;
+        let p1 = &encrypt.params[1].name;
+        let swapped = pk_role.is_some_and(|r| r == p1) || msg_role.is_some_and(|r| r == p0);
+        if swapped {
+            return Ok(vec![msg_expr, pk_expr]);
+        }
+    }
+    Ok(vec![pk_expr, msg_expr])
+}
+
+/// Bind `(sk, c)` arguments to `decrypt` honoring `@roles(...)` metadata (`AUD-KRN-01`).
+fn order_decrypt_args_with_roles(
+    decrypt: FnDeclRef<'_>,
+    sk_expr: CoreExpr,
+    ct_expr: CoreExpr,
+    roles: &BTreeMap<String, String>,
+) -> Result<Vec<CoreExpr>, String> {
+    if decrypt.params.len() != 2 {
+        return Err(format!(
+            "decrypt expects 2 parameters (sk, c), found {}",
+            decrypt.params.len()
+        ));
+    }
+    let sk_role = roles
+        .get("sk")
+        .or_else(|| roles.get("key"))
+        .or_else(|| roles.get("secret_key"));
+    let ct_role = roles.get("ct").or_else(|| roles.get("c")).or_else(|| roles.get("ciphertext"));
+    if sk_role.is_some() || ct_role.is_some() {
+        let p0 = &decrypt.params[0].name;
+        let p1 = &decrypt.params[1].name;
+        let swapped = sk_role.is_some_and(|r| r == p1) || ct_role.is_some_and(|r| r == p0);
+        if swapped {
+            return Ok(vec![ct_expr, sk_expr]);
+        }
+    }
+    Ok(vec![sk_expr, ct_expr])
+}
+
+fn inline_lets_in_core_expr(expr: &CoreExpr, env: &BTreeMap<String, CoreExpr>) -> CoreExpr {
+    match expr {
+        CoreExpr::Var(v) => env.get(v).cloned().unwrap_or_else(|| expr.clone()),
+        CoreExpr::BoolLit(_) | CoreExpr::NatLit(_) | CoreExpr::AdvInit | CoreExpr::GGen => {
+            expr.clone()
+        }
+        CoreExpr::GExp(a) => CoreExpr::GExp(Box::new(inline_lets_in_core_expr(a, env))),
+        CoreExpr::GInv(a) => CoreExpr::GInv(Box::new(inline_lets_in_core_expr(a, env))),
+        CoreExpr::GMul(a, b) => CoreExpr::GMul(
+            Box::new(inline_lets_in_core_expr(a, env)),
+            Box::new(inline_lets_in_core_expr(b, env)),
+        ),
+        CoreExpr::GPow(a, b) => CoreExpr::GPow(
+            Box::new(inline_lets_in_core_expr(a, env)),
+            Box::new(inline_lets_in_core_expr(b, env)),
+        ),
+        CoreExpr::NatAdd(a, b) => CoreExpr::NatAdd(
+            Box::new(inline_lets_in_core_expr(a, env)),
+            Box::new(inline_lets_in_core_expr(b, env)),
+        ),
+        CoreExpr::NatMul(a, b) => CoreExpr::NatMul(
+            Box::new(inline_lets_in_core_expr(a, env)),
+            Box::new(inline_lets_in_core_expr(b, env)),
+        ),
+        CoreExpr::Pair(a, b) => CoreExpr::Pair(
+            Box::new(inline_lets_in_core_expr(a, env)),
+            Box::new(inline_lets_in_core_expr(b, env)),
+        ),
+        CoreExpr::Fst(a) => match inline_lets_in_core_expr(a, env) {
+            CoreExpr::Pair(x, _) => *x,
+            other => CoreExpr::Fst(Box::new(other)),
+        },
+        CoreExpr::Snd(a) => match inline_lets_in_core_expr(a, env) {
+            CoreExpr::Pair(_, y) => *y,
+            other => CoreExpr::Snd(Box::new(other)),
+        },
+        CoreExpr::Ite(c, t, f) => CoreExpr::Ite(
+            Box::new(inline_lets_in_core_expr(c, env)),
+            Box::new(inline_lets_in_core_expr(t, env)),
+            Box::new(inline_lets_in_core_expr(f, env)),
+        ),
+        CoreExpr::EqBool(a, b) => CoreExpr::EqBool(
+            Box::new(inline_lets_in_core_expr(a, env)),
+            Box::new(inline_lets_in_core_expr(b, env)),
+        ),
+        CoreExpr::EqGroup(a, b) => CoreExpr::EqGroup(
+            Box::new(inline_lets_in_core_expr(a, env)),
+            Box::new(inline_lets_in_core_expr(b, env)),
+        ),
+        CoreExpr::WrongOp { tag, args } => CoreExpr::WrongOp {
+            tag: tag.clone(),
+            args: args.iter().map(|a| inline_lets_in_core_expr(a, env)).collect(),
+        },
+    }
+}
+
+fn canonical_scalar_key(expr: &CoreExpr) -> Result<String, String> {
+    fn collect_mul_factors(e: &CoreExpr, out: &mut Vec<String>) -> Result<(), String> {
+        match e {
+            CoreExpr::NatMul(a, b) => {
+                collect_mul_factors(a, out)?;
+                collect_mul_factors(b, out)?;
+                Ok(())
+            }
+            CoreExpr::Var(v) => {
+                out.push(v.clone());
+                Ok(())
+            }
+            CoreExpr::NatLit(n) => {
+                out.push(format!("#{n}"));
+                Ok(())
+            }
+            other => Err(format!("non-monomial scalar exponent in decrypt: {other:?}")),
+        }
+    }
+    let mut factors = Vec::new();
+    collect_mul_factors(expr, &mut factors)?;
+    factors.sort();
+    Ok(factors.join("*"))
+}
+
+fn collect_group_factors(
+    expr: &CoreExpr,
+    sign: i32,
+    counts: &mut BTreeMap<String, i32>,
+) -> Result<(), String> {
+    match expr {
+        CoreExpr::GMul(a, b) => {
+            collect_group_factors(a, sign, counts)?;
+            collect_group_factors(b, sign, counts)?;
+            Ok(())
+        }
+        CoreExpr::GInv(a) => collect_group_factors(a, -sign, counts),
+        CoreExpr::Var(v) => {
+            *counts.entry(format!("var:{v}")).or_insert(0) += sign;
+            Ok(())
+        }
+        CoreExpr::GGen => {
+            *counts.entry("gexp:#1".to_string()).or_insert(0) += sign;
+            Ok(())
+        }
+        CoreExpr::GExp(e) => {
+            let k = canonical_scalar_key(e)?;
+            *counts.entry(format!("gexp:{k}")).or_insert(0) += sign;
+            Ok(())
+        }
+        CoreExpr::GPow(base, exp) => match base.as_ref() {
+            CoreExpr::GGen => {
+                let k = canonical_scalar_key(exp)?;
+                *counts.entry(format!("gexp:{k}")).or_insert(0) += sign;
+                Ok(())
+            }
+            CoreExpr::GExp(inner) => {
+                let combined = CoreExpr::NatMul(inner.clone(), exp.clone());
+                let k = canonical_scalar_key(&combined)?;
+                *counts.entry(format!("gexp:{k}")).or_insert(0) += sign;
+                Ok(())
+            }
+            CoreExpr::GPow(b2, e2) => {
+                let flattened = CoreExpr::GPow(
+                    b2.clone(),
+                    Box::new(CoreExpr::NatMul(e2.clone(), exp.clone())),
+                );
+                collect_group_factors(&flattened, sign, counts)
+            }
+            other => Err(format!("unsupported GPow base in decrypt: {other:?}")),
+        },
+        other => Err(format!("unsupported group expression in decrypt: {other:?}")),
+    }
+}
+
+/// AUD-KRN-05 / DEEP-KRN-08: Verify PKE `decrypt(sk, encrypt(pk, m)) == m` algebraically
+/// so schemes with broken/keyless `decrypt` (e.g. `return c2`, `return sk`, or `const sk = 7`)
+/// fail closed instead of baking `✓ BAKED`.
+fn verify_pke_decrypt_correctness(
+    group_name: &str,
+    keygen: FnDeclRef<'_>,
+    encrypt: FnDeclRef<'_>,
+    decrypt: FnDeclRef<'_>,
+    roles: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let mut lowerer = CoreV3Lowerer::new(group_name.to_string());
+    let m_var = lowerer.alloc_name("__pke_test_msg");
+    lowerer.env_types.bind(m_var.clone(), CoreType::Group);
+    let m_expr = CoreExpr::Var(m_var.clone());
+
+    let kg_ret = lowerer.inline_pure_fn(keygen, Vec::new(), None, false, false)?;
+    let pk_expr = CoreExpr::Fst(Box::new(kg_ret.clone()));
+    let sk_expr = CoreExpr::Snd(Box::new(kg_ret));
+    let enc_args = order_encrypt_args_with_roles(encrypt, pk_expr, m_expr, roles)?;
+    let ct_expr = lowerer.inline_pure_fn(encrypt, enc_args, None, false, false)?;
+    let dec_args = order_decrypt_args_with_roles(decrypt, sk_expr, ct_expr, roles)?;
+    let dec_ret = lowerer.inline_pure_fn(decrypt, dec_args, None, false, false)?;
+
+    // Reject any WrongOp (including unbound identifiers like `const sk = 7`).
+    // Bind `m_var` as a fresh group element in `check_prog` so `prog_well_typed`
+    // sees its `CoreType::Group` declaration without touching `let_env`.
+    let m_seed = format!("{m_var}_seed");
+    let mut check_prog = vec![
+        CoreStmt::SampleScalar { var: m_seed.clone() },
+        CoreStmt::LetBind {
+            var: m_var.clone(),
+            expr: CoreExpr::GExp(Box::new(CoreExpr::Var(m_seed))),
+        },
+    ];
+    check_prog.extend(lowerer.stmts.iter().cloned());
+    check_prog.push(CoreStmt::ReturnBool {
+        expr: CoreExpr::EqGroup(Box::new(dec_ret.clone()), Box::new(CoreExpr::Var(m_var.clone()))),
+    });
+    if let Err(err) = prog_well_typed(&check_prog) {
+        return Err(format!("PKE decrypt failed CoreV3 type/scope check: {err}"));
+    }
+
+    let mut let_env = BTreeMap::new();
+    for s in &lowerer.stmts {
+        if let CoreStmt::LetBind { var, expr } = s {
+            let resolved = inline_lets_in_core_expr(expr, &let_env);
+            let_env.insert(var.clone(), resolved);
+        }
+    }
+    let resolved_dec = inline_lets_in_core_expr(&dec_ret, &let_env);
+
+    let mut counts: BTreeMap<String, i32> = BTreeMap::new();
+    collect_group_factors(&resolved_dec, 1, &mut counts)
+        .map_err(|e| format!("PKE decrypt correctness check failed: {e}"))?;
+    counts.retain(|_, v| *v != 0);
+
+    let expected_key = format!("var:{m_var}");
+    if counts.len() != 1 || counts.get(&expected_key) != Some(&1) {
+        return Err(format!(
+            "PKE decrypt does not algebraically recover plaintext `m` (residual group factors: {counts:?})"
+        ));
+    }
+    Ok(())
+}
+
 /// Lower `IND_CPA(S, A)` from `STD_NOTION_IND_CPA_SRC` with the user's `keygen` and `encrypt`.
 fn lower_ind_cpa_real_game(
     group_name: &str,
     keygen: FnDeclRef<'_>,
     encrypt: FnDeclRef<'_>,
+    roles: &BTreeMap<String, String>,
 ) -> Result<CoreProg, String> {
     let notion_ast = parse(STD_NOTION_IND_CPA_SRC)
         .map_err(|e| format!("failed to parse std.notions.IND_CPA: {e:?}"))?;
@@ -968,16 +1535,30 @@ fn lower_ind_cpa_real_game(
                         .iter()
                         .map(|a| lowerer.lower_expr(&a.value.node, &scope, false, false))
                         .collect();
-                    let fn_ref = match field.as_str() {
-                        "keygen" => keygen,
-                        "encrypt" => encrypt,
+                    let (fn_ref, ordered_args) = match field.as_str() {
+                        "keygen" => (keygen, arg_exprs),
+                        "encrypt" => {
+                            if arg_exprs.len() != 2 {
+                                return Err(format!(
+                                    "IND_CPA encrypt expects 2 args, got {}",
+                                    arg_exprs.len()
+                                ));
+                            }
+                            let ordered = order_encrypt_args_with_roles(
+                                encrypt,
+                                arg_exprs[0].clone(),
+                                arg_exprs[1].clone(),
+                                roles,
+                            )?;
+                            (encrypt, ordered)
+                        }
                         other => {
                             return Err(format!(
                                 "IND_CPA invoked unknown scheme method `{other}`"
                             ));
                         }
                     };
-                    let ret = lowerer.inline_pure_fn(fn_ref, arg_exprs, None, false, false)?;
+                    let ret = lowerer.inline_pure_fn(fn_ref, ordered_args, None, false, false)?;
                     lowerer.bind_pattern(pattern, ret, &mut scope)?;
                 } else if obj == adv_param {
                     match field.as_str() {
@@ -1155,19 +1736,73 @@ pub fn lower_scheme_ind_cpa_ddh_to_core_v3(
         ));
     }
 
-    let mut decls = Vec::new();
-    flatten_top_decls(&ir.ast.items, &mut decls);
+    let decls = collect_theorem_scope_decls(&ir.ast.items, theorem_name);
+
+    // AUD-PRV-2: Check theorem's `assuming` header and reduction's `for <assump>` target match group!
+    let thm_assumptions: Vec<String> = decls
+        .iter()
+        .find_map(|d| match &d.node {
+            TopDecl::Theorem { name, headers, .. } if name == theorem_name => Some(
+                headers
+                    .assuming
+                    .iter()
+                    .map(|e| proofoven_prover::bound_algebra::format_expr_compact(&e.node))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let thm_ddh_group: Option<String> = thm_assumptions.iter().find_map(|a| {
+        let (b, g) = parse_assumption_base_and_group(a);
+        if b == "DDH" { g } else { None }
+    });
+    let effective_pref_group = preferred_group.as_deref().or(thm_ddh_group.as_deref());
 
     let (group_name, trusted_instance) = find_algebra_and_trusted_instance(
         &decls,
         &ir.ast.source,
         theorem_name,
-        preferred_group.as_deref(),
-    );
-    let (keygen, encrypt) = find_scheme_methods(&decls, scheme_name)?;
-    let (red_adv_param, distinguish) = find_reduction_distinguish(&decls, reduction_name)?;
+        effective_pref_group,
+    )?;
+    let scheme_methods = find_scheme_methods(&decls, scheme_name)?;
+    let (red_adv_param, red_assump_opt, distinguish) =
+        find_reduction_distinguish(&decls, reduction_name)?;
 
-    let real_game = lower_ind_cpa_real_game(&group_name, keygen, encrypt)?;
+    if let Some(red_assump) = &red_assump_opt {
+        let (red_base, red_group) = parse_assumption_base_and_group(red_assump);
+        if red_base != "DDH" {
+            return Err(format!(
+                "reduction `{reduction_name}` targets `{red_assump}`, expected `DDH({group_name})`"
+            ));
+        }
+        if let Some(rg) = red_group {
+            if rg != group_name {
+                return Err(format!(
+                    "reduction `{reduction_name}` targets group `{rg}` (`{red_assump}`), which does not match theorem assumption group `{group_name}`"
+                ));
+            }
+        }
+    }
+
+    let decrypt_check_error = if let Some(decrypt) = scheme_methods.decrypt {
+        verify_pke_decrypt_correctness(
+            &group_name,
+            scheme_methods.keygen,
+            scheme_methods.encrypt,
+            decrypt,
+            &scheme_methods.roles,
+        )
+        .err()
+    } else {
+        None
+    };
+
+    let real_game = lower_ind_cpa_real_game(
+        &group_name,
+        scheme_methods.keygen,
+        scheme_methods.encrypt,
+        &scheme_methods.roles,
+    )?;
     let (ddh_real_composed, cost_counters) =
         lower_ddh_composed_game("Real", &group_name, &red_adv_param, distinguish)?;
     let (ddh_ideal_composed, _) =
@@ -1188,6 +1823,7 @@ pub fn lower_scheme_ind_cpa_ddh_to_core_v3(
         real_game,
         ddh_real_composed,
         ddh_ideal_composed,
+        decrypt_check_error,
     })
 }
 
@@ -1692,8 +2328,19 @@ pub fn synthesize_v3_for_theorem(
     ir: &TypedIr,
     thm_report: &TheoremProofReport,
 ) -> V3SynthesisOutcome {
-    let mut decls = Vec::new();
-    flatten_top_decls(&ir.ast.items, &mut decls);
+    let decls = collect_theorem_scope_decls(&ir.ast.items, &thm_report.theorem_name);
+
+    if let Err(err) = check_v3_theorem_l3_no_admit(ir, &decls, thm_report) {
+        return V3SynthesisOutcome {
+            certificate: None,
+            check_result: None,
+            core_blake3: None,
+            failure_reason: Some(err),
+            advantage_curve: None,
+            proved_statement: None,
+            trusted_base: Vec::new(),
+        };
+    }
 
     let (claim, prover_linked) = match &thm_report.scheme_notion_claim {
         Some(c) => (c.clone(), true),
@@ -1833,6 +2480,20 @@ pub fn synthesize_v3_for_theorem(
             .clone()
             .unwrap_or_else(|| "check_cert_v3 rejected certificate".to_string());
         return make_failure(err_msg, Some(check_result));
+    }
+
+    // AUD-KRN-05: Reject broken PKE `decrypt` even when `encrypt`/reduction passed `CoreV3`.
+    if let Some(dec_err) = bundle.decrypt_check_error {
+        return make_failure(dec_err, None);
+    }
+    if thm_report.admit_count > 0 {
+        return make_failure(
+            format!(
+                "theorem `{}` contains {} open admit(s) (forbidden at L3)",
+                thm_report.theorem_name, thm_report.admit_count
+            ),
+            None,
+        );
     }
 
     let proved_statement = format!(

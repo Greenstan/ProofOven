@@ -609,6 +609,98 @@ pub fn subst_var_in_stmts(stmts: &[GameStmt], x: &str, rep: &CryptoExpr) -> Vec<
     subst_var_in_stmts_with_map(stmts, x, &map)
 }
 
+fn var_is_locally_bound_in_stmts(stmts: &[GameStmt], var: &str) -> bool {
+    fn check(stmts: &[GameStmt], var: &str, mut bound: bool) -> (bool, bool) {
+        for stmt in stmts {
+            match stmt {
+                GameStmt::Assign { var: w, expr } => {
+                    if !bound && expr_free_vars(expr).contains(var) {
+                        return (false, bound);
+                    }
+                    if w == var {
+                        bound = true;
+                    }
+                }
+                GameStmt::Sample { var: w, .. } => {
+                    if w == var {
+                        bound = true;
+                    }
+                }
+                GameStmt::If {
+                    cond,
+                    then_stmts,
+                    else_stmts,
+                } => {
+                    if !bound && expr_free_vars(cond).contains(var) {
+                        return (false, bound);
+                    }
+                    let (ok_t, bound_t) = check(then_stmts, var, bound);
+                    let (ok_e, bound_e) = check(else_stmts, var, bound);
+                    if !ok_t || !ok_e {
+                        return (false, bound);
+                    }
+                    if bound_t && bound_e {
+                        bound = true;
+                    }
+                }
+                GameStmt::Loop { idx_var, body, .. } => {
+                    if idx_var == var {
+                        // Loop binds `idx_var` locally inside its body.
+                        continue;
+                    }
+                    let (ok_b, _) = check(body, var, bound);
+                    if !ok_b {
+                        return (false, bound);
+                    }
+                }
+                GameStmt::OracleCall { dst, args, .. } => {
+                    if !bound && args.iter().any(|a| expr_free_vars(a).contains(var)) {
+                        return (false, bound);
+                    }
+                    if dst == var {
+                        bound = true;
+                    }
+                }
+                GameStmt::AdvCall {
+                    dst,
+                    args,
+                    read_state,
+                    write_state,
+                    ..
+                } => {
+                    if !bound
+                        && (args.iter().any(|a| expr_free_vars(a).contains(var))
+                            || read_state.iter().any(|r| r == var))
+                    {
+                        return (false, bound);
+                    }
+                    if dst == var || write_state.iter().any(|w| w == var) {
+                        bound = true;
+                    }
+                }
+                GameStmt::SetFlag { bad_flag } => {
+                    if bad_flag == var {
+                        bound = true;
+                    }
+                }
+                GameStmt::Return { expr } => {
+                    if !bound && expr_free_vars(expr).contains(var) {
+                        return (false, bound);
+                    }
+                    return (true, bound);
+                }
+            }
+        }
+        (true, bound)
+    }
+
+    if !stmts_writes(stmts).contains(var) {
+        return false;
+    }
+    let (ok, _) = check(stmts, var, false);
+    ok
+}
+
 fn subst_var_in_stmts_with_map(
     stmts: &[GameStmt],
     x: &str,
@@ -646,11 +738,17 @@ fn subst_var_in_stmts_with_map(
                 then_stmts,
                 else_stmts,
             } => {
+                let writes_x =
+                    stmts_writes(then_stmts).contains(x) || stmts_writes(else_stmts).contains(x);
                 out.push(GameStmt::If {
                     cond: subst_expr(map, cond),
                     then_stmts: subst_var_in_stmts_with_map(then_stmts, x, map),
                     else_stmts: subst_var_in_stmts_with_map(else_stmts, x, map),
                 });
+                // R4-PRV-04: if either branch mutates `x`, `x` is shadowed after the `If`.
+                if writes_x {
+                    shadowed = true;
+                }
             }
             GameStmt::Loop {
                 bound_expr,
@@ -658,6 +756,7 @@ fn subst_var_in_stmts_with_map(
                 idx_var,
                 body,
             } => {
+                let writes_x = idx_var == x || stmts_writes(body).contains(x);
                 let new_body = if idx_var == x {
                     body.clone()
                 } else {
@@ -669,6 +768,9 @@ fn subst_var_in_stmts_with_map(
                     idx_var: idx_var.clone(),
                     body: new_body,
                 });
+                if writes_x {
+                    shadowed = true;
+                }
             }
             GameStmt::OracleCall {
                 dst,
@@ -706,6 +808,10 @@ fn subst_var_in_stmts_with_map(
                 out.push(GameStmt::SetFlag {
                     bad_flag: bad_flag.clone(),
                 });
+                // R4-PRV-04: SetFlag writes `bad_flag = 1`, shadowing any prior binding of `x`.
+                if bad_flag == x {
+                    shadowed = true;
+                }
             }
             GameStmt::Return { expr } => {
                 out.push(GameStmt::Return {
@@ -767,6 +873,7 @@ fn splice_callee_call(
     callee: &GameIr,
     prefix: &[GameStmt],
     ret_expr: &CryptoExpr,
+    caller_live_after: &BTreeSet<String>,
 ) -> Result<Vec<GameStmt>, String> {
     if args.len() != callee.params.len() {
         return Err(format!(
@@ -776,6 +883,41 @@ fn splice_callee_call(
             callee.params.len()
         ));
     }
+    // R4-PRV-01: Reject duplicate callee parameters and sequential-assignment clobbering
+    // (e.g. `O_CPA(m1, m0)` with `params = ["m0", "m1"]` where `m0 = m1` clobbers `m0`
+    // before `m1 = m0` evaluates).
+    let mut seen_params = BTreeSet::new();
+    for (i, p) in callee.params.iter().enumerate() {
+        if !seen_params.insert(p.as_str()) {
+            return Err(format!(
+                "callee `{}` has duplicate parameter `{p}`",
+                callee.name
+            ));
+        }
+        for later_arg in &args[i + 1..] {
+            if expr_free_vars(later_arg).contains(p.as_str()) {
+                return Err(format!(
+                    "oracle call to `{}` clobbers parameter `{p}` referenced by a later argument",
+                    callee.name
+                ));
+            }
+        }
+    }
+    // R4-PRV-01: Callee params and local writes must not clobber any caller variable that
+    // remains live after the call site (or caller params/private state).
+    let mut callee_writes = stmts_writes(prefix);
+    for p in &callee.params {
+        callee_writes.insert(p.clone());
+    }
+    for w in &callee_writes {
+        if w != dst && caller_live_after.contains(w.as_str()) {
+            return Err(format!(
+                "oracle call to `{}` clobbers live caller variable `{w}`",
+                callee.name
+            ));
+        }
+    }
+
     let mut spliced = Vec::with_capacity(callee.params.len() + prefix.len() + 1);
     for (p, a) in callee.params.iter().zip(args.iter()) {
         spliced.push(GameStmt::Assign {
@@ -792,7 +934,8 @@ fn splice_callee_call(
 }
 
 /// Inline a single `OracleCall` at `stmts[idx]` with `callee`, enforcing private-state isolation
-/// against `ctx_private` and variables referenced in `stmts`.
+/// against `ctx_private` and variables referenced in `stmts`, matching `oracle_name`, and
+/// prohibiting caller-variable clobbering.
 pub fn inline_oracle_at(
     stmts: &[GameStmt],
     idx: usize,
@@ -806,12 +949,23 @@ pub fn inline_oracle_at(
             stmts.len()
         ));
     };
-    let GameStmt::OracleCall { dst, args, .. } = stmt else {
+    let GameStmt::OracleCall {
+        dst,
+        oracle_name,
+        args,
+    } = stmt
+    else {
         return Err(format!(
             "InlineCall at stmt_idx {} requires an OracleCall statement",
             idx
         ));
     };
+    if callee.name != *oracle_name {
+        return Err(format!(
+            "InlineCall oracle_name mismatch: call targets `{}`, but callee is `{}`",
+            oracle_name, callee.name
+        ));
+    }
 
     let mut ctx_vars: BTreeSet<String> = ctx_private.iter().cloned().collect();
     collect_stmts_all_vars(stmts, &mut ctx_vars);
@@ -824,8 +978,11 @@ pub fn inline_oracle_at(
         }
     }
 
+    let mut caller_live_after: BTreeSet<String> = ctx_private.iter().cloned().collect();
+    caller_live_after.extend(stmts_reads(&stmts[idx + 1..]));
+
     let (prefix, ret_expr) = validate_callee_for_inlining(callee)?;
-    let spliced = splice_callee_call(dst, args, callee, prefix, ret_expr)?;
+    let spliced = splice_callee_call(dst, args, callee, prefix, ret_expr, &caller_live_after)?;
 
     let mut out = Vec::with_capacity(stmts.len() + spliced.len());
     out.extend_from_slice(&stmts[..idx]);
@@ -834,24 +991,43 @@ pub fn inline_oracle_at(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inline_calls_recursive(
     stmts: &[GameStmt],
     oracle_name: &str,
     callee: &GameIr,
     prefix: &[GameStmt],
     ret_expr: &CryptoExpr,
+    outer_live: &BTreeSet<String>,
+    in_loop: bool,
     count: &mut usize,
 ) -> Result<Vec<GameStmt>, String> {
     let mut out = Vec::with_capacity(stmts.len());
-    for stmt in stmts {
+    for (idx, stmt) in stmts.iter().enumerate() {
+        let mut live_after = outer_live.clone();
+        live_after.extend(stmts_reads(&stmts[idx + 1..]));
         match stmt {
             GameStmt::OracleCall {
                 dst,
                 oracle_name: call_name,
                 args,
             } if call_name == oracle_name => {
-                let spliced = splice_callee_call(dst, args, callee, prefix, ret_expr)?;
+                // R4-PRV-02: Forbid inlining a single-challenge / stateless oracle inside a loop
+                // (prevents N-iteration amplification at 1*Adv cost).
+                if in_loop {
+                    return Err(format!(
+                        "oracle `{oracle_name}` cannot be inlined inside a Loop without explicit multi-query accounting"
+                    ));
+                }
+                let spliced = splice_callee_call(dst, args, callee, prefix, ret_expr, &live_after)?;
                 *count += 1;
+                // R4-PRV-02: Forbid uncharged multi-call amplification and stateless PRF two-time-pad.
+                if *count > 1 {
+                    return Err(format!(
+                        "oracle `{oracle_name}` called {} times: multi-call / stateful oracle inlining is unsupported in ReductionV2",
+                        *count
+                    ));
+                }
                 out.extend(spliced);
             }
             GameStmt::If {
@@ -865,6 +1041,8 @@ fn inline_calls_recursive(
                     callee,
                     prefix,
                     ret_expr,
+                    &live_after,
+                    in_loop,
                     count,
                 )?;
                 let e = inline_calls_recursive(
@@ -873,6 +1051,8 @@ fn inline_calls_recursive(
                     callee,
                     prefix,
                     ret_expr,
+                    &live_after,
+                    in_loop,
                     count,
                 )?;
                 out.push(GameStmt::If {
@@ -887,8 +1067,16 @@ fn inline_calls_recursive(
                 idx_var,
                 body,
             } => {
-                let b =
-                    inline_calls_recursive(body, oracle_name, callee, prefix, ret_expr, count)?;
+                let b = inline_calls_recursive(
+                    body,
+                    oracle_name,
+                    callee,
+                    prefix,
+                    ret_expr,
+                    &live_after,
+                    true,
+                    count,
+                )?;
                 out.push(GameStmt::Loop {
                     bound_expr: bound_expr.clone(),
                     bound_val: *bound_val,
@@ -903,8 +1091,8 @@ fn inline_calls_recursive(
 }
 
 /// Inline ALL `OracleCall`s to `oracle_name` inside `ctx` (recursively into `If`/`Loop`)
-/// with `callee`, enforcing strict private-state isolation (`callee.private_state ∩ game_all_vars(ctx) == ∅`)
-/// and requiring at least one matching call site.
+/// with `callee`, enforcing strict private-state isolation (`callee.private_state ∩ game_all_vars(ctx) == ∅`),
+/// no caller-variable clobbering, single non-loop invocation, and at least one matching call site.
 pub fn inline_all_oracle_calls(
     ctx: &GameIr,
     oracle_name: &str,
@@ -924,6 +1112,9 @@ pub fn inline_all_oracle_calls(
         }
     }
 
+    let mut outer_live: BTreeSet<String> = ctx.params.iter().cloned().collect();
+    outer_live.extend(ctx.private_state.iter().cloned());
+
     let (prefix, ret_expr) = validate_callee_for_inlining(callee)?;
     let mut inlined_count = 0usize;
     let new_stmts = inline_calls_recursive(
@@ -932,6 +1123,8 @@ pub fn inline_all_oracle_calls(
         callee,
         prefix,
         ret_expr,
+        &outer_live,
+        false,
         &mut inlined_count,
     )?;
 
@@ -1006,6 +1199,14 @@ pub fn apply_prhl_step(
                     "AlphaRename cannot rename game parameter `{old_var}`"
                 ));
             }
+            // R4-PRV-03: `old_var` must be locally bound in `g.stmts` before any read
+            // (prevents renaming ambient/free variables like `secret` to `public_zero`).
+            if !var_is_locally_bound_in_stmts(&g.stmts, old_var) {
+                return Err(format!(
+                    "AlphaRename rejected: `{old_var}` is not locally bound in game `{}`",
+                    g.name
+                ));
+            }
             if game_all_vars(g).contains(new_var.as_str()) {
                 return Err(format!(
                     "AlphaRename target `{new_var}` already occurs in game `{}` (variable capture)",
@@ -1050,15 +1251,19 @@ pub fn apply_prhl_step(
         }
 
         PrhlStep::SwapIndependent { stmt_idx } => {
-            if stmt_idx + 1 >= g.stmts.len() {
+            let Some(next_idx) = stmt_idx.checked_add(1) else {
+                return Err(format!(
+                    "SwapIndependent stmt_idx {} overflows usize",
+                    stmt_idx
+                ));
+            };
+            let (Some(s1), Some(s2)) = (g.stmts.get(*stmt_idx), g.stmts.get(next_idx)) else {
                 return Err(format!(
                     "SwapIndependent stmt_idx {} requires stmt_idx + 1 < len {}",
                     stmt_idx,
                     g.stmts.len()
                 ));
-            }
-            let s1 = &g.stmts[*stmt_idx];
-            let s2 = &g.stmts[*stmt_idx + 1];
+            };
             let is_assign_or_sample =
                 |s: &GameStmt| matches!(s, GameStmt::Assign { .. } | GameStmt::Sample { .. });
             if !is_assign_or_sample(s1) || !is_assign_or_sample(s2) {
@@ -1078,7 +1283,7 @@ pub fn apply_prhl_step(
                 ));
             }
             let mut new_stmts = g.stmts.clone();
-            new_stmts.swap(*stmt_idx, *stmt_idx + 1);
+            new_stmts.swap(*stmt_idx, next_idx);
             GameIr {
                 name: g.name.clone(),
                 params: g.params.clone(),
@@ -1278,6 +1483,12 @@ pub fn apply_prhl_step(
 
         PrhlStep::InlineCall { stmt_idx, callee } => {
             validate_game_limits(callee, limits)?;
+            let mut caller_protected = g.private_state.clone();
+            for p in &g.params {
+                if !caller_protected.contains(p) {
+                    caller_protected.push(p.clone());
+                }
+            }
             for pv in &callee.private_state {
                 if g.params.contains(pv) {
                     return Err(format!(
@@ -1286,7 +1497,7 @@ pub fn apply_prhl_step(
                     ));
                 }
             }
-            let new_stmts = inline_oracle_at(&g.stmts, *stmt_idx, callee, &g.private_state)?;
+            let new_stmts = inline_oracle_at(&g.stmts, *stmt_idx, callee, &caller_protected)?;
             let mut private_state = g.private_state.clone();
             for pv in &callee.private_state {
                 if !private_state.contains(pv) {
@@ -1329,6 +1540,18 @@ pub fn apply_prhl_step(
             }
             if idx_var.trim().is_empty() {
                 return Err("LoopUnroll requires non-empty idx_var".to_string());
+            }
+            // R4-PRV-04 / R2-LEAN-05: Reject unrolling if the loop body writes `idx_var`
+            // (including inside `If` branches or `SetFlag`) or if `idx_var` is read after the loop.
+            if stmts_writes(body).contains(idx_var.as_str()) {
+                return Err(format!(
+                    "LoopUnroll rejected: loop body mutates index variable `{idx_var}`"
+                ));
+            }
+            if stmts_reads(&g.stmts[*stmt_idx + 1..]).contains(idx_var.as_str()) {
+                return Err(format!(
+                    "LoopUnroll rejected: loop index `{idx_var}` is read after the loop"
+                ));
             }
 
             let mut unrolled = Vec::new();
@@ -1490,6 +1713,7 @@ fn check_flag_monotonic(stmts: &[GameStmt], bad_flag: &str, game_name: &str) -> 
 fn contains_flag_set(stmts: &[GameStmt], bad_flag: &str) -> bool {
     for stmt in stmts {
         match stmt {
+            GameStmt::Return { .. } => return false,
             GameStmt::SetFlag { bad_flag: f } if f == bad_flag => return true,
             GameStmt::Assign { var, expr }
                 if var == bad_flag && *expr == CryptoExpr::Const(CryptoConst::One) =>
@@ -1521,6 +1745,8 @@ fn contains_flag_set(stmts: &[GameStmt], bad_flag: &str) -> bool {
 fn stmts_guarantee_bad(stmts: &[GameStmt], bad_flag: &str) -> bool {
     for stmt in stmts {
         match stmt {
+            // R4-PRV-06: Dead SetFlag after Return is unreachable and does NOT guarantee `bad`.
+            GameStmt::Return { .. } => return false,
             GameStmt::SetFlag { bad_flag: f } if f == bad_flag => return true,
             GameStmt::Assign { var, expr }
                 if var == bad_flag && *expr == CryptoExpr::Const(CryptoConst::One) =>
@@ -1569,6 +1795,9 @@ fn check_stmts_identical_until_bad(
 
         if s1 == s2 {
             match s1 {
+                GameStmt::Return { .. } => {
+                    return Ok(bad_guaranteed);
+                }
                 GameStmt::SetFlag { bad_flag: f } if f == bad_flag => {
                     bad_guaranteed = true;
                 }
@@ -1649,7 +1878,7 @@ fn check_stmts_identical_until_bad(
 }
 
 /// Structurally verify the Fundamental Lemma of Game Playing (`is_identical_until_bad`):
-/// - `bad_flag` is non-empty,
+/// - `bad_flag` is non-empty and NOT a game parameter (`bad_flag ∉ g.params`),
 /// - `g_from.params == g_to.params`,
 /// - `bad_flag` is strictly monotonic (`false -> true` only) in BOTH games,
 /// - `bad_flag` is actually set in at least one of the two games,
@@ -1666,6 +1895,13 @@ pub fn is_identical_until_bad(
     if g_from.params != g_to.params {
         return Err(format!(
             "identical-until-bad parameter mismatch between `{}` and `{}`",
+            g_from.name, g_to.name
+        ));
+    }
+    // R4-PRV-06: `bad_flag` must start at `false`, so it cannot be an attacker-controlled parameter.
+    if g_from.params.iter().any(|p| p == bad_flag) || g_to.params.iter().any(|p| p == bad_flag) {
+        return Err(format!(
+            "bad_flag `{bad_flag}` cannot be a game parameter in `{}` / `{}`",
             g_from.name, g_to.name
         ));
     }

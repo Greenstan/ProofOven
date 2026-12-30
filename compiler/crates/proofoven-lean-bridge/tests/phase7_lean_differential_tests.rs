@@ -153,10 +153,19 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
             HopProof {
                 from_game: "G1".into(),
                 to_game: "G2".into(),
-                loss: bound_rat(1, 1000),
-                evidence: HopEvidence::LratUnsat {
-                    cnf: valid_unsat_lrat().0,
-                    steps: valid_unsat_lrat().1,
+                loss: RatBound::zero(),
+                evidence: HopEvidence::CryptoExprEquiv {
+                    lhs: CryptoExpr::BinOp(
+                        CryptoBinOp::Xor,
+                        Box::new(CryptoExpr::Var("m".into())),
+                        Box::new(CryptoExpr::Const(CryptoConst::Zero)),
+                    ),
+                    rhs: CryptoExpr::Var("m".into()),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_zero_right".into(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::Here,
+                    }],
                 },
             },
             HopProof {
@@ -550,30 +559,39 @@ proof:
         );
     }
 
-    // PC-04 (S1): V1 self-reported evidence variants (HCoeff, Indiff, AGM,
-    // Statistical, QROM, BadEvent, LeanWitness, opaque Reduction) now fail closed.
+    // PC-04 / DEEP-SLV-01: V1 self-reported and unlinked evidence variants (including
+    // unlinked `LratUnsat`) now fail closed in both Rust and Lean.
     // Keep >= 10 valid V1 certificates using checked objects only (real .oven
-    // certificates, CryptoExprEquiv, LratUnsat, and trace-verified Reduction).
-    let (cnf, lrat_steps) = valid_unsat_lrat();
+    // certificates, CryptoExprEquiv, and trace-verified Reduction).
     for i in 0..4 {
+        let var_name = format!("m_{i}");
         valid_cases.push((
-            format!("Checked_Lrat_Valid_{i}"),
+            format!("Checked_CryptoExpr_Valid_{i}"),
             single_hop_cert(
-                &format!("checked_lrat_{i}"),
+                &format!("checked_expr_{i}"),
                 vec![],
                 RatBound::zero(),
                 RatBound::zero(),
-                HopEvidence::LratUnsat {
-                    cnf: cnf.clone(),
-                    steps: lrat_steps.clone(),
+                HopEvidence::CryptoExprEquiv {
+                    lhs: CryptoExpr::BinOp(
+                        CryptoBinOp::Xor,
+                        Box::new(CryptoExpr::Var(var_name.clone())),
+                        Box::new(CryptoExpr::Const(CryptoConst::Zero)),
+                    ),
+                    rhs: CryptoExpr::Var(var_name),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_zero_right".into(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::Here,
+                    }],
                 },
             ),
             true,
         ));
     }
-    // Also include the base cert with CryptoExpr + LRAT + trace-verified Reduction:
+    // Also include the base cert with CryptoExpr + trace-verified Reduction + attached LRAT:
     valid_cases.push((
-        "Base_CryptoExpr_Lrat_Red_LRAT".into(),
+        "Base_CryptoExpr_Red_AttachedLRAT".into(),
         make_valid_base_cert(),
         true,
     ));
@@ -918,6 +936,7 @@ fn differential_parity_rejects_45_plus_adversarial_tampered_certificates() {
     // 24. 1-ulp constant bound violation (claimed 999/1_000_000 < actual 1/1000)
     {
         let mut c = make_valid_base_cert();
+        c.hops[2].loss.const_part = rat(1, 1000);
         c.claimed_bound.const_part = rat(999, 1_000_000);
         push_tamper("T24_1ulp_constant_bound_violation", c, true);
     }

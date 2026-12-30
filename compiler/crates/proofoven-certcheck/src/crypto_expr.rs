@@ -652,6 +652,127 @@ fn check_binder_freshness(
     }
 }
 
+/// Collect all variable names bound by `LetBind` / `Sample` in a rule pattern.
+fn collect_pattern_binders(pat: &CryptoExpr, out: &mut BTreeSet<String>) {
+    match pat {
+        CryptoExpr::Var(_) | CryptoExpr::Const(_) => {}
+        CryptoExpr::UnOp(_, e) => collect_pattern_binders(e, out),
+        CryptoExpr::BinOp(_, l, r) => {
+            collect_pattern_binders(l, out);
+            collect_pattern_binders(r, out);
+        }
+        CryptoExpr::LetBind(x, val, body) => {
+            out.insert(x.clone());
+            collect_pattern_binders(val, out);
+            collect_pattern_binders(body, out);
+        }
+        CryptoExpr::Sample(x, _, body) => {
+            out.insert(x.clone());
+            collect_pattern_binders(body, out);
+        }
+        CryptoExpr::App(_, args) => {
+            for a in args {
+                collect_pattern_binders(a, out);
+            }
+        }
+    }
+}
+
+/// Meta-level rule-schema instantiation (`R3-BRG-02`): preserves pattern-bound binders
+/// (such as `x`, `y` in `rw_sample_commute`) instead of alpha-renaming them away from `body`,
+/// while still avoiding accidental capture for any non-pattern binder.
+fn subst_rule_expr(
+    subst: &BTreeMap<String, CryptoExpr>,
+    expr: &CryptoExpr,
+    pat_binders: &BTreeSet<String>,
+) -> CryptoExpr {
+    match expr {
+        CryptoExpr::Var(x) => subst.get(x).cloned().unwrap_or_else(|| expr.clone()),
+        CryptoExpr::Const(_) => expr.clone(),
+        CryptoExpr::UnOp(op, e) => {
+            CryptoExpr::UnOp(*op, Box::new(subst_rule_expr(subst, e, pat_binders)))
+        }
+        CryptoExpr::BinOp(op, l, r) => CryptoExpr::BinOp(
+            *op,
+            Box::new(subst_rule_expr(subst, l, pat_binders)),
+            Box::new(subst_rule_expr(subst, r, pat_binders)),
+        ),
+        CryptoExpr::LetBind(x, val, body) => {
+            let val_s = subst_rule_expr(subst, val, pat_binders);
+            let mut inner_subst: BTreeMap<String, CryptoExpr> = BTreeMap::new();
+            let mut would_capture = false;
+            for (k, v) in subst {
+                if k != x && has_free_var(k, body) {
+                    if !pat_binders.contains(x) && has_free_var(x, v) {
+                        would_capture = true;
+                    }
+                    inner_subst.insert(k.clone(), v.clone());
+                }
+            }
+            if would_capture {
+                let mut avoid = BTreeSet::new();
+                avoid.insert(x.clone());
+                collect_all_vars(body, &mut avoid);
+                for v in inner_subst.values() {
+                    collect_all_vars(v, &mut avoid);
+                }
+                let x_fresh = fresh_var(x, &avoid);
+                let renamed_body = rename_free_var(x, &x_fresh, body);
+                CryptoExpr::LetBind(
+                    x_fresh,
+                    Box::new(val_s),
+                    Box::new(subst_rule_expr(&inner_subst, &renamed_body, pat_binders)),
+                )
+            } else {
+                CryptoExpr::LetBind(
+                    x.clone(),
+                    Box::new(val_s),
+                    Box::new(subst_rule_expr(&inner_subst, body, pat_binders)),
+                )
+            }
+        }
+        CryptoExpr::Sample(x, dist, body) => {
+            let mut inner_subst: BTreeMap<String, CryptoExpr> = BTreeMap::new();
+            let mut would_capture = false;
+            for (k, v) in subst {
+                if k != x && has_free_var(k, body) {
+                    if !pat_binders.contains(x) && has_free_var(x, v) {
+                        would_capture = true;
+                    }
+                    inner_subst.insert(k.clone(), v.clone());
+                }
+            }
+            if would_capture {
+                let mut avoid = BTreeSet::new();
+                avoid.insert(x.clone());
+                collect_all_vars(body, &mut avoid);
+                for v in inner_subst.values() {
+                    collect_all_vars(v, &mut avoid);
+                }
+                let x_fresh = fresh_var(x, &avoid);
+                let renamed_body = rename_free_var(x, &x_fresh, body);
+                CryptoExpr::Sample(
+                    x_fresh,
+                    dist.clone(),
+                    Box::new(subst_rule_expr(&inner_subst, &renamed_body, pat_binders)),
+                )
+            } else {
+                CryptoExpr::Sample(
+                    x.clone(),
+                    dist.clone(),
+                    Box::new(subst_rule_expr(&inner_subst, body, pat_binders)),
+                )
+            }
+        }
+        CryptoExpr::App(f, args) => CryptoExpr::App(
+            f.clone(),
+            args.iter()
+                .map(|a| subst_rule_expr(subst, a, pat_binders))
+                .collect(),
+        ),
+    }
+}
+
 /// Apply `rule` in direction `dir` at the root of `target`.
 pub fn apply_rule_root(
     rule: &RewriteRule,
@@ -669,7 +790,9 @@ pub fn apply_rule_root(
     if !check_binder_freshness(rule.rule_id, &subst) {
         return None;
     }
-    Some(subst_expr(&subst, repl))
+    let mut pat_binders = BTreeSet::new();
+    collect_pattern_binders(pat, &mut pat_binders);
+    Some(subst_rule_expr(&subst, repl, &pat_binders))
 }
 
 /// Apply `rule` in direction `dir` at subexpression addressed by `path`.
@@ -937,7 +1060,7 @@ pub fn canonical_rule_table() -> Vec<RewriteRule> {
         r("rw_ssp_comp_id_left", bin(PkgSeq, cid(), v("P")), v("P")),
         r("rw_ssp_comp_id_right", bin(PkgSeq, v("P"), cid()), v("P")),
         r("rw_ssp_par_comm", bin(PkgPar, v("P"), v("Q")), bin(PkgPar, v("Q"), v("P"))),
-        r("rw_aead_enc_dec_roundtrip", app("aead_dec", vec![v("k"), v("n"), v("ad"), app("aead_enc", vec![v("k"), v("n"), v("ad"), v("m")])]), app("some", vec![v("m")])),
+        r("rw_aead_enc_dec_roundtrip", app("aead_dec", vec![v("k"), v("n"), v("ad"), app("aead_enc", vec![v("k"), v("n"), v("ad"), v("m")])]), v("m")),
         r("rw_kem_encaps_decaps_roundtrip", app("kem_decaps", vec![v("sk"), un(ProjFst, app("kem_encaps", vec![v("pk"), v("r")]))]), app("some", vec![un(ProjSnd, app("kem_encaps", vec![v("pk"), v("r")]))])),
         r("rw_pkg_seq_assoc", bin(PkgSeq, bin(PkgSeq, v("P"), v("Q")), v("R")), bin(PkgSeq, v("P"), bin(PkgSeq, v("Q"), v("R")))),
         r("rw_pkg_seq_id_left", bin(PkgSeq, cid(), v("P")), v("P")),

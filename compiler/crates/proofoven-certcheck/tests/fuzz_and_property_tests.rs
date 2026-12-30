@@ -532,37 +532,59 @@ fn performance_check_certificate_median_under_1ms() {
             HopProof {
                 from_game: "G1".into(),
                 to_game: "G2".into(),
-                loss: RatBound::of_rat(NonNegRat::from_u64_ratio(1, 1000).unwrap()),
-                evidence: HopEvidence::LratUnsat {
-                    cnf: vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]],
-                    steps: vec![
-                        LratStep::Add { cid: 5, lits: vec![1], hints: vec![1, 2] },
-                        LratStep::Add { cid: 6, lits: vec![], hints: vec![5, 3, 4] },
-                    ],
+                loss: RatBound::zero(),
+                evidence: HopEvidence::CryptoExprEquiv {
+                    lhs: CryptoExpr::BinOp(
+                        CryptoBinOp::Xor,
+                        Box::new(CryptoExpr::Var("m".into())),
+                        Box::new(CryptoExpr::Const(CryptoConst::Zero)),
+                    ),
+                    rhs: CryptoExpr::Var("m".into()),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_zero_right".into(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::Here,
+                    }],
                 },
             },
             HopProof {
                 from_game: "G2".into(),
                 to_game: "G3".into(),
-                loss: RatBound::of_rat(NonNegRat::from_u64_ratio(1, 1000).unwrap()),
-                evidence: HopEvidence::LratUnsat {
-                    cnf: vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]],
-                    steps: vec![
-                        LratStep::Add { cid: 5, lits: vec![1], hints: vec![1, 2] },
-                        LratStep::Add { cid: 6, lits: vec![], hints: vec![5, 3, 4] },
-                    ],
+                loss: RatBound::zero(),
+                evidence: HopEvidence::CryptoExprEquiv {
+                    lhs: CryptoExpr::BinOp(
+                        CryptoBinOp::Xor,
+                        Box::new(CryptoExpr::Const(CryptoConst::Zero)),
+                        Box::new(CryptoExpr::Var("m".into())),
+                    ),
+                    rhs: CryptoExpr::Var("m".into()),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_zero_left".into(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::Here,
+                    }],
                 },
             },
             HopProof {
                 from_game: "G3".into(),
                 to_game: "G4".into(),
-                loss: RatBound::of_rat(NonNegRat::from_u64_ratio(1, 1000).unwrap()),
-                evidence: HopEvidence::LratUnsat {
-                    cnf: vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]],
-                    steps: vec![
-                        LratStep::Add { cid: 5, lits: vec![1], hints: vec![1, 2] },
-                        LratStep::Add { cid: 6, lits: vec![], hints: vec![5, 3, 4] },
-                    ],
+                loss: RatBound::zero(),
+                evidence: HopEvidence::CryptoExprEquiv {
+                    lhs: CryptoExpr::BinOp(
+                        CryptoBinOp::Xor,
+                        Box::new(CryptoExpr::Var("a".into())),
+                        Box::new(CryptoExpr::Var("b".into())),
+                    ),
+                    rhs: CryptoExpr::BinOp(
+                        CryptoBinOp::Xor,
+                        Box::new(CryptoExpr::Var("b".into())),
+                        Box::new(CryptoExpr::Var("a".into())),
+                    ),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_comm".into(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::Here,
+                    }],
                 },
             },
         ],

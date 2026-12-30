@@ -127,10 +127,19 @@ fn make_valid_base_cert() -> ProofCertificateV1 {
             HopProof {
                 from_game: "G1".into(),
                 to_game: "G2".into(),
-                loss: bound_rat(1, 1000),
-                evidence: HopEvidence::LratUnsat {
-                    cnf: valid_unsat_lrat().0,
-                    steps: valid_unsat_lrat().1,
+                loss: RatBound::zero(),
+                evidence: HopEvidence::CryptoExprEquiv {
+                    lhs: CryptoExpr::BinOp(
+                        CryptoBinOp::Xor,
+                        Box::new(CryptoExpr::Var("m".into())),
+                        Box::new(CryptoExpr::Const(CryptoConst::Zero)),
+                    ),
+                    rhs: CryptoExpr::Var("m".into()),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_zero_right".into(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::Here,
+                    }],
                 },
             },
             HopProof {
@@ -642,9 +651,9 @@ fn tamper_12_empty_chain_start_neq_end() {
 
 #[test]
 fn tamper_13_one_ulp_bound_violation() {
-    // Hop loss is 1/1000000 + 1/1000001; claimed is 1/1000000 (violated by 1/1000001!)
+    // Hop loss is 1 * Adv_DDH + 1/1000000 + 1/1000001; claimed const_part is 1/1000000 (violated by 1/1000001!)
     let mut cert = make_valid_base_cert();
-    cert.hops[1].loss = RatBound::of_rat(rat(1, 1_000_000).add_exact(&rat(1, 1_000_001)));
+    cert.hops[2].loss.const_part = rat(1, 1_000_000).add_exact(&rat(1, 1_000_001));
     cert.claimed_bound.const_part = rat(1, 1_000_000);
     cert.seal_pure_digest();
     let res = check_certificate(&cert, &CheckLimits::default());
@@ -1054,13 +1063,22 @@ fn tamper_32_hidden_admit_in_branch_and_hybrid() {
     // Hidden Admit inside CaseSplit branch
     let cert_branch = single_hop_cert(
         vec![],
-        bound_rat(1, 100),
-        bound_rat(1, 100),
+        RatBound::zero(),
+        RatBound::zero(),
         HopEvidence::CaseSplit {
             branches: vec![
-                HopEvidence::LratUnsat {
-                    cnf: valid_unsat_lrat().0,
-                    steps: valid_unsat_lrat().1,
+                HopEvidence::CryptoExprEquiv {
+                    lhs: CryptoExpr::BinOp(
+                        CryptoBinOp::Xor,
+                        Box::new(CryptoExpr::Var("m".into())),
+                        Box::new(CryptoExpr::Const(CryptoConst::Zero)),
+                    ),
+                    rhs: CryptoExpr::Var("m".into()),
+                    steps: vec![CryptoExprStep {
+                        rule_id: "rw_xor_zero_right".into(),
+                        dir: RewriteDir::Forward,
+                        path: ExprPath::Here,
+                    }],
                 },
                 HopEvidence::Admit {
                     reason: "sneaky branch gap".into(),

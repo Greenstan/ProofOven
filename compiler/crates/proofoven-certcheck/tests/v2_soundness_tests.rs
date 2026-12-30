@@ -205,8 +205,8 @@ fn make_valid_bad_event_cert() -> ProofCertificateV2 {
 }
 
 fn make_valid_hybrid_cert() -> ProofCertificateV2 {
-    // Template H(i): returns H_val(i) with a bad-event difference between H(i) and H(i+1)
-    let make_h = |name: &str, idx_expr: CryptoExpr| {
+    // Template H(i): valid ProgramEquiv hybrid chain (`H(0) = G0`, `H(5) = G1`, `H(i) == H(i+1)`).
+    let make_h = |name: &str| {
         simple_game(
             name,
             vec![
@@ -214,44 +214,36 @@ fn make_valid_hybrid_cert() -> ProofCertificateV2 {
                     var: "x".to_string(),
                     domain: Domain::Bits { n: 128 },
                 },
-                GameStmt::SetFlag {
-                    bad_flag: "bad_hyb".to_string(),
-                },
                 GameStmt::Assign {
                     var: "y".to_string(),
-                    expr: app("step_fn", vec![v("x"), idx_expr]),
+                    expr: bin(CryptoBinOp::Xor, v("x"), c0()),
                 },
-                GameStmt::Return { expr: v("y") },
+                GameStmt::Assign {
+                    var: "z".to_string(),
+                    expr: v("y"),
+                },
+                GameStmt::Return { expr: v("z") },
             ],
         )
     };
-    let g0 = make_h("G0", cnat(0));
-    let g1 = make_h("G1", cnat(5));
-    let template = make_h("H_i", v("i"));
-    let step_loss = RatBound::of_rat(pow2_rat(1, 128));
-    let total_loss = RatBound::of_rat(pow2_rat(5, 128));
+    let g0 = make_h("G0");
+    let g1 = make_h("G1");
+    let template = make_h("H_i");
     let hop = HopProofV2 {
         from_game: "G0".to_string(),
         to_game: "G1".to_string(),
-        loss: total_loss.clone(),
+        loss: RatBound::zero(),
         evidence: HopEvidenceV2::HybridLiftV2 {
             index_var: "i".to_string(),
             hybrid_count: 5,
             template,
             start_steps: vec![],
             end_steps: vec![],
-            step_loss: step_loss.clone(),
-            step_evidence: Box::new(HopEvidenceV2::LratUnsatV2 {
-                cnf: vec![vec![1], vec![-1]],
-                steps: vec![LratStep::Add {
-                    cid: 3,
-                    lits: vec![],
-                    hints: vec![1, 2],
-                }],
-            }),
+            step_loss: RatBound::zero(),
+            step_evidence: Box::new(HopEvidenceV2::ProgramEquiv { steps: vec![] }),
         },
     };
-    build_v2_cert(vec![g0, g1], vec![], vec![hop], total_loss)
+    build_v2_cert(vec![g0, g1], vec![], vec![hop], RatBound::zero())
 }
 
 // ---------------------------------------------------------------------------
@@ -850,7 +842,9 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
                 }],
                 bound,
             );
-            assert!(check_certificate_v2(&cert, &lim).accepted);
+            let res = check_certificate_v2(&cert, &lim);
+            assert!(!res.accepted, "S17-A-02: QromO2hV2 is arithmetic-only and must fail closed");
+            assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_QROM_O2H_INVALID"));
         }
     }
 
@@ -922,10 +916,12 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
             }],
             bound,
         );
-        assert!(check_certificate_v2(&cert, &lim).accepted);
+        let res = check_certificate_v2(&cert, &lim);
+        assert!(!res.accepted, "S17-A-02: IndiffV2 is unlinked and must fail closed");
+        assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_INDIFF_INVALID"));
     }
 
-    // 9. AgmV2 (classical + PQ hybrid quantum)
+    // 9. AgmV2 (classical + PQ hybrid quantum) — S17-A-02 fail closed
     {
         let g0 = simple_game("G0", vec![GameStmt::Return { expr: v("elem_X") }]);
         let g1 = simple_game("G1", vec![GameStmt::Return { expr: v("elem_X") }]);
@@ -949,7 +945,9 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
             }],
             bound.clone(),
         );
-        assert!(check_certificate_v2(&cert, &lim).accepted);
+        let res = check_certificate_v2(&cert, &lim);
+        assert!(!res.accepted, "S17-A-02: AgmV2 is unlinked and must fail closed");
+        assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_AGM_INVALID"));
 
         let cert_pq = build_v2_cert(
             vec![g0, g1],
@@ -970,10 +968,12 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
             }],
             bound,
         );
-        assert!(check_certificate_v2(&cert_pq, &lim).accepted);
+        let res_pq = check_certificate_v2(&cert_pq, &lim);
+        assert!(!res_pq.accepted, "S17-A-02: AgmV2 is unlinked and must fail closed");
+        assert_eq!(res_pq.diagnostic_code.as_deref(), Some("E_CERT_AGM_INVALID"));
     }
 
-    // 10. TreeForkingV2
+    // 10. TreeForkingV2 — S17-A-02 fail closed
     {
         let g0 = simple_game("G0", vec![GameStmt::Return { expr: v("sig") }]);
         let g1 = simple_game("G1", vec![GameStmt::Return { expr: v("sig") }]);
@@ -995,10 +995,12 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
             }],
             bound,
         );
-        assert!(check_certificate_v2(&cert, &lim).accepted);
+        let res = check_certificate_v2(&cert, &lim);
+        assert!(!res.accepted, "S17-A-02: TreeForkingV2 is unlinked and must fail closed");
+        assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_V2_TREE_FORKING_INVALID"));
     }
 
-    // 11. LratUnsatV2
+    // 11. LratUnsatV2 — DEEP-SLV-01 fail closed
     {
         let g0 = simple_game("G0", vec![GameStmt::Return { expr: c0() }]);
         let g1 = simple_game("G1", vec![GameStmt::Return { expr: c0() }]);
@@ -1019,7 +1021,9 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
             }],
             RatBound::zero(),
         );
-        assert!(check_certificate_v2(&cert, &lim).accepted);
+        let res = check_certificate_v2(&cert, &lim);
+        assert!(!res.accepted, "DEEP-SLV-01: unlinked LratUnsatV2 must fail closed");
+        assert_eq!(res.diagnostic_code.as_deref(), Some("E_CERT_LRAT_INVALID"));
     }
 
     // 12. LeanWitnessV2 (live_verified: true)
@@ -1727,8 +1731,14 @@ fn mutant_29_hybrid_off_by_one_hn_minus_1() {
 #[test]
 fn mutant_30_hybrid_claims_eps_instead_of_n_times_eps() {
     let mut cert = make_valid_hybrid_cert();
-    // Claim 1/2^128 instead of 5/2^128!
+    // Claim 1/2^128 instead of 5 * (1/2^128)!
     let cheat = RatBound::of_rat(pow2_rat(1, 128));
+    if let HopEvidenceV2::HybridLiftV2 {
+        ref mut step_loss, ..
+    } = cert.hops[0].evidence
+    {
+        *step_loss = cheat.clone();
+    }
     cert.hops[0].loss = cheat.clone();
     cert.claimed_bound = cheat;
     cert.seal_pure_digest();
@@ -2347,7 +2357,7 @@ fn perf_10_hop_v2_certificate_checks_under_2ms() {
         games.push(simple_game(&name, stmts));
     }
 
-    let mut total_loss = RatBound::zero();
+    let total_loss = RatBound::zero();
     for i in 0..10 {
         let from_game = format!("G{i}");
         let to_game = format!("G{}", i + 1);
@@ -2372,19 +2382,20 @@ fn perf_10_hop_v2_certificate_checks_under_2ms() {
             hops.push(HopProofV2 {
                 from_game,
                 to_game,
-                loss: step_bound.clone(),
-                evidence: HopEvidenceV2::LratUnsatV2 {
-                    cnf: vec![vec![1], vec![-1]],
-                    steps: vec![LratStep::Add {
-                        cid: 3,
-                        lits: vec![],
-                        hints: vec![1, 2],
+                loss: RatBound::zero(),
+                evidence: HopEvidenceV2::ProgramEquiv {
+                    steps: vec![PrhlStep::ExprRewriteAt {
+                        stmt_idx: 2,
+                        expected_rhs: bin(CryptoBinOp::Xor, v("r"), c0()),
+                        steps: vec![CryptoExprStep {
+                            rule_id: "rw_xor_zero_right".to_string(),
+                            dir: RewriteDir::Backward,
+                            path: ExprPath::Here,
+                        }],
                     }],
                 },
             });
-            total_loss = total_loss
-                .checked_add(&step_bound, lim.max_rat_bits)
-                .unwrap();
+            let _ = &step_bound;
         }
     }
 

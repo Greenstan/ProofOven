@@ -377,14 +377,14 @@ pub fn check_mac_cert_v3(cert: &ProofCertificateV3Mac) -> CertCheckResultV3Mac {
         return CertCheckResultV3Mac::reject(computed_digest, cert.tag_bits, cert.q_t, cert.q_v, err);
     }
 
-    if cert.tag_bits > MAX_MAC_TAG_BITS {
+    if cert.tag_bits == 0 || cert.tag_bits > MAX_MAC_TAG_BITS {
         return CertCheckResultV3Mac::reject(
             computed_digest,
             cert.tag_bits,
             cert.q_t,
             cert.q_v,
             format!(
-                "tag_bits {} exceeds limit {}",
+                "tag_bits {} must be in 1..={}",
                 cert.tag_bits, MAX_MAC_TAG_BITS
             ),
         );
