@@ -1,0 +1,32 @@
+# Spec 17 Execution Tracker (`plan/tracker.md`)
+
+> **Tracking File:** No `.beads` database exists in this repository (`§3`); all Spec 17 phases, waves, gates, and finding closure metrics are tracked here.
+> **Branch:** `spec17-verified-reliability` (merged with `main` `94fbba8` / `v0.5.2`; `KI-01` fixed).
+
+---
+
+## 1. Phase & Gate Status
+
+| Phase / Wave | Scope / Deliverables | Findings Assigned | Status | Commit (Pushed) | External Gate / Sign-Off |
+|---|---|---:|---|---|---|
+| **Phase A** | Baseline, 10 reference tools, 67 literature entries, 5-round exploration (28 reports) + calibration | 311 internal | **DONE** | `65f8ea3` | **Gate `G-A`** |
+| **Gate `G-A` Triage** | 4 external auditor models (`191/191` verified, `0` non-repro), cross-dedupe into Master Register | +103 new (+37 broader) = **414** | **DONE** | `216bb20`, `d807abd` | Closed with user approval |
+| **Phase B** | `plan/{semantics,tcb,verdicts,engines,oracles,corpus,waves,toolchain,risks,tracker,benchmarks_v3}.md` | — | **IN REVIEW** | *(this commit)* | **STOP: User Plan Approval** |
+| **Phase C** | Build O1–O12 oracles (`oracles/`) + 215-case labelled corpus (`corpus/`) + baseline failing-first run | 375 Core + 36 Broader encoded | `PENDING` | — | — |
+| **Wave W1** | Trust Base: Lean 4 kernel/metatheory, V3/V1/V2 certcheck, rewrites, `game_lower`, `bound_algebra`, `KI-02` | `100` (`82C/8H/10M`) + `12` | `PENDING` | — | **STOP: External Gate `G-W1`** |
+| **Wave W2** | Verdict Lattice, `bake`, scheme negative probes, JSON/SARIF `ok` invariant, Peripheral CRIT guardrails | `28` (`18C/6H/4M`) + `3` | `PENDING` | — | Internal red team |
+| **Wave W3** | Estimator (`min`→sum, no defaults, `ES-03/06/07/08/11`), `keyspace.rs`, catalog/provenance tables | `43` (`31C/6H/6M`) + `5` | `PENDING` | — | Internal red team |
+| **Wave W4** | Cryptanalysis (`reduction_falsify`, `witness`, `targeted`), Solvers (`AC4`, `UFLIA`, `LRA`, `MILP`, `Z3`), Lattice | `60` (`23C/22H/13M/2L`) + `5` | `PENDING` | — | Internal red team |
+| **Wave W5** | `proofoven-engines` (Tamarin `1.12.0` + ProVerif `2.05` + O12), `infoflow.rs`, `symbolic_msr`/`trace_equiv` | `7` (`4C/2H/1M`) | `PENDING` | — | **STOP: External Gate `G-W5`** |
+| **Wave W6** | Front-end: `proofoven-syntax` + `proofoven-ir` (full types, scoping, `freshness`, `threat`, `primitives`) | `67` (`15C/23H/28M/1L`) + `4` | `PENDING` | — | Internal red team |
+| **Wave W7** | Runtime: `proofoven-eval` (AST↔VM parity, `KI-03`, `BitVec`, stdlib crypto O9 KATs, protocols/scenarios) | `70` (`18C/33H/18M/1L`) + `7` | `PENDING` | — | Internal red team |
+| **Phase F** | Cleanup, full validation, corpus re-bake diff, docs parity, **`benchmarks/v3/`**, `reports/final.md` | All 375 Core closed | `PENDING` | — | **STOP: External Gate `G-END`** |
+| **Deferred (Post-S17)** | Peripheral surfaces (`website/`, `studio/`, `editors/`, `pantry`, `tui`, `diff`, `exotic`, `lsp`, `latex`, etc.) | `39` (`3C* / 26H / 8M / 2L`) | `DEFERRED` | — | *(3 CRIT guardrailed in W2/F)* |
+
+---
+
+## 2. Open User Decisions Blocking Phase C
+
+1. **Approve Phase B Plan** (`plan/*.md`) to begin Phase C (Oracles + Corpus) and Wave W1.
+2. **Confirm Per-Category Uncertainty Targets** (`plan/waves.md` §3) and **Native-Engine Promotion Threshold** (`N = 3` consecutive releases with `0` definite disagreements, `plan/engines.md` §4).
+3. **Confirm Local User-Level Install of Tamarin `1.12.0` + Maude + ProVerif `2.05`** (~1.5 GB in `~/.local/bin/` / `~/.opam`, no `sudo`, per `plan/toolchain.md`).
