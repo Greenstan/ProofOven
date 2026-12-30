@@ -95,9 +95,42 @@ Consult these lists before filing a finding; report an already-known issue only 
 
 ---
 
-## 5. Gate Resolution (To Be Filled After External Audits Return)
+## 5. Gate Resolution (Multi-Model External Audit Triage Complete)
 
-- **Status:** **PAUSED AT GATE `G-A`** — awaiting external audit findings files in `specs/17-verified-reliability/auditor/*_Findings_G-A.md` and explicit user approval to enter Phase B (Planning).
-- **External findings files processed:** *(pending)*
-- **Consolidated confirmed findings & fixtures added:** *(pending)*
-- **Open confirmed `CRITICAL` findings:** *(pending)*
+- **Status:** **GATE `G-A` TRIAGE COMPLETE — READY FOR USER APPROVAL TO ENTER PHASE B (PLANNING)**
+- **Audited Commit:** `65f8ea3` (`oven 0.5.1`, fresh release build verified at `compiler/target/release/oven`)
+- **Raw Multi-Model Evidence Commit:** `216bb20` (4 independent external auditor files preserved verbatim under `specs/17-verified-reliability/auditor/`)
+
+### 5.1 Per-Model Verification & Deduplication Summary (`191 / 191` Checked — `0 NOT-REPRODUCIBLE`)
+
+| External Auditor Model | Raw Findings File | Triage Report | Total | `CONFIRMED-NEW` | `CONFIRMED-BROADER` | `DUPLICATE` (Phase A) | `NOT-REPRODUCIBLE` |
+|---|---|---|---:|---:|---:|---:|---:|
+| **Claude Opus 5.5** | `auditor/Claude_Opus_5_5_Findings_G-A.md` | `exploration/triage_claude_opus.md` | 56 | 32 | 16 | 8 | 0 |
+| **DeepSeek V4.1 Flash 1214** | `auditor/DeepSeek_V4_1_Flash_1214_Findings_G-A.md` | `exploration/triage_deepseek.md` | 25 | 15 | 3 | 7 | 0 |
+| **Gemini Carbon** | `auditor/Gemini_Carbon_Findings_G-A.md` | `exploration/triage_gemini_carbon.md` | 38 | 22 *(1 partial caveat)* | 11 | 5 | 0 |
+| **Kimi K3.2 Flash** | `auditor/Kimi_K3_2_Flash_Findings_G-A.md` | `exploration/triage_kimi_p1.md`, `exploration/triage_kimi_p2.md` | 72 | 49 | 11 | 12 | 0 |
+| **External Raw Total** | **4 independent models** | **5 triage reports** | **191** | **118** | **41** | **32** | **0** |
+| **After Cross-Model Deduplication (`−19` merges)** | — | `exploration/master_findings_register.md` | **140 net external** | **103** (`52C / 16H / 31M / 4L`) | **37** (`26C / 6H / 4M / 1L`) | *(32 Phase-A + 19 cross-model)* | **0** |
+
+**Caveat & Model-Disagreement Notes:**
+- `Gemini Carbon AUD-KRN-09` Part 1 (`PRHL.lean` IUB claim) was **refuted** against source (`lean/ProofOven/Kernel/PRHL.lean:528-534` proves the sound two-sided `max` bound); Part 2 (`CoreV3Hybrid.lean` missing `|m0| == |m1|`) is confirmed (`MED`).
+- `Gemini Carbon AUD-KRN-10` verbatim snippet (`c_kem <- D.encrypt(...)`) fails (`rc=3`), whereas the underlying Two-Time `OT_IND(D)` DEM key reuse + double `K.encaps` defect reproduces live in Lean 4 (`✓ BAKED`, `rc=0`) when `c_kem` is not overwritten (`CONFIRMED-BROADER` of `DEEP-KRN-04`).
+- **Multi-Model Consensus (3-Model & 2-Model Agreements):**
+  - **3 models:** `bound_algebra.rs::numer_dominated_by` set-membership ignoring multiplicity (`DeepSeek AUD-BOUND-02` + `Gemini Carbon AUD-PRV-01` + `Kimi AUD-PRV-48`); `Matrix(GF(2^n)/Z(q))` field-metadata loss yielding bogus BN254 inverses (`DeepSeek AUD-MAT-01` + `Gemini Carbon AUD-EVAL-01` + `Kimi AUD-EVL-09`).
+  - **2 models:** `game_lower` container/literal conflation (`Claude AUD-PRV-1` + `Kimi AUD-PRV-03`); `negl_covers` (`Claude AUD-PRV-3` + `DeepSeek AUD-BOUND-01`); `check_le` false `BURNT` on looser bounds (`Claude AUD-PRV-8` + `Kimi AUD-PRV-47`); `sqrt()` propagating to Lean 4 / `forking` (`Kimi AUD-PRV-46` + `Gemini Carbon AUD-PRV-03`); `keyspace.rs` `expr_entropy_bits` (`DeepSeek AUD-KEY-01` + `Gemini Carbon AUD-EST-04`); `estimate --scheme` prefix wildcard (`Kimi AUD-EST-08` + `Gemini Carbon AUD-EST-06`); bogus group param default (`Claude AUD-EST-13` + `Kimi AUD-EST-07`); `reduction_falsify` `1e-6` rounding (`Claude AUD-CA-4` + `Kimi AUD-CA-64`); nested lvalue `a[]` (`DeepSeek AUD-SYN-01` + `Kimi AUD-EVL-28`); positional+named duplicate arg (`DeepSeek AUD-TYP-02` + `Kimi AUD-IR-58`); static `Byte` range check (`DeepSeek AUD-TYP-01` + `Kimi AUD-IR-62`); cyclic vs FIPS 203 negacyclic `ntt()` (`Claude AUD-STD-1` + `Kimi AUD-STD-12`); `GF(2^n, poly)` validation (`Claude AUD-EVAL-4` + `Gemini Carbon AUD-EVAL-04`).
+
+### 5.2 Unified Master Findings Register (`exploration/master_findings_register.md`)
+
+Combining all **311 Phase A unique findings** (`272 Core + 39 Peripheral`) with the **103 deduplicated External `CONFIRMED-NEW` findings** (and attaching all **37 External `CONFIRMED-BROADER` enrichments**, which escalated 7 Phase A severities):
+
+- **Unified Master Total:** **414 unique findings** — **`194 CRITICAL` · `126 HIGH` · `88 MED` · `6 LOW`**
+  - **CORE (`Waves W1–W7`):** **375 unique findings** — **`191 CRITICAL` · `100 HIGH` · `80 MED` · `4 LOW`** *(+36 `CONFIRMED-BROADER` regression enrichments)*
+    - `W1` Trust Base / Lean Kernel / Rewrites / Lowering: **100** (`82C / 8H / 10M / 0L`, +12 enrichments)
+    - `W2` Verdict Lattice & `bake`: **28** (`18C / 6H / 4M / 0L`, +3 enrichments)
+    - `W3` Estimator & Keyspace: **43** (`31C / 6H / 6M / 0L`, +5 enrichments)
+    - `W4` Cryptanalysis, Solvers & Lattice: **60** (`23C / 22H / 13M / 2L`, +5 enrichments)
+    - `W5` Symbolic Engines (Tamarin/ProVerif) & InfoFlow: **7** (`4C / 2H / 1M / 0L`)
+    - `W6` Front-End (Syntax, Types, IR, Registry): **67** (`15C / 23H / 28M / 1L`, +4 enrichments)
+    - `W7` Evaluator, VM & Stdlib Crypto: **70** (`18C / 33H / 18M / 1L`, +7 enrichments)
+  - **PERIPHERAL (Deferred):** **39 unique findings** — **`3 CRITICAL` · `26 HIGH` · `8 MED` · `2 LOW`** *(+1 enrichment)*
+- **Next Action:** Awaiting user sign-off on Gate `G-A` triage and two quick scope/branch decisions before entering **Phase B (Planning)** → **Phase C (Oracles & Corpus FIRST)** → **Phase D (Non-overlapping Worktree Waves W1–W7)** → **Phase F (Cleanup, Validation & `benchmarks/v3/`)**.
