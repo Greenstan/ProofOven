@@ -179,6 +179,9 @@ And the prose must not read like generated marketing: no em dashes, no
         crypto_accuracy.md           every corrected/checked statement, with sources
         theory.md                    Theory coverage, the reviewer's sign-off per
                                      block, waivers with reasons
+        diagrams.md                  every diagram: file, origin (original,
+                                     generated, external), source, author,
+                                     licence, mode, reviewer (§6.9.1)
         examples.md                  what is covered, with run results
         status_registry.md           every feature's status (implemented /
                                      experimental / in progress / absent)
@@ -703,6 +706,30 @@ in standard notation, with a reference for each.
     (check what the CLI, the LaTeX export and the GUI can render at this
     commit), generate it from the example so it stays in sync, and say so
     in the caption;
+  - diagrams may also come from searching online for an existing figure of
+    the concept (Wikimedia Commons, standards documents, papers, lecture
+    notes, textbooks). The caption then names the source: title, author,
+    a link and, for a figure in a paper or book, the figure number. A
+    figure found online is used in one of three ways, depending on its
+    licence:
+    1. **Embedded.** Only if its licence allows redistribution (public
+       domain, CC0, CC BY, CC BY-SA, or a standards body's explicit
+       permission). Store a local copy in the diagrams directory (no
+       hotlinking). The caption gives the source, the author, the licence
+       and whether it was modified. CC BY-SA figures keep their licence and
+       this is noted beside the file.
+    2. **Redrawn.** If the licence does not allow redistribution (most
+       textbook and paper figures), draw an original diagram in ProofOven's
+       notation and caption it "Adapted from <source>". Do not trace or
+       copy the original.
+    3. **Linked.** Or leave the figure where it is and link to it from the
+       caption or from Further Reading.
+    Record every external figure in `reports/diagrams.md`: file, source URL,
+    author, licence, mode (embedded, redrawn, linked), the date it was
+    retrieved, and the reviewer. If the licence is unclear, treat the figure
+    as not redistributable. An image found online is checked for accuracy
+    exactly like an original one, and its notation is explained when it
+    differs from the formal definition beside it;
   - it is readable in the site's light and dark themes and at mobile width;
   - the cryptographic reviewer checks it like a formula: a wrong arrow, a
     missing input or a misplaced key is a crypto error.
@@ -969,7 +996,9 @@ CI fails on new violations.
 - References: every Theory block has at least one reference with a locator,
   and every reference URL passes the link check.
 - Diagrams: every image referenced from the docs exists, has non-empty alt
-  text and a caption, and has its source file in the repository; generated
+  text and a caption, and has its source file in the repository; every
+  external figure has a row in `reports/diagrams.md` with its source,
+  licence and mode, and every embedded one has a redistributable licence; generated
   diagrams are regenerated in CI and compared, so a stale picture fails.
 
 ### 7.6 CI
