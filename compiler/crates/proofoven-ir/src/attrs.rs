@@ -404,7 +404,7 @@ pub const ATTR_REGISTRY: &[AttrSpec] = &[
         targets: AttrTarget::SCHEME,
         status: AttrStatus::Active,
         arg_schema: AttrArgSchema::CorrectnessDelta,
-        summary: "Declare a probabilistic decryption failure bound delta as an exact positive rational (e.g. @correctness(delta = 2^-128)).",
+        summary: "Declare a probabilistic decryption failure bound delta as an exact rational in (0, 1) (e.g. @correctness(delta = 2^-128)).",
     },
     AttrSpec {
         name: "auto_test",
@@ -1000,7 +1000,22 @@ fn validate_attr_args(
             }
             let val = &attr.args[0].value;
             match eval_positive_rational(&val.node) {
-                Ok(_) => true,
+                Ok(rat) if rat.is_strictly_less_than_one() => true,
+                Ok(_) => {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_ATTR_INVALID_ARG",
+                            OvenVerdict::Raw,
+                            val.span,
+                            "invalid @correctness(delta = ...) value: failure probability delta must be strictly less than 1 (0 < delta < 1)",
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(
+                            "Provide an exact probability strictly in (0, 1) such as `2^-128` or `1 / 1024`.",
+                        ),
+                    );
+                    false
+                }
                 Err(reason) => {
                     diags.push(
                         DiagnosticEnvelope::error(
@@ -1011,7 +1026,7 @@ fn validate_attr_args(
                         )
                         .with_cause(BurnCause::SyntaxOrTypeError)
                         .with_repair(
-                            "Provide an exact positive rational constant expression such as `2^-128` or `1 / 1024` (never a float).",
+                            "Provide an exact rational in (0, 1) such as `2^-128` or `1 / 1024` (never a float).",
                         ),
                     );
                     false
@@ -1604,6 +1619,10 @@ impl ExactRational {
         !self.neg && !self.num.is_zero()
     }
 
+    fn is_strictly_less_than_one(&self) -> bool {
+        self.neg || self.num.is_zero() || self.num.cmp_mag(&self.den) == std::cmp::Ordering::Less
+    }
+
     fn negate(self) -> Self {
         if self.is_zero() {
             self
@@ -1706,6 +1725,13 @@ impl ExactRational {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositiveRational {
     _inner: ExactRational,
+}
+
+impl PositiveRational {
+    /// Returns `true` iff this positive rational is strictly less than `1` (`0 < x < 1`).
+    pub fn is_strictly_less_than_one(&self) -> bool {
+        self._inner.is_strictly_less_than_one()
+    }
 }
 
 /// Evaluate a constant expression as an exact positive rational (for `@correctness(delta = ...)`).

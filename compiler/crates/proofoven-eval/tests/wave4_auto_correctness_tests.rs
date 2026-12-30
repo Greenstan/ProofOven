@@ -464,3 +464,173 @@ module ElGamalAbstract:
         "expected W_SCHEME_ROUNDTRIP_UNTESTABLE for abstract scheme, got: {abs_notes:#?}"
     );
 }
+
+#[test]
+fn correctness_delta_ge_one_or_negative_fails_explicitly() {
+    for (label, delta_expr) in [
+        ("delta == 1", "1"),
+        ("delta == 100", "100"),
+        ("delta == 3 / 2", "3 / 2"),
+        ("delta < 0", "-1 / 10"),
+        ("delta float negative", "-0.1"),
+    ] {
+        let src = format!(
+            r#"
+level L2
+@correctness(delta = {delta_expr})
+scheme BrokenDecrypt is BlockCipher:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
+    return m xor k
+  fn decrypt(k: Bits(128), c: Bits(128)) -> Bits(128):
+    return 0:128
+"#
+        );
+        let outcomes = run_tests_src(&src, EvalOptions::default());
+        assert_eq!(outcomes.len(), 1, "case `{label}` expected 1 outcome");
+        assert!(
+            !outcomes[0].passed,
+            "case `{label}` must FAIL instead of clamping delta to 1.0"
+        );
+        let err = outcomes[0].error.as_deref().expect("error message");
+        assert!(
+            err.contains("E_ATTR_INVALID_ARG") && err.contains("@correctness"),
+            "case `{label}` expected E_ATTR_INVALID_ARG mentioning @correctness, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn negative_probes_catch_broken_schemes_across_all_seven_kinds() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "AEAD ignoring AAD",
+            r#"
+level L2
+import std.crypto.AES_GCM
+scheme SilentAeadNoAad is AEAD:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), nonce: Bits(96), aad: Bytes, m: Bytes) -> (Bytes, Bytes):
+    _unused = len(aad)
+    return AES_GCM.encrypt(k, nonce, hex"00", m)
+  fn decrypt(k: Bits(128), nonce: Bits(96), aad: Bytes, ct: Bytes, tag: Bytes) -> Bytes:
+    _unused = len(aad)
+    return AES_GCM.decrypt(k, nonce, hex"00", ct, tag)
+"#,
+        ),
+        (
+            "MAC always-true verify",
+            r#"
+level L2
+scheme AlwaysTrueMac is MAC:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn tag(k: Bits(128), m: Bytes) -> Bits(128):
+    return 0:128
+  fn verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+    return true
+"#,
+        ),
+        (
+            "MAC ignoring key",
+            r#"
+level L2
+scheme KeylessMac is MAC:
+  fn keygen() -> Bytes:
+    k <-$ uniform(Bits(128))
+    return k
+  fn tag(k: Bytes, m: Bytes) -> Bytes:
+    return SHA256(m)
+  fn verify(k: Bytes, m: Bytes, t: Bytes) -> Bool:
+    return t == SHA256(m)
+"#,
+        ),
+        (
+            "Sig always-true verify",
+            r#"
+level L2
+scheme AlwaysTrueSig is Sig:
+  fn keygen() -> (Bytes, Bytes):
+    sk <-$ uniform(Bits(128))
+    return (sk, sk)
+  fn sign(sk: Bytes, m: Bytes) -> Bytes:
+    return SHA256(sk || m)
+  fn verify(pk: Bytes, m: Bytes, sig: Bytes) -> Bool:
+    return true
+"#,
+        ),
+        (
+            "SymEnc plaintext identity (key-independent)",
+            r#"
+level L2
+scheme IdCipher is SymEnc:
+  fn keygen() -> Int:
+    k <-$ uniform(1..1024)
+    return k
+  fn encrypt(k: Int, m: Int) -> Int:
+    return m
+  fn decrypt(k: Int, c: Int) -> Int:
+    return c
+"#,
+        ),
+        (
+            "PKE plaintext leak (key-independent)",
+            r#"
+level L2
+scheme LeakPKE is PKE:
+  fn keygen() -> (Int, Int):
+    sk <-$ uniform(1..1024)
+    return (sk * 2, sk)
+  fn encrypt(pk: Int, m: Int) -> (Int, Int):
+    r <-$ uniform(0..1024)
+    return (r, m)
+  fn decrypt(sk: Int, c1: Int, c2: Int) -> Int:
+    return c2
+"#,
+        ),
+        (
+            "KEM constant shared secret",
+            r#"
+level L2
+scheme ConstKEM is KEM:
+  fn keygen() -> (Int, Int):
+    sk <-$ uniform(1..1024)
+    return (sk + 7, sk)
+  fn encapsulate(pk: Int) -> (Int, Int):
+    return (0, 42)
+  fn decapsulate(sk: Int, ct: Int) -> Int:
+    return 42
+"#,
+        ),
+        (
+            "Hash constant output",
+            r#"
+level L2
+scheme ConstHash is Hash:
+  fn hash(m: Bytes) -> Bits(256):
+    return 0:256
+"#,
+        ),
+    ];
+
+    for (label, src) in cases {
+        let mut opts = EvalOptions::default();
+        opts.default_property_trials = Some(16);
+        let outcomes = run_tests_src(src, opts);
+        assert_eq!(outcomes.len(), 1, "case `{label}` expected 1 outcome");
+        assert!(
+            !outcomes[0].passed,
+            "case `{label}` MUST fail negative probes, but passed!"
+        );
+        let err = outcomes[0].error.as_deref().expect("error message");
+        assert!(
+            err.contains("E_SCHEME_ROUNDTRIP_FAILED"),
+            "case `{label}` expected E_SCHEME_ROUNDTRIP_FAILED, got: {err}"
+        );
+    }
+}

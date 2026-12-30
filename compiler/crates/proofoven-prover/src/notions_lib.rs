@@ -25,6 +25,20 @@ pub struct StdAssumptionSpec {
     pub source: &'static str,
 }
 
+const STD_NOTION_INT_CTXT_SRC: &str = "\
+// Standard Ciphertext Integrity (INT-CTXT) security notion for AEAD / SymEnc.
+// Advantage: Pr[INT_CTXT(S, A)]
+game INT_CTXT(S: SymEnc, A: adversary):
+  k <- S.keygen()
+  Q = {}
+  m_q <- A.query()
+  c_q <- S.encrypt(k, m_q)
+  Q = Q union {c_q}
+  c_star <- A.forge(c_q)
+  m_star <- S.decrypt(k, c_star)
+  return m_star != bot and not (c_star in Q)
+";
+
 /// Complete v1 catalog of standard security notions (`std.notions`, Spec 15 Sec. 3.3).
 pub const STD_NOTIONS_V1: &[StdNotionSpec] = &[
     StdNotionSpec {
@@ -110,6 +124,12 @@ pub const STD_NOTIONS_V1: &[StdNotionSpec] = &[
         applicable_kinds: &["Commit"],
         advantage_formula: "Pr[Binding(C, A)]",
         source: include_str!("../stdlib/notions/commit_binding.oven"),
+    },
+    StdNotionSpec {
+        name: "INT_CTXT",
+        applicable_kinds: &["SymEnc"],
+        advantage_formula: "Pr[INT_CTXT(S, A)]",
+        source: STD_NOTION_INT_CTXT_SRC,
     },
 ];
 
@@ -204,9 +224,17 @@ pub fn lookup_std_assumption(name: &str) -> Option<&'static StdAssumptionSpec> {
 }
 
 /// Return all v1 standard notions applicable to a given scheme kind (e.g., `"PKE"`,
-/// `"SymEnc"`, `"KEM"`, `"MAC"`, `"Sig"`, `"Hash"`, `"BlockCipher"`, `"Commit"`).
+/// `"SymEnc"`, `"AEAD"`, `"KEM"`, `"MAC"`, `"Sig"`, `"Hash"`, `"BlockCipher"`, `"Commit"`,
+/// `"Commitment"`).
 pub fn notions_for_scheme_kind(kind: &str) -> Vec<&'static StdNotionSpec> {
-    let target = kind.trim();
+    let trimmed = kind.trim();
+    let target = if trimmed.eq_ignore_ascii_case("aead") {
+        "SymEnc"
+    } else if trimmed.eq_ignore_ascii_case("commitment") {
+        "Commit"
+    } else {
+        trimmed
+    };
     STD_NOTIONS_V1
         .iter()
         .filter(|spec| {

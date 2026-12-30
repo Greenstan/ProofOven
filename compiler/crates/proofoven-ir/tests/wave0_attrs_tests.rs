@@ -472,6 +472,18 @@ fn g11_malformed_phase11_attr_args_and_targets_emit_raw_errors() {
             "@correctness(delta = -2^-128)\nscheme S:\n  fn f(x): return x\n",
         ),
         (
+            "correctness delta == 1",
+            "@correctness(delta = 1)\nscheme S:\n  fn f(x): return x\n",
+        ),
+        (
+            "correctness delta > 1",
+            "@correctness(delta = 100)\nscheme S:\n  fn f(x): return x\n",
+        ),
+        (
+            "correctness delta rational > 1",
+            "@correctness(delta = 3 / 2)\nscheme S:\n  fn f(x): return x\n",
+        ),
+        (
             "correctness div by zero",
             "@correctness(delta = 1 / 0)\nscheme S:\n  fn f(x): return x\n",
         ),

@@ -99,11 +99,17 @@ impl DiagnosticEnvelope {
         }
     }
 
+    /// Construct a non-certifying warning diagnostic.
+    ///
+    /// Warnings never carry `OvenVerdict::Baked` (which is reserved exclusively
+    /// for certified L3 `oven bake` verdicts); they default to the neutral
+    /// non-certified `OvenVerdict::Proofed` impact so `check`, `estimate`, and
+    /// other commands never render misleading `(warning · ✓ BAKED)` badges.
     pub fn warning(code: impl Into<String>, span: Span, msg: impl Into<String>) -> Self {
         Self {
             code: code.into(),
             severity: Severity::Warning,
-            verdict_impact: OvenVerdict::Baked,
+            verdict_impact: OvenVerdict::Proofed,
             primary_span: span,
             secondary_spans: Vec::new(),
             message: msg.into(),

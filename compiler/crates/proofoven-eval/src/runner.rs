@@ -626,9 +626,26 @@ fn run_single_scheme_auto_property(
         .max(1);
 
     let prop_name = format!("{}: {} correctness (auto)", scheme.qualified_name, kind.name());
-    let delta_opt = scheme
-        .correctness_delta_f64()
-        .map(|d| if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.0 });
+    let delta_opt = match validate_correctness_delta(scheme) {
+        Ok(d) => d,
+        Err(reason) => {
+            return SchemeAutoResult::Outcome(TestOutcome {
+                name: prop_name,
+                is_property: true,
+                trials: 0,
+                passed: false,
+                inconclusive: false,
+                error: Some(format!(
+                    "E_ATTR_INVALID_ARG: {} has invalid @correctness(delta): {reason}",
+                    scheme.qualified_name
+                )),
+                shrunk_counterexample: None,
+                duration_ms: 0.0,
+                prints: Vec::new(),
+                logs: Vec::new(),
+            });
+        }
+    };
 
     let start = Instant::now();
     let mut session = base.fork_with_seed(scheme_seed);
@@ -672,13 +689,12 @@ fn run_single_scheme_auto_property(
         }
     }
 
-    let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
-
+    let mut prints = Vec::new();
     if let Some(delta) = delta_opt {
         let n = trials as f64;
         let rate = (failures as f64) / n;
         let threshold = delta + 3.0 * (delta * (1.0 - delta) / n).sqrt();
-        if rate > threshold {
+        if rate > threshold || (failures == trials && trials >= 8) {
             let (first_t, first_seed, first_reason, first_bound) = first_failure
                 .unwrap_or_else(|| (1, scheme_seed, "failure rate exceeded".to_string(), String::new()));
             let err_msg = format!(
@@ -693,12 +709,11 @@ fn run_single_scheme_auto_property(
                 inconclusive: false,
                 error: Some(err_msg),
                 shrunk_counterexample: Some(format!("--seed 0x{first_seed:016x} | {first_bound}")),
-                duration_ms,
+                duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                 prints: Vec::new(),
                 logs: Vec::new(),
             });
         }
-        let mut prints = Vec::new();
         if delta < 1e-6 && failures == 0 {
             prints.push(format!(
                 "0 failures observed in {trials} trials (delta = {delta:.3e} not empirically measured at tiny scale)"
@@ -708,20 +723,40 @@ fn run_single_scheme_auto_property(
                 "{failures}/{trials} failures ({rate:.4}) within @correctness(delta = {delta:.6}) + 3σ bound ({threshold:.4})"
             ));
         }
+    }
+
+    // Run negative / forgery / tampering / collision / key-independence probes across all
+    // cryptographic scheme kinds so broken schemes (e.g., AAD-ignoring AEAD, always-true MAC/Sig,
+    // key-independent SymEnc/PKE/KEM, constant Hash) fail auto-properties alongside round-trip.
+    let neg_seed = scheme_seed ^ 0xA24B_AED4_963E_E407;
+    if let Err((fail_seed, reason, trace_vars)) = run_scheme_negative_probes(
+        &mut session,
+        scheme,
+        kind,
+        roles,
+        delta_opt.is_some(),
+        neg_seed,
+    ) {
+        let bound = format_bound_trace(&trace_vars);
+        let err_msg = format!(
+            "E_SCHEME_ROUNDTRIP_FAILED: {} negative security probe failed (--seed 0x{fail_seed:016x}): {reason} | {bound}",
+            scheme.qualified_name
+        );
         return SchemeAutoResult::Outcome(TestOutcome {
             name: prop_name,
             is_property: true,
             trials,
-            passed: true,
+            passed: false,
             inconclusive: false,
-            error: None,
-            shrunk_counterexample: None,
-            duration_ms,
-            prints,
+            error: Some(err_msg),
+            shrunk_counterexample: Some(format!("--seed 0x{fail_seed:016x} | {bound}")),
+            duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+            prints: Vec::new(),
             logs: Vec::new(),
         });
     }
 
+    let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
     SchemeAutoResult::Outcome(TestOutcome {
         name: prop_name,
         is_property: true,
@@ -731,9 +766,55 @@ fn run_single_scheme_auto_property(
         error: None,
         shrunk_counterexample: None,
         duration_ms,
-        prints: Vec::new(),
+        prints,
         logs: Vec::new(),
     })
+}
+
+/// Strictly validate `@correctness(delta = ...)` as a finite probability in `[0.0, 1.0)`.
+/// Never clamps values `>= 1.0` to `1.0`.
+fn validate_correctness_delta(scheme: &SchemeInfo) -> Result<Option<f64>, String> {
+    let Some((num_str, den_str)) = scheme.correctness_delta.as_ref() else {
+        return Ok(None);
+    };
+    if num_str.starts_with('-') {
+        return Err(format!(
+            "delta = {num_str}/{den_str} is negative; failure probability delta must satisfy 0 <= delta < 1"
+        ));
+    }
+    let Some(val) = scheme.correctness_delta_f64() else {
+        return Err(format!(
+            "delta = {num_str}/{den_str} is not a valid finite probability in [0, 1)"
+        ));
+    };
+    if !val.is_finite() || val < 0.0 || val >= 1.0 {
+        return Err(format!(
+            "delta = {val} ({num_str}/{den_str}) is out of range; failure probability delta must satisfy 0 <= delta < 1"
+        ));
+    }
+    // Exact integer ratio check so huge rationals >= 1 never slip past f64 rounding.
+    if !num_str.contains('.')
+        && !num_str.contains('e')
+        && !num_str.contains('E')
+        && is_decimal_ratio_ge_one(num_str, den_str)
+    {
+        return Err(format!(
+            "delta = {num_str}/{den_str} is >= 1; failure probability delta must satisfy 0 <= delta < 1"
+        ));
+    }
+    Ok(Some(val))
+}
+
+fn is_decimal_ratio_ge_one(num_str: &str, den_str: &str) -> bool {
+    let n = num_str.trim_start_matches('0');
+    let d = den_str.trim_start_matches('0');
+    if d.is_empty() {
+        return true;
+    }
+    if n.is_empty() {
+        return false;
+    }
+    n.len() > d.len() || (n.len() == d.len() && n >= d)
 }
 
 fn require_callable_method<'a>(
@@ -899,6 +980,39 @@ fn precheck_scheme_testability(
                 )));
             }
             check_params_sampleable(scheme, enc, &[], base).map_err(map_untestable)?;
+            Ok(())
+        }
+        SchemeKind::Commitment => {
+            let commit = require_callable_method(base, scheme, "commit")?;
+            let _opener = find_method_by_role(scheme, "open")
+                .or_else(|| find_method_by_role(scheme, "verify"))
+                .filter(|m| base.has_callable(&format!("{}.{}", scheme.qualified_name, m.name)))
+                .ok_or_else(|| {
+                    SchemeAutoResult::SkipUntestable(format!(
+                        "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (Commitment) missing callable open/verify method",
+                        scheme.qualified_name
+                    ))
+                })?;
+            if roles.ct.is_empty() {
+                return Err(SchemeAutoResult::SkipUntestable(format!(
+                    "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (Commitment) missing commitment parameter in open/verify",
+                    scheme.qualified_name
+                )));
+            }
+            let setup = find_method_by_role(scheme, "setup")
+                .or_else(|| find_method_by_role(scheme, "keygen"))
+                .filter(|m| {
+                    !m.is_alias
+                        && base.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+                });
+            let mut skip: Vec<&str> = Vec::new();
+            if let Some(setup_m) = setup {
+                check_params_sampleable(scheme, setup_m, &[], base).map_err(map_untestable)?;
+                if let Some(ref k_name) = roles.key {
+                    skip.push(k_name.as_str());
+                }
+            }
+            check_params_sampleable(scheme, commit, &skip, base).map_err(map_untestable)?;
             Ok(())
         }
     }
@@ -1207,7 +1321,1356 @@ fn run_scheme_trial(
             }
             Ok(())
         }
+        SchemeKind::Commitment => {
+            let commit = find_method_by_role(scheme, "commit").ok_or("missing commit")?;
+            let opener = find_method_by_role(scheme, "open")
+                .or_else(|| find_method_by_role(scheme, "verify"))
+                .ok_or("missing open/verify")?;
+
+            if let (Some(setup), Some(k_name)) = (
+                find_method_by_role(scheme, "setup")
+                    .or_else(|| find_method_by_role(scheme, "keygen"))
+                    .filter(|m| {
+                        !m.is_alias
+                            && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+                    }),
+                roles.key.as_deref(),
+            ) {
+                let mut setup_bindings = BTreeMap::new();
+                sample_missing_params(setup, &mut setup_bindings, trace_vars, session)?;
+                let pp = call_scheme_method(session, scheme, setup, &setup_bindings)?;
+                bindings.insert(k_name.to_string(), pp.clone());
+                trace_vars.push((k_name.to_string(), pp));
+            }
+
+            sample_missing_params(commit, &mut bindings, trace_vars, session)?;
+            let comm = call_scheme_method(session, scheme, commit, &bindings)?;
+            trace_vars.push(("comm".to_string(), comm.clone()));
+
+            let mut open_bindings = bindings.clone();
+            bind_output_into_params(&comm, &roles.ct, &mut open_bindings)?;
+            let ok = call_scheme_method(session, scheme, opener, &open_bindings)?;
+            trace_vars.push(("ok".to_string(), ok.clone()));
+
+            if !stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                return Err(format!(
+                    "open/verify(commit(m)) != true: got {} ({})",
+                    ok.to_display_string(),
+                    ok.type_name()
+                ));
+            }
+            Ok(())
+        }
     }
+}
+
+// ===========================================================================
+// Negative / Forgery / Tampering / Collision / Key-Independence Probes
+// ===========================================================================
+
+/// Mutate `val` into a guaranteed-distinct value of the same runtime type and shape.
+fn tamper_value(val: &Value) -> Option<Value> {
+    match val {
+        Value::Bool(b) => Some(Value::Bool(!b)),
+        Value::Byte(b) => Some(Value::Byte(b ^ 0x01)),
+        Value::Int(n) => Some(Value::Int(n ^ 1)),
+        Value::BigInt(b) => Some(Value::BigInt(b + BigInt::from(1))),
+        Value::Bytes(bs) => {
+            let mut out = bs.clone();
+            if let Some(last) = out.last_mut() {
+                *last ^= 0x01;
+            } else {
+                out.push(0x01);
+            }
+            Some(Value::Bytes(out))
+        }
+        Value::Str(s) => {
+            if s.is_empty() {
+                Some(Value::Str("x".to_string()))
+            } else {
+                let mut chars: Vec<char> = s.chars().collect();
+                chars[0] = if chars[0] == 'a' { 'b' } else { 'a' };
+                Some(Value::Str(chars.into_iter().collect()))
+            }
+        }
+        Value::ModInt { val, modulus } => {
+            if *modulus > BigInt::from(1) {
+                Some(Value::ModInt {
+                    val: (val + BigInt::from(1)) % modulus,
+                    modulus: modulus.clone(),
+                })
+            } else {
+                None
+            }
+        }
+        Value::GfElem { val, deg, poly } => Some(Value::GfElem {
+            val: val ^ 1,
+            deg: *deg,
+            poly: *poly,
+        }),
+        Value::List(xs) => {
+            for (idx, item) in xs.iter().enumerate() {
+                if let Some(mutated) = tamper_value(item) {
+                    let mut out = xs.clone();
+                    out[idx] = mutated;
+                    return Some(Value::List(out));
+                }
+            }
+            None
+        }
+        Value::Tuple(xs) => {
+            for (idx, item) in xs.iter().enumerate() {
+                if let Some(mutated) = tamper_value(item) {
+                    let mut out = xs.clone();
+                    out[idx] = mutated;
+                    return Some(Value::Tuple(out));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Produce distinct tampered variants for `val`. For tuples with `>= 2` elements
+/// (such as AEAD `(ct, tag)`), yields both a ciphertext-tampered and a tag-tampered variant.
+fn tamper_value_variants(val: &Value) -> Vec<(String, Value)> {
+    if let Value::Tuple(xs) = val {
+        if xs.len() >= 2 {
+            let mut variants = Vec::new();
+            if let Some(m0) = tamper_value(&xs[0]) {
+                let mut t = xs.clone();
+                t[0] = m0;
+                variants.push(("tampered_elem0".to_string(), Value::Tuple(t)));
+            }
+            let last_idx = xs.len() - 1;
+            if let Some(ml) = tamper_value(&xs[last_idx]) {
+                let mut t = xs.clone();
+                t[last_idx] = ml;
+                variants.push((format!("tampered_elem{last_idx}"), Value::Tuple(t)));
+            }
+            if !variants.is_empty() {
+                return variants;
+            }
+        }
+    }
+    tamper_value(val)
+        .map(|v| vec![("tampered".to_string(), v)])
+        .unwrap_or_default()
+}
+
+/// Sample a value of type `ty` guaranteed distinct from `original` (falling back to `tamper_value`).
+fn sample_distinct_value(
+    ty: &CanonType,
+    original: &Value,
+    session: &mut EvalSession,
+) -> Option<Value> {
+    for _ in 0..16 {
+        if let Ok(cand) = sample_canon_type(ty, session) {
+            if !stdlib::values_strict_equal(&cand, original) {
+                return Some(cand);
+            }
+        }
+    }
+    tamper_value(original)
+}
+
+/// Returns `true` when an authentication tag or signature value has enough width (>= 32 bits
+/// or composite) that a single false acceptance cannot be a random 1-byte collision.
+fn is_large_auth_value(val: &Value) -> bool {
+    match val {
+        Value::Bytes(bs) => bs.len() >= 4,
+        Value::Str(s) => s.len() >= 4,
+        Value::BigInt(_) => true,
+        Value::Tuple(xs) | Value::List(xs) => xs.len() >= 2 || xs.iter().any(is_large_auth_value),
+        _ => false,
+    }
+}
+
+fn call_sym_decrypt(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    enc: &SchemeMethodInfo,
+    dec: &SchemeMethodInfo,
+    roles: &InferredRoles,
+    msg_name: &str,
+    bindings: &BTreeMap<String, Value>,
+    ct: &Value,
+) -> Result<Value, String> {
+    if dec.is_alias {
+        let mut dec_bindings = bindings.clone();
+        dec_bindings.insert(msg_name.to_string(), ct.clone());
+        let args = build_method_args(enc, &dec_bindings)?;
+        let qname = format!("{}.{}", scheme.qualified_name, dec.name);
+        session.call_fn(&qname, args)
+    } else {
+        let mut dec_bindings = bindings.clone();
+        bind_output_into_params(ct, &roles.ct, &mut dec_bindings)?;
+        call_scheme_method(session, scheme, dec, &dec_bindings)
+    }
+}
+
+fn generate_distinct_sym_key(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    kg: Option<&SchemeMethodInfo>,
+    key_param: Option<&proofoven_ir::schemes::MethodParamInfo>,
+    k1: &Value,
+) -> Option<Value> {
+    if let Some(kg_m) = kg {
+        for _ in 0..8 {
+            let mut kg_bindings = BTreeMap::new();
+            let mut dummy_trace = Vec::new();
+            if sample_missing_params(kg_m, &mut kg_bindings, &mut dummy_trace, session).is_ok() {
+                if let Ok(k2) = call_scheme_method(session, scheme, kg_m, &kg_bindings) {
+                    if !stdlib::values_strict_equal(&k2, k1) {
+                        return Some(k2);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(kp) = key_param {
+        if let Some(k2) = sample_distinct_value(&kp.canon_ty, k1, session) {
+            return Some(k2);
+        }
+    }
+    tamper_value(k1)
+}
+
+fn generate_distinct_keypair(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    kg: &SchemeMethodInfo,
+    pk1: &Value,
+    sk1: &Value,
+    require_distinct_pk: bool,
+) -> Option<(Value, Value)> {
+    for _ in 0..8 {
+        let mut kg_bindings = BTreeMap::new();
+        let mut dummy_trace = Vec::new();
+        if sample_missing_params(kg, &mut kg_bindings, &mut dummy_trace, session).is_ok() {
+            if let Ok(val) = call_scheme_method(session, scheme, kg, &kg_bindings) {
+                if let Ok((pk2, sk2)) = destructure_pair(val, "keygen()") {
+                    let distinct = if require_distinct_pk {
+                        !stdlib::values_strict_equal(&pk2, pk1)
+                    } else {
+                        !stdlib::values_strict_equal(&sk2, sk1)
+                    };
+                    if distinct {
+                        return Some((pk2, sk2));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_scheme_negative_probes(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    kind: SchemeKind,
+    roles: &InferredRoles,
+    has_delta: bool,
+    base_seed: u64,
+) -> Result<(), (u64, String, Vec<(String, Value)>)> {
+    match kind {
+        SchemeKind::SymEnc | SchemeKind::BlockCipher => {
+            probe_symenc_negative(session, scheme, roles, has_delta, base_seed)
+        }
+        SchemeKind::MAC => probe_mac_negative(session, scheme, roles, base_seed),
+        SchemeKind::Sig => probe_sig_negative(session, scheme, roles, base_seed),
+        SchemeKind::PKE => probe_pke_negative(session, scheme, roles, has_delta, base_seed),
+        SchemeKind::KEM => probe_kem_negative(session, scheme, roles, base_seed),
+        SchemeKind::Hash => probe_hash_negative(session, scheme, base_seed),
+        SchemeKind::Commitment => probe_commitment_negative(session, scheme, roles, base_seed),
+        SchemeKind::Codec => Ok(()),
+    }
+}
+
+fn probe_symenc_negative(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    roles: &InferredRoles,
+    has_delta: bool,
+    base_seed: u64,
+) -> Result<(), (u64, String, Vec<(String, Value)>)> {
+    let Some(enc) = find_method_by_role(scheme, "encrypt") else {
+        return Ok(());
+    };
+    let Some(dec) = find_method_by_role(scheme, "decrypt") else {
+        return Ok(());
+    };
+    let Some(msg_name) = roles.msg.as_deref() else {
+        return Ok(());
+    };
+    let kg = find_method_by_role(scheme, "keygen").filter(|m| {
+        !m.is_alias && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+    });
+    let key_param = roles
+        .key
+        .as_deref()
+        .and_then(|kn| enc.params.iter().find(|p| p.name == kn));
+    let msg_param = enc.params.iter().find(|p| p.name == msg_name);
+    let aad_param = roles
+        .aad
+        .as_deref()
+        .and_then(|an| enc.params.iter().find(|p| p.name == an));
+    let nonce_name = roles.nonce.as_deref().or(roles.iv.as_deref());
+    let nonce_param = nonce_name.and_then(|nn| enc.params.iter().find(|p| p.name == nn));
+
+    const TRIALS: usize = 5;
+    let mut wrong_key_checked = 0usize;
+    let mut wrong_key_recovered = 0usize;
+    let mut last_wrong_key_trace: Vec<(String, Value)> = Vec::new();
+    let mut last_wrong_key_seed = base_seed;
+
+    let mut non_inj_checked = 0usize;
+    let mut non_inj_collisions = 0usize;
+    let mut last_non_inj_trace: Vec<(String, Value)> = Vec::new();
+    let mut last_non_inj_seed = base_seed;
+
+    let mut aead_ct_checked = 0usize;
+    let mut aead_ct_accepted = 0usize;
+    let mut aead_ct_first: Option<(u64, String, Vec<(String, Value)>)> = None;
+
+    let mut aead_aad_checked = 0usize;
+    let mut aead_aad_accepted = 0usize;
+    let mut aead_aad_first: Option<(u64, Vec<(String, Value)>)> = None;
+
+    let mut aead_nonce_checked = 0usize;
+    let mut aead_nonce_accepted = 0usize;
+    let mut aead_nonce_first: Option<(u64, Vec<(String, Value)>)> = None;
+
+    for t in 0..TRIALS {
+        let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        session.reset_for_trial(trial_seed);
+
+        let mut bindings = BTreeMap::new();
+        let mut trace = Vec::new();
+        if let (Some(kg_m), Some(k_name)) = (kg, roles.key.as_deref()) {
+            let mut kg_bindings = BTreeMap::new();
+            if sample_missing_params(kg_m, &mut kg_bindings, &mut trace, session).is_err() {
+                continue;
+            }
+            let Ok(k1) = call_scheme_method(session, scheme, kg_m, &kg_bindings) else {
+                continue;
+            };
+            bindings.insert(k_name.to_string(), k1.clone());
+            trace.push((k_name.to_string(), k1));
+        }
+        if sample_missing_params(enc, &mut bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Some(m1) = bindings.get(msg_name).cloned() else {
+            continue;
+        };
+        let Ok(ct1) = call_scheme_method(session, scheme, enc, &bindings) else {
+            continue;
+        };
+
+        // 1. AEAD-specific tampering probes (ciphertext/tag, AAD, nonce/IV).
+        if scheme.is_aead {
+            // (a) Tamper ciphertext (and tag when tuple `(ct, tag)`).
+            for (vlabel, ct_bad) in tamper_value_variants(&ct1) {
+                aead_ct_checked += 1;
+                if let Ok(out) = call_sym_decrypt(
+                    session, scheme, enc, dec, roles, msg_name, &bindings, &ct_bad,
+                ) {
+                    if stdlib::values_strict_equal(&out, &m1) {
+                        aead_ct_accepted += 1;
+                        if aead_ct_first.is_none() {
+                            let mut t_vars = trace.clone();
+                            t_vars.push(("ct".to_string(), ct1.clone()));
+                            t_vars.push((vlabel.clone(), ct_bad));
+                            t_vars.push(("out".to_string(), out));
+                            aead_ct_first = Some((trial_seed, vlabel, t_vars));
+                        }
+                    }
+                }
+            }
+
+            // (b) Tamper AAD (flip byte / distinct non-empty AAD).
+            if let (Some(aad_name), Some(aad_val)) =
+                (roles.aad.as_deref(), roles.aad.as_deref().and_then(|n| bindings.get(n)).cloned())
+            {
+                let aad_bad = aad_param
+                    .and_then(|p| sample_distinct_value(&p.canon_ty, &aad_val, session))
+                    .or_else(|| tamper_value(&aad_val));
+                if let Some(aad2) = aad_bad {
+                    aead_aad_checked += 1;
+                    let mut aad_bindings = bindings.clone();
+                    aad_bindings.insert(aad_name.to_string(), aad2.clone());
+                    if let Ok(out) = call_sym_decrypt(
+                        session,
+                        scheme,
+                        enc,
+                        dec,
+                        roles,
+                        msg_name,
+                        &aad_bindings,
+                        &ct1,
+                    ) {
+                        if stdlib::values_strict_equal(&out, &m1) {
+                            aead_aad_accepted += 1;
+                            if aead_aad_first.is_none() {
+                                let mut t_vars = trace.clone();
+                                t_vars.push(("aad_tampered".to_string(), aad2));
+                                t_vars.push(("ct".to_string(), ct1.clone()));
+                                t_vars.push(("out".to_string(), out));
+                                aead_aad_first = Some((trial_seed, t_vars));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // (c) Tamper nonce / IV when present.
+            if let (Some(nn), Some(n_val)) =
+                (nonce_name, nonce_name.and_then(|n| bindings.get(n)).cloned())
+            {
+                let n_bad = nonce_param
+                    .and_then(|p| sample_distinct_value(&p.canon_ty, &n_val, session))
+                    .or_else(|| tamper_value(&n_val));
+                if let Some(n2) = n_bad {
+                    aead_nonce_checked += 1;
+                    let mut n_bindings = bindings.clone();
+                    n_bindings.insert(nn.to_string(), n2.clone());
+                    if let Ok(out) = call_sym_decrypt(
+                        session,
+                        scheme,
+                        enc,
+                        dec,
+                        roles,
+                        msg_name,
+                        &n_bindings,
+                        &ct1,
+                    ) {
+                        if stdlib::values_strict_equal(&out, &m1) {
+                            aead_nonce_accepted += 1;
+                            if aead_nonce_first.is_none() {
+                                let mut t_vars = trace.clone();
+                                t_vars.push(("nonce_tampered".to_string(), n2));
+                                t_vars.push(("ct".to_string(), ct1.clone()));
+                                t_vars.push(("out".to_string(), out));
+                                aead_nonce_first = Some((trial_seed, t_vars));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Wrong-key independence probe (SymEnc, BlockCipher, AEAD).
+        if let (Some(k_name), Some(k1)) = (
+            roles.key.as_deref(),
+            roles.key.as_deref().and_then(|n| bindings.get(n)).cloned(),
+        ) {
+            if let Some(k2) = generate_distinct_sym_key(session, scheme, kg, key_param, &k1) {
+                wrong_key_checked += 1;
+                let mut wk_bindings = bindings.clone();
+                wk_bindings.insert(k_name.to_string(), k2.clone());
+                if let Ok(out) = call_sym_decrypt(
+                    session,
+                    scheme,
+                    enc,
+                    dec,
+                    roles,
+                    msg_name,
+                    &wk_bindings,
+                    &ct1,
+                ) {
+                    if stdlib::values_strict_equal(&out, &m1) {
+                        wrong_key_recovered += 1;
+                        last_wrong_key_seed = trial_seed;
+                        last_wrong_key_trace = trace.clone();
+                        last_wrong_key_trace.push(("k2".to_string(), k2));
+                        last_wrong_key_trace.push(("ct".to_string(), ct1.clone()));
+                        last_wrong_key_trace.push(("out".to_string(), out));
+                    }
+                }
+            }
+        }
+
+        // 3. Distinct plaintexts under same key -> non-injectivity check.
+        if t < 3 {
+            let m2_opt = msg_param
+                .and_then(|p| sample_distinct_value(&p.canon_ty, &m1, session))
+                .or_else(|| tamper_value(&m1));
+            if let Some(m2) = m2_opt {
+                let mut b2 = bindings.clone();
+                b2.insert(msg_name.to_string(), m2.clone());
+                if let Ok(ct2) = call_scheme_method(session, scheme, enc, &b2) {
+                    non_inj_checked += 1;
+                    if stdlib::values_strict_equal(&ct1, &ct2) {
+                        non_inj_collisions += 1;
+                        last_non_inj_seed = trial_seed;
+                        last_non_inj_trace = trace.clone();
+                        last_non_inj_trace.push(("m2".to_string(), m2));
+                        last_non_inj_trace.push(("ct1".to_string(), ct1.clone()));
+                        last_non_inj_trace.push(("ct2".to_string(), ct2));
+                    }
+                }
+            }
+        }
+    }
+
+    if scheme.is_aead {
+        let ct_thresh = if has_delta { 2 } else { 1 };
+        if aead_ct_checked > 0 && aead_ct_accepted >= ct_thresh {
+            let (s, vlabel, t_vars) = aead_ct_first.unwrap_or((base_seed, "tampered".to_string(), Vec::new()));
+            return Err((
+                s,
+                format!(
+                    "AEAD ciphertext/tag tampering ({vlabel}) was NOT rejected: decrypt recovered original plaintext m ({aead_ct_accepted}/{aead_ct_checked} tampered probes accepted)"
+                ),
+                t_vars,
+            ));
+        }
+        if aead_aad_checked >= 2 && aead_aad_accepted >= 2
+            || (aead_aad_checked > 0 && !has_delta && aead_aad_accepted >= 1)
+        {
+            let (s, t_vars) = aead_aad_first.unwrap_or((base_seed, Vec::new()));
+            return Err((
+                s,
+                format!(
+                    "AEAD AAD tampering was NOT rejected: decrypt accepted modified AAD and recovered original plaintext m ({aead_aad_accepted}/{aead_aad_checked} trials)"
+                ),
+                t_vars,
+            ));
+        }
+        if aead_nonce_checked >= 3 && aead_nonce_accepted == aead_nonce_checked {
+            let (s, t_vars) = aead_nonce_first.unwrap_or((base_seed, Vec::new()));
+            return Err((
+                s,
+                format!(
+                    "AEAD nonce/IV tampering was NOT rejected: decrypt ignored modified nonce/IV and recovered original plaintext m in all {aead_nonce_accepted}/{aead_nonce_checked} trials"
+                ),
+                t_vars,
+            ));
+        }
+    }
+
+    if wrong_key_checked >= 3 && wrong_key_recovered == wrong_key_checked {
+        return Err((
+            last_wrong_key_seed,
+            format!(
+                "cipher appears key-independent (plaintext identity): decrypt with distinct wrong key k2 != k1 recovered plaintext m in all {wrong_key_recovered}/{wrong_key_checked} trials"
+            ),
+            last_wrong_key_trace,
+        ));
+    }
+
+    let non_inj_failed = if has_delta {
+        non_inj_checked >= 3 && non_inj_collisions == non_inj_checked
+    } else {
+        non_inj_collisions > 0
+    };
+    if non_inj_failed {
+        return Err((
+            last_non_inj_seed,
+            format!(
+                "non-injective encrypt: distinct plaintexts m1 != m2 encrypted to identical ciphertext under the same key ({non_inj_collisions}/{non_inj_checked} trials)"
+            ),
+            last_non_inj_trace,
+        ));
+    }
+
+    Ok(())
+}
+
+fn probe_mac_negative(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    roles: &InferredRoles,
+    base_seed: u64,
+) -> Result<(), (u64, String, Vec<(String, Value)>)> {
+    let Some(tag_fn) = find_method_by_role(scheme, "tag") else {
+        return Ok(());
+    };
+    let Some(verify) = find_method_by_role(scheme, "verify") else {
+        return Ok(());
+    };
+    let kg = find_method_by_role(scheme, "keygen").filter(|m| {
+        !m.is_alias && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+    });
+    let key_param = roles
+        .key
+        .as_deref()
+        .and_then(|kn| tag_fn.params.iter().find(|p| p.name == kn));
+    let msg_param = roles
+        .msg
+        .as_deref()
+        .and_then(|mn| tag_fn.params.iter().find(|p| p.name == mn));
+
+    let mut excluded: Vec<&str> = roles.shared.iter().map(String::as_str).collect();
+    if let Some(k) = roles.key.as_deref() {
+        excluded.push(k);
+    }
+    if let Some(m) = roles.msg.as_deref() {
+        excluded.push(m);
+    }
+    let tag_params = collect_verify_aux_params(verify, &excluded, roles.tag.as_deref());
+    if tag_params.is_empty() {
+        return Ok(());
+    }
+
+    const TRIALS: usize = 8;
+    let mut large_tag = false;
+    let mut msg_accepts = 0usize;
+    let mut msg_first: Option<(u64, Vec<(String, Value)>)> = None;
+    let mut tag_accepts = 0usize;
+    let mut tag_first: Option<(u64, Vec<(String, Value)>)> = None;
+    let mut key_accepts = 0usize;
+    let mut key_first: Option<(u64, Vec<(String, Value)>)> = None;
+
+    for t in 0..TRIALS {
+        let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        session.reset_for_trial(trial_seed);
+
+        let mut bindings = BTreeMap::new();
+        let mut trace = Vec::new();
+        if let (Some(kg_m), Some(k_name)) = (kg, roles.key.as_deref()) {
+            let mut kg_bindings = BTreeMap::new();
+            if sample_missing_params(kg_m, &mut kg_bindings, &mut trace, session).is_err() {
+                continue;
+            }
+            let Ok(k1) = call_scheme_method(session, scheme, kg_m, &kg_bindings) else {
+                continue;
+            };
+            bindings.insert(k_name.to_string(), k1.clone());
+            trace.push((k_name.to_string(), k1));
+        }
+        if sample_missing_params(tag_fn, &mut bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Ok(tag_val) = call_scheme_method(session, scheme, tag_fn, &bindings) else {
+            continue;
+        };
+        if is_large_auth_value(&tag_val) {
+            large_tag = true;
+        }
+
+        // (a) Forgery with tampered message m2 != m1, same tag.
+        if let (Some(m_name), Some(m1)) = (
+            roles.msg.as_deref(),
+            roles.msg.as_deref().and_then(|n| bindings.get(n)).cloned(),
+        ) {
+            let m2_opt = msg_param
+                .and_then(|p| sample_distinct_value(&p.canon_ty, &m1, session))
+                .or_else(|| tamper_value(&m1));
+            if let Some(m2) = m2_opt {
+                let mut vb = bindings.clone();
+                vb.insert(m_name.to_string(), m2.clone());
+                if bind_output_into_params(&tag_val, &tag_params, &mut vb).is_ok() {
+                    if let Ok(ok) = call_scheme_method(session, scheme, verify, &vb) {
+                        if stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                            msg_accepts += 1;
+                            if msg_first.is_none() {
+                                let mut tv = trace.clone();
+                                tv.push(("m_tampered".to_string(), m2));
+                                tv.push(("tag".to_string(), tag_val.clone()));
+                                msg_first = Some((trial_seed, tv));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // (b) Forgery with tampered tag t2 != t1, same message.
+        if let Some(t2) = tamper_value(&tag_val) {
+            let mut vb = bindings.clone();
+            if bind_output_into_params(&t2, &tag_params, &mut vb).is_ok() {
+                if let Ok(ok) = call_scheme_method(session, scheme, verify, &vb) {
+                    if stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                        tag_accepts += 1;
+                        if tag_first.is_none() {
+                            let mut tv = trace.clone();
+                            tv.push(("tag_orig".to_string(), tag_val.clone()));
+                            tv.push(("tag_tampered".to_string(), t2));
+                            tag_first = Some((trial_seed, tv));
+                        }
+                    }
+                }
+            }
+        }
+
+        // (c) Wrong key k2 != k1, same (m, tag).
+        if let (Some(k_name), Some(k1)) = (
+            roles.key.as_deref(),
+            roles.key.as_deref().and_then(|n| bindings.get(n)).cloned(),
+        ) {
+            if let Some(k2) = generate_distinct_sym_key(session, scheme, kg, key_param, &k1) {
+                let mut vb = bindings.clone();
+                vb.insert(k_name.to_string(), k2.clone());
+                if bind_output_into_params(&tag_val, &tag_params, &mut vb).is_ok() {
+                    if let Ok(ok) = call_scheme_method(session, scheme, verify, &vb) {
+                        if stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                            key_accepts += 1;
+                            if key_first.is_none() {
+                                let mut tv = trace.clone();
+                                tv.push(("k2".to_string(), k2));
+                                tv.push(("tag".to_string(), tag_val.clone()));
+                                key_first = Some((trial_seed, tv));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let thresh = if large_tag { 1 } else { 2 };
+    if tag_accepts >= thresh {
+        let (s, tv) = tag_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "MAC forgery probe failed: verify(k, m, t_tampered) returned true for tampered tag t2 != t ({tag_accepts}/{TRIALS} trials)"
+            ),
+            tv,
+        ));
+    }
+    if msg_accepts >= thresh {
+        let (s, tv) = msg_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "MAC forgery probe failed: verify(k, m2, t) returned true for tampered message m2 != m ({msg_accepts}/{TRIALS} trials)"
+            ),
+            tv,
+        ));
+    }
+    if key_accepts >= thresh {
+        let (s, tv) = key_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "MAC forgery probe failed: verify(k2, m, t) returned true under wrong key k2 != k ({key_accepts}/{TRIALS} trials)"
+            ),
+            tv,
+        ));
+    }
+    Ok(())
+}
+
+fn probe_sig_negative(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    roles: &InferredRoles,
+    base_seed: u64,
+) -> Result<(), (u64, String, Vec<(String, Value)>)> {
+    let Some(kg) = find_method_by_role(scheme, "keygen") else {
+        return Ok(());
+    };
+    let Some(sign) = find_method_by_role(scheme, "sign") else {
+        return Ok(());
+    };
+    let Some(verify) = find_method_by_role(scheme, "verify") else {
+        return Ok(());
+    };
+    let (Some(pk_name), Some(sk_name)) = (roles.pk.as_deref(), roles.sk.as_deref()) else {
+        return Ok(());
+    };
+    let msg_param = roles
+        .msg
+        .as_deref()
+        .and_then(|mn| sign.params.iter().find(|p| p.name == mn));
+
+    let mut excluded: Vec<&str> = vec![pk_name];
+    for s in &roles.shared {
+        excluded.push(s.as_str());
+    }
+    if let Some(m) = roles.msg.as_deref() {
+        excluded.push(m);
+    }
+    let sig_params = collect_verify_aux_params(verify, &excluded, roles.sig.as_deref());
+    if sig_params.is_empty() {
+        return Ok(());
+    }
+
+    const TRIALS: usize = 8;
+    let mut large_sig = false;
+    let mut msg_accepts = 0usize;
+    let mut msg_first: Option<(u64, Vec<(String, Value)>)> = None;
+    let mut sig_accepts = 0usize;
+    let mut sig_first: Option<(u64, Vec<(String, Value)>)> = None;
+    let mut pk_accepts = 0usize;
+    let mut pk_first: Option<(u64, Vec<(String, Value)>)> = None;
+
+    for t in 0..TRIALS {
+        let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        session.reset_for_trial(trial_seed);
+
+        let mut bindings = BTreeMap::new();
+        let mut trace = Vec::new();
+        let mut kg_bindings = BTreeMap::new();
+        if sample_missing_params(kg, &mut kg_bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Ok(kg_val) = call_scheme_method(session, scheme, kg, &kg_bindings) else {
+            continue;
+        };
+        let Ok((pk1, sk1)) = destructure_pair(kg_val, "keygen()") else {
+            continue;
+        };
+        bindings.insert(pk_name.to_string(), pk1.clone());
+        bindings.insert(sk_name.to_string(), sk1.clone());
+        trace.push((pk_name.to_string(), pk1.clone()));
+        trace.push((sk_name.to_string(), sk1.clone()));
+
+        if sample_missing_params(sign, &mut bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Ok(sig_val) = call_scheme_method(session, scheme, sign, &bindings) else {
+            continue;
+        };
+        if is_large_auth_value(&sig_val) {
+            large_sig = true;
+        }
+
+        // (a) Tampered message m2 != m1.
+        if let (Some(m_name), Some(m1)) = (
+            roles.msg.as_deref(),
+            roles.msg.as_deref().and_then(|n| bindings.get(n)).cloned(),
+        ) {
+            let m2_opt = msg_param
+                .and_then(|p| sample_distinct_value(&p.canon_ty, &m1, session))
+                .or_else(|| tamper_value(&m1));
+            if let Some(m2) = m2_opt {
+                let mut vb = bindings.clone();
+                vb.insert(m_name.to_string(), m2.clone());
+                if bind_output_into_params(&sig_val, &sig_params, &mut vb).is_ok() {
+                    if let Ok(ok) = call_scheme_method(session, scheme, verify, &vb) {
+                        if stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                            msg_accepts += 1;
+                            if msg_first.is_none() {
+                                let mut tv = trace.clone();
+                                tv.push(("m_tampered".to_string(), m2));
+                                tv.push(("sig".to_string(), sig_val.clone()));
+                                msg_first = Some((trial_seed, tv));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // (b) Tampered signature sig2 != sig.
+        if let Some(sig2) = tamper_value(&sig_val) {
+            let mut vb = bindings.clone();
+            if bind_output_into_params(&sig2, &sig_params, &mut vb).is_ok() {
+                if let Ok(ok) = call_scheme_method(session, scheme, verify, &vb) {
+                    if stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                        sig_accepts += 1;
+                        if sig_first.is_none() {
+                            let mut tv = trace.clone();
+                            tv.push(("sig_orig".to_string(), sig_val.clone()));
+                            tv.push(("sig_tampered".to_string(), sig2));
+                            sig_first = Some((trial_seed, tv));
+                        }
+                    }
+                }
+            }
+        }
+
+        // (c) Wrong public key pk2 != pk1.
+        if let Some((pk2, _sk2)) = generate_distinct_keypair(session, scheme, kg, &pk1, &sk1, true) {
+            let mut vb = bindings.clone();
+            vb.insert(pk_name.to_string(), pk2.clone());
+            if bind_output_into_params(&sig_val, &sig_params, &mut vb).is_ok() {
+                if let Ok(ok) = call_scheme_method(session, scheme, verify, &vb) {
+                    if stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                        pk_accepts += 1;
+                        if pk_first.is_none() {
+                            let mut tv = trace.clone();
+                            tv.push(("pk2".to_string(), pk2));
+                            tv.push(("sig".to_string(), sig_val.clone()));
+                            pk_first = Some((trial_seed, tv));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let thresh = if large_sig { 1 } else { 2 };
+    if sig_accepts >= thresh {
+        let (s, tv) = sig_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "Signature forgery probe failed: verify(pk, m, sig_tampered) returned true for tampered signature ({sig_accepts}/{TRIALS} trials)"
+            ),
+            tv,
+        ));
+    }
+    if msg_accepts >= thresh {
+        let (s, tv) = msg_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "Signature forgery probe failed: verify(pk, m2, sig) returned true for tampered message m2 != m ({msg_accepts}/{TRIALS} trials)"
+            ),
+            tv,
+        ));
+    }
+    if pk_accepts >= thresh {
+        let (s, tv) = pk_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "Signature forgery probe failed: verify(pk2, m, sig) returned true under wrong public key pk2 != pk ({pk_accepts}/{TRIALS} trials)"
+            ),
+            tv,
+        ));
+    }
+    Ok(())
+}
+
+fn probe_pke_negative(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    roles: &InferredRoles,
+    has_delta: bool,
+    base_seed: u64,
+) -> Result<(), (u64, String, Vec<(String, Value)>)> {
+    let Some(kg) = find_method_by_role(scheme, "keygen") else {
+        return Ok(());
+    };
+    let Some(enc) = find_method_by_role(scheme, "encrypt") else {
+        return Ok(());
+    };
+    let Some(dec) = find_method_by_role(scheme, "decrypt") else {
+        return Ok(());
+    };
+    let (Some(pk_name), Some(sk_name), Some(msg_name)) = (
+        roles.pk.as_deref(),
+        roles.sk.as_deref(),
+        roles.msg.as_deref(),
+    ) else {
+        return Ok(());
+    };
+    let msg_param = enc.params.iter().find(|p| p.name == msg_name);
+
+    const TRIALS: usize = 5;
+    let mut wrong_sk_checked = 0usize;
+    let mut wrong_sk_recovered = 0usize;
+    let mut last_sk_seed = base_seed;
+    let mut last_sk_trace = Vec::new();
+
+    let mut non_inj_checked = 0usize;
+    let mut non_inj_collisions = 0usize;
+    let mut last_inj_seed = base_seed;
+    let mut last_inj_trace = Vec::new();
+
+    for t in 0..TRIALS {
+        let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        session.reset_for_trial(trial_seed);
+
+        let mut bindings = BTreeMap::new();
+        let mut trace = Vec::new();
+        let mut kg_bindings = BTreeMap::new();
+        if sample_missing_params(kg, &mut kg_bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Ok(kg_val) = call_scheme_method(session, scheme, kg, &kg_bindings) else {
+            continue;
+        };
+        let Ok((pk1, sk1)) = destructure_pair(kg_val, "keygen()") else {
+            continue;
+        };
+        bindings.insert(pk_name.to_string(), pk1.clone());
+        bindings.insert(sk_name.to_string(), sk1.clone());
+        trace.push((pk_name.to_string(), pk1.clone()));
+        trace.push((sk_name.to_string(), sk1.clone()));
+
+        if sample_missing_params(enc, &mut bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Some(m1) = bindings.get(msg_name).cloned() else {
+            continue;
+        };
+        let Ok(ct1) = call_scheme_method(session, scheme, enc, &bindings) else {
+            continue;
+        };
+
+        // (a) Wrong secret key sk2 != sk1.
+        if let Some((_pk2, sk2)) = generate_distinct_keypair(session, scheme, kg, &pk1, &sk1, false)
+        {
+            wrong_sk_checked += 1;
+            let mut db = bindings.clone();
+            db.insert(sk_name.to_string(), sk2.clone());
+            if bind_output_into_params(&ct1, &roles.ct, &mut db).is_ok() {
+                if let Ok(out) = call_scheme_method(session, scheme, dec, &db) {
+                    if stdlib::values_strict_equal(&out, &m1) {
+                        wrong_sk_recovered += 1;
+                        last_sk_seed = trial_seed;
+                        last_sk_trace = trace.clone();
+                        last_sk_trace.push(("sk2".to_string(), sk2));
+                        last_sk_trace.push(("ct".to_string(), ct1.clone()));
+                        last_sk_trace.push(("out".to_string(), out));
+                    }
+                }
+            }
+        }
+
+        // (b) Distinct plaintexts m1 != m2 under same pk1.
+        if t < 3 {
+            let m2_opt = msg_param
+                .and_then(|p| sample_distinct_value(&p.canon_ty, &m1, session))
+                .or_else(|| tamper_value(&m1));
+            if let Some(m2) = m2_opt {
+                let mut b2 = bindings.clone();
+                b2.insert(msg_name.to_string(), m2.clone());
+                if let Ok(ct2) = call_scheme_method(session, scheme, enc, &b2) {
+                    non_inj_checked += 1;
+                    if stdlib::values_strict_equal(&ct1, &ct2) {
+                        non_inj_collisions += 1;
+                        last_inj_seed = trial_seed;
+                        last_inj_trace = trace.clone();
+                        last_inj_trace.push(("m2".to_string(), m2));
+                        last_inj_trace.push(("ct1".to_string(), ct1));
+                        last_inj_trace.push(("ct2".to_string(), ct2));
+                    }
+                }
+            }
+        }
+    }
+
+    if wrong_sk_checked >= 3 && wrong_sk_recovered == wrong_sk_checked {
+        return Err((
+            last_sk_seed,
+            format!(
+                "PKE appears key-independent (plaintext leakage): decrypt with wrong secret key sk2 != sk1 recovered plaintext m in all {wrong_sk_recovered}/{wrong_sk_checked} trials"
+            ),
+            last_sk_trace,
+        ));
+    }
+
+    let non_inj_failed = if has_delta {
+        non_inj_checked >= 3 && non_inj_collisions == non_inj_checked
+    } else {
+        non_inj_collisions > 0
+    };
+    if non_inj_failed {
+        return Err((
+            last_inj_seed,
+            format!(
+                "non-injective PKE encrypt: distinct plaintexts m1 != m2 encrypted to identical ciphertext under pk ({non_inj_collisions}/{non_inj_checked} trials)"
+            ),
+            last_inj_trace,
+        ));
+    }
+    Ok(())
+}
+
+fn probe_kem_negative(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    roles: &InferredRoles,
+    base_seed: u64,
+) -> Result<(), (u64, String, Vec<(String, Value)>)> {
+    let Some(kg) = find_method_by_role(scheme, "keygen") else {
+        return Ok(());
+    };
+    let Some(encaps) = find_method_by_role(scheme, "encapsulate") else {
+        return Ok(());
+    };
+    let Some(decaps) = find_method_by_role(scheme, "decapsulate") else {
+        return Ok(());
+    };
+    let (Some(pk_name), Some(sk_name)) = (roles.pk.as_deref(), roles.sk.as_deref()) else {
+        return Ok(());
+    };
+
+    const TRIALS: usize = 5;
+    let mut wrong_sk_checked = 0usize;
+    let mut wrong_sk_matched = 0usize;
+    let mut last_sk_seed = base_seed;
+    let mut last_sk_trace = Vec::new();
+
+    let mut tamper_ct_checked = 0usize;
+    let mut tamper_ct_matched = 0usize;
+    let mut last_ct_seed = base_seed;
+    let mut last_ct_trace = Vec::new();
+
+    for t in 0..TRIALS {
+        let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        session.reset_for_trial(trial_seed);
+
+        let mut bindings = BTreeMap::new();
+        let mut trace = Vec::new();
+        let mut kg_bindings = BTreeMap::new();
+        if sample_missing_params(kg, &mut kg_bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Ok(kg_val) = call_scheme_method(session, scheme, kg, &kg_bindings) else {
+            continue;
+        };
+        let Ok((pk1, sk1)) = destructure_pair(kg_val, "keygen()") else {
+            continue;
+        };
+        bindings.insert(pk_name.to_string(), pk1.clone());
+        bindings.insert(sk_name.to_string(), sk1.clone());
+        trace.push((pk_name.to_string(), pk1.clone()));
+        trace.push((sk_name.to_string(), sk1.clone()));
+
+        if sample_missing_params(encaps, &mut bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Ok(enc_val) = call_scheme_method(session, scheme, encaps, &bindings) else {
+            continue;
+        };
+        let Ok((ct1, ss1)) = destructure_pair(enc_val, "encapsulate(pk)") else {
+            continue;
+        };
+
+        // (a) Wrong secret key sk2 != sk1.
+        if let Some((_pk2, sk2)) = generate_distinct_keypair(session, scheme, kg, &pk1, &sk1, false)
+        {
+            wrong_sk_checked += 1;
+            let mut db = bindings.clone();
+            db.insert(sk_name.to_string(), sk2.clone());
+            if bind_output_into_params(&ct1, &roles.ct, &mut db).is_ok() {
+                if let Ok(ss2) = call_scheme_method(session, scheme, decaps, &db) {
+                    if stdlib::values_strict_equal(&ss2, &ss1) {
+                        wrong_sk_matched += 1;
+                        last_sk_seed = trial_seed;
+                        last_sk_trace = trace.clone();
+                        last_sk_trace.push(("sk2".to_string(), sk2));
+                        last_sk_trace.push(("ct".to_string(), ct1.clone()));
+                        last_sk_trace.push(("ss".to_string(), ss1.clone()));
+                        last_sk_trace.push(("ss2".to_string(), ss2));
+                    }
+                }
+            }
+        }
+
+        // (b) Tampered ciphertext ct2 != ct1.
+        if let Some(ct2) = tamper_value(&ct1) {
+            tamper_ct_checked += 1;
+            let mut db = bindings.clone();
+            if bind_output_into_params(&ct2, &roles.ct, &mut db).is_ok() {
+                if let Ok(ss2) = call_scheme_method(session, scheme, decaps, &db) {
+                    if stdlib::values_strict_equal(&ss2, &ss1) {
+                        tamper_ct_matched += 1;
+                        last_ct_seed = trial_seed;
+                        last_ct_trace = trace.clone();
+                        last_ct_trace.push(("ct_orig".to_string(), ct1));
+                        last_ct_trace.push(("ct_tampered".to_string(), ct2));
+                        last_ct_trace.push(("ss".to_string(), ss1));
+                        last_ct_trace.push(("ss2".to_string(), ss2));
+                    }
+                }
+            }
+        }
+    }
+
+    if wrong_sk_checked >= 3 && wrong_sk_matched == wrong_sk_checked {
+        return Err((
+            last_sk_seed,
+            format!(
+                "KEM decapsulate appears key-independent: wrong secret key sk2 != sk1 recovered identical shared secret in all {wrong_sk_matched}/{wrong_sk_checked} trials"
+            ),
+            last_sk_trace,
+        ));
+    }
+    if tamper_ct_checked >= 3 && tamper_ct_matched == tamper_ct_checked {
+        return Err((
+            last_ct_seed,
+            format!(
+                "KEM decapsulate ignores ciphertext: tampered ct2 != ct recovered identical shared secret in all {tamper_ct_matched}/{tamper_ct_checked} trials"
+            ),
+            last_ct_trace,
+        ));
+    }
+    Ok(())
+}
+
+fn probe_hash_negative(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    base_seed: u64,
+) -> Result<(), (u64, String, Vec<(String, Value)>)> {
+    let Some(hash_fn) = find_method_by_role(scheme, "hash") else {
+        return Ok(());
+    };
+    let req_params: Vec<&proofoven_ir::schemes::MethodParamInfo> = hash_fn
+        .params
+        .iter()
+        .filter(|p| !p.has_default)
+        .collect();
+    if req_params.is_empty() {
+        return Ok(());
+    }
+
+    session.reset_for_trial(base_seed);
+    let mut distinct_inputs: Vec<Vec<Value>> = Vec::new();
+    let mut digests: Vec<Value> = Vec::new();
+
+    for attempt in 0..24 {
+        if distinct_inputs.len() >= 4 {
+            break;
+        }
+        let mut bindings = BTreeMap::new();
+        let mut dummy_trace = Vec::new();
+        if sample_missing_params(hash_fn, &mut bindings, &mut dummy_trace, session).is_err() {
+            break;
+        }
+        // On later attempts, deterministically tamper the first parameter from previous input
+        // so small domains (e.g. Int / Byte / Z_n) still yield distinct inputs cleanly.
+        if attempt > 0 {
+            if let Some(prev) = distinct_inputs.last() {
+                if let Some(first_p) = req_params.first() {
+                    if let Some(cur_v) = bindings.get(&first_p.name) {
+                        if stdlib::values_strict_equal(cur_v, &prev[0]) {
+                            if let Some(mutated) = tamper_value(&prev[0]) {
+                                bindings.insert(first_p.name.clone(), mutated);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let Ok(args) = build_method_args(hash_fn, &bindings) else {
+            continue;
+        };
+        let is_dup = distinct_inputs.iter().any(|prev| {
+            prev.len() == args.len()
+                && prev
+                    .iter()
+                    .zip(args.iter())
+                    .all(|(a, b)| stdlib::values_strict_equal(a, b))
+        });
+        if is_dup {
+            continue;
+        }
+        let Ok(digest) = call_scheme_method(session, scheme, hash_fn, &bindings) else {
+            continue;
+        };
+        distinct_inputs.push(args);
+        digests.push(digest);
+    }
+
+    if digests.len() >= 3 && digests.iter().skip(1).all(|d| stdlib::values_strict_equal(d, &digests[0])) {
+        let mut tv = Vec::new();
+        for (idx, (inp, dig)) in distinct_inputs.iter().zip(digests.iter()).enumerate() {
+            if let Some(first_arg) = inp.first() {
+                tv.push((format!("m{}", idx + 1), first_arg.clone()));
+            }
+            tv.push((format!("h{}", idx + 1), dig.clone()));
+        }
+        return Err((
+            base_seed,
+            format!(
+                "Hash appears constant / trivially colliding: produced identical digest {} on {} distinct inputs",
+                digests[0].to_display_string(),
+                digests.len()
+            ),
+            tv,
+        ));
+    }
+    Ok(())
+}
+
+fn probe_commitment_negative(
+    session: &mut EvalSession,
+    scheme: &SchemeInfo,
+    roles: &InferredRoles,
+    base_seed: u64,
+) -> Result<(), (u64, String, Vec<(String, Value)>)> {
+    let Some(commit) = find_method_by_role(scheme, "commit") else {
+        return Ok(());
+    };
+    let Some(opener) = find_method_by_role(scheme, "open")
+        .or_else(|| find_method_by_role(scheme, "verify"))
+    else {
+        return Ok(());
+    };
+    let Some(msg_name) = roles.msg.as_deref() else {
+        return Ok(());
+    };
+    // Only run binding negative check if the message param is also accepted by open/verify.
+    if !opener.params.iter().any(|p| p.name == msg_name) {
+        return Ok(());
+    }
+    let msg_param = commit.params.iter().find(|p| p.name == msg_name);
+    let setup = find_method_by_role(scheme, "setup")
+        .or_else(|| find_method_by_role(scheme, "keygen"))
+        .filter(|m| {
+            !m.is_alias && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
+        });
+
+    const TRIALS: usize = 5;
+    let mut checked = 0usize;
+    let mut false_accepts = 0usize;
+    let mut first_fail: Option<(u64, Vec<(String, Value)>)> = None;
+
+    for t in 0..TRIALS {
+        let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        session.reset_for_trial(trial_seed);
+
+        let mut bindings = BTreeMap::new();
+        let mut trace = Vec::new();
+        if let (Some(setup_m), Some(k_name)) = (setup, roles.key.as_deref()) {
+            let mut sb = BTreeMap::new();
+            if sample_missing_params(setup_m, &mut sb, &mut trace, session).is_err() {
+                continue;
+            }
+            let Ok(pp) = call_scheme_method(session, scheme, setup_m, &sb) else {
+                continue;
+            };
+            bindings.insert(k_name.to_string(), pp.clone());
+            trace.push((k_name.to_string(), pp));
+        }
+        if sample_missing_params(commit, &mut bindings, &mut trace, session).is_err() {
+            continue;
+        }
+        let Some(m1) = bindings.get(msg_name).cloned() else {
+            continue;
+        };
+        let Ok(comm) = call_scheme_method(session, scheme, commit, &bindings) else {
+            continue;
+        };
+        let m2_opt = msg_param
+            .and_then(|p| sample_distinct_value(&p.canon_ty, &m1, session))
+            .or_else(|| tamper_value(&m1));
+        let Some(m2) = m2_opt else {
+            continue;
+        };
+        let mut ob = bindings.clone();
+        ob.insert(msg_name.to_string(), m2.clone());
+        if bind_output_into_params(&comm, &roles.ct, &mut ob).is_err() {
+            continue;
+        }
+        checked += 1;
+        if let Ok(ok) = call_scheme_method(session, scheme, opener, &ob) {
+            if stdlib::values_strict_equal(&ok, &Value::Bool(true)) {
+                false_accepts += 1;
+                if first_fail.is_none() {
+                    let mut tv = trace.clone();
+                    tv.push(("m_tampered".to_string(), m2));
+                    tv.push(("comm".to_string(), comm));
+                    first_fail = Some((trial_seed, tv));
+                }
+            }
+        }
+    }
+
+    if checked >= 3 && false_accepts == checked {
+        let (s, tv) = first_fail.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "Commitment binding probe failed: open/verify accepted tampered message m2 != m in all {false_accepts}/{checked} trials"
+            ),
+            tv,
+        ));
+    }
+    Ok(())
 }
 
 pub fn execute_benches(ast: &SourceFile, opts: EvalOptions) -> Result<Vec<BenchOutcome>, String> {
