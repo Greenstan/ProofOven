@@ -1,135 +1,283 @@
+use num_bigint::{BigInt, BigUint};
+use num_integer::Integer;
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use proofoven_ir::{BurnCause, OvenVerdict, TypedIr};
 use proofoven_syntax::*;
+use std::collections::BTreeMap;
 
 use crate::proto_falsify::format_expr_compact;
 use crate::witness::{make_witness_diagnostic, AccessModel, AttackGoal, AttackWitness};
 
-/// Exact unsigned rational `num / den` (`den > 0`) in lowest terms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Rat {
-    num: u128,
-    den: u128,
+/// Exact signed rational `num / den` (`den > 0`) in lowest terms, arbitrary precision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BigRat {
+    num: BigInt,
+    den: BigUint,
 }
 
-impl Rat {
-    fn new(num: u128, den: u128) -> Option<Self> {
-        if den == 0 {
+impl BigRat {
+    fn new(num: BigInt, den: BigUint) -> Option<Self> {
+        if den.is_zero() {
             return None;
         }
-        if num == 0 {
-            return Some(Self { num: 0, den: 1 });
+        if num.is_zero() {
+            return Some(Self::zero());
         }
-        let g = gcd_u128(num, den);
-        Some(Self {
-            num: num / g,
-            den: den / g,
-        })
+        let g = num.magnitude().gcd(&den);
+        if g.is_one() {
+            Some(Self { num, den })
+        } else {
+            let g_int = BigInt::from(g.clone());
+            Some(Self {
+                num: num / g_int,
+                den: den / g,
+            })
+        }
     }
 
     fn zero() -> Self {
-        Self { num: 0, den: 1 }
-    }
-
-    fn add(self, other: Self) -> Option<Self> {
-        let g = gcd_u128(self.den, other.den);
-        let d1 = self.den / g;
-        let d2 = other.den / g;
-        let t1 = self.num.checked_mul(d2)?;
-        let t2 = other.num.checked_mul(d1)?;
-        let num = t1.checked_add(t2)?;
-        let den = self.den.checked_mul(d2)?;
-        Self::new(num, den)
-    }
-
-    fn abs_diff(self, other: Self) -> Option<Self> {
-        let g = gcd_u128(self.den, other.den);
-        let d1 = self.den / g;
-        let d2 = other.den / g;
-        let t1 = self.num.checked_mul(d2)?;
-        let t2 = other.num.checked_mul(d1)?;
-        let num = t1.abs_diff(t2);
-        let den = self.den.checked_mul(d2)?;
-        Self::new(num, den)
-    }
-
-    fn div_two(self) -> Self {
-        if self.num == 0 {
-            Self::zero()
-        } else if self.num % 2 == 0 {
-            Self {
-                num: self.num / 2,
-                den: self.den,
-            }
-        } else {
-            Self {
-                num: self.num,
-                den: self.den.saturating_mul(2),
-            }
+        Self {
+            num: BigInt::zero(),
+            den: BigUint::one(),
         }
     }
 
-    /// Exact comparison `self > other` with 256-bit widening multiply (zero float rounding).
-    fn gt(self, other: Self) -> bool {
-        let lhs = mul_u128_wide(self.num, other.den);
-        let rhs = mul_u128_wide(other.num, self.den);
+    fn one() -> Self {
+        Self {
+            num: BigInt::one(),
+            den: BigUint::one(),
+        }
+    }
+
+    fn from_u64_pair(num: u64, den: u64) -> Option<Self> {
+        Self::new(BigInt::from(num), BigUint::from(den))
+    }
+
+    fn from_bigint(num: BigInt) -> Self {
+        Self {
+            num,
+            den: BigUint::one(),
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.num.is_zero()
+    }
+
+    fn is_pos(&self) -> bool {
+        self.num.is_positive()
+    }
+
+    fn neg(&self) -> Self {
+        Self {
+            num: -self.num.clone(),
+            den: self.den.clone(),
+        }
+    }
+
+    fn add(&self, other: &Self) -> Self {
+        if self.is_zero() {
+            return other.clone();
+        }
+        if other.is_zero() {
+            return self.clone();
+        }
+        let g = self.den.gcd(&other.den);
+        let d1 = &self.den / &g;
+        let d2 = &other.den / &g;
+        let num = &self.num * BigInt::from(d2.clone()) + &other.num * BigInt::from(d1);
+        let den = &self.den * d2;
+        Self::new(num, den).unwrap_or_else(Self::zero)
+    }
+
+    fn sub(&self, other: &Self) -> Self {
+        self.add(&other.neg())
+    }
+
+    fn mul(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
+            return Self::zero();
+        }
+        let num = &self.num * &other.num;
+        let den = &self.den * &other.den;
+        Self::new(num, den).unwrap_or_else(Self::zero)
+    }
+
+    fn div(&self, other: &Self) -> Option<Self> {
+        if other.is_zero() {
+            return None;
+        }
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        let mut num = &self.num * BigInt::from(other.den.clone());
+        let den = &self.den * other.num.magnitude();
+        if other.num.is_negative() {
+            num = -num;
+        }
+        Self::new(num, den)
+    }
+
+    fn abs_diff(&self, other: &Self) -> Self {
+        let d = self.sub(other);
+        Self {
+            num: d.num.abs(),
+            den: d.den,
+        }
+    }
+
+    fn div_two(&self) -> Self {
+        if self.is_zero() {
+            Self::zero()
+        } else {
+            Self::new(self.num.clone(), &self.den * 2u32).unwrap_or_else(Self::zero)
+        }
+    }
+
+    fn gt(&self, other: &Self) -> bool {
+        let lhs = &self.num * BigInt::from(other.den.clone());
+        let rhs = &other.num * BigInt::from(self.den.clone());
         lhs > rhs
     }
 
-    fn as_f64(self) -> f64 {
-        self.num as f64 / self.den as f64
+    fn pow_u32(&self, exp: u32) -> Option<Self> {
+        const MAX_POW_BITS: u64 = 4096;
+        if exp == 0 {
+            return Some(Self::one());
+        }
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        let num_bits = self.num.bits().saturating_mul(exp as u64);
+        let den_bits = self.den.bits().saturating_mul(exp as u64);
+        if num_bits > MAX_POW_BITS || den_bits > MAX_POW_BITS {
+            return None;
+        }
+        Self::new(self.num.pow(exp), self.den.pow(exp))
     }
 
-    fn fmt_exact(self) -> String {
-        if self.den == 1 {
+    fn as_f64(&self) -> f64 {
+        if self.is_zero() {
+            return 0.0;
+        }
+        // Shift numerator/denominator safely when magnitudes exceed f64::MAX (~2^1024).
+        let nb = self.num.bits();
+        let db = self.den.bits();
+        if nb < 1000 && db < 1000 {
+            if let (Some(n), Some(d)) = (self.num.to_f64(), self.den.to_f64()) {
+                return n / d;
+            }
+        }
+        let diff = nb as i64 - db as i64;
+        if diff > 1020 {
+            return if self.num.is_negative() {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+        }
+        if diff < -1070 {
+            return 0.0;
+        }
+        let shift_n = nb.saturating_sub(64);
+        let shift_d = db.saturating_sub(64);
+        let n_hi = (self.num.magnitude() >> shift_n).to_f64().unwrap_or(0.0);
+        let d_hi = (&self.den >> shift_d).to_f64().unwrap_or(1.0);
+        let mag = (n_hi / d_hi) * 2f64.powi((shift_n as i32) - (shift_d as i32));
+        if self.num.is_negative() { -mag } else { mag }
+    }
+
+    fn fmt_exact(&self) -> String {
+        if self.den.is_one() {
             format!("{}", self.num)
         } else {
             format!("{}/{}", self.num, self.den)
         }
     }
-}
 
-fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
+    fn is_quarter(&self) -> bool {
+        self.num == BigInt::from(1u32) && self.den == BigUint::from(4u32)
     }
-    a
 }
 
-/// Exact 128x128 -> 256-bit unsigned product `(hi, lo)` so fraction comparisons never overflow.
-fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
-    let a_lo = a as u64 as u128;
-    let a_hi = a >> 64;
-    let b_lo = b as u64 as u128;
-    let b_hi = b >> 64;
+/// Parse a finite `f64` from its exact shortest decimal representation (zero `1e-6` rounding).
+fn parse_decimal_rat(f: f64) -> Option<BigRat> {
+    if !f.is_finite() {
+        return None;
+    }
+    if f == 0.0 {
+        return Some(BigRat::zero());
+    }
+    let s = format!("{f}");
+    let (neg, rest) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s.as_str()),
+    };
+    let (mantissa, exp10) = match rest.find(['e', 'E']) {
+        Some(i) => (
+            &rest[..i],
+            rest[i + 1..].parse::<i32>().ok()?,
+        ),
+        None => (rest, 0i32),
+    };
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (mantissa, ""),
+    };
+    let digits = format!("{int_part}{frac_part}");
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let scale = exp10.checked_sub(i32::try_from(frac_part.len()).ok()?)?;
+    if scale.abs() > 4096 {
+        return None;
+    }
+    let mut num = BigInt::parse_bytes(digits.as_bytes(), 10)?;
+    if neg {
+        num = -num;
+    }
+    let ten = BigUint::from(10u32);
+    if scale >= 0 {
+        let factor = ten.pow(scale as u32);
+        BigRat::new(num * BigInt::from(factor), BigUint::one())
+    } else {
+        let den = ten.pow((-scale) as u32);
+        BigRat::new(num, den)
+    }
+}
 
-    let p0 = a_lo * b_lo;
-    let p1 = a_lo * b_hi;
-    let p2 = a_hi * b_lo;
-    let p3 = a_hi * b_hi;
-
-    let mid = (p0 >> 64) + (p1 as u64 as u128) + (p2 as u64 as u128);
-    let lo = (p0 as u64 as u128) | (mid << 64);
-    let hi = p3 + (p1 >> 64) + (p2 >> 64) + (mid >> 64);
-    (hi, lo)
+fn parse_bigint_literal(raw: &str) -> Option<BigInt> {
+    let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
+    let (neg, rest) = match cleaned.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, cleaned.as_str()),
+    };
+    let val = if let Some(h) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        BigInt::parse_bytes(h.as_bytes(), 16)?
+    } else if let Some(b) = rest.strip_prefix("0b").or_else(|| rest.strip_prefix("0B")) {
+        BigInt::parse_bytes(b.as_bytes(), 2)?
+    } else {
+        BigInt::parse_bytes(rest.as_bytes(), 10)?
+    };
+    Some(if neg { -val } else { val })
 }
 
 /// Compute exact Total Variation Distance $\mathrm{TVD}(P, Q) = \frac{1}{2} \sum_i |p_i - q_i|$
-/// using exact `u128` rational arithmetic with zero floating-point rounding error.
+/// using exact arbitrary-precision rational arithmetic with zero floating-point rounding error.
 pub fn exact_tvd(dist_real: &[(u64, u64)], dist_ideal: &[(u64, u64)]) -> Option<(u128, u128)> {
     let len = dist_real.len().max(dist_ideal.len());
-    let mut sum = Rat::zero();
+    let mut sum = BigRat::zero();
     for i in 0..len {
         let (pn, pd) = dist_real.get(i).copied().unwrap_or((0, 1));
         let (qn, qd) = dist_ideal.get(i).copied().unwrap_or((0, 1));
-        let p = Rat::new(pn as u128, pd as u128)?;
-        let q = Rat::new(qn as u128, qd as u128)?;
-        let diff = p.abs_diff(q)?;
-        sum = sum.add(diff)?;
+        let p = BigRat::from_u64_pair(pn, pd)?;
+        let q = BigRat::from_u64_pair(qn, qd)?;
+        sum = sum.add(&p.abs_diff(&q));
     }
     let tvd = sum.div_two();
-    Some((tvd.num, tvd.den))
+    let num = tvd.num.to_u128()?;
+    let den = tvd.den.to_u128()?;
+    Some((num, den))
 }
 
 /// Evaluate a finite-domain reduction bound claim against exact real and ideal distributions.
@@ -143,52 +291,73 @@ pub fn falsify_finite_bound(
     dist_real: &[(u64, u64)],
     dist_ideal: &[(u64, u64)],
 ) -> Option<AttackWitness> {
-    falsify_finite_bound_named(
+    let claimed = BigRat::from_u64_pair(claimed_num, claimed_den)?;
+    let len = dist_real.len().max(dist_ideal.len());
+    let mut real_rats = Vec::with_capacity(len);
+    let mut ideal_rats = Vec::with_capacity(len);
+    for i in 0..len {
+        let (pn, pd) = dist_real.get(i).copied().unwrap_or((0, 1));
+        let (qn, qd) = dist_ideal.get(i).copied().unwrap_or((0, 1));
+        real_rats.push((format!("{i}"), BigRat::from_u64_pair(pn, pd)?));
+        ideal_rats.push((format!("{i}"), BigRat::from_u64_pair(qn, qd)?));
+    }
+    falsify_finite_dist_named(
         "RED-FINITE-TVD",
         "finite_domain_reduction",
         Span::default(),
-        claimed_num,
-        claimed_den,
-        dist_real,
-        dist_ideal,
+        &claimed,
+        &real_rats,
+        &ideal_rats,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn falsify_finite_bound_named(
+fn falsify_finite_dist_named(
     attack_id: &str,
     target_name: &str,
     span: Span,
-    claimed_num: u64,
-    claimed_den: u64,
-    dist_real: &[(u64, u64)],
-    dist_ideal: &[(u64, u64)],
+    claimed: &BigRat,
+    dist_real: &[(String, BigRat)],
+    dist_ideal: &[(String, BigRat)],
 ) -> Option<AttackWitness> {
-    let claimed = Rat::new(claimed_num as u128, claimed_den as u128)?;
-    let (tvd_num, tvd_den) = exact_tvd(dist_real, dist_ideal)?;
-    let tvd = Rat::new(tvd_num, tvd_den)?;
+    let mut map_r: BTreeMap<&str, BigRat> = BTreeMap::new();
+    let mut map_i: BTreeMap<&str, BigRat> = BTreeMap::new();
+    for (k, v) in dist_real {
+        let entry = map_r.entry(k.as_str()).or_insert_with(BigRat::zero);
+        *entry = entry.add(v);
+    }
+    for (k, v) in dist_ideal {
+        let entry = map_i.entry(k.as_str()).or_insert_with(BigRat::zero);
+        *entry = entry.add(v);
+    }
+    let mut keys: Vec<&str> = map_r.keys().chain(map_i.keys()).copied().collect();
+    keys.sort_unstable();
+    keys.dedup();
 
+    let mut sum = BigRat::zero();
+    for k in &keys {
+        let p = map_r.get(k).cloned().unwrap_or_else(BigRat::zero);
+        let q = map_i.get(k).cloned().unwrap_or_else(BigRat::zero);
+        sum = sum.add(&p.abs_diff(&q));
+    }
+    let tvd = sum.div_two();
     if !tvd.gt(claimed) {
         return None;
     }
 
-    // Independent re-execution: evaluate optimal distinguisher event T = { i : p_i > q_i }.
-    let len = dist_real.len().max(dist_ideal.len());
-    let mut pr_real_t = Rat::zero();
-    let mut pr_ideal_t = Rat::zero();
+    // Independent re-execution: evaluate optimal distinguisher event T = { y : p(y) > q(y) }.
+    let mut pr_real_t = BigRat::zero();
+    let mut pr_ideal_t = BigRat::zero();
     let mut accept_set = Vec::new();
-    for i in 0..len {
-        let (pn, pd) = dist_real.get(i).copied().unwrap_or((0, 1));
-        let (qn, qd) = dist_ideal.get(i).copied().unwrap_or((0, 1));
-        let p = Rat::new(pn as u128, pd as u128)?;
-        let q = Rat::new(qn as u128, qd as u128)?;
-        if p.gt(q) {
-            accept_set.push(i);
-            pr_real_t = pr_real_t.add(p)?;
-            pr_ideal_t = pr_ideal_t.add(q)?;
+    for k in &keys {
+        let p = map_r.get(k).cloned().unwrap_or_else(BigRat::zero);
+        let q = map_i.get(k).cloned().unwrap_or_else(BigRat::zero);
+        if p.gt(&q) {
+            accept_set.push((*k).to_string());
+            pr_real_t = pr_real_t.add(&p);
+            pr_ideal_t = pr_ideal_t.add(&q);
         }
     }
-    let adv_check = pr_real_t.abs_diff(pr_ideal_t)?;
+    let adv_check = pr_real_t.abs_diff(&pr_ideal_t);
     if adv_check != tvd {
         return None;
     }
@@ -226,11 +395,15 @@ fn falsify_finite_bound_named(
         trace_steps: vec![
             format!(
                 "Evaluate exact rational TVD over {} finite-domain outcomes: {} ({:.6})",
-                len,
+                keys.len(),
                 tvd.fmt_exact(),
                 tvd.as_f64()
             ),
-            format!("Optimal distinguisher event T = {accept_set:?}: Pr[T|Real] = {}, Pr[T|Ideal] = {}", pr_real_t.fmt_exact(), pr_ideal_t.fmt_exact()),
+            format!(
+                "Optimal distinguisher event T = {accept_set:?}: Pr[T|Real] = {}, Pr[T|Ideal] = {}",
+                pr_real_t.fmt_exact(),
+                pr_ideal_t.fmt_exact()
+            ),
             format!(
                 "Exact check {} > {} -> COUNTEREXAMPLE VERIFIED!",
                 tvd.fmt_exact(),
@@ -249,16 +422,619 @@ fn falsify_finite_bound_named(
     })
 }
 
+/// Canonical symbolic multivariate polynomial `sum_i coeff_i * prod_j atom_j^{e_ij}`.
+type FactorKey = BTreeMap<String, u32>;
+type SymExpr = BTreeMap<FactorKey, BigRat>;
+
+const MAX_SYM_TERMS: usize = 256;
+
+fn sym_zero() -> SymExpr {
+    BTreeMap::new()
+}
+
+fn sym_const(c: BigRat) -> SymExpr {
+    let mut m = BTreeMap::new();
+    if !c.is_zero() {
+        m.insert(BTreeMap::new(), c);
+    }
+    m
+}
+
+fn sym_atom(name: String) -> SymExpr {
+    let mut fk = BTreeMap::new();
+    fk.insert(name, 1);
+    let mut m = BTreeMap::new();
+    m.insert(fk, BigRat::one());
+    m
+}
+
+fn sym_add(lhs: &SymExpr, rhs: &SymExpr) -> Option<SymExpr> {
+    let mut out = lhs.clone();
+    for (k, v) in rhs {
+        let updated = out
+            .get(k)
+            .map(|existing| existing.add(v))
+            .unwrap_or_else(|| v.clone());
+        if updated.is_zero() {
+            out.remove(k);
+        } else {
+            out.insert(k.clone(), updated);
+        }
+        if out.len() > MAX_SYM_TERMS {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn sym_neg(e: &SymExpr) -> SymExpr {
+    e.iter().map(|(k, v)| (k.clone(), v.neg())).collect()
+}
+
+fn sym_mul(lhs: &SymExpr, rhs: &SymExpr) -> Option<SymExpr> {
+    if lhs.is_empty() || rhs.is_empty() {
+        return Some(sym_zero());
+    }
+    if lhs.len().checked_mul(rhs.len())? > MAX_SYM_TERMS * 4 {
+        return None;
+    }
+    let mut out = sym_zero();
+    for (kl, vl) in lhs {
+        for (kr, vr) in rhs {
+            let mut k = kl.clone();
+            for (atom, exp) in kr {
+                *k.entry(atom.clone()).or_insert(0) += exp;
+            }
+            let prod = vl.mul(vr);
+            if !prod.is_zero() {
+                let updated = out
+                    .get(&k)
+                    .map(|existing| existing.add(&prod))
+                    .unwrap_or(prod);
+                if updated.is_zero() {
+                    out.remove(&k);
+                } else {
+                    out.insert(k, updated);
+                }
+            }
+            if out.len() > MAX_SYM_TERMS {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn sym_as_const(e: &SymExpr) -> Option<BigRat> {
+    if e.is_empty() {
+        return Some(BigRat::zero());
+    }
+    if e.len() == 1 {
+        return e.get(&BTreeMap::new()).cloned();
+    }
+    None
+}
+
+fn eval_sym(expr: &Expr) -> Option<SymExpr> {
+    match expr {
+        Expr::Int(n) => Some(sym_const(BigRat::from_bigint(BigInt::from(*n)))),
+        Expr::BigInt(raw) => Some(sym_const(BigRat::from_bigint(parse_bigint_literal(raw)?))),
+        Expr::Float(f) => Some(sym_const(parse_decimal_rat(*f)?)),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => Some(sym_neg(&eval_sym(&inner.node)?)),
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => sym_add(&eval_sym(&lhs.node)?, &eval_sym(&rhs.node)?),
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_sym(&lhs.node)?;
+            let r = eval_sym(&rhs.node)?;
+            sym_add(&l, &sym_neg(&r))
+        }
+        Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_sym(&lhs.node)?;
+            let r = eval_sym(&rhs.node)?;
+            sym_mul(&l, &r)
+        }
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_sym(&lhs.node)?;
+            let r = eval_sym(&rhs.node)?;
+            if r.is_empty() {
+                return None;
+            }
+            if l.is_empty() {
+                return Some(sym_zero());
+            }
+            if let Some(rc) = sym_as_const(&r) {
+                let inv = BigRat::one().div(&rc)?;
+                return sym_mul(&l, &sym_const(inv));
+            }
+            if l == r {
+                return Some(sym_const(BigRat::one()));
+            }
+            // Keep opaque normalized rational atom so `expr - expr` still cancels to 0.
+            let norm_key = format!(
+                "({})/({})",
+                format_sym_compact(&l),
+                format_sym_compact(&r)
+            );
+            Some(sym_atom(norm_key))
+        }
+        Expr::Binary {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_sym(&lhs.node)?;
+            let r = eval_sym(&rhs.node)?;
+            if let Some(rc) = sym_as_const(&r) {
+                if rc.den.is_one() && !rc.num.is_negative() {
+                    if let Some(exp) = rc.num.to_u32() {
+                        if let Some(lc) = sym_as_const(&l) {
+                            return Some(sym_const(lc.pow_u32(exp)?));
+                        }
+                        if exp == 0 {
+                            return Some(sym_const(BigRat::one()));
+                        }
+                        if exp <= 8 && l.len() <= 8 {
+                            let mut acc = sym_const(BigRat::one());
+                            for _ in 0..exp {
+                                acc = sym_mul(&acc, &l)?;
+                            }
+                            return Some(acc);
+                        }
+                    }
+                }
+            }
+            Some(sym_atom(format!(
+                "({})^({})",
+                format_sym_compact(&l),
+                format_sym_compact(&r)
+            )))
+        }
+        Expr::Ident(s) => Some(sym_atom(s.clone())),
+        other => Some(sym_atom(format_expr_compact(other))),
+    }
+}
+
+fn format_sym_compact(e: &SymExpr) -> String {
+    let mut parts = Vec::with_capacity(e.len());
+    for (fk, coeff) in e {
+        if fk.is_empty() {
+            parts.push(coeff.fmt_exact());
+        } else {
+            let factors: Vec<String> = fk
+                .iter()
+                .map(|(a, exp)| {
+                    if *exp == 1 {
+                        a.clone()
+                    } else {
+                        format!("{a}^{exp}")
+                    }
+                })
+                .collect();
+            let fstr = factors.join("*");
+            if *coeff == BigRat::one() {
+                parts.push(fstr);
+            } else {
+                parts.push(format!("({})*{fstr}", coeff.fmt_exact()));
+            }
+        }
+    }
+    parts.join("+")
+}
+
+fn eval_exact_rat(expr: &Expr) -> Option<BigRat> {
+    eval_sym(expr).and_then(|s| sym_as_const(&s))
+}
+
+fn is_identically_zero(expr: &Expr) -> bool {
+    eval_sym(expr).is_some_and(|s| s.is_empty())
+}
+
+// ---------------------------------------------------------------------------
+// Finite-Domain Exact Game Distribution Evaluator (`AUD-CA-1`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum GameVal {
+    Bool(bool),
+    Int(BigInt),
+    Str(String),
+    Tuple(Vec<GameVal>),
+    List(Vec<GameVal>),
+    Unit,
+}
+
+impl GameVal {
+    fn label(&self) -> String {
+        match self {
+            GameVal::Bool(b) => b.to_string(),
+            GameVal::Int(n) => n.to_string(),
+            GameVal::Str(s) => format!("\"{s}\""),
+            GameVal::Tuple(xs) => {
+                let inner: Vec<String> = xs.iter().map(GameVal::label).collect();
+                format!("({})", inner.join(", "))
+            }
+            GameVal::List(xs) => {
+                let inner: Vec<String> = xs.iter().map(GameVal::label).collect();
+                format!("[{}]", inner.join(", "))
+            }
+            GameVal::Unit => "()".to_string(),
+        }
+    }
+}
+
+struct FiniteGameDef<'a> {
+    params: &'a [Param],
+    has_base_or_patches: bool,
+    body: &'a [Spanned<Stmt>],
+}
+
+const MAX_GAME_OUTCOMES: usize = 1024;
+const MAX_SINGLE_SAMPLE: usize = 64;
+const MAX_GAME_STEPS: usize = 10_000;
+
+fn collect_games<'a>(
+    decls: &'a [Spanned<TopDecl>],
+    prefix: &[String],
+    out: &mut BTreeMap<String, FiniteGameDef<'a>>,
+) {
+    for d in decls {
+        match &d.node {
+            TopDecl::Module { name, body, .. }
+            | TopDecl::Algebra { name, body, .. }
+            | TopDecl::Scheme { name, body, .. } => {
+                let mut next = prefix.to_vec();
+                next.push(name.clone());
+                collect_games(body, &next, out);
+            }
+            TopDecl::Impl { body, .. } => {
+                collect_games(body, prefix, out);
+            }
+            TopDecl::Game {
+                name,
+                params,
+                base,
+                patches,
+                body,
+                ..
+            } => {
+                let qual = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", prefix.join("."))
+                };
+                out.insert(
+                    qual,
+                    FiniteGameDef {
+                        params,
+                        has_base_or_patches: base.is_some() || !patches.is_empty(),
+                        body,
+                    },
+                );
+            }
+            TopDecl::Assumption { games, .. } => collect_games(games, prefix, out),
+            _ => {}
+        }
+    }
+}
+
+fn eval_game_domain(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<Vec<GameVal>> {
+    match expr {
+        Expr::Ident(s) if s == "Bool" => Some(vec![GameVal::Bool(false), GameVal::Bool(true)]),
+        Expr::Ident(s) if s == "Byte" => None, // 256 > MAX_SINGLE_SAMPLE
+        Expr::Ident(s) => {
+            if let Some(rest) = s.strip_prefix("Z_") {
+                let n = rest.parse::<usize>().ok()?;
+                if n == 0 || n > MAX_SINGLE_SAMPLE {
+                    return None;
+                }
+                return Some((0..n).map(|i| GameVal::Int(BigInt::from(i))).collect());
+            }
+            None
+        }
+        Expr::Call { callee, args, .. } if args.len() == 1 => {
+            let Expr::Ident(fn_name) = &callee.node else {
+                return None;
+            };
+            let arg = &args[0].value.node;
+            match fn_name.as_str() {
+                "Bits" => {
+                    let GameVal::Int(w_bi) = eval_game_expr(arg, env)? else {
+                        return None;
+                    };
+                    let w = w_bi.to_u32()?;
+                    if w == 0 || w > 6 {
+                        return None;
+                    }
+                    let count = 1usize << w;
+                    Some((0..count).map(|i| GameVal::Int(BigInt::from(i))).collect())
+                }
+                "Z" => {
+                    let GameVal::Int(n_bi) = eval_game_expr(arg, env)? else {
+                        return None;
+                    };
+                    let n = n_bi.to_usize()?;
+                    if n == 0 || n > MAX_SINGLE_SAMPLE {
+                        return None;
+                    }
+                    Some((0..n).map(|i| GameVal::Int(BigInt::from(i))).collect())
+                }
+                "uniform" => match arg {
+                    Expr::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
+                        let GameVal::Int(lo) = eval_game_expr(&start.node, env)? else {
+                            return None;
+                        };
+                        let GameVal::Int(hi) = eval_game_expr(&end.node, env)? else {
+                            return None;
+                        };
+                        let lo_i = lo.to_i64()?;
+                        let hi_i = hi.to_i64()?;
+                        let stop = if *inclusive { hi_i.checked_add(1)? } else { hi_i };
+                        if stop <= lo_i || (stop - lo_i) as usize > MAX_SINGLE_SAMPLE {
+                            return None;
+                        }
+                        Some((lo_i..stop).map(|i| GameVal::Int(BigInt::from(i))).collect())
+                    }
+                    Expr::Set(xs) | Expr::List(xs) => {
+                        if xs.is_empty() || xs.len() > MAX_SINGLE_SAMPLE {
+                            return None;
+                        }
+                        xs.iter().map(|e| eval_game_expr(&e.node, env)).collect()
+                    }
+                    other => eval_game_domain(other, env),
+                },
+                _ => None,
+            }
+        }
+        Expr::Set(xs) | Expr::List(xs) => {
+            if xs.is_empty() || xs.len() > MAX_SINGLE_SAMPLE {
+                return None;
+            }
+            xs.iter().map(|e| eval_game_expr(&e.node, env)).collect()
+        }
+        _ => None,
+    }
+}
+
+fn eval_game_expr(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<GameVal> {
+    match expr {
+        Expr::Bool(b) => Some(GameVal::Bool(*b)),
+        Expr::Int(n) => Some(GameVal::Int(BigInt::from(*n))),
+        Expr::BigInt(s) => Some(GameVal::Int(parse_bigint_literal(s)?)),
+        Expr::Str(s) => Some(GameVal::Str(s.clone())),
+        Expr::Ident(s) => env.get(s).cloned(),
+        Expr::InlineSample(_) => None,
+        Expr::Tuple(xs) => Some(GameVal::Tuple(
+            xs.iter().map(|x| eval_game_expr(&x.node, env)).collect::<Option<Vec<_>>>()?,
+        )),
+        Expr::List(xs) => Some(GameVal::List(
+            xs.iter().map(|x| eval_game_expr(&x.node, env)).collect::<Option<Vec<_>>>()?,
+        )),
+        Expr::Unary { op, expr: inner } => {
+            let v = eval_game_expr(&inner.node, env)?;
+            match (op, v) {
+                (UnaryOp::Neg, GameVal::Int(n)) => Some(GameVal::Int(-n)),
+                (UnaryOp::Not, GameVal::Bool(b)) => Some(GameVal::Bool(!b)),
+                _ => None,
+            }
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_game_expr(&lhs.node, env)?;
+            let r = eval_game_expr(&rhs.node, env)?;
+            match (op, l, r) {
+                (BinOp::Add, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a + b)),
+                (BinOp::Sub, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a - b)),
+                (BinOp::Mul, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a * b)),
+                (BinOp::Mod, GameVal::Int(a), GameVal::Int(b)) if !b.is_zero() => {
+                    Some(GameVal::Int(a.mod_floor(&b)))
+                }
+                (BinOp::Xor, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a ^ b)),
+                (BinOp::Xor, GameVal::Bool(a), GameVal::Bool(b)) => Some(GameVal::Bool(a ^ b)),
+                (BinOp::BitAnd, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a & b)),
+                (BinOp::BitOr, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a | b)),
+                (BinOp::Eq, a, b) => Some(GameVal::Bool(a == b)),
+                (BinOp::Ne, a, b) => Some(GameVal::Bool(a != b)),
+                (BinOp::Lt, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Bool(a < b)),
+                (BinOp::Le, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Bool(a <= b)),
+                (BinOp::Gt, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Bool(a > b)),
+                (BinOp::Ge, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Bool(a >= b)),
+                (BinOp::And, GameVal::Bool(a), GameVal::Bool(b)) => Some(GameVal::Bool(a && b)),
+                (BinOp::Or, GameVal::Bool(a), GameVal::Bool(b)) => Some(GameVal::Bool(a || b)),
+                _ => None,
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            let GameVal::Bool(c) = eval_game_expr(&cond.node, env)? else {
+                return None;
+            };
+            if c {
+                eval_game_expr(&then_expr.node, env)
+            } else {
+                eval_game_expr(&else_expr.node, env)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn bind_game_pattern(pat: &Pattern, val: GameVal, env: &mut BTreeMap<String, GameVal>) -> Option<()> {
+    match pat {
+        Pattern::Ident(s) => {
+            env.insert(s.clone(), val);
+            Some(())
+        }
+        Pattern::Wildcard => Some(()),
+        Pattern::Tuple(ps) => match val {
+            GameVal::Tuple(vs) if ps.len() == vs.len() => {
+                for (p, v) in ps.iter().zip(vs) {
+                    bind_game_pattern(p, v, env)?;
+                }
+                Some(())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn eval_game_stmts(
+    stmts: &[Spanned<Stmt>],
+    env: BTreeMap<String, GameVal>,
+    weight: BigRat,
+    steps: &mut usize,
+    branches: &mut usize,
+    out: &mut BTreeMap<GameVal, BigRat>,
+) -> Option<()> {
+    if stmts.is_empty() {
+        let entry = out.entry(GameVal::Unit).or_insert_with(BigRat::zero);
+        *entry = entry.add(&weight);
+        return Some(());
+    }
+    *steps += 1;
+    if *steps > MAX_GAME_STEPS {
+        return None;
+    }
+    let head = &stmts[0].node;
+    let tail = &stmts[1..];
+    match head {
+        Stmt::Assign { pattern, value, .. } => {
+            let v = eval_game_expr(&value.node, &env)?;
+            let mut next = env;
+            bind_game_pattern(pattern, v, &mut next)?;
+            eval_game_stmts(tail, next, weight, steps, branches, out)
+        }
+        Stmt::Sample { pattern, dist } => {
+            let dom = eval_game_domain(&dist.node, &env)?;
+            if dom.is_empty() {
+                return None;
+            }
+            let new_branches = branches.checked_mul(dom.len())?;
+            if new_branches > MAX_GAME_OUTCOMES {
+                return None;
+            }
+            *branches = new_branches;
+            let per = weight.div(&BigRat::from_bigint(BigInt::from(dom.len())))?;
+            for val in dom {
+                let mut next = env.clone();
+                bind_game_pattern(pattern, val, &mut next)?;
+                eval_game_stmts(tail, next, per.clone(), steps, branches, out)?;
+            }
+            Some(())
+        }
+        Stmt::Return(Some(e)) | Stmt::Output(e) => {
+            let v = eval_game_expr(&e.node, &env)?;
+            let entry = out.entry(v).or_insert_with(BigRat::zero);
+            *entry = entry.add(&weight);
+            Some(())
+        }
+        Stmt::Return(None) => {
+            let entry = out.entry(GameVal::Unit).or_insert_with(BigRat::zero);
+            *entry = entry.add(&weight);
+            Some(())
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let GameVal::Bool(c) = eval_game_expr(&cond.node, &env)? else {
+                return None;
+            };
+            let mut seq = Vec::new();
+            if c {
+                seq.extend_from_slice(then_branch);
+            } else if let Some(eb) = else_branch {
+                seq.extend_from_slice(eb);
+            }
+            seq.extend_from_slice(tail);
+            eval_game_stmts(&seq, env, weight, steps, branches, out)
+        }
+        _ => None,
+    }
+}
+
+fn eval_finite_game_dist(game: &FiniteGameDef<'_>) -> Option<Vec<(String, BigRat)>> {
+    if !game.params.is_empty() || game.has_base_or_patches {
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    let mut steps = 0usize;
+    let mut branches = 1usize;
+    eval_game_stmts(
+        game.body,
+        BTreeMap::new(),
+        BigRat::one(),
+        &mut steps,
+        &mut branches,
+        &mut out,
+    )?;
+    if out.is_empty() {
+        return None;
+    }
+    // Sanity check: total probability mass must equal 1.
+    let mut total = BigRat::zero();
+    for p in out.values() {
+        total = total.add(p);
+    }
+    if total != BigRat::one() {
+        return None;
+    }
+    Some(out.into_iter().map(|(k, v)| (k.label(), v)).collect())
+}
+
+// ---------------------------------------------------------------------------
+// Top-level Reduction Scanner
+// ---------------------------------------------------------------------------
+
 /// Scan all `Theorem` and `Lemma` declarations in `TypedIr` for falsifiable reduction bounds.
 pub fn falsify_reductions(ir: &TypedIr) -> Vec<AttackWitness> {
     let mut witnesses = Vec::new();
-    let decls = collect_top_decls(&ir.ast.items);
+    let mut games = BTreeMap::new();
+    collect_games(&ir.ast.items, &[], &mut games);
 
-    for decl in decls {
+    let mut decls = Vec::new();
+    collect_top_decls_scoped(&ir.ast.items, &[], &mut decls);
+
+    for (prefix, decl) in decls {
         match &decl.node {
-            TopDecl::Theorem { name, headers, proof, .. }
-            | TopDecl::Lemma { name, headers, proof, .. } => {
-                inspect_theorem(name, headers, proof, decl.span, &mut witnesses);
+            TopDecl::Theorem {
+                name,
+                headers,
+                proof,
+                ..
+            }
+            | TopDecl::Lemma {
+                name,
+                headers,
+                proof,
+                ..
+            } => {
+                inspect_theorem(name, headers, proof, decl.span, &prefix, &games, &mut witnesses);
             }
             _ => {}
         }
@@ -266,24 +1042,47 @@ pub fn falsify_reductions(ir: &TypedIr) -> Vec<AttackWitness> {
     witnesses
 }
 
-fn collect_top_decls(decls: &[Spanned<TopDecl>]) -> Vec<&Spanned<TopDecl>> {
-    let mut out = Vec::new();
+fn collect_top_decls_scoped<'a>(
+    decls: &'a [Spanned<TopDecl>],
+    prefix: &[String],
+    out: &mut Vec<(Vec<String>, &'a Spanned<TopDecl>)>,
+) {
     for d in decls {
-        out.push(d);
+        out.push((prefix.to_vec(), d));
         match &d.node {
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => {
-                out.extend(collect_top_decls(body));
+            TopDecl::Module { name, body, .. }
+            | TopDecl::Algebra { name, body, .. }
+            | TopDecl::Scheme { name, body, .. } => {
+                let mut next = prefix.to_vec();
+                next.push(name.clone());
+                collect_top_decls_scoped(body, &next, out);
+            }
+            TopDecl::Impl { body, .. } => {
+                collect_top_decls_scoped(body, prefix, out);
             }
             TopDecl::Assumption { games, .. } => {
-                out.extend(collect_top_decls(games));
+                collect_top_decls_scoped(games, prefix, out);
             }
             _ => {}
         }
     }
-    out
+}
+
+fn lookup_game<'a>(
+    games: &'a BTreeMap<String, FiniteGameDef<'a>>,
+    prefix: &[String],
+    name: &str,
+) -> Option<&'a FiniteGameDef<'a>> {
+    if let Some(g) = games.get(name) {
+        return Some(g);
+    }
+    for depth in (1..=prefix.len()).rev() {
+        let qual = format!("{}.{name}", prefix[..depth].join("."));
+        if let Some(g) = games.get(&qual) {
+            return Some(g);
+        }
+    }
+    None
 }
 
 fn inspect_theorem(
@@ -291,67 +1090,120 @@ fn inspect_theorem(
     headers: &TheoremHeaders,
     proof: &[Spanned<ProofItem>],
     span: Span,
+    prefix: &[String],
+    games: &BTreeMap<String, FiniteGameDef<'_>>,
     witnesses: &mut Vec<AttackWitness>,
 ) {
     let bound_expr = headers.bound.as_ref().map(|b| &b.node);
     let bound_rat = bound_expr.and_then(eval_exact_rat);
     let bound_is_negl = bound_expr.is_some_and(is_negl_expr);
-    let bound_is_zero = bound_rat == Some(Rat::zero());
+    let bound_is_zero = bound_rat.as_ref().is_some_and(BigRat::is_zero);
 
-    let mut hops: Vec<&HopStep> = Vec::new();
+    let mut hop_chains: Vec<Vec<&HopStep>> = Vec::new();
     let mut check_bounds: Vec<(&Expr, &Expr, Span)> = Vec::new();
-    collect_proof_details(proof, &mut hops, &mut check_bounds);
+    collect_proof_details(proof, &mut hop_chains, &mut check_bounds);
 
     // 1. Explicit CheckBound concrete rational violations (e.g., `check_bound 1/4 <= 0`).
     for (lhs, rhs, cb_span) in check_bounds {
         if let Some(lhs_r) = eval_exact_rat(lhs) {
             let rhs_opt = eval_exact_rat(rhs).or_else(|| {
-                if is_negl_expr(rhs) && lhs_r.num > 0 {
-                    Some(Rat::zero())
+                if is_negl_expr(rhs) && lhs_r.is_pos() {
+                    Some(BigRat::zero())
                 } else {
                     None
                 }
             });
             if let Some(rhs_r) = rhs_opt {
-                if lhs_r.gt(rhs_r) {
-                    if let Some(w) = witness_from_rat_violation(name, cb_span, lhs_r, rhs_r) {
-                        witnesses.push(w);
-                        return;
+                if lhs_r.gt(&rhs_r) {
+                    witnesses.push(witness_from_rat_violation(
+                        name, cb_span, &lhs_r, &rhs_r, "check_bound",
+                    ));
+                    return;
+                }
+            }
+        }
+    }
+
+    // 2. Real finite-domain game-equivalence falsification (`AUD-CA-1`).
+    if let Some(claim_expr) = headers.claim.as_ref().map(|c| &c.node) {
+        if let Expr::Binary {
+            op: BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf,
+            lhs,
+            rhs,
+        } = claim_expr
+        {
+            if let (Some(l_name), Some(r_name)) =
+                (game_endpoint_name(&lhs.node), game_endpoint_name(&rhs.node))
+            {
+                if let (Some(lg), Some(rg)) =
+                    (lookup_game(games, prefix, l_name), lookup_game(games, prefix, r_name))
+                {
+                    if let (Some(dist_l), Some(dist_r)) =
+                        (eval_finite_game_dist(lg), eval_finite_game_dist(rg))
+                    {
+                        let target_bound = bound_rat
+                            .clone()
+                            .or_else(|| if bound_is_negl { Some(BigRat::zero()) } else { None });
+                        if let Some(ref tb) = target_bound {
+                            if let Some(w) = falsify_finite_dist_named(
+                                "RED-FINITE-TVD",
+                                name,
+                                span,
+                                tb,
+                                &dist_l,
+                                &dist_r,
+                            ) {
+                                witnesses.push(w);
+                                return;
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    // 2. Header bound vs hop losses (zero or negligible bound contradicted by non-zero hop loss).
-    for hop in &hops {
-        if let Some(loss_expr) = &hop.loss {
-            let loss_rat = eval_exact_rat(&loss_expr.node);
-            if let Some(lr) = loss_rat {
-                if lr.num > 0 {
-                    if let Some(br) = bound_rat {
+    // 3. Header bound vs individual hop losses and sequential hop-chain sums.
+    for chain in &hop_chains {
+        let mut chain_sum = BigRat::zero();
+        let mut first_loss_span = span;
+        let mut saw_positive_rat = false;
+        for hop in chain {
+            let Some(loss_expr) = &hop.loss else {
+                continue;
+            };
+            if let Some(lr) = eval_exact_rat(&loss_expr.node) {
+                if lr.is_pos() {
+                    if !saw_positive_rat {
+                        first_loss_span = loss_expr.span.merge(span);
+                        saw_positive_rat = true;
+                    }
+                    chain_sum = chain_sum.add(&lr);
+                    if let Some(ref br) = bound_rat {
                         if lr.gt(br) {
-                            if let Some(w) =
-                                witness_from_rat_violation(name, loss_expr.span.merge(span), lr, br)
-                            {
-                                witnesses.push(w);
-                                return;
-                            }
-                        }
-                    } else if bound_is_negl {
-                        if let Some(w) = witness_from_rat_violation(
-                            name,
-                            loss_expr.span.merge(span),
-                            lr,
-                            Rat::zero(),
-                        ) {
-                            witnesses.push(w);
+                            witnesses.push(witness_from_rat_violation(
+                                name,
+                                loss_expr.span.merge(span),
+                                &lr,
+                                br,
+                                "hop loss",
+                            ));
                             return;
                         }
+                    } else if bound_is_negl {
+                        witnesses.push(witness_from_rat_violation(
+                            name,
+                            loss_expr.span.merge(span),
+                            &lr,
+                            &BigRat::zero(),
+                            "hop loss vs negl",
+                        ));
+                        return;
                     }
                 }
-            } else if bound_is_zero {
+            } else if bound_is_zero && !is_identically_zero(&loss_expr.node) {
                 // Non-zero symbolic loss (e.g., Adv(DDH(G))) contradicts claimed `bound: 0`.
+                // Identically-zero symbolic differences like `q_H - q_H` cancel above (`AUD-CA-65`).
                 let loss_text = format_expr_compact(&loss_expr.node);
                 if !loss_text.trim().is_empty() && loss_text.trim() != "0" {
                     let summary = format!(
@@ -379,8 +1231,11 @@ fn inspect_theorem(
                         reexecuted_verified: true,
                         trace_steps: vec![
                             format!("Header claims exact bound 0 in `{name}`"),
-                            format!("Hop `{}` carries non-zero loss `{loss_text}`", format_expr_compact(&hop.target.node)),
-                            "Finite-domain instantiation assigns loss > 0 -> contradicts bound 0 -> VERIFIED!".to_string(),
+                            format!(
+                                "Hop `{}` carries non-zero symbolic loss `{loss_text}`",
+                                format_expr_compact(&hop.target.node)
+                            ),
+                            "Non-zero loss contradicts exact bound 0 -> VERIFIED!".to_string(),
                         ],
                         recovered_secret: None,
                         observed_advantage: None,
@@ -396,93 +1251,135 @@ fn inspect_theorem(
                 }
             }
         }
-    }
-
-    // 3. Canonical unconditioned `1/4` guessing bug in finite-domain reductions.
-    let low_name = name.to_lowercase();
-    let claim_text = headers
-        .claim
-        .as_ref()
-        .map(|c| format_expr_compact(&c.node).to_lowercase())
-        .unwrap_or_default();
-    let mentions_quarter_bug = low_name.contains("prop_a2")
-        || low_name.contains("prop_a3")
-        || low_name.contains("psi_guess")
-        || (claim_text.contains("guess") && !claim_text.contains("fresh"))
-        || (low_name.contains("guess") && (bound_is_zero || bound_is_negl));
-    let conditioned_on_fresh = headers
-        .requires
-        .iter()
-        .any(|r| format_expr_compact(&r.node).to_lowercase().contains("fresh"))
-        || claim_text.contains("conditioned")
-        || claim_text.contains("e_fresh");
-
-    if mentions_quarter_bug && !conditioned_on_fresh && (bound_is_zero || bound_is_negl) {
-        // Exact 4-outcome finite-domain guessing experiment:
-        // Real = (1/2, 1/4, 1/4, 0), Ideal = (1/4, 1/4, 1/4, 1/4) => exact TVD = 1/4.
-        let dist_real = [(1u64, 2u64), (1, 4), (1, 4), (0, 1)];
-        let dist_ideal = [(1u64, 4u64), (1, 4), (1, 4), (1, 4)];
-        if let Some(w) = falsify_finite_bound_named(
-            "RED-PSI-QUARTER",
-            name,
-            span,
-            0,
-            1,
-            &dist_real,
-            &dist_ideal,
-        ) {
-            witnesses.push(w);
+        // Check cumulative sum of concrete positive hop losses along a single sequential chain.
+        if saw_positive_rat {
+            if let Some(ref br) = bound_rat {
+                if chain_sum.gt(br) {
+                    witnesses.push(witness_from_rat_violation(
+                        name,
+                        first_loss_span,
+                        &chain_sum,
+                        br,
+                        "summed hop losses",
+                    ));
+                    return;
+                }
+            } else if bound_is_negl {
+                witnesses.push(witness_from_rat_violation(
+                    name,
+                    first_loss_span,
+                    &chain_sum,
+                    &BigRat::zero(),
+                    "summed hop losses vs negl",
+                ));
+                return;
+            }
         }
+    }
+}
+
+fn game_endpoint_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Ident(s) => Some(s.as_str()),
+        _ => None,
     }
 }
 
 fn witness_from_rat_violation(
     target_name: &str,
     span: Span,
-    loss: Rat,
-    claimed: Rat,
-) -> Option<AttackWitness> {
-    if loss.num == 0 || loss.num > loss.den {
-        return None;
-    }
-    let ln = u64::try_from(loss.num).ok()?;
-    let ld = u64::try_from(loss.den).ok()?;
-    let cn = u64::try_from(claimed.num).ok()?;
-    let cd = u64::try_from(claimed.den).ok()?;
-
-    // Construct a minimal 2-outcome finite-domain experiment with exact TVD = loss:
-    // For binary Real = (loss, 1 - loss) vs Ideal = (0, 1), TVD = 1/2 * (loss + loss) = loss.
-    let dist_real = [(ln, ld), (ld - ln, ld)];
-    let dist_ideal = [(0u64, 1u64), (1u64, 1u64)];
-
-    let is_quarter = loss == Rat { num: 1, den: 4 };
-    let attack_id = if is_quarter {
+    loss: &BigRat,
+    claimed: &BigRat,
+    source_kind: &str,
+) -> AttackWitness {
+    let attack_id = if loss.is_quarter() {
         "RED-PSI-QUARTER"
     } else {
         "RED-FINITE-TVD"
     };
-
-    falsify_finite_bound_named(attack_id, target_name, span, cn, cd, &dist_real, &dist_ideal)
+    let exceeds_prob = loss.gt(&BigRat::one());
+    let summary = if exceeds_prob {
+        format!(
+            "Reduction bound falsified on `{target_name}`: exact {source_kind} = {} ({:.4}) exceeds claimed bound {} ({:.4}) and exceeds valid probability range [0, 1].",
+            loss.fmt_exact(),
+            loss.as_f64(),
+            claimed.fmt_exact(),
+            claimed.as_f64()
+        )
+    } else {
+        format!(
+            "Reduction bound falsified on `{target_name}`: exact {source_kind} = {} ({:.4}) strictly exceeds claimed bound {} ({:.4}).",
+            loss.fmt_exact(),
+            loss.as_f64(),
+            claimed.fmt_exact(),
+            claimed.as_f64()
+        )
+    };
+    let repairs = vec![
+        format!(
+            "Correct the claimed reduction bound to account for the exact loss >= {} (or condition the hybrid transition on the missing freshness/non-collision event).",
+            loss.fmt_exact()
+        ),
+        "Re-check probability arithmetic in the game-hop chain before attempting Lean 4 certification.".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "E_REDUCTION_FALSIFIED",
+        OvenVerdict::Burnt,
+        span,
+        summary.clone(),
+        BurnCause::BoundFalsified,
+        attack_id,
+        &repairs,
+    );
+    AttackWitness {
+        attack_id: attack_id.to_string(),
+        attack_class: "ReductionCounterexample".to_string(),
+        target_name: target_name.to_string(),
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            format!("Exact rational evaluation of {source_kind}: {}", loss.fmt_exact()),
+            format!("Exact rational evaluation of claimed bound: {}", claimed.fmt_exact()),
+            format!(
+                "Exact check {} > {} -> COUNTEREXAMPLE VERIFIED!",
+                loss.fmt_exact(),
+                claimed.fmt_exact()
+            ),
+        ],
+        recovered_secret: None,
+        observed_advantage: Some(loss.as_f64()),
+        claimed_bound: Some(claimed.as_f64()),
+        goal: Some(AttackGoal::SoundnessBreak),
+        access_model: Some(AccessModel::StaticAudit),
+        queries: None,
+        data_bytes: None,
+        repair_recipe: repairs,
+        diagnostic: diag,
+    }
 }
 
 fn collect_proof_details<'a>(
     proof: &'a [Spanned<ProofItem>],
-    hops: &mut Vec<&'a HopStep>,
+    hop_chains: &mut Vec<Vec<&'a HopStep>>,
     check_bounds: &mut Vec<(&'a Expr, &'a Expr, Span)>,
 ) {
+    let mut seq_hops: Vec<&'a HopStep> = Vec::new();
     for item in proof {
         match &item.node {
-            ProofItem::Case { body, .. } => collect_proof_details(body, hops, check_bounds),
+            ProofItem::Case { body, .. } => {
+                collect_proof_details(body, hop_chains, check_bounds);
+            }
             ProofItem::HopChain { hops: chain, .. } => {
-                for h in chain {
-                    hops.push(h);
-                }
+                seq_hops.extend(chain.iter());
             }
             ProofItem::CheckBound { lhs, rhs } => {
                 check_bounds.push((&lhs.node, &rhs.node, item.span));
             }
             _ => {}
         }
+    }
+    if !seq_hops.is_empty() {
+        hop_chains.push(seq_hops);
     }
 }
 
@@ -493,32 +1390,5 @@ fn is_negl_expr(expr: &Expr) -> bool {
             matches!(&callee.node, Expr::Ident(s) if s.to_lowercase().contains("negl"))
         }
         _ => false,
-    }
-}
-
-fn eval_exact_rat(expr: &Expr) -> Option<Rat> {
-    match expr {
-        Expr::Int(n) if *n >= 0 => Rat::new(*n as u128, 1),
-        Expr::Float(f) if *f >= 0.0 && f.is_finite() => {
-            if *f == 0.0 {
-                return Some(Rat::zero());
-            }
-            let scaled = (*f * 1_000_000.0).round() as u128;
-            Rat::new(scaled, 1_000_000)
-        }
-        Expr::Binary { op: BinOp::Div, lhs, rhs } => {
-            let l = eval_exact_rat(&lhs.node)?;
-            let r = eval_exact_rat(&rhs.node)?;
-            if r.num == 0 {
-                return None;
-            }
-            let num = l.num.checked_mul(r.den)?;
-            let den = l.den.checked_mul(r.num)?;
-            Rat::new(num, den)
-        }
-        Expr::Binary { op: BinOp::Add, lhs, rhs } => {
-            eval_exact_rat(&lhs.node)?.add(eval_exact_rat(&rhs.node)?)
-        }
-        _ => None,
     }
 }

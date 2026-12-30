@@ -1,0 +1,648 @@
+//! Wave W4 Track W4-A2 comprehensive zero-FP + zero-FN regression suite covering:
+//! - `reduction_falsify`: `DEEP-AUX-01` (`w4_01`), `AUD-CA-4`/`AUD-CA-64` (`w4_08`),
+//!   `AUD-CA-65` (`w4_09`), `AUD-CA-1`, hop-sum, and >1 probability violations.
+//! - `witness`: `R4-CA-05` (`w4_10`), `R4-CA-06`, `EV-05`.
+//! - `proto_falsify`: `DEEP-AUX-05` (`w4_02` + 128-bit XOR), `DEEP-AUX-09`, `AUD-CA-01`,
+//!   `DEEP-AUX-11`, `AUD-CA-25`, `AUD-CA-26`, `R4-CA-09` mirror, `AT-07`.
+//! - `classical`: `R4-CA-09` (affine `a >= 11` & raw byte `>= 230`), `AT-07`.
+//! - `proofoven-ir::schemes`: `AUD-CA-3` (`W_SCHEME_SHORT_NONCE`).
+
+use proofoven_cryptanalysis::classical::{
+    break_caesar_oracle, break_substitution_oracle, distinguish_ecb_mode, distinguish_feistel_cca,
+    distinguish_feistel_cpa, eval_feistel,
+};
+use proofoven_cryptanalysis::{
+    run_l1_falsifier_with_options, witness_refutes_claim, AccessModel, AnalysisReport,
+    AttackGoal, AttackOptions, AttackWitness,
+};
+use proofoven_ir::{lower_and_check, OvenVerdict, Severity};
+use proofoven_syntax::{parse, Span};
+use std::path::PathBuf;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn run_src(src: &str) -> AnalysisReport {
+    let ast = parse(src).unwrap_or_else(|e| panic!("parse failed: {e:?}"));
+    let compiled = lower_and_check(ast);
+    run_l1_falsifier_with_options(&compiled.ir, AttackOptions::with_seed(0x5734_4132))
+}
+
+fn run_fixture(rel: &str) -> AnalysisReport {
+    let path = repo_root().join(rel);
+    let src = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read failed for {}: {e}", path.display()));
+    run_src(&src)
+}
+
+fn scheme_warning_codes(src: &str) -> Vec<String> {
+    let ast = parse(src).unwrap_or_else(|e| panic!("parse failed: {e:?}"));
+    let compiled = lower_and_check(ast);
+    compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .map(|d| d.code.clone())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// 1. reduction_falsify: DEEP-AUX-01, AUD-CA-4/64, AUD-CA-65, AUD-CA-1
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reduction_w4_01_no_hardcoded_red_psi_quarter_fp() {
+    let rep = run_fixture("specs/17-verified-reliability/oracles/fixtures/w4/w4_01_red_psi_quarter_fp.oven");
+    assert!(
+        rep.witnesses.iter().all(|w| w.attack_id != "RED-PSI-QUARTER"),
+        "w4_01 must not trigger hardcoded RED-PSI-QUARTER: {:?}",
+        rep.witnesses
+    );
+    assert!(
+        rep.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"),
+        "w4_01 must not emit E_REDUCTION_FALSIFIED: {:?}",
+        rep.diagnostics
+    );
+
+    // Control with prop_a2 / psi_guess names and zero loss must also stay clean.
+    let renamed = r#"
+level L3
+game G0:
+  x <-$ Bits(128)
+  return x
+game G1:
+  x <-$ Bits(128)
+  return x
+theorem prop_a2_psi_guess_clean
+  claim: G0 ~= G1
+  bound: 0
+proof:
+  G0 ~> G1 by egg | loss: 0
+"#;
+    let rep_r = run_src(renamed);
+    assert!(rep_r.witnesses.is_empty(), "unexpected witnesses: {:?}", rep_r.witnesses);
+}
+
+#[test]
+fn reduction_w4_08_exact_decimal_no_1e6_rounding_fp_and_still_catches_real_violation() {
+    let rep = run_fixture("specs/17-verified-reliability/oracles/fixtures/w4/w4_08_red_falsify_1e6_fp.oven");
+    assert!(
+        rep.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"),
+        "bound 0.3333334 >= 1/3 must not falsify: {:?}",
+        rep.diagnostics
+    );
+
+    // AUD-CA-64: 0.0000006 + 0.0000006 = 0.0000012 <= 0.00000149
+    let sub_micro = r#"
+level L2
+theorem t_sub_micro_ok
+  claim: G0 ~=_s G1
+  bound: 0.00000149
+proof:
+  check_bound 0.0000006 + 0.0000006 <= 0.00000149
+"#;
+    let rep_ok = run_src(sub_micro);
+    assert!(
+        rep_ok.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"),
+        "0.0000012 <= 0.00000149 must not falsify: {:?}",
+        rep_ok.diagnostics
+    );
+
+    // Negative control: 1/3 > 0.3333333 must STILL be falsified.
+    let broken = r#"
+level L2
+theorem t_round_broken
+  claim: G0 ~=_s G1
+  bound: 0.3333333
+proof:
+  G0 ~> G1 by admit("x") | loss: 1/3
+"#;
+    let rep_bad = run_src(broken);
+    assert_eq!(rep_bad.verdict, OvenVerdict::Burnt);
+    assert!(rep_bad.diagnostics.iter().any(|d| d.code == "E_REDUCTION_FALSIFIED"));
+}
+
+#[test]
+fn reduction_w4_09_symbolic_cancellation_and_real_violations() {
+    let rep = run_fixture("specs/17-verified-reliability/oracles/fixtures/w4/w4_09_red_falsify_qh_minus_qh.oven");
+    assert!(
+        rep.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"),
+        "q_H - q_H == 0 must not falsify against bound 0: {:?}",
+        rep.diagnostics
+    );
+
+    let cancel_variants = r#"
+level L3
+theorem t_cancel
+  claim: G0 === G1
+  bound: 0
+proof:
+  G0 ~> G1 by egg | loss: 2 - 2
+  G1 ~> G2 by egg | loss: (q_H + q_V) - q_V - q_H
+  G2 ~> G3 by egg | loss: 0 * Adv(DDH(G))
+  G3 ~> G4 by egg | loss: q_H / 2^128 - q_H / 2^128
+"#;
+    let rep_c = run_src(cancel_variants);
+    assert!(
+        rep_c.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"),
+        "identically zero symbolic losses must not falsify: {:?}",
+        rep_c.diagnostics
+    );
+
+    // Loss > 1 must still be falsified (previously returned None!).
+    let over_one = r#"
+level L2
+theorem t_over_one
+  claim: G0 ~=_s G1
+  bound: 1
+proof:
+  G0 ~> G1 by admit("x") | loss: 3/2
+"#;
+    let rep_over = run_src(over_one);
+    assert_eq!(rep_over.verdict, OvenVerdict::Burnt);
+    assert!(rep_over.diagnostics.iter().any(|d| d.code == "E_REDUCTION_FALSIFIED"));
+
+    // Sequential hop-sum violation: 1/6 + 1/6 = 1/3 > 1/4.
+    let hop_sum_bad = r#"
+level L2
+theorem t_sum_bad
+  claim: G0 ~=_s G2
+  bound: 1/4
+proof:
+  G0 ~> G1 by admit("h1") | loss: 1/6
+  G1 ~> G2 by admit("h2") | loss: 1/6
+"#;
+    let rep_sum_bad = run_src(hop_sum_bad);
+    assert_eq!(rep_sum_bad.verdict, OvenVerdict::Burnt);
+    assert!(rep_sum_bad.diagnostics.iter().any(|d| d.code == "E_REDUCTION_FALSIFIED"));
+
+    // Tight hop-sum valid: 1/6 + 1/6 = 1/3 <= 1/3.
+    let hop_sum_ok = r#"
+level L2
+theorem t_sum_ok
+  claim: G0 ~=_s G2
+  bound: 1/3
+proof:
+  G0 ~> G1 by admit("h1") | loss: 1/6
+  G1 ~> G2 by admit("h2") | loss: 1/6
+"#;
+    let rep_sum_ok = run_src(hop_sum_ok);
+    assert!(rep_sum_ok.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"));
+
+    // Separate Case branches are mutually exclusive alternatives (must not be summed).
+    let case_branches_ok = r#"
+level L2
+theorem t_cases_ok
+  claim: G0 ~=_s G2
+  bound: 1/4
+proof:
+  case honest:
+    G0 ~> G1 by admit("c1") | loss: 1/4
+  case corrupt(P1):
+    G0 ~> G2 by admit("c2") | loss: 1/4
+"#;
+    let rep_cases = run_src(case_branches_ok);
+    assert!(
+        rep_cases.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"),
+        "mutually exclusive case branches must not be summed: {:?}",
+        rep_cases.diagnostics
+    );
+
+    // Non-zero symbolic loss against bound 0 must still be falsified.
+    let sym_nonzero = r#"
+level L2
+theorem t_sym_nonzero
+  claim: G0 ~= G1
+  bound: 0
+proof:
+  G0 ~> G1 by admit("ddh") | loss: Adv(DDH(G))
+"#;
+    let rep_sym = run_src(sym_nonzero);
+    assert_eq!(rep_sym.verdict, OvenVerdict::Burnt);
+    assert!(rep_sym.diagnostics.iter().any(|d| d.code == "E_REDUCTION_FALSIFIED"));
+
+    // Real finite-domain game evaluation (AUD-CA-1): uniform Bool vs true (TVD = 1/2 > 1/8).
+    let aud_ca_1_bad = r#"
+level L2
+game Coin:
+  b <-$ Bool
+  return b
+game ConstTrue:
+  return true
+theorem coin_vs_const
+  claim: Coin ~=_s ConstTrue
+  bound: 1/8
+proof:
+  Coin ~> ConstTrue by admit("bad") | loss: 1/8
+"#;
+    let rep_game_bad = run_src(aud_ca_1_bad);
+    assert_eq!(rep_game_bad.verdict, OvenVerdict::Burnt);
+    let w = rep_game_bad
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "RED-FINITE-TVD")
+        .expect("AUD-CA-1 finite game must emit RED-FINITE-TVD");
+    assert!(w.reexecuted_verified);
+    assert_eq!(w.observed_advantage, Some(0.5));
+
+    // Tight bound 1/2 on Coin vs ConstTrue must NOT falsify.
+    let aud_ca_1_ok = aud_ca_1_bad.replace("1/8", "1/2");
+    let rep_game_ok = run_src(&aud_ca_1_ok);
+    assert!(rep_game_ok.diagnostics.iter().all(|d| d.code != "E_REDUCTION_FALSIFIED"));
+}
+
+// ---------------------------------------------------------------------------
+// 2. witness: R4-CA-05 (w4_10), R4-CA-06, EV-05
+// ---------------------------------------------------------------------------
+
+#[test]
+fn witness_r4_ca_05_rename_invariance_and_r4_ca_06_matrix() {
+    let rep_ind = run_fixture("specs/17-verified-reliability/oracles/fixtures/w4/w4_10_witness_rename_indcca.oven");
+    let w_cca_ind = rep_ind
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-21-CCA")
+        .expect("3r Feistel emits BRK-21-CCA");
+    assert!(!witness_refutes_claim(
+        w_cca_ind,
+        "PRP(IndCcaFeistel_enc)",
+        "chosen-plaintext adversary (CPA, PPT)",
+        None
+    ));
+    assert!(!witness_refutes_claim(
+        w_cca_ind,
+        "PRP(CleanFeistel_enc)",
+        "chosen-plaintext adversary (CPA, PPT)",
+        None
+    ));
+    assert!(!witness_refutes_claim(
+        w_cca_ind,
+        "IndCcaFeistel is PRP",
+        "chosen-plaintext adversary (CPA, PPT)",
+        None
+    ));
+
+    // 2r Feistel CPA distinguisher (BRK-21).
+    let rep_f2 = run_src(
+        r#"
+fn f2(l, r, F):
+  for i in 0..2:
+    (l, r) = (r, l xor F(r, i))
+  return (l, r)
+"#,
+    );
+    let w_f2 = rep_f2
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-21")
+        .expect("2r Feistel emits BRK-21");
+
+    // R4-CA-05: EUF_CMA(PrivacyMac) must NOT be treated as confidentiality.
+    assert!(!witness_refutes_claim(w_f2, "EUF_CMA(PrivacyMac)", "PPT", None));
+    assert!(!witness_refutes_claim(w_f2, "EUF_CMA(FooMac)", "PPT", None));
+
+    // R4-CA-06: pure Distinguisher must NOT burn OW_CPA, while KeyRecovery & MessageRecovery DO.
+    assert!(!witness_refutes_claim(w_f2, "Feistel2 is OW_CPA", "CPA", None));
+    assert!(!witness_refutes_claim(w_f2, "OW_CPA(Feistel2)", "CPA", None));
+
+    let mut w_kr = w_f2.clone();
+    w_kr.goal = Some(AttackGoal::KeyRecovery);
+    w_kr.access_model = Some(AccessModel::KnownPlaintext);
+    assert!(witness_refutes_claim(&w_kr, "Feistel2 is OW_CPA", "CPA", None));
+
+    let mut w_mr = w_f2.clone();
+    w_mr.goal = Some(AttackGoal::MessageRecovery);
+    w_mr.access_model = Some(AccessModel::CiphertextOnly);
+    assert!(witness_refutes_claim(&w_mr, "Feistel2 is OW_CPA", "CPA", None));
+
+    // R4-CA-06: unverified witnesses never refute.
+    let mut w_unver = w_kr.clone();
+    w_unver.reexecuted_verified = false;
+    assert!(!witness_refutes_claim(&w_unver, "IND_CPA(Feistel2)", "CPA", None));
+
+    // R4-CA-06: ActiveProtocol blocked under semi-honest / passive-only threat, allowed under malicious.
+    let mut w_act = AttackWitness {
+        attack_id: "ACT-TEST".to_string(),
+        attack_class: "Forgery".to_string(),
+        target_name: "proto".to_string(),
+        summary: String::new(),
+        reexecuted_verified: true,
+        trace_steps: vec![],
+        recovered_secret: None,
+        observed_advantage: Some(1.0),
+        claimed_bound: None,
+        goal: Some(AttackGoal::Forgery),
+        access_model: Some(AccessModel::ActiveProtocol),
+        queries: Some(1),
+        data_bytes: Some(16),
+        repair_recipe: vec![],
+        diagnostic: w_f2.diagnostic.clone(),
+    };
+    assert!(!witness_refutes_claim(&w_act, "proto realizes F", "semi-honest", None));
+    assert!(witness_refutes_claim(&w_act, "proto realizes F", "malicious active", None));
+
+    // R4-CA-06: PassiveTranscript KeyRecovery refutes IND-CPA / IND-EAV confidentiality claims.
+    w_act.goal = Some(AttackGoal::KeyRecovery);
+    w_act.access_model = Some(AccessModel::PassiveTranscript);
+    assert!(witness_refutes_claim(&w_act, "IND-CPA(proto)", "passive", None));
+    assert!(witness_refutes_claim(&w_act, "IND-EAV(proto)", "passive", None));
+
+    // R4-CA-06: Invalid threat string must not suppress verified CiphertextOnly key recovery,
+    // while still refusing ChosenCiphertext against CPA-only PRP.
+    assert!(witness_refutes_claim(&w_kr, "IND-CPA(Feistel2)", "not-a-valid-threat!!", None));
+    assert!(!witness_refutes_claim(w_cca_ind, "PRP(Feistel3)", "not-passive malicious cca", None));
+}
+
+// ---------------------------------------------------------------------------
+// 3. proto_falsify: DEEP-AUX-05, DEEP-AUX-09, AUD-CA-01, DEEP-AUX-11, AUD-CA-25/26, R4-CA-09
+// ---------------------------------------------------------------------------
+
+#[test]
+fn proto_w4_02_identity_cipher_and_xor128_detected() {
+    let rep = run_fixture("specs/17-verified-reliability/oracles/fixtures/w4/w4_02_identity_cipher_bypass.oven");
+    assert_eq!(rep.verdict, OvenVerdict::Burnt);
+    let w = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-23" && w.goal == Some(AttackGoal::MessageRecovery))
+        .expect("ClearText identity cipher must produce verified BRK-23 MessageRecovery");
+    assert!(w.reexecuted_verified);
+    assert_eq!(w.observed_advantage, Some(1.0));
+    assert!(witness_refutes_claim(w, "ClearText is IND_CPA", "chosen-plaintext adversary (PPT)", None));
+    assert!(witness_refutes_claim(w, "ClearText is IND_EAV", "passive", None));
+    assert!(witness_refutes_claim(w, "ClearText is OW_CPA", "CPA", None));
+
+    // 128-bit fixed-key XOR (DEEP-AUX-05).
+    let xor128 = r#"
+level L1
+fn enc_xor128(k: Bits(128), m: Bits(128)) -> Bits(128):
+  return m xor k
+"#;
+    let rep_x = run_src(xor128);
+    assert_eq!(rep_x.verdict, OvenVerdict::Burnt);
+    let wx = rep_x
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-23")
+        .expect("128-bit fixed-key XOR must produce BRK-23");
+    assert!(wx.reexecuted_verified);
+    assert_eq!(wx.observed_advantage, Some(1.0));
+}
+
+#[test]
+fn proto_deep_aux_09_alpha_invariance_and_aud_ca_01_scheme_helper_allowlist() {
+    let renamed = r#"
+level L1
+fn toy_enc(material: Bits(8), m: Bits(8)) -> Bits(8):
+  return (m xor material) xor 0x5A
+"#;
+    let swapped = r#"
+level L1
+fn toy_enc(m: Bits(8), material: Bits(8)) -> Bits(8):
+  return (m xor material) xor 0x5A
+"#;
+    let named_k = r#"
+level L1
+fn toy_enc(k: Bits(8), m: Bits(8)) -> Bits(8):
+  return (m xor k) xor 0x5A
+"#;
+    for (label, src) in [("renamed", renamed), ("swapped", swapped), ("named_k", named_k)] {
+        let rep = run_src(src);
+        assert_eq!(rep.verdict, OvenVerdict::Burnt, "{label} must burn");
+        assert!(
+            rep.witnesses.iter().any(|w| w.attack_id == "BRK-22" && w.reexecuted_verified),
+            "{label} must emit verified BRK-22: {:?}",
+            rep.witnesses
+        );
+    }
+
+    // AUD-CA-01: internal helper inside a secure AES-128 scheme must NOT be probed or blamed on the scheme.
+    let secure_with_helper = r#"
+level L1
+scheme SecureAESBlock is BlockCipher:
+  fn keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+  fn encrypt(pt: Byte[16], key: Byte[16]) -> Byte[16]:
+    return AES128.encrypt(pt = pt, key = key)
+  fn decrypt(ct: Byte[16], key: Byte[16]) -> Byte[16]:
+    return AES128.decrypt(ct = ct, key = key)
+  fn feistel_round_helper(l, r, F):
+    return (r, l xor F(r, 0))
+"#;
+    let rep_s = run_src(secure_with_helper);
+    assert!(
+        rep_s.witnesses.is_empty(),
+        "internal scheme helper must not produce witness blaming SecureAESBlock: {:?}",
+        rep_s.witnesses
+    );
+}
+
+#[test]
+fn proto_deep_aux_11_three_tuple_ttp_detected() {
+    let ttp3 = r#"
+level L1
+fn ttp_three(m1: Bits(128), m2: Bits(128), m3: Bits(128)):
+  pad <-$ Bits(128)
+  c1 = m1 xor pad
+  c2 = m2 xor pad
+  c3 = m3 xor pad
+  return (c1, c2, c3)
+"#;
+    let rep = run_src(ttp3);
+    assert_eq!(rep.verdict, OvenVerdict::Burnt);
+    let w = rep
+        .witnesses
+        .iter()
+        .find(|w| w.attack_id == "BRK-25" && w.reexecuted_verified)
+        .expect("3-tuple three-time pad must emit verified BRK-25");
+    assert_eq!(w.observed_advantage, Some(1.0));
+}
+
+#[test]
+fn proto_aud_ca_25_26_and_r4_ca_09_affine_multipliers() {
+    // AUD-CA-25: 1-round Feistel with a 500-iter dead loop must still be caught (not silently skipped).
+    let loop_feistel = r#"
+level L1
+fn f1_loop(l, r, F):
+  acc = 0
+  for i in 0..500:
+    acc = acc + i
+  return (r, l xor F(r, 0))
+"#;
+    let rep_l = run_src(loop_feistel);
+    assert_eq!(rep_l.verdict, OvenVerdict::Burnt);
+    assert!(
+        rep_l.witnesses.iter().any(|w| w.attack_id == "BRK-21"),
+        "expected BRK-21 on f1_loop, got: {:?}",
+        rep_l.witnesses
+    );
+
+    // AUD-CA-26: broken Vigenere guarded by abort must emit W_ATTACK_INCONCLUSIVE (not silent NO WITNESS).
+    let abort_vig = r#"
+level L1
+fn vig_abort(pt, k):
+  if len(pt) > 20:
+    abort("message too long")
+  return [(pt[i] + k[i % |k|]) % 26 | i in 0..|pt|]
+"#;
+    let rep_a = run_src(abort_vig);
+    assert!(
+        rep_a.diagnostics.iter().any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "abort-guarded Vigenere must emit W_ATTACK_INCONCLUSIVE, got: {:?}",
+        rep_a.diagnostics
+    );
+
+    // R4-CA-09: affine cipher with a = 11 (>= 11) must be classified as BRK-23, not BRK-24.
+    for a in [11, 15, 17, 19, 21, 23, 25] {
+        let src = format!(
+            r#"
+level L1
+fn enc_aff_{a}(m: List(Z(26))) -> List(Z(26)):
+  let out = []
+  for x in m:
+    out = out + [({a} * x + 5) % 26]
+  return out
+"#
+        );
+        let rep = run_src(&src);
+        assert!(
+            rep.witnesses.iter().any(|w| w.attack_id == "BRK-23"),
+            "affine multiplier a={a} must be classified as BRK-23 (not BRK-24): {:?}",
+            rep.witnesses
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. classical: R4-CA-09 (u8 overflow) & AT-07 (measured advantage)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn classical_r4_ca_09_no_overflow_and_at07_measured_advantages() {
+    // All 12 valid invertible affine multipliers mod 26 must be rejected by break_substitution_oracle
+    // without panicking in debug mode or misclassifying a >= 11 as general substitution.
+    for a in [1u16, 3, 5, 7, 9, 11, 15, 17, 19, 21, 23, 25] {
+        let res = break_substitution_oracle(&format!("aff_{a}"), Span::default(), |pt| {
+            pt.iter()
+                .map(|&ch| b'A' + (((a * ((ch - b'A') as u16) + 5) % 26) as u8))
+                .collect()
+        });
+        assert!(
+            res.is_none(),
+            "affine cipher a={a} must be rejected by break_substitution_oracle (handled by BRK-19/23)"
+        );
+    }
+
+    // Raw bytes >= 230 must not overflow u8 in break_caesar_oracle.
+    let raw_hi = break_caesar_oracle("high_bytes", Span::default(), |pt| {
+        pt.iter().map(|&b| b.wrapping_add(200)).collect()
+    });
+    assert!(raw_hi.is_none());
+
+    // Genuine non-affine substitution still caught with measured advantage.
+    let table: [u8; 26] = [
+        2, 5, 1, 8, 25, 0, 14, 3, 20, 7, 11, 19, 4, 24, 16, 9, 22, 6, 12, 23, 10, 17, 13, 18, 21, 15,
+    ];
+    let ws = break_substitution_oracle("gen_sub", Span::default(), |pt| {
+        pt.iter().map(|&ch| b'A' + table[(ch - b'A') as usize]).collect()
+    })
+    .expect("general substitution must be caught");
+    assert_eq!(ws.observed_advantage, Some(1.0));
+
+    // AT-07 measured advantage consistency on Feistel/ECB.
+    let rf = |x: u64, i: usize| x.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(i as u64);
+    let wf1 = distinguish_feistel_cpa("f1", Span::default(), 1, |l, r| eval_feistel(l, r, 1, rf))
+        .expect("1r Feistel");
+    assert_eq!(wf1.observed_advantage, Some(1.0));
+    let wf3 = distinguish_feistel_cca(
+        "f3",
+        Span::default(),
+        |l, r| eval_feistel(l, r, 3, rf),
+        |l, r| {
+            let mut x = l;
+            let mut y = r;
+            for i in (0..3).rev() {
+                let prev_r = x;
+                let prev_l = y ^ rf(x, i);
+                x = prev_l;
+                y = prev_r;
+            }
+            (x, y)
+        },
+    )
+    .expect("3r Feistel CCA");
+    assert_eq!(wf3.observed_advantage, Some(1.0));
+    let wecb = distinguish_ecb_mode("ecb", Span::default(), 16, |pt| {
+        pt.iter().map(|b| b ^ 0xA5).collect()
+    })
+    .expect("ECB");
+    assert_eq!(wecb.observed_advantage, Some(1.0));
+}
+
+// ---------------------------------------------------------------------------
+// 5. schemes: AUD-CA-3 (W_SCHEME_SHORT_NONCE)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn schemes_aud_ca_3_short_nonce_warns_and_wide_nonce_clean() {
+    let short_sample = r#"
+level L1
+import std.crypto.AES_GCM
+scheme ShortNonceGCM is SymEnc:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), m: Bits(128)):
+    n <-$ Bits(8)
+    return (n, AES_GCM.encrypt(k, n, "", m))
+  fn decrypt(k: Bits(128), c):
+    (n, ct_tag) = c
+    (ct, tag) = ct_tag
+    return AES_GCM.decrypt(k, n, "", ct, tag)
+"#;
+    assert!(
+        scheme_warning_codes(short_sample).contains(&"W_SCHEME_SHORT_NONCE".to_string()),
+        "8-bit sampled GCM nonce must emit W_SCHEME_SHORT_NONCE, got: {:?}",
+        scheme_warning_codes(short_sample)
+    );
+
+    let short_param = r#"
+level L1
+scheme ShortIvParam is SymEnc:
+  fn keygen() -> Byte[16]:
+    k <-$ uniform(Byte[16])
+    return k
+  fn encrypt(k: Byte[16], iv: Bits(1), m: Bytes) -> Bytes:
+    return xor_bytes(m, k || iv)
+  fn decrypt(k: Byte[16], iv: Bits(1), ct: Bytes) -> Bytes:
+    return xor_bytes(ct, k || iv)
+"#;
+    assert!(
+        scheme_warning_codes(short_param).contains(&"W_SCHEME_SHORT_NONCE".to_string()),
+        "1-bit IV parameter must emit W_SCHEME_SHORT_NONCE, got: {:?}",
+        scheme_warning_codes(short_param)
+    );
+
+    let wide_nonce = r#"
+level L1
+import std.crypto.AES_GCM
+scheme WideNonceGCM is SymEnc:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), m: Bits(128)):
+    n <-$ Bits(96)
+    return (n, AES_GCM.encrypt(k, n, "", m))
+  fn decrypt(k: Bits(128), c):
+    (n, ct_tag) = c
+    (ct, tag) = ct_tag
+    return AES_GCM.decrypt(k, n, "", ct, tag)
+"#;
+    assert!(
+        !scheme_warning_codes(wide_nonce).contains(&"W_SCHEME_SHORT_NONCE".to_string()),
+        "96-bit GCM nonce must NOT emit W_SCHEME_SHORT_NONCE, got: {:?}",
+        scheme_warning_codes(wide_nonce)
+    );
+}
