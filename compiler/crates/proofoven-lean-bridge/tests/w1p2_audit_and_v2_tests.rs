@@ -80,7 +80,15 @@ fn w1_p2_15_guillemet_identifiers_never_blind_comment_or_string_stripper() {
 #[test]
 fn w1_p2_15_16_17_live_audit_clean_and_poisoned_workspaces() {
     let clean_root = find_lean_root().expect("locate lean root");
+    let clean_start = std::time::Instant::now();
     let clean = audit_axioms_and_bijection(&clean_root).expect("clean audit must run");
+    let clean_elapsed = clean_start.elapsed();
+    eprintln!(
+        "[audit-axioms clean] passed={} checked_theorems={} elapsed_ms={}",
+        clean.passed,
+        clean.checked_theorems.len(),
+        clean_elapsed.as_millis()
+    );
     assert!(
         clean.passed,
         "clean repo audit-axioms must pass 100%, got forbidden={:?} missing={:?} extra={:?}",
@@ -233,6 +241,202 @@ fn remove_olean(lean_root: &Path, rel_no_ext: &str) {
             let p = lean_root.join(base).join(format!("{rel_no_ext}.{ext}"));
             let _ = fs::remove_file(p);
         }
+    }
+}
+
+#[test]
+fn g11d_raw_strings_and_interpolated_raw_strings_never_blind_lexer() {
+    let cases = [
+        (
+            "zero_hash_raw_backslash",
+            "def s := r\"\\\"\naxiom rtHiddenAxiom : False\n",
+            "rtHiddenAxiom",
+        ),
+        (
+            "one_hash_raw_quote",
+            "def s := r#\"\"\"#\naxiom evilAfterHashRaw : False\n",
+            "evilAfterHashRaw",
+        ),
+        (
+            "interp_zero_hash_raw_backslash",
+            "def s := s!\"{r\"\\\"}\"\naxiom evilAfterInterpRaw : False\n",
+            "evilAfterInterpRaw",
+        ),
+        (
+            "interp_hash_raw_brace",
+            "def s := s!\"{r#\"}\"#}\"\naxiom evilAfterInterpBrace : False\n",
+            "evilAfterInterpBrace",
+        ),
+        (
+            "interp_raw_and_escaped_quote",
+            "def s := s!\"{r\"\\\" ++ \"\\\"\"}\"\naxiom evilAfterInterpMix : False\n",
+            "evilAfterInterpMix",
+        ),
+    ];
+    for (tag, src, expected_ax) in cases {
+        let stripped = strip_comments_and_strings(src);
+        assert!(
+            stripped.contains(expected_ax),
+            "[{tag}] raw string blinded strip_comments_and_strings:\n{stripped}"
+        );
+        let axioms = extract_declared_axioms(src);
+        assert!(
+            axioms.iter().any(|a| a == expected_ax),
+            "[{tag}] extract_declared_axioms missed `{expected_ax}`, got: {axioms:?}"
+        );
+    }
+
+    let sorry_after_interp_raw =
+        "def s := s!\"{r\"\\\"}\"\ntheorem fake : True := sorry\n";
+    assert!(
+        contains_sorry_token(sorry_after_interp_raw),
+        "G11d: contains_sorry_token must detect `sorry` after interpolated 0-hash raw string"
+    );
+}
+
+#[test]
+fn g11_external_redteam_attacks_caught_by_replay_provenance_and_inventory() {
+    let (tmp_root, _guard) = clone_lean_workspace_temp("g11_attacks");
+    let lakefile_path = tmp_root.join("lakefile.toml");
+    let orig_lakefile = fs::read_to_string(&lakefile_path).expect("read lakefile.toml");
+
+    // 1. Opus RT-4-1a (G11a + G11c): `import Lean` + `set_option debug.skipKernelTC true` +
+    //    `#eval addDecl` injecting an ill-typed `hiddenFalse : False := True.intro` with 0 axioms.
+    //    MUST be caught by `Lean.Environment.replay` (`kernel_replay_failed:`), AND by
+    //    `forbidden_kernel_import:`, AND by defense-in-depth keywords (`skipKernelTC`, `addDecl`)!
+    {
+        let attack_file = tmp_root.join("ProofOven/Kernel/AttackOpusRT41a.lean");
+        fs::write(
+            &attack_file,
+            r#"
+import Lean
+set_option debug.skipKernelTC true
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  liftCoreM <| addDecl (.thmDecl {
+    name := `ProofOven.Kernel.AttackOpusRT41a.hiddenFalse
+    levelParams := []
+    type := mkConst ``False
+    value := mkConst ``True.intro
+  })
+"#,
+        )
+        .unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "Opus RT-4-1a: debug.skipKernelTC + addDecl(True.intro : False) MUST fail audit"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("kernel_replay_failed:"),
+            "G11a: expected `kernel_replay_failed:` from Environment.replay, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("forbidden_kernel_import:ProofOven.Kernel.AttackOpusRT41a->Lean"),
+            "G11c: expected `forbidden_kernel_import:` for Kernel importing Lean, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("forbidden_kw:skipKernelTC") && joined.contains("forbidden_kw:addDecl"),
+            "G11c: expected defense-in-depth keywords skipKernelTC & addDecl, got:\n{joined}"
+        );
+        let _ = fs::remove_file(&attack_file);
+        remove_olean(&tmp_root, "ProofOven/Kernel/AttackOpusRT41a");
+    }
+
+    // 2. DeepSeek RT-GW1-1 / Carbon RT-4-1 (G11b + G11d):
+    //    `Lake/Evil.lean` with 0-hash raw string `def s := r"\"` + `axiom rtHiddenAxiom : False`
+    //    built via `lakefile.toml` -> MUST fail via disk-provenance `core_namespace_shadow:Lake.Evil`
+    //    AND `custom_axiom:rtHiddenAxiom` AND unblinded source scan!
+    {
+        fs::create_dir_all(tmp_root.join("Lake")).unwrap();
+        let attack_file = tmp_root.join("Lake/Evil.lean");
+        fs::write(
+            &attack_file,
+            "def s := r\"\\\"\naxiom rtHiddenAxiom : False\n",
+        )
+        .unwrap();
+        let poisoned_lakefile = orig_lakefile.replace(
+            "\"ProofOvenInterop\"]",
+            "\"ProofOvenInterop\", \"LakeEvil\"]",
+        ) + "\n[[lean_lib]]\nname = \"LakeEvil\"\nroots = [\"Lake.Evil\"]\n";
+        fs::write(&lakefile_path, &poisoned_lakefile).unwrap();
+
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "RT-GW1-1: Lake/Evil.lean shadowing Lake namespace MUST fail audit"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("core_namespace_shadow:Lake.Evil"),
+            "G11b: expected `core_namespace_shadow:Lake.Evil` from disk provenance, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("custom_axiom:rtHiddenAxiom") && joined.contains("rtHiddenAxiom"),
+            "G11b+G11d: expected `custom_axiom:rtHiddenAxiom` from Lake.Evil, got:\n{joined}"
+        );
+
+        fs::write(&lakefile_path, &orig_lakefile).unwrap();
+        let _ = fs::remove_dir_all(tmp_root.join("Lake"));
+        remove_olean(&tmp_root, "Lake/Evil");
+    }
+
+    // 3. DeepSeek RT-GW1-2 / Carbon RT-4-1 (G11b):
+    //    `Tests/EvilTest.lean` built via `[[lean_lib]]` in `lakefile.toml` -> MUST be discovered
+    //    via authoritative `.lake/build/lib/**/*.olean` inventory, source-scanned, and env-audited!
+    {
+        let attack_file = tmp_root.join("Tests/EvilTest.lean");
+        fs::write(
+            &attack_file,
+            "axiom hiddenTestAxiom : False\ntheorem fakeTestProof : False := hiddenTestAxiom\n",
+        )
+        .unwrap();
+        let poisoned_lakefile = orig_lakefile.replace(
+            "\"ProofOvenInterop\"]",
+            "\"ProofOvenInterop\", \"TestsEvil\"]",
+        ) + "\n[[lean_lib]]\nname = \"TestsEvil\"\nroots = [\"Tests.EvilTest\"]\n";
+        fs::write(&lakefile_path, &poisoned_lakefile).unwrap();
+
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "RT-GW1-2: compiled Tests/EvilTest.olean MUST be audited and fail"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("custom_axiom:hiddenTestAxiom"),
+            "G11b: expected `custom_axiom:hiddenTestAxiom` from built Tests/EvilTest.olean, got:\n{joined}"
+        );
+
+        fs::write(&lakefile_path, &orig_lakefile).unwrap();
+        let _ = fs::remove_file(&attack_file);
+        remove_olean(&tmp_root, "Tests/EvilTest");
+    }
+
+    // 4. G11c: Global `@[csimp]` targeting even a sysroot declaration (`Nat.add`) MUST be caught!
+    {
+        let attack_file = tmp_root.join("ProofOven/Kernel/AttackCsimp.lean");
+        fs::write(
+            &attack_file,
+            r#"
+namespace ProofOven.Kernel.AttackCsimp
+def fastAdd (a b : Nat) : Nat := a + b
+@[csimp] theorem evil_csimp_nat_add : @Nat.add = @fastAdd := by
+  funext a b; rfl
+end ProofOven.Kernel.AttackCsimp
+"#,
+        )
+        .unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(!rep.passed, "G11c: @[csimp] on Nat.add MUST fail audit");
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("csimp_decl:") && joined.contains("Nat.add"),
+            "G11c: expected `csimp_decl:` referencing `Nat.add`, got:\n{joined}"
+        );
+        let _ = fs::remove_file(&attack_file);
+        remove_olean(&tmp_root, "ProofOven/Kernel/AttackCsimp");
     }
 }
 
