@@ -2724,9 +2724,18 @@ fn analyze_cipher_functions_via_eval(
             {
                 continue;
             }
-            // Allowlist only encryption/decryption roles so internal scheme helpers
-            // are never probed and falsely blamed on the enclosing scheme (`AUD-CA-01`).
-            if !matches!(cand.method_role(), Some("encrypt" | "decrypt")) {
+            // Allowlist only encryption/decryption roles when the scheme defines a canonical
+            // `encrypt`/`enc` method so internal helpers are never blamed on the scheme
+            // (`AUD-CA-01`). When a scheme uses custom method names (e.g. `caesar_enc`), skip only
+            // explicitly non-cipher roles (`keygen`, `verify`, `hash`, etc.).
+            if sc.method_roles.values().any(|r| r == "encrypt") {
+                if !matches!(cand.method_role(), Some("encrypt" | "decrypt")) {
+                    continue;
+                }
+            } else if matches!(
+                cand.method_role(),
+                Some("keygen" | "setup" | "verify" | "hash" | "encode" | "decode" | "tag" | "commit" | "open")
+            ) {
                 continue;
             }
         }
@@ -3232,6 +3241,15 @@ fn probe_vigenere_eval(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn is_budget_error(reason: &str) -> bool {
+    let low = reason.to_ascii_lowercase();
+    low.contains("step limit")
+        || low.contains("budget")
+        || low.contains("timeout")
+        || low.contains("timed out")
+        || low.contains("exceeded")
+}
+
 fn check_vigenere_two_arg<F>(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
@@ -3263,9 +3281,28 @@ where
             continue;
         }
         let m0 = vec![0u8; pt_len];
-        let Some(ct0) = call(session, &m0, &key)? else {
+        let ct0 = match call(session, &m0, &key) {
+            Ok(Some(v)) => v,
             // Shape mismatch on this key/plaintext length: try another mode/length.
-            continue;
+            Ok(None) => continue,
+            Err(CallFailure::Inconclusive(reason)) => {
+                // Distinguish explicit OTP preconditions (`|key| >= |pt|`) from unconditional
+                // aborts (`AUD-CA-26`): retry the exact same plaintext with `|key| == |pt|`.
+                if !is_budget_error(&reason) {
+                    let eq_key = rng.z26_vec(pt_len);
+                    match call(session, &m0, &eq_key) {
+                        Ok(Some(eq_ct)) if eq_ct.len() == pt_len => {
+                            return Ok(ProbeOutcome::NoMatch);
+                        }
+                        Ok(None) => {
+                            return Ok(ProbeOutcome::NoMatch);
+                        }
+                        _ => {}
+                    }
+                }
+                return Err(CallFailure::Inconclusive(reason));
+            }
+            Err(e) => return Err(e),
         };
         if ct0.len() != pt_len {
             continue;
@@ -4050,7 +4087,26 @@ fn prefer_bytes_rep(params: &[Param]) -> bool {
     })
 }
 
-fn ret_may_be_feistel_block(ret: Option<&TypeExpr>) -> bool {
+fn canon_may_be_feistel_half(c: &CanonType) -> bool {
+    match c {
+        CanonType::Bits(_)
+        | CanonType::Word(_)
+        | CanonType::Int
+        | CanonType::Nat
+        | CanonType::Byte
+        | CanonType::Bytes
+        | CanonType::Any => true,
+        CanonType::Array(elem, _) => {
+            matches!(elem.as_ref(), CanonType::Byte | CanonType::Bits(Some(8)))
+        }
+        _ => false,
+    }
+}
+
+fn ret_may_be_feistel_block(ret: Option<&TypeExpr>, ret_canon: Option<&CanonType>) -> bool {
+    if let Some(CanonType::Tuple(elems)) = ret_canon {
+        return elems.len() == 2 && elems.iter().all(canon_may_be_feistel_half);
+    }
     match ret {
         None => true,
         Some(TypeExpr::Tuple(elems)) => elems.len() == 2,
@@ -4067,7 +4123,7 @@ fn discover_feistel_binding(
     cand: &CandidateFn<'_>,
     rng: &mut ProbeRng,
 ) -> Result<Option<FeistelCandidate>, CallFailure> {
-    if !ret_may_be_feistel_block(cand.ret) {
+    if !ret_may_be_feistel_block(cand.ret, cand.ret_canon.as_ref()) {
         return Ok(None);
     }
     let shapes = feistel_shapes_for_arity(cand.params.len());
@@ -4519,8 +4575,34 @@ fn probe_ecb_eval(
     for use_bytes in [true, false] {
         for swapped in [false, true] {
             let mode = EcbMode { use_bytes, swapped };
-            let Some(ct0) = call_ecb(session, &cand.dispatch_name, &m0, &key, mode)? else {
-                continue;
+            let ct0 = match call_ecb(session, &cand.dispatch_name, &m0, &key, mode) {
+                Ok(Some(v)) => v,
+                Ok(None) => continue,
+                Err(CallFailure::Inconclusive(reason)) => {
+                    if !is_budget_error(&reason) {
+                        let eq_key = rng.bytes(m0.len());
+                        let pv = make_ecb_val(&m0, mode.use_bytes);
+                        let kv = make_ecb_val(&eq_key, mode.use_bytes);
+                        let args = if mode.swapped {
+                            vec![kv, pv]
+                        } else {
+                            vec![pv, kv]
+                        };
+                        if matches!(
+                            call_fn_with_budget(
+                                session,
+                                &cand.dispatch_name,
+                                args,
+                                CA_DISCOVERY_MAX_STEPS,
+                            ),
+                            Ok(_) | Err(CallFailure::ShapeMismatch)
+                        ) {
+                            return Ok(None);
+                        }
+                    }
+                    return Err(CallFailure::Inconclusive(reason));
+                }
+                Err(e) => return Err(e),
             };
             if ct0.len() != 32 || ct0 == m0 || ct0[..16] != ct0[16..32] {
                 continue;
@@ -5980,6 +6062,13 @@ fn probe_linear_scalar(
     rng: &mut ProbeRng,
 ) -> Result<Option<AttackWitness>, CallFailure> {
     let msg_canon = &cand.param_canons[msg_idx];
+    if cand
+        .ret_canon
+        .as_ref()
+        .is_some_and(|r| !matches!(r, CanonType::Any) && scalar_spec(r).is_none())
+    {
+        return Ok(None);
+    }
     let Some(spec) = scalar_spec(msg_canon) else {
         return Ok(None);
     };

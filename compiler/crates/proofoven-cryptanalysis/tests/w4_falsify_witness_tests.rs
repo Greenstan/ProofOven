@@ -914,3 +914,72 @@ fn ttp_twenty(m1: Bits(128), m2: Bits(128)):
         .expect("20-tuple TTP at (17, 19) must emit verified BRK-25");
     assert_eq!(w.observed_advantage, Some(1.0));
 }
+
+#[test]
+fn w4_post_merge_custom_scheme_method_feistel_tuple_and_otp_precondition() {
+    // Fix A: custom-named SymEnc method `caesar_enc` (no canonical `encrypt` in scheme)
+    // must still be probed and emit verified BRK-19.
+    let b01b = run_fixture("benchmarks/v2/correctness_suite/cases/broken/b01b_caesar_scheme_claim.oven");
+    assert_eq!(b01b.verdict, OvenVerdict::Burnt, "b01b must burn via BRK-19");
+    assert!(
+        b01b.witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-19" && w.reexecuted_verified),
+        "b01b must emit verified BRK-19, got {:?}",
+        b01b.witnesses
+    );
+
+    // Fix B: `gen_vigenere_case(Nat, Nat) -> (Z_26[*], Z_26[*])` must NOT be probed as Feistel
+    // or emit a false W_ATTACK_INCONCLUSIVE step-limit warning.
+    let gen_src = r#"
+level L1
+fn gen_vigenere_case(pt_len: Nat, key_len: Nat) -> (Z_26[*], Z_26[*]):
+  pt  = [ (i * 5 + 1) % 26 | i in 0..pt_len ]
+  key = [ (j * 11 + 7) % 26 | j in 0..key_len ]
+  return (pt, key)
+"#;
+    let gen_rep = run_src(gen_src);
+    assert!(
+        !gen_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "gen_vigenere_case must not emit W_ATTACK_INCONCLUSIVE: {:?}",
+        gen_rep.diagnostics
+    );
+
+    // Fix C: one-time Vigenere enforcing `|key| >= |pt|` must NOT emit W_ATTACK_INCONCLUSIVE,
+    // while an abort-guarded repeating Vigenere (`len(pt) > 20`) still MUST.
+    let otp_src = r#"
+level L1
+fn vigenere_otp_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  verify |key| >= |pt| else abort("otp_key_too_short")
+  return [ (pt[i] + key[i]) % 26 | i in 0..|pt| ]
+"#;
+    let otp_rep = run_src(otp_src);
+    assert!(
+        !otp_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "vigenere_otp_enc with |key|>=|pt| guard must not emit W_ATTACK_INCONCLUSIVE: {:?}",
+        otp_rep.diagnostics
+    );
+
+    let vig_abort_src = r#"
+level L1
+fn guarded_vig(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  if len(pt) > 20:
+    abort("length_limit")
+  return [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+"#;
+    let vig_rep = run_src(vig_abort_src);
+    assert!(
+        vig_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "guarded_vig aborting on len(pt) > 20 must still emit W_ATTACK_INCONCLUSIVE: {:?}",
+        vig_rep.diagnostics
+    );
+}
