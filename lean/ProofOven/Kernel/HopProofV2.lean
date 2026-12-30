@@ -381,32 +381,35 @@ inductive HopEvidenceV2 where
   | leanWitnessV2 (theoremName : String) (liveVerified : Bool)
   deriving DecidableEq, Repr
 
-/-- Resolve the assumption `(realGame, idealGame)` pair for a `reductionV2` hop. -/
+/-- Resolve the assumption `(realGame, idealGame)` pair for a `reductionV2` hop (`R2-LEAN-05`,
+    `AUD-CERT-36`): custom assumption game overrides are strictly rejected (fail-closed);
+    only canonical kernel-registered assumptions in `canonicalAssumptionGames` are accepted. -/
 def resolveAssumptionGames (assumptionName : String)
     (custom : Option (GameIr × GameIr)) : Option (GameIr × GameIr) :=
   match custom with
-  | some (l, r) =>
-      if !l.stmts.isEmpty && !r.stmts.isEmpty && l.isValid && r.isValid then some (l, r)
-      else none
-  | none => canonicalAssumptionGames assumptionName
+  | some _ => none
+  | none   => canonicalAssumptionGames assumptionName
 
 private def lookupPosSymCoeff (terms : List (String × NonNegRat)) (key : String) : Option NonNegRat :=
   if terms.any (fun p => p.1 == key && p.2.num > 0) then
     some (RatBound.coeffOfList key terms)
   else none
 
+/-- Strict symbolic-term verification for `reductionV2` (`R2-LEAN-05`, `R3-BRG-06`):
+    rejects empty `symTerms` (no zero-Adv bypass) and rejects any zero-coefficient term,
+    requiring a positive symbolic term for `assumptionName` with coefficient `≥ advFactor`. -/
 private def reductionSymTermsOk (assumptionName : String) (advFactor : NonNegRat)
     (loss : RatBound) : Bool :=
-  let posTerms := loss.symTerms.filter (fun p => p.2.num > 0)
-  if posTerms.isEmpty then true
+  if loss.symTerms.isEmpty then false
+  else if !loss.symTerms.all (fun p => p.2.num > 0) then false
   else
     let matched :=
-      match lookupPosSymCoeff posTerms assumptionName with
+      match lookupPosSymCoeff loss.symTerms assumptionName with
       | some c => some c
       | none =>
-        match lookupPosSymCoeff posTerms ("Adv(" ++ assumptionName ++ ")") with
+        match lookupPosSymCoeff loss.symTerms ("Adv(" ++ assumptionName ++ ")") with
         | some c => some c
-        | none   => lookupPosSymCoeff posTerms ("Adv_" ++ assumptionName)
+        | none   => lookupPosSymCoeff loss.symTerms ("Adv_" ++ assumptionName)
     match matched with
     | some c => advFactor.leBool c
     | none   => false
@@ -431,7 +434,12 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
   | .programEquiv steps =>
       StatRuleV2.isZeroRatBound hopLoss &&
       GameIr.replayPrhlSteps gFrom gTo steps
-  | .badEventV2 _ _ _ => false
+  | .badEventV2 badFlag prBadProof prBadBound =>
+      !isBlankStr badFlag &&
+      !GameIr.stmtsGuaranteeBad badFlag gFrom.stmts &&
+      GameIr.isIdenticalUntilBad gFrom gTo badFlag &&
+      prBadProof.checkBound prBadBound &&
+      prBadBound.leBool hopLoss
   | .reductionV2 assumptionName reductionCtx oracleName realSteps idealSteps
       advantageFactor reductionLossTerm customAssumptionGames =>
       !isBlankStr assumptionName &&
@@ -478,73 +486,15 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
       (scaleRatBound hybridCount stepLoss).leBool hopLoss &&
       (stepEvidence.isValidFor games declaredAssumptions template hNextNat1 stepLoss ||
        stepEvidence.isValidFor games declaredAssumptions template hNextOne stepLoss)
-  | .qromO2hV2 variant reprogramVar queryCount guessProb extractBound =>
-      let coeff := match variant with
-        | .standardO2h | .doubleSidedO2h => 4 * queryCount * queryCount
-        | .semiClassicalO2h              => 4 * queryCount
-        | .measureAndReprogram           => (2 * queryCount + 1) * (2 * queryCount + 1)
-      let p := extractBound.constPart.num
-      let q := extractBound.constPart.den
-      let o2hOk := decide (coeff * guessProb.num * q * q ≤ p * p * guessProb.den)
-      decide (queryCount > 0) &&
-      !isBlankStr reprogramVar &&
-      ((GameIr.gameAllVars gFrom).contains reprogramVar ||
-       (GameIr.gameAllVars gTo).contains reprogramVar) &&
-      decide (0 < guessProb.num) &&
-      decide (guessProb.num ≤ guessProb.den) &&
-      o2hOk &&
-      extractBound.leBool hopLoss
-  | .hCoeffV2 _ _ _ _ => false
-  | .indiffV2 construction idealPrimitive simulatorGame privateVars
-      queryBudget capacityBits distBound =>
-      let minRat : NonNegRat :=
-        if queryBudget ≥ 2 then
-          ⟨queryBudget * (queryBudget - 1), 2 * pow2Nat capacityBits,
-           Nat.mul_pos (by decide) (pow2Nat_pos capacityBits)⟩
-        else
-          ⟨1, pow2Nat capacityBits, pow2Nat_pos capacityBits⟩
-      !isBlankStr construction &&
-      !isBlankStr idealPrimitive &&
-      decide (queryBudget > 0) &&
-      decide (capacityBits > 0) &&
-      decide (capacityBits ≤ 1024) &&
-      !isUnchoppedMd construction &&
-      !simulatorGame.stmts.isEmpty &&
-      simulatorGame.isValid &&
-      GameIr.listsDisjoint privateVars (GameIr.gameAllVars simulatorGame) &&
-      (RatBound.ofRat minRat).leBool distBound &&
-      distBound.leBool hopLoss
-  | .agmV2 groupName assumptionName polyDegree fieldBits linearRepVars
-      extractBound quantumThreat =>
-      let minRat : NonNegRat := ⟨polyDegree, pow2Nat fieldBits, pow2Nat_pos fieldBits⟩
-      !isBlankStr groupName &&
-      !isBlankStr assumptionName &&
-      declaredAssumptions.contains assumptionName &&
-      decide (polyDegree > 0) &&
-      decide (fieldBits ≥ 128) &&
-      decide (fieldBits ≤ 1024) &&
-      !linearRepVars.isEmpty &&
-      linearRepVars.all (fun v => !isBlankStr v &&
-        ((GameIr.gameAllVars gFrom).contains v || (GameIr.gameAllVars gTo).contains v)) &&
-      (!quantumThreat || isPqHybridAssumption assumptionName declaredAssumptions) &&
-      (RatBound.ofRat minRat).leBool extractBound &&
-      extractBound.leBool hopLoss
-  | .treeForkingV2 arities queryCount challengeBits extractBound =>
-      let cSpace := pow2Nat challengeBits
-      let sumKm1 := arities.foldl (fun acc k => acc + (k - 1)) 0
-      let minRat : NonNegRat := ⟨queryCount * sumKm1, cSpace, pow2Nat_pos challengeBits⟩
-      !arities.isEmpty &&
-      arities.all (fun k => decide (k > 0) && decide (k - 1 ≤ cSpace)) &&
-      decide (sumKm1 > 0) &&
-      decide (queryCount > 0) &&
-      decide (challengeBits > 0) &&
-      decide (challengeBits ≤ 1024) &&
-      (RatBound.ofRat minRat).leBool extractBound &&
-      extractBound.leBool hopLoss
-  | .lratUnsatV2 cnf steps =>
-      cnfNoZeroLit cnf && Lrat.checkLrat cnf steps
-  | .leanWitnessV2 theoremName liveVerified =>
-      !isBlankStr theoremName && liveVerified
+  -- S17-A-02 / PC-05 / DEEP-SLV-01 / R2-LEAN-05: unlinked / self-asserted V2 evidence
+  -- variants fail closed (`false`) until backed by full operational-semantics proofs.
+  | .qromO2hV2 _ _ _ _ _       => false
+  | .hCoeffV2 _ _ _ _          => false
+  | .indiffV2 _ _ _ _ _ _ _    => false
+  | .agmV2 _ _ _ _ _ _ _       => false
+  | .treeForkingV2 _ _ _ _     => false
+  | .lratUnsatV2 _ _           => false
+  | .leanWitnessV2 _ _         => false
 
 /-!
 ## 6. `HopProofV2`, `ProofCertificateV2`, and `checkHopChainV2`

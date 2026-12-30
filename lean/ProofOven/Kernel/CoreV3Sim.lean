@@ -480,7 +480,11 @@ theorem checkSimStepV3_sound (q : Nat) (realVar simVar : String)
 
 /-! ## 5. Passive Corruption-Case Coverage (`checkCorruptionCoverage`) -/
 
-/-- Certificate for a single passive corruption case. -/
+/-- Certificate for a single passive corruption case.
+    Optional default fields preserve backward compatibility while enabling:
+    - `simModulus`: explicit simulator sampling modulus checked against `cert.modulus` (`AUD-SIM-1`);
+    - `realHonestOut` / `idealHonestOut`: honest-party output expressions checked for
+      joint `(View_C, Output_honest)` distributional equivalence (`R2-LEAN-04`, `AUD-SIM-2`). -/
 structure CorruptionCaseCert where
   caseName : String
   corruptedParties : List Nat
@@ -489,6 +493,9 @@ structure CorruptionCaseCert where
   realView : SimExpr
   simView : SimExpr
   step : SimStepV3
+  simModulus : Option Nat := none
+  realHonestOut : Option SimExpr := none
+  idealHonestOut : Option SimExpr := none
   deriving Repr, DecidableEq
 
 /-- Full Slice 3 simulation security certificate (`P realizes F`). -/
@@ -518,9 +525,10 @@ def combinations : List Nat → Nat → List (List Nat)
   | x :: xs, k + 1 =>
     (combinations xs k).map (fun rest => x :: rest) ++ combinations xs (k + 1)
 
-/-- All required maximal passive corruption sets of size `threshold` among `{1, ..., totalParties}`. -/
+/-- All required maximal passive corruption sets strictly below reconstruction `threshold`
+    (size `threshold - 1`) among `{1, ..., totalParties}` (`R2-LEAN-04`). -/
 def requiredCorruptionSets (totalParties threshold : Nat) : List (List Nat) :=
-  combinations (partyRange totalParties) threshold
+  combinations (partyRange totalParties) (threshold - 1)
 
 def isStrictlySortedInRange (n : Nat) : Nat → List Nat → Bool
   | _, [] => true
@@ -543,62 +551,95 @@ def noDupListNat : List (List Nat) → Bool
   | [] => true
   | x :: xs => (!memListNat x xs) && noDupListNat xs
 
-/-- Verifies `0 < totalParties`, `threshold ≤ totalParties`, well-formed non-duplicate
-    corruption subsets of size `≤ threshold`, and complete coverage of every required
-    passive corruption set in `requiredCorruptionSets totalParties threshold`. -/
+/-- Verifies (`R2-LEAN-04`, `DEEP-KRN-RO1`):
+    - `0 < totalParties`, `0 < threshold`, and `threshold < totalParties`
+      (rejecting `threshold = 0` and all-corrupted `threshold = totalParties`, e.g., 3-of-3 Shamir);
+    - well-formed non-duplicate corruption subsets strictly below `threshold`
+      (`corruptedParties.length < threshold`, rejecting 2-of-3 / 3-of-3 over-threshold corruption);
+    - complete coverage of every required maximal passive corruption set in
+      `requiredCorruptionSets totalParties threshold`. -/
 def checkCorruptionCoverage (totalParties threshold : Nat)
     (cases : List CorruptionCaseCert) : Bool :=
   let covered := cases.map (·.corruptedParties)
   decide (0 < totalParties) &&
-  decide (threshold ≤ totalParties) &&
+  decide (0 < threshold) &&
+  decide (threshold < totalParties) &&
   noDupListNat covered &&
   cases.all (fun c =>
     isStrictlySortedInRange totalParties 0 c.corruptedParties &&
-    decide (c.corruptedParties.length ≤ threshold)) &&
+    decide (c.corruptedParties.length < threshold)) &&
   (requiredCorruptionSets totalParties threshold).all (fun req => memListNat req covered)
 
 theorem checkCorruptionCoverage_sound (totalParties threshold : Nat)
     (cases : List CorruptionCaseCert)
     (h : checkCorruptionCoverage totalParties threshold cases = true) :
     0 < totalParties ∧
-    threshold ≤ totalParties ∧
+    0 < threshold ∧
+    threshold < totalParties ∧
+    (∀ c, c ∈ cases → c.corruptedParties.length < threshold) ∧
     ∀ req, req ∈ requiredCorruptionSets totalParties threshold →
       ∃ c, c ∈ cases ∧ c.corruptedParties = req := by
   simp only [checkCorruptionCoverage, Bool.and_eq_true, decide_eq_true_eq] at h
-  rcases h with ⟨⟨⟨⟨hpos, hle⟩, _⟩, _⟩, hcov⟩
-  refine ⟨hpos, hle, ?_⟩
-  intro req hreq
-  have hmem := (List.all_eq_true.mp hcov) req hreq
-  have hin : req ∈ cases.map (·.corruptedParties) :=
-    (memListNat_eq_true_iff req (cases.map (·.corruptedParties))).mp hmem
-  exact List.mem_map.mp hin
+  rcases h with ⟨⟨⟨⟨⟨hpos, htpos⟩, hlt⟩, _⟩, hcasesLen⟩, hcov⟩
+  refine ⟨hpos, htpos, hlt, ?_, ?_⟩
+  · intro c hc
+    have hcase := (List.all_eq_true.mp hcasesLen) c hc
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcase
+    exact hcase.2
+  · intro req hreq
+    have hmem := (List.all_eq_true.mp hcov) req hreq
+    have hin : req ∈ cases.map (·.corruptedParties) :=
+      (memListNat_eq_true_iff req (cases.map (·.corruptedParties))).mp hmem
+    exact List.mem_map.mp hin
 
 /-! ## 6. Top-Level Certificate Checker (`checkSimCertV3`) & End-to-End Soundness -/
 
-def checkCaseCert (q : Nat) (declaredLeakage : List String) (c : CorruptionCaseCert) : Bool :=
+def checkHonestOutputs (realVar simVar : String)
+    (realOut idealOut : Option SimExpr) : Bool :=
+  match realOut, idealOut with
+  | none, none => true
+  | some rOut, some iOut =>
+      !simExprHasSampleVar realVar rOut &&
+      !simExprHasSampleVar simVar iOut &&
+      (rOut == iOut)
+  | _, _ => false
+
+def checkCaseCert (q : Nat) (threshold : Nat) (declaredLeakage : List String)
+    (c : CorruptionCaseCert) : Bool :=
   (!c.caseName.isEmpty) &&
   (!c.realSampleVar.isEmpty) &&
   (!c.simSampleVar.isEmpty) &&
+  decide (c.corruptedParties.length < threshold) &&
+  (match c.simModulus with | none => true | some sm => sm == q) &&
+  checkHonestOutputs c.realSampleVar c.simSampleVar c.realHonestOut c.idealHonestOut &&
   simIsIsolated declaredLeakage c.simView &&
   checkSimStepV3 q c.realSampleVar c.simSampleVar c.realView c.simView c.step
 
-/-- Decidable top-level verifier for Slice 3 simulation security certificates (`SimCertV3`). -/
+/-- Decidable top-level verifier for Slice 3 simulation security certificates (`SimCertV3`,
+    `R2-LEAN-04`, `AUD-SIM-1/2`, `DEEP-KRN-RO1`):
+    rejects `modulus ≤ 1`, `threshold = 0`, `threshold ≥ totalParties`,
+    `corruptedParties.length ≥ threshold`, mismatched `simModulus`, and mismatched honest outputs. -/
 def checkSimCertV3 (cert : SimCertV3) : Bool :=
-  decide (0 < cert.modulus) &&
+  decide (1 < cert.modulus) &&
   (!cert.protocolName.isEmpty) &&
   (!cert.functionalityName.isEmpty) &&
   (!cert.simDigest.isEmpty) &&
   checkCorruptionCoverage cert.totalParties cert.threshold cert.cases &&
-  cert.cases.all (checkCaseCert cert.modulus cert.declaredLeakage)
+  cert.cases.all (checkCaseCert cert.modulus cert.threshold cert.declaredLeakage)
 
-/-- Full semantic simulation-security proposition guaranteed by `checkSimCertV3_sound`. -/
+/-- Full semantic simulation-security proposition guaranteed by `checkSimCertV3_sound`,
+    including strict threshold/modulus invariants and joint `(View_C, Output_honest)`
+    distributional equivalence (`R2-LEAN-04`, `AUD-SIM-2`). -/
 def SimCertHolds (cert : SimCertV3) : Prop :=
-  0 < cert.modulus ∧
+  1 < cert.modulus ∧
   0 < cert.totalParties ∧
-  cert.threshold ≤ cert.totalParties ∧
+  0 < cert.threshold ∧
+  cert.threshold < cert.totalParties ∧
   (∀ req, req ∈ requiredCorruptionSets cert.totalParties cert.threshold →
     ∃ c, c ∈ cert.cases ∧ c.corruptedParties = req) ∧
   (∀ c, c ∈ cert.cases →
+    c.corruptedParties.length < cert.threshold ∧
+    (∀ sm, c.simModulus = some sm → sm = cert.modulus) ∧
     (∀ s1 s2 leak samp,
       evalSimExpr cert.modulus s1 leak samp c.simView =
       evalSimExpr cert.modulus s2 leak samp c.simView) ∧
@@ -606,6 +647,15 @@ def SimCertHolds (cert : SimCertV3) : Prop :=
       (∀ name, memStr name cert.declaredLeakage = true → l1 name = l2 name) →
       evalSimExpr cert.modulus honest l1 samp c.simView =
       evalSimExpr cert.modulus honest l2 samp c.simView) ∧
+    (∀ honest leak base (D : SimVal × Option SimVal → Nat),
+      sumR cert.modulus (fun x =>
+        let sampR := sampSet base c.realSampleVar x
+        D (evalSimExpr cert.modulus honest leak sampR c.realView,
+           c.realHonestOut.map (evalSimExpr cert.modulus honest leak sampR))) =
+      sumR cert.modulus (fun r =>
+        let sampS := sampSet base c.simSampleVar r
+        D (evalSimExpr cert.modulus honest leak sampS c.simView,
+           c.idealHonestOut.map (evalSimExpr cert.modulus honest leak sampS)))) ∧
     (∀ honest leak base (D : SimVal → Nat),
       sumR cert.modulus (fun x =>
         D (evalSimExpr cert.modulus honest leak (sampSet base c.realSampleVar x) c.realView)) =
@@ -613,34 +663,64 @@ def SimCertHolds (cert : SimCertV3) : Prop :=
         D (evalSimExpr cert.modulus honest leak (sampSet base c.simSampleVar r) c.simView))))
 
 /-- End-to-end soundness theorem for `checkSimCertV3`:
-    If `checkSimCertV3 cert = true`, then `SimCertHolds cert`, i.e.:
-    1. `0 < cert.modulus`, `0 < cert.totalParties`, and `cert.threshold ≤ cert.totalParties`;
-    2. Every required passive corruption set in `requiredCorruptionSets` is covered by a
-       verified case in `cert.cases` (eliminating `mf05`);
-    3. Every case's simulator is strictly isolated from ALL honest secrets and ALL undeclared
-       leakage (eliminating honest-input leakage & undeclared-leakage simulators);
-    4. Every case's real-world view is distributionally identical (exact TVD = 0) to its
-       isolated simulator's view for ALL honest inputs, leakage environments, base tapes,
-       and unbounded distinguishers `D : SimVal → Nat` (eliminating `mf04`). -/
+    If `checkSimCertV3 cert = true`, then `SimCertHolds cert`. -/
 theorem checkSimCertV3_sound (cert : SimCertV3) (hvalid : checkSimCertV3 cert = true) :
     SimCertHolds cert := by
   simp only [checkSimCertV3, Bool.and_eq_true, decide_eq_true_eq] at hvalid
   rcases hvalid with ⟨⟨⟨⟨⟨hq, _⟩, _⟩, _⟩, hcov⟩, hcases⟩
-  obtain ⟨hpos, hle, hallReq⟩ := checkCorruptionCoverage_sound cert.totalParties cert.threshold cert.cases hcov
-  refine ⟨hq, hpos, hle, hallReq, ?_⟩
+  obtain ⟨hpos, htpos, hlt, _, hallReq⟩ :=
+    checkCorruptionCoverage_sound cert.totalParties cert.threshold cert.cases hcov
+  refine ⟨hq, hpos, htpos, hlt, hallReq, ?_⟩
   intro c hc
-  have hcase : checkCaseCert cert.modulus cert.declaredLeakage c = true :=
+  have hcase : checkCaseCert cert.modulus cert.threshold cert.declaredLeakage c = true :=
     (List.all_eq_true.mp hcases) c hc
-  simp only [checkCaseCert, Bool.and_eq_true] at hcase
-  rcases hcase with ⟨⟨⟨⟨_, _⟩, _⟩, hiso⟩, hstep⟩
-  refine ⟨?_, ?_, ?_⟩
+  simp only [checkCaseCert, Bool.and_eq_true, decide_eq_true_eq] at hcase
+  rcases hcase with ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hclen⟩, hmod⟩, hout⟩, hiso⟩, hstep⟩
+  have hview := checkSimStepV3_sound cert.modulus c.realSampleVar c.simSampleVar
+    c.realView c.simView c.step hstep
+  refine ⟨hclen, ?_, ?_, ?_, ?_, hview⟩
+  · intro sm hsm
+    rw [hsm] at hmod
+    exact eq_of_beq hmod
   · intro s1 s2 leak samp
     exact simIsIsolated_independent_of_honest cert.declaredLeakage c.simView hiso
       cert.modulus s1 s2 leak samp
   · intro honest l1 l2 samp hl
     exact simIsIsolated_only_declared_leakage cert.declaredLeakage c.simView hiso
       cert.modulus honest l1 l2 hl samp
-  · exact checkSimStepV3_sound cert.modulus c.realSampleVar c.simSampleVar
-      c.realView c.simView c.step hstep
+  · intro honest leak base D
+    unfold checkHonestOutputs at hout
+    cases hr : c.realHonestOut with
+    | none =>
+        cases hi : c.idealHonestOut with
+        | none =>
+            exact hview honest leak base (fun v => D (v, none))
+        | some _ => rw [hr, hi] at hout; cases hout
+    | some rOut =>
+        cases hi : c.idealHonestOut with
+        | none => rw [hr, hi] at hout; cases hout
+        | some iOut =>
+            rw [hr, hi] at hout
+            simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hout
+            rcases hout with ⟨⟨hnr, hns⟩, heqOut⟩
+            subst heqOut
+            let outVal := evalSimExpr cert.modulus honest leak base rOut
+            have hL :
+                (fun x => D (evalSimExpr cert.modulus honest leak (sampSet base c.realSampleVar x) c.realView,
+                             some (evalSimExpr cert.modulus honest leak (sampSet base c.realSampleVar x) rOut))) =
+                (fun x => D (evalSimExpr cert.modulus honest leak (sampSet base c.realSampleVar x) c.realView,
+                             some outVal)) := by
+              funext x
+              rw [evalSimExpr_sampSet_unused cert.modulus honest leak base c.realSampleVar x rOut hnr]
+            have hR :
+                (fun r => D (evalSimExpr cert.modulus honest leak (sampSet base c.simSampleVar r) c.simView,
+                             some (evalSimExpr cert.modulus honest leak (sampSet base c.simSampleVar r) rOut))) =
+                (fun r => D (evalSimExpr cert.modulus honest leak (sampSet base c.simSampleVar r) c.simView,
+                             some outVal)) := by
+              funext r
+              rw [evalSimExpr_sampSet_unused cert.modulus honest leak base c.simSampleVar r rOut hns]
+            simp only [Option.map_some']
+            rw [hL, hR]
+            exact hview honest leak base (fun v => D (v, some outVal))
 
 end ProofOven.Kernel.CoreV3Sim

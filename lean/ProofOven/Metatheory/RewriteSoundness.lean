@@ -2294,4 +2294,374 @@ theorem rw_ggm_blind_handle_iso_sound {H : Type} [DecidableEq H]
   · exact uniform_bijection_preserves_dist hs iso.encode iso.decode
       iso.enc_dec iso.dec_enc hmem_enc hmem_dec hnd
 
+-- ════════════════════════════════════════════════════════════════════════════
+-- KI-02 Part 3: Commutative Probability + State Monad & `rw_effect_sample_swap`
+-- ════════════════════════════════════════════════════════════════════════════
+
+/-- Kernel rewrite rule `rw_effect_sample_swap`:
+    `effect_bind y e (sample x D b) ≡ sample x D (effect_bind y e b)`
+    guarded by `x ≠ y`, `x ∉ fv(e)`, and `y ∉ fv(D)`. -/
+def rw_effect_sample_swap_rule : ProofOven.Kernel.CryptoExpr.RewriteRule where
+  ruleId := "rw_effect_sample_swap"
+  lhs := .app "effect_bind" [.var "y", .var "e", .app "sample" [.var "x", .var "D", .var "b"]]
+  rhs := .app "sample" [.var "x", .var "D", .app "effect_bind" [.var "y", .var "e", .var "b"]]
+  sideCond := .both (.notFreeIn "x" "y")
+                (.both (.notFreeIn "x" "e") (.notFreeIn "y" "D"))
+
+/-- Exact rational equality on `ProofOven.Kernel.NonNegRat` (up to unreduced fractions). -/
+def spmfRatEq (a b : ProofOven.Kernel.NonNegRat) : Prop :=
+  a.num * b.den = b.num * a.den
+
+private theorem spmfRatEq_refl (a : ProofOven.Kernel.NonNegRat) : spmfRatEq a a := rfl
+private theorem spmfRatEq_symm {a b : ProofOven.Kernel.NonNegRat} (h : spmfRatEq a b) :
+    spmfRatEq b a := h.symm
+
+private theorem spmfRatEq_trans {a b c : ProofOven.Kernel.NonNegRat}
+    (hab : spmfRatEq a b) (hbc : spmfRatEq b c) : spmfRatEq a c := by
+  unfold spmfRatEq at *
+  have h1 : a.num * c.den * b.den = c.num * a.den * b.den := by
+    calc a.num * c.den * b.den
+        = (a.num * b.den) * c.den := by ac_rfl
+      _ = (b.num * a.den) * c.den := by rw [hab]
+      _ = (b.num * c.den) * a.den := by ac_rfl
+      _ = (c.num * b.den) * a.den := by rw [hbc]
+      _ = c.num * a.den * b.den := by ac_rfl
+  exact Nat.eq_of_mul_eq_mul_right b.denPos h1
+
+private theorem spmfRatEq_add_congr {a₁ a₂ b₁ b₂ : ProofOven.Kernel.NonNegRat}
+    (h₁ : spmfRatEq a₁ b₁) (h₂ : spmfRatEq a₂ b₂) :
+    spmfRatEq (a₁.add a₂) (b₁.add b₂) := by
+  unfold spmfRatEq ProofOven.Kernel.NonNegRat.add at *
+  dsimp only
+  simp only [Nat.add_mul]
+  have t1 : a₁.num * a₂.den * (b₁.den * b₂.den) = (a₁.num * b₁.den) * (a₂.den * b₂.den) := by ac_rfl
+  have t2 : b₁.num * b₂.den * (a₁.den * a₂.den) = (b₁.num * a₁.den) * (a₂.den * b₂.den) := by ac_rfl
+  have t3 : a₂.num * a₁.den * (b₁.den * b₂.den) = (a₂.num * b₂.den) * (a₁.den * b₁.den) := by ac_rfl
+  have t4 : b₂.num * b₁.den * (a₁.den * a₂.den) = (b₂.num * a₂.den) * (a₁.den * b₁.den) := by ac_rfl
+  rw [t1, t2, t3, t4, h₁, h₂]
+
+private theorem spmfRatEq_mul_congr {a₁ a₂ b₁ b₂ : ProofOven.Kernel.NonNegRat}
+    (h₁ : spmfRatEq a₁ b₁) (h₂ : spmfRatEq a₂ b₂) :
+    spmfRatEq (a₁.mul a₂) (b₁.mul b₂) := by
+  unfold spmfRatEq ProofOven.Kernel.NonNegRat.mul at *
+  dsimp only
+  calc a₁.num * a₂.num * (b₁.den * b₂.den)
+      = (a₁.num * b₁.den) * (a₂.num * b₂.den) := by ac_rfl
+    _ = (b₁.num * a₁.den) * (b₂.num * a₂.den) := by rw [h₁, h₂]
+    _ = b₁.num * b₂.num * (a₁.den * a₂.den) := by ac_rfl
+
+private theorem spmfRatEq_add_comm (a b : ProofOven.Kernel.NonNegRat) :
+    spmfRatEq (a.add b) (b.add a) := by
+  unfold spmfRatEq ProofOven.Kernel.NonNegRat.add
+  dsimp only
+  rw [Nat.add_comm (a.num * b.den), Nat.mul_comm b.den a.den]
+
+private theorem spmfRatEq_add_assoc (a b c : ProofOven.Kernel.NonNegRat) :
+    spmfRatEq ((a.add b).add c) (a.add (b.add c)) := by
+  unfold spmfRatEq ProofOven.Kernel.NonNegRat.add
+  dsimp only
+  have hden : a.den * (b.den * c.den) = (a.den * b.den) * c.den := (Nat.mul_assoc _ _ _).symm
+  have hnum : (a.num * b.den + b.num * a.den) * c.den + c.num * (a.den * b.den) =
+              a.num * (b.den * c.den) + (b.num * c.den + c.num * b.den) * a.den := by
+    simp only [Nat.add_mul]
+    have t1 : a.num * b.den * c.den = a.num * (b.den * c.den) := Nat.mul_assoc _ _ _
+    have t2 : b.num * a.den * c.den = b.num * c.den * a.den := by ac_rfl
+    have t3 : c.num * (a.den * b.den) = c.num * b.den * a.den := by ac_rfl
+    omega
+  rw [hden, hnum]
+
+private theorem spmfRatEq_mul_comm (a b : ProofOven.Kernel.NonNegRat) :
+    spmfRatEq (a.mul b) (b.mul a) := by
+  unfold spmfRatEq ProofOven.Kernel.NonNegRat.mul; dsimp only; ac_rfl
+
+private theorem spmfRatEq_mul_assoc (a b c : ProofOven.Kernel.NonNegRat) :
+    spmfRatEq ((a.mul b).mul c) (a.mul (b.mul c)) := by
+  unfold spmfRatEq ProofOven.Kernel.NonNegRat.mul; dsimp only; ac_rfl
+
+private theorem spmfRatEq_mul_add (a b c : ProofOven.Kernel.NonNegRat) :
+    spmfRatEq (a.mul (b.add c)) ((a.mul b).add (a.mul c)) := by
+  unfold spmfRatEq ProofOven.Kernel.NonNegRat.mul ProofOven.Kernel.NonNegRat.add
+  dsimp only
+  simp only [Nat.mul_add, Nat.add_mul]
+  have t1 : a.num * (b.num * c.den) * (a.den * b.den * (a.den * c.den)) =
+            a.num * b.num * (a.den * c.den) * (a.den * (b.den * c.den)) := by ac_rfl
+  have t2 : a.num * (c.num * b.den) * (a.den * b.den * (a.den * c.den)) =
+            a.num * c.num * (a.den * b.den) * (a.den * (b.den * c.den)) := by ac_rfl
+  rw [t1, t2]
+
+private theorem spmfRatEq_mul_zero (a : ProofOven.Kernel.NonNegRat) :
+    spmfRatEq (a.mul ProofOven.Kernel.NonNegRat.zero) ProofOven.Kernel.NonNegRat.zero := by
+  unfold spmfRatEq ProofOven.Kernel.NonNegRat.mul ProofOven.Kernel.NonNegRat.zero; simp
+
+/-- Finite sum of `NonNegRat` entries. -/
+def spmfSumList : List ProofOven.Kernel.NonNegRat → ProofOven.Kernel.NonNegRat
+  | []      => ProofOven.Kernel.NonNegRat.zero
+  | x :: xs => x.add (spmfSumList xs)
+
+private theorem spmfSumList_congr {α : Type} (xs : List α)
+    (f g : α → ProofOven.Kernel.NonNegRat) (h : ∀ a ∈ xs, spmfRatEq (f a) (g a)) :
+    spmfRatEq (spmfSumList (xs.map f)) (spmfSumList (xs.map g)) := by
+  induction xs with
+  | nil => exact spmfRatEq_refl _
+  | cons a rest ih =>
+      simp only [List.map_cons, spmfSumList]
+      exact spmfRatEq_add_congr (h a (List.mem_cons_self a rest))
+        (ih (fun b hb => h b (List.mem_cons_of_mem a hb)))
+
+private theorem spmfSumList_zero {α : Type} (xs : List α) :
+    spmfRatEq (spmfSumList (xs.map (fun _ => ProofOven.Kernel.NonNegRat.zero)))
+              ProofOven.Kernel.NonNegRat.zero := by
+  induction xs with
+  | nil => exact spmfRatEq_refl _
+  | cons _ rest ih =>
+      simp only [List.map_cons, spmfSumList]
+      have h0 : spmfRatEq (ProofOven.Kernel.NonNegRat.zero.add ProofOven.Kernel.NonNegRat.zero)
+                          ProofOven.Kernel.NonNegRat.zero := by
+        unfold spmfRatEq ProofOven.Kernel.NonNegRat.add ProofOven.Kernel.NonNegRat.zero; simp
+      exact spmfRatEq_trans (spmfRatEq_add_congr (spmfRatEq_refl _) ih) h0
+
+private theorem spmfSumList_add {α : Type} (xs : List α)
+    (f g : α → ProofOven.Kernel.NonNegRat) :
+    spmfRatEq (spmfSumList (xs.map (fun a => (f a).add (g a))))
+              ((spmfSumList (xs.map f)).add (spmfSumList (xs.map g))) := by
+  induction xs with
+  | nil => exact spmfRatEq_refl _
+  | cons a rest ih =>
+      simp only [List.map_cons, spmfSumList]
+      have h1 := spmfRatEq_add_congr (spmfRatEq_refl ((f a).add (g a))) ih
+      have h2 : spmfRatEq
+          (((f a).add (g a)).add ((spmfSumList (rest.map f)).add (spmfSumList (rest.map g))))
+          (((f a).add (spmfSumList (rest.map f))).add ((g a).add (spmfSumList (rest.map g)))) := by
+        have s1 := spmfRatEq_add_assoc (f a) (g a) ((spmfSumList (rest.map f)).add (spmfSumList (rest.map g)))
+        have s2 := spmfRatEq_add_congr (spmfRatEq_refl (f a))
+                     (spmfRatEq_symm (spmfRatEq_add_assoc (g a) (spmfSumList (rest.map f)) (spmfSumList (rest.map g))))
+        have s3 := spmfRatEq_add_congr (spmfRatEq_refl (f a))
+                     (spmfRatEq_add_congr (spmfRatEq_add_comm (g a) (spmfSumList (rest.map f))) (spmfRatEq_refl (spmfSumList (rest.map g))))
+        have s4 := spmfRatEq_add_congr (spmfRatEq_refl (f a))
+                     (spmfRatEq_add_assoc (spmfSumList (rest.map f)) (g a) (spmfSumList (rest.map g)))
+        have s5 := spmfRatEq_symm (spmfRatEq_add_assoc (f a) (spmfSumList (rest.map f))
+                     ((g a).add (spmfSumList (rest.map g))))
+        exact spmfRatEq_trans s1 (spmfRatEq_trans s2 (spmfRatEq_trans s3 (spmfRatEq_trans s4 s5)))
+      exact spmfRatEq_trans h1 h2
+
+private theorem spmfSumList_mul_left {α : Type} (c : ProofOven.Kernel.NonNegRat) (xs : List α)
+    (f : α → ProofOven.Kernel.NonNegRat) :
+    spmfRatEq (c.mul (spmfSumList (xs.map f))) (spmfSumList (xs.map (fun a => c.mul (f a)))) := by
+  induction xs with
+  | nil => exact spmfRatEq_mul_zero c
+  | cons a rest ih =>
+      simp only [List.map_cons, spmfSumList]
+      exact spmfRatEq_trans (spmfRatEq_mul_add c (f a) (spmfSumList (rest.map f)))
+        (spmfRatEq_add_congr (spmfRatEq_refl _) ih)
+
+private theorem spmfSumList_swap {α β : Type} (xs : List α) (ys : List β)
+    (f : α → β → ProofOven.Kernel.NonNegRat) :
+    spmfRatEq (spmfSumList (xs.map (fun a => spmfSumList (ys.map (fun b => f a b)))))
+              (spmfSumList (ys.map (fun b => spmfSumList (xs.map (fun a => f a b))))) := by
+  induction xs with
+  | nil =>
+      simp only [List.map_nil, spmfSumList]
+      exact spmfRatEq_symm (spmfSumList_zero ys)
+  | cons a rest ih =>
+      simp only [List.map_cons, spmfSumList]
+      exact spmfRatEq_trans
+        (spmfRatEq_add_congr (spmfRatEq_refl _) ih)
+        (spmfRatEq_symm (spmfSumList_add ys (fun b => f a b)
+          (fun b => spmfSumList (rest.map (fun a' => f a' b)))))
+
+/-- Unnormalized event weight `∑_{(a, w) ∈ xs, P a = true} w`. -/
+def spmfEventWeightAux {α : Type} (P : α → Bool) : List (α × Nat) → Nat
+  | []           => 0
+  | (a, w) :: xs => (if P a then w else 0) + spmfEventWeightAux P xs
+
+/-- Unnormalized event weight of a `FinSPMF` on boolean predicate `P`. -/
+def spmfEventWeight {α : Type} (μ : ProofOven.Kernel.FinSPMF α) (P : α → Bool) : Nat :=
+  spmfEventWeightAux P μ.support
+
+/-- Exact rational event probability `Pr[x ← μ : P x]`. -/
+def spmfProb {α : Type} (μ : ProofOven.Kernel.FinSPMF α) (P : α → Bool) :
+    ProofOven.Kernel.NonNegRat :=
+  ⟨spmfEventWeight μ P, μ.denom, μ.denomPos⟩
+
+private theorem spmfEventWeightAux_append {α : Type} (P : α → Bool) (xs ys : List (α × Nat)) :
+    spmfEventWeightAux P (xs ++ ys) = spmfEventWeightAux P xs + spmfEventWeightAux P ys := by
+  induction xs with
+  | nil => simp [spmfEventWeightAux]
+  | cons p rest ih =>
+      cases p with
+      | mk a w => simp [spmfEventWeightAux, ih, Nat.add_assoc]
+
+private theorem spmfEventWeightAux_scale {α : Type} (P : α → Bool) (xs : List (α × Nat)) (c : Nat) :
+    spmfEventWeightAux P (xs.map (fun q => (q.1, c * q.2))) = c * spmfEventWeightAux P xs := by
+  induction xs with
+  | nil => simp [spmfEventWeightAux]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [List.map_cons, spmfEventWeightAux, ih, Nat.mul_add]
+          cases P a <;> simp
+
+private theorem spmfProb_bind_aux {α β : Type} (xs : List (α × Nat))
+    (d₀ : Nat) (hd₀ : 0 < d₀) (k : α → ProofOven.Kernel.FinSPMF β)
+    (D : Nat) (hD : 0 < D) (hdvd : ∀ p ∈ xs, (k p.1).denom ∣ D) (P : β → Bool) :
+    spmfRatEq
+      ⟨spmfEventWeightAux P (xs.flatMap (fun p =>
+          (k p.1).support.map (fun q => (q.1, p.2 * (q.2 * (D / (k p.1).denom)))))),
+       d₀ * D, Nat.mul_pos hd₀ hD⟩
+      (spmfSumList (xs.map (fun p =>
+        (⟨p.2, d₀, hd₀⟩ : ProofOven.Kernel.NonNegRat).mul (spmfProb (k p.1) P)))) := by
+  induction xs with
+  | nil =>
+      unfold spmfRatEq spmfSumList ProofOven.Kernel.NonNegRat.zero
+      simp [spmfEventWeightAux]
+  | cons p rest ih =>
+      cases p with
+      | mk a w =>
+          simp only [List.flatMap_cons, spmfEventWeightAux_append, List.map_cons, spmfSumList]
+          have hd_a : (k a).denom ∣ D := hdvd (a, w) (List.mem_cons_self _ _)
+          have hrew :
+              (k a).support.map (fun q => (q.1, w * (q.2 * (D / (k a).denom)))) =
+              (k a).support.map (fun q => (q.1, (w * (D / (k a).denom)) * q.2)) := by
+            apply List.map_congr_left
+            intro q _
+            simp only [Prod.mk.injEq, true_and]
+            rw [Nat.mul_comm q.2 (D / (k a).denom), ← Nat.mul_assoc]
+          rw [hrew, spmfEventWeightAux_scale]
+          have hsplit :
+              spmfRatEq
+                ⟨w * (D / (k a).denom) * spmfEventWeightAux P (k a).support +
+                 spmfEventWeightAux P (rest.flatMap (fun p =>
+                   (k p.1).support.map (fun q => (q.1, p.2 * (q.2 * (D / (k p.1).denom)))))),
+                 d₀ * D, Nat.mul_pos hd₀ hD⟩
+                ((⟨w * (D / (k a).denom) * spmfEventWeightAux P (k a).support,
+                   d₀ * D, Nat.mul_pos hd₀ hD⟩ : ProofOven.Kernel.NonNegRat).add
+                 ⟨spmfEventWeightAux P (rest.flatMap (fun p =>
+                   (k p.1).support.map (fun q => (q.1, p.2 * (q.2 * (D / (k p.1).denom)))))),
+                  d₀ * D, Nat.mul_pos hd₀ hD⟩) := by
+            unfold spmfRatEq ProofOven.Kernel.NonNegRat.add
+            dsimp only
+            rw [← Nat.add_mul]
+            ac_rfl
+          have hhead :
+              spmfRatEq
+                ⟨w * (D / (k a).denom) * spmfEventWeightAux P (k a).support,
+                 d₀ * D, Nat.mul_pos hd₀ hD⟩
+                ((⟨w, d₀, hd₀⟩ : ProofOven.Kernel.NonNegRat).mul (spmfProb (k a) P)) := by
+            unfold spmfRatEq ProofOven.Kernel.NonNegRat.mul spmfProb spmfEventWeight
+            dsimp only
+            have hmul_div : (D / (k a).denom) * (k a).denom = D := Nat.div_mul_cancel hd_a
+            calc w * (D / (k a).denom) * spmfEventWeightAux P (k a).support * (d₀ * (k a).denom)
+                = w * spmfEventWeightAux P (k a).support * (d₀ * ((D / (k a).denom) * (k a).denom)) := by ac_rfl
+              _ = w * spmfEventWeightAux P (k a).support * (d₀ * D) := by rw [hmul_div]
+          have htail := ih (fun q hq => hdvd q (List.mem_cons_of_mem _ hq))
+          exact spmfRatEq_trans hsplit (spmfRatEq_add_congr hhead htail)
+
+/-- Exact law of total probability for `FinSPMF.bind`:
+    `Pr[y ← (μ >>= k) : P y] = ∑_{(a, w) ∈ μ} (w / μ.denom) · Pr[y ← k a : P y]`. -/
+theorem spmfProb_bind {α β : Type} (μ : ProofOven.Kernel.FinSPMF α)
+    (k : α → ProofOven.Kernel.FinSPMF β) (P : β → Bool) :
+    spmfRatEq (spmfProb (ProofOven.Kernel.FinSPMF.bind μ k) P)
+      (spmfSumList (μ.support.map (fun p =>
+        (⟨p.2, μ.denom, μ.denomPos⟩ : ProofOven.Kernel.NonNegRat).mul (spmfProb (k p.1) P)))) :=
+  spmfProb_bind_aux μ.support μ.denom μ.denomPos k
+    (ProofOven.Kernel.FinSPMF.prodDenoms μ.support k)
+    (ProofOven.Kernel.FinSPMF.prodDenoms_pos μ.support k)
+    (ProofOven.Kernel.FinSPMF.dvd_prodDenoms μ.support k) P
+
+/-- Commutative probability + state monad `ProbState S α := S → FinSPMF (α × S)`. -/
+abbrev ProbState (S α : Type) := S → ProofOven.Kernel.FinSPMF (α × S)
+
+namespace ProbState
+
+def pure {S α : Type} (a : α) : ProbState S α :=
+  fun s => ProofOven.Kernel.FinSPMF.pure (a, s)
+
+def bind {S α β : Type} (m : ProbState S α) (k : α → ProbState S β) : ProbState S β :=
+  fun s => ProofOven.Kernel.FinSPMF.bind (m s) (fun p => k p.1 p.2)
+
+/-- State-independent sampling `sample D k` (`D` neither reads nor mutates state `S`). -/
+def sample {S α β : Type} (D : ProofOven.Kernel.FinSPMF α) (k : α → ProbState S β) : ProbState S β :=
+  fun s => ProofOven.Kernel.FinSPMF.bind D (fun x => k x s)
+
+/-- Effectful stateful binding `effectBind e k` (`e` may read/write state `S`, sample, or abort). -/
+def effectBind {S γ β : Type} (e : ProbState S γ) (k : γ → ProbState S β) : ProbState S β :=
+  ProbState.bind e k
+
+/-- Exact distributional equivalence on `ProbState S α` over all initial states and events. -/
+def Equiv {S α : Type} (m₁ m₂ : ProbState S α) : Prop :=
+  ∀ (s : S) (P : α × S → Bool), spmfRatEq (spmfProb (m₁ s) P) (spmfProb (m₂ s) P)
+
+end ProbState
+
+/-- **Soundness of `rw_effect_sample_swap` (`KI-02` Part 3):**
+    Over the commutative probability + state monad `ProbState S`:
+      `effect_bind y e (sample x D b) ≡ sample x D (effect_bind y e b)`
+    whenever `x ≠ y`, `x ∉ fv(e)` (`e` independent of `x`), and `y ∉ fv(D)` (`D` independent of
+    `y` and state `S`). Proved via exact `FinSPMF.bind` law of total probability + finite double-sum
+    swap with ZERO `sorry` and ZERO custom axioms! -/
+theorem rw_effect_sample_swap_sound {S α γ β : Type}
+    (e : ProbState S γ) (D : ProofOven.Kernel.FinSPMF α)
+    (b : α → γ → ProbState S β) :
+    ProbState.Equiv
+      (ProbState.effectBind e (fun y => ProbState.sample D (fun x => b x y)))
+      (ProbState.sample D (fun x => ProbState.effectBind e (fun y => b x y))) := by
+  intro s P
+  unfold ProbState.effectBind ProbState.bind ProbState.sample
+  -- Expand LHS: `∑_{(y,s'), w_e} (w_e/d_e) * (∑_{x, w_D} (w_D/d_D) * Pr[b x y s' ∈ P])`
+  have hL1 := spmfProb_bind (e s) (fun p => ProofOven.Kernel.FinSPMF.bind D (fun x => b x p.1 p.2)) P
+  have hL2 : spmfRatEq
+      (spmfSumList ((e s).support.map (fun p =>
+        (⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+          (spmfProb (ProofOven.Kernel.FinSPMF.bind D (fun x => b x p.1.1 p.1.2)) P))))
+      (spmfSumList ((e s).support.map (fun p =>
+        spmfSumList (D.support.map (fun q =>
+          ((⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+            ⟨q.2, D.denom, D.denomPos⟩).mul (spmfProb (b q.1 p.1.1 p.1.2) P)))))) := by
+    apply spmfSumList_congr
+    intro p _
+    have hinner := spmfProb_bind D (fun x => b x p.1.1 p.1.2) P
+    have hmul := spmfRatEq_mul_congr
+      (spmfRatEq_refl (⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat)) hinner
+    have hdist := spmfSumList_mul_left (⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat)
+      D.support (fun q => (⟨q.2, D.denom, D.denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+        (spmfProb (b q.1 p.1.1 p.1.2) P))
+    have hassoc := spmfSumList_congr D.support
+      (fun q => (⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+        ((⟨q.2, D.denom, D.denomPos⟩ : ProofOven.Kernel.NonNegRat).mul (spmfProb (b q.1 p.1.1 p.1.2) P)))
+      (fun q => ((⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+        ⟨q.2, D.denom, D.denomPos⟩).mul (spmfProb (b q.1 p.1.1 p.1.2) P))
+      (fun q _ => spmfRatEq_symm (spmfRatEq_mul_assoc _ _ _))
+    exact spmfRatEq_trans hmul (spmfRatEq_trans hdist hassoc)
+  -- Swap the two finite sums
+  have hSwap := spmfSumList_swap (e s).support D.support (fun p q =>
+    ((⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+      ⟨q.2, D.denom, D.denomPos⟩).mul (spmfProb (b q.1 p.1.1 p.1.2) P))
+  -- Expand RHS: `∑_{x, w_D} (w_D/d_D) * (∑_{(y,s'), w_e} (w_e/d_e) * Pr[b x y s' ∈ P])`
+  have hR1 := spmfProb_bind D (fun x => ProofOven.Kernel.FinSPMF.bind (e s) (fun p => b x p.1 p.2)) P
+  have hR2 : spmfRatEq
+      (spmfSumList (D.support.map (fun q =>
+        (⟨q.2, D.denom, D.denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+          (spmfProb (ProofOven.Kernel.FinSPMF.bind (e s) (fun p => b q.1 p.1 p.2)) P))))
+      (spmfSumList (D.support.map (fun q =>
+        spmfSumList ((e s).support.map (fun p =>
+          ((⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+            ⟨q.2, D.denom, D.denomPos⟩).mul (spmfProb (b q.1 p.1.1 p.1.2) P)))))) := by
+    apply spmfSumList_congr
+    intro q _
+    have hinner := spmfProb_bind (e s) (fun p => b q.1 p.1 p.2) P
+    have hmul := spmfRatEq_mul_congr
+      (spmfRatEq_refl (⟨q.2, D.denom, D.denomPos⟩ : ProofOven.Kernel.NonNegRat)) hinner
+    have hdist := spmfSumList_mul_left (⟨q.2, D.denom, D.denomPos⟩ : ProofOven.Kernel.NonNegRat)
+      (e s).support (fun p => (⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+        (spmfProb (b q.1 p.1.1 p.1.2) P))
+    have hcomm := spmfSumList_congr (e s).support
+      (fun p => (⟨q.2, D.denom, D.denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+        ((⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul (spmfProb (b q.1 p.1.1 p.1.2) P)))
+      (fun p => ((⟨p.2, (e s).denom, (e s).denomPos⟩ : ProofOven.Kernel.NonNegRat).mul
+        ⟨q.2, D.denom, D.denomPos⟩).mul (spmfProb (b q.1 p.1.1 p.1.2) P))
+      (fun p _ => spmfRatEq_trans (spmfRatEq_symm (spmfRatEq_mul_assoc _ _ _))
+        (spmfRatEq_mul_congr (spmfRatEq_mul_comm _ _) (spmfRatEq_refl _)))
+    exact spmfRatEq_trans hmul (spmfRatEq_trans hdist hcomm)
+  exact spmfRatEq_trans hL1 (spmfRatEq_trans hL2 (spmfRatEq_trans hSwap (spmfRatEq_symm (spmfRatEq_trans hR1 hR2))))
+
 end ProofOven.Metatheory.RewriteSoundness

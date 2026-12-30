@@ -196,10 +196,10 @@ theorem md_chop_cdmp_le_quad (p : MdChopParams) :
     _ ≤ p.q * p.q * 2 ^ p.chopBits * 2 := Nat.le_mul_of_pos_right _ (by decide)
     _ = p.q * p.q * (2 * 2 ^ p.chopBits) := by ac_rfl
 
-/-- Merkle–Damgård Chop Indifferentiability Soundness (`merkle_damgard_chop_indiff_bound`):
-    chopping `s = p.chopBits` bits from the final chaining value defeats length-extension
-    attacks and establishes `IndiffRealizes` at `p.cdmpBound` (and `p.quadBound`), lifting
-    through any single-stage protocol context via `indiff_composition`. -/
+/-- Parameterized Merkle–Damgård chop indifferentiability composition template
+    (`merkle_damgard_chop_indiff_bound`): given caller-supplied `IndiffRealizes` at
+    `p.cdmpBound` and ideal-game indistinguishability `h_ideal`, weakens to `p.quadBound`
+    and lifts through any single-stage protocol context via `indiff_composition`. -/
 theorem merkle_damgard_chop_indiff_bound {I E_const E_prim E_game : Interface}
     (p : MdChopParams)
     (Ctx : SingleStageContext I E_const E_prim E_game)
@@ -218,12 +218,5 @@ theorem merkle_damgard_chop_indiff_bound {I E_const E_prim E_game : Interface}
     Ctx.M_oracle.mono _ _ _ _ (md_chop_cdmp_le_quad p) h_cdmp
   exact ⟨h_quad, indiff_composition Ctx MdChopSys IdealRO Sim pairWithSim TargetGame
     p.quadBound eps_ideal h_quad h_ideal⟩
-
-/-- Bridge from `IndiffEvidence` accepted in `HopProof` to positive parameters & bound dominance. -/
-theorem indiff_evidence_bound_sound (ev : IndiffEvidence) (hopLoss : RatBound)
-    (h : (HopEvidence.indiff ev).isValidFor hopLoss = true) :
-    ev.queryBudget > 0 ∧ ev.capacityBits > 0 ∧ ev.indiffBound ≤ hopLoss := by
-  simp only [HopEvidence.isValidFor] at h
-  cases h
 
 end ProofOven.Kernel.Indiff

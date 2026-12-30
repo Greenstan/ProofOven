@@ -3,9 +3,12 @@
   Isolated Tier-B module for:
     1. Discrete Quantum Register (`QReg n`), linear no-cloning consumption, and
        projective measurement (`QMeasureProjective`) probability conservation.
-    2. Layer-1 QROM One-Way-to-Hiding (SC-O2H & Unruh O2H) named hypotheses and
-       certified Fujisaki–Okamoto (FO) implicit-rejection KEM IND-CCA bounds
-       (`fo_qrom_ind_cca_bound`, `mlkem_fo_qrom_depth_monotone`).
+    2. Layer-1 QROM One-Way-to-Hiding (SC-O2H & Unruh O2H) named hypothesis predicates
+       and parameterized Fujisaki–Okamoto (FO) implicit-rejection algebraic bound
+       composition templates (`fo_qrom_ind_cca_bound`, `mlkem_fo_qrom_depth_monotone`).
+       Note: `FoQromReduction` accepts the O2H, find-to-OW-CPA, and triangle-inequality
+       bounds as explicit structure fields — it is an algebraic bound-composition template,
+       not a standalone quantum-oracle QROM execution semantics.
     3. Well-Founded Induction for Nova / IVC recursive folding soundness
        (`WellFoundedInduction.ivc_folding_inductive_sound`, `ivc_check_bound_sound`)
        with 0 `sorry` and 0 custom axioms.
@@ -301,9 +304,10 @@ structure FoQromReduction where
         (prfGap.add ((NonNegRat.ofNat (params.qH + params.maxDepth)).mul correctnessErr))
 
 /-- **Theorem (`fo_qrom_ind_cca_bound`):**
-    Fujisaki–Okamoto (FO) implicit-rejection KEM IND-CCA security bound in QROM,
-    combining OW-CPA + Semi-Classical O2H + implicit-rejection PRF gap + decryption
-    correctness error in exact rational form. -/
+    Parameterized algebraic bound-composition template for Fujisaki–Okamoto (FO)
+    implicit-rejection KEM IND-CCA security in QROM: given a caller-supplied reduction
+    witness (`red : FoQromReduction`) discharging `hFindToOwCpa`, `hScO2h`, `hO2hUpper`,
+    and `hTriangle`, combines them in exact rational form. -/
 theorem fo_qrom_ind_cca_bound (red : FoQromReduction) :
     red.indCcaAdv ≤
       foQromBound red.params red.owCpaAdv red.o2hUpper red.prfGap red.correctnessErr ∧

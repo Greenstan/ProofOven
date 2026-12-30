@@ -453,14 +453,15 @@ structure TreeForkingClaim where
   claimedError  : RatBound
   deriving DecidableEq, Repr
 
-/-- Executable kernel checker verifying:
+/-- Executable kernel checker verifying (`AUD-KRN-07`):
     1. Protocol has at least one round (`!rounds.isEmpty`).
-    2. Every round satisfies `k_i - 1 ≤ |H_i|`.
+    2. Every round satisfies strict `k_i ≤ |H_i|` (so `k_i - 1 < |H_i|` and `surviveProd > 0`,
+       rejecting vacuous `k_i = |H_i| + 1` claims with 100% soundness error).
     3. Claimed leaf count matches `∏ k_i = spec.totalLeaves`.
     4. Additive soundness error `∑ (k_i - 1) / |H_i|` is bounded by `claimedError`. -/
 def checkTreeForkingClaim (claim : TreeForkingClaim) : Bool :=
   !claim.spec.rounds.isEmpty &&
-  claim.spec.rounds.all (fun r => decide (r.branching - 1 ≤ r.challengeSize)) &&
+  claim.spec.rounds.all (fun r => decide (r.branching ≤ r.challengeSize)) &&
   decide (claim.claimedLeaves = claim.spec.totalLeaves) &&
   claim.spec.soundnessErrorBound.leBool claim.claimedError
 
@@ -487,7 +488,7 @@ theorem checkTreeForkingClaim_sound (claim : TreeForkingClaim)
   have hvalid : ∀ r, r ∈ claim.spec.rounds → r.branching - 1 ≤ r.challengeSize := by
     intro r hr
     have hdec := forall_of_all_rounds h.1.1.2 r hr
-    exact of_decide_eq_true hdec
+    exact Nat.le_trans (Nat.sub_le r.branching 1) (of_decide_eq_true hdec)
   have hleaves_eq : claim.claimedLeaves = claim.spec.totalLeaves :=
     of_decide_eq_true h.1.2
   have hdepth := tree_forking_depth_bound claim.spec hvalid

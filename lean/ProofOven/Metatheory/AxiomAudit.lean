@@ -17,9 +17,18 @@ import ProofOven.Kernel.Indiff
 import ProofOven.Kernel.Agm
 import ProofOven.Kernel.GameIr
 import ProofOven.Kernel.HopProofV2
+import ProofOven.Kernel.AsyncUC
+import ProofOven.Kernel.CoreV3
+import ProofOven.Kernel.CoreV3Mac
+import ProofOven.Kernel.CoreV3Sim
+import ProofOven.Kernel.CoreV3Hybrid
+import ProofOven.Kernel.CoreV3Correct
 import ProofOven.Metatheory.GameIrSoundness
 import ProofOven.Interop.AeneasCertCheck
+import ProofOven.Interop.EcosystemBridges
 import ProofOven.Measure
+import ProofOven.Quantum
+import ProofOven.DensitySem
 
 namespace ProofOven.Metatheory.AxiomAudit
 
@@ -271,15 +280,15 @@ open Lean Elab Command in
     `ProofOven.Kernel.CryptoExpr.replayCryptoExprSteps_sound,
     `ProofOven.Kernel.CryptoExpr.evalExpr_alpha_rename_letBind,
     `ProofOven.Kernel.CryptoExpr.evalExpr_dead_letBind,
+    `ProofOven.Kernel.CryptoExpr.guardedCanonicalTableValid_non_trivial,
     `ProofOven.Kernel.checkCryptoExprHopChain_sound,
     `ProofOven.Kernel.hop_chain_crypto_expr_sound,
     `ProofOven.Kernel.hop_chain_reduction_sound,
     `ProofOven.Kernel.reduction_endpoint_trace_sound,
     `ProofOven.Kernel.reduction_endpoint_traces_sound,
     `ProofOven.Kernel.hop_chain_reduction_endpoints_sound,
-    `ProofOven.Kernel.hop_chain_hcoeff_sound,
-    `ProofOven.Kernel.hop_chain_indiff_sound,
-    `ProofOven.Kernel.hop_chain_agm_sound,
+    -- KI-02 Part 3: Commutative Probability + State Monad
+    `ProofOven.Metatheory.RewriteSoundness.rw_effect_sample_swap_sound,
     `ProofOven.Kernel.prhl_presample_ro_swap,
     `ProofOven.Kernel.prhl_presample_reprogram_disjoint,
     `ProofOven.Kernel.reject_sample_unroll,
@@ -332,12 +341,40 @@ open Lean Elab Command in
     `ProofOven.Metatheory.GameIrSoundness.program_equiv_step_sound,
     `ProofOven.Metatheory.GameIrSoundness.program_equiv_sound,
     `ProofOven.Metatheory.GameIrSoundness.bad_event_v2_sound,
+    `ProofOven.Metatheory.GameIrSoundness.bad_event_v2_non_vacuous,
     `ProofOven.Metatheory.GameIrSoundness.reduction_v2_sound,
     `ProofOven.Metatheory.GameIrSoundness.hybrid_lift_v2_sound,
     `ProofOven.Metatheory.GameIrSoundness.statistical_v2_sound,
-    `ProofOven.Metatheory.GameIrSoundness.indiff_v2_sound,
     `ProofOven.Metatheory.GameIrSoundness.checkHopChainV2_sound,
-    `ProofOven.Interop.AeneasCertCheck.refinement_soundness
+    `ProofOven.Interop.AeneasCertCheck.refinement_soundness,
+    -- S17-A-12: CoreV3* modules (CoreV3, CoreV3Mac, CoreV3Sim, CoreV3Hybrid, CoreV3Correct)
+    `ProofOven.Kernel.CoreV3.checkReductionCertV3_sound,
+    `ProofOven.Kernel.CoreV3.checkReductionCertV3_ddh_linked_sound,
+    `ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3_sound,
+    `ProofOven.Kernel.CoreV3Mac.checkEufCmaCertV3_unified_sound,
+    `ProofOven.Kernel.CoreV3Sim.checkSimCertV3_sound,
+    `ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_sound,
+    `ProofOven.Kernel.CoreV3Hybrid.checkHybridCertV3_bit_guess_sound,
+    `ProofOven.Kernel.CoreV3Correct.checkProof_sound,
+    `ProofOven.Kernel.CoreV3Correct.checkProof_sound_nonEmpty,
+    -- AsyncUC two-port UC theorems + non-vacuity witness (`R2-LEAN-07`)
+    `ProofOven.Kernel.AsyncUC.async_uc_refl,
+    `ProofOven.Kernel.AsyncUC.async_uc_trans,
+    `ProofOven.Kernel.AsyncUC.async_uc_dummy_adversary,
+    `ProofOven.Kernel.AsyncUC.async_uc_composition_theorem,
+    `ProofOven.Kernel.AsyncUC.async_uc_multi_session_hybrid,
+    `ProofOven.Kernel.AsyncUC.broken_secret_leak_not_uc_realizes,
+    -- DensitySem / Quantum / EcosystemBridges (`R2-LEAN-09`, `R2-LEAN-10`)
+    `ProofOven.DensitySem.traceDist_self,
+    `ProofOven.DensitySem.traceDist_symm,
+    `ProofOven.DensitySem.traceDist_triangle,
+    `ProofOven.DensitySem.cq_post_processing_non_expansive,
+    `ProofOven.DensitySem.orthogonal_pure_states_traceDist_one,
+    `ProofOven.DensitySem.sc_o2h_density_sound,
+    `ProofOven.DensitySem.unruh_o2h_density_sound,
+    `ProofOven.DensitySem.fo_kem_cca_density_discharge,
+    `ProofOven.Quantum.AuditedQromLayer1.fo_qrom_ind_cca_bound,
+    `ProofOven.Interop.DiscreteGaussBound.compose_sigma_gt_both
   ]
   for thm in thms do
     if !env.contains thm then

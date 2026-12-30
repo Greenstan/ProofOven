@@ -223,19 +223,41 @@ structure DiscreteGaussBound where
 
 namespace DiscreteGaussBound
 
-/-- Sequential composition of two discrete Gaussian sampling hops sums TVD numerators
+/-- Sequential composition of two discrete Gaussian sampling hops (`R2-LEAN-10`):
+    combines standard deviations via conservative upper bound
+    `σ₁ + σ₂ = (σ₁.num * σ₂.den + σ₂.num * σ₁.den) / (σ₁.den * σ₂.den)` (which strictly
+    dominates `√(σ₁² + σ₂²)` and never drops `b₂.sigmaNum`) and sums TVD numerators
     at a shared precision `precBits`. -/
 def compose (b₁ b₂ : DiscreteGaussBound) (_hprec : b₁.precBits = b₂.precBits) :
     DiscreteGaussBound where
-  sigmaNum := b₁.sigmaNum * b₂.sigmaDen
+  sigmaNum := b₁.sigmaNum * b₂.sigmaDen + b₂.sigmaNum * b₁.sigmaDen
   sigmaDen := b₁.sigmaDen * b₂.sigmaDen
-  sigmaPos := ⟨Nat.mul_pos b₁.sigmaPos.1 b₂.sigmaPos.2, Nat.mul_pos b₁.sigmaPos.2 b₂.sigmaPos.2⟩
+  sigmaPos := ⟨Nat.add_pos_left (Nat.mul_pos b₁.sigmaPos.1 b₂.sigmaPos.2) _,
+               Nat.mul_pos b₁.sigmaPos.2 b₂.sigmaPos.2⟩
   tvdNum   := b₁.tvdNum + b₂.tvdNum
   precBits := b₁.precBits
 
 /-- Triangle inequality witness for composed discrete Gaussian TVD bounds. -/
 theorem compose_tvd_le (b₁ b₂ : DiscreteGaussBound) (hprec : b₁.precBits = b₂.precBits) :
     (compose b₁ b₂ hprec).tvdNum = b₁.tvdNum + b₂.tvdNum := rfl
+
+/-- Non-drop witness: composed standard deviation strictly exceeds both components. -/
+theorem compose_sigma_gt_both (b₁ b₂ : DiscreteGaussBound) (hprec : b₁.precBits = b₂.precBits) :
+    b₁.sigmaNum * (compose b₁ b₂ hprec).sigmaDen < (compose b₁ b₂ hprec).sigmaNum * b₁.sigmaDen ∧
+    b₂.sigmaNum * (compose b₁ b₂ hprec).sigmaDen < (compose b₁ b₂ hprec).sigmaNum * b₂.sigmaDen := by
+  unfold compose
+  dsimp only
+  have h1 : 0 < b₂.sigmaNum * b₁.sigmaDen * b₁.sigmaDen :=
+    Nat.mul_pos (Nat.mul_pos b₂.sigmaPos.1 b₁.sigmaPos.2) b₁.sigmaPos.2
+  have h2 : 0 < b₁.sigmaNum * b₂.sigmaDen * b₂.sigmaDen :=
+    Nat.mul_pos (Nat.mul_pos b₁.sigmaPos.1 b₂.sigmaPos.2) b₂.sigmaPos.2
+  constructor
+  · rw [Nat.add_mul]
+    have heq : b₁.sigmaNum * (b₁.sigmaDen * b₂.sigmaDen) = b₁.sigmaNum * b₂.sigmaDen * b₁.sigmaDen := by ac_rfl
+    omega
+  · rw [Nat.add_mul]
+    have heq : b₂.sigmaNum * (b₁.sigmaDen * b₂.sigmaDen) = b₂.sigmaNum * b₁.sigmaDen * b₂.sigmaDen := by ac_rfl
+    omega
 
 /-- Zero-TVD exact discrete Gaussian sampling certificate. -/
 def exact (sigmaNum sigmaDen precBits : Nat) (h1 : 0 < sigmaNum) (h2 : 0 < sigmaDen) :

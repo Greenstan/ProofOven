@@ -109,7 +109,8 @@ structure KemScheme where
     let pairEnc := encaps pairKg.1 renc
     decaps pairKg.2 pairEnc.1 = pairEnc.2
 
-/-- Abstract lawful Symmetric Encryption / DEM (`D : SymEnc`) over `KeySpace`. -/
+/-- Abstract lawful Symmetric Encryption / DEM (`D : SymEnc`) over `KeySpace`,
+    equipped with message length `msgLen` for equal-length IND-CPA admissibility (`AUD-KRN-09`). -/
 structure DemScheme (KeySpace : Type) where
   Msg : Type
   SymCt : Type
@@ -119,6 +120,7 @@ structure DemScheme (KeySpace : Type) where
   decrypt : KeySpace → SymCt → Msg
   idealCipher : Nat → SymCt
   correctness : ∀ k m r, decrypt k (encrypt k m r) = m
+  msgLen : Msg → Nat := fun _ => 0
 
 /-- Runtime value passed to the isolated IND-CPA adversary in the hybrid game. -/
 inductive HybridVal (K : KemScheme) (D : DemScheme K.KeySpace) where
@@ -131,7 +133,8 @@ inductive HybridVal (K : KemScheme) (D : DemScheme K.KeySpace) where
   | vErr
 
 /-- Isolated stateful randomized IND-CPA adversary `A` against `HybridPKE(K, D)`:
-    observes only `pk`, the challenge `HybridVal`, its own opaque state `S`, and its own coins. -/
+    observes only `pk`, the challenge `HybridVal`, its own opaque state `S`, and its own coins,
+    and satisfies the IND-CPA equal-length plaintext condition `|m0| = |m1|` (`AUD-KRN-09`). -/
 structure HybridAdversary (K : KemScheme) (D : DemScheme K.KeySpace) where
   S : Type
   Rchoose : Nat
@@ -141,6 +144,7 @@ structure HybridAdversary (K : KemScheme) (D : DemScheme K.KeySpace) where
   initState : S
   choose : S → K.Pk → Nat → D.Msg × D.Msg × S
   guess : S → HybridVal K D → Nat → Bool × S
+  equalLen : ∀ st pk r, D.msgLen (choose st pk r).1 = D.msgLen (choose st pk r).2.1
 
 /-- Full abstract KEM-DEM model quantifying over ANY lawful KEM `K`,
     ANY lawful symmetric cipher `D`, and ANY isolated stateful IND-CPA adversary `A`. -/
@@ -470,11 +474,14 @@ def instantiateHybridPKE
   claimedDemCoeff := demCoeff
   coreDigest := coreDigest
 
-/-- Decidable kernel verifier for `HybridCertV3` (1-to-1 mirror of `core_v3_hybrid.rs`). -/
+/-- Decidable kernel verifier for `HybridCertV3` (`R2-LEAN-08`, 1-to-1 mirror of `core_v3_hybrid.rs`):
+    also enforces `cert.kemParam != cert.demParam` so duplicate single-assumption certificates
+    are rejected. -/
 def checkHybridCertV3 (cert : HybridCertV3) : Bool :=
   !cert.schemeName.isEmpty &&
   !cert.kemParam.isEmpty &&
   !cert.demParam.isEmpty &&
+  (cert.kemParam != cert.demParam) &&
   !cert.coreDigest.isEmpty &&
   (cert.realCipherExpr == gameRealExpr) &&
   (cert.h1CipherExpr == gameH1Expr) &&
@@ -484,16 +491,33 @@ def checkHybridCertV3 (cert : HybridCertV3) : Bool :=
   cert.assumptions.contains cert.kemParam &&
   cert.assumptions.contains cert.demParam
 
-/-- End-to-end semantic soundness of `checkHybridCertV3` (ZERO `sorry`, ONLY `[propext, Quot.sound]`):
-    whenever `checkHybridCertV3 cert = true`, for EVERY lawful KEM `K`, EVERY lawful DEM `D`,
-    and EVERY isolated stateful IND-CPA adversary `A` (`M : KemDemModel`):
-    `|Pr[G_real] - Pr[G_ideal]| ≤ claimedKemCoeff * Adv_KEM(R_KEM(A)) + claimedDemCoeff * Adv_DEM(R_DEM(A))`. -/
+/-- Exact `[0, 1]`-scaled IND-CPA bit-guessing advantage (`|2 * Pr[Win] - 1| * total`, `R2-LEAN-08`). -/
+def hybridBitGuessAdv (M : KemDemModel) (cipherExpr : HybridExpr) : Nat :=
+  natDist (2 * evalHybridGame M cipherExpr) (totalHybridOutcomes M)
+
+theorem natDist_mul_two (x y : Nat) : natDist (2 * x) (2 * y) = 2 * natDist x y := by
+  simp only [natDist]
+  split <;> split <;> omega
+
+/-- Exact factor-of-2 scaling identity connecting `[0, 1]` bit-guessing advantage
+    `hybridBitGuessAdv` with `[0, 1/2]` distance `natDist (hybridReal M) (hybridIdeal M)`. -/
+theorem hybridBitGuessAdv_eq_two_mul_natDist (M : KemDemModel) :
+    hybridBitGuessAdv M gameRealExpr = 2 * natDist (hybridReal M) (hybridIdeal M) := by
+  unfold hybridBitGuessAdv hybridReal
+  rw [← hybridIdeal_half M]
+  exact natDist_mul_two (evalHybridGame M gameRealExpr) (hybridIdeal M)
+
+/-- End-to-end semantic soundness of `checkHybridCertV3` in half-bit-guessing `[0, 1/2]` scale
+    (ZERO `sorry`, ONLY `[propext, Quot.sound]`):
+    `|Pr[G_real] - 1/2| ≤ claimedKemCoeff * Adv_KEM(R_KEM(A)) + claimedDemCoeff * Adv_DEM(R_DEM(A))`.
+    See `checkHybridCertV3_bit_guess_sound` for the `[0, 1]` bit-guessing advantage scale
+    (`|2 * Pr[G_real] - 1| ≤ 2 * claimedKemCoeff * Adv_KEM + 2 * claimedDemCoeff * Adv_DEM`). -/
 theorem checkHybridCertV3_sound (cert : HybridCertV3)
     (h : checkHybridCertV3 cert = true) (M : KemDemModel) :
     natDist (evalHybridGame M cert.realCipherExpr) (evalHybridGame M cert.idealCipherExpr) ≤
       cert.claimedKemCoeff * kemAdv M + cert.claimedDemCoeff * demAdv M := by
   simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hReal⟩, _hH1⟩, hIdeal⟩, hKem⟩, hDem⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hReal⟩, _hH1⟩, hIdeal⟩, hKem⟩, hDem⟩, _⟩, _⟩ := h
   rw [hReal, hIdeal]
   have hComp : natDist (evalHybridGame M gameRealExpr) (evalHybridGame M gameIdealExpr) ≤
       kemAdv M + demAdv M := hybrid_composition_bound M
@@ -513,9 +537,31 @@ theorem checkHybridCertV3_sound_with_ideal_half (cert : HybridCertV3)
     2 * evalHybridGame M cert.idealCipherExpr = totalHybridOutcomes M := by
   refine ⟨checkHybridCertV3_sound cert h M, ?_⟩
   simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
   rw [hIdeal]
   exact hybridIdeal_half M
+
+/-- Full `[0, 1]`-scaled IND-CPA bit-guessing advantage soundness theorem (`R2-LEAN-08`):
+    establishes the exact factor-of-2 bit-guessing scaling
+    `|2 * Pr[Win_real] - 1| ≤ 2 * claimedKemCoeff * Adv_KEM(R_KEM(A)) + 2 * claimedDemCoeff * Adv_DEM(R_DEM(A))`
+    together with distinct KEM/DEM assumptions (`cert.kemParam ≠ cert.demParam`) and
+    equal-length plaintext admissibility (`|m0| = |m1|`). -/
+theorem checkHybridCertV3_bit_guess_sound (cert : HybridCertV3)
+    (h : checkHybridCertV3 cert = true) (M : KemDemModel) :
+    cert.kemParam ≠ cert.demParam ∧
+    (∀ st pk r, M.D.msgLen (M.A.choose st pk r).1 = M.D.msgLen (M.A.choose st pk r).2.1) ∧
+    hybridBitGuessAdv M cert.realCipherExpr ≤
+      2 * cert.claimedKemCoeff * kemAdv M + 2 * cert.claimedDemCoeff * demAdv M := by
+  have hBase := checkHybridCertV3_sound cert h M
+  simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hNe⟩, _⟩, hReal⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
+  refine ⟨hNe, M.A.equalLen, ?_⟩
+  rw [hReal] at hBase ⊢
+  rw [hIdeal] at hBase
+  rw [hybridBitGuessAdv_eq_two_mul_natDist M]
+  have hMul := Nat.mul_le_mul_left 2 hBase
+  rw [Nat.mul_add, ← Nat.mul_assoc, ← Nat.mul_assoc] at hMul
+  exact hMul
 
 /-! ## 7. Concrete Non-Vacuity Witness (`finKemDemModel`) -/
 
@@ -578,6 +624,7 @@ def finHybridDistinguisher (q : Nat) (hq : 1 < q) :
     | .vPair _ (.vSymCt c) => (c.val == 1, ())
     | .vPair _ (.vMsg m) => (m.val == 1, ())
     | _ => (false, ())
+  equalLen _ _ _ := rfl
 
 /-- Concrete non-vacuity witness for `KemDemModel`. -/
 def finKemDemModel (q : Nat) (hq : 1 < q) : KemDemModel where

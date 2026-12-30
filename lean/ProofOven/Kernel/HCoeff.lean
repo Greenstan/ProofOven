@@ -547,10 +547,10 @@ structure EvenMansourParams where
 def EvenMansourParams.advBound (p : EvenMansourParams) : NonNegRat :=
   ⟨2 * p.qe * p.qp, p.domainSize, p.domPos⟩
 
-/-- Concrete Even–Mansour H-Coefficient specialization (`even_mansour_hcoeff_bound`):
-    when bad-transcript probability (key-mask collision `x_i ⊕ u_j = k₁ ∨ y_i ⊕ v_j = k₂`)
-    satisfies `Pr[T_ideal ∈ Bad] ≤ (2 * q_e * q_p) / N` and good-transcript ratio is at least `1`
-    (`ε₁ = 0`), any distinguisher's advantage is bounded by `(2 * q_e * q_p) / N`. -/
+/-- Parameterized Even–Mansour H-Coefficient composition template (`even_mansour_hcoeff_bound`):
+    given an explicit transcript system `S` together with caller-supplied hypotheses
+    `hbad : S.idealBadProb ≤ p.advBound` and `hgood : S.GoodRatioBound 0`, applies
+    `h_coeff_bound` to bound any distinguisher's event probability gap by `p.advBound`. -/
 theorem even_mansour_hcoeff_bound {τ : Type} (p : EvenMansourParams)
     (S : TranscriptSystem τ)
     (hbad : S.idealBadProb ≤ p.advBound)
@@ -583,10 +583,10 @@ def AesGcmParams.advBound (p : AesGcmParams) : NonNegRat :=
     ⟨p.sigma * (p.sigma - 1), 2 * p.domainSize, Nat.mul_pos (by decide) p.domPos⟩
     ⟨p.qv * p.maxLen, p.domainSize, p.domPos⟩
 
-/-- Concrete AES-GCM H-Coefficient specialization (`aes_gcm_hcoeff_bound`):
-    when bad-transcript probability (CTR counter-block / PRP collision + GHASH forgery collision)
-    is bounded by `p.advBound` and good-transcript ratio satisfies `≥ 1 - ε₁`,
-    distinguishing advantage is bounded by `p.advBound + ε₁`. -/
+/-- Parameterized AES-GCM H-Coefficient composition template (`aes_gcm_hcoeff_bound`):
+    given an explicit transcript system `S` together with caller-supplied hypotheses
+    `hbad : S.idealBadProb ≤ p.advBound` and `hgood : S.GoodRatioBound eps1`, applies
+    `h_coeff_bound` to bound distinguishing advantage by `p.advBound + eps1`. -/
 theorem aes_gcm_hcoeff_bound {τ : Type} (p : AesGcmParams)
     (S : TranscriptSystem τ) (eps1 : NonNegRat)
     (hbad : S.idealBadProb ≤ p.advBound)
@@ -596,12 +596,5 @@ theorem aes_gcm_hcoeff_bound {τ : Type} (p : AesGcmParams)
   have hhc := h_coeff_bound S eps1 hgood E
   have hsum := NonNegRat.add_le_add hbad (NonNegRat.le_refl eps1)
   exact NonNegRat.le_trans hhc (NonNegRat.add_le_add (NonNegRat.le_refl _) hsum)
-
-/-- Bridge from `HCoeffEvidence` accepted in `HopProof` to exact `RatBound` dominance. -/
-theorem hcoeff_evidence_bound_sound (ev : HCoeffEvidence) (hopLoss : RatBound)
-    (h : (HopEvidence.hCoeff ev).isValidFor hopLoss = true) :
-    ev.badTranscriptBound.add ev.goodRatioDeficit ≤ hopLoss := by
-  simp only [HopEvidence.isValidFor] at h
-  cases h
 
 end ProofOven.Kernel.HCoeff

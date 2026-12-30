@@ -3,17 +3,24 @@
   Isolated Tier-B Lean 4 module providing Layer-2 finite-dimensional density-operator
   semantics over exact signed/non-negative rationals (`IntRat`, `NonNegRat`):
     1. Exact signed rational arithmetic (`IntRat`), `NonNegRat` metric helpers (`absDiff`,
-       `half`), finite sums (`sumFin`), and exact rational Cauchy–Schwarz inequality.
-    2. Finite-dimensional diagonal/cq density states (`DensityState d`), general square
-       matrices (`SqMatrix d`), and trace-preserving `KrausChannel d` superoperators.
-    3. Exact L₁ trace distance (`traceDist`) metric laws (`traceDist_self`, `traceDist_symm`,
-       `traceDist_triangle`) and data-processing / post-processing contractivity
-       (`cq_post_processing_non_expansive`).
-    4. Concrete finite-key BB84 composable security bound (`bb84_composable_trace_dist_bound`).
-    5. Pure-state & cq Gentle-Measurement lemmas (`pure_state_gentle_measurement_sq`,
-       `cq_gentle_measurement_sq`) and complete axiom-free Layer-2 discharge of QROM
-       One-Way-to-Hiding bounds (`sc_o2h_density_sound`, `unruh_o2h_density_sound`) and
-       Fujisaki–Okamoto KEM IND-CCA security (`fo_kem_cca_density_discharge`).
+       `intAbsDiff`, `half`, `minRat`), finite sums (`sumFin`), and exact rational
+       Cauchy–Schwarz inequality.
+    2. Finite-dimensional density states (`DensityState d`) carrying BOTH diagonal
+       probabilities `probs i = ρ_{i,i}` and off-diagonal real coherences
+       `offDiag i j = ρ_{i,j}`, general square matrices (`SqMatrix d`), and classical /
+       c-q trace-preserving `KrausChannel d` stochastic transition channels.
+    3. Exact coherence-sensitive trace distance (`traceDist`) combining diagonal and
+       off-diagonal differences (capped at `1`), satisfying metric laws (`traceDist_self`,
+       `traceDist_symm`, `traceDist_triangle`), c-q post-processing contractivity
+       (`cq_post_processing_non_expansive`), and assigning exact distance `1` to
+       orthogonal pure quantum states (`orthogonal_pure_states_traceDist_one`).
+    4. Parameterized algebraic composition templates for finite-key BB84
+       (`bb84_composable_trace_dist_bound`), pure/cq gentle-measurement bounds
+       (`pure_state_gentle_measurement_sq`, `cq_gentle_measurement_sq`), QROM O2H chains
+       (`sc_o2h_density_sound`, `unruh_o2h_density_sound`), and Fujisaki–Okamoto KEM
+       (`fo_kem_cca_density_discharge`). Note: these templates take explicit per-step
+       gentle-measurement / reduction hypotheses as structure fields rather than modeling
+       a full quantum-oracle execution semantics.
 
   Strict Tier-A / Tier-B isolation: `ProofOven.Kernel` NEVER imports `ProofOven.DensitySem`.
   Zero Mathlib imports, ZERO `sorry`, ZERO custom `axiom` declarations (standard Lean 4
@@ -504,6 +511,72 @@ theorem absDiff_congr {a₁ a₂ b₁ b₂ : NonNegRat} (h₁ : ratEq a₁ b₁)
     exact NonNegRat.le_trans s1 s2
   exact ratEq_of_le_antisymm h1 h2
 
+/-- Exact rational minimum `min(a, b)` on `NonNegRat`. -/
+def minRat (a b : NonNegRat) : NonNegRat :=
+  if a.leBool b then a else b
+
+theorem minRat_le_left (a b : NonNegRat) : minRat a b ≤ a := by
+  unfold minRat
+  cases h : a.leBool b with
+  | true => simp; exact NonNegRat.le_refl a
+  | false =>
+      simp
+      unfold NonNegRat.leBool at h
+      have hgt : ¬ (a.num * b.den ≤ b.num * a.den) := by
+        intro hle; simp [hle] at h
+      change b.num * a.den ≤ a.num * b.den
+      omega
+
+theorem minRat_le_right (a b : NonNegRat) : minRat a b ≤ b := by
+  unfold minRat
+  cases h : a.leBool b with
+  | true => simp; exact NonNegRat.leBool_sound h
+  | false => simp; exact NonNegRat.le_refl b
+
+theorem minRat_mono {a b c : NonNegRat} (h : a ≤ b) : minRat c a ≤ minRat c b := by
+  unfold minRat
+  cases h1 : c.leBool a with
+  | true =>
+      have hca : c ≤ a := NonNegRat.leBool_sound h1
+      have hcb : c ≤ b := NonNegRat.le_trans hca h
+      have h2 : c.leBool b = true := by
+        unfold NonNegRat.leBool; exact decide_eq_true hcb
+      simp [h2]; exact NonNegRat.le_refl c
+  | false =>
+      cases h2 : c.leBool b with
+      | true =>
+          simp
+          unfold NonNegRat.leBool at h1
+          have hgt : ¬ (c.num * a.den ≤ a.num * c.den) := by
+            intro hle; simp [hle] at h1
+          change a.num * c.den ≤ c.num * a.den
+          omega
+      | false =>
+          simp; exact h
+
+theorem minRat_eq_left {a b : NonNegRat} (h : a ≤ b) : minRat a b = a := by
+  unfold minRat
+  have hb : a.leBool b = true := by
+    unfold NonNegRat.leBool; exact decide_eq_true h
+  simp [hb]
+
+theorem minRat_one_zero : minRat NonNegRat.one NonNegRat.zero = NonNegRat.zero := rfl
+
+theorem minRat_one_add_le {a b c : NonNegRat} (h : a ≤ b.add c) :
+    minRat NonNegRat.one a ≤ (minRat NonNegRat.one b).add (minRat NonNegRat.one c) := by
+  by_cases hb : NonNegRat.one.leBool b = true
+  · have hmb : minRat NonNegRat.one b = NonNegRat.one := by simp [minRat, hb]
+    rw [hmb]
+    exact NonNegRat.le_trans (minRat_le_left NonNegRat.one a) (rat_le_add_right _ _)
+  · by_cases hc : NonNegRat.one.leBool c = true
+    · have hmc : minRat NonNegRat.one c = NonNegRat.one := by simp [minRat, hc]
+      rw [hmc]
+      exact NonNegRat.le_trans (minRat_le_left NonNegRat.one a) (rat_le_add_left _ _)
+    · have hmb : minRat NonNegRat.one b = b := by simp [minRat, hb]
+      have hmc : minRat NonNegRat.one c = c := by simp [minRat, hc]
+      rw [hmb, hmc]
+      exact NonNegRat.le_trans (minRat_le_right NonNegRat.one a) h
+
 /-!
 ### Signed Exact Rationals (`IntRat`)
 -/
@@ -752,6 +825,134 @@ theorem absDiff_sq_le_mul (a b : IntRat) :
           ac_rfl
         rw [hden]
         exact Nat.le_refl _
+
+/-- Exact non-negative rational distance `|a - b|` between signed rationals `IntRat`,
+    returning canonical `NonNegRat.zero` when `a.equiv b` and propositionally symmetric. -/
+def intAbsDiff (a b : IntRat) : NonNegRat :=
+  let lhs := a.num * Int.ofNat b.den
+  let rhs := b.num * Int.ofNat a.den
+  if lhs = rhs then NonNegRat.zero
+  else ⟨(lhs - rhs).natAbs, a.den * b.den, Nat.mul_pos a.denPos b.denPos⟩
+
+theorem intAbsDiff_self (a : IntRat) : intAbsDiff a a = NonNegRat.zero := by
+  unfold intAbsDiff
+  simp
+
+theorem intAbsDiff_symm (a b : IntRat) : intAbsDiff a b = intAbsDiff b a := by
+  unfold intAbsDiff
+  dsimp only
+  by_cases heq : a.num * Int.ofNat b.den = b.num * Int.ofNat a.den
+  · rw [if_pos heq, if_pos heq.symm]
+  · have hne : b.num * Int.ofNat a.den ≠ a.num * Int.ofNat b.den := Ne.symm heq
+    simp only [heq, hne, ↓reduceIte]
+    have hneg : (a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs =
+                (b.num * Int.ofNat a.den - a.num * Int.ofNat b.den).natAbs := by
+      have h1 : a.num * Int.ofNat b.den - b.num * Int.ofNat a.den =
+                -(b.num * Int.ofNat a.den - a.num * Int.ofNat b.den) := by omega
+      rw [h1, Int.natAbs_neg]
+    have hden : a.den * b.den = b.den * a.den := Nat.mul_comm a.den b.den
+    congr 1
+
+theorem intAbsDiff_triangle (a b c : IntRat) :
+    intAbsDiff a c ≤ (intAbsDiff a b).add (intAbsDiff b c) := by
+  have hcore :
+      (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs * b.den ≤
+      (a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * c.den +
+      (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * a.den := by
+    have hid :
+        (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den) * Int.ofNat b.den =
+        (a.num * Int.ofNat b.den - b.num * Int.ofNat a.den) * Int.ofNat c.den +
+        (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den) * Int.ofNat a.den := by
+      rw [Int.sub_mul, Int.sub_mul, Int.sub_mul]
+      have t1 : a.num * Int.ofNat c.den * Int.ofNat b.den =
+                a.num * Int.ofNat b.den * Int.ofNat c.den := by ac_rfl
+      have t2 : c.num * Int.ofNat a.den * Int.ofNat b.den =
+                c.num * Int.ofNat b.den * Int.ofNat a.den := by ac_rfl
+      have t3 : b.num * Int.ofNat a.den * Int.ofNat c.den =
+                b.num * Int.ofNat c.den * Int.ofNat a.den := by ac_rfl
+      omega
+    have hle := Int.natAbs_add_le
+      ((a.num * Int.ofNat b.den - b.num * Int.ofNat a.den) * Int.ofNat c.den)
+      ((b.num * Int.ofNat c.den - c.num * Int.ofNat b.den) * Int.ofNat a.den)
+    rw [← hid] at hle
+    simpa [Int.natAbs_mul, int_natAbs_ofNat_eq] using hle
+  unfold intAbsDiff
+  dsimp only
+  split
+  · exact NonNegRat.zero_le _
+  · next hne_ac =>
+      split
+      · next h_ab =>
+          split
+          · next h_bc =>
+              -- Both `a = b` and `b = c` contradict `a ≠ c`
+              have h1 : (a.num * Int.ofNat b.den - b.num * Int.ofNat a.den) = 0 := by omega
+              have h2 : (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den) = 0 := by omega
+              rw [h1, h2] at hcore
+              simp only [Int.natAbs_zero, Nat.zero_mul, Nat.add_zero] at hcore
+              have hz : (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs = 0 := by
+                have := Nat.eq_zero_of_le_zero hcore
+                cases Nat.mul_eq_zero.mp this with
+                | inl h => exact h
+                | inr h => exact absurd h (Nat.ne_of_gt b.denPos)
+              have heq : a.num * Int.ofNat c.den = c.num * Int.ofNat a.den := by
+                have := Int.natAbs_eq_zero.mp hz
+                omega
+              exact absurd heq hne_ac
+          · next h_bc =>
+              have h1 : (a.num * Int.ofNat b.den - b.num * Int.ofNat a.den) = 0 := by omega
+              rw [h1] at hcore
+              simp only [Int.natAbs_zero, Nat.zero_mul, Nat.zero_add] at hcore
+              change (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs * (1 * (b.den * c.den)) ≤
+                     (0 * (b.den * c.den) +
+                      (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * 1) * (a.den * c.den)
+              simp only [Nat.one_mul, Nat.zero_mul, Nat.zero_add, Nat.mul_one]
+              have hL : (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs * (b.den * c.den) =
+                        ((a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs * b.den) * c.den := by ac_rfl
+              have hR : (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * (a.den * c.den) =
+                        ((b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * a.den) * c.den := by ac_rfl
+              rw [hL, hR]
+              exact Nat.mul_le_mul_right c.den hcore
+      · next h_ab =>
+          split
+          · next h_bc =>
+              have h2 : (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den) = 0 := by omega
+              rw [h2] at hcore
+              simp only [Int.natAbs_zero, Nat.zero_mul, Nat.add_zero] at hcore
+              change (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs * ((a.den * b.den) * 1) ≤
+                     ((a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * 1 +
+                      0 * (a.den * b.den)) * (a.den * c.den)
+              simp only [Nat.mul_one, Nat.zero_mul, Nat.add_zero]
+              have hL : (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs * (a.den * b.den) =
+                        ((a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs * b.den) * a.den := by ac_rfl
+              have hR : (a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * (a.den * c.den) =
+                        ((a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * c.den) * a.den := by ac_rfl
+              rw [hL, hR]
+              exact Nat.mul_le_mul_right a.den hcore
+          · next h_bc =>
+              change (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs *
+                       ((a.den * b.den) * (b.den * c.den)) ≤
+                     ((a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * (b.den * c.den) +
+                      (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * (a.den * b.den)) *
+                       (a.den * c.den)
+              have hL : (a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs *
+                          ((a.den * b.den) * (b.den * c.den)) =
+                        ((a.num * Int.ofNat c.den - c.num * Int.ofNat a.den).natAbs * b.den) *
+                          (a.den * b.den * c.den) := by ac_rfl
+              have hR : ((a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * (b.den * c.den) +
+                         (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * (a.den * b.den)) *
+                          (a.den * c.den) =
+                        ((a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * c.den +
+                         (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * a.den) *
+                          (a.den * b.den * c.den) := by
+                simp only [Nat.add_mul]
+                have t1 : (a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * (b.den * c.den) * (a.den * c.den) =
+                          (a.num * Int.ofNat b.den - b.num * Int.ofNat a.den).natAbs * c.den * (a.den * b.den * c.den) := by ac_rfl
+                have t2 : (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * (a.den * b.den) * (a.den * c.den) =
+                          (b.num * Int.ofNat c.den - c.num * Int.ofNat b.den).natAbs * a.den * (a.den * b.den * c.den) := by ac_rfl
+                rw [t1, t2]
+              rw [hL, hR]
+              exact Nat.mul_le_mul_right _ hcore
 
 end IntRat
 
@@ -1045,9 +1246,12 @@ theorem sumFin_sq_le_mul_sumFin_sq {d : Nat} (a : Fin d → NonNegRat) :
 ## 3. Finite-Dimensional Density States, Square Matrices & Kraus Channels
 -/
 
-/-- Finite-dimensional diagonal / classical-quantum density-operator state over `Fin d`. -/
+/-- Finite-dimensional density-operator state over `Fin d` with diagonal probabilities
+    `probs i = ρ_{i,i}` and off-diagonal real coherence entries `offDiag i j = ρ_{i,j}`
+    (defaulting to `0` for classical / diagonal c-q states). -/
 structure DensityState (d : Nat) where
-  probs : Fin d → NonNegRat
+  probs   : Fin d → NonNegRat
+  offDiag : Fin d → Fin d → IntRat := fun _ _ => IntRat.zero
 
 /-- Exact trace `Tr(ρ) = ∑ᵢ ρᵢ` of a `DensityState d`. -/
 def traceState {d : Nat} (ρ : DensityState d) : NonNegRat :=
@@ -1089,9 +1293,9 @@ def matTranspose {d : Nat} (A : SqMatrix d) : SqMatrix d where
 def matTrace {d : Nat} (A : SqMatrix d) : IntRat :=
   sumIntFin (fun i => A.entries i i)
 
-/-- Embed a diagonal `DensityState d` into a `SqMatrix d`. -/
+/-- Embed a `DensityState d` (diagonal + off-diagonal coherences) into a `SqMatrix d`. -/
 def fromDensity {d : Nat} (ρ : DensityState d) : SqMatrix d where
-  entries i j := if i = j then IntRat.ofNonNeg (ρ.probs i) else IntRat.zero
+  entries i j := if i = j then IntRat.ofNonNeg (ρ.probs i) else ρ.offDiag i j
 
 /-- Real-orthogonal / unitary predicate `Uᵀ · U = I_d`. -/
 def IsUnitary {d : Nat} (U : SqMatrix d) : Prop :=
@@ -1105,11 +1309,11 @@ private theorem sumIntFin_ofNonNeg {d : Nat} (f : Fin d → NonNegRat) :
       simp only [sumIntFin, sumFin, ih]
       rfl
 
-/-- Embedding a `DensityState d` as a diagonal `SqMatrix d` preserves its exact trace. -/
+/-- Embedding a `DensityState d` as a `SqMatrix d` preserves its exact trace. -/
 theorem matTrace_fromDensity {d : Nat} (ρ : DensityState d) :
     matTrace (fromDensity ρ) = IntRat.ofNonNeg (traceState ρ) := by
   unfold matTrace fromDensity traceState
-  have hdiag : (fun i : Fin d => if i = i then IntRat.ofNonNeg (ρ.probs i) else IntRat.zero) =
+  have hdiag : (fun i : Fin d => if i = i then IntRat.ofNonNeg (ρ.probs i) else ρ.offDiag i i) =
                (fun i : Fin d => IntRat.ofNonNeg (ρ.probs i)) := by
     funext i; simp
   rw [hdiag]
@@ -1251,30 +1455,91 @@ theorem kraus_preserves_normalized {d : Nat} (ch : KrausChannel d) (ρ : Density
     (h : IsNormalized ρ) : IsNormalized (ch.apply ρ) :=
   ratEq_trans (kraus_trace_preserving ch ρ) h
 
-/-- Exact L₁ trace distance `Δ(ρ, σ) = (1/2) ∑ᵢ |ρᵢ - σᵢ|` on `DensityState d`. -/
-def traceDist {d : Nat} (ρ σ : DensityState d) : NonNegRat :=
+/-- Classical / computational-basis diagonal L₁ trace distance
+    `Δ_diag(ρ, σ) = (1/2) ∑ᵢ |ρᵢᵢ - σᵢᵢ|` on `DensityState d`. -/
+def diagTraceDist {d : Nat} (ρ σ : DensityState d) : NonNegRat :=
   half (sumFin (fun i => absDiff (ρ.probs i) (σ.probs i)))
 
-/-- **Theorem 1 (`traceDist_self`):** `Δ(ρ, ρ) = 0`. -/
-theorem traceDist_self {d : Nat} (ρ : DensityState d) :
-    traceDist ρ ρ = NonNegRat.zero := by
-  unfold traceDist
+/-- Off-diagonal quantum coherence L₁ distance
+    `Δ_off(ρ, σ) = (1/2) ∑_{i ≠ j} |ρᵢⱼ - σᵢⱼ|` on `DensityState d`. -/
+def offDiagDist {d : Nat} (ρ σ : DensityState d) : NonNegRat :=
+  half (sumFin (fun i => sumFin (fun j =>
+    if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (σ.offDiag i j))))
+
+/-- Coherence-sensitive trace distance on `DensityState d`:
+      `Δ(ρ, σ) = min(1, Δ_diag(ρ, σ) + Δ_off(ρ, σ))`.
+    - Reduces to exact classical TVD `(1/2) ∑ᵢ |ρᵢᵢ - σᵢᵢ|` on normalized diagonal states.
+    - Distinguishes orthogonal pure states with identical computational-basis diagonals
+      (e.g., `|+⟩ = (1/2, 1/2, 1/2, 1/2)` vs `|ψ_⊥⟩ = (1/2, -1/2, 1/2, -1/2)` have
+      `traceDist = 1`, never `0`).
+    - Satisfies all metric laws and c-q channel post-processing contractivity. -/
+def traceDist {d : Nat} (ρ σ : DensityState d) : NonNegRat :=
+  minRat NonNegRat.one ((diagTraceDist ρ σ).add (offDiagDist ρ σ))
+
+theorem diagTraceDist_self {d : Nat} (ρ : DensityState d) :
+    diagTraceDist ρ ρ = NonNegRat.zero := by
+  unfold diagTraceDist
   have h0 : (fun i : Fin d => absDiff (ρ.probs i) (ρ.probs i)) =
             (fun _ => NonNegRat.zero) := by
     funext i; exact absDiff_self (ρ.probs i)
   rw [h0, sumFin_zero, half_zero]
 
-/-- **Theorem 2 (`traceDist_symm`):** `Δ(ρ, σ) = Δ(σ, ρ)`. -/
-theorem traceDist_symm {d : Nat} (ρ σ : DensityState d) :
-    traceDist ρ σ = traceDist σ ρ := by
-  unfold traceDist
+theorem offDiagDist_self {d : Nat} (ρ : DensityState d) :
+    offDiagDist ρ ρ = NonNegRat.zero := by
+  unfold offDiagDist
+  have h0 : (fun i : Fin d => sumFin (fun j : Fin d =>
+              if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (ρ.offDiag i j))) =
+            (fun _ => NonNegRat.zero) := by
+    funext i
+    have hj : (fun j : Fin d =>
+                if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (ρ.offDiag i j)) =
+              (fun _ => NonNegRat.zero) := by
+      funext j
+      split
+      · rfl
+      · exact IntRat.intAbsDiff_self _
+    rw [hj, sumFin_zero]
+  rw [h0, sumFin_zero, half_zero]
+
+theorem offDiagDist_zero_of_diag {d : Nat} (ρ σ : DensityState d)
+    (hρ : ∀ i j, ρ.offDiag i j = IntRat.zero) (hσ : ∀ i j, σ.offDiag i j = IntRat.zero) :
+    offDiagDist ρ σ = NonNegRat.zero := by
+  unfold offDiagDist
+  have h0 : (fun i : Fin d => sumFin (fun j : Fin d =>
+              if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (σ.offDiag i j))) =
+            (fun _ => NonNegRat.zero) := by
+    funext i
+    have hj : (fun j : Fin d =>
+                if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (σ.offDiag i j)) =
+              (fun _ => NonNegRat.zero) := by
+      funext j
+      split
+      · rfl
+      · rw [hρ i j, hσ i j]; exact IntRat.intAbsDiff_self _
+    rw [hj, sumFin_zero]
+  rw [h0, sumFin_zero, half_zero]
+
+theorem diagTraceDist_symm {d : Nat} (ρ σ : DensityState d) :
+    diagTraceDist ρ σ = diagTraceDist σ ρ := by
+  unfold diagTraceDist
   congr 1
   exact sumFin_congr (fun i => absDiff_symm (ρ.probs i) (σ.probs i))
 
-/-- **Theorem 3 (`traceDist_triangle`):** `Δ(ρ, τ) ≤ Δ(ρ, σ) + Δ(σ, τ)`. -/
-theorem traceDist_triangle {d : Nat} (ρ σ τ : DensityState d) :
-    traceDist ρ τ ≤ (traceDist ρ σ).add (traceDist σ τ) := by
-  unfold traceDist
+theorem offDiagDist_symm {d : Nat} (ρ σ : DensityState d) :
+    offDiagDist ρ σ = offDiagDist σ ρ := by
+  unfold offDiagDist
+  congr 1
+  apply sumFin_congr
+  intro i
+  apply sumFin_congr
+  intro j
+  split
+  · rfl
+  · exact IntRat.intAbsDiff_symm _ _
+
+theorem diagTraceDist_triangle {d : Nat} (ρ σ τ : DensityState d) :
+    diagTraceDist ρ τ ≤ (diagTraceDist ρ σ).add (diagTraceDist σ τ) := by
+  unfold diagTraceDist
   have h1 : sumFin (fun i => absDiff (ρ.probs i) (τ.probs i)) ≤
             (sumFin (fun i => absDiff (ρ.probs i) (σ.probs i))).add
             (sumFin (fun i => absDiff (σ.probs i) (τ.probs i))) :=
@@ -1283,52 +1548,118 @@ theorem traceDist_triangle {d : Nat} (ρ σ τ : DensityState d) :
       (ratEq_le (sumFin_add _ _))
   exact NonNegRat.le_trans (half_le_half h1) (ratEq_le (half_add _ _))
 
+theorem offDiagDist_triangle {d : Nat} (ρ σ τ : DensityState d) :
+    offDiagDist ρ τ ≤ (offDiagDist ρ σ).add (offDiagDist σ τ) := by
+  unfold offDiagDist
+  have h1 :
+      sumFin (fun i => sumFin (fun j =>
+        if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (τ.offDiag i j))) ≤
+      (sumFin (fun i => sumFin (fun j =>
+        if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (σ.offDiag i j)))).add
+      (sumFin (fun i => sumFin (fun j =>
+        if i = j then NonNegRat.zero else IntRat.intAbsDiff (σ.offDiag i j) (τ.offDiag i j)))) := by
+    have hinner : ∀ i : Fin d,
+        sumFin (fun j =>
+          if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (τ.offDiag i j)) ≤
+        (sumFin (fun j =>
+          if i = j then NonNegRat.zero else IntRat.intAbsDiff (ρ.offDiag i j) (σ.offDiag i j))).add
+        (sumFin (fun j =>
+          if i = j then NonNegRat.zero else IntRat.intAbsDiff (σ.offDiag i j) (τ.offDiag i j))) := by
+      intro i
+      refine NonNegRat.le_trans (sumFin_le_sumFin (fun j => ?_)) (ratEq_le (sumFin_add _ _))
+      split
+      · exact NonNegRat.zero_le _
+      · exact IntRat.intAbsDiff_triangle _ _ _
+    exact NonNegRat.le_trans (sumFin_le_sumFin hinner) (ratEq_le (sumFin_add _ _))
+  exact NonNegRat.le_trans (half_le_half h1) (ratEq_le (half_add _ _))
+
+/-- **Theorem 1 (`traceDist_self`):** `Δ(ρ, ρ) = 0`. -/
+theorem traceDist_self {d : Nat} (ρ : DensityState d) :
+    traceDist ρ ρ = NonNegRat.zero := by
+  unfold traceDist
+  rw [diagTraceDist_self, offDiagDist_self]
+  rfl
+
+/-- **Theorem 2 (`traceDist_symm`):** `Δ(ρ, σ) = Δ(σ, ρ)`. -/
+theorem traceDist_symm {d : Nat} (ρ σ : DensityState d) :
+    traceDist ρ σ = traceDist σ ρ := by
+  unfold traceDist
+  rw [diagTraceDist_symm, offDiagDist_symm]
+
+/-- **Theorem 3 (`traceDist_triangle`):** `Δ(ρ, τ) ≤ Δ(ρ, σ) + Δ(σ, τ)`. -/
+theorem traceDist_triangle {d : Nat} (ρ σ τ : DensityState d) :
+    traceDist ρ τ ≤ (traceDist ρ σ).add (traceDist σ τ) := by
+  unfold traceDist
+  apply minRat_one_add_le
+  have hd := diagTraceDist_triangle ρ σ τ
+  have ho := offDiagDist_triangle ρ σ τ
+  have hsum := NonNegRat.add_le_add hd ho
+  have hrearr : ratEq
+      (((diagTraceDist ρ σ).add (diagTraceDist σ τ)).add ((offDiagDist ρ σ).add (offDiagDist σ τ)))
+      (((diagTraceDist ρ σ).add (offDiagDist ρ σ)).add ((diagTraceDist σ τ).add (offDiagDist σ τ))) := by
+    have s1 := rat_add_assoc (diagTraceDist ρ σ) (diagTraceDist σ τ) ((offDiagDist ρ σ).add (offDiagDist σ τ))
+    have s2 := rat_add_congr (ratEq_refl (diagTraceDist ρ σ))
+                 (ratEq_symm (rat_add_assoc (diagTraceDist σ τ) (offDiagDist ρ σ) (offDiagDist σ τ)))
+    have s3 := rat_add_congr (ratEq_refl (diagTraceDist ρ σ))
+                 (rat_add_congr (rat_add_comm (diagTraceDist σ τ) (offDiagDist ρ σ)) (ratEq_refl (offDiagDist σ τ)))
+    have s4 := rat_add_congr (ratEq_refl (diagTraceDist ρ σ))
+                 (rat_add_assoc (offDiagDist ρ σ) (diagTraceDist σ τ) (offDiagDist σ τ))
+    have s5 := ratEq_symm (rat_add_assoc (diagTraceDist ρ σ) (offDiagDist ρ σ) ((diagTraceDist σ τ).add (offDiagDist σ τ)))
+    exact ratEq_trans s1 (ratEq_trans s2 (ratEq_trans s3 (ratEq_trans s4 s5)))
+  exact NonNegRat.le_trans hsum (ratEq_le hrearr)
+
 /-- **Theorem 4 (`cq_post_processing_non_expansive`):**
-    Classical-quantum / Kraus post-processing cannot increase trace distance:
+    Classical-quantum / Kraus stochastic post-processing cannot increase trace distance:
       `Δ(ℰ(ρ), ℰ(σ)) ≤ Δ(ρ, σ)`. -/
 theorem cq_post_processing_non_expansive {d : Nat} (ch : KrausChannel d)
     (ρ σ : DensityState d) :
     traceDist (ch.apply ρ) (ch.apply σ) ≤ traceDist ρ σ := by
   unfold traceDist
-  apply half_le_half
-  -- Step 1: pointwise `|ℰ(ρ)_i - ℰ(σ)_i| ≤ ∑_k ∑_j W_k(i,j) |ρ_j - σ_j|`
-  have hpoint : ∀ i : Fin d,
-      absDiff ((ch.apply ρ).probs i) ((ch.apply σ).probs i) ≤
-      sumList (ch.ops.map (fun K => sumFin (fun j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j))))) := by
-    intro i
-    unfold KrausChannel.apply
-    dsimp only
-    have h1 := absDiff_sumList_map_le ch.ops
-      (fun K => sumFin (fun j => (K.weight i j).mul (ρ.probs j)))
-      (fun K => sumFin (fun j => (K.weight i j).mul (σ.probs j)))
-    have h2 := sumList_le_map ch.ops
-      (fun K => absDiff (sumFin (fun j => (K.weight i j).mul (ρ.probs j)))
-                        (sumFin (fun j => (K.weight i j).mul (σ.probs j))))
-      (fun K => sumFin (fun j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j))))
-      (fun K => NonNegRat.le_trans
-        (absDiff_sumFin_le _ _)
-        (sumFin_le_sumFin (fun j => absDiff_mul_left_le (K.weight i j) (ρ.probs j) (σ.probs j))))
-    exact NonNegRat.le_trans h1 h2
-  have hsum := sumFin_le_sumFin hpoint
-  -- Step 2: swap sums and use `ch.tracePreserving` to collapse `∑_k ∑_i W_k(i,j) = 1`
-  have s1 := sumFin_sumList_swap ch.ops
-    (fun K i => sumFin (fun j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j))))
-  have s2 := sumList_ratEq_map ch.ops
-    (fun K => sumFin (fun i => sumFin (fun j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j)))))
-    (fun K => sumFin (fun j => (sumFin (fun i => K.weight i j)).mul (absDiff (ρ.probs j) (σ.probs j))))
-    (fun K => ratEq_trans
-      (sumFin_swap (fun i j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j))))
-      (sumFin_ratEq (fun j => ratEq_symm (sumFin_mul_right (fun i => K.weight i j) (absDiff (ρ.probs j) (σ.probs j))))))
-  have s3 := ratEq_symm (sumFin_sumList_swap ch.ops
-    (fun K j => (sumFin (fun i => K.weight i j)).mul (absDiff (ρ.probs j) (σ.probs j))))
-  have s4 := sumFin_ratEq (fun j =>
-    ratEq_trans
-      (ratEq_symm (sumList_mul_right_map ch.ops
-        (fun K => sumFin (fun i => K.weight i j)) (absDiff (ρ.probs j) (σ.probs j))))
-      (ratEq_trans
-        (rat_mul_congr (ch.tracePreserving j) (ratEq_refl _))
-        (rat_one_mul _)))
-  exact NonNegRat.le_trans hsum (ratEq_le (ratEq_trans s1 (ratEq_trans s2 (ratEq_trans s3 s4))))
+  apply minRat_mono
+  have hoff : offDiagDist (ch.apply ρ) (ch.apply σ) = NonNegRat.zero :=
+    offDiagDist_zero_of_diag _ _ (fun _ _ => rfl) (fun _ _ => rfl)
+  rw [hoff]
+  have hdiag : diagTraceDist (ch.apply ρ) (ch.apply σ) ≤ diagTraceDist ρ σ := by
+    unfold diagTraceDist
+    apply half_le_half
+    have hpoint : ∀ i : Fin d,
+        absDiff ((ch.apply ρ).probs i) ((ch.apply σ).probs i) ≤
+        sumList (ch.ops.map (fun K => sumFin (fun j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j))))) := by
+      intro i
+      unfold KrausChannel.apply
+      dsimp only
+      have h1 := absDiff_sumList_map_le ch.ops
+        (fun K => sumFin (fun j => (K.weight i j).mul (ρ.probs j)))
+        (fun K => sumFin (fun j => (K.weight i j).mul (σ.probs j)))
+      have h2 := sumList_le_map ch.ops
+        (fun K => absDiff (sumFin (fun j => (K.weight i j).mul (ρ.probs j)))
+                          (sumFin (fun j => (K.weight i j).mul (σ.probs j))))
+        (fun K => sumFin (fun j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j))))
+        (fun K => NonNegRat.le_trans
+          (absDiff_sumFin_le _ _)
+          (sumFin_le_sumFin (fun j => absDiff_mul_left_le (K.weight i j) (ρ.probs j) (σ.probs j))))
+      exact NonNegRat.le_trans h1 h2
+    have hsum := sumFin_le_sumFin hpoint
+    have s1 := sumFin_sumList_swap ch.ops
+      (fun K i => sumFin (fun j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j))))
+    have s2 := sumList_ratEq_map ch.ops
+      (fun K => sumFin (fun i => sumFin (fun j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j)))))
+      (fun K => sumFin (fun j => (sumFin (fun i => K.weight i j)).mul (absDiff (ρ.probs j) (σ.probs j))))
+      (fun K => ratEq_trans
+        (sumFin_swap (fun i j => (K.weight i j).mul (absDiff (ρ.probs j) (σ.probs j))))
+        (sumFin_ratEq (fun j => ratEq_symm (sumFin_mul_right (fun i => K.weight i j) (absDiff (ρ.probs j) (σ.probs j))))))
+    have s3 := ratEq_symm (sumFin_sumList_swap ch.ops
+      (fun K j => (sumFin (fun i => K.weight i j)).mul (absDiff (ρ.probs j) (σ.probs j))))
+    have s4 := sumFin_ratEq (fun j =>
+      ratEq_trans
+        (ratEq_symm (sumList_mul_right_map ch.ops
+          (fun K => sumFin (fun i => K.weight i j)) (absDiff (ρ.probs j) (σ.probs j))))
+        (ratEq_trans
+          (rat_mul_congr (ch.tracePreserving j) (ratEq_refl _))
+          (rat_one_mul _)))
+    exact NonNegRat.le_trans hsum (ratEq_le (ratEq_trans s1 (ratEq_trans s2 (ratEq_trans s3 s4))))
+  exact NonNegRat.le_trans (ratEq_le (rat_add_zero _))
+    (NonNegRat.le_trans hdiag (rat_le_add_right _ _))
 
 /-!
 ## 4. Concrete Finite-Key BB84 Composable QKD Security Bound
@@ -1387,21 +1718,52 @@ structure PureState (d : Nat) where
   amp        : Fin d → IntRat
   normalized : ratEq (vecNormSq amp) NonNegRat.one
 
-/-- Measurement probability density state `ρ_|ψ⟩` induced by a `PureState d`. -/
+/-- Density operator `|ψ⟩⟨ψ|` induced by a normalized pure state `|ψ⟩ ∈ ℚ^d`,
+    retaining BOTH diagonal measurement probabilities `ψᵢ²` AND off-diagonal quantum
+    coherences `ψᵢ ψⱼ` (`i ≠ j`). -/
 def densityOfPure {d : Nat} (ψ : PureState d) : DensityState d where
-  probs i := (ψ.amp i).sq
+  probs i     := (ψ.amp i).sq
+  offDiag i j := if i = j then IntRat.zero else (ψ.amp i).mul (ψ.amp j)
 
 theorem densityOfPure_normalized {d : Nat} (ψ : PureState d) :
     IsNormalized (densityOfPure ψ) :=
   ψ.normalized
 
-/-- **Pure-State Trace-Distance / Euclidean-Distance Bound (`pure_state_traceDist_sq_le_vecDistSq`):**
-    For any two normalized pure quantum states `|u⟩, |v⟩`:
-      `Δ(ρ_u, ρ_v)² ≤ ‖u - v‖₂²`.
+/-- Exact squared quantum trace distance between two normalized pure states `|u⟩, |v⟩`:
+    `D_Q(|u⟩⟨u|, |v⟩⟨v|)² = (1/2) ‖|u⟩⟨u| - |v⟩⟨v|‖_F² = (1/2) ∑_{i,j} (uᵢ uⱼ - vᵢ vⱼ)²`. -/
+def pureQuantumTraceDistSq {d : Nat} (u v : PureState d) : NonNegRat :=
+  half (sumFin (fun i => sumFin (fun j =>
+    (((u.amp i).mul (u.amp j)).sub ((v.amp i).mul (v.amp j))).sq)))
+
+/-- Concrete 4-dimensional uniform superposition pure state `|+⟩ = (1/2, 1/2, 1/2, 1/2)`. -/
+def purePlus4 : PureState 4 where
+  amp _ := ⟨1, 2, by decide⟩
+  normalized := by unfold ratEq; decide
+
+/-- Concrete 4-dimensional orthogonal pure state `|ψ_⊥⟩ = (1/2, -1/2, 1/2, -1/2)`.
+    Shares identical computational-basis probabilities `(1/4, 1/4, 1/4, 1/4)` with `purePlus4`,
+    yet has inner product `⟨+|ψ_⊥⟩ = 0` and true quantum trace distance `1`. -/
+def pureOrth4 : PureState 4 where
+  amp i := if i.val % 2 = 0 then ⟨1, 2, by decide⟩ else ⟨-1, 2, by decide⟩
+  normalized := by unfold ratEq; decide
+
+/-- **Non-Triviality Witness (`orthogonal_pure_states_traceDist_one`, fixes `R2-LEAN-09`):**
+    The orthogonal pure states `purePlus4` and `pureOrth4` have exact trace distance `1`
+    (both under `traceDist` and under `pureQuantumTraceDistSq`), NOT `0`. -/
+theorem orthogonal_pure_states_traceDist_one :
+    traceDist (densityOfPure purePlus4) (densityOfPure pureOrth4) = NonNegRat.one ∧
+    ratEq (pureQuantumTraceDistSq purePlus4 pureOrth4) NonNegRat.one := by
+  constructor
+  · decide
+  · unfold ratEq; decide
+
+/-- **Pure-State Diagonal Trace-Distance / Euclidean-Distance Bound (`pure_state_traceDist_sq_le_vecDistSq`):**
+    For any two normalized pure quantum states `|u⟩, |v⟩`, their computational-basis
+    diagonal trace distance satisfies `Δ_diag(ρ_u, ρ_v)² ≤ ‖u - v‖₂²`.
     Proved constructively from `sumFin_cauchy_schwarz` and `(uᵢ + vᵢ)² ≤ 2(uᵢ² + vᵢ²)`. -/
 theorem pure_state_traceDist_sq_le_vecDistSq {d : Nat} (u v : PureState d) :
-    (traceDist (densityOfPure u) (densityOfPure v)).mul
-      (traceDist (densityOfPure u) (densityOfPure v)) ≤
+    (diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+      (diagTraceDist (densityOfPure u) (densityOfPure v)) ≤
     vecDistSq u.amp v.amp := by
   let S := sumFin (fun i => absDiff ((u.amp i).sq) ((v.amp i).sq))
   -- Step 1: `S ≤ ∑ |u_i - v_i| · |u_i + v_i|`
@@ -1432,44 +1794,44 @@ theorem pure_state_traceDist_sq_le_vecDistSq {d : Nat} (u v : PureState d) :
     exact NonNegRat.le_trans h1 (ratEq_le (ratEq_trans h2 (ratEq_trans h3 h4)))
   -- Step 4: `4 · Δ² = S² ≤ vecDistSq * 4`, cancel `4`
   have h4Delta :
-      (NonNegRat.ofNat 4).mul ((traceDist (densityOfPure u) (densityOfPure v)).mul
-                               (traceDist (densityOfPure u) (densityOfPure v))) ≤
+      (NonNegRat.ofNat 4).mul ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+                               (diagTraceDist (densityOfPure u) (densityOfPure v))) ≤
       (NonNegRat.ofNat 4).mul (vecDistSq u.amp v.amp) := by
-    unfold traceDist
+    unfold diagTraceDist
     have hEqL := four_mul_half_sq S
     have hR := NonNegRat.le_trans hS2 (rat_mul_le_mul (NonNegRat.le_refl _) hSumAdd)
     have hComm := rat_mul_comm (vecDistSq u.amp v.amp) (NonNegRat.ofNat 4)
     exact NonNegRat.le_trans (ratEq_le hEqL) (NonNegRat.le_trans hR (ratEq_le hComm))
-  change (4 * ((traceDist (densityOfPure u) (densityOfPure v)).mul
-               (traceDist (densityOfPure u) (densityOfPure v))).num) *
+  change (4 * ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+               (diagTraceDist (densityOfPure u) (densityOfPure v))).num) *
            (1 * (vecDistSq u.amp v.amp).den) ≤
          (4 * (vecDistSq u.amp v.amp).num) *
-           (1 * ((traceDist (densityOfPure u) (densityOfPure v)).mul
-                 (traceDist (densityOfPure u) (densityOfPure v))).den) at h4Delta
-  change ((traceDist (densityOfPure u) (densityOfPure v)).mul
-          (traceDist (densityOfPure u) (densityOfPure v))).num *
+           (1 * ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+                 (diagTraceDist (densityOfPure u) (densityOfPure v))).den) at h4Delta
+  change ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+          (diagTraceDist (densityOfPure u) (densityOfPure v))).num *
            (vecDistSq u.amp v.amp).den ≤
          (vecDistSq u.amp v.amp).num *
-           ((traceDist (densityOfPure u) (densityOfPure v)).mul
-            (traceDist (densityOfPure u) (densityOfPure v))).den
+           ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+            (diagTraceDist (densityOfPure u) (densityOfPure v))).den
   have hscaled :
-      (((traceDist (densityOfPure u) (densityOfPure v)).mul
-        (traceDist (densityOfPure u) (densityOfPure v))).num * (vecDistSq u.amp v.amp).den) * 4 ≤
+      (((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+        (diagTraceDist (densityOfPure u) (densityOfPure v))).num * (vecDistSq u.amp v.amp).den) * 4 ≤
       ((vecDistSq u.amp v.amp).num *
-        ((traceDist (densityOfPure u) (densityOfPure v)).mul
-         (traceDist (densityOfPure u) (densityOfPure v))).den) * 4 := by
+        ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+         (diagTraceDist (densityOfPure u) (densityOfPure v))).den) * 4 := by
     simp only [Nat.one_mul] at h4Delta
-    have hL : (((traceDist (densityOfPure u) (densityOfPure v)).mul
-                (traceDist (densityOfPure u) (densityOfPure v))).num * (vecDistSq u.amp v.amp).den) * 4 =
-              4 * ((traceDist (densityOfPure u) (densityOfPure v)).mul
-                   (traceDist (densityOfPure u) (densityOfPure v))).num * (vecDistSq u.amp v.amp).den := by
+    have hL : (((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+                (diagTraceDist (densityOfPure u) (densityOfPure v))).num * (vecDistSq u.amp v.amp).den) * 4 =
+              4 * ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+                   (diagTraceDist (densityOfPure u) (densityOfPure v))).num * (vecDistSq u.amp v.amp).den := by
       ac_rfl
     have hR : ((vecDistSq u.amp v.amp).num *
-                ((traceDist (densityOfPure u) (densityOfPure v)).mul
-                 (traceDist (densityOfPure u) (densityOfPure v))).den) * 4 =
+                ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+                 (diagTraceDist (densityOfPure u) (densityOfPure v))).den) * 4 =
               4 * (vecDistSq u.amp v.amp).num *
-                ((traceDist (densityOfPure u) (densityOfPure v)).mul
-                 (traceDist (densityOfPure u) (densityOfPure v))).den := by
+                ((diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+                 (diagTraceDist (densityOfPure u) (densityOfPure v))).den := by
       ac_rfl
     rw [hL, hR]
     exact h4Delta
@@ -1482,12 +1844,12 @@ def subsetMass {d : Nat} (inS : Fin d → Bool) (ρ : DensityState d) : NonNegRa
 /-- **Pure-State Gentle Measurement Lemma (`pure_state_gentle_measurement_sq`):**
     If two normalized pure states `|u⟩, |v⟩` agree outside a reprogrammed subset `S`
     (`∀ i, inS i = false → u i = v i`), then with query weight `p_S = ∑_{i ∈ S} uᵢ²`:
-      `Δ(ρ_u, ρ_v)² ≤ 4 · p_S`.
+      `Δ_diag(ρ_u, ρ_v)² ≤ 4 · p_S`.
     Proved with ZERO custom axioms and ZERO `sorry`! -/
 theorem pure_state_gentle_measurement_sq {d : Nat} (inS : Fin d → Bool)
     (u v : PureState d) (hAgree : ∀ i : Fin d, inS i = false → u.amp i = v.amp i) :
-    (traceDist (densityOfPure u) (densityOfPure v)).mul
-      (traceDist (densityOfPure u) (densityOfPure v)) ≤
+    (diagTraceDist (densityOfPure u) (densityOfPure v)).mul
+      (diagTraceDist (densityOfPure u) (densityOfPure v)) ≤
     (NonNegRat.ofNat 4).mul (subsetMass inS (densityOfPure u)) := by
   have h1 := pure_state_traceDist_sq_le_vecDistSq u v
   -- Equal outside-S mass implies equal inside-S mass: `mass_S(v) = mass_S(u)`
@@ -1560,10 +1922,12 @@ theorem pure_state_gentle_measurement_sq {d : Nat} (inS : Fin d → Bool)
   exact NonNegRat.le_trans h1 hDist
 
 /-- **CQ / Diagonal Gentle Measurement Lemma (`cq_gentle_measurement_sq`):**
-    If two normalized diagonal density states `ρ, σ` agree outside `S`, then
+    If two normalized diagonal density states `ρ, σ` (`offDiag = 0`) agree outside `S`, then
     `Δ(ρ, σ) ≤ subsetMass inS ρ` and `Δ(ρ, σ)² ≤ 4 · subsetMass inS ρ`. -/
 theorem cq_gentle_measurement_sq {d : Nat} (inS : Fin d → Bool)
     (ρ σ : DensityState d) (hρ : IsNormalized ρ) (hσ : IsNormalized σ)
+    (hOffρ : ∀ i j, ρ.offDiag i j = IntRat.zero)
+    (hOffσ : ∀ i j, σ.offDiag i j = IntRat.zero)
     (hAgree : ∀ i : Fin d, inS i = false → ρ.probs i = σ.probs i) :
     traceDist ρ σ ≤ subsetMass inS ρ ∧
     (traceDist ρ σ).mul (traceDist ρ σ) ≤ (NonNegRat.ofNat 4).mul (subsetMass inS ρ) := by
@@ -1583,6 +1947,10 @@ theorem cq_gentle_measurement_sq {d : Nat} (inS : Fin d → Bool)
     exact ratEq_trans h2 (ratEq_symm h1)
   have hLin : traceDist ρ σ ≤ subsetMass inS ρ := by
     unfold traceDist
+    rw [offDiagDist_zero_of_diag ρ σ hOffρ hOffσ]
+    refine NonNegRat.le_trans (minRat_le_right NonNegRat.one _)
+      (NonNegRat.le_trans (ratEq_le (rat_add_zero _)) ?_)
+    unfold diagTraceDist
     have hpt : ∀ i : Fin d,
         absDiff (ρ.probs i) (σ.probs i) ≤
         (if inS i then ρ.probs i else NonNegRat.zero).add
@@ -1703,13 +2071,11 @@ theorem o2h_chain_sq_bound {d steps : Nat} (c : DensityO2hChain d steps) :
     exact ratEq_trans s1 s2
   exact NonNegRat.le_trans hSq1 (NonNegRat.le_trans hCS (NonNegRat.le_trans hMul (ratEq_le hAssoc)))
 
-/-- **Theorem 6a — Layer-2 Semi-Classical O2H Discharge (`sc_o2h_density_sound`):**
-    For a `q`-query QROM adversary (`q + 1` reprogramming/post-measurement transitions) on
-    finite-dimensional density states with total semi-classical find probability
-    `∑_{t=0}^{q} p_t ≤ P_find`:
+/-- **Theorem 6a — Parameterized Semi-Classical O2H Chain Composition (`sc_o2h_density_sound`):**
+    Given a `DensityO2hChain d (q + 1)` whose per-step gentle-measurement bounds `hGentle`
+    and total find bound `sumFin c.stepFindProb ≤ pFind` are supplied by the caller:
       `Δ(ρ_q^H, ρ_q^{H'})² ≤ 4 · (q + 1) · P_find`.
-    Completely discharges Layer-1 `qrom_semiclassical_o2h_axiom` with **0 `sorry`** and
-    **0 custom axioms**! -/
+    Proved by Cauchy–Schwarz + triangle inequality with **0 `sorry`** and **0 custom axioms**. -/
 theorem sc_o2h_density_sound {d : Nat} (q : Nat)
     (c : DensityO2hChain d (q + 1)) (pFind : NonNegRat)
     (hFind : sumFin c.stepFindProb ≤ pFind) :
@@ -1719,13 +2085,11 @@ theorem sc_o2h_density_sound {d : Nat} (q : Nat)
     (o2h_chain_sq_bound c)
     (rat_mul_le_mul (NonNegRat.le_refl _) hFind)
 
-/-- **Theorem 6b — Layer-2 Unruh O2H Discharge (`unruh_o2h_density_sound`):**
-    For a `q`-query QROM adversary on finite-dimensional density states where the extractor
-    samples a uniformly random query index `t ← {0, …, q - 1}` so that
-    `∑_{t=0}^{q-1} p_t ≤ q · P_guess`:
+/-- **Theorem 6b — Parameterized Unruh O2H Chain Composition (`unruh_o2h_density_sound`):**
+    Given a `DensityO2hChain d q` whose per-step gentle-measurement bounds `hGentle` and
+    total query weight bound `∑_{t=0}^{q-1} p_t ≤ q · P_guess` are supplied by the caller:
       `Δ(ρ_q^H, ρ_q^{H'})² ≤ 4 · q² · P_guess`.
-    Completely discharges Layer-1 `qrom_unruh_o2h_axiom` with **0 `sorry`** and
-    **0 custom axioms**! -/
+    Proved by Cauchy–Schwarz + triangle inequality with **0 `sorry`** and **0 custom axioms**. -/
 theorem unruh_o2h_density_sound {d : Nat} (q : Nat)
     (c : DensityO2hChain d q) (pGuess : NonNegRat)
     (hGuess : sumFin c.stepFindProb ≤ (NonNegRat.ofNat q).mul pGuess) :
@@ -1781,9 +2145,10 @@ structure DensityFoKemReduction (d : Nat) where
         (prfGap.add ((NonNegRat.ofNat (params.qH + params.maxDepth)).mul correctnessErr))
 
 /-- **Theorem 6c (`fo_kem_cca_density_discharge`):**
-    End-to-end Fujisaki–Okamoto KEM IND-CCA QROM security theorem grounded purely in
-    finite-dimensional density-operator semantics — **0 `sorry`** and **0 custom axioms**
-    (only standard Lean 4 kernel axioms). -/
+    Parameterized Fujisaki–Okamoto KEM IND-CCA algebraic bound composition over
+    `DensityO2hChain` — given a caller-supplied `DensityFoKemReduction` discharging
+    `hSumFind`, `hFindToOwCpa`, `hO2hUpper`, and `hTriangle`, combines them with
+    `sc_o2h_density_sound` using **0 `sorry`** and **0 custom axioms**. -/
 theorem fo_kem_cca_density_discharge {d : Nat} (red : DensityFoKemReduction d) :
     red.indCcaAdv ≤
       foDensityBound red.params red.owCpaAdv red.o2hUpper red.prfGap red.correctnessErr ∧

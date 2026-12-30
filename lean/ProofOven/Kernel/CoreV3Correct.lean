@@ -79,6 +79,14 @@ inductive CDomain where
   | anyNat
   deriving Repr, DecidableEq
 
+inductive BvOpKind where
+  | add
+  | mul
+  | shl
+  | shr
+  deriving Repr, DecidableEq
+
+set_option maxHeartbeats 400000 in
 inductive CExpr where
   | var (name : String)
   | natLit (n : Nat)
@@ -102,6 +110,7 @@ inductive CExpr where
   | bitOr (a b : CExpr)
   | shl (a b : CExpr)
   | shr (a b : CExpr)
+  | bvOp (op : BvOpKind) (w : Nat) (a b : CExpr)
   | eq (a b : CExpr)
   | lt (a b : CExpr)
   | le (a b : CExpr)
@@ -220,11 +229,24 @@ def evalExpr (env : String → CVal) : CExpr → CVal
     | _, _ => .err
   | .shl a b =>
     match evalExpr env a, evalExpr env b with
-    | .nat x, .nat y => .nat (x <<< y)
+    | .nat x, .nat y =>
+      if y >= 128 then .nat 0 else .nat ((x <<< y) % (2 ^ 128))
     | _, _ => .err
   | .shr a b =>
     match evalExpr env a, evalExpr env b with
-    | .nat x, .nat y => .nat (x >>> y)
+    | .nat x, .nat y =>
+      if y >= 128 then .nat 0 else .nat ((x % (2 ^ 128)) >>> y)
+    | _, _ => .err
+  | .bvOp op w a b =>
+    match evalExpr env a, evalExpr env b with
+    | .nat x, .nat y =>
+      if w == 0 then .err
+      else
+        match op with
+        | .add => .nat ((x + y) % (2 ^ w))
+        | .mul => .nat ((x * y) % (2 ^ w))
+        | .shl => if y >= w then .nat 0 else .nat (((x % (2 ^ w)) <<< y) % (2 ^ w))
+        | .shr => if y >= w then .nat 0 else .nat ((x % (2 ^ w)) >>> y)
     | _, _ => .err
   | .eq a b => .bool (evalExpr env a == evalExpr env b)
   | .lt a b =>
@@ -757,6 +779,60 @@ theorem addZip_subZip_cancel (q : Nat) (hq : 0 < q) :
 
 /-! ## 5. Correctness Obligation and Checker-Soundness Theorem -/
 
+/-- Non-emptiness check rejecting `CDomain.nat 0` and any empty product/list domain (`R2-LEAN-06`). -/
+def CDomain.isNonEmpty : CDomain → Bool
+  | .nat bound => bound > 0
+  | .bool => true
+  | .pair a b => a.isNonEmpty && b.isNonEmpty
+  | .listOf elem none => elem.isNonEmpty
+  | .listOf _ (some 0) => true
+  | .listOf elem (some (_ + 1)) => elem.isNonEmpty
+  | .anyNat => true
+
+theorem CDomain.isNonEmpty_sound : ∀ (d : CDomain), d.isNonEmpty = true → ∃ v, domainHolds d v
+  | .nat bound, h => by
+      simp only [CDomain.isNonEmpty, decide_eq_true_eq] at h
+      exact ⟨.nat 0, 0, rfl, h⟩
+  | .bool, _ => ⟨.bool false, false, rfl⟩
+  | .pair a b, h => by
+      simp only [CDomain.isNonEmpty, Bool.and_eq_true] at h
+      obtain ⟨va, hva⟩ := CDomain.isNonEmpty_sound a h.1
+      obtain ⟨vb, hvb⟩ := CDomain.isNonEmpty_sound b h.2
+      exact ⟨.pair va vb, va, vb, rfl, hva, hvb⟩
+  | .listOf _ none, _ => ⟨.list [], [], rfl, fun _ hx => by cases hx⟩
+  | .listOf _ (some 0), _ => ⟨.list [], [], rfl, rfl, fun _ hx => by cases hx⟩
+  | .listOf elem (some (n + 1)), h => by
+      obtain ⟨v, hv⟩ := CDomain.isNonEmpty_sound elem h
+      exact ⟨.list (List.replicate (n + 1) v), List.replicate (n + 1) v, rfl,
+             List.length_replicate (n + 1) v, fun x hx => by
+               have heq : x = v := List.eq_of_mem_replicate hx
+               rw [heq]; exact hv⟩
+  | .anyNat, _ => ⟨.nat 0, 0, rfl⟩
+
+/-- Decidable domain membership check (used to verify fixed-width ciphertext bounds). -/
+def domainHoldsBool : CDomain → CVal → Bool
+  | .nat bound, .nat n => decide (n < bound)
+  | .bool, .bool _ => true
+  | .pair a b, .pair x y => domainHoldsBool a x && domainHoldsBool b y
+  | .listOf elem none, .list xs => xs.all (domainHoldsBool elem)
+  | .listOf elem (some n), .list xs => (xs.length == n) && xs.all (domainHoldsBool elem)
+  | .anyNat, .nat _ => true
+  | _, _ => false
+
+def exprHasShift : CExpr → Bool
+  | .shl _ _ | .shr _ _ => true
+  | .bvOp .shl _ _ _ | .bvOp .shr _ _ _ => true
+  | .bvOp _ _ a b => exprHasShift a || exprHasShift b
+  | .pair a b | .listCons a b | .index a b | .add a b | .sub a b | .mul a b
+  | .mod a b | .xor a b | .bitAnd a b | .bitOr a b | .eq a b | .lt a b | .le a b
+  | .band a b | .bor a b | .modAdd a b _ | .modSub a b _ | .rotList _ a b =>
+      exprHasShift a || exprHasShift b
+  | .fst e | .snd e | .len e | .bnot e | .reverseList e => exprHasShift e
+  | .mapList _ l b | .mapRange _ l b | .letIn _ l b => exprHasShift l || exprHasShift b
+  | .zipMap _ _ a b body => exprHasShift a || exprHasShift b || exprHasShift body
+  | .ite c t f => exprHasShift c || exprHasShift t || exprHasShift f
+  | _ => false
+
 def SymObligation (s : CCScheme) : Prop :=
   ∀ k, domainHolds s.keyDomain k →
   ∀ m, domainHolds s.msgDomain m →
@@ -769,10 +845,41 @@ def SymObligation (s : CCScheme) : Prop :=
       | .err => False
       | out => out = m
 
+/-- Genuine PKE decrypt-after-encrypt round-trip correctness (`DEEP-KRN-08`, never vacuously `True`). -/
+def PkeObligation (s : CCScheme) : Prop :=
+  (∃ kp, domainHolds s.keyDomain kp) ∧
+  (∃ m, domainHolds s.msgDomain m) ∧
+  ∀ pk sk, domainHolds s.keyDomain (.pair pk sk) →
+  ∀ m, domainHolds s.msgDomain m →
+    evalPre s.encrypt [m, pk] = true →
+    match evalMethod s.encrypt [m, pk] with
+    | .err => False
+    | c =>
+      evalPre s.decrypt [c, sk] = true →
+      match evalMethod s.decrypt [c, sk] with
+      | .err => False
+      | out => out = m
+
+/-- Genuine KEM decaps-after-encaps round-trip correctness (`DEEP-KRN-08`, never vacuously `True`). -/
+def KemObligation (s : CCScheme) : Prop :=
+  (∃ kp, domainHolds s.keyDomain kp) ∧
+  (∃ r, domainHolds s.msgDomain r) ∧
+  ∀ pk sk, domainHolds s.keyDomain (.pair pk sk) →
+  ∀ r, domainHolds s.msgDomain r →
+    evalPre s.encrypt [r, pk] = true →
+    match evalMethod s.encrypt [r, pk] with
+    | .pair ct ss =>
+      evalPre s.decrypt [ct, sk] = true →
+      match evalMethod s.decrypt [ct, sk] with
+      | .err => False
+      | out => out = ss
+    | _ => False
+
 def CorrectObligation (s : CCScheme) : Prop :=
   match s.kind with
   | .symEnc | .blockCipher | .codec => SymObligation s
-  | .pke | .kem => True
+  | .pke => PkeObligation s
+  | .kem => KemObligation s
 
 inductive DerivedRule where
   | xorScalar (other : CExpr)
@@ -815,7 +922,8 @@ def checkPairExhaustive (s : CCScheme) (k m : CVal) : Bool :=
     match evalMethod s.encrypt [m, k] with
     | .err => false
     | c =>
-      if !(evalPre s.decrypt [c, k]) then true
+      if exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain c) then false
+      else if !(evalPre s.decrypt [c, k]) then true
       else
         match evalMethod s.decrypt [c, k] with
         | .err => false
@@ -824,7 +932,12 @@ def checkPairExhaustive (s : CCScheme) (k m : CVal) : Bool :=
 def kindOk (s : CCScheme) : Bool :=
   decide (s.kind = .symEnc) || decide (s.kind = .blockCipher) || decide (s.kind = .codec)
 
+def domainsNonEmpty (s : CCScheme) : Bool :=
+  s.keyDomain.isNonEmpty && s.msgDomain.isNonEmpty
+
 def exhaustiveCheck (s : CCScheme) : Bool :=
+  if !domainsNonEmpty s then false
+  else
   match domainSizeCapped CORRECT_MAX_EXHAUSTIVE s.keyDomain,
         domainSizeCapped CORRECT_MAX_EXHAUSTIVE s.msgDomain with
   | some sk, some sm =>
@@ -915,6 +1028,11 @@ def exprDomain (env : List (String × CDomain)) : CExpr → Option CDomain
     match exprDomain env a, exprDomain env b with
     | some da, some db => if domainNatOnly da && domainNatOnly db then some .anyNat else none
     | _, _ => none
+  | .bvOp _ w a b =>
+    if w == 0 then none
+    else match exprDomain env a, exprDomain env b with
+      | some da, some db => if domainNatOnly da && domainNatOnly db then some (.nat (2 ^ w)) else none
+      | _, _ => none
   | .mod a b =>
     match b with
     | .natLit q =>
@@ -1142,6 +1260,7 @@ def normalizeCExpr : CExpr → CExpr
   | .bitOr a b => .bitOr (normalizeCExpr a) (normalizeCExpr b)
   | .shl a b => .shl (normalizeCExpr a) (normalizeCExpr b)
   | .shr a b => .shr (normalizeCExpr a) (normalizeCExpr b)
+  | .bvOp op w a b => .bvOp op w (normalizeCExpr a) (normalizeCExpr b)
   | .eq a b => .eq (normalizeCExpr a) (normalizeCExpr b)
   | .lt a b => .lt (normalizeCExpr a) (normalizeCExpr b)
   | .le a b => .le (normalizeCExpr a) (normalizeCExpr b)
@@ -1174,7 +1293,7 @@ def checkDerivedProof (s : CCScheme) (rules : List DerivedRule) : Bool :=
   decide (normalizeCExpr s.decrypt.body =
     normalizeCExpr (composeDerivedInv rules (.var "c")))
 
-def checkProof (s : CCScheme) : CorrectProof → Bool
+def checkProofCore (s : CCScheme) : CorrectProof → Bool
   | .exhaustive => kindOk s && exhaustiveCheck s
   | .xorScalar =>
     kindOk s && paramsOk s && noPre s && domainNatOnly s.keyDomain && domainNatOnly s.msgDomain &&
@@ -1205,6 +1324,12 @@ def checkProof (s : CCScheme) : CorrectProof → Bool
     decide (s.decrypt.body =
       .zipMap "x" "y" (.var "c") (.var "k") (.modSub (.var "x") (.var "y") q))
   | .derived rules => checkDerivedProof s rules
+
+/-- Top-level correctness certificate checker (`R2-LEAN-06`):
+    enforces non-empty key & message domains (`domainsNonEmpty`, rejecting `CDomain.nat 0`)
+    before dispatching to `checkProofCore`. -/
+def checkProof (s : CCScheme) (p : CorrectProof) : Bool :=
+  domainsNonEmpty s && checkProofCore s p
 
 
 /-! ## 6. Domain Extraction Lemmas for Algebraic Proofs -/
@@ -1274,72 +1399,87 @@ theorem checkPairExhaustive_sound (s : CCScheme) (k m : CVal)
   | err => rw [hc] at hpair; cases hpair
   | nat n =>
     simp only [hc] at hpair
-    intro hpreD
-    simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-    cases hd : evalMethod s.decrypt [.nat n, k] with
-    | err => rw [hd] at hpair; cases hpair
-    | nat n2 => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
+    by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.nat n))) = true
+    · simp only [hsh, ↓reduceIte] at hpair; cases hpair
+    · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
+      intro hpreD
+      simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+      cases hd : evalMethod s.decrypt [.nat n, k] with
+      | err => rw [hd] at hpair; cases hpair
+      | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
   | bool b =>
     simp only [hc] at hpair
-    intro hpreD
-    simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-    cases hd : evalMethod s.decrypt [.bool b, k] with
-    | err => rw [hd] at hpair; cases hpair
-    | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
+    by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.bool b))) = true
+    · simp only [hsh, ↓reduceIte] at hpair; cases hpair
+    · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
+      intro hpreD
+      simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+      cases hd : evalMethod s.decrypt [.bool b, k] with
+      | err => rw [hd] at hpair; cases hpair
+      | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
   | pair a b =>
     simp only [hc] at hpair
-    intro hpreD
-    simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-    cases hd : evalMethod s.decrypt [.pair a b, k] with
-    | err => rw [hd] at hpair; cases hpair
-    | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
+    by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.pair a b))) = true
+    · simp only [hsh, ↓reduceIte] at hpair; cases hpair
+    · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
+      intro hpreD
+      simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+      cases hd : evalMethod s.decrypt [.pair a b, k] with
+      | err => rw [hd] at hpair; cases hpair
+      | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
   | list xs =>
     simp only [hc] at hpair
-    intro hpreD
-    simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
-    cases hd : evalMethod s.decrypt [.list xs, k] with
-    | err => rw [hd] at hpair; cases hpair
-    | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
-    | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; simpa using hpair
+    by_cases hsh : (exprHasShift s.encrypt.body && !(domainHoldsBool s.msgDomain (.list xs))) = true
+    · simp only [hsh, ↓reduceIte] at hpair; cases hpair
+    · simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hpair
+      intro hpreD
+      simp only [hpreD, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpair
+      cases hd : evalMethod s.decrypt [.list xs, k] with
+      | err => rw [hd] at hpair; cases hpair
+      | nat _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | bool _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | pair _ _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
+      | list _ => rw [hd] at hpair; simp only [beq_iff_eq] at hpair; exact hpair
 
 theorem exhaustiveCheck_pair (s : CCScheme) (hf : exhaustiveCheck s = true)
     {k m : CVal} (hk : domainHolds s.keyDomain k) (hm : domainHolds s.msgDomain m) :
     checkPairExhaustive s k m = true := by
   unfold exhaustiveCheck at hf
-  cases h1 : domainSizeCapped CORRECT_MAX_EXHAUSTIVE s.keyDomain with
-  | none => rw [h1] at hf; cases hf
-  | some sk =>
-    cases h2 : domainSizeCapped CORRECT_MAX_EXHAUSTIVE s.msgDomain with
-    | none => rw [h1, h2] at hf; cases hf
-    | some sm =>
-      rw [h1, h2] at hf
-      by_cases hsize : sk * sm > CORRECT_MAX_EXHAUSTIVE
-      · simp [hsize] at hf
-      · simp only [hsize, ↓reduceIte] at hf
-        cases h3 : s.keyDomain.finiteValues with
-        | none => rw [h3] at hf; cases hf
-        | some ks =>
-          cases h4 : s.msgDomain.finiteValues with
-          | none => rw [h3, h4] at hf; cases hf
-          | some ms =>
-            rw [h3, h4] at hf
-            have hkmem : k ∈ ks := (finiteValues_mem h3 k).mp hk
-            have hmmem : m ∈ ms := (finiteValues_mem h4 m).mp hm
-            rw [List.all_eq_true] at hf
-            have hkall := hf k hkmem
-            rw [List.all_eq_true] at hkall
-            exact hkall m hmmem
+  by_cases hne : domainsNonEmpty s = true
+  · simp only [hne, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hf
+    cases h1 : domainSizeCapped CORRECT_MAX_EXHAUSTIVE s.keyDomain with
+    | none => rw [h1] at hf; cases hf
+    | some sk =>
+      cases h2 : domainSizeCapped CORRECT_MAX_EXHAUSTIVE s.msgDomain with
+      | none => rw [h1, h2] at hf; cases hf
+      | some sm =>
+        rw [h1, h2] at hf
+        by_cases hsize : sk * sm > CORRECT_MAX_EXHAUSTIVE
+        · simp [hsize] at hf
+        · simp only [hsize, ↓reduceIte] at hf
+          cases h3 : s.keyDomain.finiteValues with
+          | none => rw [h3] at hf; cases hf
+          | some ks =>
+            cases h4 : s.msgDomain.finiteValues with
+            | none => rw [h3, h4] at hf; cases hf
+            | some ms =>
+              rw [h3, h4] at hf
+              have hkmem : k ∈ ks := (finiteValues_mem h3 k).mp hk
+              have hmmem : m ∈ ms := (finiteValues_mem h4 m).mp hm
+              rw [List.all_eq_true] at hf
+              have hkall := hf k hkmem
+              rw [List.all_eq_true] at hkall
+              exact hkall m hmmem
+  · simp only [hne, Bool.not_false, ↓reduceIte] at hf; cases hf
 
 theorem checkProof_exhaustive_sound (s : CCScheme) (h : kindOk s = true ∧ exhaustiveCheck s = true) :
     CorrectObligation s := by
@@ -1630,27 +1770,32 @@ theorem evalMethod_canon_ck_zip_modSub (body : CExpr) (cVal kVal : CVal) (q : Na
   | _ => rfl
 
 
-theorem symObligation_to_correct {s : CCScheme} (h : SymObligation s) : CorrectObligation s := by
-  unfold CorrectObligation
-  split <;> first | exact h | trivial
+theorem symObligation_to_correct {s : CCScheme} (hkind : kindOk s = true) (h : SymObligation s) :
+    CorrectObligation s := by
+  cases hk : s.kind with
+  | pke => simp [kindOk, hk] at hkind
+  | kem => simp [kindOk, hk] at hkind
+  | symEnc => simp only [CorrectObligation, hk]; exact h
+  | blockCipher => simp only [CorrectObligation, hk]; exact h
+  | codec => simp only [CorrectObligation, hk]; exact h
 
 theorem evalPre_none_true (m : CCMethod) (args : List CVal) (h : m.precondition = none) :
     evalPre m args = true := by
   simp [evalPre, h]
 
-theorem checkProof_xorScalar_sound (s : CCScheme) (h : checkProof s .xorScalar = true) :
+theorem checkProof_xorScalar_sound (s : CCScheme) (h : checkProofCore s .xorScalar = true) :
     CorrectObligation s := by
   rcases s with ⟨sname, skind, kd, md, enc, dec⟩
   rcases enc with ⟨ep, eb, epre⟩
   rcases dec with ⟨dp, db, dpre⟩
-  simp only [checkProof, Bool.and_eq_true] at h
+  simp only [checkProofCore, Bool.and_eq_true] at h
   rcases h with ⟨⟨⟨⟨⟨⟨hkind, hparams⟩, hpre⟩, hkeynat⟩, hmsgnat⟩, hbodyE⟩, hbodyD⟩
   simp only [paramsOk, Bool.and_eq_true, beq_iff_eq] at hparams
   rcases hparams with ⟨hep, hdp⟩
   simp only [noPre, Bool.and_eq_true, beq_iff_eq] at hpre
   rcases hpre with ⟨hpreE, hpreD⟩
   subst hep; subst hdp; subst hpreE; subst hpreD
-  apply symObligation_to_correct (s := { schemeName := sname, kind := skind, keyDomain := kd, msgDomain := md, encrypt := { params := ["m", "k"], body := eb, precondition := none }, decrypt := { params := ["c", "k"], body := db, precondition := none } })
+  apply symObligation_to_correct (s := { schemeName := sname, kind := skind, keyDomain := kd, msgDomain := md, encrypt := { params := ["m", "k"], body := eb, precondition := none }, decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
   intro k hkdom m hmdom hpre
   obtain ⟨kn, rfl⟩ := domainNatOnly_sound hkeynat k hkdom
   obtain ⟨mn, rfl⟩ := domainNatOnly_sound hmsgnat m hmdom
@@ -1696,11 +1841,11 @@ theorem keyListNatSameLen_elim {kd md : CDomain}
           exact ⟨ek, n, em, rfl, rfl, hek, hem⟩
 
 theorem checkProof_xorListScalarKey_sound (s : CCScheme)
-    (h : checkProof s .xorListScalarKey = true) : CorrectObligation s := by
+    (h : checkProofCore s .xorListScalarKey = true) : CorrectObligation s := by
   rcases s with ⟨sname, skind, kd, md, enc, dec⟩
   rcases enc with ⟨ep, eb, epre⟩
   rcases dec with ⟨dp, db, dpre⟩
-  simp only [checkProof, Bool.and_eq_true] at h
+  simp only [checkProofCore, Bool.and_eq_true] at h
   rcases h with ⟨⟨⟨⟨⟨⟨hkind, hparams⟩, hpre⟩, hkeynat⟩, hmsgnat⟩, hbodyE⟩, hbodyD⟩
   simp only [paramsOk, Bool.and_eq_true, beq_iff_eq] at hparams
   rcases hparams with ⟨hep, hdp⟩
@@ -1718,7 +1863,7 @@ theorem checkProof_xorListScalarKey_sound (s : CCScheme)
       (s := { schemeName := sname, kind := skind, keyDomain := kd,
               msgDomain := .listOf elem len,
               encrypt := { params := ["m", "k"], body := eb, precondition := none },
-              decrypt := { params := ["c", "k"], body := db, precondition := none } })
+              decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
     intro k hkdom m hmdom hpre
     obtain ⟨kn, rfl⟩ := domainNatOnly_sound hkeynat k hkdom
     obtain ⟨xs, rfl, _, hxs⟩ := domainListNat_sound (elem := elem) (len := len) (v := m) hmsgnat hmdom
@@ -1734,11 +1879,11 @@ theorem checkProof_xorListScalarKey_sound (s : CCScheme)
     simp [xorStep_map_invol xs kn hxs]
 
 theorem checkProof_xorZipKey_sound (s : CCScheme)
-    (h : checkProof s .xorZipKey = true) : CorrectObligation s := by
+    (h : checkProofCore s .xorZipKey = true) : CorrectObligation s := by
   rcases s with ⟨sname, skind, kd, md, enc, dec⟩
   rcases enc with ⟨ep, eb, epre⟩
   rcases dec with ⟨dp, db, dpre⟩
-  simp only [checkProof, Bool.and_eq_true] at h
+  simp only [checkProofCore, Bool.and_eq_true] at h
   rcases h with ⟨⟨⟨⟨⟨hkind, hparams⟩, hpre⟩, hkeylist⟩, hbodyE⟩, hbodyD⟩
   simp only [paramsOk, Bool.and_eq_true, beq_iff_eq] at hparams
   rcases hparams with ⟨hep, hdp⟩
@@ -1751,7 +1896,7 @@ theorem checkProof_xorZipKey_sound (s : CCScheme)
     (s := { schemeName := sname, kind := skind,
             keyDomain := .listOf ek (some n), msgDomain := .listOf em (some n),
             encrypt := { params := ["m", "k"], body := eb, precondition := none },
-            decrypt := { params := ["c", "k"], body := db, precondition := none } })
+            decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
   intro k hkdom m hmdom hpre
   obtain ⟨ys, rfl, hyLen, hys⟩ := domainListNat_sound (elem := ek) (len := some n) (v := k) hnatK hkdom
   obtain ⟨xs, rfl, hxLen, hxs⟩ := domainListNat_sound (elem := em) (len := some n) (v := m) hnatM hmdom
@@ -1801,11 +1946,11 @@ theorem keyListNatMsgBelowSameLen_elim {q : Nat} {kd md : CDomain}
           exact ⟨ek, n, em, rfl, rfl, hek, hem⟩
 
 theorem checkProof_addModScalar_sound (s : CCScheme) (q : Nat)
-    (h : checkProof s (.addModScalar q) = true) : CorrectObligation s := by
+    (h : checkProofCore s (.addModScalar q) = true) : CorrectObligation s := by
   rcases s with ⟨sname, skind, kd, md, enc, dec⟩
   rcases enc with ⟨ep, eb, epre⟩
   rcases dec with ⟨dp, db, dpre⟩
-  simp only [checkProof, Bool.and_eq_true] at h
+  simp only [checkProofCore, Bool.and_eq_true] at h
   rcases h with ⟨h7, hbodyD⟩
   rcases h7 with ⟨h6, hbodyE⟩
   rcases h6 with ⟨h5, hmsgbound⟩
@@ -1822,7 +1967,7 @@ theorem checkProof_addModScalar_sound (s : CCScheme) (q : Nat)
   apply symObligation_to_correct
     (s := { schemeName := sname, kind := skind, keyDomain := kd, msgDomain := md,
             encrypt := { params := ["m", "k"], body := eb, precondition := none },
-            decrypt := { params := ["c", "k"], body := db, precondition := none } })
+            decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
   intro k hkdom m hmdom hpre
   obtain ⟨kn, rfl⟩ := domainNatOnly_sound hkeynat k hkdom
   obtain ⟨mn, rfl, hmn⟩ := domainNatBelow_sound hmsgbound m hmdom
@@ -1839,11 +1984,11 @@ theorem checkProof_addModScalar_sound (s : CCScheme) (q : Nat)
   rw [nat_mod_add_sub q mn kn hqpos hmn]
 
 theorem checkProof_addModListScalarKey_sound (s : CCScheme) (q : Nat)
-    (h : checkProof s (.addModListScalarKey q) = true) : CorrectObligation s := by
+    (h : checkProofCore s (.addModListScalarKey q) = true) : CorrectObligation s := by
   rcases s with ⟨sname, skind, kd, md, enc, dec⟩
   rcases enc with ⟨ep, eb, epre⟩
   rcases dec with ⟨dp, db, dpre⟩
-  simp only [checkProof, Bool.and_eq_true] at h
+  simp only [checkProofCore, Bool.and_eq_true] at h
   rcases h with ⟨h7, hbodyD⟩
   rcases h7 with ⟨h6, hbodyE⟩
   rcases h6 with ⟨h5, hmsgbound⟩
@@ -1861,7 +2006,7 @@ theorem checkProof_addModListScalarKey_sound (s : CCScheme) (q : Nat)
   apply symObligation_to_correct
     (s := { schemeName := sname, kind := skind, keyDomain := kd, msgDomain := md,
             encrypt := { params := ["m", "k"], body := eb, precondition := none },
-            decrypt := { params := ["c", "k"], body := db, precondition := none } })
+            decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
   intro k hkdom m hmdom hpre
   obtain ⟨kn, rfl⟩ := domainNatOnly_sound hkeynat k hkdom
   obtain ⟨xs, rfl, hxs⟩ := domainListBelow_sound (q := q) (d := md) (v := m) hmsgbound' hmdom
@@ -1879,11 +2024,11 @@ theorem checkProof_addModListScalarKey_sound (s : CCScheme) (q : Nat)
   simp [addStep_map_subStep_map_cancel xs q kn hqpos hxs]
 
 theorem checkProof_addModZipKey_sound (s : CCScheme) (q : Nat)
-    (h : checkProof s (.addModZipKey q) = true) : CorrectObligation s := by
+    (h : checkProofCore s (.addModZipKey q) = true) : CorrectObligation s := by
   rcases s with ⟨sname, skind, kd, md, enc, dec⟩
   rcases enc with ⟨ep, eb, epre⟩
   rcases dec with ⟨dp, db, dpre⟩
-  simp only [checkProof, Bool.and_eq_true] at h
+  simp only [checkProofCore, Bool.and_eq_true] at h
   rcases h with ⟨h6, hbodyD⟩
   rcases h6 with ⟨h5, hbodyE⟩
   rcases h5 with ⟨h4, hkeylist⟩
@@ -1903,7 +2048,7 @@ theorem checkProof_addModZipKey_sound (s : CCScheme) (q : Nat)
     (s := { schemeName := sname, kind := skind,
             keyDomain := .listOf ek (some n), msgDomain := .listOf em (some n),
             encrypt := { params := ["m", "k"], body := eb, precondition := none },
-            decrypt := { params := ["c", "k"], body := db, precondition := none } })
+            decrypt := { params := ["c", "k"], body := db, precondition := none } }) hkind
   intro k hkdom m hmdom hpre
   obtain ⟨ys, rfl, hyLen, hys⟩ :=
     domainListNatLen_sound (elem := ek) (n := n) (len := some n) (v := k) hnatK rfl hkdom
@@ -2282,7 +2427,9 @@ theorem exprDomain_sound :
           rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
           simp only [evalExpr]
           rw [hx, hy]
-          exact ⟨x <<< y, rfl⟩
+          by_cases hge : y ≥ 128
+          · simp only [hge, ↓reduceIte]; exact ⟨0, rfl⟩
+          · simp only [hge, ↓reduceIte]; exact ⟨(x <<< y) % 2 ^ 128, rfl⟩
         · simp only [if_neg hc] at h; cases h
   | shr a b iha ihb =>
     intro envDom varEnv hcons d h
@@ -2304,8 +2451,47 @@ theorem exprDomain_sound :
           rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
           simp only [evalExpr]
           rw [hx, hy]
-          exact ⟨x >>> y, rfl⟩
+          by_cases hge : y ≥ 128
+          · simp only [hge, ↓reduceIte]; exact ⟨0, rfl⟩
+          · simp only [hge, ↓reduceIte]; exact ⟨(x % 2 ^ 128) >>> y, rfl⟩
         · simp only [if_neg hc] at h; cases h
+  | bvOp op w a b iha ihb =>
+    intro envDom varEnv hcons d h
+    simp only [exprDomain] at h
+    by_cases hw0 : (w == 0) = true
+    · simp only [hw0, ↓reduceIte] at h; cases h
+    · simp only [hw0, Bool.false_eq_true, ↓reduceIte] at h
+      cases ha : exprDomain envDom a with
+      | none => simp only [ha] at h; cases h
+      | some da =>
+        cases hb : exprDomain envDom b with
+        | none => simp only [ha, hb] at h; cases h
+        | some db =>
+          simp only [ha, hb] at h
+          by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+          · rw [if_pos hc] at h; simp only [Option.some.injEq] at h; subst h
+            have han := (Bool.and_eq_true _ _ |>.mp hc).1
+            have hbn := (Bool.and_eq_true _ _ |>.mp hc).2
+            rcases domainNatOnly_sound han (evalExpr varEnv a) (iha envDom varEnv hcons da ha) with ⟨x, hx⟩
+            rcases domainNatOnly_sound hbn (evalExpr varEnv b) (ihb envDom varEnv hcons db hb) with ⟨y, hy⟩
+            simp only [evalExpr, hx, hy, hw0, Bool.false_eq_true, ↓reduceIte]
+            have hp : 0 < 2 ^ w := Nat.pow_pos (by decide : 0 < 2)
+            cases op with
+            | add => exact ⟨(x + y) % 2 ^ w, rfl, Nat.mod_lt _ hp⟩
+            | mul => exact ⟨(x * y) % 2 ^ w, rfl, Nat.mod_lt _ hp⟩
+            | shl =>
+              by_cases hge : y ≥ w
+              · simp only [hge, ↓reduceIte]; exact ⟨0, rfl, hp⟩
+              · simp only [hge, ↓reduceIte]; exact ⟨((x % 2 ^ w) <<< y) % 2 ^ w, rfl, Nat.mod_lt _ hp⟩
+            | shr =>
+              by_cases hge : y ≥ w
+              · simp only [hge, ↓reduceIte]; exact ⟨0, rfl, hp⟩
+              · simp only [hge, ↓reduceIte]
+                have hlt : (x % 2 ^ w) >>> y < 2 ^ w := by
+                  rw [Nat.shiftRight_eq_div_pow]
+                  exact Nat.lt_of_le_of_lt (Nat.div_le_self _ _) (Nat.mod_lt _ hp)
+                exact ⟨(x % 2 ^ w) >>> y, rfl, hlt⟩
+          · simp only [if_neg hc] at h; cases h
   | eq a b iha ihb =>
     intro envDom varEnv hcons d h
     simp only [exprDomain] at h
@@ -2865,6 +3051,24 @@ theorem exprDomain_agree :
           simp only [evalExpr]
           rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
         · rw [if_neg hc] at h; cases h
+  | bvOp op w a b iha ihb =>
+    intro envDom env1 env2 hagree d h
+    simp only [exprDomain] at h
+    by_cases hw0 : (w == 0) = true
+    · simp only [hw0, ↓reduceIte] at h; cases h
+    · simp only [hw0, Bool.false_eq_true, ↓reduceIte] at h
+      cases ha : exprDomain envDom a with
+      | none => simp only [ha] at h; cases h
+      | some da =>
+        cases hb : exprDomain envDom b with
+        | none => simp only [ha, hb] at h; cases h
+        | some db =>
+          simp only [ha, hb] at h
+          by_cases hc : (domainNatOnly da && domainNatOnly db) = true
+          · rw [if_pos hc] at h; simp only [Option.some.injEq] at h; subst h
+            simp only [evalExpr]
+            rw [iha envDom env1 env2 hagree da ha, ihb envDom env1 env2 hagree db hb]
+          · rw [if_neg hc] at h; cases h
   | eq a b iha ihb =>
     intro envDom env1 env2 hagree d h
     simp only [exprDomain] at h
@@ -3734,7 +3938,7 @@ theorem envAgree_key (keyDomain : CDomain) {envF envI : String → CVal}
   intro name d hlook
   by_cases hname : name = "k"
   · subst hname
-    simpa [hk]
+    exact hk
   · have hbeq : ("k" == name) = false := by
       simp; intro h; exact hname h.symm
     simp only [lookupEnvDom, hbeq, Bool.false_eq_true, ↓reduceIte] at hlook
@@ -3859,7 +4063,9 @@ theorem hlen_clean3 {len : Option Nat} {xs : List CVal} {a b c : Prop}
       | some n, _, _, _ => xs.length = n
       | none, _, _, _ => True) :
     match len with | some n => xs.length = n | none => True := by
-  cases len <;> simpa using h
+  cases len with
+  | none => trivial
+  | some _ => exact h
 
 theorem listOfDom_reverse {elem : CDomain} {len : Option Nat} {xs : List CVal}
     (hlen : match len with | some n => xs.length = n | none => True)
@@ -4793,6 +4999,8 @@ theorem normalizeCExpr_sound (e : CExpr) (env : String → CVal) :
     simp only [normalizeCExpr, evalExpr, iha env, ihb env]
   | shr a b iha ihb =>
     simp only [normalizeCExpr, evalExpr, iha env, ihb env]
+  | bvOp op w a b iha ihb =>
+    simp only [normalizeCExpr, evalExpr, iha env, ihb env]
   | eq a b iha ihb =>
     simp only [normalizeCExpr, evalExpr, iha env, ihb env]
   | lt a b iha ihb =>
@@ -4936,14 +5144,31 @@ theorem checkDerivedProof_sound (s : CCScheme) (rules : List DerivedRule)
 
 theorem checkProof_sound (s : CCScheme) (p : CorrectProof)
     (h : checkProof s p = true) : CorrectObligation s := by
+  unfold checkProof at h
+  simp only [Bool.and_eq_true] at h
+  have hcore := h.2
   cases p with
   | exhaustive =>
-    simp only [checkProof, Bool.and_eq_true] at h
-    exact checkProof_exhaustive_sound s h
-  | xorScalar => exact checkProof_xorScalar_sound s h
-  | xorListScalarKey => exact checkProof_xorListScalarKey_sound s h
-  | xorZipKey => exact checkProof_xorZipKey_sound s h
-  | addModScalar q => exact checkProof_addModScalar_sound s q h
-  | addModListScalarKey q => exact checkProof_addModListScalarKey_sound s q h
-  | addModZipKey q => exact checkProof_addModZipKey_sound s q h
-  | derived rules => exact checkDerivedProof_sound s rules h
+    simp only [checkProofCore, Bool.and_eq_true] at hcore
+    exact checkProof_exhaustive_sound s hcore
+  | xorScalar => exact checkProof_xorScalar_sound s hcore
+  | xorListScalarKey => exact checkProof_xorListScalarKey_sound s hcore
+  | xorZipKey => exact checkProof_xorZipKey_sound s hcore
+  | addModScalar q => exact checkProof_addModScalar_sound s q hcore
+  | addModListScalarKey q => exact checkProof_addModListScalarKey_sound s q hcore
+  | addModZipKey q => exact checkProof_addModZipKey_sound s q hcore
+  | derived rules => exact checkDerivedProof_sound s rules hcore
+
+/-- Non-vacuity guarantee for `checkProof`: every accepted correctness proof also certifies
+    non-empty key and message domains (`∃ k, domainHolds s.keyDomain k` and
+    `∃ m, domainHolds s.msgDomain m`, closing `R2-LEAN-06`). -/
+theorem checkProof_sound_nonEmpty (s : CCScheme) (p : CorrectProof)
+    (h : checkProof s p = true) :
+    CorrectObligation s ∧
+    (∃ k, domainHolds s.keyDomain k) ∧
+    (∃ m, domainHolds s.msgDomain m) := by
+  have hcor := checkProof_sound s p h
+  unfold checkProof domainsNonEmpty at h
+  simp only [Bool.and_eq_true] at h
+  exact ⟨hcor, CDomain.isNonEmpty_sound s.keyDomain h.1.1,
+               CDomain.isNonEmpty_sound s.msgDomain h.1.2⟩

@@ -845,20 +845,25 @@ def EufCmaCertV3.toScheme (cert : EufCmaCertV3) : MacSchemeCore where
   verifyExpr := cert.verifyExpr
   checksFreshMsg := cert.checksFreshMsg
 
-/-- Computable, decidable Slice 2 EUF-CMA certificate checker:
+/-- Computable, decidable Slice 2 EUF-CMA certificate checker (`R2-LEAN-11`, `DEEP-KRN-RO1`):
     1. `tagExpr == prfEval key msg` (rejects constant tags & key-leaking oracles)
     2. `!usesKeyOutsidePrf tagExpr` (explicit key-isolation guard)
     3. `verifyExpr == eqTag tagArg (prfEval key msg)`
     4. `checksFreshMsg == true` (rejects missing `not (m in Q)`)
-    5. `qV > 0 && claimedGuessDen > 0`
-    6. Exact rational guessing bound `claimedGuessNum * 2^tagBits >= claimedGuessDen * qV`. -/
+    5. `tagBits > 0 && qV > 0 && claimedGuessDen > 0` (rejects `tagBits = 0`)
+    6. `!coreDigest.isEmpty` (binds certificate to source digest)
+    7. Exact rational guessing bound `claimedGuessNum * 2^tagBits >= claimedGuessDen * qV`.
+    Note: `OracleForgeAdv` models adaptive `Tag` queries followed by non-adaptive batch
+    `Verify` forgery attempts (`forgeAttempts`). -/
 def checkEufCmaCertV3 (cert : EufCmaCertV3) : Bool :=
   (cert.tagExpr == .prfEval .key .msg) &&
   !usesKeyOutsidePrf cert.tagExpr &&
   (cert.verifyExpr == .eqTag .tagArg (.prfEval .key .msg)) &&
   cert.checksFreshMsg &&
+  (cert.tagBits > 0) &&
   (cert.qV > 0) &&
   (cert.claimedGuessDen > 0) &&
+  !cert.coreDigest.isEmpty &&
   (cert.claimedGuessNum * (2 ^ cert.tagBits) >= cert.claimedGuessDen * cert.qV)
 
 /-- Main Soundness Theorem for Slice 2 (`checkEufCmaCertV3_sound`):
@@ -885,7 +890,7 @@ theorem checkEufCmaCertV3_sound (cert : EufCmaCertV3)
         (2 ^ cert.tagBits) * cert.claimedGuessNum) := by
   simp only [checkEufCmaCertV3, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
              Bool.not_eq_true'] at h
-  obtain ⟨⟨⟨⟨⟨⟨htag, _⟩, hver⟩, hfresh⟩, _hqV⟩, _hden⟩, hbound⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨htag, _⟩, hver⟩, hfresh⟩, _htagBits⟩, _hqV⟩, _hden⟩, _hdig⟩, hbound⟩ := h
   have hTpos : 0 < 2 ^ cert.tagBits := Nat.pow_pos (by decide : 0 < 2)
   refine ⟨?_, ?_, ?_⟩
   · intro F A
@@ -898,10 +903,60 @@ theorem checkEufCmaCertV3_sound (cert : EufCmaCertV3)
     have h2 : sumR (2 ^ cert.tagBits) (fun y => ind (anyTagEq y tags)) ≤ cert.qV :=
       Nat.le_trans h1 hlen
     have h3 : sumR (2 ^ cert.tagBits) (fun y => ind (anyTagEq y tags)) * cert.claimedGuessDen ≤
-        cert.qV * cert.claimedGuessDen :=
-      Nat.mul_le_mul_right cert.claimedGuessDen h2
-    rw [Nat.mul_comm cert.qV cert.claimedGuessDen] at h3
-    rw [Nat.mul_comm (2 ^ cert.tagBits) cert.claimedGuessNum]
-    exact Nat.le_trans h3 hbound
+        cert.qV * cert.claimedGuessDen := Nat.mul_le_mul_right _ h2
+    have h4 : cert.qV * cert.claimedGuessDen = cert.claimedGuessDen * cert.qV := Nat.mul_comm _ _
+    have h5 : cert.claimedGuessNum * 2 ^ cert.tagBits = 2 ^ cert.tagBits * cert.claimedGuessNum :=
+      Nat.mul_comm _ _
+    omega
+
+/-- Unified EUF-CMA + PRF + Guessing Bound Corollary (`R2-LEAN-11`):
+    directly connects the real EUF-CMA winning probability of `A` against any PRF family `F`
+    with tag space `F.T = 2 ^ cert.tagBits` to the PRF distinguishing gap plus the exact
+    guessing bound `claimedGuessNum / claimedGuessDen`:
+      `Pr[EUF-CMA_F(A)] ≤ |Pr[PRF_real] - Pr[RF_ideal]| + claimedGuessNum / claimedGuessDen`
+    (stated in exact cross-multiplied `Nat` arithmetic with zero division or rounding). -/
+theorem checkEufCmaCertV3_unified_sound (cert : EufCmaCertV3)
+    (h : checkEufCmaCertV3 cert = true)
+    (F : PrfFamily) (hT : F.T = 2 ^ cert.tagBits)
+    (A : OracleForgeAdv F.D (2 ^ cert.tagBits)) (baseRf : Nat → Nat) :
+    let realWins := evalRealEufCma F cert.toScheme cert.qT cert.qV (hT ▸ A)
+    let prfRealWins := evalPrfRealComposed F cert.qT cert.qV (hT ▸ A)
+    let idealWins := evalIdealRfEufCma (2 ^ cert.tagBits) cert.qT cert.qV A baseRf
+    let totalReal := F.K * A.R
+    let totalIdeal := totalIdealRfOutcomes (2 ^ cert.tagBits) cert.qV A
+    realWins = prfRealWins ∧
+    realWins * totalIdeal * cert.claimedGuessDen ≤
+      (if prfRealWins * totalIdeal ≥ idealWins * totalReal
+       then prfRealWins * totalIdeal - idealWins * totalReal
+       else 0) * cert.claimedGuessDen +
+      totalReal * (totalIdeal * cert.claimedGuessNum) := by
+  have ⟨h1, h2, _⟩ := checkEufCmaCertV3_sound cert h
+  have hEq : evalRealEufCma F cert.toScheme cert.qT cert.qV (hT ▸ A) =
+      evalPrfRealComposed F cert.qT cert.qV (hT ▸ A) := h1 F (hT ▸ A)
+  have hIdeal : evalIdealRfEufCma (2 ^ cert.tagBits) cert.qT cert.qV A baseRf * cert.claimedGuessDen ≤
+      totalIdealRfOutcomes (2 ^ cert.tagBits) cert.qV A * cert.claimedGuessNum := h2 F.D A baseRf
+  refine ⟨hEq, ?_⟩
+  dsimp only
+  rw [hEq]
+  let pR := evalPrfRealComposed F cert.qT cert.qV (hT ▸ A)
+  let iW := evalIdealRfEufCma (2 ^ cert.tagBits) cert.qT cert.qV A baseRf
+  let tR := F.K * A.R
+  let tI := totalIdealRfOutcomes (2 ^ cert.tagBits) cert.qV A
+  have hmul : iW * tR * cert.claimedGuessDen ≤ tR * (tI * cert.claimedGuessNum) := by
+    calc iW * tR * cert.claimedGuessDen
+        = tR * (iW * cert.claimedGuessDen) := by ac_rfl
+      _ ≤ tR * (tI * cert.claimedGuessNum) := Nat.mul_le_mul_left tR hIdeal
+  split
+  · rename_i hge
+    have hsub : (pR * tI - iW * tR) * cert.claimedGuessDen + iW * tR * cert.claimedGuessDen =
+        pR * tI * cert.claimedGuessDen := by
+      rw [← Nat.add_mul, Nat.sub_add_cancel hge]
+    rw [← hsub]
+    exact Nat.add_le_add_left hmul _
+  · rename_i hlt
+    have hle : pR * tI ≤ iW * tR := Nat.le_of_not_ge hlt
+    have hstep : pR * tI * cert.claimedGuessDen ≤ iW * tR * cert.claimedGuessDen :=
+      Nat.mul_le_mul_right cert.claimedGuessDen hle
+    exact Nat.le_trans hstep (Nat.le_trans hmul (Nat.le_add_left _ _))
 
 end ProofOven.Kernel.CoreV3Mac

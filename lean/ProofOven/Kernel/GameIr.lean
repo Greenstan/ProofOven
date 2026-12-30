@@ -17,9 +17,10 @@ namespace ProofOven.Kernel
 ## 1. Domains, `GameStmt` AST, and `GameIr`
 -/
 
-/-- Returns `true` iff `s` is empty or contains only ASCII whitespace. -/
+/-- Returns `true` iff `s` is empty or contains only Unicode `White_Space` characters
+    (matching Rust `str::trim().is_empty()` 1-to-1, closing `R3-BRG-06`). -/
 def isBlankStr (s : String) : Bool :=
-  s.data.all (fun c => c == ' ' || c == '\t' || c == '\n' || c == '\r')
+  isBlankUnicode s
 
 /-- Sampling domain for cryptographic random variables in `GameIr`. -/
 inductive Domain where
@@ -531,10 +532,10 @@ mutual
     | s :: ss => renameVarInStmt oldVar newVar s :: renameVarInStmts oldVar newVar ss
 end
 
-/-- Substitute variable `x` with `CryptoExpr` `rep` inside a `CryptoExpr`,
-    consistent with `CryptoExpr.substExpr`. -/
+/-- Capture-avoiding object-level substitution of variable `x` with `CryptoExpr` `rep`
+    (`R3-BRG-02`). -/
 def substVarInExpr (x : String) (rep : CryptoExpr) (e : CryptoExpr) : CryptoExpr :=
-  CryptoExpr.substExpr [(x, rep)] e
+  CryptoExpr.substVarCaptureAvoiding x rep e
 
 -- Substitute reads of variable `x` with `rep` across `GameStmt` / `List GameStmt`,
 -- stopping substitution in a block once `x` is shadowed/overwritten (matching Rust 1-to-1).
@@ -612,13 +613,23 @@ def spliceCalleeCall (dst : String) (args : List CryptoExpr) (callee : GameIr) :
     | none => none
   else none
 
+private def noDupStr : List String → Bool
+  | [] => true
+  | x :: xs => !xs.contains x && noDupStr xs
+
 /-- Inline a single `.oracleCall` at index `idx` of `stmts` with `callee`,
-    verifying arity match, single terminal `.ret`, and private-state disjointness. -/
+    verifying oracle name match (`callee.name == oName`), distinct params, arity match,
+    single terminal `.ret`, and strict disjointness of ALL callee params, private state,
+    and written locals from caller variables (`R4-PRV-01`). -/
 def inlineOracleAt (stmts : List GameStmt) (idx : Nat) (callee : GameIr)
     (ctxPrivate : List String) : Option (List GameStmt) :=
   match stmts[idx]? with
-  | some (.oracleCall dst _ args) =>
-      if listsDisjoint callee.privateState (stmtsAllVars stmts ++ ctxPrivate) then
+  | some (.oracleCall dst oName args) =>
+      let callerVars := stmtsAllVars stmts ++ ctxPrivate
+      let calleeFootprint := callee.params ++ callee.privateState ++ stmtsWrites callee.stmts
+      if callee.name == oName && noDupStr callee.params &&
+         listsDisjoint callee.privateState callerVars &&
+         listsDisjoint calleeFootprint callerVars then
         match spliceCalleeCall dst args callee with
         | some spliced => some (stmts.take idx ++ spliced ++ stmts.drop (idx + 1))
         | none         => none
@@ -717,13 +728,67 @@ def isPureLocalStmt : GameStmt → Bool
   | .sample _ _ => true
   | _           => false
 
+-- Check whether a statement list contains any `.oracleCall` (which may observe state).
+mutual
+  def stmtHasOracleCall : GameStmt → Bool
+    | .oracleCall _ _ _ => true
+    | .ite _ t f        => stmtsHasOracleCall t || stmtsHasOracleCall f
+    | .loop _ _ _ b     => stmtsHasOracleCall b
+    | _                 => false
+
+  def stmtsHasOracleCall : List GameStmt → Bool
+    | []      => false
+    | s :: ss => stmtHasOracleCall s || stmtsHasOracleCall ss
+end
+
+/-- Check that `v` is locally bound (assigned or sampled) before any read in `stmts` (`R4-PRV-03`). -/
+def isLocallyBoundInStmts (v : String) : List GameStmt → Bool
+  | [] => false
+  | s :: ss =>
+      if (stmtReads s).contains v then false
+      else if (stmtWrites s).contains v then true
+      else isLocallyBoundInStmts v ss
+
+/-- Find the domain of a previously sampled variable in a prefix of statements. -/
+def lookupSampleDomain (v : String) : List GameStmt → Option Domain
+  | [] => none
+  | .sample x dom :: rest =>
+      match lookupSampleDomain v rest with
+      | some d => some d
+      | none   => if x == v then some dom else none
+  | _ :: rest => lookupSampleDomain v rest
+
+/-- Domain-preservation check for `bijectiveSample` (`R2-LEAN-05`):
+    ensures `fwdExpr` maps `dom` into `dom` (preventing domain escape such as `x ↦ x ^ 5` on `fin 3`). -/
+def exprPreservesDomain (prefixStmts : List GameStmt) (dom : Domain)
+    (paramVar : String) (fwdExpr : CryptoExpr) : Bool :=
+  if fwdExpr == .var paramVar then true
+  else
+    match dom, fwdExpr with
+    | .bits n, .binOp .xor l r =>
+        let otherOpt : Option CryptoExpr :=
+          if l == .var paramVar then some r
+          else if r == .var paramVar then some l
+          else none
+        match otherOpt with
+        | some (.const .zero) => true
+        | some (.const .one) => decide (n ≥ 1)
+        | some (.const (.nat c)) => decide (c < dom.sampleSize)
+        | some (.var u) =>
+            match lookupSampleDomain u prefixStmts with
+            | some (.bits n') => decide (n' ≤ n)
+            | _ => false
+        | _ => false
+    | _, _ => false
+
 /-- Execute a single verified pRHL transformation step on `g`, returning `some g'` iff
     every soundness side-condition holds. -/
 def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
   match step with
   | .alphaRename oldVar newVar =>
       if isBlankStr oldVar || isBlankStr newVar || oldVar == newVar ||
-         g.params.contains oldVar || (gameAllVars g).contains newVar then
+         g.params.contains oldVar || (gameAllVars g).contains newVar ||
+         !isLocallyBoundInStmts oldVar g.stmts then
         none
       else
         some { g with
@@ -732,10 +797,11 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
   | .deadAssignElim stmtIdx =>
       match g.stmts[stmtIdx]? with
       | some (.assign v _) | some (.sample v _) =>
-          if (stmtsReads (g.stmts.drop (stmtIdx + 1))).contains v then
+          let tail := g.stmts.drop (stmtIdx + 1)
+          if (stmtsReads tail).contains v || stmtsHasOracleCall tail || advReadsVarInStmts v tail then
             none
           else
-            some { g with stmts := g.stmts.take stmtIdx ++ g.stmts.drop (stmtIdx + 1) }
+            some { g with stmts := g.stmts.take stmtIdx ++ tail }
       | _ => none
   | .swapIndependent stmtIdx =>
       match g.stmts[stmtIdx]?, g.stmts[stmtIdx + 1]? with
@@ -757,11 +823,13 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
         | some (.sample v dom) =>
             if !(v == var && dom.isValid) then none
             else
+              let pref := g.stmts.take stmtIdx
               let tail := g.stmts.drop (stmtIdx + 1)
               let tailWrites := stmtsWrites tail
               let fwdFree := (exprFreeVars fwdExpr).filter (· != paramVar)
               let invFree := (exprFreeVars invExpr).filter (· != paramVar)
-              if tailWrites.contains var ||
+              if !exprPreservesDomain pref dom paramVar fwdExpr ||
+                 tailWrites.contains var ||
                  advReadsVarInStmts var tail ||
                  fwdFree.any (fun u => u == var || tailWrites.contains u) ||
                  invFree.any (fun u => u == var || tailWrites.contains u) then
@@ -803,10 +871,12 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
   | .loopUnroll stmtIdx =>
       match g.stmts[stmtIdx]? with
       | some (.loop _ boundVal idxVar body) =>
-          if !isBlankStr idxVar && decide (0 < boundVal) && decide (boundVal ≤ 16) then
+          let tail := g.stmts.drop (stmtIdx + 1)
+          if !isBlankStr idxVar && decide (0 < boundVal) && decide (boundVal ≤ 16) &&
+             !(stmtsReads tail).contains idxVar && !(stmtsWrites body).contains idxVar then
             let unrolled := (List.range boundVal).flatMap (fun i =>
               substVarInStmts idxVar (.const (.nat i)) body)
-            some { g with stmts := g.stmts.take stmtIdx ++ unrolled ++ g.stmts.drop (stmtIdx + 1) }
+            some { g with stmts := g.stmts.take stmtIdx ++ unrolled ++ tail }
           else none
       | _ => none
   | .branchCollapse stmtIdx =>

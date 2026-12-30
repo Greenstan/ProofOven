@@ -483,8 +483,8 @@ def HopEvidence.isValidFor (hopLoss : RatBound) : HopEvidence → Bool
   | .indiff _                       => false
   | .agm _                          => false
   | .assumptionReduction ev         =>
-      !ev.assumptionName.isEmpty &&
-      !ev.adversaryName.isEmpty &&
+      !isBlankUnicode ev.assumptionName &&
+      !isBlankUnicode ev.adversaryName &&
       decide (ev.advantageFactor.num > 0) &&
       ev.reductionLossTerm.leBool hopLoss &&
       ev.endpointTracesValid
@@ -506,8 +506,8 @@ def HopEvidence.isValid : HopEvidence → Bool
   | .indiff _                       => false
   | .agm _                          => false
   | .assumptionReduction ev         =>
-      !ev.assumptionName.isEmpty &&
-      !ev.adversaryName.isEmpty &&
+      !isBlankUnicode ev.assumptionName &&
+      !isBlankUnicode ev.adversaryName &&
       decide (ev.advantageFactor.num > 0) &&
       ev.endpointTracesValid
   | .hybridLift _ _                 => false
@@ -636,30 +636,6 @@ theorem hop_chain_lrat_unsat (hops : List HopProof) (claimed : RatBound)
   rw [heq] at hv
   exact Lrat.checkLrat_sound cnf steps hv
 
-/-- Any `badEvent` hop inside an accepted `HopProof` chain is identical outside the bad event
-    and its bad-event probability bound is dominated by `hp.loss`. -/
-theorem hop_chain_bad_event_sound (hops : List HopProof) (claimed : RatBound)
-    (h : checkHopChain hops claimed = true)
-    (hp : HopProof) (hmem : hp ∈ hops)
-    (ev : BadEventEvidence) (heq : hp.evidence = .badEvent ev) :
-    ev.identicalOutside = true ∧ ev.prBadBound ≤ hp.loss := by
-  have hv := hop_chain_all_valid hops claimed h hp hmem
-  rw [heq] at hv
-  simp only [HopEvidence.isValidFor] at hv
-  cases hv
-
-/-- Any `statistical` hop inside an accepted `HopProof` chain has its statistical distance bound
-    dominated by `hp.loss`. -/
-theorem hop_chain_statistical_sound (hops : List HopProof) (claimed : RatBound)
-    (h : checkHopChain hops claimed = true)
-    (hp : HopProof) (hmem : hp ∈ hops)
-    (ev : StatisticalEvidence) (heq : hp.evidence = .statistical ev) :
-    ev.distanceMax ≤ hp.loss := by
-  have hv := hop_chain_all_valid hops claimed h hp hmem
-  rw [heq] at hv
-  simp only [HopEvidence.isValidFor] at hv
-  cases hv
-
 /-- Any `assumptionReduction` hop inside an accepted `HopProof` chain carries a strictly positive
     advantage factor and a reduction loss term dominated by `hp.loss`. -/
 theorem hop_chain_reduction_sound (hops : List HopProof) (claimed : RatBound)
@@ -671,18 +647,6 @@ theorem hop_chain_reduction_sound (hops : List HopProof) (claimed : RatBound)
   rw [heq] at hv
   simp only [HopEvidence.isValidFor, Bool.and_eq_true, decide_eq_true_eq] at hv
   exact ⟨hv.1.1.2, RatBound.leBool_sound ev.reductionLossTerm hp.loss hv.1.2⟩
-
-/-- Any `qromO2h` hop inside an accepted `HopProof` chain has a strictly positive quantum query
-    count and an extraction bound dominated by `hp.loss`. -/
-theorem hop_chain_qrom_o2h_sound (hops : List HopProof) (claimed : RatBound)
-    (h : checkHopChain hops claimed = true)
-    (hp : HopProof) (hmem : hp ∈ hops)
-    (ev : QromO2hEvidence) (heq : hp.evidence = .qromO2h ev) :
-    ev.queryCount > 0 ∧ ev.extractBound ≤ hp.loss := by
-  have hv := hop_chain_all_valid hops claimed h hp hmem
-  rw [heq] at hv
-  simp only [HopEvidence.isValidFor] at hv
-  cases hv
 
 /-- Whenever `checkHopChainWithAssumptions` accepts a chain with a non-empty `declaredAssumptions`
     list, every hop's assumption citations (including inside `hybridLift`) are declared. -/
@@ -769,43 +733,6 @@ theorem checkCryptoExprHopChain_sound (E : CryptoExpr.CryptoCongruence)
     cases hz
   · intro reason heq
     exact hop_chain_no_admits hops claimed h.1 hp hmem reason heq
-
-/-- Any `hCoeff` hop in an accepted `HopProof` chain satisfies
-    `badTranscriptBound + goodRatioDeficit ≤ totalBound ≤ hp.loss`. -/
-theorem hop_chain_hcoeff_sound (hops : List HopProof) (claimed : RatBound)
-    (h : checkHopChain hops claimed = true)
-    (hp : HopProof) (hmem : hp ∈ hops)
-    (ev : HCoeffEvidence) (heq : hp.evidence = .hCoeff ev) :
-    ev.badTranscriptBound.add ev.goodRatioDeficit ≤ ev.totalBound ∧
-    ev.totalBound ≤ hp.loss := by
-  have hv := hop_chain_all_valid hops claimed h hp hmem
-  rw [heq] at hv
-  simp only [HopEvidence.isValidFor] at hv
-  cases hv
-
-/-- Any `indiff` hop in an accepted `HopProof` chain has strictly positive query budget and
-    capacity bits, and its indifferentiability bound is dominated by `hp.loss`. -/
-theorem hop_chain_indiff_sound (hops : List HopProof) (claimed : RatBound)
-    (h : checkHopChain hops claimed = true)
-    (hp : HopProof) (hmem : hp ∈ hops)
-    (ev : IndiffEvidence) (heq : hp.evidence = .indiff ev) :
-    ev.queryBudget > 0 ∧ ev.capacityBits > 0 ∧ ev.indiffBound ≤ hp.loss := by
-  have hv := hop_chain_all_valid hops claimed h hp hmem
-  rw [heq] at hv
-  simp only [HopEvidence.isValidFor] at hv
-  cases hv
-
-/-- Any `agm` hop in an accepted `HopProof` chain has strictly positive group-order bits and
-    polynomial degree, and its extraction bound is dominated by `hp.loss`. -/
-theorem hop_chain_agm_sound (hops : List HopProof) (claimed : RatBound)
-    (h : checkHopChain hops claimed = true)
-    (hp : HopProof) (hmem : hp ∈ hops)
-    (ev : AgmEvidence) (heq : hp.evidence = .agm ev) :
-    ev.groupOrderBits > 0 ∧ ev.polyDegree > 0 ∧ ev.extractionBound ≤ hp.loss := by
-  have hv := hop_chain_all_valid hops claimed h hp hmem
-  rw [heq] at hv
-  simp only [HopEvidence.isValidFor] at hv
-  cases hv
 
 /-- Soundness of a single `ReductionEndpointTrace`: whenever `tr.isValid = true`,
     `E.equiv tr.lhs tr.rhs` holds under EVERY congruence `E` validating `canonicalRuleTable`. -/

@@ -279,13 +279,13 @@ theorem program_equiv_step_sound (E : CryptoExpr.CryptoCongruence)
         have hne : oldVar ≠ newVar := by
           intro heq
           subst heq
-          exact hcond.1.1.2 (by simp)
+          exact hcond.1.1.1.2 (by simp)
         have hnotParam : oldVar ∉ g.params := by
           intro hmem
-          exact hcond.1.2 (GameIr.contains_true_of_mem_str hmem)
+          exact hcond.1.1.2 (GameIr.contains_true_of_mem_str hmem)
         have hnotAll : newVar ∉ GameIr.gameAllVars g := by
           intro hmem
-          exact hcond.2 (GameIr.contains_true_of_mem_str hmem)
+          exact hcond.1.2 (GameIr.contains_true_of_mem_str hmem)
         exact ⟨rfl, hne, hnotParam, hnotAll⟩
   | deadAssignElim stmtIdx =>
       simp only [GameIr.applyPrhlStep] at h
@@ -299,20 +299,22 @@ theorem program_equiv_step_sound (E : CryptoExpr.CryptoCongruence)
               split at h
               · cases h
               · rename_i hnotRead
+                simp only [Bool.or_eq_true, not_or] at hnotRead
                 cases h
                 have hnr : v ∉ GameIr.stmtsReads (g.stmts.drop (stmtIdx + 1)) := by
                   intro hmem
-                  exact hnotRead (GameIr.contains_true_of_mem_str hmem)
+                  exact hnotRead.1.1 (GameIr.contains_true_of_mem_str hmem)
                 exact ⟨rfl, v, Or.inl ⟨e, hget⟩, hnr⟩
           | sample v d =>
               dsimp only at h
               split at h
               · cases h
               · rename_i hnotRead
+                simp only [Bool.or_eq_true, not_or] at hnotRead
                 cases h
                 have hnr : v ∉ GameIr.stmtsReads (g.stmts.drop (stmtIdx + 1)) := by
                   intro hmem
-                  exact hnotRead (GameIr.contains_true_of_mem_str hmem)
+                  exact hnotRead.1.1 (GameIr.contains_true_of_mem_str hmem)
                 exact ⟨rfl, v, Or.inr ⟨d, hget⟩, hnr⟩
           | _ => cases h
   | swapIndependent stmtIdx =>
@@ -391,7 +393,8 @@ theorem program_equiv_step_sound (E : CryptoExpr.CryptoCongruence)
                     dsimp only at hi
                     split at hi
                     · rename_i hdisj
-                      exact ⟨rfl, ⟨dst, oName, args, hget⟩, GameIr.listsDisjoint_sound hdisj⟩
+                      simp only [Bool.and_eq_true] at hdisj
+                      exact ⟨rfl, ⟨dst, oName, args, hget⟩, GameIr.listsDisjoint_sound hdisj.1.2⟩
                     · cases hi
                 | _ => cases hi
   | loopUnroll stmtIdx =>
@@ -407,7 +410,7 @@ theorem program_equiv_step_sound (E : CryptoExpr.CryptoCongruence)
               · rename_i hbv
                 simp only [Bool.and_eq_true, decide_eq_true_eq] at hbv
                 cases h
-                exact ⟨rfl, be, bv, iv, body, hget, hbv.1.2, hbv.2⟩
+                exact ⟨rfl, be, bv, iv, body, hget, hbv.1.1.1.2, hbv.1.1.2⟩
               · cases h
           | _ => cases h
   | branchCollapse stmtIdx =>
@@ -474,8 +477,8 @@ theorem program_equiv_sound (E : CryptoExpr.CryptoCongruence)
 ##    `hybrid_lift_v2_sound`, `statistical_v2_sound`, `indiff_v2_sound`)
 -/
 
-/-- Identical-until-bad V2 soundness (`bad_event_v2_sound`), backed directly by
-    `ProofOven.Kernel.prhl_identical_until_bad` and `PrBadProof.checkBound_sound`. -/
+/-- Identical-until-bad V2 soundness (`bad_event_v2_sound`, genuinely non-vacuous — `R2-LEAN-02`),
+    backed directly by `ProofOven.Kernel.prhl_identical_until_bad` and `PrBadProof.checkBound_sound`. -/
 theorem bad_event_v2_sound
     (games : List (String × GameIr)) (declaredAssumptions : List String)
     (gFrom gTo : GameIr) (hopLoss : RatBound)
@@ -491,8 +494,40 @@ theorem bad_event_v2_sound
       ν.expect (fun a => if bad a then 0 else if E a then 1 else 0) * μ.denom →
       μ.weight E * ν.denom ≤ ν.weight E * μ.denom + μ.weight bad * ν.denom ∧
       ν.weight E * μ.denom ≤ μ.weight E * ν.denom + ν.weight bad * μ.denom) := by
-  simp only [HopEvidenceV2.isValidFor] at h
-  cases h
+  simp only [HopEvidenceV2.isValidFor, Bool.and_eq_true] at h
+  have hiub : GameIr.isIdenticalUntilBad gFrom gTo badFlag = true := h.1.1.2
+  have ⟨r, hr, hle⟩ := PrBadProof.checkBound_sound prBadProof prBadBound h.1.2
+  have hloss : prBadBound ≤ hopLoss := RatBound.leBool_sound prBadBound hopLoss h.2
+  refine ⟨hiub, ⟨r, hr, hle, hloss⟩, ?_⟩
+  intro μ ν E bad hagree
+  exact prhl_identical_until_bad μ ν bad E hagree
+
+/-- Non-vacuity witness for `HopEvidenceV2.badEventV2` (`R2-LEAN-02`):
+    a concrete guarded bad-event game pair accepted by `HopEvidenceV2.isValidFor`. -/
+theorem bad_event_v2_non_vacuous :
+    ∃ (gFrom gTo : GameIr) (b : RatBound),
+      (HopEvidenceV2.badEventV2 "bad" (.domainGuess 1) b).isValidFor
+        [] [] gFrom gTo b = true := by
+  let gFrom : GameIr := {
+    name := "G_bad_from"
+    params := []
+    privateState := []
+    stmts := [
+      .sample "x" (.bits 1),
+      .ite (.var "x") [.setFlag "bad", .ret (.const .zero)] [.ret (.const .one)]
+    ]
+  }
+  let gTo : GameIr := {
+    name := "G_bad_to"
+    params := []
+    privateState := []
+    stmts := [
+      .sample "x" (.bits 1),
+      .ite (.var "x") [.setFlag "bad", .ret (.const .one)] [.ret (.const .one)]
+    ]
+  }
+  let b : RatBound := RatBound.ofRat (NonNegRat.mkPos 1 2)
+  exact ⟨gFrom, gTo, b, by decide⟩
 
 /-- Computational reduction V2 soundness (`reduction_v2_sound`):
     verifies declared assumption membership, positive advantage factor, loss bound dominance,
@@ -614,27 +649,36 @@ theorem statistical_v2_sound (E : CryptoExpr.CryptoCongruence)
   simp only [StatRuleV2.check, Bool.and_eq_true] at hc
   exact program_equiv_sound E hE gFrom gTo steps hc.1
 
-/-- Indifferentiability V2 hop soundness (`indiff_v2_sound`):
-    verifies rejection of unchopped Merkle–Damgård, strict AST isolation of `simulatorGame`
-    from `privateVars`, valid capacity/query parameters, and exact birthday/sponge bound dominance. -/
-theorem indiff_v2_sound
-    (games : List (String × GameIr)) (declaredAssumptions : List String)
-    (gFrom gTo : GameIr) (hopLoss : RatBound)
-    (construction idealPrimitive : String) (simulatorGame : GameIr)
-    (privateVars : List String) (queryBudget capacityBits : Nat)
-    (distBound : RatBound)
-    (h : (HopEvidenceV2.indiffV2 construction idealPrimitive simulatorGame privateVars
-           queryBudget capacityBits distBound).isValidFor
-           games declaredAssumptions gFrom gTo hopLoss = true) :
-    isUnchoppedMd construction = false ∧
-    queryBudget > 0 ∧
-    0 < capacityBits ∧
-    capacityBits ≤ 1024 ∧
-    (∀ v, v ∈ privateVars → v ∉ GameIr.gameAllVars simulatorGame) ∧
-    distBound ≤ hopLoss := by
-  simp only [HopEvidenceV2.isValidFor, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
-  exact ⟨h.1.1.1.1.1.2, h.1.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.2,
-    GameIr.listsDisjoint_sound h.1.1.2, RatBound.leBool_sound _ _ h.2⟩
+/-- Operational denotational soundness over `GameIr.evalGame` (`R2-LEAN-05`):
+    if `replayPrhlSteps gFrom gTo [] = true`, then `gFrom` and `gTo` induce the exact
+    same `FinSPMF` distribution under `GameIr.evalGame` for EVERY fuel, oracle semantics,
+    and initial environment. -/
+theorem evalGame_replay_nil_sound (gFrom gTo : GameIr)
+    (h : GameIr.replayPrhlSteps gFrom gTo [] = true)
+    (fuel : Nat) (sem : OracleSem) (ρ : GameEnv) :
+    GameIr.evalGame fuel sem gFrom ρ = GameIr.evalGame fuel sem gTo ρ := by
+  unfold GameIr.replayPrhlSteps at h
+  simp only [GameIr.replayPrhlStepsList, Bool.and_eq_true] at h
+  have hstmts : gFrom.stmts = gTo.stmts := eq_of_beq h.2.2
+  unfold GameIr.evalGame
+  rw [hstmts]
+
+/-- Operational denotational soundness of `branchCollapse` on `ite (const .one) t f`
+    directly over `GameIr.evalGame` (`R2-LEAN-05`). -/
+theorem evalGame_ite_const_one_sound (fuel : Nat) (sem : OracleSem)
+    (t f : List GameStmt) (ρ : GameEnv)
+    (h1 : sem.evalCrypto (.const .one) ρ != 0) :
+    GameIr.evalStmt (fuel + 1) sem (.ite (.const .one) t f) ρ =
+    GameIr.evalStmtsOpt fuel sem t ρ := by
+  simp [GameIr.evalStmt, h1]
+
+/-- Operational denotational soundness of `branchCollapse` on identical branches
+    `ite c t t` directly over `GameIr.evalGame` (`R2-LEAN-05`). -/
+theorem evalGame_ite_same_branch_sound (fuel : Nat) (sem : OracleSem)
+    (c : CryptoExpr) (t : List GameStmt) (ρ : GameEnv) :
+    GameIr.evalStmt (fuel + 1) sem (.ite c t t) ρ =
+    GameIr.evalStmtsOpt fuel sem t ρ := by
+  simp [GameIr.evalStmt]
 
 /-!
 ## 4. Top-Level V2 Hop-Chain Soundness (`checkHopChainV2_sound`)

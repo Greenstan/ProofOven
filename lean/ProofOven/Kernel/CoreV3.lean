@@ -3020,6 +3020,82 @@ theorem checkIdealHalf_sound (prog : CoreProg) (steps : List CoreStepV3)
     rw [he, ht]
     exact checkIdealTail_sound Γ A pFinal [] emptyEnv (ctxHolds_empty Γ A) h
 
+/-- Check whether `eReal` and `eIdeal` arise from instantiating the EXACT SAME DDH
+    reduction expression with `(X, Y, Z) = (g^a, g^b, g^(a*b))` vs `(g^a, g^b, g^c)`,
+    ensuring exponents `a`, `b`, and `c` are NEVER accessed directly outside the DDH
+    challenge tuple (`R2-LEAN-03`). -/
+def ddhExprLinked (a b c : String) : CoreExpr → CoreExpr → Bool
+  | .gExp (.var x1), .gExp (.var x2) =>
+      if x1 == a && x2 == a then true
+      else if x1 == b && x2 == b then true
+      else x1 == x2 && x1 != a && x1 != b && x1 != c
+  | .gExp (.natMul (.var x1) (.var y1)), .gExp (.var z2) =>
+      ((x1 == a && y1 == b) || (x1 == b && y1 == a)) && z2 == c
+  | .var x1, .var x2 =>
+      x1 == x2 && x1 != a && x1 != b && x1 != c
+  | .natLit n1, .natLit n2 => n1 == n2
+  | .boolLit b1, .boolLit b2 => b1 == b2
+  | .gGen, .gGen => true
+  | .advInit, .advInit => true
+  | .gExp e1, .gExp e2 => ddhExprLinked a b c e1 e2
+  | .gPow x1 y1, .gPow x2 y2 => ddhExprLinked a b c x1 x2 && ddhExprLinked a b c y1 y2
+  | .gMul x1 y1, .gMul x2 y2 => ddhExprLinked a b c x1 x2 && ddhExprLinked a b c y1 y2
+  | .gInv e1, .gInv e2 => ddhExprLinked a b c e1 e2
+  | .natAdd x1 y1, .natAdd x2 y2 => ddhExprLinked a b c x1 x2 && ddhExprLinked a b c y1 y2
+  | .natMul x1 y1, .natMul x2 y2 => ddhExprLinked a b c x1 x2 && ddhExprLinked a b c y1 y2
+  | .pair x1 y1, .pair x2 y2 => ddhExprLinked a b c x1 x2 && ddhExprLinked a b c y1 y2
+  | .fst e1, .fst e2 => ddhExprLinked a b c e1 e2
+  | .snd e1, .snd e2 => ddhExprLinked a b c e1 e2
+  | .eqBool x1 y1, .eqBool x2 y2 => ddhExprLinked a b c x1 x2 && ddhExprLinked a b c y1 y2
+  | .eqGroup x1 y1, .eqGroup x2 y2 => ddhExprLinked a b c x1 x2 && ddhExprLinked a b c y1 y2
+  | .ite c1 t1 f1, .ite c2 t2 f2 =>
+      ddhExprLinked a b c c1 c2 && ddhExprLinked a b c t1 t2 && ddhExprLinked a b c f1 f2
+  | _, _ => false
+
+/-- Check whether two statements arise from the same DDH reduction body under
+    `(g^a, g^b, g^(a*b))` vs `(g^a, g^b, g^c)`, forbidding overwriting `a`, `b`, `c`. -/
+def ddhStmtLinked (a b c : String) : CoreStmt → CoreStmt → Bool
+  | .sampleScalar v1, .sampleScalar v2 =>
+      v1 == v2 && v1 != a && v1 != b && v1 != c
+  | .sampleBool v1, .sampleBool v2 =>
+      v1 == v2 && v1 != a && v1 != b && v1 != c
+  | .letBind v1 e1, .letBind v2 e2 =>
+      v1 == v2 && v1 != a && v1 != b && v1 != c && ddhExprLinked a b c e1 e2
+  | .advChoose m0_1 m1_1 s1 stIn1 arg1, .advChoose m0_2 m1_2 s2 stIn2 arg2 =>
+      m0_1 == m0_2 && m1_1 == m1_2 && s1 == s2 &&
+      m0_1 != a && m0_1 != b && m0_1 != c &&
+      m1_1 != a && m1_1 != b && m1_1 != c &&
+      s1 != a && s1 != b && s1 != c &&
+      ddhExprLinked a b c stIn1 stIn2 && ddhExprLinked a b c arg1 arg2
+  | .advGuess o1 s1 stIn1 c1_1 c2_1, .advGuess o2 s2 stIn2 c1_2 c2_2 =>
+      o1 == o2 && s1 == s2 &&
+      o1 != a && o1 != b && o1 != c &&
+      s1 != a && s1 != b && s1 != c &&
+      ddhExprLinked a b c stIn1 stIn2 &&
+      ddhExprLinked a b c c1_1 c1_2 &&
+      ddhExprLinked a b c c2_1 c2_2
+  | .returnBool e1, .returnBool e2 => ddhExprLinked a b c e1 e2
+  | _, _ => false
+
+def ddhProgBodyLinked (a b c : String) : CoreProg → CoreProg → Bool
+  | [], [] => true
+  | s1 :: r1, s2 :: r2 => ddhStmtLinked a b c s1 s2 && ddhProgBodyLinked a b c r1 r2
+  | _, _ => false
+
+/-- Shared-reduction structural link verifier (`R2-LEAN-03`):
+    verifies that `ddhRealComposed` and `ddhIdealComposed` arise from composing the
+    EXACT SAME reduction body `R(X, Y, Z)` with DDH-Real `(g^a, g^b, g^(a*b))` vs
+    DDH-Ideal `(g^a, g^b, g^c)` (rejecting decoupled pairs such as `realGame = [return true]`). -/
+def checkDdhSharedReduction (ddhReal ddhIdeal : CoreProg) : Bool :=
+  match ddhReal, ddhIdeal with
+  | .sampleScalar a1 :: .sampleScalar b1 :: bodyReal,
+    .sampleScalar a2 :: .sampleScalar b2 :: .sampleScalar c :: bodyIdeal =>
+      a1 == a2 && b1 == b2 &&
+      a1 != b1 && c != a1 && c != b1 &&
+      !bodyReal.isEmpty &&
+      ddhProgBodyLinked a1 b1 c bodyReal bodyIdeal
+  | _, _ => false
+
 /-- V3 Reduction Certificate binding real game, DDH-real/DDH-ideal compositions,
     step witnesses, and source Core digest. -/
 structure ReductionCertV3 where
@@ -3031,7 +3107,14 @@ structure ReductionCertV3 where
   coreDigest : String
   deriving Repr, DecidableEq
 
+/-- Top-level V3 DDH reduction certificate checker (`R2-LEAN-03`):
+    1. Non-empty `coreDigest`;
+    2. Shared-reduction structural linking between `ddhRealComposed` and `ddhIdealComposed`;
+    3. Verified step-by-step equivalence `realGame ≡ ddhRealComposed`;
+    4. Verified ideal-half balance `Pr[ddhIdealComposed = 1] = 1/2`. -/
 def checkReductionCertV3 (cert : ReductionCertV3) : Bool :=
+  !cert.coreDigest.isEmpty &&
+  checkDdhSharedReduction cert.ddhRealComposed cert.ddhIdealComposed &&
   checkEquivSteps cert.realGame cert.ddhRealComposed cert.realSteps &&
   checkIdealHalf cert.ddhIdealComposed cert.idealSteps
 
@@ -3045,7 +3128,26 @@ theorem checkReductionCertV3_sound (cert : ReductionCertV3)
     evalProg Γ A emptyEnv cert.realGame = evalProg Γ A emptyEnv cert.ddhRealComposed ∧
     2 * evalProg Γ A emptyEnv cert.ddhIdealComposed = totalOutcomes Γ A cert.ddhIdealComposed := by
   simp only [checkReductionCertV3, Bool.and_eq_true] at h
-  exact ⟨(checkEquivSteps_sound cert.realGame cert.ddhRealComposed cert.realSteps h.1 Γ A).1,
+  exact ⟨(checkEquivSteps_sound cert.realGame cert.ddhRealComposed cert.realSteps h.1.2 Γ A).1,
          checkIdealHalf_sound cert.ddhIdealComposed cert.idealSteps h.2 Γ A⟩
+
+/-- Strengthened linked soundness theorem (`R2-LEAN-03`):
+    in addition to `checkReductionCertV3_sound`, guarantees non-empty `coreDigest` and
+    shared-reduction structural linking (`checkDdhSharedReduction = true`). -/
+theorem checkReductionCertV3_ddh_linked_sound (cert : ReductionCertV3)
+    (h : checkReductionCertV3 cert = true)
+    (Γ : CycGroup) (A : CoreAdversary Γ) :
+    cert.coreDigest ≠ "" ∧
+    checkDdhSharedReduction cert.ddhRealComposed cert.ddhIdealComposed = true ∧
+    evalProg Γ A emptyEnv cert.realGame = evalProg Γ A emptyEnv cert.ddhRealComposed ∧
+    2 * evalProg Γ A emptyEnv cert.ddhIdealComposed = totalOutcomes Γ A cert.ddhIdealComposed := by
+  simp only [checkReductionCertV3, Bool.and_eq_true, Bool.not_eq_true'] at h
+  have hne : cert.coreDigest ≠ "" := by
+    intro heq
+    rw [heq] at h
+    cases h.1.1.1
+  exact ⟨hne, h.1.1.2,
+    (checkEquivSteps_sound cert.realGame cert.ddhRealComposed cert.realSteps h.1.2 Γ A).1,
+    checkIdealHalf_sound cert.ddhIdealComposed cert.idealSteps h.2 Γ A⟩
 
 end ProofOven.Kernel.CoreV3

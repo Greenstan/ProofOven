@@ -647,12 +647,15 @@ theorem kzg_eval_binding_agm {F : Type} (K : FinField F)
     rw [h1, hverify, K.sub_self]
   exact ⟨hnz, hΔtau, schwartz_zippel_bound K Δ d hnz hdeg⟩
 
-/-- Concrete BLS Multi-Signature Soundness under AGM (`bls_multisig_agm_sound`):
+/-- Algebraic Group Model (AGM) linear discrete-log extraction for a rogue BLS key
+    (`bls_multisig_agm_sound`, `AUD-KRN-08`):
     Given honest public keys `pks = [g^{sk_1}, ..., g^{sk_k}]` and an algebraic adversary
     producing a rogue public key `pk*` with `AlgRep` over `g :: pks` (`pk* = g^{a_0} * ∏ pk_i^{a_i}`),
-    the extracted discrete-log relation `sk* = a_0 + ∑ a_i * sk_i` satisfies `pk* = g^{sk*}`.
-    Thus any BLS signature forgery under `pk_agg = pk_honest * pk*` directly yields a
-    linear discrete-log / Co-CDH extraction witness with zero rogue-key cancellation gap! -/
+    this lemma extracts the linear discrete-log relation `sk* = a_0 + ∑ a_i * sk_i` satisfying
+    `pk* = g^{sk*}`. Note: plain unweighted key aggregation `pk_agg = pk_honest * pk*` is STILL
+    vulnerable to rogue-key cancellation (e.g., `a_1 = -1`); full BLS multi-signature unforgeability
+    additionally requires Proof-of-Possession (PoP), distinct-message signing, or hash-weighted
+    aggregation (`∏ pk_i^{H(pk_i, L)}`). -/
 def dotProd {F : Type} (K : FinField F) : List F → List F → F
   | [], _             => K.zero
   | _, []             => K.zero
@@ -688,12 +691,5 @@ theorem bls_multisig_agm_sound {G F : Type} {K : FinField F} (grp : FieldGroup G
       rw [rep.repSound, hcs]
       simp only [evalLinComb]
       rw [evalLinComb_gexp_list grp g honestSks rest, grp.gexp_add]
-
-/-- Bridge from `AgmEvidence` accepted in `HopProof` to positive parameters & bound dominance. -/
-theorem agm_evidence_bound_sound (ev : AgmEvidence) (hopLoss : RatBound)
-    (h : (HopEvidence.agm ev).isValidFor hopLoss = true) :
-    ev.groupOrderBits > 0 ∧ ev.polyDegree > 0 ∧ ev.extractionBound ≤ hopLoss := by
-  simp only [HopEvidence.isValidFor] at h
-  cases h
 
 end ProofOven.Kernel.Agm
