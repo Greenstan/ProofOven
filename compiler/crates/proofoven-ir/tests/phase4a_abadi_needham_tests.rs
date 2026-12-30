@@ -35,7 +35,7 @@ protocol UnauthStream:
         .find(|d| d.code == "W_AN_ENC_WITHOUT_MAC")
         .unwrap_or_else(|| panic!("expected W_AN_ENC_WITHOUT_MAC, got: {diags:?}"));
     assert_eq!(w.severity, Severity::Warning);
-    assert_eq!(w.verdict_impact, OvenVerdict::Baked);
+    assert_eq!(w.verdict_impact, OvenVerdict::Proofed);
     assert!(
         w.repair_recipe
             .iter()

@@ -117,8 +117,16 @@ fn scheme_kind_parse_notions_and_contracts_match_spec() {
 
     assert_eq!(
         SchemeKind::SymEnc.applicable_notions(),
-        &["IND_CPA", "IND_CCA2"]
+        &["IND_CPA", "IND_CCA2", "INT_CTXT"]
     );
+    assert_eq!(
+        SchemeKind::Commitment.applicable_notions(),
+        &["Hiding", "Binding"]
+    );
+    assert_eq!(SchemeKind::parse("Commitment"), Some(SchemeKind::Commitment));
+    assert_eq!(SchemeKind::parse("Commit"), Some(SchemeKind::Commitment));
+    assert_eq!(SchemeKind::Commitment.contract().required.len(), 2);
+    assert_eq!(SchemeKind::Commitment.contract().optional.len(), 1);
     assert_eq!(
         SchemeKind::PKE.applicable_notions(),
         &["IND_CPA", "IND_CCA2", "OW_CPA"]
@@ -231,7 +239,7 @@ scheme GoodBlock is BlockCipher:
     let sym = by_name("GoodSym");
     assert_eq!(sym.effective_kind, Some(SchemeKind::SymEnc));
     assert!(sym.strict_contract);
-    assert_eq!(sym.applicable_notions, vec!["IND_CPA", "IND_CCA2"]);
+    assert_eq!(sym.applicable_notions, vec!["IND_CPA", "IND_CCA2", "INT_CTXT"]);
     assert_eq!(
         sym.roles.as_ref().and_then(|r| r.key.as_deref()),
         Some("k")

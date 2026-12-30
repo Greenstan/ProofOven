@@ -13,7 +13,7 @@ use proofoven_syntax::{parse, TopDecl};
 
 #[test]
 fn v1_catalog_counts_and_unique_names() {
-    assert_eq!(STD_NOTIONS_V1.len(), 14, "expected 14 v1 std.notions entries");
+    assert_eq!(STD_NOTIONS_V1.len(), 15, "expected 15 v1 std.notions entries");
     assert_eq!(
         STD_ASSUMPTIONS_V1.len(),
         8,
@@ -245,7 +245,10 @@ fn applicable_kinds_are_valid_and_scheme_kind_queries_match_spec() {
     assert_eq!(pke, vec!["IND_CPA", "IND_CCA2", "OW_CPA"]);
 
     let sym = names_for("SymEnc");
-    assert_eq!(sym, vec!["Sym_IND_CPA", "PRF"]);
+    assert_eq!(sym, vec!["Sym_IND_CPA", "PRF", "INT_CTXT"]);
+
+    let aead = names_for("AEAD");
+    assert_eq!(aead, vec!["Sym_IND_CPA", "PRF", "INT_CTXT"]);
 
     let bc = names_for("BlockCipher");
     assert_eq!(bc, vec!["PRP", "SPRP"]);
@@ -266,6 +269,9 @@ fn applicable_kinds_are_valid_and_scheme_kind_queries_match_spec() {
 
     let commit = names_for("Commit");
     assert_eq!(commit, vec!["Hiding", "Binding"]);
+
+    let commitment = names_for("Commitment");
+    assert_eq!(commitment, vec!["Hiding", "Binding"]);
 }
 
 #[test]
@@ -276,6 +282,12 @@ fn lookup_normalization_and_unknown_errors() {
         "KEM_IND_CCA"
     );
     assert_eq!(lookup_std_notion("suf_cma").unwrap().name, "sUF_CMA");
+    assert_eq!(lookup_std_notion("INT_CTXT").unwrap().name, "INT_CTXT");
+    assert_eq!(lookup_std_notion("INT-CTXT").unwrap().name, "INT_CTXT");
+    assert_eq!(
+        lookup_std_notion("std.notions.INT_CTXT").unwrap().name,
+        "INT_CTXT"
+    );
     assert!(lookup_std_notion("NOT_A_REAL_NOTION").is_none());
     assert!(parse_std_notion("NOT_A_REAL_NOTION").is_err());
 

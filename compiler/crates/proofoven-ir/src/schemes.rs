@@ -33,6 +33,7 @@ pub enum SchemeKind {
     Hash,
     Codec,
     BlockCipher,
+    Commitment,
 }
 
 /// Method role requirement with accepted name synonyms.
@@ -99,6 +100,18 @@ const ROLE_DECODE: MethodRoleSpec = MethodRoleSpec {
     role: "decode",
     synonyms: &["decode"],
 };
+const ROLE_SETUP: MethodRoleSpec = MethodRoleSpec {
+    role: "setup",
+    synonyms: &["setup", "keygen", "gen"],
+};
+const ROLE_COMMIT: MethodRoleSpec = MethodRoleSpec {
+    role: "commit",
+    synonyms: &["commit"],
+};
+const ROLE_OPEN: MethodRoleSpec = MethodRoleSpec {
+    role: "open",
+    synonyms: &["open", "verify", "decommit"],
+};
 
 const SYM_ENC_REQ: &[MethodRoleSpec] = &[ROLE_ENCRYPT, ROLE_DECRYPT];
 const SYM_ENC_OPT: &[MethodRoleSpec] = &[ROLE_KEYGEN];
@@ -109,9 +122,11 @@ const MAC_REQ: &[MethodRoleSpec] = &[ROLE_TAG, ROLE_VERIFY];
 const MAC_OPT: &[MethodRoleSpec] = &[ROLE_KEYGEN];
 const HASH_REQ: &[MethodRoleSpec] = &[ROLE_HASH];
 const CODEC_REQ: &[MethodRoleSpec] = &[ROLE_ENCODE, ROLE_DECODE];
+const COMMITMENT_REQ: &[MethodRoleSpec] = &[ROLE_COMMIT, ROLE_OPEN];
+const COMMITMENT_OPT: &[MethodRoleSpec] = &[ROLE_SETUP];
 const NO_OPT: &[MethodRoleSpec] = &[];
 
-const NOTIONS_SYM_ENC: &[&str] = &["IND_CPA", "IND_CCA2"];
+const NOTIONS_SYM_ENC: &[&str] = &["IND_CPA", "IND_CCA2", "INT_CTXT"];
 const NOTIONS_PKE: &[&str] = &["IND_CPA", "IND_CCA2", "OW_CPA"];
 const NOTIONS_KEM: &[&str] = &["KEM_IND_CPA", "KEM_IND_CCA"];
 const NOTIONS_SIG: &[&str] = &["EUF_CMA", "sUF_CMA"];
@@ -119,9 +134,10 @@ const NOTIONS_MAC: &[&str] = &["EUF_CMA", "sUF_CMA"];
 const NOTIONS_HASH: &[&str] = &["CR"];
 const NOTIONS_BLOCK_CIPHER: &[&str] = &["PRP", "SPRP"];
 const NOTIONS_CODEC: &[&str] = &[];
+const NOTIONS_COMMITMENT: &[&str] = &["Hiding", "Binding"];
 
 impl SchemeKind {
-    /// Parse a scheme kind name (`Aead`/`AEAD` maps to `SymEnc`).
+    /// Parse a scheme kind name (`Aead`/`AEAD` maps to `SymEnc`; `Commit` aliases `Commitment`).
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "SymEnc" | "Aead" | "AEAD" => Some(Self::SymEnc),
@@ -132,6 +148,7 @@ impl SchemeKind {
             "Hash" => Some(Self::Hash),
             "Codec" => Some(Self::Codec),
             "BlockCipher" => Some(Self::BlockCipher),
+            "Commitment" | "Commit" => Some(Self::Commitment),
             _ => None,
         }
     }
@@ -153,6 +170,7 @@ impl SchemeKind {
             Self::Hash => "Hash",
             Self::Codec => "Codec",
             Self::BlockCipher => "BlockCipher",
+            Self::Commitment => "Commitment",
         }
     }
 
@@ -167,6 +185,7 @@ impl SchemeKind {
             Self::Hash => NOTIONS_HASH,
             Self::BlockCipher => NOTIONS_BLOCK_CIPHER,
             Self::Codec => NOTIONS_CODEC,
+            Self::Commitment => NOTIONS_COMMITMENT,
         }
     }
 
@@ -253,6 +272,16 @@ impl SchemeKind {
                 deterministic_required: false,
                 applicable_notions: NOTIONS_CODEC,
             },
+            Self::Commitment => KindContract {
+                kind: self,
+                required: COMMITMENT_REQ,
+                optional: COMMITMENT_OPT,
+                has_shared_params: true,
+                keygen_returns_pair: false,
+                verify_returns_bool: true,
+                deterministic_required: false,
+                applicable_notions: NOTIONS_COMMITMENT,
+            },
         }
     }
 }
@@ -277,6 +306,9 @@ pub fn canonical_method_role(name: &str) -> Option<&'static str> {
         "hash" => Some("hash"),
         "encode" => Some("encode"),
         "decode" => Some("decode"),
+        "setup" => Some("setup"),
+        "commit" => Some("commit"),
+        "open" | "decommit" => Some("open"),
         _ => None,
     }
 }
@@ -1105,6 +1137,13 @@ fn analyze_single_scheme(
             &by_role,
             &mut contract_diags,
         ),
+        Some(SchemeKind::Commitment) => check_commitment_contract(
+            name,
+            strict_contract,
+            &records,
+            &by_role,
+            &mut contract_diags,
+        ),
         None => None,
     };
 
@@ -1187,6 +1226,9 @@ fn infer_scheme_kind(
             }
         }
         return Some(SchemeKind::SymEnc);
+    }
+    if has("commit") {
+        return Some(SchemeKind::Commitment);
     }
     if has("hash") {
         return Some(SchemeKind::Hash);
@@ -1296,7 +1338,10 @@ fn check_declared_kind_presence(
         let missing: Vec<&MethodRoleSpec> = contract
             .required
             .iter()
-            .filter(|req| !by_role.contains_key(req.role))
+            .filter(|req| {
+                !by_role.contains_key(req.role)
+                    && !req.synonyms.iter().any(|syn| by_role.contains_key(syn))
+            })
             .collect();
 
         let incompatible_inferred = inferred_kind
@@ -1423,6 +1468,20 @@ fn check_inferred_missing_partners(
                 ),
                 repair: "Add a matching `decapsulate` method to recover the shared secret.".to_string(),
                 span: records[encaps_i].info.span,
+            });
+        }
+    }
+    if let Some(&commit_i) = by_role.get("commit") {
+        if !has("open") && !has("verify") {
+            diags.push(SchemeDiag {
+                code: "W_SCHEME_MISSING_VERIFY".to_string(),
+                is_error: false,
+                message: format!(
+                    "scheme '{scheme_name}' defines `{}` without a companion `open` or `verify` method",
+                    records[commit_i].info.name
+                ),
+                repair: "Add a matching `open` or `verify` method returning `Bool`.".to_string(),
+                span: records[commit_i].info.span,
             });
         }
     }
@@ -3295,6 +3354,133 @@ fn check_hash_contract(
     })
 }
 
+fn check_commitment_contract(
+    scheme_name: &str,
+    strict: bool,
+    records: &[MethodRecord<'_>],
+    by_role: &BTreeMap<&'static str, usize>,
+    diags: &mut Vec<SchemeDiag>,
+) -> Option<InferredRoles> {
+    let commit = by_role.get("commit").map(|&i| &records[i])?;
+    let opener = by_role
+        .get("open")
+        .or_else(|| by_role.get("verify"))
+        .map(|&i| &records[i])?;
+    if commit.info.is_alias || opener.info.is_alias {
+        return None;
+    }
+
+    // `verify` must return Bool; `open` typically returns Bool as well.
+    if opener.info.name == "verify" || opener.info.canon_ret == CanonType::Bool {
+        check_verify_returns_bool(scheme_name, "Commitment", strict, opener, diags);
+    }
+
+    let overrides = merge_role_overrides(&[commit, opener]);
+    let opener_names: BTreeSet<&str> = opener
+        .info
+        .params
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+
+    let mut shared = Vec::new();
+    for p in &commit.info.params {
+        if opener_names.contains(p.name.as_str()) {
+            shared.push(p.name.clone());
+        }
+    }
+    let shared_set: BTreeSet<&str> = shared.iter().map(String::as_str).collect();
+
+    for s_name in &shared {
+        if let (Some(cp), Some(op)) = (
+            find_param(&commit.info, s_name),
+            find_param(&opener.info, s_name),
+        ) {
+            if !contract_types_compatible(&cp.canon_ty, &op.canon_ty) {
+                push_contract_diag(
+                    diags,
+                    strict,
+                    "E_SCHEME_CONTRACT_TYPE_MISMATCH",
+                    "W_SCHEME_CONTRACT_TYPE_MISMATCH",
+                    opener.info.span,
+                    format!(
+                        "scheme '{scheme_name}': shared parameter `{s_name}` has type `{}` in `{}` but `{}` in `{}`",
+                        cp.canon_ty, commit.info.name, op.canon_ty, opener.info.name
+                    ),
+                    format!(
+                        "Give `{s_name}` compatible canonical types in `{}` and `{}`.",
+                        commit.info.name, opener.info.name
+                    ),
+                );
+            }
+        }
+    }
+
+    let setup_param = by_role
+        .get("setup")
+        .or_else(|| by_role.get("keygen"))
+        .and_then(|&i| {
+            let s = &records[i];
+            if s.info.is_alias {
+                return None;
+            }
+            commit
+                .info
+                .params
+                .iter()
+                .find(|p| {
+                    matches!(p.name.as_str(), "pp" | "params" | "ck" | "crs")
+                        || (s.info.canon_ret != CanonType::Any
+                            && contract_types_compatible(&s.info.canon_ret, &p.canon_ty))
+                })
+                .map(|p| p.name.clone())
+        });
+
+    let msg_param = first_override(&overrides, "msg")
+        .and_then(|n| find_param(&commit.info, &n))
+        .or_else(|| {
+            commit
+                .info
+                .params
+                .iter()
+                .find(|p| matches!(p.name.as_str(), "m" | "msg" | "message" | "val" | "x"))
+        })
+        .or_else(|| {
+            commit
+                .info
+                .params
+                .iter()
+                .find(|p| setup_param.as_deref() != Some(p.name.as_str()))
+        });
+
+    let ct_params: Vec<String> = if let Some(ct_names) = overrides.get("ct") {
+        ct_names.clone()
+    } else {
+        opener
+            .info
+            .params
+            .iter()
+            .filter(|p| !p.has_default && !shared_set.contains(p.name.as_str()))
+            .map(|p| p.name.clone())
+            .collect()
+    };
+
+    Some(InferredRoles {
+        msg: msg_param.map(|p| p.name.clone()),
+        key: setup_param,
+        pk: None,
+        sk: None,
+        ct: ct_params,
+        shared,
+        sig: None,
+        tag: None,
+        ss: None,
+        nonce: None,
+        iv: None,
+        aad: None,
+    })
+}
+
 fn extract_keygen_pair_types(
     scheme_name: &str,
     kind_label: &str,
@@ -3950,10 +4136,25 @@ fn extract_correctness_delta(attrs: &[Attr]) -> Option<(String, String)> {
         }
         for arg in &attr.args {
             if arg.name.as_deref() == Some("delta") {
-                if let Ok(rat) = eval_exact_rational(&arg.value.node) {
-                    if rat.is_positive() {
-                        return Some((rat.num.to_decimal_string(), rat.den.to_decimal_string()));
+                match &arg.value.node {
+                    Expr::Float(f) => return Some((f.to_string(), "1".to_string())),
+                    Expr::Unary {
+                        op: UnaryOp::Neg,
+                        expr,
+                    } => {
+                        if let Expr::Float(f) = expr.node {
+                            return Some(((-f).to_string(), "1".to_string()));
+                        }
                     }
+                    _ => {}
+                }
+                if let Ok(rat) = eval_exact_rational(&arg.value.node) {
+                    let num_s = if rat.neg {
+                        format!("-{}", rat.num.to_decimal_string())
+                    } else {
+                        rat.num.to_decimal_string()
+                    };
+                    return Some((num_s, rat.den.to_decimal_string()));
                 }
             }
         }
@@ -4204,10 +4405,6 @@ impl ExactRational {
         self.num.is_zero()
     }
 
-    fn is_positive(&self) -> bool {
-        !self.neg && !self.num.is_zero()
-    }
-
     fn negate(self) -> Self {
         if self.is_zero() {
             self
@@ -4369,7 +4566,22 @@ fn eval_exact_i32(expr: &Expr) -> Result<i32, ()> {
 }
 
 fn parse_decimal_ratio_f64(num_str: &str, den_str: &str) -> Option<f64> {
-    let n_trim = num_str.trim_start_matches('0');
+    let (neg, num_abs) = match num_str.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, num_str),
+    };
+    let sign = if neg { -1.0 } else { 1.0 };
+    // Support decimal / scientific float strings passed through from invalid `@correctness(delta = -0.1)` etc.
+    if num_abs.contains('.') || num_abs.contains('e') || num_abs.contains('E') {
+        let n: f64 = num_str.parse().ok()?;
+        let d: f64 = den_str.parse().ok()?;
+        if d == 0.0 {
+            return None;
+        }
+        let val = n / d;
+        return if val.is_nan() { None } else { Some(val) };
+    }
+    let n_trim = num_abs.trim_start_matches('0');
     let d_trim = den_str.trim_start_matches('0');
     if d_trim.is_empty() {
         return None;
@@ -4387,7 +4599,7 @@ fn parse_decimal_ratio_f64(num_str: &str, den_str: &str) -> Option<f64> {
     }
     let exp10 = (n_trim.len() as i32 - n_sig.len() as i32)
         - (d_trim.len() as i32 - d_sig.len() as i32);
-    let val = (n_m / d_m) * 10.0_f64.powi(exp10);
+    let val = sign * (n_m / d_m) * 10.0_f64.powi(exp10);
     if val.is_nan() {
         None
     } else {
