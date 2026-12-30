@@ -68,13 +68,13 @@ fn svp_costs(beta: usize, metric: SecurityMetric) -> (f64, f64) {
     }
 }
 
-/// Check the Primal uSVP success condition for given `(n, q, sigma, secret_sigma, m, beta)`:
+/// Check the Primal uSVP success condition for given `(n, log2_q, sigma, secret_sigma, m, beta)`:
 ///
 /// `sigma * sqrt(beta) <= delta_beta^(2*beta - d - 1) * (q^m * zeta^n)^(1/d)`
 /// where `d = n + m + 1` and `zeta = sigma / secret_sigma` (Bai-Galbraith rebalancing).
 fn primal_usvp_succeeds(
     n: usize,
-    q: u64,
+    log2_q: f64,
     sigma: f64,
     secret_sigma: f64,
     m: usize,
@@ -87,37 +87,30 @@ fn primal_usvp_succeeds(
     } else {
         1.0
     };
+    let ln_q = log2_q * std::f64::consts::LN_2;
     let lhs = sigma.ln() + 0.5 * b.ln();
-    let log_vol = (m as f64) * (q as f64).ln() + (n as f64) * zeta.ln();
+    let log_vol = (m as f64) * ln_q + (n as f64) * zeta.ln();
     let rhs = (2.0 * b - d - 1.0) * ln_delta_beta(beta) + log_vol / d;
     lhs <= rhs
 }
 
 /// Minimal BKZ block size `beta` for Primal uSVP over a sample count `m`.
-fn primal_min_beta_for_m(params: &LweParams, m: usize) -> Option<usize> {
-    let max_beta = params.n + m + 1;
-    if !primal_usvp_succeeds(
-        params.n,
-        params.q,
-        params.sigma,
-        params.secret_sigma,
-        m,
-        max_beta,
-    ) {
+fn primal_min_beta_for_m(
+    n: usize,
+    log2_q: f64,
+    sigma: f64,
+    secret_sigma: f64,
+    m: usize,
+) -> Option<usize> {
+    let max_beta = n + m + 1;
+    if !primal_usvp_succeeds(n, log2_q, sigma, secret_sigma, m, max_beta) {
         return None;
     }
     let mut lo = 2usize;
     let mut hi = max_beta;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if primal_usvp_succeeds(
-            params.n,
-            params.q,
-            params.sigma,
-            params.secret_sigma,
-            m,
-            mid,
-        ) {
+        if primal_usvp_succeeds(n, log2_q, sigma, secret_sigma, m, mid) {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -126,17 +119,24 @@ fn primal_min_beta_for_m(params: &LweParams, m: usize) -> Option<usize> {
     Some(lo)
 }
 
-/// Primal uSVP attack estimator, optimizing over the number of samples `1 <= m <= params.m`.
-pub fn primal_usvp_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate {
-    let m_max = params.m.max(1);
-    let mut best_beta = params.n + m_max + 1;
+/// Primal uSVP attack estimator using `log2_q` so arbitrarily large moduli never overflow.
+fn primal_usvp_attack_log2_q(
+    n: usize,
+    log2_q: f64,
+    sigma: f64,
+    secret_sigma: f64,
+    m_in: usize,
+    metric: SecurityMetric,
+) -> AttackEstimate {
+    let m_max = m_in.max(1);
+    let mut best_beta = n + m_max + 1;
     let mut best_m = m_max;
 
     // Coarse-to-fine search over m (convex in m).
     let step = (m_max / 64).max(1);
     let mut m = step;
     while m <= m_max {
-        if let Some(beta) = primal_min_beta_for_m(params, m) {
+        if let Some(beta) = primal_min_beta_for_m(n, log2_q, sigma, secret_sigma, m) {
             if beta < best_beta {
                 best_beta = beta;
                 best_m = m;
@@ -144,7 +144,7 @@ pub fn primal_usvp_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
         }
         m += step;
     }
-    if let Some(beta) = primal_min_beta_for_m(params, m_max) {
+    if let Some(beta) = primal_min_beta_for_m(n, log2_q, sigma, secret_sigma, m_max) {
         if beta < best_beta {
             best_beta = beta;
             best_m = m_max;
@@ -155,7 +155,7 @@ pub fn primal_usvp_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
     let refine_lo = best_m.saturating_sub(step).max(1);
     let refine_hi = (best_m + step).min(m_max);
     for m_cand in refine_lo..=refine_hi {
-        if let Some(beta) = primal_min_beta_for_m(params, m_cand) {
+        if let Some(beta) = primal_min_beta_for_m(n, log2_q, sigma, secret_sigma, m_cand) {
             if beta < best_beta {
                 best_beta = beta;
                 best_m = m_cand;
@@ -163,7 +163,8 @@ pub fn primal_usvp_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
         }
     }
 
-    let (classical_bits, quantum_bits) = svp_costs(best_beta, metric);
+    let (classical_bits, raw_quantum_bits) = svp_costs(best_beta, metric);
+    let quantum_bits = raw_quantum_bits.min(classical_bits);
     AttackEstimate {
         attack: "Primal uSVP".to_string(),
         classical_bits,
@@ -171,24 +172,44 @@ pub fn primal_usvp_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
         block_size_beta: Some(best_beta),
         notes: format!(
             "d={}, m={}, delta={:.6}",
-            params.n + best_m + 1,
+            n + best_m + 1,
             best_m,
             delta_beta(best_beta)
         ),
     }
 }
 
-/// Dual lattice attack estimator (Albrecht 2017 / amortized sieving), minimizing over `(m, beta)`.
-pub fn dual_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate {
-    let m_max = params.m.max(1);
-    let ln_q = (params.q as f64).ln();
-    let zeta = if params.secret_sigma > 0.0 {
-        params.sigma / params.secret_sigma
+/// Primal uSVP attack estimator, optimizing over the number of samples `1 <= m <= params.m`.
+pub fn primal_usvp_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate {
+    primal_usvp_attack_log2_q(
+        params.n,
+        (params.q as f64).log2(),
+        params.sigma,
+        params.secret_sigma,
+        params.m,
+        metric,
+    )
+}
+
+/// Dual lattice attack estimator (Albrecht 2017 / amortized sieving) using `log2_q`.
+fn dual_attack_log2_q(
+    n: usize,
+    log2_q: f64,
+    sigma: f64,
+    secret_sigma: f64,
+    m_in: usize,
+    metric: SecurityMetric,
+) -> AttackEstimate {
+    let m_max = m_in.max(1);
+    let ln_q = log2_q * std::f64::consts::LN_2;
+    let zeta = if secret_sigma > 0.0 {
+        sigma / secret_sigma
     } else {
         1.0
     };
     let ln_zeta = zeta.ln();
     let ln2 = 2.0_f64.ln();
+    let cap_base = (4.0 * PI * PI / ln2) * 40.0_f64.exp();
 
     let mut best_classical = f64::INFINITY;
     let mut best_quantum = f64::INFINITY;
@@ -196,13 +217,15 @@ pub fn dual_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate
     let mut best_m = m_max;
 
     let eval_dual = |m: usize, beta: usize| -> (f64, f64) {
-        let d = (params.n + m) as f64;
+        let d = (n + m) as f64;
         let ln_ell = (d - 1.0) * ln_delta_beta(beta)
-            + ((params.n as f64) * (ln_q - ln_zeta)) / d;
+            + ((n as f64) * (ln_q - ln_zeta)) / d;
         // ratio = ell * sigma / q
-        let ln_ratio = ln_ell + params.sigma.ln() - ln_q;
+        let ln_ratio = ln_ell + sigma.ln() - ln_q;
         let log2_r = if ln_ratio > 20.0 {
-            1.0e9
+            // Continuous and strictly monotone ramp above ln_ratio = 20 so ternary
+            // search never stalls on a flat plateau or hits a downward cliff.
+            cap_base + (ln_ratio - 20.0) * cap_base
         } else {
             let ratio = ln_ratio.exp();
             (4.0 * PI * PI / ln2) * ratio * ratio
@@ -210,45 +233,66 @@ pub fn dual_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate
         // Sieving produces ~2^(0.2075 * beta) short vectors per BKZ-beta call.
         let repeat_overhead = (log2_r - 0.2075 * (beta as f64)).max(0.0);
         let (svp_c, svp_q) = svp_costs(beta, metric);
-        (svp_c + repeat_overhead, svp_q + 0.5 * repeat_overhead)
+        let c = svp_c + repeat_overhead;
+        let q_cost = (svp_q + 0.5 * repeat_overhead).min(c);
+        (c, q_cost)
     };
 
     // Sample m values across [n/4, m_max] (and at least 1).
-    let m_start = (params.n / 4).max(1).min(m_max);
+    let m_start = (n / 4).max(1).min(m_max);
     let m_step = ((m_max - m_start) / 24).max(1);
 
     let mut m = m_start;
     loop {
-        // Golden-section / ternary search over beta in [2, n + m] since cost is unimodal in beta.
-        let mut lo = 2usize;
-        let mut hi = (params.n + m).min(2048);
-        while hi - lo > 6 {
-            let m1 = lo + (hi - lo) / 3;
-            let m2 = hi - (hi - lo) / 3;
-            let c1 = eval_dual(m, m1).0;
-            let c2 = eval_dual(m, m2).0;
-            if c1 < c2 {
-                hi = m2;
+        let hi_full = (n + m).max(2);
+
+        // Independent ternary search minimizing classical cost over beta in [2, n + m].
+        let mut lo_c = 2usize;
+        let mut hi_c = hi_full;
+        while hi_c - lo_c > 6 {
+            let m1 = lo_c + (hi_c - lo_c) / 3;
+            let m2 = hi_c - (hi_c - lo_c) / 3;
+            if eval_dual(m, m1).0 < eval_dual(m, m2).0 {
+                hi_c = m2;
             } else {
-                lo = m1;
+                lo_c = m1;
             }
         }
-        for beta in lo..=hi {
-            let (c, q_cost) = eval_dual(m, beta);
+        for beta in lo_c..=hi_c {
+            let c = eval_dual(m, beta).0;
             if c < best_classical {
                 best_classical = c;
                 best_beta = beta;
                 best_m = m;
             }
+        }
+
+        // Independent ternary search minimizing quantum cost over beta in [2, n + m].
+        let mut lo_q = 2usize;
+        let mut hi_q = hi_full;
+        while hi_q - lo_q > 6 {
+            let m1 = lo_q + (hi_q - lo_q) / 3;
+            let m2 = hi_q - (hi_q - lo_q) / 3;
+            if eval_dual(m, m1).1 < eval_dual(m, m2).1 {
+                hi_q = m2;
+            } else {
+                lo_q = m1;
+            }
+        }
+        for beta in lo_q..=hi_q {
+            let q_cost = eval_dual(m, beta).1;
             if q_cost < best_quantum {
                 best_quantum = q_cost;
             }
         }
+
         if m >= m_max {
             break;
         }
         m = (m + m_step).min(m_max);
     }
+
+    best_quantum = best_quantum.min(best_classical);
 
     AttackEstimate {
         attack: "Dual".to_string(),
@@ -259,10 +303,29 @@ pub fn dual_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate
     }
 }
 
-/// Hybrid Meet-in-the-Middle (Howgrave-Graham / Wunderer) attack estimator.
-pub fn hybrid_mitm_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate {
+/// Dual lattice attack estimator (Albrecht 2017 / amortized sieving), minimizing over `(m, beta)`.
+pub fn dual_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate {
+    dual_attack_log2_q(
+        params.n,
+        (params.q as f64).log2(),
+        params.sigma,
+        params.secret_sigma,
+        params.m,
+        metric,
+    )
+}
+
+/// Hybrid Meet-in-the-Middle (Howgrave-Graham / Wunderer) attack estimator using `log2_q`.
+fn hybrid_mitm_attack_log2_q(
+    n: usize,
+    log2_q: f64,
+    sigma: f64,
+    secret_sigma: f64,
+    m: usize,
+    metric: SecurityMetric,
+) -> AttackEstimate {
     // Differential entropy per secret coordinate (in bits).
-    let h_s = (2.0 * PI * E).sqrt() * params.secret_sigma;
+    let h_s = (2.0 * PI * E).sqrt() * secret_sigma;
     let bits_per_coord = h_s.max(1.1).log2();
 
     let mut best_classical = f64::INFINITY;
@@ -270,32 +333,24 @@ pub fn hybrid_mitm_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
     let mut best_beta = 2usize;
     let mut best_guess = 0usize;
 
-    let max_guess = params.n / 2;
+    let max_guess = n / 2;
     let step = (max_guess / 16).max(1);
     let mut k_guess = 0usize;
 
     loop {
-        let reduced = LweParams {
-            n: params.n - k_guess,
-            q: params.q,
-            sigma: params.sigma,
-            m: params.m,
-            secret_sigma: params.secret_sigma,
-            name: params.name.clone(),
-        };
-        let sub = primal_usvp_attack(&reduced, metric);
+        let sub = primal_usvp_attack_log2_q(n - k_guess, log2_q, sigma, secret_sigma, m, metric);
         // In Hybrid Primal / Hybrid MITM (Howgrave-Graham / Albrecht-Curtis-Deo-Player 2018),
         // each guessed secret prefix of length `k_guess` alters the target vector (or incurs a
         // Babai/CVP collision-probability penalty), so total work multiplies the guessing tree
         // with the reduced-dimension lattice cost: `sub_bits + guess_bits` in log2 space.
         let exhaustive_c = (k_guess as f64) * bits_per_coord;
         let mitm_penalty =
-            0.5 * (k_guess as f64) * (2.0 * PI * params.sigma * params.sigma).max(2.0).log2();
+            0.5 * (k_guess as f64) * (2.0 * PI * sigma * sigma).max(2.0).log2();
         let guess_c = exhaustive_c.min(0.5 * exhaustive_c + mitm_penalty);
         let guess_q = 0.5 * guess_c;
 
         let total_c = sub.classical_bits + guess_c;
-        let total_q = sub.quantum_bits + guess_q;
+        let total_q = (sub.quantum_bits + guess_q).min(total_c);
 
         if total_c < best_classical {
             best_classical = total_c;
@@ -312,6 +367,8 @@ pub fn hybrid_mitm_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
         k_guess = (k_guess + step).min(max_guess);
     }
 
+    best_quantum = best_quantum.min(best_classical);
+
     AttackEstimate {
         attack: "Hybrid MITM".to_string(),
         classical_bits: best_classical,
@@ -324,58 +381,186 @@ pub fn hybrid_mitm_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
     }
 }
 
-/// Validate LWE/MLWE parameter ranges before trusting the Core-SVP screening model.
+/// Hybrid Meet-in-the-Middle (Howgrave-Graham / Wunderer) attack estimator.
+pub fn hybrid_mitm_attack(params: &LweParams, metric: SecurityMetric) -> AttackEstimate {
+    hybrid_mitm_attack_log2_q(
+        params.n,
+        (params.q as f64).log2(),
+        params.sigma,
+        params.secret_sigma,
+        params.m,
+        metric,
+    )
+}
+
+/// Micciancio-Regev / Gama-Nguyen BKZ estimator for Module-SIS (`||A * z||_2` shortest vector).
+pub fn msis_attack(
+    k: usize,
+    l: usize,
+    q: u64,
+    beta_sis_l2: f64,
+    metric: SecurityMetric,
+) -> AttackEstimate {
+    if k == 0 || l == 0 || q <= 2 || !beta_sis_l2.is_finite() || beta_sis_l2 <= 0.0 {
+        return AttackEstimate {
+            attack: "MSIS Unforgeability".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            block_size_beta: None,
+            notes: format!(
+                "invalid MSIS parameters: k={k}, l={l}, q={q}, beta_sis_l2={beta_sis_l2}"
+            ),
+        };
+    }
+
+    let d_row = k * 256;
+    let m_max = (k + l) * 256;
+    let ln_q = (q as f64).ln();
+    let ln_beta_sis_l2 = beta_sis_l2.ln();
+
+    let mut best_beta = 4096usize;
+    let mut best_d = m_max as f64;
+    for beta in 2..=4096usize {
+        let ln_delta = ln_delta_beta(beta);
+        let d_opt = ((d_row as f64) * ln_q / ln_delta)
+            .sqrt()
+            .clamp((d_row + 1) as f64, m_max as f64);
+        if (d_opt - 1.0) * ln_delta + (d_row as f64) * ln_q / d_opt <= ln_beta_sis_l2 {
+            best_beta = beta;
+            best_d = d_opt;
+            break;
+        }
+    }
+
+    let (classical_bits, raw_quantum_bits) = svp_costs(best_beta, metric);
+    let quantum_bits = raw_quantum_bits.min(classical_bits);
+    AttackEstimate {
+        attack: "MSIS Unforgeability".to_string(),
+        classical_bits,
+        quantum_bits,
+        block_size_beta: Some(best_beta),
+        notes: format!(
+            "k={k}, l={l}, d_opt={best_d:.0}, beta_sis_l2={beta_sis_l2:.1}, delta={:.6}",
+            delta_beta(best_beta)
+        ),
+    }
+}
+
+/// Validate LWE/MLWE parameters in log2-modulus space so arbitrarily large moduli
+/// (e.g., `q = 2^40 + 3329`, `q = 2^100`) never truncate or overflow.
 ///
-/// Calibrated-range / correctness screening rule: for a dimension-`n` inner product of
-/// independent zero-mean secret/error vectors with standard deviations `secret_sigma` and
-/// `sigma`, the 6-sigma subgaussian tail of the inner-product noise must remain below the
-/// modulus (otherwise the noise swamps the modulus and decryption/Core-SVP scoring is outside
-/// its calibrated regime; cf. the FIPS 203 / Kyber rounding inequality `|e^T r| < q/4`,
-/// NIST ML-KEM §2.4):
-///
-/// ```text
-/// 6 * sqrt(n) * sigma * secret_sigma <= q
-/// ```
-///
-/// We additionally require `sigma, secret_sigma <= q/4` and `q >= 3` as a support guard.
-/// Parameters failing this guard must not be scored as meeting a security target.
-pub fn validate_lwe_params(params: &LweParams) -> Result<(), String> {
-    if params.n == 0 || params.m == 0 {
+/// Supports both small-secret LWE/MLWE (`secret_sigma <= q/8`, enforcing the 6-sigma
+/// inner-product tail `6*sqrt(n)*sigma*secret_sigma <= q`) and uniform-secret Regev LWE
+/// (`q/8 < secret_sigma <= q/2`, enforcing `6*sigma <= q/2` and `sigma <= q/4`).
+pub fn validate_lwe_params_log2_q(
+    n: usize,
+    log2_q: f64,
+    sigma: f64,
+    m: usize,
+    secret_sigma: f64,
+) -> Result<(), String> {
+    if n == 0 || m == 0 {
         return Err(format!(
-            "invalid LWE parameters: dimension n={} and sample count m={} must be positive",
-            params.n, params.m
+            "invalid LWE parameters: dimension n={n} and sample count m={m} must be positive"
         ));
     }
+    if !log2_q.is_finite() || log2_q < 3.0_f64.log2() {
+        return Err(format!(
+            "invalid LWE parameters: log2(q)={log2_q:.4} must be finite and >= log2(3) (q >= 3)"
+        ));
+    }
+    if !sigma.is_finite() || sigma <= 0.0 || !secret_sigma.is_finite() || secret_sigma <= 0.0 {
+        return Err(format!(
+            "invalid LWE parameters: sigma={sigma} and secret_sigma={secret_sigma} must be finite and > 0"
+        ));
+    }
+    let log2_sigma = sigma.log2();
+    let log2_secret_sigma = secret_sigma.log2();
+    if log2_sigma > log2_q - 2.0 {
+        return Err(format!(
+            "invalid LWE parameters: error sigma={sigma} exceeds q/4 (log2(sigma)={log2_sigma:.2} > log2(q)-2={:.2}); outside calibrated range",
+            log2_q - 2.0
+        ));
+    }
+    if log2_secret_sigma > log2_q - 1.0 {
+        return Err(format!(
+            "invalid LWE parameters: secret_sigma={secret_sigma} exceeds q/2 (log2(secret_sigma)={log2_secret_sigma:.2} > log2(q)-1={:.2}); outside calibrated range",
+            log2_q - 1.0
+        ));
+    }
+    let log2_six = 6.0_f64.log2();
+    if log2_secret_sigma <= log2_q - 3.0 {
+        let log2_tail = log2_six + 0.5 * (n as f64).log2() + log2_sigma + log2_secret_sigma;
+        if log2_tail > log2_q {
+            return Err(format!(
+                "invalid LWE/MLWE parameters (n={n}, log2_q={log2_q:.2}, sigma={sigma}, secret_sigma={secret_sigma}): 6-sigma inner-product noise tail log2(6*sqrt(n)*sigma*secret_sigma)={log2_tail:.2} exceeds log2(q)={log2_q:.2} (noise swamps modulus; outside decryption-correctness/Core-SVP calibrated range)"
+            ));
+        }
+    } else {
+        // Uniform-secret Regev LWE (secret_sigma > q/8): require error tail 6*sigma <= q/2.
+        let log2_err_tail = log2_six + log2_sigma;
+        if log2_err_tail > log2_q - 1.0 {
+            return Err(format!(
+                "invalid uniform-secret LWE parameters (n={n}, log2_q={log2_q:.2}, sigma={sigma}, secret_sigma={secret_sigma}): error tail log2(6*sigma)={log2_err_tail:.2} exceeds log2(q/2)={:.2} (noise swamps modulus)",
+                log2_q - 1.0
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate LWE/MLWE parameter ranges before trusting the Core-SVP screening model.
+///
+/// Delegates to [`validate_lwe_params_log2_q`] with `log2_q = (params.q as f64).log2()`.
+pub fn validate_lwe_params(params: &LweParams) -> Result<(), String> {
     if params.q <= 2 {
         return Err(format!(
             "invalid LWE parameters: modulus q={} must be >= 3",
             params.q
         ));
     }
-    if !params.sigma.is_finite()
-        || params.sigma <= 0.0
-        || !params.secret_sigma.is_finite()
-        || params.secret_sigma <= 0.0
-    {
+    validate_lwe_params_log2_q(
+        params.n,
+        (params.q as f64).log2(),
+        params.sigma,
+        params.m,
+        params.secret_sigma,
+    )
+}
+
+/// Validate Module-LWE CBD parameters in log2-modulus space so huge moduli (e.g., `q = 2^100`)
+/// never overflow `u64` or `f64`, and require integer `eta >= 1`.
+pub fn validate_mlwe_cbd_params_log2_q(
+    n: u32,
+    k: u32,
+    log2_q: f64,
+    eta: f64,
+) -> Result<(), String> {
+    if n == 0 || k == 0 {
         return Err(format!(
-            "invalid LWE parameters: sigma={} and secret_sigma={} must be finite and > 0",
-            params.sigma, params.secret_sigma
+            "invalid MLWE parameters: n={n} and k={k} must be positive"
         ));
     }
-    let q = params.q as f64;
-    if params.sigma > q / 4.0 || params.secret_sigma > q / 4.0 {
+    if !log2_q.is_finite() || log2_q < 3.0_f64.log2() {
         return Err(format!(
-            "invalid LWE parameters: noise standard deviations (sigma={}, secret_sigma={}) exceed q/4={:.1}; outside the Core-SVP estimator's calibrated range",
-            params.sigma,
-            params.secret_sigma,
-            q / 4.0
+            "invalid MLWE parameters: log2(q)={log2_q:.4} must be finite and >= log2(3) (q >= 3)"
         ));
     }
-    let tail = 6.0 * (params.n as f64).sqrt() * params.sigma * params.secret_sigma;
-    if tail > q {
+    if !eta.is_finite() || eta < 1.0 || (eta - eta.round()).abs() >= 1e-9 {
         return Err(format!(
-            "invalid LWE/MLWE parameters (n={}, q={}, sigma={}, secret_sigma={}): 6-sigma inner-product noise tail 6*sqrt(n)*sigma*secret_sigma={:.2} exceeds modulus q={:.2} (noise swamps modulus; outside decryption-correctness/Core-SVP calibrated range)",
-            params.n, params.q, params.sigma, params.secret_sigma, tail, q
+            "invalid MLWE parameters: CBD eta={eta} must be a positive integer >= 1"
+        ));
+    }
+    let log2_eta = eta.log2();
+    if log2_eta >= log2_q - 1.0 {
+        return Err(format!(
+            "invalid MLWE parameters (n={n}, k={k}, log2_q={log2_q:.2}, eta={eta}): noise swamps modulus — CBD coefficient support [-eta, eta] does not fit in centered representative modulo q (requires eta < q/2)"
+        ));
+    }
+    let log2_lhs = 3.0_f64.log2() + 0.5 * ((n as f64) * (k as f64)).log2() + log2_eta;
+    if log2_lhs > log2_q {
+        return Err(format!(
+            "invalid LWE/MLWE parameters (n={n}, k={k}, log2_q={log2_q:.2}, eta={eta}): CBD noise 6-sigma inner-product tail log2(3*sqrt(n*k)*eta)={log2_lhs:.2} exceeds log2(q)={log2_q:.2} (noise swamps modulus; outside decryption-correctness/Core-SVP calibrated range)"
         ));
     }
     Ok(())
@@ -385,50 +570,31 @@ pub fn validate_lwe_params(params: &LweParams) -> Result<(), String> {
 /// centered-binomial noise parameter `eta` (coefficients in `[-eta, eta]`, variance `eta/2`,
 /// so `sigma = secret_sigma = sqrt(eta/2)`).
 ///
-/// The 6-sigma inner-product noise screening condition becomes
-/// `6 * sqrt(n*k) * (eta/2) <= q`, i.e. `3 * sqrt(n*k) * eta <= q` (plus centered-support
-/// requirement `eta < q/2`).
+/// Delegates to [`validate_mlwe_cbd_params_log2_q`] with `log2_q = (q as f64).log2()`.
 pub fn validate_mlwe_cbd_params(n: u32, k: u32, q: u64, eta: f64) -> Result<(), String> {
-    if n == 0 || k == 0 {
-        return Err(format!(
-            "invalid MLWE parameters: n={n} and k={k} must be positive"
-        ));
-    }
     if q <= 2 {
         return Err(format!("invalid MLWE parameters: modulus q={q} must be >= 3"));
     }
-    if !eta.is_finite() || eta <= 0.0 {
-        return Err(format!(
-            "invalid MLWE parameters: CBD eta={eta} must be finite and > 0"
-        ));
-    }
-    if eta >= (q as f64) / 2.0 {
-        return Err(format!(
-            "invalid MLWE parameters (n={n}, k={k}, q={q}, eta={eta}): noise swamps modulus — CBD coefficient support [-eta, eta] does not fit in a centered representative modulo q (requires eta < q/2={:.1}; outside FIPS 203/Kyber decryption-correctness and Core-SVP calibrated range)",
-            (q as f64) / 2.0
-        ));
-    }
-    let dim = (n as f64) * (k as f64);
-    let lhs = 3.0 * dim.sqrt() * eta;
-    let qf = q as f64;
-    if lhs > qf {
-        return Err(format!(
-            "invalid LWE/MLWE parameters (n={n}, k={k}, q={q}, eta={eta}): CBD noise 6-sigma inner-product tail 3*sqrt(n*k)*eta={lhs:.1} exceeds modulus q={qf:.0} (noise swamps modulus; outside decryption-correctness/Core-SVP calibrated range)"
-        ));
-    }
-    Ok(())
+    validate_mlwe_cbd_params_log2_q(n, k, (q as f64).log2(), eta)
 }
 
-/// Run all LWE attacks (Primal uSVP, Dual, Hybrid MITM) and aggregate into a `SchemeEstimate`.
-pub fn estimate_lwe(
-    params: &LweParams,
+/// Run all LWE attacks (Primal uSVP, Dual, Hybrid MITM) using `log2_q` so arbitrarily large
+/// moduli never truncate or overflow.
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_lwe_log2_q(
+    n: usize,
+    log2_q: f64,
+    sigma: f64,
+    m: usize,
+    secret_sigma: f64,
+    name: &str,
     target_bits: f64,
     metric: SecurityMetric,
     quantum: bool,
 ) -> SchemeEstimate {
-    if let Err(reason) = validate_lwe_params(params) {
+    if let Err(reason) = validate_lwe_params_log2_q(n, log2_q, sigma, m, secret_sigma) {
         return SchemeEstimate {
-            scheme: params.name.clone(),
+            scheme: name.to_string(),
             family: "LWE/MLWE".to_string(),
             classical_bits: 0.0,
             quantum_bits: 0.0,
@@ -439,17 +605,67 @@ pub fn estimate_lwe(
             meets_target: false,
         };
     }
+    if sigma < 0.1 {
+        return SchemeEstimate {
+            scheme: name.to_string(),
+            family: "LWE/MLWE".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            bottleneck: "Noiseless / Gaussian Elimination".to_string(),
+            attacks: vec![AttackEstimate {
+                attack: "Noiseless / Gaussian Elimination".to_string(),
+                classical_bits: 0.0,
+                quantum_bits: 0.0,
+                block_size_beta: None,
+                notes: format!(
+                    "sigma={sigma:.4e} < 0.1: discrete rounding gives e=0 with overwhelming probability; recoverable by Gaussian elimination"
+                ),
+            }],
+            metric,
+            target_bits,
+            meets_target: false,
+        };
+    }
     let attacks = vec![
-        primal_usvp_attack(params, metric),
-        dual_attack(params, metric),
-        hybrid_mitm_attack(params, metric),
+        primal_usvp_attack_log2_q(n, log2_q, sigma, secret_sigma, m, metric),
+        dual_attack_log2_q(n, log2_q, sigma, secret_sigma, m, metric),
+        hybrid_mitm_attack_log2_q(n, log2_q, sigma, secret_sigma, m, metric),
     ];
-    finalize_estimate(
-        params.name.clone(),
-        "LWE/MLWE",
-        attacks,
-        metric,
+    finalize_estimate(name, "LWE/MLWE", attacks, metric, target_bits, quantum)
+}
+
+/// Run all LWE attacks (Primal uSVP, Dual, Hybrid MITM) and aggregate into a `SchemeEstimate`.
+pub fn estimate_lwe(
+    params: &LweParams,
+    target_bits: f64,
+    metric: SecurityMetric,
+    quantum: bool,
+) -> SchemeEstimate {
+    if params.q <= 2 {
+        return SchemeEstimate {
+            scheme: params.name.clone(),
+            family: "LWE/MLWE".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            bottleneck: format!(
+                "Invalid parameters: invalid LWE parameters: modulus q={} must be >= 3",
+                params.q
+            ),
+            attacks: Vec::new(),
+            metric,
+            target_bits,
+            meets_target: false,
+        };
+    }
+    estimate_lwe_log2_q(
+        params.n,
+        (params.q as f64).log2(),
+        params.sigma,
+        params.m,
+        params.secret_sigma,
+        &params.name,
         target_bits,
+        metric,
         quantum,
     )
 }
@@ -593,20 +809,123 @@ pub fn slh_dsa_256(target_bits: f64, metric: SecurityMetric, quantum: bool) -> S
     slh_dsa_estimate("SLH-DSA-256", 256.0, target_bits, metric, quantum)
 }
 
-/// Synthesize / recommend MLWE parameters meeting `target_bits` (classical or quantum).
-///
-/// Checks standard NIST ML-KEM presets first (using NIST Category 1/3/5 thresholds:
-/// ML-KEM-512 for <=128-bit classical / <=105-bit quantum, ML-KEM-768 for <=192-bit classical /
-/// <=165-bit quantum, ML-KEM-1024 for <=256-bit classical / <=230-bit quantum) and falls back
-/// to synthesizing a custom higher-rank MLWE dimension if needed.
-pub fn synthesize_mlwe_params(target_bits: f64, quantum: bool) -> ParamRecommendation {
+/// Helper combining MLWE (`Primal uSVP`, `Dual`, `Hybrid MITM`) and `MSIS Unforgeability`
+/// for a FIPS 204 / Dilithium Round 3 parameter set (`d = 13` dropped bits).
+#[allow(clippy::too_many_arguments)]
+fn estimate_ml_dsa_preset(
+    params: LweParams,
+    k: usize,
+    l: usize,
+    gamma1: u64,
+    gamma2: u64,
+    tau: u64,
+    beta_c: u64,
+    target_bits: f64,
+    metric: SecurityMetric,
+    quantum: bool,
+) -> SchemeEstimate {
+    let log2_q = (params.q as f64).log2();
+    let mut attacks = vec![
+        primal_usvp_attack_log2_q(params.n, log2_q, params.sigma, params.secret_sigma, params.m, metric),
+        dual_attack_log2_q(params.n, log2_q, params.sigma, params.secret_sigma, params.m, metric),
+        hybrid_mitm_attack_log2_q(params.n, log2_q, params.sigma, params.secret_sigma, params.m, metric),
+    ];
+    // FIPS 204 / Dilithium Round 3 SelfTargetMSIS / strong-UF infinity bound with d = 13.
+    let zeta_inf = (gamma1 - beta_c).max(2 * gamma2 + 1 + (1u64 << 12) * tau) as f64;
+    let beta_sis_l2 = zeta_inf * (((k + l) * 256) as f64 / 12.0).sqrt();
+    attacks.push(msis_attack(k, l, params.q, beta_sis_l2, metric));
+    finalize_estimate(
+        params.name,
+        "MLWE/MSIS (ML-DSA)",
+        attacks,
+        metric,
+        target_bits,
+        quantum,
+    )
+}
+
+/// NIST FIPS 204 ML-DSA-44 estimate combining MLWE and MSIS unforgeability.
+pub fn estimate_ml_dsa_44(
+    target_bits: f64,
+    metric: SecurityMetric,
+    quantum: bool,
+) -> SchemeEstimate {
+    let q = 8_380_417u64;
+    estimate_ml_dsa_preset(
+        ml_dsa_44(),
+        4,
+        4,
+        1 << 17,
+        (q - 1) / 88,
+        39,
+        78,
+        target_bits,
+        metric,
+        quantum,
+    )
+}
+
+/// NIST FIPS 204 ML-DSA-65 estimate combining MLWE and MSIS unforgeability.
+pub fn estimate_ml_dsa_65(
+    target_bits: f64,
+    metric: SecurityMetric,
+    quantum: bool,
+) -> SchemeEstimate {
+    let q = 8_380_417u64;
+    estimate_ml_dsa_preset(
+        ml_dsa_65(),
+        6,
+        5,
+        1 << 19,
+        (q - 1) / 32,
+        49,
+        196,
+        target_bits,
+        metric,
+        quantum,
+    )
+}
+
+/// NIST FIPS 204 ML-DSA-87 estimate combining MLWE and MSIS unforgeability.
+pub fn estimate_ml_dsa_87(
+    target_bits: f64,
+    metric: SecurityMetric,
+    quantum: bool,
+) -> SchemeEstimate {
+    let q = 8_380_417u64;
+    estimate_ml_dsa_preset(
+        ml_dsa_87(),
+        8,
+        7,
+        1 << 19,
+        (q - 1) / 32,
+        60,
+        120,
+        target_bits,
+        metric,
+        quantum,
+    )
+}
+
+/// Synthesize / recommend MLWE parameters meeting `target_bits` (classical or quantum),
+/// returning `Err(...)` if `target_bits` is invalid or unreachable within `k <= 32`.
+pub fn synthesize_mlwe_params_checked(
+    target_bits: f64,
+    quantum: bool,
+) -> Result<ParamRecommendation, String> {
+    if !target_bits.is_finite() || target_bits <= 0.0 {
+        return Err(format!(
+            "invalid target_bits={target_bits}: must be finite and > 0"
+        ));
+    }
+
     let presets = [
-        (ml_kem_512(), "n=512, q=3329, eta=3 (k=2, N=256)", 128.0, 108.0),
-        (ml_kem_768(), "n=768, q=3329, eta=2 (k=3, N=256)", 192.0, 168.0),
-        (ml_kem_1024(), "n=1024, q=3329, eta=2 (k=4, N=256)", 256.0, 235.0),
+        (ml_kem_512(), "n=512, q=3329, eta=3 (k=2, N=256)"),
+        (ml_kem_768(), "n=768, q=3329, eta=2 (k=3, N=256)"),
+        (ml_kem_1024(), "n=1024, q=3329, eta=2 (k=4, N=256)"),
     ];
 
-    for (params, desc, _nist_cat_c, _nist_cat_q) in presets {
+    for (params, desc) in presets {
         let est = estimate_lwe(&params, target_bits, SecurityMetric::BrFixed, quantum);
         let achieved = if quantum {
             est.quantum_bits
@@ -615,19 +934,20 @@ pub fn synthesize_mlwe_params(target_bits: f64, quantum: bool) -> ParamRecommend
         };
         // Hard filter (ES-15): never recommend a preset below its own target.
         if achieved >= target_bits {
-            return ParamRecommendation {
+            return Ok(ParamRecommendation {
                 scheme: params.name,
                 target_bits,
                 quantum,
                 suggested_params: desc.to_string(),
                 achieved_classical_bits: est.classical_bits,
                 achieved_quantum_bits: est.quantum_bits,
-            };
+            });
         }
     }
 
-    // Beyond ML-KEM-1024: scale module rank k >= 5 with N=256, q=3329, sigma=1.0.
-    for k in 5..=12 {
+    // Beyond ML-KEM-1024: scale module rank k in 5..=32 with N=256, q=3329, sigma=1.0.
+    let mut max_achieved = 0.0_f64;
+    for k in 5..=32 {
         let n = k * 256;
         let params = LweParams {
             n,
@@ -643,18 +963,33 @@ pub fn synthesize_mlwe_params(target_bits: f64, quantum: bool) -> ParamRecommend
         } else {
             est.classical_bits
         };
+        max_achieved = max_achieved.max(achieved);
         if achieved >= target_bits {
-            return ParamRecommendation {
+            return Ok(ParamRecommendation {
                 scheme: params.name,
                 target_bits,
                 quantum,
                 suggested_params: format!("n={n}, q=3329, eta=2 (k={k}, N=256)"),
                 achieved_classical_bits: est.classical_bits,
                 achieved_quantum_bits: est.quantum_bits,
-            };
+            });
         }
     }
 
+    Err(format!(
+        "target {target_bits:.1} {} bits is unreachable with MLWE rank k <= 32 (max achieved {max_achieved:.1} bits)",
+        if quantum { "quantum" } else { "classical" }
+    ))
+}
+
+/// Synthesize / recommend MLWE parameters meeting `target_bits` (classical or quantum).
+///
+/// Delegates to [`synthesize_mlwe_params_checked`] and keeps the `ML-KEM-1024` fallback only for
+/// backwards API compatibility; new callers should prefer [`synthesize_mlwe_params_checked`].
+pub fn synthesize_mlwe_params(target_bits: f64, quantum: bool) -> ParamRecommendation {
+    if let Ok(rec) = synthesize_mlwe_params_checked(target_bits, quantum) {
+        return rec;
+    }
     let fallback = ml_kem_1024();
     let est = estimate_lwe(&fallback, target_bits, SecurityMetric::BrFixed, quantum);
     ParamRecommendation {

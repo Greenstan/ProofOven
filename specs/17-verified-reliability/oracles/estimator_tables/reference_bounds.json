@@ -131,22 +131,22 @@
       "source": "fips_204",
       "mode": "scheme",
       "scheme": "ml-dsa-65",
-      "expected_classical_bits": 190.0,
+      "expected_classical_bits": 183.0,
       "tol_classical": 5.0,
-      "expected_quantum_bits": 173.0,
-      "tol_quantum": 7.0,
-      "notes": "FIPS 204 ML-DSA-65: min(MLWE=192, MSIS=190) = 190b classical (catches DEEP-LAT-12 181.6b & missing MSIS)"
+      "expected_quantum_bits": 166.0,
+      "tol_quantum": 6.0,
+      "notes": "FIPS 204 / Dilithium Round 3 Core-SVP min(MLWE, MSIS): ML-DSA-65 ~182-183b classical / ~165-166b quantum"
     },
     {
       "id": "fips204_ml_dsa_87",
       "source": "fips_204",
       "mode": "scheme",
       "scheme": "ml-dsa-87",
-      "expected_classical_bits": 263.0,
+      "expected_classical_bits": 252.0,
       "tol_classical": 6.0,
-      "expected_quantum_bits": 239.0,
-      "tol_quantum": 8.0,
-      "notes": "FIPS 204 ML-DSA-87: min(MLWE=268, MSIS=263) = 263b classical (catches DEEP-LAT-12 251.1b & missing MSIS)"
+      "expected_quantum_bits": 229.0,
+      "tol_quantum": 7.0,
+      "notes": "FIPS 204 / Dilithium Round 3 Core-SVP min(MLWE, MSIS): ML-DSA-87 ~251-252b classical / ~228-229b quantum"
     },
     {
       "id": "ec_p192",

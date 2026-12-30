@@ -55,7 +55,7 @@ pub fn prange_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimat
     };
     let classical_bits = log2_iter + gauss_cost;
     // Bernstein (2010): Grover search over information sets gives square-root speedup on iterations.
-    let quantum_bits = 0.5 * log2_iter + ((r as f64).max(2.0)).log2();
+    let quantum_bits = (0.5 * log2_iter + ((r as f64).max(2.0)).log2()).min(classical_bits);
 
     AttackEstimate {
         attack: "Prange ISD".to_string(),
@@ -90,7 +90,7 @@ pub fn lee_brickell_attack(params: &SdParams, metric: SecurityMetric) -> AttackE
         .max(0.0);
         let work_per_iter = log2_binom(params.k, p).max(poly_factor);
         let c = log2_iter + work_per_iter;
-        let q = 0.5 * log2_iter + 0.5 * work_per_iter + poly_factor;
+        let q = (0.5 * log2_iter + (0.5 * log2_binom(params.k, p)).max(poly_factor)).min(c);
         if c < best_c {
             best_c = c;
             best_p = p;
@@ -99,6 +99,8 @@ pub fn lee_brickell_attack(params: &SdParams, metric: SecurityMetric) -> AttackE
             best_q = q;
         }
     }
+
+    best_q = best_q.min(best_c);
 
     AttackEstimate {
         attack: "Lee-Brickell ISD".to_string(),
@@ -148,7 +150,7 @@ pub fn stern_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate
             let iter_work = log2_l.max(merge_cost) + 2.0;
             let c = log2_iter + iter_work + extra;
             // Quantum Stern (Grover on outer iterations):
-            let q = 0.5 * log2_iter + iter_work + extra;
+            let q = (0.5 * log2_iter + iter_work + extra).min(c);
             if c < best_c {
                 best_c = c;
                 best_p = p;
@@ -159,6 +161,8 @@ pub fn stern_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate
             }
         }
     }
+
+    best_q = best_q.min(best_c);
 
     AttackEstimate {
         attack: "Stern/Dumer ISD".to_string(),
@@ -177,10 +181,9 @@ pub fn bjmm_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate 
     let mut best_p = 4usize;
     let mut best_l = 0usize;
 
-    let bit_ops = ((params.n as f64).max(2.0)).log2();
     let extra = match metric {
-        SecurityMetric::BrFixed => bit_ops,
-        SecurityMetric::MwWorkfactor => 1.5 * bit_ops,
+        SecurityMetric::BrFixed => 0.0,
+        SecurityMetric::MwWorkfactor => ((params.n as f64).max(2.0)).log2(),
     };
 
     // Search over even target weight p in (k+l) and overlap eps.
@@ -217,9 +220,9 @@ pub fn bjmm_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate 
                     - log2_binom(kl, p)
                     - log2_binom(r_rem, w_rem))
                 .max(0.0);
-                let iter_work = log2_l2.max(log2_l1).max(log2_l0);
+                let iter_work = log2_l2.max(log2_l1).max(log2_l0) + 2.0;
                 let c = log2_iter + iter_work + extra;
-                let q = 0.5 * log2_iter + iter_work + extra;
+                let q = (0.5 * log2_iter + iter_work + extra).min(c);
                 if c < best_c {
                     best_c = c;
                     best_p = p;
@@ -231,6 +234,8 @@ pub fn bjmm_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate 
             }
         }
     }
+
+    best_q = best_q.min(best_c);
 
     // Fallback to Stern if code is too small for BJMM depth-2.
     if !best_c.is_finite() {
@@ -253,6 +258,29 @@ pub fn bjmm_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate 
     }
 }
 
+/// Validate Syndrome Decoding `[n, k, w]` parameters before running ISD estimators.
+pub fn validate_sd_params(params: &SdParams) -> Result<(), String> {
+    if params.n < 2 {
+        return Err(format!(
+            "invalid SD parameters: code length n={} must be >= 2",
+            params.n
+        ));
+    }
+    if params.k == 0 || params.k >= params.n {
+        return Err(format!(
+            "invalid SD parameters: code dimension k={} must satisfy 1 <= k < n={}",
+            params.k, params.n
+        ));
+    }
+    if params.w == 0 || params.w > params.n {
+        return Err(format!(
+            "invalid SD parameters: error weight w={} must satisfy 1 <= w <= n={}",
+            params.w, params.n
+        ));
+    }
+    Ok(())
+}
+
 /// Run all ISD attacks (Prange, Lee-Brickell, Stern, BJMM) on a Syndrome Decoding instance.
 pub fn estimate_sd(
     params: &SdParams,
@@ -260,12 +288,66 @@ pub fn estimate_sd(
     metric: SecurityMetric,
     quantum: bool,
 ) -> SchemeEstimate {
-    let attacks = vec![
-        prange_attack(params, metric),
-        lee_brickell_attack(params, metric),
-        stern_attack(params, metric),
-        bjmm_attack(params, metric),
+    if let Err(reason) = validate_sd_params(params) {
+        return SchemeEstimate {
+            scheme: params.name.clone(),
+            family: "Syndrome Decoding (ISD)".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            bottleneck: format!("Invalid parameters: {reason}"),
+            attacks: Vec::new(),
+            metric,
+            target_bits,
+            meets_target: false,
+        };
+    }
+    if params.w == params.n {
+        return SchemeEstimate {
+            scheme: params.name.clone(),
+            family: "Syndrome Decoding (ISD)".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            bottleneck: "Trivial Complement".to_string(),
+            attacks: vec![AttackEstimate {
+                attack: "Trivial Complement".to_string(),
+                classical_bits: 0.0,
+                quantum_bits: 0.0,
+                block_size_beta: None,
+                notes: format!(
+                    "w == n == {}: unique all-ones error vector",
+                    params.n
+                ),
+            }],
+            metric,
+            target_bits,
+            meets_target: false,
+        };
+    }
+    let complement_used = params.w > params.n / 2;
+    let eff = if complement_used {
+        SdParams {
+            n: params.n,
+            k: params.k,
+            w: params.n - params.w,
+            name: params.name.clone(),
+        }
+    } else {
+        params.clone()
+    };
+    let mut attacks = vec![
+        prange_attack(&eff, metric),
+        lee_brickell_attack(&eff, metric),
+        stern_attack(&eff, metric),
+        bjmm_attack(&eff, metric),
     ];
+    if complement_used {
+        for atk in &mut attacks {
+            atk.notes.push_str(&format!(
+                " (complement symmetry: w={} -> w_eff={})",
+                params.w, eff.w
+            ));
+        }
+    }
     finalize_estimate(
         params.name.clone(),
         "Syndrome Decoding (ISD)",

@@ -247,3 +247,355 @@ fn invalid_lwe_mlwe_and_lpn_parameters_fail_closed() {
     assert!(!lest.meets_target);
     assert!(lest.bottleneck.contains("Invalid parameters"));
 }
+
+#[test]
+fn lwe_log2_q_noiseless_uniform_and_dual_uncapped() {
+    use proofoven_estimators::lwe::{
+        dual_attack, estimate_lwe_log2_q, validate_lwe_params_log2_q,
+        validate_mlwe_cbd_params_log2_q,
+    };
+
+    // q = 2^40 + 3329 with n = 768, sigma = 1.0 (ML-KEM-768 shape): ~32.7 b, never wrapped to 3329.
+    let q40_log2 = ((1u64 << 40) as f64 + 3329.0).log2();
+    let est40 = estimate_lwe_log2_q(
+        768,
+        q40_log2,
+        1.0,
+        768,
+        1.0,
+        "MLWE-q40",
+        128.0,
+        SecurityMetric::BrFixed,
+        false,
+    );
+    assert!(
+        (25.0..=42.0).contains(&est40.classical_bits),
+        "Expected q=2^40+3329 around ~32.7 b, got {:.2} ({})",
+        est40.classical_bits,
+        est40.bottleneck
+    );
+    assert!(!est40.meets_target);
+    assert!(est40.quantum_bits <= est40.classical_bits);
+
+    // q = 2^100: no overflow, collapses to < 5 b.
+    let est100 = estimate_lwe_log2_q(
+        768,
+        100.0,
+        1.0,
+        768,
+        1.0,
+        "MLWE-q100",
+        128.0,
+        SecurityMetric::BrFixed,
+        false,
+    );
+    assert!(
+        est100.classical_bits < 5.0,
+        "Expected q=2^100 < 5 b, got {:.2} ({})",
+        est100.classical_bits,
+        est100.bottleneck
+    );
+    assert!(est100.quantum_bits <= est100.classical_bits);
+    assert!(validate_mlwe_cbd_params_log2_q(256, 3, 100.0, 2.0).is_ok());
+
+    // Noiseless sigma = 0.0001 -> Gaussian elimination 0.0 b.
+    let noiseless = estimate_lwe_log2_q(
+        768,
+        3329.0_f64.log2(),
+        0.0001,
+        768,
+        0.0001,
+        "MLWE-noiseless",
+        128.0,
+        SecurityMetric::BrFixed,
+        false,
+    );
+    assert_eq!(noiseless.classical_bits, 0.0);
+    assert_eq!(noiseless.quantum_bits, 0.0);
+    assert!(!noiseless.meets_target);
+    assert_eq!(noiseless.bottleneck, "Noiseless / Gaussian Elimination");
+    assert_eq!(noiseless.attacks.len(), 1);
+
+    // Fractional / tiny CBD eta must be rejected cleanly.
+    assert!(validate_mlwe_cbd_params_log2_q(256, 3, 3329.0_f64.log2(), 0.0001).is_err());
+    assert!(validate_mlwe_cbd_params_log2_q(256, 3, 3329.0_f64.log2(), 1.5).is_err());
+    assert!(validate_mlwe_cbd_params_log2_q(256, 3, 3329.0_f64.log2(), 0.0).is_err());
+
+    // Uniform-secret Regev LWE (q/8 < secret_sigma <= q/2) is accepted when error is small.
+    let log2_q_3329 = 3329.0_f64.log2();
+    assert!(validate_lwe_params_log2_q(512, log2_q_3329, 3.2, 512, 3329.0 / 12.0_f64.sqrt()).is_ok());
+    assert!(validate_lwe_params_log2_q(512, log2_q_3329, 3.2, 512, 3329.0 * 0.6).is_err());
+
+    // dual_attack on n = 2560 must not be capped at beta = 2048.
+    let big = LweParams {
+        n: 2560,
+        q: 3329,
+        sigma: 1.0,
+        m: 2560,
+        secret_sigma: 1.0,
+        name: "MLWE-2560".to_string(),
+    };
+    let dual = dual_attack(&big, SecurityMetric::BrFixed);
+    let beta = dual.block_size_beta.expect("beta present");
+    assert!(beta > 2048, "Expected dual_attack beta > 2048 for n=2560, got {beta}");
+    assert!(dual.quantum_bits <= dual.classical_bits);
+
+    println!(
+        "DIAG q40: C={:.2} Q={:.2} bottleneck={} | q100: C={:.2} Q={:.2} | dual_2560: beta={} C={:.2} Q={:.2}",
+        est40.classical_bits,
+        est40.quantum_bits,
+        est40.bottleneck,
+        est100.classical_bits,
+        est100.quantum_bits,
+        beta,
+        dual.classical_bits,
+        dual.quantum_bits
+    );
+}
+
+#[test]
+fn ml_dsa_includes_msis_and_synth_checked() {
+    use proofoven_estimators::lwe::{
+        estimate_ml_dsa_44, estimate_ml_dsa_65, estimate_ml_dsa_87,
+        synthesize_mlwe_params_checked,
+    };
+
+    let d44 = estimate_ml_dsa_44(120.0, SecurityMetric::BrFixed, false);
+    let d65 = estimate_ml_dsa_65(170.0, SecurityMetric::BrFixed, false);
+    let d87 = estimate_ml_dsa_87(240.0, SecurityMetric::BrFixed, false);
+
+    for est in [&d44, &d65, &d87] {
+        assert!(
+            est.attacks.iter().any(|a| a.attack == "MSIS Unforgeability"),
+            "Expected MSIS Unforgeability attack in {}",
+            est.scheme
+        );
+        for atk in &est.attacks {
+            assert!(
+                atk.quantum_bits <= atk.classical_bits,
+                "{} / {}: Q={} > C={}",
+                est.scheme,
+                atk.attack,
+                atk.quantum_bits,
+                atk.classical_bits
+            );
+        }
+        let msis = est.attacks.iter().find(|a| a.attack == "MSIS Unforgeability").unwrap();
+        println!(
+            "DIAG {}: C={:.2} Q={:.2} bottleneck={} | MSIS C={:.2} Q={:.2} beta={:?}",
+            est.scheme,
+            est.classical_bits,
+            est.quantum_bits,
+            est.bottleneck,
+            msis.classical_bits,
+            msis.quantum_bits,
+            msis.block_size_beta
+        );
+    }
+    assert!(d44.classical_bits < d65.classical_bits && d65.classical_bits < d87.classical_bits);
+    assert!(d44.quantum_bits < d65.quantum_bits && d65.quantum_bits < d87.quantum_bits);
+
+    // Reference bounds alignment
+    assert!((d44.classical_bits - 123.0).abs() <= 4.0);
+    assert!((d65.classical_bits - 183.0).abs() <= 5.0);
+    assert!((d87.classical_bits - 252.0).abs() <= 6.0);
+
+    // Checked synthesis validation & unreachable target
+    assert!(synthesize_mlwe_params_checked(0.0, false).is_err());
+    assert!(synthesize_mlwe_params_checked(-128.0, false).is_err());
+    assert!(synthesize_mlwe_params_checked(f64::NAN, false).is_err());
+    let rec_1024 = synthesize_mlwe_params_checked(1024.0, false).expect("k<=32 reaches 1024b");
+    assert!(rec_1024.achieved_classical_bits >= 1024.0);
+    assert!(synthesize_mlwe_params_checked(4096.0, false).is_err());
+}
+
+#[test]
+fn lpn_bkw_no_double_count_and_quantum_le_classical() {
+    use proofoven_estimators::lpn::bkw_attack;
+
+    let p128 = lpn_128();
+    let p192 = lpn_192();
+    let b128 = bkw_attack(&p128, SecurityMetric::BrFixed);
+    let b192 = bkw_attack(&p192, SecurityMetric::BrFixed);
+    assert!(
+        b128.classical_bits < 140.0,
+        "Expected LPN-128 BKW < 140 b (no double counting), got {:.2}",
+        b128.classical_bits
+    );
+    assert!(b192.classical_bits > b128.classical_bits);
+
+    for p in [&p128, &p192] {
+        let est = estimate_lpn(p, 128.0, SecurityMetric::BrFixed, false);
+        for atk in &est.attacks {
+            assert!(
+                atk.quantum_bits <= atk.classical_bits,
+                "{} / {}: Q={} > C={}",
+                p.name,
+                atk.attack,
+                atk.quantum_bits,
+                atk.classical_bits
+            );
+        }
+        println!(
+            "DIAG {}: C={:.2} Q={:.2} bottleneck={} | BKW C={:.2} Q={:.2}",
+            p.name,
+            est.classical_bits,
+            est.quantum_bits,
+            est.bottleneck,
+            bkw_attack(p, SecurityMetric::BrFixed).classical_bits,
+            bkw_attack(p, SecurityMetric::BrFixed).quantum_bits
+        );
+    }
+}
+
+#[test]
+fn sd_validation_complement_q_le_c_and_bjmm_beats_stern() {
+    use proofoven_estimators::sd::{
+        SdParams, bike_l1, bjmm_attack, hqc_128, lee_brickell_attack, stern_attack,
+    };
+
+    // Invalid parameter rejection
+    for bad in [
+        SdParams { n: 100, k: 50, w: 0, name: "w0".to_string() },
+        SdParams { n: 100, k: 100, w: 10, name: "k_eq_n".to_string() },
+        SdParams { n: 100, k: 110, w: 10, name: "k_gt_n".to_string() },
+        SdParams { n: 100, k: 50, w: 101, name: "w_gt_n".to_string() },
+    ] {
+        let est = estimate_sd(&bad, 128.0, SecurityMetric::BrFixed, false);
+        assert_eq!(est.classical_bits, 0.0);
+        assert!(!est.meets_target);
+        assert!(est.bottleneck.contains("Invalid parameters"));
+    }
+
+    // w == n is trivial complement (0 b)
+    let trivial = estimate_sd(
+        &SdParams { n: 128, k: 64, w: 128, name: "trivial".to_string() },
+        128.0,
+        SecurityMetric::BrFixed,
+        false,
+    );
+    assert_eq!(trivial.classical_bits, 0.0);
+    assert!(!trivial.meets_target);
+
+    // Complement symmetry: w = n - 1 matches w = 1
+    let w_one = estimate_sd(
+        &SdParams { n: 256, k: 128, w: 1, name: "w1".to_string() },
+        128.0,
+        SecurityMetric::BrFixed,
+        false,
+    );
+    let w_comp = estimate_sd(
+        &SdParams { n: 256, k: 128, w: 255, name: "w255".to_string() },
+        128.0,
+        SecurityMetric::BrFixed,
+        false,
+    );
+    assert!((w_comp.classical_bits - w_one.classical_bits).abs() < 1e-9);
+    assert!((w_comp.quantum_bits - w_one.quantum_bits).abs() < 1e-9);
+
+    // Lee-Brickell Q <= C regression (R5-EST-04)
+    for params in [
+        SdParams { n: 1024, k: 512, w: 1, name: "lb-1024".to_string() },
+        SdParams { n: 256, k: 128, w: 1, name: "lb-256".to_string() },
+    ] {
+        for metric in [SecurityMetric::BrFixed, SecurityMetric::MwWorkfactor] {
+            let lb = lee_brickell_attack(&params, metric);
+            assert!(
+                lb.quantum_bits <= lb.classical_bits,
+                "{} ({metric}): Q={} > C={}",
+                params.name,
+                lb.quantum_bits,
+                lb.classical_bits
+            );
+        }
+    }
+
+    // BJMM <= Stern on Classic McEliece 348864, BIKE-L1, and HQC-128
+    for params in [mceliece_348864(), bike_l1(), hqc_128()] {
+        let stern = stern_attack(&params, SecurityMetric::BrFixed);
+        let bjmm = bjmm_attack(&params, SecurityMetric::BrFixed);
+        assert!(
+            bjmm.classical_bits <= stern.classical_bits,
+            "{}: expected BJMM ({:.2}) <= Stern ({:.2})",
+            params.name,
+            bjmm.classical_bits,
+            stern.classical_bits
+        );
+        let est = estimate_sd(&params, 128.0, SecurityMetric::BrFixed, false);
+        for atk in &est.attacks {
+            assert!(
+                atk.quantum_bits <= atk.classical_bits,
+                "{} / {}: Q={} > C={}",
+                params.name,
+                atk.attack,
+                atk.quantum_bits,
+                atk.classical_bits
+            );
+        }
+        println!(
+            "DIAG {}: Stern C={:.2} Q={:.2} | BJMM C={:.2} Q={:.2}",
+            params.name,
+            stern.classical_bits,
+            stern.quantum_bits,
+            bjmm.classical_bits,
+            bjmm.quantum_bits
+        );
+    }
+}
+
+#[test]
+fn mq_validation_and_underdetermined_free_vars() {
+    use proofoven_estimators::mq::MqParams;
+
+    for bad in [
+        MqParams { n: 0, m: 64, q: 2, name: "n0".to_string() },
+        MqParams { n: 64, m: 0, q: 2, name: "m0".to_string() },
+        MqParams { n: 64, m: 64, q: 1, name: "q1".to_string() },
+        MqParams { n: 64, m: 64, q: 0, name: "q0".to_string() },
+    ] {
+        let est = estimate_mq(&bad, 128.0, SecurityMetric::BrFixed, false);
+        assert_eq!(est.classical_bits, 0.0);
+        assert!(!est.meets_target);
+        assert!(est.bottleneck.contains("Invalid parameters"));
+    }
+
+    let square = estimate_mq(
+        &MqParams { n: 64, m: 64, q: 2, name: "mq-64-64".to_string() },
+        128.0,
+        SecurityMetric::BrFixed,
+        false,
+    );
+    let underdet = estimate_mq(
+        &MqParams { n: 128, m: 64, q: 2, name: "mq-128-64".to_string() },
+        128.0,
+        SecurityMetric::BrFixed,
+        false,
+    );
+    assert!(
+        underdet.classical_bits <= square.classical_bits + 1e-9,
+        "Expected underdetermined mq(128,64,2) ({:.2}) <= mq(64,64,2) ({:.2})",
+        underdet.classical_bits,
+        square.classical_bits
+    );
+    assert!(
+        underdet.attacks.iter().all(|a| a.notes.contains("fixed 64 free vars") && a.quantum_bits <= a.classical_bits),
+        "Expected free-var note and Q <= C on all MQ attacks"
+    );
+}
+
+#[test]
+fn security_curve_respects_metric() {
+    use proofoven_estimators::security_curve_for_family_with_metric;
+
+    let br = security_curve_for_family_with_metric("ml-kem", SecurityMetric::BrFixed, false);
+    let mw = security_curve_for_family_with_metric("ml-kem", SecurityMetric::MwWorkfactor, false);
+    assert_eq!(br.len(), mw.len());
+    for ((x1, y1), (x2, y2)) in br.iter().zip(mw.iter()) {
+        assert!((x1 - x2).abs() < 1e-9);
+        assert!(
+            ((y2 - y1) - 16.4).abs() < 1e-6,
+            "Expected +16.4 b delta at n={x1}, got {:.6} ({y1} -> {y2})",
+            y2 - y1
+        );
+    }
+}

@@ -195,15 +195,15 @@ pub fn estimate_by_name(
             Some(lwe::estimate_lwe(&lwe::ml_kem_1024(), target_bits, metric, quantum))
         }
 
-        // FIPS 204 — ML-DSA (Dilithium)
+        // FIPS 204 — ML-DSA (Dilithium): min(MLWE, MSIS)
         "ml-dsa-44" | "dilithium-2" | "dilithium2" => {
-            Some(lwe::estimate_lwe(&lwe::ml_dsa_44(), target_bits, metric, quantum))
+            Some(lwe::estimate_ml_dsa_44(target_bits, metric, quantum))
         }
         "ml-dsa-65" | "dilithium-3" | "dilithium3" => {
-            Some(lwe::estimate_lwe(&lwe::ml_dsa_65(), target_bits, metric, quantum))
+            Some(lwe::estimate_ml_dsa_65(target_bits, metric, quantum))
         }
         "ml-dsa-87" | "dilithium-5" | "dilithium5" => {
-            Some(lwe::estimate_lwe(&lwe::ml_dsa_87(), target_bits, metric, quantum))
+            Some(lwe::estimate_ml_dsa_87(target_bits, metric, quantum))
         }
 
         // FIPS 205 — SLH-DSA (SPHINCS+)
@@ -255,9 +255,13 @@ pub fn estimate_custom_lwe(
     lwe::estimate_lwe(params, target_bits, metric, false)
 }
 
-/// Generate a `(parameter, bit_security)` curve for a cryptographic family,
+/// Generate a `(parameter, bit_security)` curve for a cryptographic family under `metric`,
 /// suitable for plotting with [`braille::render_braille_curve`].
-pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)> {
+pub fn security_curve_for_family_with_metric(
+    family: &str,
+    metric: SecurityMetric,
+    quantum: bool,
+) -> Vec<(f64, f64)> {
     let norm = normalize_name(family);
     match norm.as_str() {
         "lwe" | "mlwe" | "rlwe" | "ml-kem" | "kyber" | "lattice" => {
@@ -272,7 +276,7 @@ pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)>
                         secret_sigma: 1.0,
                         name: format!("MLWE-{n}"),
                     };
-                    let est = lwe::estimate_lwe(&params, 128.0, SecurityMetric::BrFixed, quantum);
+                    let est = lwe::estimate_lwe(&params, 128.0, metric, quantum);
                     let bits = if quantum {
                         est.quantum_bits
                     } else {
@@ -294,7 +298,7 @@ pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)>
                         secret_sigma: 2.0_f64.sqrt(),
                         name: format!("ML-DSA-dim-{n}"),
                     };
-                    let est = lwe::estimate_lwe(&params, 128.0, SecurityMetric::BrFixed, quantum);
+                    let est = lwe::estimate_lwe(&params, 128.0, metric, quantum);
                     let bits = if quantum {
                         est.quantum_bits
                     } else {
@@ -306,9 +310,9 @@ pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)>
         }
         "slh-dsa" | "sphincs" | "hash" => {
             let presets = [
-                (128.0, lwe::slh_dsa_128(128.0, SecurityMetric::BrFixed, quantum)),
-                (192.0, lwe::slh_dsa_192(192.0, SecurityMetric::BrFixed, quantum)),
-                (256.0, lwe::slh_dsa_256(256.0, SecurityMetric::BrFixed, quantum)),
+                (128.0, lwe::slh_dsa_128(128.0, metric, quantum)),
+                (192.0, lwe::slh_dsa_192(192.0, metric, quantum)),
+                (256.0, lwe::slh_dsa_256(256.0, metric, quantum)),
             ];
             presets
                 .into_iter()
@@ -334,7 +338,7 @@ pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)>
                         w,
                         name: format!("SD-{n}-{k}-{w}"),
                     };
-                    let est = sd::estimate_sd(&params, 128.0, SecurityMetric::BrFixed, quantum);
+                    let est = sd::estimate_sd(&params, 128.0, metric, quantum);
                     let bits = if quantum {
                         est.quantum_bits
                     } else {
@@ -354,7 +358,7 @@ pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)>
                         q: 2,
                         name: format!("MQ-{n}"),
                     };
-                    let est = mq::estimate_mq(&params, 128.0, SecurityMetric::BrFixed, quantum);
+                    let est = mq::estimate_mq(&params, 128.0, metric, quantum);
                     let bits = if quantum {
                         est.quantum_bits
                     } else {
@@ -374,7 +378,7 @@ pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)>
                         n_samples: 1usize << 30,
                         name: format!("LPN-{k}"),
                     };
-                    let est = lpn::estimate_lpn(&params, 128.0, SecurityMetric::BrFixed, quantum);
+                    let est = lpn::estimate_lpn(&params, 128.0, metric, quantum);
                     let bits = if quantum {
                         est.quantum_bits
                     } else {
@@ -386,4 +390,10 @@ pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)>
         }
         _ => Vec::new(),
     }
+}
+
+/// Generate a `(parameter, bit_security)` curve for a cryptographic family using `BrFixed`,
+/// suitable for plotting with [`braille::render_braille_curve`].
+pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)> {
+    security_curve_for_family_with_metric(family, SecurityMetric::BrFixed, quantum)
 }

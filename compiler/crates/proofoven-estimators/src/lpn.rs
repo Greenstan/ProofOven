@@ -49,12 +49,12 @@ pub fn bkw_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstimate 
             0.0
         };
 
-        // BKW stores a table of ~2^b entries, so log2(table work) is b bits
-        // (not log2(a*b)).
-        let table_ops = b as f64;
-        let c = samples_needed + table_ops + sample_penalty + extra;
+        // Each of the `a` BKW stages processes ~samples_needed vectors with table size <= 2^b;
+        // add log2(a) block-stage overhead rather than double-counting `b`.
+        let block_overhead = (a as f64).log2();
+        let c = block_overhead + samples_needed + sample_penalty + extra;
         // Quantum BKW: Grover speedup on hypothesis testing / matching.
-        let q = (b as f64).max(0.5 * log2_inv_eps2) + table_ops + sample_penalty + extra;
+        let q = (block_overhead + (b as f64).max(0.5 * log2_inv_eps2) + sample_penalty + extra).min(c);
 
         if c < best_c {
             best_c = c;
@@ -65,6 +65,8 @@ pub fn bkw_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstimate 
             best_q = q;
         }
     }
+
+    best_q = best_q.min(best_c);
 
     AttackEstimate {
         attack: "BKW".to_string(),
@@ -87,7 +89,7 @@ pub fn pooled_gauss_attack(params: &LpnParams, metric: SecurityMetric) -> Attack
 
     let classical_bits = log2_iter + gauss_overhead;
     // Grover over sample subsets gives square-root speedup on iterations.
-    let quantum_bits = 0.5 * log2_iter + gauss_overhead;
+    let quantum_bits = (0.5 * log2_iter + gauss_overhead).min(classical_bits);
 
     AttackEstimate {
         attack: "Pooled Gauss".to_string(),
@@ -151,6 +153,8 @@ pub fn isd_lpn_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstim
             notes: "noise too high for SD window; bounded by Pooled Gauss".to_string(),
         };
     }
+
+    best_q = best_q.min(best_c);
 
     AttackEstimate {
         attack: "ISD-LPN".to_string(),
