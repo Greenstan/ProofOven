@@ -72,8 +72,9 @@ pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -
         SecurityRegime::StatisticalIT => "Statistical-IT",
         SecurityRegime::Computational => "Computational",
     };
-    let meets_overall =
-        est.regime == SecurityRegime::PerfectIT || est.overall_provable_bits + 1e-6 >= est.target_bits;
+    let meets_overall = est.regime == SecurityRegime::PerfectIT
+        || (est.overall_provable_bits > 0.0
+            && est.overall_provable_bits + 1e-6 >= est.target_bits);
     let status_badge = target_status_text(meets_overall, &est.conditional_on, cfg);
 
     let has_unverified_component = est
@@ -203,7 +204,7 @@ fn estimate_classical_fallback(
             }],
             metric: est_metric,
             target_bits,
-            meets_target: eff + 1e-6 >= target_bits,
+            meets_target: eff > 0.0 && eff + 1e-6 >= target_bits,
         });
     }
 
@@ -244,7 +245,7 @@ fn estimate_classical_fallback(
             }],
             metric: est_metric,
             target_bits,
-            meets_target: eff + 1e-6 >= target_bits,
+            meets_target: eff > 0.0 && eff + 1e-6 >= target_bits,
         });
     }
 
@@ -275,7 +276,7 @@ fn estimate_classical_fallback(
             }],
             metric: est_metric,
             target_bits,
-            meets_target: eff + 1e-6 >= target_bits,
+            meets_target: eff > 0.0 && eff + 1e-6 >= target_bits,
         });
     }
 
@@ -658,21 +659,46 @@ pub fn cmd_estimate_family(
 
     let classical_pts = security_curve_for_family(family, false);
     let quantum_pts = security_curve_for_family(family, true);
-    let any_meets = primary_pts.iter().any(|&(_, bits)| bits + 1e-6 >= target_bits);
+    let any_meets = primary_pts
+        .iter()
+        .any(|&(_, bits)| bits > 0.0 && bits + 1e-6 >= target_bits);
     let verdict = if any_meets {
         OvenVerdict::Baked
     } else {
         OvenVerdict::BurntWeak
     };
     let (est_status, est_problem, est_badge, est_border) = estimate_outcome(verdict, &[], cfg);
+    let exit_code = if any_meets {
+        0
+    } else {
+        OvenVerdict::BurntWeak.exit_code(false)
+    };
+
+    if cfg.is_sarif() {
+        let mut diags = Vec::new();
+        if !any_meets {
+            diags.push(DiagnosticEnvelope::error(
+                "E_COMPLEX_BELOW_TARGET",
+                OvenVerdict::BurntWeak,
+                Span::default(),
+                format!(
+                    "family `{family}` has no parameter set meeting target {:.1} b ({})",
+                    target_bits,
+                    if quantum { "quantum" } else { "classical" }
+                ),
+            ));
+        }
+        cfg.print_json(&build_sarif("estimate", family, "", &diags));
+        return exit_code;
+    }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
-            "ok": true,
+            "ok": exit_code == 0,
             "status": est_status,
             // Deprecated: problem verdict only (`null` when target met); use `status`.
             "verdict": est_problem,
-            "exit_code": 0,
+            "exit_code": exit_code,
             "family": family,
             "target_bits": target_bits,
             "metric": metric_label(metric),
@@ -684,7 +710,7 @@ pub fn cmd_estimate_family(
             "exported_svg": plot_opts.export_svg.map(|p| p.display().to_string()),
             "exported_pgfplots": plot_opts.export_pgfplots.map(|p| p.display().to_string()),
         }));
-        return 0;
+        return exit_code;
     }
 
     let min_bits = primary_pts
@@ -719,7 +745,7 @@ pub fn cmd_estimate_family(
     for (idx, &(x, c_bits)) in classical_pts.iter().enumerate() {
         let q_bits = quantum_pts.get(idx).map(|(_, q)| *q).unwrap_or(c_bits);
         let eff = if quantum { q_bits } else { c_bits };
-        let ok = eff + 1e-6 >= target_bits;
+        let ok = eff > 0.0 && eff + 1e-6 >= target_bits;
         tbl.add_row(vec![
             Cell::new(format!("{x:.0}")),
             Cell::new(format!("{c_bits:.1} b")),
@@ -755,7 +781,7 @@ pub fn cmd_estimate_family(
             Some(est_border),
         )
     );
-    0
+    exit_code
 }
 
 pub fn cmd_estimate_scheme(
@@ -768,7 +794,7 @@ pub fn cmd_estimate_scheme(
     cfg: &RenderConfig,
 ) -> i32 {
     let est_metric = to_est_metric(metric);
-    let est = match estimate_by_name(scheme, target_bits, est_metric, quantum)
+    let mut est = match estimate_by_name(scheme, target_bits, est_metric, quantum)
         .or_else(|| estimate_classical_fallback(scheme, target_bits, metric, quantum))
     {
         Some(e) => e,
@@ -783,6 +809,14 @@ pub fn cmd_estimate_scheme(
             return 1;
         }
     };
+    let eff_bits = if quantum {
+        est.quantum_bits
+    } else {
+        est.classical_bits
+    };
+    if eff_bits <= 0.0 || eff_bits + 1e-6 < target_bits {
+        est.meets_target = false;
+    }
 
     let param_rec = if synthesize_params {
         Some(synthesize_mlwe_params(target_bits, quantum))
@@ -820,9 +854,26 @@ pub fn cmd_estimate_scheme(
         OvenVerdict::BurntWeak.exit_code(false)
     };
 
+    if cfg.is_sarif() {
+        let mut diags = Vec::new();
+        if !est.meets_target {
+            diags.push(DiagnosticEnvelope::error(
+                "E_COMPLEX_BELOW_TARGET",
+                OvenVerdict::BurntWeak,
+                Span::default(),
+                format!(
+                    "{}: effective {:.1} b < target {:.1} b (bottleneck: {})",
+                    est.scheme, eff_bits, est.target_bits, est.bottleneck
+                ),
+            ));
+        }
+        cfg.print_json(&build_sarif("estimate", &est.scheme, "", &diags));
+        return exit_code;
+    }
+
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
-            "ok": est.meets_target,
+            "ok": exit_code == 0,
             "status": est_status,
             // Deprecated: problem verdict only (`null` when target met); use `status`.
             "verdict": est_problem,
@@ -1002,9 +1053,10 @@ pub fn cmd_estimate(
         (None, Vec::new())
     };
 
-    let any_weak = estimates
-        .iter()
-        .any(|e| e.regime != SecurityRegime::PerfectIT && e.overall_provable_bits + 1e-6 < e.target_bits);
+    let any_weak = estimates.iter().any(|e| {
+        e.regime != SecurityRegime::PerfectIT
+            && (e.overall_provable_bits <= 0.0 || e.overall_provable_bits + 1e-6 < e.target_bits)
+    });
     let conditional_on: Vec<String> = {
         let mut out: Vec<String> = Vec::new();
         for e in &estimates {
@@ -1028,6 +1080,21 @@ pub fn cmd_estimate(
             OvenVerdict::Raw => 7,
         }
     };
+    let stage1_error_verdict = loaded
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.severity == proofoven_ir::Severity::Error
+                && matches!(
+                    d.verdict_impact,
+                    OvenVerdict::Raw
+                        | OvenVerdict::Underbaked
+                        | OvenVerdict::BurntWeak
+                        | OvenVerdict::Burnt
+                )
+        })
+        .map(|d| d.verdict_impact)
+        .max_by_key(|v| verdict_rank(*v));
     let estimator_error_verdict = all_diags
         .iter()
         .filter(|d| {
@@ -1042,29 +1109,44 @@ pub fn cmd_estimate(
                 )
         })
         .map(|d| d.verdict_impact)
+        .chain(stage1_error_verdict)
         .max_by_key(|v| verdict_rank(*v));
-    let verdict = if let Some(v) = estimator_error_verdict {
-        v
-    } else if any_weak {
-        OvenVerdict::BurntWeak
-    } else {
-        OvenVerdict::Baked
+    let verdict = match (estimator_error_verdict, any_weak) {
+        (Some(v), true) => {
+            if verdict_rank(OvenVerdict::BurntWeak) > verdict_rank(v) {
+                OvenVerdict::BurntWeak
+            } else {
+                v
+            }
+        }
+        (Some(v), false) => v,
+        (None, true) => OvenVerdict::BurntWeak,
+        (None, false) => OvenVerdict::Baked,
     };
     let (est_status, est_problem, est_badge, est_border) =
         estimate_outcome(verdict, &conditional_on, cfg);
-    let exit_code = if let Some(v) = estimator_error_verdict {
-        v.exit_code(false).max(1)
-    } else if any_weak {
-        OvenVerdict::BurntWeak.exit_code(false)
+    let exit_code = if matches!(
+        verdict,
+        OvenVerdict::Raw
+            | OvenVerdict::Underbaked
+            | OvenVerdict::BurntWeak
+            | OvenVerdict::Burnt
+    ) {
+        verdict.exit_code(false).max(1)
     } else {
         0
     };
 
     if cfg.is_sarif() {
-        let mut diags = Vec::new();
+        let mut diags: Vec<DiagnosticEnvelope> = all_diags
+            .iter()
+            .filter(|d| d.severity != proofoven_ir::Severity::Note)
+            .cloned()
+            .collect();
         for est in &estimates {
             if est.regime != SecurityRegime::PerfectIT
-                && est.overall_provable_bits + 1e-6 < est.target_bits
+                && (est.overall_provable_bits <= 0.0
+                    || est.overall_provable_bits + 1e-6 < est.target_bits)
             {
                 let mut d = DiagnosticEnvelope::error(
                     "E_COMPLEX_BELOW_TARGET",
@@ -1084,14 +1166,27 @@ pub fn cmd_estimate(
                 }
                 diags.push(d);
             }
+            if !est.conditional_on.is_empty() {
+                diags.push(DiagnosticEnvelope::warning(
+                    "W_ESTIMATE_CONDITIONAL",
+                    Span::default(),
+                    format!(
+                        "{}: bit-security estimate ({:.1} b) is conditional/unverified on {}",
+                        est.target_name,
+                        est.overall_provable_bits,
+                        est.conditional_on.join(", ")
+                    ),
+                ));
+            }
         }
+        let diags = dedup_diagnostics(diags);
         cfg.print_json(&build_sarif("estimate", &loaded.path, &loaded.source, &diags));
         return exit_code;
     }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
-            "ok": !any_weak,
+            "ok": exit_code == 0,
             "status": est_status,
             // Deprecated: problem verdict only (`null` when target met); use `status`.
             "verdict": est_problem,

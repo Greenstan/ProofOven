@@ -2914,11 +2914,11 @@ fn analyze_cipher_functions_via_eval(
         let msg = format!(
             "[{target}] attack probe inconclusive: {reason}. This target is neither reported as an attack nor as 'no attack found'."
         );
-        extra_diagnostics.push(
-            DiagnosticEnvelope::warning("W_ATTACK_INCONCLUSIVE", span, msg).with_repair(
-                "Fix the evaluator error or raise the probe step/time budget; do not treat this target as verified secure.",
-            ),
+        let mut diag = DiagnosticEnvelope::warning("W_ATTACK_INCONCLUSIVE", span, msg).with_repair(
+            "Fix the evaluator error or raise the probe step/time budget; do not treat this target as verified secure.",
         );
+        diag.verdict_impact = OvenVerdict::Underbaked;
+        extra_diagnostics.push(diag);
     }
 }
 

@@ -117,6 +117,15 @@ pub fn run_l1_falsifier_with_options(ir: &TypedIr, attack_opts: AttackOptions) -
     let mut all_diags: Vec<_> = witnesses.iter().map(|w| w.diagnostic.clone()).collect();
     all_diags.extend(diagnostics);
 
+    let has_inconclusive = all_diags
+        .iter()
+        .any(|d| d.code == "W_ATTACK_INCONCLUSIVE");
+    let has_claims = !ir.theorem_items.is_empty()
+        || !ir.zktx_items.is_empty()
+        || ir.proto_items.iter().any(|p| {
+            p.realizes.is_some() || p.threat.is_some() || !p.assuming.is_empty()
+        });
+
     let verdict = if witnesses
         .iter()
         .any(|w| w.diagnostic.verdict_impact == OvenVerdict::Burnt)
@@ -132,23 +141,24 @@ pub fn run_l1_falsifier_with_options(ir: &TypedIr, attack_opts: AttackOptions) -
         .any(|d| d.verdict_impact == OvenVerdict::BurntWeak)
     {
         OvenVerdict::BurntWeak
-    } else if all_diags
-        .iter()
-        .any(|d| d.verdict_impact == OvenVerdict::Underbaked)
+    } else if has_inconclusive
+        || all_diags
+            .iter()
+            .any(|d| d.verdict_impact == OvenVerdict::Underbaked)
     {
         OvenVerdict::Underbaked
     } else if ir.theorem_items.iter().any(|t| t.admit_count > 0) {
         OvenVerdict::ParBaked
+    } else if !has_claims {
+        OvenVerdict::NoClaims
     } else {
-        OvenVerdict::Baked
+        // Bounded L1 falsification cannot prove security; never award `OvenVerdict::Baked`.
+        OvenVerdict::Underbaked
     };
 
     let cipher_count = ir.bitword_items.len() + ir.alglatq_items.len();
     let has_verified = witnesses.iter().any(|w| w.reexecuted_verified);
     let has_suspected = witnesses.iter().any(|w| !w.reexecuted_verified);
-    let has_inconclusive = all_diags
-        .iter()
-        .any(|d| d.code == "W_ATTACK_INCONCLUSIVE");
     let horizon = EpistemicHorizonReceipt::for_l1_with_status(
         has_verified,
         has_suspected,
