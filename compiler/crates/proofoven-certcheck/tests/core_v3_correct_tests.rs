@@ -679,3 +679,57 @@ fn derived_body_mismatch_and_dropped_rule_are_rejected() {
     let cert = cert_for(bad_enc, CorrectProof::Derived { rules });
     assert!(!check_correct_cert_v3(&cert).accepted);
 }
+
+#[test]
+fn rt3_2_3_exhaustive_list_len_cap_matches_lean_and_rejects_10000() {
+    use proofoven_certcheck::core_v3_correct::MAX_EXHAUSTIVE_LIST_LEN;
+
+    // Boundary: ListOf(Nat(1), MAX_EXHAUSTIVE_LIST_LEN) accepts cleanly in Rust & Lean.
+    let at_cap = scheme(
+        CCKind::Codec,
+        CDomain::Nat(1),
+        CDomain::ListOf(Box::new(CDomain::Nat(1)), Some(MAX_EXHAUSTIVE_LIST_LEN)),
+        var("m"),
+        var("c"),
+    );
+    let mut cert_at_cap = cert_for(at_cap, CorrectProof::Exhaustive);
+    cert_at_cap.scheme_kind = "Codec".into();
+    cert_at_cap.seal_core_blake3();
+    assert!(
+        check_correct_cert_v3(&cert_at_cap).accepted,
+        "RT3-2-3: ListOf(Nat(1), {MAX_EXHAUSTIVE_LIST_LEN}) must accept"
+    );
+
+    // Just over cap: ListOf(Nat(1), MAX_EXHAUSTIVE_LIST_LEN + 1) rejects identically in Rust & Lean.
+    let over_cap = scheme(
+        CCKind::Codec,
+        CDomain::Nat(1),
+        CDomain::ListOf(Box::new(CDomain::Nat(1)), Some(MAX_EXHAUSTIVE_LIST_LEN + 1)),
+        var("m"),
+        var("c"),
+    );
+    let mut cert_over = cert_for(over_cap, CorrectProof::Exhaustive);
+    cert_over.scheme_kind = "Codec".into();
+    cert_over.seal_core_blake3();
+    assert!(
+        !check_correct_cert_v3(&cert_over).accepted,
+        "RT3-2-3: ListOf(Nat(1), {}) must reject",
+        MAX_EXHAUSTIVE_LIST_LEN + 1
+    );
+
+    // Exact RT3-2-3 reproducer: ListOf(Nat(1), 10000) MUST reject (no Rust/Lean divergence!).
+    let rt3_2_3 = scheme(
+        CCKind::Codec,
+        CDomain::Nat(1),
+        CDomain::ListOf(Box::new(CDomain::Nat(1)), Some(10_000)),
+        var("m"),
+        var("c"),
+    );
+    let mut cert_10000 = cert_for(rt3_2_3, CorrectProof::Exhaustive);
+    cert_10000.scheme_kind = "Codec".into();
+    cert_10000.seal_core_blake3();
+    assert!(
+        !check_correct_cert_v3(&cert_10000).accepted,
+        "RT3-2-3: ListOf(Nat(1), 10000) MUST reject to match Lean 4 kernel without stack overflow"
+    );
+}

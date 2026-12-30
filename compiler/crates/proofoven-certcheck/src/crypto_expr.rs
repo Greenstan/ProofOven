@@ -621,6 +621,52 @@ fn match_pat_rec<'a>(
     }
 }
 
+/// Extract the canonical key-pair provenance tag `<id>` from a variable name with exact
+/// role prefix `<role>$kp$<id>` where `<id>` is non-empty ASCII alphanumeric/underscore
+/// (matching Lean `CryptoExpr.extractCanonicalKeyPairId` 1-to-1, closing `RT3-2-1`).
+pub fn extract_canonical_key_pair_id<'a>(role: &str, name: &'a str) -> Option<&'a str> {
+    let rest = name.strip_prefix(role)?.strip_prefix("$kp$")?;
+    if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` iff `expr` contains ZERO free variables (`Opus R2-5`, matching
+/// Lean `CryptoExpr.isClosedExpr []` 1-to-1).
+pub fn is_closed_expr(expr: &CryptoExpr) -> bool {
+    fn rec<'a>(expr: &'a CryptoExpr, bound: &mut BTreeSet<&'a str>) -> bool {
+        match expr {
+            CryptoExpr::Var(x) => bound.contains(x.as_str()),
+            CryptoExpr::Const(_) => true,
+            CryptoExpr::UnOp(_, e) => rec(e, bound),
+            CryptoExpr::BinOp(_, l, r) => rec(l, bound) && rec(r, bound),
+            CryptoExpr::LetBind(x, r, b) => {
+                if !rec(r, bound) {
+                    return false;
+                }
+                let inserted = bound.insert(x.as_str());
+                let ok = rec(b, bound);
+                if inserted {
+                    bound.remove(x.as_str());
+                }
+                ok
+            }
+            CryptoExpr::Sample(x, _, b) => {
+                let inserted = bound.insert(x.as_str());
+                let ok = rec(b, bound);
+                if inserted {
+                    bound.remove(x.as_str());
+                }
+                ok
+            }
+            CryptoExpr::App(_, args) => args.iter().all(|a| rec(a, bound)),
+        }
+    }
+    rec(expr, &mut BTreeSet::new())
+}
+
 /// Check whether `expr` contains any `.Sample` node (pure/deterministic expressions return `false`).
 pub fn has_sample(expr: &CryptoExpr) -> bool {
     match expr {
@@ -671,7 +717,7 @@ fn check_binder_freshness(
     let is_indep_reject_param = |m: &str| -> bool {
         match resolve(m) {
             CryptoExpr::App(f, args) if f == "indep_reject_param" && args.len() == 1 => {
-                !has_sample(&args[0])
+                !has_sample(&args[0]) && is_closed_expr(&args[0])
             }
             _ => false,
         }
@@ -691,9 +737,13 @@ fn check_binder_freshness(
     let key_pair_meta = |pk_meta: &str, sk_meta: &str| -> bool {
         match (resolve(pk_meta), resolve(sk_meta)) {
             (CryptoExpr::Var(pk_name), CryptoExpr::Var(sk_name)) => {
-                let pk_kp = pk_name.rsplit_once("$kp$").map(|(_, id)| id);
-                let sk_kp = sk_name.rsplit_once("$kp$").map(|(_, id)| id);
-                matches!((pk_kp, sk_kp), (Some(a), Some(b)) if !a.is_empty() && a == b)
+                match (
+                    extract_canonical_key_pair_id(pk_meta, &pk_name),
+                    extract_canonical_key_pair_id(sk_meta, &sk_name),
+                ) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => false,
+                }
             }
             _ => false,
         }
@@ -743,7 +793,7 @@ fn check_binder_freshness(
             key_pair_meta("pk", "sk") && pure_meta("pk") && pure_meta("r")
         }
         "rw_paillier_rerand_dec" | "rw_elgamal_rerand_dec" | "rw_gm_rerand_dec" => {
-            key_pair_meta("pk", "sk")
+            key_pair_meta("pk", "sk") && pure_meta("pk") && pure_meta("c") && pure_meta("r")
         }
         // Binder-bearing distributional & game rules
         "rw_otp_mask_elim"

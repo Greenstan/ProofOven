@@ -22,6 +22,97 @@ namespace ProofOven.Kernel
 def isBlankStr (s : String) : Bool :=
   isBlankUnicode s
 
+/-- Drop leading Unicode whitespace characters from a character list. -/
+def dropLeadingWs : List Char → List Char
+  | [] => []
+  | c :: cs => if isUnicodeWhitespace c then dropLeadingWs cs else c :: cs
+
+/-- Trim leading and trailing Unicode whitespace, matching Rust `str::trim()` 1-to-1. -/
+def trimUnicode (s : String) : String :=
+  String.mk (dropLeadingWs (dropLeadingWs s.data).reverse).reverse
+
+/-- Check whether `"$kp$"` occurs anywhere in a character list (`RT3-2-1`). -/
+def hasKpTagChars : List Char → Bool
+  | [] => false
+  | '$' :: 'k' :: 'p' :: '$' :: _ => true
+  | _ :: rest => hasKpTagChars rest
+
+/-- Returns `true` iff `s` contains the key-pair provenance tag `"$kp$"` (`RT3-2-1`). -/
+def containsKpTag (s : String) : Bool :=
+  hasKpTagChars s.data
+
+/-- Canonical keygen function names permitted to define `$kp$`-tagged keys (`RT3-2-1`). -/
+def isCanonicalKeygenFn (fn : String) : Bool :=
+  fn == "keygen" || fn == "kem_keygen" || fn == "pke_keygen" || fn == "tdp_keygen"
+
+/-- Validate that any `GameStmt.assign` targeting a `"$kp$"`-tagged identifier uses an exact
+    canonical role (`pk$kp$<id>` / `sk$kp$<id>` / `td$kp$<id>`) and pure keygen projection (`RT3-2-1`). -/
+def validKpAssign (var : String) (expr : CryptoExpr) : Bool :=
+  if !containsKpTag var then true
+  else
+    match expr with
+    | .unOp .projFst (.app fn _) =>
+        (CryptoExpr.extractCanonicalKeyPairId "pk" var).isSome &&
+        isCanonicalKeygenFn fn &&
+        !CryptoExpr.hasSample expr
+    | .unOp .projSnd (.app fn _) =>
+        ((CryptoExpr.extractCanonicalKeyPairId "sk" var).isSome ||
+         (CryptoExpr.extractCanonicalKeyPairId "td" var).isSome) &&
+        isCanonicalKeygenFn fn &&
+        !CryptoExpr.hasSample expr
+    | _ => false
+
+/-- Extract the canonical `<id>` if `v` is `pk$kp$<id>`, `sk$kp$<id>`, or `td$kp$<id>`. -/
+def kpIdOfVar (v : String) : Option String :=
+  match CryptoExpr.extractCanonicalKeyPairId "pk" v with
+  | some id => some id
+  | none =>
+      match CryptoExpr.extractCanonicalKeyPairId "sk" v with
+      | some id => some id
+      | none => CryptoExpr.extractCanonicalKeyPairId "td" v
+
+/-- Parse a non-empty string of pure ASCII decimal digits (`'0'..'9'`) into a `Nat`. -/
+def parseDecimalDigitsAux : List Char → Nat → Option Nat
+  | [], acc => some acc
+  | c :: cs, acc =>
+      let n := c.toNat
+      if n >= 48 && n <= 57 then
+        parseDecimalDigitsAux cs (acc * 10 + (n - 48))
+      else none
+
+def parseDecimalNat (s : String) : Option Nat :=
+  match s.data with
+  | [] => none
+  | cs => parseDecimalDigitsAux cs 0
+
+def isAsciiIdentStart (c : Char) : Bool :=
+  let n := c.toNat
+  (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95
+
+/-- Returns `true` iff `s` is a valid single identifier `[A-Za-z_][A-Za-z0-9_]*`. -/
+def isLoopBoundIdent (s : String) : Bool :=
+  match s.data with
+  | [] => false
+  | c :: cs => isAsciiIdentStart c && cs.all CryptoExpr.isAsciiAlnumOrUnderscore
+
+/-- If `boundExpr` (trimmed) is a symbolic identifier (not a numeric literal), return `some ident`
+    so `stmtReads`, `stmtAllVars`, `calleeIsClosed`, and `renameVarInStmt` track it (`RT3-2-2`). -/
+def loopBoundVar (boundExpr : String) : Option String :=
+  let t := trimUnicode boundExpr
+  if isLoopBoundIdent t then some t else none
+
+/-- Validate `GameStmt.loop` `boundExpr` ↔ `boundVal` consistency (`RT3-2-2`):
+    `boundExpr` trimmed must be non-empty, and either:
+    - a non-negative ASCII decimal literal equal to `boundVal`, OR
+    - a single valid symbolic identifier (which cannot be unrolled by `loopUnroll`). -/
+def isValidLoopBound (boundExpr : String) (boundVal : Nat) : Bool :=
+  let t := trimUnicode boundExpr
+  if t.isEmpty then false
+  else
+    match parseDecimalNat t with
+    | some n => n == boundVal
+    | none => isLoopBoundIdent t
+
 /-- Sampling domain for cryptographic random variables in `GameIr`. -/
 inductive Domain where
   | bits  (n : Nat)
@@ -398,7 +489,11 @@ mutual
     | .assign _ e          => exprFreeVars e
     | .sample _ _          => []
     | .ite c t f           => exprFreeVars c ++ stmtsReads t ++ stmtsReads f
-    | .loop _ _ iv b       => (stmtsReads b).filter (· != iv)
+    | .loop be _ iv b       =>
+        let bReads := (stmtsReads b).filter (· != iv)
+        match loopBoundVar be with
+        | some v => v :: bReads
+        | none   => bReads
     | .oracleCall _ _ args => exprFreeVarsList args
     | .advCall _ _ args rs _ => exprFreeVarsList args ++ rs
     | .setFlag _           => []
@@ -448,7 +543,10 @@ mutual
     | .assign v e           => v :: exprAllVars e
     | .sample v _           => [v]
     | .ite c t f            => exprAllVars c ++ stmtsAllVars t ++ stmtsAllVars f
-    | .loop _ _ iv b        => iv :: stmtsAllVars b
+    | .loop be _ iv b        =>
+        match loopBoundVar be with
+        | some v => v :: iv :: stmtsAllVars b
+        | none   => iv :: stmtsAllVars b
     | .oracleCall dst _ args => dst :: exprAllVarsList args
     | .advCall dst _ args rs ws => dst :: exprAllVarsList args ++ rs ++ ws
     | .setFlag f            => [f]
@@ -475,13 +573,15 @@ end
 -- Structural well-formedness of `GameStmt` / `GameIr` matching Rust `validate_game_limits`.
 mutual
   def stmtIsValid : GameStmt → Bool
-    | .assign v _              => !isBlankStr v
-    | .sample v dom            => !isBlankStr v && dom.isValid
+    | .assign v e              => !isBlankStr v && validKpAssign v e
+    | .sample v dom            => !isBlankStr v && !containsKpTag v && dom.isValid
     | .ite _ t f               => stmtsAreValid t && stmtsAreValid f
-    | .loop _ _ iv b           => !isBlankStr iv && stmtsAreValid b
-    | .oracleCall dst oName _  => !isBlankStr dst && !isBlankStr oName
-    | .advCall dst advId _ _ _ => !isBlankStr dst && !isBlankStr advId
-    | .setFlag f               => !isBlankStr f
+    | .loop be bv iv b         =>
+        !isBlankStr iv && !containsKpTag iv && isValidLoopBound be bv && stmtsAreValid b
+    | .oracleCall dst oName _  => !isBlankStr dst && !containsKpTag dst && !isBlankStr oName
+    | .advCall dst advId _ _ ws =>
+        !isBlankStr dst && !containsKpTag dst && !isBlankStr advId && !ws.any containsKpTag
+    | .setFlag f               => !isBlankStr f && !containsKpTag f
     | .ret _                   => true
 
   def stmtsAreValid : List GameStmt → Bool
@@ -489,20 +589,50 @@ mutual
     | s :: ss => stmtIsValid s && stmtsAreValid ss
 end
 
+-- Collect `(kpId, keygenApp)` pairs from canonical `$kp$` assignments so every `$kp$<id>`
+-- key pair within a game must project from the exact same pure keygen call (`RT3-2-1`).
+mutual
+  def collectKpKeygensStmt : GameStmt → List (String × CryptoExpr)
+    | .assign v (.unOp .projFst appExpr) =>
+        match kpIdOfVar v with
+        | some id => [(id, appExpr)]
+        | none => []
+    | .assign v (.unOp .projSnd appExpr) =>
+        match kpIdOfVar v with
+        | some id => [(id, appExpr)]
+        | none => []
+    | .ite _ t f => collectKpKeygensStmts t ++ collectKpKeygensStmts f
+    | .loop _ _ _ b => collectKpKeygensStmts b
+    | _ => []
+
+  def collectKpKeygensStmts : List GameStmt → List (String × CryptoExpr)
+    | [] => []
+    | s :: ss => collectKpKeygensStmt s ++ collectKpKeygensStmts ss
+end
+
+def kpBindingsConsistent : List (String × CryptoExpr) → Bool
+  | [] => true
+  | (id, e) :: rest =>
+      rest.all (fun p => if p.1 == id then p.2 == e else true) &&
+      kpBindingsConsistent rest
+
 /-- Check that a list of variable identifiers contains no duplicates. -/
 def noDupStr : List String → Bool
   | [] => true
   | x :: xs => !xs.contains x && noDupStr xs
 
 /-- Structural well-formedness of a `GameIr` (non-blank/distinct `params` and `privateState`,
-    non-blank statement identifiers, valid sampling domains; matching Rust `validate_game_limits`
-    1-to-1, closing `RT2-2-2`). -/
+    non-blank statement identifiers, valid sampling domains, canonical `$kp$` provenance, and
+    loop `boundExpr` ↔ `boundVal` consistency; matching Rust `validate_game_limits` 1-to-1,
+    closing `RT2-2-2`, `RT3-2-1`, `RT3-2-2`). -/
 def isValid (g : GameIr) : Bool :=
   !g.params.any isBlankStr &&
+  !g.params.any containsKpTag &&
   noDupStr g.params &&
   !g.privateState.any isBlankStr &&
   noDupStr g.privateState &&
-  stmtsAreValid g.stmts
+  stmtsAreValid g.stmts &&
+  kpBindingsConsistent (collectKpKeygensStmts g.stmts)
 
 /-- All variable names referenced or declared anywhere in a `GameIr`. -/
 def gameAllVars (g : GameIr) : List String :=
@@ -524,7 +654,10 @@ mutual
           (renameVarInStmts oldVar newVar t)
           (renameVarInStmts oldVar newVar f)
     | .loop be bv iv b =>
-        .loop be bv (if iv == oldVar then newVar else iv) (renameVarInStmts oldVar newVar b)
+        let be' := match loopBoundVar be with
+          | some v => if v == oldVar then newVar else be
+          | none   => be
+        .loop be' bv (if iv == oldVar then newVar else iv) (renameVarInStmts oldVar newVar b)
     | .oracleCall dst oName args =>
         .oracleCall (if dst == oldVar then newVar else dst) oName
           (args.map (renameVarInExpr oldVar newVar))
@@ -645,9 +778,14 @@ mutual
           else
             let common := boundT.filter (fun x => boundF.contains x)
             (true, bound ++ common)
-    | .loop _ _ iv b =>
-        let (okB, _) := stmtsClosedUnder (iv :: bound) b
-        (okB, bound)
+    | .loop be _ iv b =>
+        let boundOk := match loopBoundVar be with
+          | some v => bound.contains v
+          | none   => true
+        if !boundOk then (false, bound)
+        else
+          let (okB, _) := stmtsClosedUnder (iv :: bound) b
+          (okB, bound)
     | .oracleCall dst _ args =>
         if args.all (fun a => (exprFreeVars a).all (fun x => bound.contains x)) then
           (true, dst :: bound)
@@ -866,8 +1004,12 @@ mutual
           let (okF, boundF) := checkLocallyBoundStmts v bound f
           if !okT || !okF then (false, bound)
           else (true, bound || (boundT && boundF))
-    | .loop _ _ iv b =>
-        if iv == v then (true, bound)
+    | .loop be _ iv b =>
+        let readsV := match loopBoundVar be with
+          | some u => u == v
+          | none   => false
+        if !bound && readsV then (false, bound)
+        else if iv == v then (true, bound)
         else
           let (okB, _) := checkLocallyBoundStmts v bound b
           (okB, bound)
@@ -912,12 +1054,14 @@ def lookupSampleDomain (v : String) : List GameStmt → Option Domain
       | none   => if x == v then some dom else none
   | _ :: rest => lookupSampleDomain v rest
 
-/-- Infer the proven bit-width of variable `v` from a reversed statement prefix (`RT-W1-9`).
+/-- Infer the proven bit-width of variable `v` from a reversed statement prefix (`RT-W1-9`, `Opus R2-3`).
     Follows `.sample x (.bits n)` and `.assign x (.var u)` / `.assign x (.const ...)` chains
     by pure structural recursion on the reversed prefix (kernel-reducible by `by decide`),
-    and returns `none` (fail closed!) for any untracked or non-`Bits` variable. -/
+    stopping immediately at any opaque `.oracleCall` (including inside `ite`/`loop`) and
+    returning `none` (fail closed!) for any untracked or non-`Bits` variable. -/
 def inferVarBitsRev (v : String) : List GameStmt → Option Nat
   | [] => none
+  | .oracleCall _ _ _ :: _ => none
   | .sample x dom :: earlier =>
       if x == v then
         match dom with
@@ -933,7 +1077,7 @@ def inferVarBitsRev (v : String) : List GameStmt → Option Nat
         | _ => none
       else inferVarBitsRev v earlier
   | s :: earlier =>
-      if (stmtWrites s).contains v then none
+      if stmtHasOracleCall s || (stmtWrites s).contains v then none
       else inferVarBitsRev v earlier
 
 /-- Domain-preservation check for `bijectiveSample` (`R2-LEAN-05`, `RT-W1-9`):
@@ -971,7 +1115,8 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
       if isBlankStr oldVar || isBlankStr newVar || oldVar == newVar ||
          g.params.contains oldVar || (gameAllVars g).contains newVar ||
          (!isLocallyBoundInStmts oldVar g.stmts ||
-          (g.privateState.contains oldVar && stmtsHasOracleCall g.stmts)) then
+          (g.privateState.contains oldVar && stmtsHasOracleCall g.stmts) ||
+          containsKpTag oldVar || containsKpTag newVar) then
         none
       else
         some { g with
@@ -1018,10 +1163,8 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
                  tailWrites.contains var ||
                  (g.privateState.contains var && tailHasOracle) ||
                  advReadsVarInStmts var tail ||
-                 fwdFree.any (fun u => u == var || tailWrites.contains u ||
-                   (g.privateState.contains u && tailHasOracle)) ||
-                 invFree.any (fun u => u == var || tailWrites.contains u ||
-                   (g.privateState.contains u && tailHasOracle)) then
+                 fwdFree.any (fun u => u == var || tailWrites.contains u || tailHasOracle) ||
+                 invFree.any (fun u => u == var || tailWrites.contains u || tailHasOracle) then
                 none
               else
                 let comp1 := substVarInExpr paramVar invExpr fwdExpr
@@ -1059,11 +1202,12 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
         | none => none
   | .loopUnroll stmtIdx =>
       match g.stmts[stmtIdx]? with
-      | some (.loop _ boundVal idxVar body) =>
+      | some (.loop be boundVal idxVar body) =>
           let tail := g.stmts.drop (stmtIdx + 1)
           if !isBlankStr idxVar && decide (0 < boundVal) && decide (boundVal ≤ 16) &&
              !(stmtsReads tail).contains idxVar &&
-             (!(stmtsWrites body).contains idxVar &&
+             (trimUnicode be == toString boundVal &&
+              !(stmtsWrites body).contains idxVar &&
               !(g.privateState.contains idxVar &&
                 (stmtsHasOracleCall body || stmtsHasOracleCall tail)) &&
               !advReadsVarInStmts idxVar body) then

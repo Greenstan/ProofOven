@@ -1214,19 +1214,63 @@ fn rt2_2_1_private_state_oracle_aliasing_rejected_across_prhl_steps() {
         fwd_expr: xor_us.clone(),
         inv_expr: xor_us,
         fwd_inv_steps: vec![cancel_step.clone()],
-        inv_fwd_steps: vec![cancel_step],
+        inv_fwd_steps: vec![cancel_step.clone()],
     };
     assert!(
         apply_prhl_step(&g_zero_const, &bij_step, &lim).is_err(),
         "RT2-2-1: BijectiveSample MUST reject private_state parameter `s` when OracleCall occurs in tail"
     );
 
-    // Control: when `s` is NOT in `private_state`, the same BijectiveSample succeeds.
+    // Opus R2-4: Even when `s` is OMITTED from `private_state`, an opaque `OracleCall` in tail
+    // has `GameEnv -> GameEnv` semantics and can mutate `s`, so `BijectiveSample` MUST reject!
     let mut g_non_priv = g_zero_const.clone();
     g_non_priv.private_state.clear();
     assert!(
-        apply_prhl_step(&g_non_priv, &bij_step, &lim).is_ok(),
-        "RT2-2-1 control: BijectiveSample with non-private parameter `s` should succeed"
+        apply_prhl_step(&g_non_priv, &bij_step, &lim).is_err(),
+        "Opus R2-4: BijectiveSample MUST reject free parameter `s` when OracleCall occurs in tail even if `s` is omitted from private_state"
+    );
+
+    // Control: when there is NO `OracleCall` in tail, `BijectiveSample` with `u ^ s` succeeds;
+    // AND when an `OracleCall` IS in tail, a constant-only bijection `u ^ 1` succeeds.
+    let g_no_oracle = GameIr {
+        name: "G_NoOracle".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "s".into(),
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+            GameStmt::Sample {
+                var: "k".into(),
+                domain: Domain::Bits { n: 8 },
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::BinOp(CryptoBinOp::Xor, Box::new(v("k")), Box::new(v("s"))),
+            },
+        ],
+    };
+    assert!(
+        apply_prhl_step(&g_no_oracle, &bij_step, &lim).is_ok(),
+        "control: BijectiveSample without OracleCall in tail should succeed"
+    );
+    let xor_u1 = CryptoExpr::BinOp(
+        CryptoBinOp::Xor,
+        Box::new(v("u")),
+        Box::new(CryptoExpr::Const(CryptoConst::One)),
+    );
+    let const_bij_step = PrhlStep::BijectiveSample {
+        stmt_idx: 1,
+        var: "k".into(),
+        param_var: "u".into(),
+        fwd_expr: xor_u1.clone(),
+        inv_expr: xor_u1,
+        fwd_inv_steps: vec![cancel_step.clone()],
+        inv_fwd_steps: vec![cancel_step.clone()],
+    };
+    assert!(
+        apply_prhl_step(&g_non_priv, &const_bij_step, &lim).is_ok(),
+        "control: constant-only BijectiveSample `u ^ 1` with OracleCall in tail should succeed"
     );
 
     // 2. AlphaRename of a `private_state` variable when an `OracleCall` is present MUST fail.
@@ -1404,8 +1448,8 @@ fn rt2_2_3_forward_itree_reject_uniform_requires_indep_reject_param() {
         "RT2-2-3: forward rw_itree_reject_uniform MUST reject impure indep_reject_param"
     );
 
-    // 3. Valid `indep_reject_param(bound)` with pure `rs0` MUST be accepted!
-    let valid_reject = CryptoExpr::App(
+    // 3. Opus R2-5: `indep_reject_param(Var("bound"))` contains a free variable and MUST be rejected!
+    let free_var_wrapped = CryptoExpr::App(
         "reject_cond_dist".into(),
         vec![
             v("rs0"),
@@ -1413,9 +1457,26 @@ fn rt2_2_3_forward_itree_reject_uniform_requires_indep_reject_param() {
         ],
     );
     assert_eq!(
+        apply_rule_root(rw_itree, RewriteDir::Forward, &free_var_wrapped),
+        None,
+        "Opus R2-5: forward rw_itree_reject_uniform MUST reject indep_reject_param with free var"
+    );
+
+    // 4. Valid closed pure `indep_reject_param(Nat(1))` with pure `rs0` MUST be accepted!
+    let valid_reject = CryptoExpr::App(
+        "reject_cond_dist".into(),
+        vec![
+            v("rs0"),
+            CryptoExpr::App(
+                "indep_reject_param".into(),
+                vec![CryptoExpr::Const(CryptoConst::Nat(1))],
+            ),
+        ],
+    );
+    assert_eq!(
         apply_rule_root(rw_itree, RewriteDir::Forward, &valid_reject),
         Some(CryptoExpr::App("uniform_accepted".into(), vec![v("rs0")])),
-        "RT2-2-3: forward rw_itree_reject_uniform MUST accept pure indep_reject_param"
+        "Opus R2-5: forward rw_itree_reject_uniform MUST accept closed pure indep_reject_param"
     );
 
     // 4. Audit checks: `rw_aead_aad_mismatch_reject` rejects impure `m`, and
@@ -1454,5 +1515,455 @@ fn rt2_2_3_forward_itree_reject_uniform_requires_indep_reject_param() {
         apply_rule_root(rw_kem, RewriteDir::Forward, &impure_kem),
         None,
         "RT2-2-3 audit: rw_kem_implicit_reject_uniform MUST reject impure ct"
+    );
+}
+
+// ============================================================================
+// G-W1 Round 3 & Opus Round 2 Regression Tests
+// (`RT3-2-1`, `RT3-2-2`, `RT3-2-3`, `Opus R2-3`, `Opus R2-4`, `Opus R2-5`, `Opus R2-6`)
+// ============================================================================
+
+#[test]
+fn rt3_2_1_canonical_keypair_provenance_and_rerand_purity() {
+    use proofoven_certcheck::{validate_game_limits, CryptoUnOp};
+
+    let lim = CheckLimits::default();
+
+    // 1. Exact RT3-2-1 attack: arbitrary prefixes `pk_alice$kp$1` / `sk_mallory$kp$1` MUST reject!
+    let rw_kem = lookup_rule_ref("rw_kem_encaps_decaps_roundtrip").unwrap();
+    let forged_kem = CryptoExpr::App(
+        "kem_decaps".into(),
+        vec![
+            v("sk_mallory$kp$1"),
+            CryptoExpr::UnOp(
+                CryptoUnOp::ProjFst,
+                Box::new(CryptoExpr::App(
+                    "kem_encaps".into(),
+                    vec![v("pk_alice$kp$1"), CryptoExpr::Const(CryptoConst::One)],
+                )),
+            ),
+        ],
+    );
+    assert_eq!(
+        apply_rule_root(rw_kem, RewriteDir::Forward, &forged_kem),
+        None,
+        "RT3-2-1: non-canonical prefixes pk_alice$kp$1 / sk_mallory$kp$1 MUST reject"
+    );
+
+    // Canonical `pk$kp$1` / `sk$kp$1` succeeds at CryptoExpr rule level:
+    let canon_kem = CryptoExpr::App(
+        "kem_decaps".into(),
+        vec![
+            v("sk$kp$1"),
+            CryptoExpr::UnOp(
+                CryptoUnOp::ProjFst,
+                Box::new(CryptoExpr::App(
+                    "kem_encaps".into(),
+                    vec![v("pk$kp$1"), CryptoExpr::Const(CryptoConst::One)],
+                )),
+            ),
+        ],
+    );
+    assert!(apply_rule_root(rw_kem, RewriteDir::Forward, &canon_kem).is_some());
+
+    // 2. Rerand rules MUST reject impure `r` and impure `c` (and non-canonical prefixes).
+    let sampled = CryptoExpr::Sample("s".into(), "BitVec".into(), Box::new(v("s")));
+    for (rule_id, rerand_fn) in [
+        ("rw_paillier_rerand_dec", "paillier_rerand"),
+        ("rw_elgamal_rerand_dec", "elgamal_rerand"),
+        ("rw_gm_rerand_dec", "gm_rerand"),
+    ] {
+        let rule = lookup_rule_ref(rule_id).unwrap();
+        let impure_r = CryptoExpr::BinOp(
+            CryptoBinOp::Dec,
+            Box::new(v("sk$kp$1")),
+            Box::new(CryptoExpr::App(
+                rerand_fn.into(),
+                vec![v("pk$kp$1"), v("ct"), sampled.clone()],
+            )),
+        );
+        assert_eq!(
+            apply_rule_root(rule, RewriteDir::Forward, &impure_r),
+            None,
+            "RT3-2-1: {rule_id} MUST reject impure `r`"
+        );
+        let impure_c = CryptoExpr::BinOp(
+            CryptoBinOp::Dec,
+            Box::new(v("sk$kp$1")),
+            Box::new(CryptoExpr::App(
+                rerand_fn.into(),
+                vec![v("pk$kp$1"), sampled.clone(), v("rnd")],
+            )),
+        );
+        assert_eq!(
+            apply_rule_root(rule, RewriteDir::Forward, &impure_c),
+            None,
+            "RT3-2-1: {rule_id} MUST reject impure `c`"
+        );
+        let non_canon = CryptoExpr::BinOp(
+            CryptoBinOp::Dec,
+            Box::new(v("sk_mallory$kp$1")),
+            Box::new(CryptoExpr::App(
+                rerand_fn.into(),
+                vec![v("pk_alice$kp$1"), v("ct"), v("rnd")],
+            )),
+        );
+        assert_eq!(
+            apply_rule_root(rule, RewriteDir::Forward, &non_canon),
+            None,
+            "RT3-2-1: {rule_id} MUST reject non-canonical prefixes"
+        );
+    }
+
+    // 3. GameIr validation MUST reject arbitrary Assign / Sample to `$kp$`-tagged identifiers.
+    let g_forged_assign = GameIr {
+        name: "G_ForgedKp".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "sk_mallory$kp$1".into(),
+                expr: CryptoExpr::Const(CryptoConst::Nat(99)),
+            },
+            GameStmt::Return {
+                expr: v("sk_mallory$kp$1"),
+            },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_forged_assign, &lim).is_err(),
+        "RT3-2-1: arbitrary Assign to sk_mallory$kp$1 MUST reject"
+    );
+
+    let g_forged_canon = GameIr {
+        name: "G_ForgedCanonKp".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: CryptoExpr::Const(CryptoConst::Nat(10)),
+            },
+            GameStmt::Return { expr: v("pk$kp$1") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_forged_canon, &lim).is_err(),
+        "RT3-2-1: non-keygen Assign to pk$kp$1 MUST reject"
+    );
+
+    let g_sample_kp = GameIr {
+        name: "G_SampleKp".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "sk$kp$1".into(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::Return { expr: v("sk$kp$1") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_sample_kp, &lim).is_err(),
+        "RT3-2-1: Sample into sk$kp$1 MUST reject"
+    );
+
+    // Mismatched keygen calls for the same `$kp$1` id MUST reject:
+    let g_mismatched_kg = GameIr {
+        name: "G_MismatchedKg".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: CryptoExpr::UnOp(
+                    CryptoUnOp::ProjFst,
+                    Box::new(CryptoExpr::App(
+                        "kem_keygen".into(),
+                        vec![CryptoExpr::Const(CryptoConst::Nat(1))],
+                    )),
+                ),
+            },
+            GameStmt::Assign {
+                var: "sk$kp$1".into(),
+                expr: CryptoExpr::UnOp(
+                    CryptoUnOp::ProjSnd,
+                    Box::new(CryptoExpr::App(
+                        "kem_keygen".into(),
+                        vec![CryptoExpr::Const(CryptoConst::Nat(2))],
+                    )),
+                ),
+            },
+            GameStmt::Return { expr: v("pk$kp$1") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_mismatched_kg, &lim).is_err(),
+        "RT3-2-1: conflicting keygen calls for $kp$1 MUST reject"
+    );
+
+    // Valid canonical keygen projections MUST accept:
+    let g_valid_kg = GameIr {
+        name: "G_ValidKg".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "seed".into(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: CryptoExpr::UnOp(
+                    CryptoUnOp::ProjFst,
+                    Box::new(CryptoExpr::App("kem_keygen".into(), vec![v("seed")])),
+                ),
+            },
+            GameStmt::Assign {
+                var: "sk$kp$1".into(),
+                expr: CryptoExpr::UnOp(
+                    CryptoUnOp::ProjSnd,
+                    Box::new(CryptoExpr::App("kem_keygen".into(), vec![v("seed")])),
+                ),
+            },
+            GameStmt::Return { expr: v("pk$kp$1") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_valid_kg, &lim).is_ok(),
+        "RT3-2-1: canonical kem_keygen projections for pk$kp$1 / sk$kp$1 MUST accept"
+    );
+}
+
+#[test]
+fn rt3_2_2_loop_bound_expr_consistency_and_closedness() {
+    use proofoven_certcheck::game_ir::callee_is_closed;
+    use proofoven_certcheck::{stmt_reads, validate_game_limits};
+
+    let lim = CheckLimits::default();
+
+    // 1. Exact RT3-2-2 exploit: `bound_expr: "0", bound_val: 1` MUST reject at GameIr validation AND LoopUnroll!
+    let g_desync = GameIr {
+        name: "G_ZeroIterLoop".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "acc".into(),
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+            GameStmt::Loop {
+                bound_expr: "0".into(),
+                bound_val: 1,
+                idx_var: "i".into(),
+                body: vec![GameStmt::Assign {
+                    var: "acc".into(),
+                    expr: CryptoExpr::Const(CryptoConst::One),
+                }],
+            },
+            GameStmt::Return { expr: v("acc") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_desync, &lim).is_err(),
+        "RT3-2-2: bound_expr \"0\" vs bound_val 1 MUST reject in validate_game_limits"
+    );
+    assert!(
+        apply_prhl_step(&g_desync, &PrhlStep::LoopUnroll { stmt_idx: 1 }, &lim).is_err(),
+        "RT3-2-2: LoopUnroll MUST reject bound_expr \"0\" vs bound_val 1"
+    );
+
+    // 2. Symbolic `bound_expr: "n", bound_val: 1` MUST reject in LoopUnroll!
+    let g_sym_loop = GameIr {
+        name: "G_SymLoop".into(),
+        params: vec!["n".into()],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "acc".into(),
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+            GameStmt::Loop {
+                bound_expr: "n".into(),
+                bound_val: 1,
+                idx_var: "i".into(),
+                body: vec![GameStmt::Assign {
+                    var: "acc".into(),
+                    expr: CryptoExpr::Const(CryptoConst::One),
+                }],
+            },
+            GameStmt::Return { expr: v("acc") },
+        ],
+    };
+    assert!(validate_game_limits(&g_sym_loop, &lim).is_ok());
+    assert!(
+        apply_prhl_step(&g_sym_loop, &PrhlStep::LoopUnroll { stmt_idx: 1 }, &lim).is_err(),
+        "RT3-2-2: LoopUnroll MUST reject symbolic bound_expr \"n\""
+    );
+
+    // 3. Free variable `n` in `bound_expr` MUST be tracked in `stmt_reads` and fail `callee_is_closed`!
+    let open_loop_callee = GameIr {
+        name: "O_OpenLoop".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Loop {
+                bound_expr: "n".into(),
+                bound_val: 0,
+                idx_var: "i".into(),
+                body: vec![],
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+        ],
+    };
+    assert!(stmt_reads(&open_loop_callee.stmts[0]).contains("n"));
+    assert!(
+        !callee_is_closed(&open_loop_callee),
+        "RT3-2-2: callee looping over unbound free variable `n` MUST NOT be closed"
+    );
+
+    // 4. Blank `bound_expr` MUST reject!
+    let g_blank = GameIr {
+        name: "G_BlankLoop".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Loop {
+                bound_expr: "   ".into(),
+                bound_val: 1,
+                idx_var: "i".into(),
+                body: vec![],
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+        ],
+    };
+    assert!(validate_game_limits(&g_blank, &lim).is_err());
+}
+
+#[test]
+fn opus_r2_3_infer_var_bits_stops_at_intervening_oracle_call() {
+    use proofoven_certcheck::{CryptoExprStep, ExprPath, RewriteDir};
+
+    let lim = CheckLimits::default();
+    let cancel_step = CryptoExprStep {
+        rule_id: "rw_xor_cancel_right".into(),
+        dir: RewriteDir::Forward,
+        path: ExprPath::Here,
+    };
+    let xor_pu = CryptoExpr::BinOp(CryptoBinOp::Xor, Box::new(v("p")), Box::new(v("u")));
+
+    // `u` is sampled as Bits(1), then an opaque `OracleCall` intervenes (which could mutate `u := 2`!),
+    // then `k <-$ Bits(1)` is sampled. `BijectiveSample` MUST NOT infer `u : Bits(1)` across the OracleCall!
+    let g_intervening = GameIr {
+        name: "G_R2_3".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "u".into(),
+                domain: Domain::Bits { n: 1 },
+            },
+            GameStmt::OracleCall {
+                dst: "d".into(),
+                oracle_name: "O_MutateU".into(),
+                args: vec![],
+            },
+            GameStmt::Sample {
+                var: "k".into(),
+                domain: Domain::Bits { n: 1 },
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::BinOp(CryptoBinOp::Xor, Box::new(v("k")), Box::new(v("u"))),
+            },
+        ],
+    };
+    let bij = PrhlStep::BijectiveSample {
+        stmt_idx: 2,
+        var: "k".into(),
+        param_var: "p".into(),
+        fwd_expr: xor_pu.clone(),
+        inv_expr: xor_pu,
+        fwd_inv_steps: vec![cancel_step.clone()],
+        inv_fwd_steps: vec![cancel_step.clone()],
+    };
+    assert!(
+        apply_prhl_step(&g_intervening, &bij, &lim).is_err(),
+        "Opus R2-3: infer_var_bits MUST stop at intervening OracleCall"
+    );
+
+    // Control: when `u <-$ Bits(1)` is sampled AFTER the OracleCall, BijectiveSample succeeds!
+    let g_after_oracle = GameIr {
+        name: "G_R2_3_Control".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::OracleCall {
+                dst: "d".into(),
+                oracle_name: "O_MutateU".into(),
+                args: vec![],
+            },
+            GameStmt::Sample {
+                var: "u".into(),
+                domain: Domain::Bits { n: 1 },
+            },
+            GameStmt::Sample {
+                var: "k".into(),
+                domain: Domain::Bits { n: 1 },
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::BinOp(CryptoBinOp::Xor, Box::new(v("k")), Box::new(v("u"))),
+            },
+        ],
+    };
+    assert!(
+        apply_prhl_step(&g_after_oracle, &bij, &lim).is_ok(),
+        "Opus R2-3 control: BijectiveSample with u sampled AFTER OracleCall should succeed"
+    );
+}
+
+#[test]
+fn opus_r2_6_max_rat_bits_4096_rejected_in_v2_cert() {
+    use num_bigint::BigUint;
+    use num_traits::One;
+
+    let big_den = BigUint::one() << 4200usize;
+    let huge_rat = NonNegRat::new(BigUint::one(), big_den).unwrap();
+    let huge_bound = RatBound::of_rat(huge_rat);
+
+    let g0 = GameIr {
+        name: "G0".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![GameStmt::Return {
+            expr: CryptoExpr::Const(CryptoConst::Zero),
+        }],
+    };
+    let mut games = BTreeMap::new();
+    games.insert("G0".into(), g0);
+    let mut cert = ProofCertificateV2 {
+        schema_version: 2,
+        rigor_level: RigorLevel::L3,
+        protocol_name: "P".into(),
+        theorem_name: "T".into(),
+        typed_ir_blake3: VALID_BLAKE3.into(),
+        proof_pure_digest: String::new(),
+        claim_start: "G0".into(),
+        claim_end: "G0".into(),
+        games,
+        declared_assumptions: vec![],
+        claimed_bound: huge_bound,
+        hops: vec![],
+        axioms: vec!["propext".into()],
+        lrat_proofs: vec![],
+    };
+    cert.seal_pure_digest();
+    assert!(
+        !check_certificate_v2(&cert, &CheckLimits::default()).accepted,
+        "Opus R2-6: 1 / 2^4200 (> 4096 bits) MUST reject in check_certificate_v2"
     );
 }

@@ -848,26 +848,43 @@ inductive RewriteDir where
   | backward
   deriving DecidableEq, Repr
 
-/-- Extract the non-empty `<id>` suffix after the LAST occurrence of `"$kp$"` in `s`,
-    matching Rust `s.rsplit_once("$kp$").map(|(_, id)| id)` 1-to-1 (purely structural
-    recursion so Lean 4 kernel `by decide` reduces it directly). -/
-def extractKpIdChars : List Char → Option (List Char) → Option (List Char)
-  | [], best => best
-  | c :: tail, best =>
-      let best' :=
-        if c == '$' then
-          match tail with
-          | 'k' :: 'p' :: '$' :: rest => some rest
-          | _ => best
-        else best
-      extractKpIdChars tail best'
+/-- Returns `true` iff `c` is an ASCII alphanumeric character or `'_'`. -/
+def isAsciiAlnumOrUnderscore (c : Char) : Bool :=
+  let n := c.toNat
+  (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95
 
-/-- Extract the key-pair provenance tag `<id>` from a variable name carrying `"$kp$<id>"`. -/
-def extractKeyPairId (s : String) : Option String :=
-  match extractKpIdChars s.data none with
+/-- Strip an exact prefix from a `List Char`, returning `some rest` on match. -/
+def stripPrefixChars : List Char → List Char → Option (List Char)
+  | [], ys => some ys
+  | x :: xs, y :: ys => if x == y then stripPrefixChars xs ys else none
+  | _ :: _, [] => none
+
+/-- Extract the canonical key-pair provenance tag `<id>` from a variable name with exact
+    role prefix `<role>$kp$<id>` where `<id>` is non-empty ASCII alphanumeric/underscore
+    (matching Rust `extract_canonical_key_pair_id` 1-to-1, closing `RT3-2-1`). -/
+def extractCanonicalKeyPairId (role : String) (s : String) : Option String :=
+  match stripPrefixChars (role ++ "$kp$").data s.data with
   | some idChars =>
-      if idChars.isEmpty then none else some (String.mk idChars)
+      if !idChars.isEmpty && idChars.all isAsciiAlnumOrUnderscore then
+        some (String.mk idChars)
+      else none
   | none => none
+
+-- Closedness check: returns `true` iff `e` contains ZERO free variables (`Opus R2-5`).
+mutual
+  def isClosedExpr (bound : List String) : CryptoExpr → Bool
+    | .var x         => bound.contains x
+    | .const _       => true
+    | .unOp _ e      => isClosedExpr bound e
+    | .binOp _ l r   => isClosedExpr bound l && isClosedExpr bound r
+    | .letBind x r b => isClosedExpr bound r && isClosedExpr (x :: bound) b
+    | .sample x _ b  => isClosedExpr (x :: bound) b
+    | .app _ args    => isClosedExprList bound args
+
+  def isClosedExprList (bound : List String) : List CryptoExpr → Bool
+    | []      => true
+    | e :: es => isClosedExpr bound e && isClosedExprList bound es
+end
 
 /-- Machine-checkable side conditions guarding rewrite rules against variable capture,
     non-deterministic duplication, zero-divisor masking, and AAD/key collisions (`R2-LEAN-01`,
@@ -921,7 +938,7 @@ def evalSideCond (σ : Subst) : RuleSideCond → Bool
       | _ => false
   | .isIndepRejectParam metaVar =>
       match resolveMeta σ metaVar with
-      | .app "indep_reject_param" [arg] => !hasSample arg
+      | .app "indep_reject_param" [arg] => !hasSample arg && isClosedExpr [] arg
       | _ => false
   | .distinctVarMeta metaA metaB =>
       match resolveMeta σ metaA, resolveMeta σ metaB with
@@ -934,7 +951,7 @@ def evalSideCond (σ : Subst) : RuleSideCond → Bool
   | .keyPairMeta pkMeta skMeta =>
       match resolveMeta σ pkMeta, resolveMeta σ skMeta with
       | .var pkName, .var skName =>
-          match extractKeyPairId pkName, extractKeyPairId skName with
+          match extractCanonicalKeyPairId pkMeta pkName, extractCanonicalKeyPairId skMeta skName with
           | some id1, some id2 => id1 == id2
           | _, _ => false
       | _, _ => false
@@ -1356,11 +1373,14 @@ def rules_4b_com : List RewriteRule := [
     .binOp .modAdd (.binOp .modAdd (.binOp .modMul (v "a") (v "s")) (v "e")) c0,
     .binOp .modAdd (.binOp .modMul (v "a") (v "s")) (v "e"), .none⟩,
   ⟨"rw_paillier_rerand_dec", .binOp .dec (v "sk") (.app "paillier_rerand" [v "pk", v "c", v "r"]),
-                             .binOp .dec (v "sk") (v "c"), .keyPairMeta "pk" "sk"⟩,
+                             .binOp .dec (v "sk") (v "c"),
+                             .both (.keyPairMeta "pk" "sk") (.both (p2 "pk" "c") (p1 "r"))⟩,
   ⟨"rw_elgamal_rerand_dec", .binOp .dec (v "sk") (.app "elgamal_rerand" [v "pk", v "c", v "r"]),
-                            .binOp .dec (v "sk") (v "c"), .keyPairMeta "pk" "sk"⟩,
+                            .binOp .dec (v "sk") (v "c"),
+                            .both (.keyPairMeta "pk" "sk") (.both (p2 "pk" "c") (p1 "r"))⟩,
   ⟨"rw_gm_rerand_dec", .binOp .dec (v "sk") (.app "gm_rerand" [v "pk", v "c", v "r"]),
-                       .binOp .dec (v "sk") (v "c"), .keyPairMeta "pk" "sk"⟩,
+                       .binOp .dec (v "sk") (v "c"),
+                       .both (.keyPairMeta "pk" "sk") (.both (p2 "pk" "c") (p1 "r"))⟩,
   ⟨"rw_gl_bit_zero", .binOp .glInnerProd (v "x") c0, c0, .none⟩
 ]
 

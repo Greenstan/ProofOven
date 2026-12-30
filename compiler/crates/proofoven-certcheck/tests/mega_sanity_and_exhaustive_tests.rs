@@ -836,7 +836,10 @@ fn test_2_exhaustive_152_rule_firing_positive_and_negative_mutation() {
             "rw_itree_reject_uniform" => {
                 subst.insert(
                     "k".into(),
-                    CryptoExpr::App("indep_reject_param".into(), vec![CryptoExpr::Var("bound_k".into())]),
+                    CryptoExpr::App(
+                        "indep_reject_param".into(),
+                        vec![CryptoExpr::Const(CryptoConst::Nat(1))],
+                    ),
                 );
             }
             "rw_tdp_eval_invert" | "rw_tdp_invert_eval" => {

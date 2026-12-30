@@ -343,12 +343,30 @@ def domainNatBelow (q : Nat) (d : CDomain) : Bool :=
   | .nat bound => bound ≤ q
   | _ => false
 
-def listCartesian (vals : List CVal) : Nat → List (List CVal)
-  | 0 => [[]]
-  | n + 1 =>
-    (listCartesian vals n).flatMap (fun tail => vals.map (fun x => x :: tail))
+/-- Global list-length cap for non-exhaustive domains (`MAX_CORRECT_LIST_LEN = 10_000`). -/
+def MAX_CORRECT_LIST_LEN : Nat := 10000
+
+/-- Uniform Lean-safe exhaustive list-length cap matching Rust `MAX_EXHAUSTIVE_LIST_LEN` 1-to-1 (`RT3-2-3`). -/
+def MAX_EXHAUSTIVE_LIST_LEN : Nat := 64
+
+/-- Tail-recursive capped exponentiation `base ^ n` returning `none` as soon as it exceeds `cap`. -/
+def powCappedAux (cap base : Nat) : Nat → Nat → Option Nat
+  | 0, acc => if acc ≤ cap then some acc else none
+  | n + 1, acc =>
+    let next := acc * base
+    if next > cap then none else powCappedAux cap base n next
+
+/-- Tail-recursive Cartesian power `vals^n` (prevents C-stack overflow in Lean 4 kernel `by decide`, `RT3-2-3`). -/
+def listCartesianAux (vals : List CVal) : Nat → List (List CVal) → List (List CVal)
+  | 0, acc => acc
+  | n + 1, acc =>
+    listCartesianAux vals n (acc.flatMap (fun tail => vals.map (fun x => x :: tail)))
+
+def listCartesian (vals : List CVal) (n : Nat) : List (List CVal) :=
+  listCartesianAux vals n [[]]
 
 def CDomain.finiteValues : CDomain → Option (List CVal)
+  | .nat 0 => none
   | .nat bound => some ((List.range bound).map .nat)
   | .bool => some [.bool false, .bool true]
   | .pair a b =>
@@ -356,14 +374,16 @@ def CDomain.finiteValues : CDomain → Option (List CVal)
     | some xs, some ys => some (xs.flatMap (fun x => ys.map (fun y => .pair x y)))
     | _, _ => none
   | .listOf elem (some n) =>
-    match elem.finiteValues with
-    | some xs => some ((listCartesian xs n).map .list)
-    | none => none
+    if n > MAX_EXHAUSTIVE_LIST_LEN then none
+    else
+      match elem.finiteValues with
+      | some xs => some ((listCartesian xs n).map .list)
+      | none => none
   | .listOf _ none => none
   | .anyNat => none
 
 def domainSizeCapped (cap : Nat) : CDomain → Option Nat
-  | .nat bound => if bound ≤ cap then some bound else none
+  | .nat bound => if bound > 0 && bound ≤ cap then some bound else none
   | .bool => if 2 ≤ cap then some 2 else none
   | .pair a b =>
     match domainSizeCapped cap a, domainSizeCapped cap b with
@@ -372,69 +392,108 @@ def domainSizeCapped (cap : Nat) : CDomain → Option Nat
       if p ≤ cap then some p else none
     | _, _ => none
   | .listOf elem (some n) =>
-    match domainSizeCapped cap elem with
-    | some se =>
-      let p := se ^ n
-      if p ≤ cap then some p else none
-    | none => none
+    if n > MAX_EXHAUSTIVE_LIST_LEN then none
+    else
+      match domainSizeCapped cap elem with
+      | some se =>
+        if se == 0 then none
+        else if se == 1 then (if 1 ≤ cap then some 1 else none)
+        else powCappedAux cap se n 1
+      | none => none
   | .listOf _ none => none
   | .anyNat => none
+
+theorem listCartesianAux_sound {vals : List CVal} :
+    ∀ n k acc, (∀ ts, ts ∈ acc → ts.length = k ∧ ∀ v, v ∈ ts → v ∈ vals) →
+      ∀ ys, ys ∈ listCartesianAux vals n acc →
+        ys.length = k + n ∧ ∀ v, v ∈ ys → v ∈ vals := by
+  intro n
+  induction n with
+  | zero =>
+    intro k acc hacc ys hys
+    simpa [listCartesianAux] using hacc ys hys
+  | succ n ih =>
+    intro k acc hacc ys hys
+    simp only [listCartesianAux] at hys
+    have hacc' : ∀ ts, ts ∈ acc.flatMap (fun tail => vals.map (fun x => x :: tail)) →
+        ts.length = k + 1 ∧ ∀ v, v ∈ ts → v ∈ vals := by
+      intro ts hts
+      simp only [List.mem_flatMap, List.mem_map] at hts
+      rcases hts with ⟨tail, htail, x, hx, rfl⟩
+      obtain ⟨hlen, hmem⟩ := hacc tail htail
+      constructor
+      · simp [hlen]
+      · intro v hv
+        simp at hv
+        rcases hv with rfl | hv
+        · exact hx
+        · exact hmem v hv
+    have hres := ih (k + 1) _ hacc' ys hys
+    have hadd : k + 1 + n = k + (n + 1) := by omega
+    rw [hadd] at hres
+    exact hres
 
 theorem listCartesian_sound {vals : List CVal} :
     ∀ n ys, ys ∈ listCartesian vals n →
       ys.length = n ∧ ∀ v, v ∈ ys → v ∈ vals := by
+  intro n ys hys
+  have h := listCartesianAux_sound (vals := vals) n 0 [[]] (by
+    intro ts hts
+    simp at hts
+    subst hts
+    exact ⟨rfl, by simp⟩) ys hys
+  simpa using h
+
+theorem listCartesianAux_complete {vals : List CVal} :
+    ∀ n k acc, (∀ ts, ts.length = k → (∀ v, v ∈ ts → v ∈ vals) → ts ∈ acc) →
+      ∀ ys, ys.length = n + k → (∀ v, v ∈ ys → v ∈ vals) →
+        ys ∈ listCartesianAux vals n acc := by
   intro n
   induction n with
   | zero =>
-    intro ys hys
-    simp [listCartesian] at hys
-    subst hys
-    exact ⟨rfl, by simp⟩
+    intro k acc hacc ys hlen hmem
+    simp only [listCartesianAux]
+    exact hacc ys (by simpa using hlen) hmem
   | succ n ih =>
-    intro ys hys
-    simp only [listCartesian, List.mem_flatMap, List.mem_map] at hys
-    rcases hys with ⟨tail, htail, x, hx, rfl⟩
-    obtain ⟨hlen, hmem⟩ := ih tail htail
-    constructor
-    · simp [hlen]
-    · intro v hv
-      simp at hv
-      rcases hv with rfl | hv
-      · exact hx
-      · exact hmem v hv
+    intro k acc hacc ys hlen hmem
+    simp only [listCartesianAux]
+    apply ih (k + 1) _ ?_ ys (by omega) hmem
+    intro ts htslen htsmem
+    cases ts with
+    | nil => simp only [List.length_nil] at htslen; exact False.elim (Nat.succ_ne_zero k htslen.symm)
+    | cons x xs =>
+      have hxslen : xs.length = k := by simpa using htslen
+      simp only [List.mem_flatMap, List.mem_map]
+      refine ⟨xs, hacc xs hxslen (fun v hv => htsmem v (by simp [hv])), x, ?_, rfl⟩
+      exact htsmem x (by simp)
 
 theorem listCartesian_complete {vals : List CVal} :
     ∀ n ys, ys.length = n → (∀ v, v ∈ ys → v ∈ vals) →
       ys ∈ listCartesian vals n := by
-  intro n
-  induction n with
-  | zero =>
-    intro ys hlen _
-    cases ys with
-    | nil => simp [listCartesian]
-    | cons head tail => simp only [List.length_cons] at hlen; exact False.elim (Nat.succ_ne_zero tail.length hlen)
-  | succ n ih =>
-    intro ys hlen hmem
-    cases ys with
-    | nil => simp only [List.length_nil] at hlen; exact False.elim (Nat.succ_ne_zero n hlen.symm)
-    | cons x xs =>
-      have hxslen : xs.length = n := by simpa using hlen
-      simp only [listCartesian, List.mem_flatMap, List.mem_map]
-      refine ⟨xs, ih xs hxslen (fun v hv => hmem v (by simp [hv])), x, ?_, rfl⟩
-      exact hmem x (by simp)
+  intro n ys hlen hmem
+  apply listCartesianAux_complete n 0 [[]]
+  · intro ts htslen _
+    cases ts with
+    | nil => simp
+    | cons _ tail => simp only [List.length_cons] at htslen; exact False.elim (Nat.succ_ne_zero tail.length htslen)
+  · simpa using hlen
+  · exact hmem
 
 theorem finiteValues_mem {d : CDomain} {vals : List CVal}
     (h : d.finiteValues = some vals) :
     ∀ v, domainHolds d v ↔ v ∈ vals := by
   induction d generalizing vals with
   | nat bound =>
-    intro v
-    simp [CDomain.finiteValues] at h
-    subst h
-    simp only [domainHolds, List.mem_map, List.mem_range]
-    constructor
-    · rintro ⟨n, rfl, hn⟩; exact ⟨n, hn, rfl⟩
-    · rintro ⟨n, hn, rfl⟩; exact ⟨n, rfl, hn⟩
+    cases bound with
+    | zero => simp [CDomain.finiteValues] at h
+    | succ b =>
+      intro v
+      simp [CDomain.finiteValues] at h
+      subst h
+      simp only [domainHolds, List.mem_map, List.mem_range]
+      constructor
+      · rintro ⟨n, rfl, hn⟩; exact ⟨n, hn, rfl⟩
+      · rintro ⟨n, hn, rfl⟩; exact ⟨n, rfl, hn⟩
   | bool =>
     intro v
     simp [CDomain.finiteValues] at h
@@ -471,22 +530,25 @@ theorem finiteValues_mem {d : CDomain} {vals : List CVal}
     | none => simp [CDomain.finiteValues] at h
     | some n =>
       simp only [CDomain.finiteValues] at h
-      cases he : elem.finiteValues with
-      | none => rw [he] at h; cases h
-      | some xs =>
-        rw [he] at h
-        simp only [Option.some.injEq] at h
-        subst h
-        simp only [domainHolds, List.mem_map]
-        constructor
-        · rintro ⟨ys, rfl, hlen, hmem⟩
-          refine ⟨ys, ?_, rfl⟩
-          apply listCartesian_complete n ys hlen
-          intro y hy
-          exact (ih he y).mp (hmem y hy)
-        · rintro ⟨ys, hys, rfl⟩
-          obtain ⟨hlen, hmem⟩ := listCartesian_sound n ys hys
-          exact ⟨ys, rfl, hlen, fun y hy => (ih he y).mpr (hmem y hy)⟩
+      by_cases hgt : n > MAX_EXHAUSTIVE_LIST_LEN
+      · simp [hgt] at h
+      · simp only [hgt, ↓reduceIte] at h
+        cases he : elem.finiteValues with
+        | none => rw [he] at h; cases h
+        | some xs =>
+          rw [he] at h
+          simp only [Option.some.injEq] at h
+          subst h
+          simp only [domainHolds, List.mem_map]
+          constructor
+          · rintro ⟨ys, rfl, hlen, hmem⟩
+            refine ⟨ys, ?_, rfl⟩
+            apply listCartesian_complete n ys hlen
+            intro y hy
+            exact (ih he y).mp (hmem y hy)
+          · rintro ⟨ys, hys, rfl⟩
+            obtain ⟨hlen, hmem⟩ := listCartesian_sound n ys hys
+            exact ⟨ys, rfl, hlen, fun y hy => (ih he y).mpr (hmem y hy)⟩
   | anyNat =>
     intro v
     simp [CDomain.finiteValues] at h
@@ -779,14 +841,16 @@ theorem addZip_subZip_cancel (q : Nat) (hq : 0 < q) :
 
 /-! ## 5. Correctness Obligation and Checker-Soundness Theorem -/
 
-/-- Non-emptiness check rejecting `CDomain.nat 0` and any empty product/list domain (`R2-LEAN-06`). -/
+/-- Non-emptiness & list-length check rejecting `CDomain.nat 0`, any empty product/list domain,
+    and fixed-length lists exceeding `MAX_CORRECT_LIST_LEN` (`R2-LEAN-06`, `RT3-2-3`), matching
+    Rust `core_v3_correct::domain_non_empty` 1-to-1. -/
 def CDomain.isNonEmpty : CDomain → Bool
   | .nat bound => bound > 0
   | .bool => true
   | .pair a b => a.isNonEmpty && b.isNonEmpty
   | .listOf elem none => elem.isNonEmpty
-  | .listOf _ (some 0) => true
-  | .listOf elem (some (_ + 1)) => elem.isNonEmpty
+  | .listOf elem (some 0) => elem.isNonEmpty
+  | .listOf elem (some (n + 1)) => decide (n + 1 ≤ MAX_CORRECT_LIST_LEN) && elem.isNonEmpty
   | .anyNat => true
 
 theorem CDomain.isNonEmpty_sound : ∀ (d : CDomain), d.isNonEmpty = true → ∃ v, domainHolds d v
@@ -802,7 +866,8 @@ theorem CDomain.isNonEmpty_sound : ∀ (d : CDomain), d.isNonEmpty = true → �
   | .listOf _ none, _ => ⟨.list [], [], rfl, fun _ hx => by cases hx⟩
   | .listOf _ (some 0), _ => ⟨.list [], [], rfl, rfl, fun _ hx => by cases hx⟩
   | .listOf elem (some (n + 1)), h => by
-      obtain ⟨v, hv⟩ := CDomain.isNonEmpty_sound elem h
+      simp only [CDomain.isNonEmpty, Bool.and_eq_true] at h
+      obtain ⟨v, hv⟩ := CDomain.isNonEmpty_sound elem h.2
       exact ⟨.list (List.replicate (n + 1) v), List.replicate (n + 1) v, rfl,
              List.length_replicate (n + 1) v, fun x hx => by
                have heq : x = v := List.eq_of_mem_replicate hx

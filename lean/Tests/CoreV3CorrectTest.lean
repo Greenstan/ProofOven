@@ -404,6 +404,29 @@ theorem w1_p2_02_failing_decrypt_pre_rejected :
     checkProof vacuousDecPreBadScheme .exhaustive = false := by
   decide
 
+/-- RT3-2-3: Uniform Lean-safe exhaustive list-length cap (`MAX_EXHAUSTIVE_LIST_LEN = 64`):
+    `ListOf(Nat(1), 64)` completes cleanly via `by decide` under default `maxRecDepth`, while `65` and `10000`
+    reject cleanly with ZERO stack overflow and 100% Rust ↔ Lean 4 agreement. -/
+def listCapScheme (n : Nat) : CCScheme :=
+  { schemeName := "ListCapCodec"
+    kind := .codec
+    keyDomain := .nat 1
+    msgDomain := .listOf (.nat 1) (some n)
+    encrypt := { params := ["m", "k"], body := .var "m", precondition := none }
+    decrypt := { params := ["c", "k"], body := .var "c", precondition := none } }
+
+theorem rt3_2_3_list_at_cap_64_accepted :
+    checkProof (listCapScheme 64) .exhaustive = true := by
+  decide
+
+theorem rt3_2_3_list_over_cap_65_rejected :
+    checkProof (listCapScheme 65) .exhaustive = false := by
+  decide
+
+theorem rt3_2_3_list_10000_rejected_no_stack_overflow :
+    checkProof (listCapScheme 10000) .exhaustive = false := by
+  decide
+
 /-! ## 4. Axiom Audit (MUST be ONLY `[propext, Quot.sound]`, ZERO `sorry`) -/
 
 #print axioms ProofOven.Kernel.CoreV3Correct.checkProof_sound

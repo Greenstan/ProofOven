@@ -7,7 +7,8 @@ use crate::lang::{
 };
 use crate::relational::RelationalFactStore;
 use crate::rules::{
-    all_rules, decode_egg_rule_name, effect_sample_swap_rules, rule_manifest, rules_for_stratum,
+    all_rules, decode_egg_rule_name, effect_sample_swap_rules, extract_canonical_key_pair_id,
+    rule_manifest, rules_for_stratum,
 };
 use crate::types::{
     EggBudget, EquivOutcome, MbaSimplification, RewriteProofTrace, RewriteStep, RewriteStratum,
@@ -1276,14 +1277,15 @@ fn check_rule_side_condition(
             else {
                 return false;
             };
-            let a = pk_s.as_str().rsplit_once("$kp$").map(|(_, id)| id);
-            let b = td_s.as_str().rsplit_once("$kp$").map(|(_, id)| id);
-            matches!((a, b), (Some(x), Some(y)) if !x.is_empty() && x == y)
+            match (
+                extract_canonical_key_pair_id("pk", pk_s.as_str()),
+                extract_canonical_key_pair_id("td", td_s.as_str()),
+            ) {
+                (Some(x), Some(y)) => x == y,
+                _ => false,
+            }
         }
-        "rw_kem_encaps_decaps_roundtrip"
-        | "rw_paillier_rerand_dec"
-        | "rw_elgamal_rerand_dec"
-        | "rw_gm_rerand_dec" => {
+        "rw_kem_encaps_decaps_roundtrip" => {
             let (Some(pk_id), Some(sk_id)) =
                 (get_var_id(active_env, "?pk"), get_var_id(active_env, "?sk"))
             else {
@@ -1293,9 +1295,53 @@ fn check_rule_side_condition(
             else {
                 return false;
             };
-            let a = pk_s.as_str().rsplit_once("$kp$").map(|(_, id)| id);
-            let b = sk_s.as_str().rsplit_once("$kp$").map(|(_, id)| id);
-            matches!((a, b), (Some(x), Some(y)) if !x.is_empty() && x == y)
+            let kp_ok = match (
+                extract_canonical_key_pair_id("pk", pk_s.as_str()),
+                extract_canonical_key_pair_id("sk", sk_s.as_str()),
+            ) {
+                (Some(x), Some(y)) => x == y,
+                _ => false,
+            };
+            let pure_check = |id: Id| {
+                if let Some(f) = facts {
+                    f.is_pure_subtree(expr, id)
+                } else {
+                    RelationalFactStore::new().is_pure_subtree(expr, id)
+                }
+            };
+            kp_ok
+                && ["?pk", "?r"]
+                    .iter()
+                    .all(|v| get_var_id(active_env, v).is_some_and(pure_check))
+        }
+        "rw_paillier_rerand_dec" | "rw_elgamal_rerand_dec" | "rw_gm_rerand_dec" => {
+            let (Some(pk_id), Some(sk_id)) =
+                (get_var_id(active_env, "?pk"), get_var_id(active_env, "?sk"))
+            else {
+                return false;
+            };
+            let (Some(pk_s), Some(sk_s)) = (get_bare_sym(expr, pk_id), get_bare_sym(expr, sk_id))
+            else {
+                return false;
+            };
+            let kp_ok = match (
+                extract_canonical_key_pair_id("pk", pk_s.as_str()),
+                extract_canonical_key_pair_id("sk", sk_s.as_str()),
+            ) {
+                (Some(x), Some(y)) => x == y,
+                _ => false,
+            };
+            let pure_check = |id: Id| {
+                if let Some(f) = facts {
+                    f.is_pure_subtree(expr, id)
+                } else {
+                    RelationalFactStore::new().is_pure_subtree(expr, id)
+                }
+            };
+            kp_ok
+                && ["?pk", "?c", "?r"]
+                    .iter()
+                    .all(|v| get_var_id(active_env, v).is_some_and(pure_check))
         }
         "rw_ntt_intt_inv" | "rw_intt_ntt_inv" => {
             let Some(x_id) = get_var_id(active_env, "?x") else { return false };
