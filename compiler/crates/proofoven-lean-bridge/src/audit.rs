@@ -473,7 +473,7 @@ fn run_lake_build(lean_root: &Path) -> Result<(), String> {
 
 /// Canonical rewrite rule count enforced across `proofoven-rewrite::all_rules()`,
 /// `ProofOven.Kernel.CryptoExpr.canonicalRuleTable`, and `RewriteSoundness.lean`.
-pub const EXPECTED_REWRITE_RULE_COUNT: usize = 152;
+pub const EXPECTED_REWRITE_RULE_COUNT: usize = 153;
 
 /// Audit `#print axioms` hygiene across `ProofOven.Kernel` (and `ProofOven.Metatheory` if built)
 /// plus the 1-to-1 152-rule bijection between `proofoven-rewrite` and `RewriteSoundness.lean`.
@@ -559,12 +559,52 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         }
     }
 
-    if !checked_theorems.is_empty() {
+    // RT-W1-4: Query the Lean 4 kernel Environment directly over EVERY constant in the
+    // `ProofOven.*` namespace (including `private` theorems, `def`s, `abbrev`s, `opaque`s,
+    // `open ... in axiom`, multiline `@[...] axiom`, and `native_decide` uses). This cannot
+    // be bypassed by any Lean syntax trick.
+    {
         let mut snippet = String::new();
+        snippet.push_str("import Lean\n");
         for imp in &imports {
             snippet.push_str(&format!("import {imp}\n"));
         }
-        snippet.push('\n');
+        snippet.push_str(
+            r#"
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  let isProofOvenMod (modName : Name) : Bool :=
+    let ms := modName.toString
+    ms == "ProofOven" || ms.startsWith "ProofOven."
+  let allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+  let mut checkedCount : Nat := 0
+  let mut forbiddenFound : List String := []
+  for (name, cinfo) in (env.constants.map₁.toList ++ env.constants.map₂.toList) do
+    let modOk := match env.getModuleIdxFor? name with
+      | some idx => isProofOvenMod (env.header.moduleNames[idx.toNat]!)
+      | none => false
+    if modOk then
+      if cinfo.isUnsafe then
+        if !name.isInternalDetail then
+          forbiddenFound := s!"unsafe_decl:{name}" :: forbiddenFound
+      else
+        match cinfo with
+        | .axiomInfo _ =>
+            forbiddenFound := s!"custom_axiom:{name}" :: forbiddenFound
+        | .thmInfo _ | .defnInfo _ | .opaqueInfo _ =>
+            checkedCount := checkedCount + 1
+            let axioms := ((CollectAxioms.collect name).run env).run {} |>.2.axioms
+            for ax in axioms do
+              if !allowed.contains ax then
+                forbiddenFound := s!"{ax}" :: forbiddenFound
+        | _ => pure ()
+  IO.println s!"AUDIT_ENV_CHECKED|{checkedCount}"
+  for f in forbiddenFound.eraseDups do
+    IO.println s!"AUDIT_ENV_FORBIDDEN|{f}"
+"#,
+        );
+        // Also keep explicit `#print axioms` on every extracted theorem for full visibility.
         for thm in &checked_theorems {
             snippet.push_str(&format!("#print axioms {thm}\n"));
         }
@@ -573,8 +613,23 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         let combined = format!("{stdout}\n{stderr}");
         if !ok {
             return Err(format!(
-                "E_LEAN_AXIOM_AUDIT_FAIL: `#print axioms` runner failed:\n{combined}"
+                "E_LEAN_AXIOM_AUDIT_FAIL: `#print axioms` / Environment audit failed:\n{combined}"
             ));
+        }
+
+        let mut env_checked: usize = 0;
+        for line in stdout.lines() {
+            if let Some(cnt) = line.strip_prefix("AUDIT_ENV_CHECKED|") {
+                env_checked = cnt.trim().parse().unwrap_or(0);
+            } else if let Some(forb) = line.strip_prefix("AUDIT_ENV_FORBIDDEN|") {
+                let f = forb.trim();
+                if !f.is_empty() {
+                    forbidden_axioms.insert(f.to_string());
+                }
+            }
+        }
+        if env_checked == 0 {
+            forbidden_axioms.insert("LeanEnvAuditEmpty".to_string());
         }
 
         let (axioms_used, _) = parse_printed_axioms(&combined);

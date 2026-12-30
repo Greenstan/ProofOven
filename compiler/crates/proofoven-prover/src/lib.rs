@@ -13,7 +13,10 @@ pub mod prover;
 pub mod recurrence;
 pub mod types;
 
-pub use bound_algebra::{parse_bound_ast, parse_bound_str, AdvKey, BoundExpr, BoundMismatch, StatTerm, SymCoeff};
+pub use bound_algebra::{
+    parse_bound_ast, parse_bound_ast_lower, parse_bound_str, AdvKey, BoundExpr, BoundMismatch,
+    StatTerm, SymCoeff,
+};
 pub use cegis::{synthesize_simulator, CegisResult, SimTemplate};
 pub use estimator::{
     curve_order_bits, estimate_gnfs, estimate_mlwe_core_svp, estimate_pollard_rho,

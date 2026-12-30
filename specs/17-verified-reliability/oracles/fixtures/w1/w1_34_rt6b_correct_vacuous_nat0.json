@@ -1,0 +1,17 @@
+{
+  "schema_version": 3,
+  "kind": "correctness",
+  "theorem_name": "Vacuous_correct",
+  "scheme_name": "Vacuous",
+  "scheme_kind": "SymEnc",
+  "core_blake3": "f2a9d9d379d57aa5c740c2eff70d64d123e5cc99e24b806ca7f35490501b8b94",
+  "core": {
+    "scheme_name": "Vacuous",
+    "kind": "SymEnc",
+    "key_domain": { "Nat": 0 },
+    "msg_domain": { "Nat": 0 },
+    "encrypt": { "params": ["m", "k"], "body": { "Var": "m" }, "precondition": null },
+    "decrypt": { "params": ["c", "k"], "body": { "Var": "c" }, "precondition": null }
+  },
+  "proof": { "Derived": { "rules": [] } }
+}

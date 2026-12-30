@@ -420,7 +420,7 @@ fn expr_to_sexp_translates_syntax_ast() {
 #[test]
 fn rule_manifest_covers_all_4_strata_and_bijects_lean_1_to_1() {
     let manifest = rule_manifest();
-    assert_eq!(manifest.len(), 152, "expected exact 152 rules across 4 strata, got {}", manifest.len());
+    assert_eq!(manifest.len(), 153, "expected exact 153 rules across 4 strata, got {}", manifest.len());
 
     // All 4 strata represented
     let strata: BTreeSet<RewriteStratum> = manifest.iter().map(|r| r.stratum).collect();

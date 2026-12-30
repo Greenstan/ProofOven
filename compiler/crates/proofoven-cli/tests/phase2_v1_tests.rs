@@ -354,8 +354,8 @@ fn audit_axioms_verifies_152_rule_bijection_and_zero_sorry_live() {
     );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(json["ok"], true);
-    assert_eq!(json["total_rewrite_rules"], 152);
-    assert_eq!(json["matched_rewrite_rules"], 152);
+    assert_eq!(json["total_rewrite_rules"], 153);
+    assert_eq!(json["matched_rewrite_rules"], 153);
     assert_eq!(json["report"]["bijection_ok"], true);
     assert_eq!(json["report"]["passed"], true);
     assert_eq!(json["report"]["forbidden_axioms"].as_array().unwrap().len(), 0);

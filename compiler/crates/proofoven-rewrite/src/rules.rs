@@ -454,6 +454,14 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
             "(ggm_handle ?sigma ?x)",
             "none",
         ),
+        // KI-02 Part 3: Commutative Probability + State Monad (1)
+        meta(
+            "rw_effect_sample_swap",
+            Distributional,
+            "(effect_bind ?y ?e (sample ?x ?d ?b))",
+            "(sample ?x ?d (effect_bind ?y ?e ?b))",
+            "is_sym(?x) && is_sym(?y) && ?x != ?y && !free_in(?x, ?e) && !free_in(?y, ?d)",
+        ),
     ]
 }
 
@@ -2101,6 +2109,7 @@ pub fn all_rules() -> Vec<Rewrite<CryptoLang, CryptoAnalysis>> {
     ] {
         rules.extend(rules_for_stratum(stratum));
     }
+    rules.extend(effect_sample_swap_rules());
     rules
 }
 

@@ -789,7 +789,7 @@ mutual
     | e :: es => exprSize e + exprSizeList es
 end
 
-private def freshVarSearch (base : String) (avoid1 avoid2 : CryptoExpr) : Nat → Nat → String
+def freshVarSearch (base : String) (avoid1 avoid2 : CryptoExpr) : Nat → Nat → String
   | 0, idx => base ++ "_" ++ toString idx
   | fuel + 1, idx =>
       let cand := base ++ "_" ++ toString idx
@@ -803,47 +803,36 @@ def freshVarName (base : String) (avoid1 avoid2 : CryptoExpr) : String :=
 
 -- Fuel-indexed capture-avoiding single-variable substitution (`R3-BRG-02`):
 -- respects shadowing at `.letBind`/`.sample` binders and alpha-renames binders that would
--- capture a free variable of `rep`. Total structural recursion on `fuel` for `by decide`.
-mutual
-  def substVarCaptureAvoidingAux (fuel : Nat) (x : String) (rep : CryptoExpr) :
-      CryptoExpr → CryptoExpr
-    | e =>
-      match fuel with
-      | 0 => e
-      | fuel' + 1 =>
-        match e with
-        | .var y => if y == x then rep else .var y
-        | .const c => .const c
-        | .unOp op sub => .unOp op (substVarCaptureAvoidingAux fuel' x rep sub)
-        | .binOp op l r =>
-            .binOp op (substVarCaptureAvoidingAux fuel' x rep l)
-                      (substVarCaptureAvoidingAux fuel' x rep r)
-        | .letBind y r b =>
-            let r' := substVarCaptureAvoidingAux fuel' x rep r
-            if y == x then
-              .letBind y r' b
-            else if hasFreeVar y rep then
-              let y' := freshVarName y b rep
-              .letBind y' r' (substVarCaptureAvoidingAux fuel' x rep (renameFreeVar y y' b))
-            else
-              .letBind y r' (substVarCaptureAvoidingAux fuel' x rep b)
-        | .sample y d b =>
-            if y == x then
-              .sample y d b
-            else if hasFreeVar y rep then
-              let y' := freshVarName y b rep
-              .sample y' d (substVarCaptureAvoidingAux fuel' x rep (renameFreeVar y y' b))
-            else
-              .sample y d (substVarCaptureAvoidingAux fuel' x rep b)
-        | .app fn args => .app fn (substVarCaptureAvoidingListAux fuel' x rep args)
-
-  def substVarCaptureAvoidingListAux (fuel : Nat) (x : String) (rep : CryptoExpr) :
-      List CryptoExpr → List CryptoExpr
-    | [] => []
-    | e :: es =>
-        substVarCaptureAvoidingAux fuel x rep e ::
-        substVarCaptureAvoidingListAux fuel x rep es
-end
+-- capture a free variable of `rep`. Pure structural recursion on `fuel : Nat` (no `WellFounded.fix`)
+-- so Lean 4's kernel `by decide` reduces it directly.
+def substVarCaptureAvoidingAux : Nat → String → CryptoExpr → CryptoExpr → CryptoExpr
+  | 0, _, _, e => e
+  | fuel' + 1, x, rep, e =>
+      match e with
+      | .var y => if y == x then rep else .var y
+      | .const c => .const c
+      | .unOp op sub => .unOp op (substVarCaptureAvoidingAux fuel' x rep sub)
+      | .binOp op l r =>
+          .binOp op (substVarCaptureAvoidingAux fuel' x rep l)
+                    (substVarCaptureAvoidingAux fuel' x rep r)
+      | .letBind y r b =>
+          let r' := substVarCaptureAvoidingAux fuel' x rep r
+          if y == x then
+            .letBind y r' b
+          else if hasFreeVar y rep then
+            let y' := freshVarName y b rep
+            .letBind y' r' (substVarCaptureAvoidingAux fuel' x rep (renameFreeVar y y' b))
+          else
+            .letBind y r' (substVarCaptureAvoidingAux fuel' x rep b)
+      | .sample y d b =>
+          if y == x then
+            .sample y d b
+          else if hasFreeVar y rep then
+            let y' := freshVarName y b rep
+            .sample y' d (substVarCaptureAvoidingAux fuel' x rep (renameFreeVar y y' b))
+          else
+            .sample y d (substVarCaptureAvoidingAux fuel' x rep b)
+      | .app fn args => .app fn (args.map (substVarCaptureAvoidingAux fuel' x rep))
 
 /-- Capture-avoiding object-level substitution `e[x := rep]` (`R3-BRG-02`). -/
 def substVarCaptureAvoiding (x : String) (rep : CryptoExpr) (e : CryptoExpr) : CryptoExpr :=
@@ -887,7 +876,9 @@ def evalSideCond (σ : Subst) : RuleSideCond → Bool
   | .pureMeta metaVar => !hasSample (resolveMeta σ metaVar)
   | .distinctConstMeta metaA metaB =>
       match resolveMeta σ metaA, resolveMeta σ metaB with
-      | .const c1, .const c2 => c1 != c2
+      | .const (.sym s1), .const (.sym s2) => s1 != s2
+      | .const .zero, .const .one => true
+      | .const .one, .const .zero => true
       | _, _ => false
   | .unitConstMeta metaVar =>
       match resolveMeta σ metaVar with
@@ -1148,7 +1139,7 @@ private abbrev cbot : CryptoExpr := .const .bot
 private abbrev p1 (a : String) : RuleSideCond := .pureMeta a
 private abbrev p2 (a b : String) : RuleSideCond := .both (.pureMeta a) (.pureMeta b)
 
-private def rules_s1 : List RewriteRule := [
+def rules_s1 : List RewriteRule := [
   -- Stratum 1: Algebraic / Bitwise / Group (20)
   ⟨"rw_xor_comm", .binOp .xor (v "a") (v "b"), .binOp .xor (v "b") (v "a"), .none⟩,
   ⟨"rw_xor_assoc", .binOp .xor (.binOp .xor (v "a") (v "b")) (v "c"),
@@ -1178,7 +1169,7 @@ private def rules_s1 : List RewriteRule := [
   ⟨"rw_gexp_zero", .binOp .gexp (v "g") c0, cid, .none⟩
 ]
 
-private def rules_4a : List RewriteRule := [
+def rules_4a : List RewriteRule := [
   -- Phase 4A: BitVec / XOR / Masking / ARX (8)
   ⟨"rw_bv_and_idemp", .binOp .bvAnd (v "x") (v "x"), v "x", p1 "x"⟩,
   ⟨"rw_bv_or_idemp", .binOp .bvOr (v "x") (v "x"), v "x", p1 "x"⟩,
@@ -1210,15 +1201,18 @@ private def rules_4a : List RewriteRule := [
   ⟨"rw_tdp_invert_eval", .binOp .tdpEval (v "pk") (.binOp .tdpInv (v "td") (v "y")), v "y", .none⟩,
   ⟨"rw_ntt_intt_inv", .unOp .intt (.unOp .ntt (v "x")), v "x", .none⟩,
   ⟨"rw_intt_ntt_inv", .unOp .ntt (.unOp .intt (v "x")), v "x", .none⟩,
-  ⟨"rw_paillier_add_hom", .binOp .dec (v "sk") (.binOp .ctMul (v "c1") (v "c2")),
-                          .binOp .modAdd (.binOp .dec (v "sk") (v "c1")) (.binOp .dec (v "sk") (v "c2")), .none⟩,
-  ⟨"rw_gm_xor_hom", .binOp .dec (v "sk") (.binOp .ctMul (v "c1") (v "c2")),
-                    .binOp .xor (.binOp .dec (v "sk") (v "c1")) (.binOp .dec (v "sk") (v "c2")), .none⟩,
-  ⟨"rw_elgamal_mul_hom", .binOp .dec (v "sk") (.binOp .ctMul (v "c1") (v "c2")),
-                         .binOp .gmul (.binOp .dec (v "sk") (v "c1")) (.binOp .dec (v "sk") (v "c2")), .none⟩
+  ⟨"rw_paillier_add_hom",
+    .app "paillier_dec" [v "sk", .app "paillier_ct_mul" [v "c1", v "c2"]],
+    .binOp .modAdd (.app "paillier_dec" [v "sk", v "c1"]) (.app "paillier_dec" [v "sk", v "c2"]), .none⟩,
+  ⟨"rw_gm_xor_hom",
+    .app "gm_dec" [v "sk", .app "gm_ct_mul" [v "c1", v "c2"]],
+    .binOp .xor (.app "gm_dec" [v "sk", v "c1"]) (.app "gm_dec" [v "sk", v "c2"]), .none⟩,
+  ⟨"rw_elgamal_mul_hom",
+    .app "elgamal_dec" [v "sk", .app "elgamal_ct_mul" [v "c1", v "c2"]],
+    .binOp .gmul (.app "elgamal_dec" [v "sk", v "c1"]) (.app "elgamal_dec" [v "sk", v "c2"]), .none⟩
 ]
 
-private def rules_4b_bv : List RewriteRule := [
+def rules_4b_bv : List RewriteRule := [
   -- Phase 4B: BitVec / Masking / Shift / DeMorgan / ARX (16)
   ⟨"rw_bv_and_comm", .binOp .bvAnd (v "a") (v "b"), .binOp .bvAnd (v "b") (v "a"), .none⟩,
   ⟨"rw_bv_or_comm", .binOp .bvOr (v "a") (v "b"), .binOp .bvOr (v "b") (v "a"), .none⟩,
@@ -1245,7 +1239,7 @@ private def rules_4b_bv : List RewriteRule := [
   ⟨"rw_bv_sub_self", .binOp .bvSub (v "x") (v "x"), c0, p1 "x"⟩
 ]
 
-private def rules_4b_mod : List RewriteRule := [
+def rules_4b_mod : List RewriteRule := [
   -- Phase 4B: Modular Ring / Field / Group / Pairing (18)
   ⟨"rw_mod_add_zero_left", .binOp .modAdd c0 (v "a"), v "a", .none⟩,
   ⟨"rw_mod_mul_one_left", .binOp .modMul c1 (v "a"), v "a", .none⟩,
@@ -1274,7 +1268,7 @@ private def rules_4b_mod : List RewriteRule := [
                           .binOp .gmul (.binOp .pairing (v "g1") (v "h")) (.binOp .pairing (v "g2") (v "h")), p1 "h"⟩
 ]
 
-private def rules_4b_com : List RewriteRule := [
+def rules_4b_com : List RewriteRule := [
   -- Phase 4B: Commitments / NTT / LWE / Rerandomization / Goldreich-Levin (10)
   ⟨"rw_commit_pedersen_hom",
     .binOp .gmul (.binOp .pedersenCom (v "m1") (v "r1")) (.binOp .pedersenCom (v "m2") (v "r2")),
@@ -1296,7 +1290,7 @@ private def rules_4b_com : List RewriteRule := [
   ⟨"rw_gl_bit_zero", .binOp .glInnerProd (v "x") c0, c0, .none⟩
 ]
 
-private def rules_s2 : List RewriteRule := [
+def rules_s2 : List RewriteRule := [
   -- Stratum 2: Guarded Distributional / IT Masking (10)
   ⟨"rw_otp_mask_elim", .sample "k" "BitVec" (.binOp .xor (v "k") (v "m")),
                        .sample "k" "BitVec" (v "k"),
@@ -1323,7 +1317,7 @@ private def rules_s2 : List RewriteRule := [
                             .both (.isBoundVar "k") (.both (.notFreeIn "k" "m") (.unitConstMeta "m"))⟩
 ]
 
-private def rules_s34 : List RewriteRule := [
+def rules_s34 : List RewriteRule := [
   -- Stratum 3: Guarded Oracle / ROM (5)
   ⟨"rw_ro_lazy_eager", .app "eager_ro" [v "T", v "qs"], .app "lazy_ro" [v "T", v "qs"], .none⟩,
   ⟨"rw_ro_presample", .app "lazy_ro" [v "T", v "qs"], .app "presample_ro" [v "T", v "qs"], .none⟩,
@@ -1342,7 +1336,7 @@ private def rules_s34 : List RewriteRule := [
   ⟨"rw_ssp_par_comm", .binOp .pkgPar (v "P") (v "Q"), .binOp .pkgPar (v "Q") (v "P"), .none⟩,
   ⟨"rw_aead_enc_dec_roundtrip",
     .app "aead_dec" [v "k", v "n", v "ad", .app "aead_enc" [v "k", v "n", v "ad", v "m"]],
-    .app "some" [v "m"], .none⟩,
+    v "m", .none⟩,
   ⟨"rw_kem_encaps_decaps_roundtrip",
     .app "kem_decaps" [v "sk", .unOp .projFst (.app "kem_encaps" [v "pk", v "r"])],
     .app "some" [.unOp .projSnd (.app "kem_encaps" [v "pk", v "r"])], .none⟩,
@@ -1363,7 +1357,7 @@ private def rules_s34 : List RewriteRule := [
   ⟨"rw_hybrid_step_id", .app "hybrid_step" [v "P"], v "P", .none⟩
 ]
 
-private def rules_p6_mba : List RewriteRule := [
+def rules_p6_mba : List RewriteRule := [
   -- Phase 6: MBA — Mixed Boolean-Arithmetic (12)
   ⟨"rw_mba_add_to_xor_and",
     .binOp .bvAdd (v "x") (v "y"),
@@ -1405,7 +1399,7 @@ private def rules_p6_mba : List RewriteRule := [
   ⟨"rw_mba_rotr_rotl_cancel", .binOp .rotl (.binOp .rotr (v "x") (v "k")) (v "k"), v "x", .none⟩
 ]
 
-private def rules_p6_rest : List RewriteRule := [
+def rules_p6_rest : List RewriteRule := [
   -- Phase 6: Relational Frames / Presampling / ITree / Game AST (10)
   ⟨"rw_frame_fresh_comm", .binOp .frameSep (v "s1") (v "s2"), .binOp .frameSep (v "s2") (v "s1"),
     .both (.isFrameState "s1") (.isFrameState "s2")⟩,
@@ -1451,18 +1445,23 @@ private def rules_p6_rest : List RewriteRule := [
                                 .app "poly_zero_at_tau" [v "p1", v "p2"], .none⟩,
   ⟨"rw_agm_kzg_eval_open", .binOp .kzgOpen (v "C") (v "pi"),
                            .app "kzg_verified" [v "C", v "pi"], .none⟩,
-  ⟨"rw_ggm_blind_handle_iso", .unOp .blindHandle (.unOp .blindHandle (v "h")), v "h", .none⟩
+  ⟨"rw_ggm_blind_handle_iso", .unOp .blindHandle (.unOp .blindHandle (v "h")), v "h", .none⟩,
+  -- KI-02 Part 3: Commutative Probability + State Monad (1)
+  ⟨"rw_effect_sample_swap",
+    .app "effect_bind" [v "y", v "e", .app "sample" [v "x", v "D", v "b"]],
+    .app "sample" [v "x", v "D", .app "effect_bind" [v "y", v "e", v "b"]],
+    .both (.notFreeIn "x" "y") (.both (.notFreeIn "x" "e") (.notFreeIn "y" "D"))⟩
 ]
 
-/-- Canonical 152-rule deep-embedded AST rewrite table matching every theorem in
-    `ProofOven.Metatheory.RewriteSoundness` (120 baseline + 32 Phase 6 rules),
+/-- Canonical 153-rule deep-embedded AST rewrite table matching every theorem in
+    `ProofOven.Metatheory.RewriteSoundness` (120 baseline + 32 Phase 6 + 1 KI-02 rule),
     with explicit soundness side conditions (`R2-LEAN-01`). -/
 def canonicalRuleTable : List RewriteRule :=
   rules_s1 ++ rules_4a ++ rules_4b_bv ++ rules_4b_mod ++ rules_4b_com ++
   rules_s2 ++ rules_s34 ++ rules_p6_mba ++ rules_p6_rest
 
-/-- Exact rule count check: `canonicalRuleTable` contains 152 rules. -/
-theorem canonicalRuleTable_length : canonicalRuleTable.length = 152 := by
+/-- Exact rule count check: `canonicalRuleTable` contains 153 rules. -/
+theorem canonicalRuleTable_length : canonicalRuleTable.length = 153 := by
   rfl
 
 /-- Look up a deep-embedded `RewriteRule` by its identifier in `canonicalRuleTable`. -/
@@ -1955,14 +1954,29 @@ theorem mix_const (r b : BoolDist) : equiv (mix r b b) b := by
 
 end BoolDist
 
-private def evalConstBool : CryptoConst → Bool
-  | .zero    => false
-  | .one     => true
-  | .id      => false
-  | .bot     => false
-  | .allOnes => true
-  | .nat n   => n % 2 == 1
-  | .sym _   => false
+private def evalConstVec : CryptoConst → List Nat → Bool
+  | .zero    => fun _ => false
+  | .one     => fun _ => true
+  | .id      => fun _ => false
+  | .bot     => fun _ => false
+  | .allOnes => fun _ => true
+  | .nat n   => fun _ => n % 2 == 1
+  | .sym s   => fun p => p == (2 :: s.data.map Char.toNat)
+
+private abbrev VecDist := List Nat → BoolDist
+
+private def VecDist.equiv (a b : VecDist) : Prop :=
+  ∀ p : List Nat, BoolDist.equiv (a p) (b p)
+
+private theorem VecDist.equiv_refl (a : VecDist) : VecDist.equiv a a :=
+  fun p => BoolDist.equiv_refl (a p)
+
+private theorem VecDist.equiv_symm {a b : VecDist} (h : VecDist.equiv a b) : VecDist.equiv b a :=
+  fun p => BoolDist.equiv_symm (h p)
+
+private theorem VecDist.equiv_trans {a b c : VecDist}
+    (h1 : VecDist.equiv a b) (h2 : VecDist.equiv b c) : VecDist.equiv a c :=
+  fun p => BoolDist.equiv_trans (h1 p) (h2 p)
 
 private def evalUnOpBoolDist : CryptoUnOp → BoolDist → BoolDist
   | .bvNot, d  => BoolDist.bNot d
@@ -2074,41 +2088,129 @@ private theorem evalAppBoolDist_congr (fn : String) {xs ys : List BoolDist}
         | cons _ _ =>
           exact BoolDist.equiv_refl _
 
--- Evaluate a `CryptoExpr` in the non-trivial Bernoulli `BoolDist` model.
-mutual
-  private def evalBoolDist (ρ : String → Bool) : CryptoExpr → BoolDist
-    | .var x         => BoolDist.ofBool (ρ x)
-    | .const c       => BoolDist.ofBool (evalConstBool c)
-    | .unOp op e     => evalUnOpBoolDist op (evalBoolDist ρ e)
-    | .binOp op l r  => evalBinOpBoolDist op (evalBoolDist ρ l) (evalBoolDist ρ r)
-    | .letBind x r b =>
-        BoolDist.mix (evalBoolDist ρ r)
-          (evalBoolDist (updateEnv ρ x false) b)
-          (evalBoolDist (updateEnv ρ x true) b)
-    | .sample x _ b  =>
-        BoolDist.avg (evalBoolDist (updateEnv ρ x false) b)
-                     (evalBoolDist (updateEnv ρ x true) b)
-    | .app fn args   => evalAppBoolDist fn (evalBoolDistList ρ args)
+private noncomputable def evalAppVec (fn : String) (args : List VecDist) : VecDist :=
+  match args with
+  | [p] => fun q => evalAppBoolDist fn [p q]
+  | [a, b] => fun q => evalAppBoolDist fn [a q, b q]
+  | [a, b, c] => fun q => evalAppBoolDist fn [a q, b q, c q]
+  | [_, _, ad, m] =>
+      if fn == "aead_enc" then
+        fun q => match q with
+          | 0 :: r => ad r
+          | 1 :: r => m r
+          | _      => BoolDist.ofBool false
+      else if fn == "aead_dec" then
+        @ite _ (∀ r : List Nat, BoolDist.equiv (ad r) (m (0 :: r)))
+          (Classical.propDecidable _)
+          (fun r => m (1 :: r))
+          (fun _ => BoolDist.ofBool false)
+      else
+        fun _ => BoolDist.ofBool false
+  | _ => fun _ => BoolDist.ofBool false
 
-  private def evalBoolDistList (ρ : String → Bool) : List CryptoExpr → List BoolDist
+private inductive VecListRel : List VecDist → List VecDist → Prop where
+  | nil  : VecListRel [] []
+  | cons : ∀ {x y xs ys}, VecDist.equiv x y → VecListRel xs ys → VecListRel (x :: xs) (y :: ys)
+
+private theorem evalAppVec_congr (fn : String) {xs ys : List VecDist}
+    (h : VecListRel xs ys) : VecDist.equiv (evalAppVec fn xs) (evalAppVec fn ys) := by
+  cases h with
+  | nil => exact VecDist.equiv_refl _
+  | cons h1 hr1 =>
+    cases hr1 with
+    | nil =>
+      intro q
+      exact evalAppBoolDist_congr fn (DistListRel.cons (h1 q) DistListRel.nil)
+    | cons h2 hr2 =>
+      match hr2 with
+      | .nil =>
+        intro q
+        exact evalAppBoolDist_congr fn (DistListRel.cons (h1 q) (DistListRel.cons (h2 q) DistListRel.nil))
+      | @VecListRel.cons x3 y3 _ _ h3 hr3 =>
+        match hr3 with
+        | .nil =>
+          intro q
+          exact evalAppBoolDist_congr fn
+            (DistListRel.cons (h1 q) (DistListRel.cons (h2 q) (DistListRel.cons (h3 q) DistListRel.nil)))
+        | @VecListRel.cons x4 y4 _ _ h4 hr4 =>
+          match hr4 with
+          | .nil =>
+            simp only [evalAppVec]
+            by_cases hEnc : fn == "aead_enc"
+            · simp only [hEnc, ↓reduceIte]
+              intro q
+              cases q with
+              | nil => exact BoolDist.equiv_refl _
+              | cons k r =>
+                cases k with
+                | zero => exact h3 r
+                | succ k' =>
+                  cases k' with
+                  | zero => exact h4 r
+                  | succ _ => exact BoolDist.equiv_refl _
+            · simp only [hEnc, ↓reduceIte]
+              by_cases hDec : fn == "aead_dec"
+              · simp only [hDec, ↓reduceIte]
+                have hiff : (∀ r, BoolDist.equiv (x3 r) (x4 (0 :: r))) ↔
+                            (∀ r, BoolDist.equiv (y3 r) (y4 (0 :: r))) := by
+                  constructor
+                  · intro hA r
+                    exact BoolDist.equiv_trans (BoolDist.equiv_symm (h3 r))
+                      (BoolDist.equiv_trans (hA r) (h4 (0 :: r)))
+                  · intro hB r
+                    exact BoolDist.equiv_trans (h3 r)
+                      (BoolDist.equiv_trans (hB r) (BoolDist.equiv_symm (h4 (0 :: r))))
+                by_cases hCond : ∀ r, BoolDist.equiv (x3 r) (x4 (0 :: r))
+                · have hCond' := hiff.mp hCond
+                  rw [if_pos hCond, if_pos hCond']
+                  intro r; exact h4 (1 :: r)
+                · have hCond' : ¬ (∀ r, BoolDist.equiv (y3 r) (y4 (0 :: r))) :=
+                    fun hc => hCond (hiff.mpr hc)
+                  rw [if_neg hCond, if_neg hCond']
+                  exact VecDist.equiv_refl _
+              · simp only [hDec, ↓reduceIte]
+                exact VecDist.equiv_refl _
+          | .cons _ _ =>
+            exact VecDist.equiv_refl _
+
+-- Evaluate a `CryptoExpr` in the non-trivial coordinate-indexed Bernoulli `VecDist` model.
+mutual
+  private noncomputable def evalBoolDist (ρ : String → List Nat → Bool) : CryptoExpr → VecDist
+    | .var x         => fun p => BoolDist.ofBool (ρ x p)
+    | .const c       => fun p => BoolDist.ofBool (evalConstVec c p)
+    | .unOp op e     => fun p => evalUnOpBoolDist op (evalBoolDist ρ e p)
+    | .binOp op l r  => fun p => evalBinOpBoolDist op (evalBoolDist ρ l p) (evalBoolDist ρ r p)
+    | .letBind x r b => fun p =>
+        BoolDist.mix (evalBoolDist ρ r p)
+          (evalBoolDist (updateEnv ρ x (fun _ => false)) b p)
+          (evalBoolDist (updateEnv ρ x (fun _ => true)) b p)
+    | .sample x _ b  => fun p =>
+        BoolDist.avg (evalBoolDist (updateEnv ρ x (fun _ => false)) b p)
+                     (evalBoolDist (updateEnv ρ x (fun _ => true)) b p)
+    | .app fn args   => evalAppVec fn (evalBoolDistList ρ args)
+
+  private noncomputable def evalBoolDistList (ρ : String → List Nat → Bool) : List CryptoExpr → List VecDist
     | []      => []
     | e :: es => evalBoolDist ρ e :: evalBoolDistList ρ es
 end
 
 mutual
   private theorem evalBoolDist_env_irrel :
-      ∀ (e : CryptoExpr) (ρ1 ρ2 : String → Bool),
+      ∀ (e : CryptoExpr) (ρ1 ρ2 : String → List Nat → Bool),
         (∀ y, hasFreeVar y e = true → ρ1 y = ρ2 y) →
         evalBoolDist ρ1 e = evalBoolDist ρ2 e
     | .var x, ρ1, ρ2, h => by simp [evalBoolDist, h x (by simp [hasFreeVar])]
     | .const _, _, _, _ => rfl
-    | .unOp op e, ρ1, ρ2, h =>
-        congrArg (evalUnOpBoolDist op) (evalBoolDist_env_irrel e ρ1 ρ2 h)
+    | .unOp op e, ρ1, ρ2, h => by
+        funext p
+        exact congrArg (evalUnOpBoolDist op) (congrFun (evalBoolDist_env_irrel e ρ1 ρ2 h) p)
     | .binOp op l r, ρ1, ρ2, h => by
+        funext p
         simp only [evalBoolDist]
         rw [evalBoolDist_env_irrel l ρ1 ρ2 (fun y hy => h y (by simp [hasFreeVar, hy])),
             evalBoolDist_env_irrel r ρ1 ρ2 (fun y hy => h y (by simp [hasFreeVar, hy]))]
     | .letBind x r b, ρ1, ρ2, h => by
+        funext p
         simp only [evalBoolDist]
         rw [evalBoolDist_env_irrel r ρ1 ρ2 (fun y hy => h y (by simp [hasFreeVar, hy]))]
         have hf : ∀ v, evalBoolDist (updateEnv ρ1 x v) b = evalBoolDist (updateEnv ρ2 x v) b := by
@@ -2122,8 +2224,9 @@ mutual
             have h2 : (x == y) = false := beq_false_of_ne (Ne.symm hyx)
             simp only [h1, ↓reduceIte]
             exact h y (by simp [hasFreeVar, h2, hy])
-        rw [hf false, hf true]
+        rw [hf (fun _ => false), hf (fun _ => true)]
     | .sample x d b, ρ1, ρ2, h => by
+        funext p
         simp only [evalBoolDist]
         have hf : ∀ v, evalBoolDist (updateEnv ρ1 x v) b = evalBoolDist (updateEnv ρ2 x v) b := by
           intro v
@@ -2136,12 +2239,12 @@ mutual
             have h2 : (x == y) = false := beq_false_of_ne (Ne.symm hyx)
             simp only [h1, ↓reduceIte]
             exact h y (by simp [hasFreeVar, h2, hy])
-        rw [hf false, hf true]
+        rw [hf (fun _ => false), hf (fun _ => true)]
     | .app fn args, ρ1, ρ2, h =>
-        congrArg (evalAppBoolDist fn) (evalBoolDistList_env_irrel args ρ1 ρ2 h)
+        congrArg (evalAppVec fn) (evalBoolDistList_env_irrel args ρ1 ρ2 h)
 
   private theorem evalBoolDistList_env_irrel :
-      ∀ (es : List CryptoExpr) (ρ1 ρ2 : String → Bool),
+      ∀ (es : List CryptoExpr) (ρ1 ρ2 : String → List Nat → Bool),
         (∀ y, hasFreeVarList y es = true → ρ1 y = ρ2 y) →
         evalBoolDistList ρ1 es = evalBoolDistList ρ2 es
     | [], _, _, _ => rfl
@@ -2151,7 +2254,7 @@ mutual
             evalBoolDistList_env_irrel es ρ1 ρ2 (fun y hy => h y (by simp [hasFreeVarList, hy]))]
 end
 
-private theorem evalBoolDist_update_unused (ρ : String → Bool) (x : String) (v : Bool)
+private theorem evalBoolDist_update_unused (ρ : String → List Nat → Bool) (x : String) (v : List Nat → Bool)
     (e : CryptoExpr) (hnf : hasFreeVar x e = false) :
     evalBoolDist (updateEnv ρ x v) e = evalBoolDist ρ e := by
   apply evalBoolDist_env_irrel
@@ -2251,58 +2354,106 @@ private theorem isPointMass_app (fn : String) (args : List BoolDist)
       simp only [evalAppBoolDist]
       exact isPointMass_ofBool false
 
+private theorem isPointMass_appVec (fn : String) (args : List VecDist)
+    (hall : ∀ d, d ∈ args → ∀ p, isPointMass (d p)) :
+    ∀ p, isPointMass (evalAppVec fn args p) := by
+  match args with
+  | [] =>
+      intro _; simp only [evalAppVec]; exact isPointMass_ofBool false
+  | [a1] =>
+      intro p; simp only [evalAppVec]
+      exact isPointMass_app fn [a1 p] (fun d hd => by
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hd; subst hd; exact hall a1 (by simp) p)
+  | [a1, a2] =>
+      intro p; simp only [evalAppVec]
+      exact isPointMass_app fn [a1 p, a2 p] (fun d hd => by
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hd
+        rcases hd with rfl | rfl
+        · exact hall a1 (by simp) p
+        · exact hall a2 (by simp) p)
+  | [a1, a2, a3] =>
+      intro p; simp only [evalAppVec]
+      exact isPointMass_app fn [a1 p, a2 p, a3 p] (fun d hd => by
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hd
+        rcases hd with rfl | rfl | rfl
+        · exact hall a1 (by simp) p
+        · exact hall a2 (by simp) p
+        · exact hall a3 (by simp) p)
+  | [a1, a2, a3, a4] =>
+      intro p; simp only [evalAppVec]
+      by_cases hEnc : fn == "aead_enc"
+      · simp only [hEnc, ↓reduceIte]
+        cases p with
+        | nil => exact isPointMass_ofBool false
+        | cons k r =>
+          cases k with
+          | zero => exact hall a3 (by simp) r
+          | succ k' =>
+            cases k' with
+            | zero => exact hall a4 (by simp) r
+            | succ _ => exact isPointMass_ofBool false
+      · simp only [hEnc, ↓reduceIte]
+        by_cases hDec : fn == "aead_dec"
+        · simp only [hDec, ↓reduceIte]
+          by_cases hCond : ∀ r, BoolDist.equiv (a3 r) (a4 (0 :: r))
+          · rw [if_pos hCond]; exact hall a4 (by simp) (1 :: p)
+          · rw [if_neg hCond]; exact isPointMass_ofBool false
+        · simp only [hDec, ↓reduceIte]; exact isPointMass_ofBool false
+  | _ :: _ :: _ :: _ :: _ :: _ =>
+      intro _; simp only [evalAppVec]; exact isPointMass_ofBool false
+
 mutual
   private theorem evalBoolDist_pure_pointMass :
-      ∀ (e : CryptoExpr) (ρ : String → Bool),
-        hasSample e = false → isPointMass (evalBoolDist ρ e)
-    | .var x, ρ, _ => isPointMass_ofBool (ρ x)
-    | .const c, _, _ => isPointMass_ofBool (evalConstBool c)
-    | .unOp op e, ρ, h => isPointMass_unOp op (evalBoolDist_pure_pointMass e ρ h)
-    | .binOp op l r, ρ, h => by
+      ∀ (e : CryptoExpr) (ρ : String → List Nat → Bool),
+        hasSample e = false → ∀ p, isPointMass (evalBoolDist ρ e p)
+    | .var x, ρ, _, p => isPointMass_ofBool (ρ x p)
+    | .const c, _, _, p => isPointMass_ofBool (evalConstVec c p)
+    | .unOp op e, ρ, h, p => isPointMass_unOp op (evalBoolDist_pure_pointMass e ρ h p)
+    | .binOp op l r, ρ, h, p => by
         simp only [hasSample, Bool.or_eq_false_iff] at h
-        exact isPointMass_binOp op (evalBoolDist_pure_pointMass l ρ h.1)
-          (evalBoolDist_pure_pointMass r ρ h.2)
-    | .letBind x r b, ρ, h => by
+        exact isPointMass_binOp op (evalBoolDist_pure_pointMass l ρ h.1 p)
+          (evalBoolDist_pure_pointMass r ρ h.2 p)
+    | .letBind x r b, ρ, h, p => by
         simp only [hasSample, Bool.or_eq_false_iff] at h
-        exact isPointMass_mix (evalBoolDist_pure_pointMass r ρ h.1)
-          (evalBoolDist_pure_pointMass b (updateEnv ρ x false) h.2)
-          (evalBoolDist_pure_pointMass b (updateEnv ρ x true) h.2)
-    | .sample _ _ _, _, h => by simp [hasSample] at h
-    | .app fn args, ρ, h =>
-        isPointMass_app fn (evalBoolDistList ρ args) (evalBoolDistList_pure_pointMass args ρ h)
+        exact isPointMass_mix (evalBoolDist_pure_pointMass r ρ h.1 p)
+          (evalBoolDist_pure_pointMass b (updateEnv ρ x (fun _ => false)) h.2 p)
+          (evalBoolDist_pure_pointMass b (updateEnv ρ x (fun _ => true)) h.2 p)
+    | .sample _ _ _, _, h, _ => by simp [hasSample] at h
+    | .app fn args, ρ, h, p =>
+        isPointMass_appVec fn (evalBoolDistList ρ args) (evalBoolDistList_pure_pointMass args ρ h) p
 
   private theorem evalBoolDistList_pure_pointMass :
-      ∀ (es : List CryptoExpr) (ρ : String → Bool),
-        hasSampleList es = false → ∀ d, d ∈ evalBoolDistList ρ es → isPointMass d
-    | [], _, _, _, hd => by cases hd
-    | e :: es, ρ, h, d, hd => by
+      ∀ (es : List CryptoExpr) (ρ : String → List Nat → Bool),
+        hasSampleList es = false → ∀ d, d ∈ evalBoolDistList ρ es → ∀ p, isPointMass (d p)
+    | [], _, _, _, hd, _ => by cases hd
+    | e :: es, ρ, h, d, hd, p => by
         simp only [hasSampleList, Bool.or_eq_false_iff] at h
         simp only [evalBoolDistList, List.mem_cons] at hd
         rcases hd with rfl | htail
-        · exact evalBoolDist_pure_pointMass e ρ h.1
-        · exact evalBoolDistList_pure_pointMass es ρ h.2 d htail
+        · exact evalBoolDist_pure_pointMass e ρ h.1 p
+        · exact evalBoolDistList_pure_pointMass es ρ h.2 d htail p
 end
 
-private theorem exprListRel_to_distListRel (ρ : String → Bool) {xs ys : List CryptoExpr}
-    (h : ExprListRel (fun a b => ∀ ρ', BoolDist.equiv (evalBoolDist ρ' a) (evalBoolDist ρ' b)) xs ys) :
-    DistListRel (evalBoolDistList ρ xs) (evalBoolDistList ρ ys) := by
+private theorem exprListRel_to_vecListRel (ρ : String → List Nat → Bool) {xs ys : List CryptoExpr}
+    (h : ExprListRel (fun a b => ∀ ρ', VecDist.equiv (evalBoolDist ρ' a) (evalBoolDist ρ' b)) xs ys) :
+    VecListRel (evalBoolDistList ρ xs) (evalBoolDistList ρ ys) := by
   induction h with
-  | nil => exact DistListRel.nil
-  | cons hx _ ih => exact DistListRel.cons (hx ρ) ih
+  | nil => exact VecListRel.nil
+  | cons hx _ ih => exact VecListRel.cons (hx ρ) ih
 
-/-- Concrete non-trivial `CryptoCongruence` induced by the Bernoulli `BoolDist` semantics. -/
-def boolDistCongruence : CryptoCongruence where
-  equiv a b := ∀ ρ : String → Bool, BoolDist.equiv (evalBoolDist ρ a) (evalBoolDist ρ b)
-  refl _ _ := BoolDist.equiv_refl _
-  symm h ρ := BoolDist.equiv_symm (h ρ)
-  trans h1 h2 ρ := BoolDist.equiv_trans (h1 ρ) (h2 ρ)
-  congUnOp := fun op _ _ h ρ => evalUnOpBoolDist_congr op (h ρ)
-  congBinOpL := fun op _ _ _ h ρ => evalBinOpBoolDist_congr op (h ρ) (BoolDist.equiv_refl _)
-  congBinOpR := fun op _ _ _ h ρ => evalBinOpBoolDist_congr op (BoolDist.equiv_refl _) (h ρ)
-  congLetRhs := fun _ _ _ _ h ρ => BoolDist.mix_congr (h ρ) (BoolDist.equiv_refl _) (BoolDist.equiv_refl _)
-  congLetBdy := fun _ _ _ _ h _ => BoolDist.mix_congr (BoolDist.equiv_refl _) (h _) (h _)
-  congSample := fun _ _ _ _ h _ => BoolDist.avg_congr (h _) (h _)
-  congApp := fun fn _ _ h ρ => evalAppBoolDist_congr fn (exprListRel_to_distListRel ρ h)
+/-- Concrete non-trivial `CryptoCongruence` induced by the coordinate-indexed Bernoulli `VecDist` semantics. -/
+noncomputable def boolDistCongruence : CryptoCongruence where
+  equiv a b := ∀ ρ : String → List Nat → Bool, VecDist.equiv (evalBoolDist ρ a) (evalBoolDist ρ b)
+  refl _ _ := VecDist.equiv_refl _
+  symm h ρ := VecDist.equiv_symm (h ρ)
+  trans h1 h2 ρ := VecDist.equiv_trans (h1 ρ) (h2 ρ)
+  congUnOp := fun op _ _ h ρ p => evalUnOpBoolDist_congr op (h ρ p)
+  congBinOpL := fun op _ _ _ h ρ p => evalBinOpBoolDist_congr op (h ρ p) (BoolDist.equiv_refl _)
+  congBinOpR := fun op _ _ _ h ρ p => evalBinOpBoolDist_congr op (BoolDist.equiv_refl _) (h ρ p)
+  congLetRhs := fun _ _ _ _ h ρ p => BoolDist.mix_congr (h ρ p) (BoolDist.equiv_refl _) (BoolDist.equiv_refl _)
+  congLetBdy := fun _ _ _ _ h _ p => BoolDist.mix_congr (BoolDist.equiv_refl _) (h _ p) (h _ p)
+  congSample := fun _ _ _ _ h _ p => BoolDist.avg_congr (h _ p) (h _ p)
+  congApp := fun fn _ _ h ρ => evalAppVec_congr fn (exprListRel_to_vecListRel ρ h)
 
 private theorem substExpr_var_eq_resolveMeta (σ : Subst) (m : String) :
     substExpr σ (.var m) = resolveMeta σ m := rfl
@@ -2454,18 +2605,19 @@ private theorem pm_mba_and_or_sum {x y : BoolDist} (hx : isPointMass x) (hy : is
   exact BoolDist.equiv_trans hL
     (BoolDist.equiv_trans (by cases bx <;> cases byy <;> rfl) (BoolDist.equiv_symm hR))
 
-private theorem evalAppBoolDist_frame_state (args : List BoolDist) :
-    evalAppBoolDist "frame_state" args = BoolDist.ofBool false := by
+private theorem evalAppVec_frame_state (args : List VecDist) (p : List Nat) :
+    evalAppVec "frame_state" args p = BoolDist.ofBool false := by
   match args with
   | [] => rfl
   | [_] => rfl
   | [_, _] => rfl
   | [_, _, _] => rfl
-  | _ :: _ :: _ :: _ :: _ => rfl
+  | [_, _, _, _] => rfl
+  | _ :: _ :: _ :: _ :: _ :: _ => rfl
 
-private theorem isFrameState_eval_false {σ : Subst} {m : String} {ρ : String → Bool}
-    (h : evalSideCond σ (.isFrameState m) = true) :
-    evalBoolDist ρ (resolveMeta σ m) = BoolDist.ofBool false := by
+private theorem isFrameState_eval_false {σ : Subst} {m : String} {ρ : String → List Nat → Bool}
+    (h : evalSideCond σ (.isFrameState m) = true) (p : List Nat) :
+    evalBoolDist ρ (resolveMeta σ m) p = BoolDist.ofBool false := by
   unfold evalSideCond at h
   cases hm : resolveMeta σ m <;> rw [hm] at h <;> try cases h
   rename_i fn args
@@ -2473,10 +2625,79 @@ private theorem isFrameState_eval_false {σ : Subst} {m : String} {ρ : String �
   | true =>
       have hfeq : fn = "frame_state" := eq_of_beq hfn
       subst hfeq
-      simp only [evalBoolDist, evalAppBoolDist_frame_state]
+      simp only [evalBoolDist, evalAppVec_frame_state]
   | false =>
       have hne : fn ≠ "frame_state" := fun heq => by subst heq; simp at hfn
       simp [hne] at h
+
+private theorem distinctConstMeta_not_equiv {σ : Subst} {a b : String} {ρ : String → List Nat → Bool}
+    (h : evalSideCond σ (.distinctConstMeta a b) = true) :
+    ¬ (∀ r : List Nat, BoolDist.equiv (evalBoolDist ρ (resolveMeta σ b) r)
+                                      (evalBoolDist ρ (resolveMeta σ a) r)) := by
+  intro hall
+  unfold evalSideCond at h
+  cases ha : resolveMeta σ a with
+  | const c1 =>
+    cases hb : resolveMeta σ b with
+    | const c2 =>
+      rw [ha, hb] at h hall
+      cases c1 with
+      | zero =>
+        cases c2 with
+        | one =>
+          have h0 := hall []
+          simp only [evalBoolDist, evalConstVec] at h0
+          cases h0
+        | _ => cases h
+      | one =>
+        cases c2 with
+        | zero =>
+          have h0 := hall []
+          simp only [evalBoolDist, evalConstVec] at h0
+          cases h0
+        | _ => cases h
+      | sym s1 =>
+        cases c2 with
+        | sym s2 =>
+          have hne : s1 ≠ s2 := by
+            intro heq; subst heq; simp at h
+          have hq := hall (2 :: s1.data.map Char.toNat)
+          simp only [evalBoolDist, evalConstVec, beq_self_eq_true] at hq
+          have hbeq : ((2 :: s1.data.map Char.toNat) == (2 :: s2.data.map Char.toNat)) = false := by
+            cases hc : ((2 :: s1.data.map Char.toNat) == (2 :: s2.data.map Char.toNat)) with
+            | false => rfl
+            | true =>
+                have hlist : s1.data.map Char.toNat = s2.data.map Char.toNat :=
+                  (List.cons.inj (eq_of_beq hc)).2
+                have hdata : s1.data = s2.data := by
+                  have aux : ∀ (l1 l2 : List Char), l1.map Char.toNat = l2.map Char.toNat → l1 = l2 := by
+                    intro l1
+                    induction l1 with
+                    | nil => intro l2 hm; cases l2 with | nil => rfl | cons _ _ => cases hm
+                    | cons x1 t1 ih =>
+                      intro l2 hm; cases l2 with
+                      | nil => cases hm
+                      | cons x2 t2 =>
+                        have hpair := List.cons.inj hm
+                        have hx : x1 = x2 := by
+                          have hval : x1.val = x2.val := by
+                            cases hv1 : x1.val with | mk b1 =>
+                            cases hv2 : x2.val with | mk b2 =>
+                            have hto : b1.toNat = b2.toNat := by
+                              have h := hpair.1
+                              simp only [Char.toNat, hv1, hv2, UInt32.toNat] at h
+                              exact h
+                            exact congrArg UInt32.mk (BitVec.eq_of_toNat_eq hto)
+                          exact Char.eq_of_val_eq hval
+                        rw [hx, ih t2 hpair.2]
+                  exact aux s1.data s2.data hlist
+                exact absurd (String.ext hdata) hne
+          rw [hbeq] at hq
+          cases hq
+        | _ => cases h
+      | _ => cases h
+    | _ => rw [ha, hb] at h; cases c1 <;> cases h
+  | _ => rw [ha] at h; cases h
 
 private theorem boolDist_valid_s1 : ∀ r ∈ rules_s1, GuardedRuleValid boolDistCongruence r := by
   intro r hr
@@ -2484,27 +2705,28 @@ private theorem boolDist_valid_s1 : ∀ r ∈ rules_s1, GuardedRuleValid boolDis
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
                  rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ hsc ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
   · exact BoolDist.bXor_comm _ _
   · exact BoolDist.bXor_assoc _ _ _
   · exact BoolDist.bXor_zero_right _
   · exact BoolDist.bXor_zero_left _
-  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_xor_cancel_right _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_xor_cancel_right _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.bXor_comm _ _
   · exact BoolDist.bXor_assoc _ _ _
   · exact BoolDist.bXor_zero_right _
-  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.bAnd_comm _ _
   · exact BoolDist.bAnd_assoc _ _ _
   · exact BoolDist.bAnd_one_right _
   · exact BoolDist.bXor_comm _ _
   · exact BoolDist.bXor_assoc _ _ _
   · exact BoolDist.bXor_zero_right _
-  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact BoolDist.equiv_symm (pm_and_dist_xor _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc)))
+  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact BoolDist.equiv_symm (pm_and_dist_xor _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p))
   · exact BoolDist.bAnd_assoc _ _ _
   · exact BoolDist.bAnd_zero_right _
 
@@ -2515,25 +2737,26 @@ private theorem boolDist_valid_4a : ∀ r ∈ rules_4a, GuardedRuleValid boolDis
                  rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
                  rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ hsc ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
-  · exact pm_and_idemp (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_or_idemp (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
+  · exact pm_and_idemp (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_or_idemp (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.bAnd_zero_right _
   · exact BoolDist.bOr_zero_right _
-  · exact pm_xor_cancel_right _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_xor_cancel_left _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_xor_cancel_right _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_xor_cancel_left _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.equiv_refl _
   · exact BoolDist.bNot_inv _
   · exact BoolDist.bXor_zero_left _
   · exact BoolDist.bAnd_one_left _
   · exact BoolDist.bAnd_zero_right _
   · exact BoolDist.equiv_refl _
-  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_xor_cancel_right _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_xor_cancel_right _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.equiv_refl _
-  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.bAnd_zero_right _
   · exact BoolDist.bAnd_one_right _
   · exact BoolDist.equiv_trans (BoolDist.bAnd_assoc _ _ _)
@@ -2554,15 +2777,16 @@ private theorem boolDist_valid_4b_bv : ∀ r ∈ rules_4b_bv, GuardedRuleValid b
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
                  rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ hsc ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
   · exact BoolDist.bAnd_comm _ _
   · exact BoolDist.bOr_comm _ _
   · exact BoolDist.bAnd_assoc _ _ _
   · exact BoolDist.bOr_assoc _ _ _
-  · exact pm_and_absorb_or _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_or_absorb_and _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_and_absorb_or _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_or_absorb_and _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.bNot_and _ _
   · exact BoolDist.bNot_or _ _
   · exact BoolDist.bXor_not_left _ _
@@ -2571,8 +2795,8 @@ private theorem boolDist_valid_4b_bv : ∀ r ∈ rules_4b_bv, GuardedRuleValid b
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
-  · exact pm_and_mask_idemp _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_and_mask_idemp _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
 
 private theorem boolDist_valid_4b_mod : ∀ r ∈ rules_4b_mod, GuardedRuleValid boolDistCongruence r := by
   intro r hr
@@ -2580,36 +2804,38 @@ private theorem boolDist_valid_4b_mod : ∀ r ∈ rules_4b_mod, GuardedRuleValid
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
                  rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ hsc ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
   · exact BoolDist.bXor_zero_left _
   · exact BoolDist.bAnd_one_left _
   · exact BoolDist.bAnd_zero_left _
   · exact BoolDist.bXor_zero_right _
   · exact BoolDist.equiv_refl _
-  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_and_dist_xor _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_and_dist_xor_right _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_and_dist_xor _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_and_dist_xor_right _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.bXor_zero_left _
   · exact BoolDist.equiv_refl _
-  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
-  · exact pm_and_dist_xor_right _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_xor_self (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
+  · exact pm_and_dist_xor_right _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.bAnd_zero_left _
   · exact BoolDist.bAnd_zero_right _
-  · exact pm_and_dist_xor_right _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_and_dist_xor_right _ _ (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
 
 private theorem boolDist_valid_4b_com : ∀ r ∈ rules_4b_com, GuardedRuleValid boolDistCongruence r := by
   intro r hr
   simp only [rules_4b_com, List.mem_cons, List.not_mem_nil, or_false] at hr
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ hsc ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
   · exact BoolDist.equiv_trans (BoolDist.bXor_assoc _ _ _)
       (BoolDist.equiv_trans (BoolDist.bXor_congr (BoolDist.equiv_refl _)
         (BoolDist.equiv_trans (BoolDist.equiv_symm (BoolDist.bXor_assoc _ _ _))
@@ -2631,35 +2857,36 @@ private theorem boolDist_valid_s2 : ∀ r ∈ rules_s2, GuardedRuleValid boolDis
   simp only [rules_s2, List.mem_cons, List.not_mem_nil, or_false] at hr
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ hsc ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
   · simp only [evalSideCond, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hsc
     have hk : resolveMeta σ "k" = .var "k" := hsc.1
     have hnf : hasFreeVar "k" (resolveMeta σ "m") = false := hsc.2
     change BoolDist.equiv
-      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k"))
-                      (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "m")))
-                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k"))
-                      (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "m"))))
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k"))
-                    (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k")))
-    rw [hk, evalBoolDist_update_unused ρ "k" false _ hnf,
-        evalBoolDist_update_unused ρ "k" true _ hnf]
+      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "m") p))
+                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "m") p)))
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p)
+                    (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p))
+    rw [hk, evalBoolDist_update_unused ρ "k" (fun _ => false) _ hnf,
+        evalBoolDist_update_unused ρ "k" (fun _ => true) _ hnf]
     simp only [evalBoolDist, updateEnv, beq_self_eq_true, ↓reduceIte]
     exact BoolDist.avg_otp_right _
   · simp only [evalSideCond, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hsc
     have hk : resolveMeta σ "k" = .var "k" := hsc.1
     have hnf : hasFreeVar "k" (resolveMeta σ "m") = false := hsc.2
     change BoolDist.equiv
-      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k"))
-                      (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "m")))
-                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k"))
-                      (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "m"))))
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k"))
-                    (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k")))
-    rw [hk, evalBoolDist_update_unused ρ "k" false _ hnf,
-        evalBoolDist_update_unused ρ "k" true _ hnf]
+      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "m") p))
+                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "m") p)))
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p)
+                    (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p))
+    rw [hk, evalBoolDist_update_unused ρ "k" (fun _ => false) _ hnf,
+        evalBoolDist_update_unused ρ "k" (fun _ => true) _ hnf]
     simp only [evalBoolDist, updateEnv, beq_self_eq_true, ↓reduceIte]
     exact BoolDist.avg_otp_right _
   · simp only [evalSideCond, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hsc
@@ -2667,77 +2894,77 @@ private theorem boolDist_valid_s2 : ∀ r ∈ rules_s2, GuardedRuleValid boolDis
     have hng : hasFreeVar "r" (resolveMeta σ "g") = false := hsc.2.1
     have hnx : hasFreeVar "r" (resolveMeta σ "x") = false := hsc.2.2
     change BoolDist.equiv
-      (BoolDist.avg (BoolDist.bAnd (evalBoolDist (updateEnv ρ "r" false) (resolveMeta σ "g"))
-                      (BoolDist.bXor (evalBoolDist (updateEnv ρ "r" false) (resolveMeta σ "r"))
-                                     (evalBoolDist (updateEnv ρ "r" false) (resolveMeta σ "x"))))
-                    (BoolDist.bAnd (evalBoolDist (updateEnv ρ "r" true) (resolveMeta σ "g"))
-                      (BoolDist.bXor (evalBoolDist (updateEnv ρ "r" true) (resolveMeta σ "r"))
-                                     (evalBoolDist (updateEnv ρ "r" true) (resolveMeta σ "x")))))
-      (BoolDist.avg (BoolDist.bAnd (evalBoolDist (updateEnv ρ "r" false) (resolveMeta σ "g"))
-                      (evalBoolDist (updateEnv ρ "r" false) (resolveMeta σ "r")))
-                    (BoolDist.bAnd (evalBoolDist (updateEnv ρ "r" true) (resolveMeta σ "g"))
-                      (evalBoolDist (updateEnv ρ "r" true) (resolveMeta σ "r"))))
-    rw [hr, evalBoolDist_update_unused ρ "r" false _ hng,
-        evalBoolDist_update_unused ρ "r" true _ hng,
-        evalBoolDist_update_unused ρ "r" false _ hnx,
-        evalBoolDist_update_unused ρ "r" true _ hnx]
+      (BoolDist.avg (BoolDist.bAnd (evalBoolDist (updateEnv ρ "r" (fun _ => false)) (resolveMeta σ "g") p)
+                      (BoolDist.bXor (evalBoolDist (updateEnv ρ "r" (fun _ => false)) (resolveMeta σ "r") p)
+                                     (evalBoolDist (updateEnv ρ "r" (fun _ => false)) (resolveMeta σ "x") p)))
+                    (BoolDist.bAnd (evalBoolDist (updateEnv ρ "r" (fun _ => true)) (resolveMeta σ "g") p)
+                      (BoolDist.bXor (evalBoolDist (updateEnv ρ "r" (fun _ => true)) (resolveMeta σ "r") p)
+                                     (evalBoolDist (updateEnv ρ "r" (fun _ => true)) (resolveMeta σ "x") p))))
+      (BoolDist.avg (BoolDist.bAnd (evalBoolDist (updateEnv ρ "r" (fun _ => false)) (resolveMeta σ "g") p)
+                      (evalBoolDist (updateEnv ρ "r" (fun _ => false)) (resolveMeta σ "r") p))
+                    (BoolDist.bAnd (evalBoolDist (updateEnv ρ "r" (fun _ => true)) (resolveMeta σ "g") p)
+                      (evalBoolDist (updateEnv ρ "r" (fun _ => true)) (resolveMeta σ "r") p)))
+    rw [hr, evalBoolDist_update_unused ρ "r" (fun _ => false) _ hng,
+        evalBoolDist_update_unused ρ "r" (fun _ => true) _ hng,
+        evalBoolDist_update_unused ρ "r" (fun _ => false) _ hnx,
+        evalBoolDist_update_unused ρ "r" (fun _ => true) _ hnx]
     simp only [evalBoolDist, updateEnv, beq_self_eq_true, ↓reduceIte]
     exact BoolDist.avg_gexp_blind _ _
   · simp only [evalSideCond, Bool.not_eq_true'] at hsc
     change BoolDist.equiv
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "body"))
-                    (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "body")))
-      (evalBoolDist ρ (resolveMeta σ "body"))
-    rw [evalBoolDist_update_unused ρ "k" false _ hsc,
-        evalBoolDist_update_unused ρ "k" true _ hsc]
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "body") p)
+                    (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "body") p))
+      (evalBoolDist ρ (resolveMeta σ "body") p)
+    rw [evalBoolDist_update_unused ρ "k" (fun _ => false) _ hsc,
+        evalBoolDist_update_unused ρ "k" (fun _ => true) _ hsc]
     exact BoolDist.avg_self _
   · simp only [evalSideCond, Bool.not_eq_true'] at hsc
     change BoolDist.equiv
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "body"))
-                    (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "body")))
-      (evalBoolDist ρ (resolveMeta σ "body"))
-    rw [evalBoolDist_update_unused ρ "k" false _ hsc,
-        evalBoolDist_update_unused ρ "k" true _ hsc]
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "body") p)
+                    (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "body") p))
+      (evalBoolDist ρ (resolveMeta σ "body") p)
+    rw [evalBoolDist_update_unused ρ "k" (fun _ => false) _ hsc,
+        evalBoolDist_update_unused ρ "k" (fun _ => true) _ hsc]
     exact BoolDist.avg_self _
-  · rw [updateEnv_comm ρ "x" "y" false false (by decide),
-        updateEnv_comm ρ "x" "y" false true (by decide),
-        updateEnv_comm ρ "x" "y" true false (by decide),
-        updateEnv_comm ρ "x" "y" true true (by decide)]
+  · rw [updateEnv_comm ρ "x" "y" (fun _ => false) (fun _ => false) (by decide),
+        updateEnv_comm ρ "x" "y" (fun _ => false) (fun _ => true) (by decide),
+        updateEnv_comm ρ "x" "y" (fun _ => true) (fun _ => false) (by decide),
+        updateEnv_comm ρ "x" "y" (fun _ => true) (fun _ => true) (by decide)]
     exact BoolDist.avg_comm _ _ _ _
   · simp only [evalSideCond, Bool.not_eq_true'] at hsc
     change BoolDist.equiv
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "x" false) (resolveMeta σ "body"))
-                    (evalBoolDist (updateEnv ρ "x" true) (resolveMeta σ "body")))
-      (evalBoolDist ρ (resolveMeta σ "body"))
-    rw [evalBoolDist_update_unused ρ "x" false _ hsc,
-        evalBoolDist_update_unused ρ "x" true _ hsc]
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "x" (fun _ => false)) (resolveMeta σ "body") p)
+                    (evalBoolDist (updateEnv ρ "x" (fun _ => true)) (resolveMeta σ "body") p))
+      (evalBoolDist ρ (resolveMeta σ "body") p)
+    rw [evalBoolDist_update_unused ρ "x" (fun _ => false) _ hsc,
+        evalBoolDist_update_unused ρ "x" (fun _ => true) _ hsc]
     exact BoolDist.avg_self _
   · simp only [evalSideCond, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hsc
     have hk : resolveMeta σ "k" = .var "k" := hsc.1
     have hnf : hasFreeVar "k" (resolveMeta σ "m") = false := hsc.2
     change BoolDist.equiv
-      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "m"))
-                      (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k")))
-                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "m"))
-                      (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k"))))
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k"))
-                    (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k")))
-    rw [hk, evalBoolDist_update_unused ρ "k" false _ hnf,
-        evalBoolDist_update_unused ρ "k" true _ hnf]
+      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "m") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p))
+                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "m") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p)))
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p)
+                    (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p))
+    rw [hk, evalBoolDist_update_unused ρ "k" (fun _ => false) _ hnf,
+        evalBoolDist_update_unused ρ "k" (fun _ => true) _ hnf]
     simp only [evalBoolDist, updateEnv, beq_self_eq_true, ↓reduceIte]
     exact BoolDist.avg_otp_left _
   · simp only [evalSideCond, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hsc
     have hk : resolveMeta σ "k" = .var "k" := hsc.1
     have hnf : hasFreeVar "k" (resolveMeta σ "m") = false := hsc.2
     change BoolDist.equiv
-      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "m"))
-                      (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k")))
-                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "m"))
-                      (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k"))))
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k"))
-                    (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k")))
-    rw [hk, evalBoolDist_update_unused ρ "k" false _ hnf,
-        evalBoolDist_update_unused ρ "k" true _ hnf]
+      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "m") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p))
+                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "m") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p)))
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p)
+                    (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p))
+    rw [hk, evalBoolDist_update_unused ρ "k" (fun _ => false) _ hnf,
+        evalBoolDist_update_unused ρ "k" (fun _ => true) _ hnf]
     simp only [evalBoolDist, updateEnv, beq_self_eq_true, ↓reduceIte]
     exact BoolDist.avg_otp_left _
   · simp only [evalSideCond, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hsc
@@ -2748,14 +2975,14 @@ private theorem boolDist_valid_s2 : ∀ r ∈ rules_s2, GuardedRuleValid boolDis
       cases c <;> try cases hsc.2.2
       rfl
     change BoolDist.equiv
-      (BoolDist.avg (BoolDist.bAnd (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "m"))
-                      (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k")))
-                    (BoolDist.bAnd (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "m"))
-                      (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k"))))
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" false) (resolveMeta σ "k"))
-                    (evalBoolDist (updateEnv ρ "k" true) (resolveMeta σ "k")))
+      (BoolDist.avg (BoolDist.bAnd (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "m") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p))
+                    (BoolDist.bAnd (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "m") p)
+                      (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p)))
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "k" (fun _ => false)) (resolveMeta σ "k") p)
+                    (evalBoolDist (updateEnv ρ "k" (fun _ => true)) (resolveMeta σ "k") p))
     rw [hk, hunit]
-    simp only [evalBoolDist, evalConstBool, updateEnv, beq_self_eq_true, ↓reduceIte]
+    simp only [evalBoolDist, evalConstVec, updateEnv, beq_self_eq_true, ↓reduceIte]
     exact BoolDist.avg_congr (BoolDist.bAnd_one_left _) (BoolDist.bAnd_one_left _)
 
 private theorem boolDist_valid_s34 : ∀ r ∈ rules_s34, GuardedRuleValid boolDistCongruence r := by
@@ -2764,9 +2991,10 @@ private theorem boolDist_valid_s34 : ∀ r ∈ rules_s34, GuardedRuleValid boolD
   rcases hr with rfl | rfl | rfl | rfl | rfl |
                  rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ _ ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
@@ -2776,12 +3004,43 @@ private theorem boolDist_valid_s34 : ∀ r ∈ rules_s34, GuardedRuleValid boolD
   · exact BoolDist.bXor_zero_left _
   · exact BoolDist.bXor_zero_right _
   · exact BoolDist.bXor_comm _ _
-  · exact BoolDist.equiv_refl _
+  · -- rw_aead_enc_dec_roundtrip: aead_dec(k, n, ad, aead_enc(k, n, ad, m)) = m
+    have hmatch : ∀ r : List Nat,
+        BoolDist.equiv (evalBoolDist ρ (resolveMeta σ "ad") r)
+                       (evalBoolDist ρ (resolveMeta σ "ad") r) :=
+      fun _ => BoolDist.equiv_refl _
+    simp only [show ("aead_dec" == "aead_enc") = false from rfl,
+               show ("aead_dec" == "aead_dec") = true from rfl,
+               show ("aead_enc" == "aead_enc") = true from rfl,
+               Bool.false_eq_true, ↓reduceIte]
+    change BoolDist.equiv
+      ((@ite _ (∀ r : List Nat, BoolDist.equiv (evalBoolDist ρ (resolveMeta σ "ad") r)
+                                               (evalBoolDist ρ (resolveMeta σ "ad") r))
+        (Classical.propDecidable _)
+        (fun r => evalBoolDist ρ (resolveMeta σ "m") r)
+        (fun _ => BoolDist.ofBool false)) p)
+      (evalBoolDist ρ (resolveMeta σ "m") p)
+    rw [if_pos hmatch]
+    exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.bXor_assoc _ _ _
   · exact BoolDist.bXor_zero_left _
   · exact BoolDist.bXor_zero_right _
-  · exact BoolDist.equiv_refl _
+  · -- rw_aead_aad_mismatch_reject: distinctConstMeta ad1 ad2 => aead_dec returns bot (false)
+    have hne := distinctConstMeta_not_equiv (ρ := ρ) hsc
+    simp only [show ("aead_dec" == "aead_enc") = false from rfl,
+               show ("aead_dec" == "aead_dec") = true from rfl,
+               show ("aead_enc" == "aead_enc") = true from rfl,
+               Bool.false_eq_true, ↓reduceIte]
+    change BoolDist.equiv
+      ((@ite _ (∀ r : List Nat, BoolDist.equiv (evalBoolDist ρ (resolveMeta σ "ad2") r)
+                                               (evalBoolDist ρ (resolveMeta σ "ad1") r))
+        (Classical.propDecidable _)
+        (fun r => evalBoolDist ρ (resolveMeta σ "m") r)
+        (fun _ => BoolDist.ofBool false)) p)
+      (BoolDist.ofBool false)
+    rw [if_neg hne]
+    exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
@@ -2792,26 +3051,27 @@ private theorem boolDist_valid_p6_mba : ∀ r ∈ rules_p6_mba, GuardedRuleValid
   simp only [rules_p6_mba, List.mem_cons, List.not_mem_nil, or_false] at hr
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ hsc ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
   · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
-    exact pm_mba_2 (evalBoolDist_pure_pointMass _ ρ hsc.1) (evalBoolDist_pure_pointMass _ ρ hsc.2)
+    exact pm_mba_2 (evalBoolDist_pure_pointMass _ ρ hsc.1 p) (evalBoolDist_pure_pointMass _ ρ hsc.2 p)
   · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
-    exact BoolDist.equiv_symm (pm_mba_2 (evalBoolDist_pure_pointMass _ ρ hsc.1) (evalBoolDist_pure_pointMass _ ρ hsc.2))
+    exact BoolDist.equiv_symm (pm_mba_2 (evalBoolDist_pure_pointMass _ ρ hsc.1 p) (evalBoolDist_pure_pointMass _ ρ hsc.2 p))
   · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
-    exact pm_mba_or (evalBoolDist_pure_pointMass _ ρ hsc.1) (evalBoolDist_pure_pointMass _ ρ hsc.2)
+    exact pm_mba_or (evalBoolDist_pure_pointMass _ ρ hsc.1 p) (evalBoolDist_pure_pointMass _ ρ hsc.2 p)
   · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
-    exact pm_mba_xor_or_and (evalBoolDist_pure_pointMass _ ρ hsc.1) (evalBoolDist_pure_pointMass _ ρ hsc.2)
+    exact pm_mba_xor_or_and (evalBoolDist_pure_pointMass _ ρ hsc.1 p) (evalBoolDist_pure_pointMass _ ρ hsc.2 p)
   · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
-    exact pm_mba_sub_andnot (evalBoolDist_pure_pointMass _ ρ hsc.1) (evalBoolDist_pure_pointMass _ ρ hsc.2)
+    exact pm_mba_sub_andnot (evalBoolDist_pure_pointMass _ ρ hsc.1 p) (evalBoolDist_pure_pointMass _ ρ hsc.2 p)
   · exact BoolDist.equiv_symm (BoolDist.equiv_trans (BoolDist.bXor_one_right _) (BoolDist.bNot_inv _))
   · exact BoolDist.equiv_symm (BoolDist.bXor_one_right _)
-  · exact pm_add_not_cancel (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc))
+  · exact pm_add_not_cancel (evalBoolDist_pure_pointMass _ ρ (by simpa [evalSideCond, resolveMeta] using hsc) p)
   · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
-    exact pm_mba_and_or_sum (evalBoolDist_pure_pointMass _ ρ hsc.1) (evalBoolDist_pure_pointMass _ ρ hsc.2)
+    exact pm_mba_and_or_sum (evalBoolDist_pure_pointMass _ ρ hsc.1 p) (evalBoolDist_pure_pointMass _ ρ hsc.2 p)
   · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
-    exact pm_mba_2 (evalBoolDist_pure_pointMass _ ρ hsc.1) (evalBoolDist_pure_pointMass _ ρ hsc.2)
+    exact pm_mba_2 (evalBoolDist_pure_pointMass _ ρ hsc.1 p) (evalBoolDist_pure_pointMass _ ρ hsc.2 p)
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
 
@@ -2819,14 +3079,15 @@ private theorem boolDist_valid_p6_rest : ∀ r ∈ rules_p6_rest, GuardedRuleVal
   intro r hr
   simp only [rules_p6_rest, List.mem_cons, List.not_mem_nil, or_false] at hr
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                 rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+                 rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    intro σ hsc ρ
-    simp only [boolDistCongruence, substExpr, substExprList, evalBoolDist, evalBoolDistList,
-               evalUnOpBoolDist, evalBinOpBoolDist, evalAppBoolDist, evalConstBool]
+    intro σ hsc ρ p
+    simp only [boolDistCongruence, VecDist.equiv, substExpr, substExprList, evalBoolDist,
+               evalBoolDistList, evalUnOpBoolDist, evalBinOpBoolDist, evalAppVec, evalAppBoolDist,
+               evalConstVec]
   · simp only [evalSideCond, Bool.and_eq_true] at hsc
-    change BoolDist.equiv (evalBoolDist ρ (resolveMeta σ "s1")) (evalBoolDist ρ (resolveMeta σ "s2"))
-    rw [isFrameState_eval_false hsc.1, isFrameState_eval_false hsc.2]
+    change BoolDist.equiv (evalBoolDist ρ (resolveMeta σ "s1") p) (evalBoolDist ρ (resolveMeta σ "s2") p)
+    rw [isFrameState_eval_false hsc.1 p, isFrameState_eval_false hsc.2 p]
     exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
@@ -2837,25 +3098,25 @@ private theorem boolDist_valid_p6_rest : ∀ r ∈ rules_p6_rest, GuardedRuleVal
   · exact BoolDist.equiv_refl _
   · simp only [evalSideCond, Bool.and_eq_true, Bool.not_eq_true'] at hsc
     change BoolDist.equiv
-      (BoolDist.mix (evalBoolDist ρ (resolveMeta σ "r"))
-        (evalBoolDist (updateEnv ρ "x" false) (resolveMeta σ "b"))
-        (evalBoolDist (updateEnv ρ "x" true) (resolveMeta σ "b")))
-      (BoolDist.mix (evalBoolDist ρ (resolveMeta σ "r"))
-        (evalBoolDist (updateEnv ρ "y" false) (resolveMeta σ "b"))
-        (evalBoolDist (updateEnv ρ "y" true) (resolveMeta σ "b")))
-    rw [evalBoolDist_update_unused ρ "x" false _ hsc.1,
-        evalBoolDist_update_unused ρ "x" true _ hsc.1,
-        evalBoolDist_update_unused ρ "y" false _ hsc.2,
-        evalBoolDist_update_unused ρ "y" true _ hsc.2]
+      (BoolDist.mix (evalBoolDist ρ (resolveMeta σ "r") p)
+        (evalBoolDist (updateEnv ρ "x" (fun _ => false)) (resolveMeta σ "b") p)
+        (evalBoolDist (updateEnv ρ "x" (fun _ => true)) (resolveMeta σ "b") p))
+      (BoolDist.mix (evalBoolDist ρ (resolveMeta σ "r") p)
+        (evalBoolDist (updateEnv ρ "y" (fun _ => false)) (resolveMeta σ "b") p)
+        (evalBoolDist (updateEnv ρ "y" (fun _ => true)) (resolveMeta σ "b") p))
+    rw [evalBoolDist_update_unused ρ "x" (fun _ => false) _ hsc.1,
+        evalBoolDist_update_unused ρ "x" (fun _ => true) _ hsc.1,
+        evalBoolDist_update_unused ρ "y" (fun _ => false) _ hsc.2,
+        evalBoolDist_update_unused ρ "y" (fun _ => true) _ hsc.2]
     exact BoolDist.equiv_refl _
   · simp only [evalSideCond, Bool.not_eq_true'] at hsc
     change BoolDist.equiv
-      (BoolDist.mix (evalBoolDist ρ (resolveMeta σ "r"))
-        (evalBoolDist (updateEnv ρ "x" false) (resolveMeta σ "b"))
-        (evalBoolDist (updateEnv ρ "x" true) (resolveMeta σ "b")))
-      (evalBoolDist ρ (resolveMeta σ "b"))
-    rw [evalBoolDist_update_unused ρ "x" false _ hsc,
-        evalBoolDist_update_unused ρ "x" true _ hsc]
+      (BoolDist.mix (evalBoolDist ρ (resolveMeta σ "r") p)
+        (evalBoolDist (updateEnv ρ "x" (fun _ => false)) (resolveMeta σ "b") p)
+        (evalBoolDist (updateEnv ρ "x" (fun _ => true)) (resolveMeta σ "b") p))
+      (evalBoolDist ρ (resolveMeta σ "b") p)
+    rw [evalBoolDist_update_unused ρ "x" (fun _ => false) _ hsc,
+        evalBoolDist_update_unused ρ "x" (fun _ => true) _ hsc]
     exact BoolDist.mix_const _ _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
@@ -2863,20 +3124,21 @@ private theorem boolDist_valid_p6_rest : ∀ r ∈ rules_p6_rest, GuardedRuleVal
     have hiv : resolveMeta σ "iv" = .var "iv" := hsc.1
     have hnm : hasFreeVar "iv" (resolveMeta σ "m") = false := hsc.2.2
     change BoolDist.equiv
-      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "iv" false) (resolveMeta σ "m"))
-                      (evalBoolDist (updateEnv ρ "iv" false) (resolveMeta σ "iv")))
-                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "iv" true) (resolveMeta σ "m"))
-                      (evalBoolDist (updateEnv ρ "iv" true) (resolveMeta σ "iv"))))
-      (BoolDist.avg (evalBoolDist (updateEnv ρ "iv" false) (resolveMeta σ "iv"))
-                    (evalBoolDist (updateEnv ρ "iv" true) (resolveMeta σ "iv")))
-    rw [hiv, evalBoolDist_update_unused ρ "iv" false _ hnm,
-        evalBoolDist_update_unused ρ "iv" true _ hnm]
+      (BoolDist.avg (BoolDist.bXor (evalBoolDist (updateEnv ρ "iv" (fun _ => false)) (resolveMeta σ "m") p)
+                      (evalBoolDist (updateEnv ρ "iv" (fun _ => false)) (resolveMeta σ "iv") p))
+                    (BoolDist.bXor (evalBoolDist (updateEnv ρ "iv" (fun _ => true)) (resolveMeta σ "m") p)
+                      (evalBoolDist (updateEnv ρ "iv" (fun _ => true)) (resolveMeta σ "iv") p)))
+      (BoolDist.avg (evalBoolDist (updateEnv ρ "iv" (fun _ => false)) (resolveMeta σ "iv") p)
+                    (evalBoolDist (updateEnv ρ "iv" (fun _ => true)) (resolveMeta σ "iv") p))
+    rw [hiv, evalBoolDist_update_unused ρ "iv" (fun _ => false) _ hnm,
+        evalBoolDist_update_unused ρ "iv" (fun _ => true) _ hnm]
     simp only [evalBoolDist, updateEnv, beq_self_eq_true, ↓reduceIte]
     exact BoolDist.avg_otp_left _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_symm (BoolDist.bAnd_zero_right _)
+  · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
   · exact BoolDist.equiv_refl _
@@ -2897,7 +3159,7 @@ private theorem boolDist_guarded_valid : GuardedCanonicalTableValid boolDistCong
 
 /-- **Explicit Non-Vacuity / Non-Collapse Witness Theorem (`R2-LEAN-01`):**
     There exists a concrete `CryptoCongruence` (`boolDistCongruence`) validating all
-    152 guarded rules in `canonicalRuleTable` that strictly distinguishes `0` from `1`
+    153 guarded rules in `canonicalRuleTable` that strictly distinguishes `0` from `1`
     (both `.const .zero` vs `.const .one` and `.const (.nat 0)` vs `.const (.nat 1)`).
     Consequently, `GuardedCanonicalTableValid` CANNOT collapse arbitrary expressions. -/
 theorem guardedCanonicalTableValid_non_trivial :
@@ -2907,10 +3169,10 @@ theorem guardedCanonicalTableValid_non_trivial :
       GuardedCanonicalTableValid E := by
   refine ⟨boolDistCongruence, ?_, ?_, boolDist_guarded_valid⟩
   · intro h
-    have h0 := h (fun _ => false)
+    have h0 := h (fun _ _ => false) []
     cases h0
   · intro h
-    have h0 := h (fun _ => false)
+    have h0 := h (fun _ _ => false) []
     cases h0
 
 end CryptoExpr

@@ -627,18 +627,18 @@ theorem reject_tampered_agm :
 
 #[test]
 fn live_lean4_152_rule_bijection_and_axiom_audit_passes() {
-    assert_eq!(EXPECTED_REWRITE_RULE_COUNT, 152);
+    assert_eq!(EXPECTED_REWRITE_RULE_COUNT, 153);
     assert!(
-        proofoven_rewrite::all_rules().len() >= 152,
-        "all_rules() must cover all 152 canonical rules (bidirectional rules expand to >= 152)"
+        proofoven_rewrite::all_rules().len() >= 153,
+        "all_rules() must cover all 153 canonical rules (bidirectional rules expand to >= 153)"
     );
-    assert_eq!(proofoven_rewrite::rule_manifest().len(), 152);
-    assert_eq!(canonical_rule_table_len(), 152);
+    assert_eq!(proofoven_rewrite::rule_manifest().len(), 153);
+    assert_eq!(canonical_rule_table_len(), 153);
 
-    let report = audit_axioms_and_bijection(&lean_root()).expect("152-rule audit should succeed");
+    let report = audit_axioms_and_bijection(&lean_root()).expect("153-rule audit should succeed");
     assert!(
         report.bijection_ok,
-        "152-rule bijection failed! missing={:?}, extra={:?}",
+        "153-rule bijection failed! missing={:?}, extra={:?}",
         report.missing_lean_proofs, report.extra_lean_proofs
     );
     assert!(

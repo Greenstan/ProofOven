@@ -477,37 +477,23 @@ theorem program_equiv_sound (E : CryptoExpr.CryptoCongruence)
 ##    `hybrid_lift_v2_sound`, `statistical_v2_sound`, `indiff_v2_sound`)
 -/
 
-/-- Identical-until-bad V2 soundness (`bad_event_v2_sound`, genuinely non-vacuous — `R2-LEAN-02`),
-    backed directly by `ProofOven.Kernel.prhl_identical_until_bad` and `PrBadProof.checkBound_sound`. -/
-theorem bad_event_v2_sound
+/-- Fail-closed invariant for `HopEvidenceV2.badEventV2` (`PC-03`, `S17-A-02`, matching Rust
+    `proofoven-certcheck` V2 1-to-1): until `PrBadProof` arithmetic is semantically bound to
+    the hop's `GameIr` ASTs, `badEventV2` is rejected unconditionally. -/
+theorem bad_event_v2_fail_closed
     (games : List (String × GameIr)) (declaredAssumptions : List String)
     (gFrom gTo : GameIr) (hopLoss : RatBound)
-    (badFlag : String) (prBadProof : PrBadProof) (prBadBound : RatBound)
-    (h : (HopEvidenceV2.badEventV2 badFlag prBadProof prBadBound).isValidFor
-           games declaredAssumptions gFrom gTo hopLoss = true) :
-    GameIr.isIdenticalUntilBad gFrom gTo badFlag = true ∧
-    (∃ r : NonNegRat, prBadProof.minRat = some r ∧
-      RatBound.ofRat r ≤ prBadBound ∧ prBadBound ≤ hopLoss) ∧
-    (∀ (μ ν : FinSPMF (Nat × GameEnv)) (E : Nat × GameEnv → Bool),
-      let bad : Nat × GameEnv → Bool := fun s => s.2 badFlag != 0
-      μ.expect (fun a => if bad a then 0 else if E a then 1 else 0) * ν.denom =
-      ν.expect (fun a => if bad a then 0 else if E a then 1 else 0) * μ.denom →
-      μ.weight E * ν.denom ≤ ν.weight E * μ.denom + μ.weight bad * ν.denom ∧
-      ν.weight E * μ.denom ≤ μ.weight E * ν.denom + ν.weight bad * μ.denom) := by
-  simp only [HopEvidenceV2.isValidFor, Bool.and_eq_true] at h
-  have hiub : GameIr.isIdenticalUntilBad gFrom gTo badFlag = true := h.1.1.2
-  have ⟨r, hr, hle⟩ := PrBadProof.checkBound_sound prBadProof prBadBound h.1.2
-  have hloss : prBadBound ≤ hopLoss := RatBound.leBool_sound prBadBound hopLoss h.2
-  refine ⟨hiub, ⟨r, hr, hle, hloss⟩, ?_⟩
-  intro μ ν E bad hagree
-  exact prhl_identical_until_bad μ ν bad E hagree
+    (badFlag : String) (prBadProof : PrBadProof) (prBadBound : RatBound) :
+    (HopEvidenceV2.badEventV2 badFlag prBadProof prBadBound).isValidFor
+      games declaredAssumptions gFrom gTo hopLoss = false :=
+  rfl
 
-/-- Non-vacuity witness for `HopEvidenceV2.badEventV2` (`R2-LEAN-02`):
-    a concrete guarded bad-event game pair accepted by `HopEvidenceV2.isValidFor`. -/
-theorem bad_event_v2_non_vacuous :
-    ∃ (gFrom gTo : GameIr) (b : RatBound),
-      (HopEvidenceV2.badEventV2 "bad" (.domainGuess 1) b).isValidFor
-        [] [] gFrom gTo b = true := by
+/-- Concrete non-vacuous identical-until-bad check on guarded `GameIr` endpoints (`R2-LEAN-02`),
+    backed directly by `ProofOven.Kernel.prhl_identical_until_bad`. -/
+theorem identical_until_bad_non_vacuous :
+    ∃ (gFrom gTo : GameIr),
+      GameIr.isIdenticalUntilBad gFrom gTo "bad" = true ∧
+      !GameIr.stmtsGuaranteeBad "bad" gFrom.stmts = true := by
   let gFrom : GameIr := {
     name := "G_bad_from"
     params := []
@@ -526,8 +512,7 @@ theorem bad_event_v2_non_vacuous :
       .ite (.var "x") [.setFlag "bad", .ret (.const .one)] [.ret (.const .one)]
     ]
   }
-  let b : RatBound := RatBound.ofRat (NonNegRat.mkPos 1 2)
-  exact ⟨gFrom, gTo, b, by decide⟩
+  exact ⟨gFrom, gTo, by decide⟩
 
 /-- Computational reduction V2 soundness (`reduction_v2_sound`):
     verifies declared assumption membership, positive advantage factor, loss bound dominance,

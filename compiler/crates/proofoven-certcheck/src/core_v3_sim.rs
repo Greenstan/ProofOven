@@ -342,9 +342,9 @@ pub fn required_corruption_sets(
             total_parties, MAX_SIM_PARTIES
         ));
     }
-    if threshold > total_parties {
+    if threshold >= total_parties {
         return Err(format!(
-            "threshold {} exceeds total_parties {}",
+            "threshold {} must be strictly less than total_parties {}",
             threshold, total_parties
         ));
     }

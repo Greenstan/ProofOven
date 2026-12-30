@@ -897,8 +897,8 @@ zk_tx UniqueLinear(out: Field)
     let audit_json: serde_json::Value =
         serde_json::from_slice(&audit_out.stdout).expect("parse audit json");
     assert_eq!(audit_json["ok"], true);
-    assert_eq!(audit_json["total_rewrite_rules"], 152);
-    assert_eq!(audit_json["matched_rewrite_rules"], 152);
+    assert_eq!(audit_json["total_rewrite_rules"], 153);
+    assert_eq!(audit_json["matched_rewrite_rules"], 153);
     assert_eq!(audit_json["report"]["bijection_ok"], true);
     assert_eq!(audit_json["report"]["passed"], true);
 

@@ -146,13 +146,10 @@ pub struct ProofCertificateV3 {
 }
 
 impl ProofCertificateV3 {
-    /// Compute and populate `self.core_blake3` from `(real_game, ddh_real_composed, ddh_ideal_composed)`.
+    /// Compute and populate `self.core_blake3` from all semantic and metadata fields
+    /// (excluding `core_blake3` itself), matching V3 Slices 2/3/4 and `CoreV3Correct`.
     pub fn seal_core_blake3(&mut self) {
-        self.core_blake3 = compute_core_v3_blake3(
-            &self.real_game,
-            &self.ddh_real_composed,
-            &self.ddh_ideal_composed,
-        );
+        self.core_blake3 = compute_cert_v3_blake3(self);
     }
 }
 
@@ -192,6 +189,48 @@ impl CertCheckResultV3 {
             error: Some(error.into()),
         }
     }
+}
+
+#[derive(Serialize)]
+struct CertV3DigestPayload<'a> {
+    schema_version: u32,
+    theorem_name: &'a str,
+    scheme_name: &'a str,
+    notion_name: &'a str,
+    assumption_name: &'a str,
+    reduction_name: &'a str,
+    trusted_instance: &'a Option<String>,
+    cost_summary: &'a str,
+    real_game: &'a CoreProg,
+    ddh_real_composed: &'a CoreProg,
+    ddh_ideal_composed: &'a CoreProg,
+    real_steps: &'a [CoreStepV3],
+    ideal_steps: &'a [CoreStepV3],
+}
+
+/// Compute the deterministic 64-char hex BLAKE3 digest over ALL semantic and metadata fields
+/// of `ProofCertificateV3` (excluding `core_blake3` itself) (`RT-W1-1`).
+pub fn compute_cert_v3_blake3(cert: &ProofCertificateV3) -> String {
+    let payload = CertV3DigestPayload {
+        schema_version: cert.schema_version,
+        theorem_name: &cert.theorem_name,
+        scheme_name: &cert.scheme_name,
+        notion_name: &cert.notion_name,
+        assumption_name: &cert.assumption_name,
+        reduction_name: &cert.reduction_name,
+        trusted_instance: &cert.trusted_instance,
+        cost_summary: &cert.cost_summary,
+        real_game: &cert.real_game,
+        ddh_real_composed: &cert.ddh_real_composed,
+        ddh_ideal_composed: &cert.ddh_ideal_composed,
+        real_steps: &cert.real_steps,
+        ideal_steps: &cert.ideal_steps,
+    };
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ProofOven.ProofCertificateV3.CoreDigest:");
+    hasher.update(&bytes);
+    hasher.finalize().to_hex().to_string()
 }
 
 /// Compute the canonical 64-char hex BLAKE3 digest of the canonical JSON encoding of
@@ -1523,11 +1562,7 @@ pub fn check_ideal_half_v3(
 /// - `check_equiv_steps_v3(&real_game, &ddh_real_composed, &real_steps)`,
 /// - `check_ideal_half_v3(&ddh_ideal_composed, &ideal_steps)`.
 pub fn check_cert_v3(cert: &ProofCertificateV3) -> CertCheckResultV3 {
-    let computed_digest = compute_core_v3_blake3(
-        &cert.real_game,
-        &cert.ddh_real_composed,
-        &cert.ddh_ideal_composed,
-    );
+    let computed_digest = compute_cert_v3_blake3(cert);
 
     if cert.schema_version != CORE_V3_SCHEMA_VERSION {
         return CertCheckResultV3::reject(
@@ -1557,6 +1592,32 @@ pub fn check_cert_v3(cert: &ProofCertificateV3) -> CertCheckResultV3 {
                 format!("certificate field `{}` must be non-empty", field),
             );
         }
+    }
+
+    // RT-W1-1: Slice 1 `CoreV3` strictly proves IND-CPA security from a DDH assumption;
+    // reject forged notion/assumption metadata claims (such as `"IND_CCA2"`).
+    if cert.notion_name != "IND_CPA" {
+        return CertCheckResultV3::reject(
+            computed_digest,
+            0,
+            0,
+            format!(
+                "invalid Slice 1 notion_name `{}`: CoreV3 Slice 1 only certifies `IND_CPA`",
+                cert.notion_name
+            ),
+        );
+    }
+    let assump_upper = cert.assumption_name.to_ascii_uppercase();
+    if assump_upper != "DDH" && !assump_upper.starts_with("DDH(") {
+        return CertCheckResultV3::reject(
+            computed_digest,
+            0,
+            0,
+            format!(
+                "invalid Slice 1 assumption_name `{}`: CoreV3 Slice 1 only certifies `DDH` reductions",
+                cert.assumption_name
+            ),
+        );
     }
 
     if !is_valid_blake3_hex(&cert.core_blake3) || cert.core_blake3 != computed_digest {

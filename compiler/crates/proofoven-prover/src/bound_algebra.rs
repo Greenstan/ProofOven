@@ -800,6 +800,30 @@ impl ExactRat {
         Self::from_bignat_ratio(false, r, den)
     }
 
+    /// Sound rational **lower** bound on `sqrt(self)` for `self >= 0`:
+    /// returns `exact_sqrt()` when `self` is a rational square, otherwise a
+    /// strict rational lower bound `L <= sqrt(self)` with >= 55 bits of precision
+    /// (`floor(sqrt(num * den * 2^(2*P))) / (den * 2^P)`).
+    /// Used on the claimed-bound (RHS) side of `summed <= claimed` so irrational
+    /// roots can never be rounded up to falsely accept an under-claimed bound (`RT-W1-5`).
+    pub fn sqrt_exact_or_lower(&self) -> Option<Self> {
+        if self.is_neg() {
+            return None;
+        }
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        if let Some(exact) = self.exact_sqrt() {
+            return Some(exact);
+        }
+        let prod = self.num.mul(&self.den);
+        let p_bits: usize = 64;
+        let scaled = prod.shl_bits(2 * p_bits);
+        let r = scaled.isqrt();
+        let den = self.den.shl_bits(p_bits);
+        Self::from_bignat_ratio(false, r, den)
+    }
+
     /// `-log2(|self|)` computed from the exact numerator/denominator bit lengths.
     /// Used by the estimator for tiny exact constants (e.g. `1 / 2^10000`)
     /// that would underflow `f64`.
@@ -1210,24 +1234,40 @@ impl SymCoeff {
         Some(acc)
     }
 
-    /// Conservative/exact square root of a non-negative `SymCoeff` multiplier:
-    /// `sqrt(sum_i c_i * prod_j v_j^{p_{ij}}) <= sum_i sqrt(c_i) * prod_j v_j^{ceil(p_{ij}/2)}`
-    /// (exact for single-term perfect squares like `1/16 -> 1/4`, `16 * q^2 -> 4 * q`).
-    pub fn sqrt_upper(&self) -> Option<Self> {
+    /// Exact/conservative square root of a non-negative `SymCoeff` multiplier (`RT-W1-5`).
+    /// For odd variable exponents `v^(2k+1)`, emits `v^k * sqrt(v)` (exact!) instead of
+    /// rounding up to `v^(k+1)`, so `sqrt(q * Adv)` is NEVER inflated to `q * sqrt(Adv)`.
+    /// When `allow_upper_approx` is `false` (used on RHS claimed bounds), refuses to split
+    /// multi-term sums (`sqrt(a+b) < sqrt(a)+sqrt(b)`) and only takes exact rational roots.
+    pub fn sqrt_with_polarity(&self, allow_upper_approx: bool) -> Option<Self> {
         if self.has_negative_term() {
             return None;
         }
+        let pos_terms: Vec<_> = self
+            .exact_terms
+            .iter()
+            .filter(|(_, v)| v.is_pos())
+            .collect();
+        if !allow_upper_approx && pos_terms.len() > 1 {
+            return None;
+        }
         let mut out = Self::default();
-        for (mono, val) in &self.exact_terms {
-            if !val.is_pos() {
-                continue;
-            }
-            let r = val.sqrt_exact_or_upper()?;
+        for (mono, val) in pos_terms {
+            let r = if allow_upper_approx {
+                val.sqrt_exact_or_upper()?
+            } else {
+                // On RHS (lower bound), compute exact root if perfect square, else floor rational root
+                // (never inflate the claimed bound!).
+                val.sqrt_exact_or_lower()?
+            };
             let mut new_mono = BTreeMap::new();
             for (v, &p) in mono {
-                let hp = (p + 1) / 2;
-                if hp > 0 {
-                    new_mono.insert(v.clone(), hp);
+                let even = p / 2;
+                if even > 0 {
+                    *new_mono.entry(v.clone()).or_insert(0) += even;
+                }
+                if p % 2 == 1 {
+                    *new_mono.entry(format!("sqrt({v})")).or_insert(0) += 1;
                 }
             }
             let next = match out.exact_terms.get(&new_mono) {
@@ -1240,6 +1280,10 @@ impl SymCoeff {
         }
         out.sync_f64_cache();
         Some(out)
+    }
+
+    pub fn sqrt_upper(&self) -> Option<Self> {
+        self.sqrt_with_polarity(true)
     }
 
     /// True if `self` involves any symbolic variable (like `delta`, `q_H`, `U`) that `other` omits.
@@ -1296,9 +1340,23 @@ impl SymCoeff {
     }
 }
 
+fn mono_half_powers(mono: &BTreeMap<String, u32>) -> BTreeMap<String, u64> {
+    let mut hp: BTreeMap<String, u64> = BTreeMap::new();
+    for (v, &p) in mono {
+        if let Some(inner) = v.strip_prefix("sqrt(").and_then(|s| s.strip_suffix(')')) {
+            *hp.entry(inner.to_string()).or_insert(0) += p as u64;
+        } else {
+            *hp.entry(v.clone()).or_insert(0) += (p as u64) * 2;
+        }
+    }
+    hp
+}
+
 fn mono_dominates(hi: &BTreeMap<String, u32>, lo: &BTreeMap<String, u32>) -> bool {
-    for (v, &p) in lo {
-        if hi.get(v).copied().unwrap_or(0) < p {
+    let hi_hp = mono_half_powers(hi);
+    let lo_hp = mono_half_powers(lo);
+    for (v, &p) in &lo_hp {
+        if hi_hp.get(v).copied().unwrap_or(0) < p {
             return false;
         }
     }
@@ -1995,11 +2053,22 @@ impl fmt::Display for BoundExpr {
     }
 }
 
-/// Parse a `BoundExpr` directly from a `proofoven_syntax::Expr` using exact rational arithmetic.
+/// Parse a `BoundExpr` directly from a `proofoven_syntax::Expr` using exact rational arithmetic
+/// (upper-bound polarity: sound for LHS summed hop losses).
 pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
+    parse_bound_ast_polarity(expr, true)
+}
+
+/// Parse a `BoundExpr` with lower-bound polarity (`RT-W1-5`): sound for RHS claimed bounds,
+/// never inflating `sqrt(...)` via subadditive sum splitting or ceiling rational roots.
+pub fn parse_bound_ast_lower(expr: &Expr) -> BoundExpr {
+    parse_bound_ast_polarity(expr, false)
+}
+
+fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
     // Handle lemma inequalities like `Pr[...] <= RHS` by extracting RHS.
     if let Expr::Binary { op: BinOp::Le, rhs, .. } = expr {
-        return parse_bound_ast(&rhs.node);
+        return parse_bound_ast_polarity(&rhs.node, upper);
     }
 
     match expr {
@@ -2011,17 +2080,18 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
         Expr::Unary {
             op: UnaryOp::Neg,
             expr: inner,
-        } => parse_bound_ast(&inner.node).negate(),
+        } => parse_bound_ast_polarity(&inner.node, !upper).negate(),
         Expr::Binary {
             op: BinOp::Add,
             lhs,
             rhs,
-        } => parse_bound_ast(&lhs.node).add(&parse_bound_ast(&rhs.node)),
+        } => parse_bound_ast_polarity(&lhs.node, upper).add(&parse_bound_ast_polarity(&rhs.node, upper)),
         Expr::Binary {
             op: BinOp::Sub,
             lhs,
             rhs,
-        } => parse_bound_ast(&lhs.node).add(&parse_bound_ast(&rhs.node).negate()),
+        } => parse_bound_ast_polarity(&lhs.node, upper)
+            .add(&parse_bound_ast_polarity(&rhs.node, !upper).negate()),
         Expr::Binary {
             op: BinOp::Mul,
             lhs,
@@ -2031,8 +2101,8 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             {
                 return BoundExpr::constant_exact(lv.mul(&rv));
             }
-            let lb = parse_bound_ast(&lhs.node);
-            let rb = parse_bound_ast(&rhs.node);
+            let lb = parse_bound_ast_polarity(&lhs.node, upper);
+            let rb = parse_bound_ast_polarity(&rhs.node, upper);
             if let Some(c) = expr_as_sym_coeff(&lhs.node) {
                 return rb.mul_by_coeff(&c);
             }
@@ -2089,7 +2159,9 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             // Fallback division by exact constant
             if let Some(d) = eval_const_exact(&rhs.node) {
                 if let Some(inv) = ExactRat::one().div(&d) {
-                    return parse_bound_ast(&lhs.node).mul_by_coeff(&SymCoeff::constant_exact(inv));
+                    let eff_upper = if d.is_neg() { !upper } else { upper };
+                    return parse_bound_ast_polarity(&lhs.node, eff_upper)
+                        .mul_by_coeff(&SymCoeff::constant_exact(inv));
                 }
             }
             let raw = format!(
@@ -2110,7 +2182,7 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             if let Some(exp_r) = eval_const_exact(&rhs.node) {
                 let half = ExactRat::from_ratio(1, 2).unwrap();
                 if exp_r == half {
-                    return apply_sqrt(parse_bound_ast(&lhs.node));
+                    return apply_sqrt(parse_bound_ast_polarity(&lhs.node, upper), upper);
                 }
                 if let Some(base) = eval_const_exact(&lhs.node) {
                     if let Some(exp_i) = exp_r.to_i64_if_int().and_then(|e| i32::try_from(e).ok()) {
@@ -2136,7 +2208,7 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             }
             if cname.eq_ignore_ascii_case("sqrt") {
                 if let Some(a0) = args.first() {
-                    return apply_sqrt(parse_bound_ast(&a0.value.node));
+                    return apply_sqrt(parse_bound_ast_polarity(&a0.value.node, upper), upper);
                 }
             }
             if cname.eq_ignore_ascii_case("negl") {
@@ -2151,7 +2223,7 @@ pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
             if cname.eq_ignore_ascii_case("max") {
                 let sub: Vec<BoundExpr> = args
                     .iter()
-                    .map(|a| parse_bound_ast(&a.value.node))
+                    .map(|a| parse_bound_ast_polarity(&a.value.node, upper))
                     .collect();
                 return BoundExpr::max_all(&sub);
             }
@@ -2462,7 +2534,7 @@ fn eval_const_exact(expr: &Expr) -> Option<ExactRat> {
     }
 }
 
-fn apply_sqrt(inner: BoundExpr) -> BoundExpr {
+fn apply_sqrt(inner: BoundExpr, upper: bool) -> BoundExpr {
     if inner.is_zero() {
         return BoundExpr::zero();
     }
@@ -2474,23 +2546,41 @@ fn apply_sqrt(inner: BoundExpr) -> BoundExpr {
         );
         return out;
     }
+    // RT-W1-5: On lower-bound polarity (RHS claimed bound), `sqrt(a + b)` MUST NOT be
+    // split subadditively into `sqrt(a) + sqrt(b)` (which strictly inflates the RHS!).
+    let term_count = usize::from(inner.exact_constant.is_pos())
+        + inner.adv_terms.values().filter(|c| !c.is_zero()).count()
+        + inner.exact_stat_terms.values().filter(|v| v.is_pos()).count();
+    if !upper && term_count > 1 {
+        let mut out = BoundExpr::zero();
+        out.insert_stat_term(
+            StatTerm::Raw(format!("sqrt({})", inner.format_canonical())),
+            ExactRat::one(),
+        );
+        return out;
+    }
     let mut out = BoundExpr::zero();
     // 1. Constant part: NEVER dropped, NEVER underflows `1/2^2000` to 0 (`DEEP-LAT-04`).
     if inner.exact_constant.is_pos() {
-        if let Some(r) = inner.exact_constant.sqrt_exact_or_upper() {
+        let r_opt = if upper {
+            inner.exact_constant.sqrt_exact_or_upper()
+        } else {
+            inner.exact_constant.sqrt_exact_or_lower()
+        };
+        if let Some(r) = r_opt {
             out.exact_constant = r;
         }
     }
-    // 2. Advantage terms: halve exponent AND square-root the coefficient (`AUD-PRV-46`).
+    // 2. Advantage terms: halve exponent AND take exact/polarity-sound square root of coefficient.
     for (k, c) in inner.adv_terms {
         if c.is_zero() {
             continue;
         }
-        let c_sqrt = match c.sqrt_upper() {
+        let c_sqrt = match c.sqrt_with_polarity(upper) {
             Some(s) => s,
             None => {
                 out.insert_stat_term(
-                    StatTerm::Raw("invalid_sqrt_negative".to_string()),
+                    StatTerm::Raw(format!("sqrt({} * Adv({}))", c.format_inline(), k.name)),
                     ExactRat::one(),
                 );
                 return out;
@@ -2508,11 +2598,17 @@ fn apply_sqrt(inner: BoundExpr) -> BoundExpr {
         if !v.is_pos() {
             continue;
         }
-        let v_sqrt = v.sqrt_exact_or_upper().unwrap_or_else(ExactRat::one);
+        let v_sqrt = if upper {
+            v.sqrt_exact_or_upper().unwrap_or_else(ExactRat::one)
+        } else {
+            v.sqrt_exact_or_lower().unwrap_or_else(ExactRat::zero)
+        };
         match st {
             StatTerm::Pow2Ratio { numer, pow2_sym } => {
                 if let Some(bits) = pow2_sym.parse::<u32>().ok().filter(|b| b % 2 == 0) {
-                    if let Some(np) = parse_numer_as_poly(&numer).and_then(|p| p.sqrt_upper()) {
+                    if let Some(np) = parse_numer_as_poly(&numer)
+                        .and_then(|p| p.sqrt_with_polarity(upper))
+                    {
                         let (cf, n_str) = poly_to_coeff_and_numer(&np);
                         out.insert_stat_term(
                             StatTerm::Pow2Ratio {

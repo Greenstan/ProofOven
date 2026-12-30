@@ -1,0 +1,89 @@
+// Example 12: An IND-CPA Game-Based Proof with a Verified Reduction (ElGamal / DDH)
+//
+// Game-based security in ProofOven:
+//   - each experiment is a `game` (sampling with `<-$`, a `return` value
+//     the adversary sees);
+//   - a `theorem` states `claim: G_real ~=_c G_ideal` with an advantage `bound:`;
+//   - the `proof:` is a chain of hops `~> G by <tactic> | loss: <term>`, whose
+//     losses are summed with exact rational arithmetic and compared to `bound:`.
+//
+// The DDH hop uses a *declared* `reduction` block. The prover inlines the DDH
+// Real/Ideal games into the reduction and checks BOTH endpoints by rewriting:
+//     Real_EG  ===  Red(DDH.Real)      and      Red(DDH.Ideal)  ===  Ideal_EG
+// so the reduction is mechanically checked, not just named. The algebraic hop
+// (pk^b = g^(a*b)) is discharged by unhinted `egg` equality saturation, and
+// `refine` instantiates the group and checks concrete bit-security.
+//
+// Expected: `◌ PROOFED` (both hops verified, certificate re-checked by
+// proofoven-certcheck, 128-bit target met on P-256). Try breaking it: change
+// `g^(a * b)` to `g^(a + b)` or claim `loss: 0` on the reduce hop and the
+// verdict becomes `🔥 BURNT`.
+//
+// Try:
+//   oven bake     examples/12_ind_cpa_game_elgamal.oven
+//   oven estimate examples/12_ind_cpa_game_elgamal.oven
+//   oven cook     examples/12_ind_cpa_game_elgamal.oven --to latex --out tex/
+
+level L3
+import std.assump.DDH
+import std.crypto.ElGamal
+
+module ElGamal_IND_CPA(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  // Real experiment: the adversary sees pk and an encryption of m.
+  game Real_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  // Same experiment with the DH mask written out: pk^b = (g^a)^b = g^(a*b).
+  game H_Blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  // Ideal experiment: the mask is replaced by an independent group element.
+  game Ideal_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  // B receives a DDH challenge (g^a, g^b, Z) and embeds it into the CPA game.
+  reduction Red_ElGamal_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem elgamal_ind_cpa
+    assuming DDH(G)
+    threat   chosen-plaintext adversary (PPT)
+    claim:   Real_EG ~=_c Ideal_EG
+    bound:   Adv(DDH(G))
+  proof:
+    Real_EG
+      ~> H_Blind  by egg                                    | loss: 0
+      ~> Ideal_EG by reduce DDH(G) using Red_ElGamal_DDH    | loss: Adv(DDH(G))
+
+  refine elgamal_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target:  classical 128 bits
+    params:  G = P256
+
+// The scheme the games abstract is still executable:
+test "ElGamal decrypts and is additively homomorphic":
+  (pk, sk) = ElGamal.keygen()
+  (a1, a2) = ElGamal.encrypt(pk, 19)
+  (b1, b2) = ElGamal.encrypt(pk, 23)
+  assert(ElGamal.decrypt(sk, (a1, a2)) == 19)
+  assert(ElGamal.decrypt(sk, (a1 + b1, a2 + b2)) == 42)

@@ -130,9 +130,9 @@ fn canonical_rule_table() -> Vec<RulePat> {
         r("rw_tdp_invert_eval", bin(TdpEval, v("pk"), bin(TdpInv, v("td"), v("y"))), v("y")),
         r("rw_ntt_intt_inv", un(Intt, un(Ntt, v("x"))), v("x")),
         r("rw_intt_ntt_inv", un(Ntt, un(Intt, v("x"))), v("x")),
-        r("rw_paillier_add_hom", bin(Dec, v("sk"), bin(CtMul, v("c1"), v("c2"))), bin(ModAdd, bin(Dec, v("sk"), v("c1")), bin(Dec, v("sk"), v("c2")))),
-        r("rw_gm_xor_hom", bin(Dec, v("sk"), bin(CtMul, v("c1"), v("c2"))), bin(Xor, bin(Dec, v("sk"), v("c1")), bin(Dec, v("sk"), v("c2")))),
-        r("rw_elgamal_mul_hom", bin(Dec, v("sk"), bin(CtMul, v("c1"), v("c2"))), bin(Gmul, bin(Dec, v("sk"), v("c1")), bin(Dec, v("sk"), v("c2")))),
+        r("rw_paillier_add_hom", app("paillier_dec", vec![v("sk"), app("paillier_ct_mul", vec![v("c1"), v("c2")])]), bin(ModAdd, app("paillier_dec", vec![v("sk"), v("c1")]), app("paillier_dec", vec![v("sk"), v("c2")]))),
+        r("rw_gm_xor_hom", app("gm_dec", vec![v("sk"), app("gm_ct_mul", vec![v("c1"), v("c2")])]), bin(Xor, app("gm_dec", vec![v("sk"), v("c1")]), app("gm_dec", vec![v("sk"), v("c2")]))),
+        r("rw_elgamal_mul_hom", app("elgamal_dec", vec![v("sk"), app("elgamal_ct_mul", vec![v("c1"), v("c2")])]), bin(Gmul, app("elgamal_dec", vec![v("sk"), v("c1")]), app("elgamal_dec", vec![v("sk"), v("c2")]))),
         // Phase 4B: BitVec (16)
         r("rw_bv_and_comm", bin(BvAnd, v("a"), v("b")), bin(BvAnd, v("b"), v("a"))),
         r("rw_bv_or_comm", bin(BvOr, v("a"), v("b")), bin(BvOr, v("b"), v("a"))),
@@ -247,6 +247,12 @@ fn canonical_rule_table() -> Vec<RulePat> {
         r("rw_agm_pairing_poly_check", bin(AgmPairCheck, v("p1"), v("p2")), app("poly_zero_at_tau", vec![v("p1"), v("p2")])),
         r("rw_agm_kzg_eval_open", bin(KzgOpen, v("C"), v("pi")), app("kzg_verified", vec![v("C"), v("pi")])),
         r("rw_ggm_blind_handle_iso", un(BlindHandle, un(BlindHandle, v("h"))), v("h")),
+        // KI-02 Part 3: Commutative Probability + State Monad (1)
+        r(
+            "rw_effect_sample_swap",
+            app("effect_bind", vec![v("y"), v("e"), app("sample", vec![v("x"), v("D"), v("b")])]),
+            app("sample", vec![v("x"), v("D"), app("effect_bind", vec![v("y"), v("e"), v("b")])]),
+        ),
     ]
 }
 
@@ -439,7 +445,10 @@ fn normalize_dist_for_lean(dist: &str) -> String {
     }
 }
 
-fn normalize_expr_for_lean(expr: DeepCryptoExpr) -> DeepCryptoExpr {
+/// Normalize typed distributions (`$bits$...` -> `"BitVec"`, etc.) and strip `$t$...`
+/// type-tag suffixes from bound `Sample` binders (leaving free variables intact) so
+/// expressions lowered from `proofoven-prover` match `CryptoExpr.lean`'s canonical rules.
+pub fn normalize_expr_for_lean(expr: DeepCryptoExpr) -> DeepCryptoExpr {
     match expr {
         DeepCryptoExpr::UnOp(op, e) => {
             DeepCryptoExpr::UnOp(op, Box::new(normalize_expr_for_lean(*e)))
@@ -454,11 +463,25 @@ fn normalize_expr_for_lean(expr: DeepCryptoExpr) -> DeepCryptoExpr {
             Box::new(normalize_expr_for_lean(*r)),
             Box::new(normalize_expr_for_lean(*b)),
         ),
-        DeepCryptoExpr::Sample(x, d, b) => DeepCryptoExpr::Sample(
-            x,
-            normalize_dist_for_lean(&d),
-            Box::new(normalize_expr_for_lean(*b)),
-        ),
+        DeepCryptoExpr::Sample(x, d, b) => {
+            let mut b_norm = normalize_expr_for_lean(*b);
+            let x_norm = if let Some(idx) = x.rfind("$t$") {
+                let base = &x[..idx];
+                if !base.is_empty() && !b_norm.has_any_var(base) {
+                    b_norm = b_norm.subst_var(&x, &DeepCryptoExpr::Var(base.to_string()));
+                    base.to_string()
+                } else {
+                    x
+                }
+            } else {
+                x
+            };
+            DeepCryptoExpr::Sample(
+                x_norm,
+                normalize_dist_for_lean(&d),
+                Box::new(b_norm),
+            )
+        }
         DeepCryptoExpr::App(f, args) => DeepCryptoExpr::App(
             f,
             args.into_iter().map(normalize_expr_for_lean).collect(),
@@ -481,8 +504,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_rule_table_has_exact_152_rules() {
-        assert_eq!(canonical_rule_table_len(), 152);
+    fn canonical_rule_table_has_exact_153_rules() {
+        assert_eq!(canonical_rule_table_len(), 153);
     }
 
     #[test]

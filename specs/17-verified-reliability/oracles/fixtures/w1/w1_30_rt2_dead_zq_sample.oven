@@ -1,0 +1,16 @@
+level L3
+module UnusedSample(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  game G1:
+    a <-$ Z_q
+    b <-$ Z_q
+    return g^a
+  game G2:
+    a <-$ Z_q
+    return g^a
+  theorem t_unused
+    threat unbounded passive adversary
+    claim: G1 === G2
+    bound: 0
+  proof:
+    G1 ~> G2 by egg | loss: 0

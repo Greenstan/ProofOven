@@ -1,0 +1,25 @@
+{
+  "schema_version": 3,
+  "kind": "correctness",
+  "theorem_name": "ShlBug_correct",
+  "scheme_name": "ShlBug",
+  "scheme_kind": "SymEnc",
+  "core_blake3": "be539d8d4044515986d28f6772de45ac98829bab23303482b889ec1534c59c7e",
+  "core": {
+    "scheme_name": "ShlBug",
+    "kind": "SymEnc",
+    "key_domain": { "Nat": 1 },
+    "msg_domain": { "Nat": 2 },
+    "encrypt": {
+      "params": ["m", "k"],
+      "body": { "Shr": [{ "Shl": [{ "Var": "m" }, { "NatLit": 128 }] }, { "NatLit": 128 }] },
+      "precondition": null
+    },
+    "decrypt": {
+      "params": ["c", "k"],
+      "body": { "Var": "c" },
+      "precondition": null
+    }
+  },
+  "proof": "Exhaustive"
+}

@@ -7,7 +7,7 @@
 
 use crate::cert::{is_valid_blake3_hex, prescan_strict_json};
 use num_bigint::BigUint;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{One, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -398,28 +398,31 @@ pub fn eval_c_expr(env: &Env, expr: &CExpr) -> CVal {
             _ => CVal::Err,
         },
         CExpr::Shl(a, b) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
-            // R3-BRG-04: Exact unbounded Nat shift-left matching Lean `Nat.shiftLeft`,
-            // capped at MAX_CORRECT_SHIFT_BITS to prevent OOM DoS.
+            // RT-W1-6: Exact 128-bit masked shift-left matching `CoreV3Correct.lean:225-228` 1-to-1.
             (CVal::Nat(x), CVal::Nat(y)) => {
-                if x.is_zero() {
-                    CVal::Nat(BigUint::zero())
-                } else if let Some(s) = y.to_usize()
-                    && s <= MAX_CORRECT_SHIFT_BITS
+                if let Some(s) = y.to_usize()
+                    && s < 128
                 {
-                    CVal::Nat(x << s)
+                    let mask = (BigUint::one() << 128usize) - BigUint::one();
+                    CVal::Nat((x << s) & mask)
                 } else {
-                    CVal::Err
+                    CVal::Nat(BigUint::zero())
                 }
             }
             _ => CVal::Err,
         },
         CExpr::Shr(a, b) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
-            // R3-BRG-04: Exact unbounded Nat shift-right matching Lean `Nat.shiftRight`
-            // (never wraps shift count mod 128!).
-            (CVal::Nat(x), CVal::Nat(y)) => match y.to_usize() {
-                Some(s) if (s as u64) < x.bits() => CVal::Nat(x >> s),
-                _ => CVal::Nat(BigUint::zero()),
-            },
+            // RT-W1-6: Exact 128-bit masked shift-right matching `CoreV3Correct.lean:230-233` 1-to-1.
+            (CVal::Nat(x), CVal::Nat(y)) => {
+                if let Some(s) = y.to_usize()
+                    && s < 128
+                {
+                    let mask = (BigUint::one() << 128usize) - BigUint::one();
+                    CVal::Nat((x & mask) >> s)
+                } else {
+                    CVal::Nat(BigUint::zero())
+                }
+            }
             _ => CVal::Err,
         },
         CExpr::Eq(a, b) => CVal::Bool(eval_c_expr(env, a) == eval_c_expr(env, b)),
@@ -1543,7 +1546,23 @@ pub fn check_derived_rules_for_scheme(
     check_derived_rules(key_domain, &fwd, msg_domain.clone()).is_some()
 }
 
+/// Strictly rejects empty domains (`Nat(0)`, or pairs/lists of empty domains)
+/// across ALL proof modes (`Exhaustive`, `Algebraic`, `Derived`), matching `CoreV3Correct.lean` (`RT-W1-6`).
+fn domain_non_empty(d: &CDomain) -> bool {
+    match d {
+        CDomain::Nat(0) => false,
+        CDomain::Nat(_) | CDomain::Bool | CDomain::AnyNat => true,
+        CDomain::Pair(a, b) => domain_non_empty(a) && domain_non_empty(b),
+        CDomain::ListOf(elem, Some(0)) => domain_non_empty(elem),
+        CDomain::ListOf(elem, Some(n)) => *n <= MAX_CORRECT_LIST_LEN && domain_non_empty(elem),
+        CDomain::ListOf(elem, None) => domain_non_empty(elem),
+    }
+}
+
 pub fn check_correct_proof(s: &CCScheme, proof: &CorrectProof) -> bool {
+    if !domain_non_empty(&s.key_domain) || !domain_non_empty(&s.msg_domain) {
+        return false;
+    }
     match proof {
         CorrectProof::Exhaustive => kind_ok(s) && exhaustive_check(s),
         CorrectProof::XorScalar => {

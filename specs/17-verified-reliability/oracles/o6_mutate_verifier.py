@@ -150,8 +150,8 @@ def build_selftest_mutants() -> List[MutantSpec]:
         MutantSpec(
             mutant_id="MUT-O6-04-CORRECT-LIMIT",
             rel_path="compiler/crates/proofoven-certcheck/src/core_v3_correct.rs",
-            target="if n > 10_000 {",
-            replacement="if n > 100_000_000 {",
+            target="pub const MAX_CORRECT_LIST_LEN: u64 = 10_000;",
+            replacement="pub const MAX_CORRECT_LIST_LEN: u64 = 100_000_000;",
             description="Relax list_cartesian bound guard",
         ),
         MutantSpec(

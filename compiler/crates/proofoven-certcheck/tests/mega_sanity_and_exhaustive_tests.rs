@@ -439,6 +439,23 @@ impl LeanParser {
             let lhs = self.parse_expr();
             self.expect(&LeanTok::Comma);
             let rhs = self.parse_expr();
+            // Skip optional 4th field (`sideCond : RuleSideCond`) up to matching `⟩`.
+            if self.peek() == Some(&LeanTok::Comma) {
+                self.next();
+                let mut depth = 0usize;
+                while let Some(tok) = self.peek() {
+                    if *tok == LeanTok::RAngle && depth == 0 {
+                        break;
+                    }
+                    match self.next() {
+                        LeanTok::LParen | LeanTok::LBrack | LeanTok::LAngle => depth += 1,
+                        LeanTok::RParen | LeanTok::RBrack | LeanTok::RAngle => {
+                            depth = depth.saturating_sub(1);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             self.expect(&LeanTok::RAngle);
             rules.push((id, lhs, rhs));
             if self.peek() == Some(&LeanTok::Comma) {
@@ -607,28 +624,48 @@ fn test_1_exact_152_structural_ast_and_guard_lock_vs_lean_kernel() {
     let lean_src = fs::read_to_string(&lean_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", lean_path.display()));
 
-    let start_marker = "def canonicalRuleTable : List RewriteRule :=";
-    let start = lean_src
-        .find(start_marker)
-        .expect("canonicalRuleTable definition not found")
-        + start_marker.len();
-    let end = lean_src[start..]
-        .find("theorem canonicalRuleTable_length")
-        .expect("canonicalRuleTable_length theorem not found");
-    let table_src = &lean_src[start..start + end];
-
-    let toks = tokenize_lean_table(table_src);
-    let mut parser = LeanParser::new(toks);
-    let lean_rules = parser.parse_rule_table();
-    assert_eq!(
-        parser.pos,
-        parser.toks.len(),
-        "unconsumed trailing tokens in Lean canonicalRuleTable"
-    );
+    let section_names = [
+        "def rules_s1 : List RewriteRule :=",
+        "def rules_4a : List RewriteRule :=",
+        "def rules_4b_bv : List RewriteRule :=",
+        "def rules_4b_mod : List RewriteRule :=",
+        "def rules_4b_com : List RewriteRule :=",
+        "def rules_s2 : List RewriteRule :=",
+        "def rules_s34 : List RewriteRule :=",
+        "def rules_p6_mba : List RewriteRule :=",
+        "def rules_p6_rest : List RewriteRule :=",
+    ];
+    let table_end = lean_src
+        .find("def canonicalRuleTable : List RewriteRule :=")
+        .expect("canonicalRuleTable definition not found");
+    let mut lean_rules = Vec::new();
+    for (idx, marker) in section_names.iter().enumerate() {
+        let start = lean_src
+            .find(marker)
+            .unwrap_or_else(|| panic!("section `{marker}` not found in CryptoExpr.lean"))
+            + marker.len();
+        let end = if idx + 1 < section_names.len() {
+            lean_src[start..]
+                .find(section_names[idx + 1])
+                .map(|off| start + off)
+                .unwrap_or(table_end)
+        } else {
+            table_end
+        };
+        let toks = tokenize_lean_table(&lean_src[start..end]);
+        let mut parser = LeanParser::new(toks);
+        let mut sec_rules = parser.parse_rule_table();
+        assert_eq!(
+            parser.pos,
+            parser.toks.len(),
+            "unconsumed trailing tokens in Lean section `{marker}`"
+        );
+        lean_rules.append(&mut sec_rules);
+    }
 
     let rust_rules = canonical_rule_table();
-    assert_eq!(lean_rules.len(), 152, "Lean canonicalRuleTable must have 152 rules");
-    assert_eq!(rust_rules.len(), 152, "Rust canonical_rule_table must have 152 rules");
+    assert_eq!(lean_rules.len(), 153, "Lean canonicalRuleTable must have 153 rules");
+    assert_eq!(rust_rules.len(), 153, "Rust canonical_rule_table must have 153 rules");
 
     let mut binder_rule_count = 0usize;
     let mut guarded_pair_checks = 0usize;
@@ -646,19 +683,11 @@ fn test_1_exact_152_structural_ast_and_guard_lock_vs_lean_kernel() {
             "Rule #{idx} ({lean_id}) LHS structural AST mismatch!\nRust: {:?}\nLean: {:?}",
             rust_rule.lhs, lean_lhs
         );
-        // R3-PRV-10: `rw_aead_enc_dec_roundtrip` was aligned to `Var("m")` in Rust (matching
-        // `proofoven-rewrite`); Lean's `CryptoExpr.lean` is updated to `v "m"` in parallel Wave W1-A.
-        let aead_w1a_pending = lean_id == "rw_aead_enc_dec_roundtrip"
-            && rust_rule.rhs == CryptoExpr::Var("m".into())
-            && *lean_rhs
-                == CryptoExpr::App("some".into(), vec![CryptoExpr::Var("m".into())]);
-        if !aead_w1a_pending {
-            assert_eq!(
-                &rust_rule.rhs, lean_rhs,
-                "Rule #{idx} ({lean_id}) RHS structural AST mismatch!\nRust: {:?}\nLean: {:?}",
-                rust_rule.rhs, lean_rhs
-            );
-        }
+        assert_eq!(
+            &rust_rule.rhs, lean_rhs,
+            "Rule #{idx} ({lean_id}) RHS structural AST mismatch!\nRust: {:?}\nLean: {:?}",
+            rust_rule.rhs, lean_rhs
+        );
 
         // Verify binder-freshness guards structurally for every binder-bearing rule
         let mut binders = BTreeSet::new();
@@ -759,7 +788,7 @@ fn mutate_one_node(expr: &CryptoExpr) -> CryptoExpr {
 #[test]
 fn test_2_exhaustive_152_rule_firing_positive_and_negative_mutation() {
     let table = canonical_rule_table();
-    assert_eq!(table.len(), 152);
+    assert_eq!(table.len(), 153);
 
     let mut fired = 0usize;
     for (idx, rule) in table.iter().enumerate() {
@@ -779,6 +808,35 @@ fn test_2_exhaustive_152_rule_firing_positive_and_negative_mutation() {
                 )
             };
             subst.insert(fv.clone(), concrete);
+        }
+        // Satisfy explicit side-condition guards (`R2-LEAN-01`, `R3-PRV-05`, `KI-02`).
+        match rule.rule_id {
+            "rw_mul_mask_left_elim" => {
+                subst.insert("m".into(), CryptoExpr::Const(CryptoConst::One));
+            }
+            "rw_aead_aad_mismatch_reject" => {
+                subst.insert("ad1".into(), CryptoExpr::Const(CryptoConst::Sym("ad1".into())));
+                subst.insert("ad2".into(), CryptoExpr::Const(CryptoConst::Sym("ad2".into())));
+            }
+            "rw_frame_disjoint_table_swap" => {
+                subst.insert("k1".into(), CryptoExpr::Const(CryptoConst::Sym("k1".into())));
+                subst.insert("k2".into(), CryptoExpr::Const(CryptoConst::Sym("k2".into())));
+            }
+            "rw_presample_reprogram_disjoint" => {
+                subst.insert("kv".into(), CryptoExpr::Const(CryptoConst::Sym("kv".into())));
+                subst.insert("k".into(), CryptoExpr::Const(CryptoConst::Sym("k".into())));
+            }
+            "rw_frame_fresh_comm" => {
+                subst.insert("s1".into(), CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs1".into())]));
+                subst.insert("s2".into(), CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs2".into())]));
+            }
+            "rw_effect_sample_swap" => {
+                subst.insert("x".into(), CryptoExpr::Var("x_fresh".into()));
+                subst.insert("y".into(), CryptoExpr::Var("y_fresh".into()));
+                subst.insert("e".into(), CryptoExpr::Var("e_pure".into()));
+                subst.insert("D".into(), CryptoExpr::Var("D_pure".into()));
+            }
+            _ => {}
         }
 
         let concrete_lhs = instantiate_pattern_with_map(&rule.lhs, &subst, &mut BTreeSet::new());
@@ -871,8 +929,8 @@ fn test_2_exhaustive_152_rule_firing_positive_and_negative_mutation() {
         fired += 1;
     }
 
-    assert_eq!(fired, 152);
-    eprintln!("[Test 2 PASS] 152/152 rules fired cleanly (root + nested) and 152/152 single-node mutations rejected");
+    assert_eq!(fired, 153);
+    eprintln!("[Test 2 PASS] 153/153 rules fired cleanly (root + nested) and 153/153 single-node mutations rejected");
 }
 
 // ============================================================================

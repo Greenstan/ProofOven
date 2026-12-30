@@ -11,8 +11,8 @@ use proofoven_syntax::{
 };
 
 use crate::bound_algebra::{
-    canonical_assump_name, format_expr_compact, parse_bound_ast, parse_bound_str,
-    try_extract_hybrid_multiplier, BoundExpr, ExactRat, SymCoeff,
+    canonical_assump_name, format_expr_compact, parse_bound_ast, parse_bound_ast_lower,
+    parse_bound_str, try_extract_hybrid_multiplier, BoundExpr, ExactRat, SymCoeff,
 };
 use crate::estimator::{
     check_estimator_family_mismatch, curve_order_bits, estimate_theorem_with_issues,
@@ -1489,7 +1489,7 @@ impl<'a> ProofContext<'a> {
             .as_ref()
             .map(|(s, n, ok)| (s.as_str(), n.as_str(), *ok));
         let mut scheme_notion_claim: Option<SchemeNotionClaimInfo> = None;
-        let claimed_expr = headers.bound.as_ref().map(|b| parse_bound_ast(&b.node));
+        let claimed_expr = headers.bound.as_ref().map(|b| parse_bound_ast_lower(&b.node));
         let claimed_bound_str = claimed_expr
             .as_ref()
             .map(BoundExpr::format_canonical)

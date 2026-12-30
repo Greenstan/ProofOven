@@ -1,0 +1,32 @@
+level L3
+import std.assump.DDH
+
+module SqrtInflation(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game G1:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game G2:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  reduction R(ch) for DDH(G):
+    return ch
+
+  theorem fake_tight_sqrt
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: G1 ~=_c G2
+    bound: sqrt(q * Adv(DDH(G)))
+  proof:
+    G1 ~> G2 by reduce DDH(G) using R | loss: q * sqrt(Adv(DDH(G)))
+
+  refine fake_tight_sqrt:
+    profile: q = 2^40, metric = br-fixed
+    target: classical 10 bits
+    params: G = P521

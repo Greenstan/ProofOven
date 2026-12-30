@@ -1150,6 +1150,89 @@ pub fn inline_all_oracle_calls(
     })
 }
 
+fn stmts_has_oracle_call(stmts: &[GameStmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        GameStmt::OracleCall { .. } => true,
+        GameStmt::If {
+            then_stmts,
+            else_stmts,
+            ..
+        } => stmts_has_oracle_call(then_stmts) || stmts_has_oracle_call(else_stmts),
+        GameStmt::Loop { body, .. } => stmts_has_oracle_call(body),
+        _ => false,
+    })
+}
+
+/// Infer the proven bit-width of variable `var` from `prefix_stmts` (`RT-W1-9`),
+/// mirroring `GameIr.inferVarBitsRev` 1-to-1 (strictly fail-closed: returns `None` for any
+/// untracked or non-`Bits` variable).
+fn infer_var_bits(var: &str, prefix_stmts: &[GameStmt]) -> Option<u64> {
+    let mut cur = var;
+    for stmt in prefix_stmts.iter().rev() {
+        match stmt {
+            GameStmt::Sample { var: x, domain } if x == cur => {
+                return match domain {
+                    Domain::Bits { n } => Some(*n),
+                    _ => None,
+                };
+            }
+            GameStmt::Assign { var: x, expr } if x == cur => match expr {
+                CryptoExpr::Var(u) => cur = u.as_str(),
+                CryptoExpr::Const(CryptoConst::Zero) => return Some(0),
+                CryptoExpr::Const(CryptoConst::One) => return Some(1),
+                _ => return None,
+            },
+            other => {
+                if stmt_writes(other).contains(cur) {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Domain-preservation check mirroring `GameIr.exprPreservesDomain` (`R2-LEAN-05`, `RT-W1-9`).
+/// Strictly fail-closed: unknown/untyped variables are rejected (`None => false`).
+fn expr_preserves_domain(
+    prefix_stmts: &[GameStmt],
+    dom: &Domain,
+    param_var: &str,
+    fwd_expr: &CryptoExpr,
+) -> bool {
+    if matches!(fwd_expr, CryptoExpr::Var(x) if x == param_var) {
+        return true;
+    }
+    match (dom, fwd_expr) {
+        (Domain::Bits { n }, CryptoExpr::BinOp(crate::CryptoBinOp::Xor, l, r)) => {
+            let other = if matches!(l.as_ref(), CryptoExpr::Var(x) if x == param_var) {
+                Some(r.as_ref())
+            } else if matches!(r.as_ref(), CryptoExpr::Var(x) if x == param_var) {
+                Some(l.as_ref())
+            } else {
+                None
+            };
+            match other {
+                Some(CryptoExpr::Const(CryptoConst::Zero)) => true,
+                Some(CryptoExpr::Const(CryptoConst::One)) => *n >= 1,
+                Some(CryptoExpr::Const(CryptoConst::Nat(c))) => {
+                    if *n >= 64 {
+                        true
+                    } else {
+                        (*c as u128) < (1u128 << *n)
+                    }
+                }
+                Some(CryptoExpr::Var(u)) => match infer_var_bits(u, prefix_stmts) {
+                    Some(n_other) => n_other <= *n,
+                    None => false,
+                },
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 fn adv_reads_var_in_stmts(stmts: &[GameStmt], var: &str) -> bool {
     for stmt in stmts {
         match stmt {
@@ -1234,9 +1317,12 @@ pub fn apply_prhl_step(
                 }
             };
             let rest = &g.stmts[*stmt_idx + 1..];
-            if stmts_reads(rest).contains(var.as_str()) {
+            if stmts_reads(rest).contains(var.as_str())
+                || (g.private_state.iter().any(|p| p == var) && stmts_has_oracle_call(rest))
+                || adv_reads_var_in_stmts(rest, var)
+            {
                 return Err(format!(
-                    "DeadAssignElim rejected: variable `{var}` is still read after stmt_idx {stmt_idx}"
+                    "DeadAssignElim rejected: variable `{var}` is still observable after stmt_idx {stmt_idx}"
                 ));
             }
             let mut new_stmts = Vec::with_capacity(g.stmts.len().saturating_sub(1));
@@ -1332,7 +1418,14 @@ pub fn apply_prhl_step(
                 ));
             }
 
+            let prefix = &g.stmts[..*stmt_idx];
             let rest = &g.stmts[*stmt_idx + 1..];
+            if !expr_preserves_domain(prefix, domain, param_var, fwd_expr) {
+                return Err(format!(
+                    "BijectiveSample fwd_expr does not preserve sampled domain {:?} (`R2-LEAN-05`)",
+                    domain
+                ));
+            }
             let rest_writes = stmts_writes(rest);
             if rest_writes.contains(var.as_str()) {
                 return Err(format!(

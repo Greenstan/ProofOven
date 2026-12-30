@@ -613,7 +613,7 @@ def spliceCalleeCall (dst : String) (args : List CryptoExpr) (callee : GameIr) :
     | none => none
   else none
 
-private def noDupStr : List String → Bool
+def noDupStr : List String → Bool
   | [] => true
   | x :: xs => !xs.contains x && noDupStr xs
 
@@ -758,8 +758,34 @@ def lookupSampleDomain (v : String) : List GameStmt → Option Domain
       | none   => if x == v then some dom else none
   | _ :: rest => lookupSampleDomain v rest
 
-/-- Domain-preservation check for `bijectiveSample` (`R2-LEAN-05`):
-    ensures `fwdExpr` maps `dom` into `dom` (preventing domain escape such as `x ↦ x ^ 5` on `fin 3`). -/
+/-- Infer the proven bit-width of variable `v` from a reversed statement prefix (`RT-W1-9`).
+    Follows `.sample x (.bits n)` and `.assign x (.var u)` / `.assign x (.const ...)` chains
+    by pure structural recursion on the reversed prefix (kernel-reducible by `by decide`),
+    and returns `none` (fail closed!) for any untracked or non-`Bits` variable. -/
+def inferVarBitsRev (v : String) : List GameStmt → Option Nat
+  | [] => none
+  | .sample x dom :: earlier =>
+      if x == v then
+        match dom with
+        | .bits n => some n
+        | _ => none
+      else inferVarBitsRev v earlier
+  | .assign x rhs :: earlier =>
+      if x == v then
+        match rhs with
+        | .var u => inferVarBitsRev u earlier
+        | .const .zero => some 0
+        | .const .one => some 1
+        | _ => none
+      else inferVarBitsRev v earlier
+  | s :: earlier =>
+      if (stmtWrites s).contains v then none
+      else inferVarBitsRev v earlier
+
+/-- Domain-preservation check for `bijectiveSample` (`R2-LEAN-05`, `RT-W1-9`):
+    ensures `fwdExpr` maps `dom` into `dom` (preventing domain escape such as `x ↦ x ^ 5` on `fin 3`
+    or XORing a 256-bit secret alias `u = m` into a 1-bit key `k`).
+    Strictly fail-closed: unknown/untyped variables are REJECTED (`none => false`). -/
 def exprPreservesDomain (prefixStmts : List GameStmt) (dom : Domain)
     (paramVar : String) (fwdExpr : CryptoExpr) : Bool :=
   if fwdExpr == .var paramVar then true
@@ -775,9 +801,9 @@ def exprPreservesDomain (prefixStmts : List GameStmt) (dom : Domain)
         | some (.const .one) => decide (n ≥ 1)
         | some (.const (.nat c)) => decide (c < dom.sampleSize)
         | some (.var u) =>
-            match lookupSampleDomain u prefixStmts with
-            | some (.bits n') => decide (n' ≤ n)
-            | _ => false
+            match inferVarBitsRev u prefixStmts.reverse with
+            | some n' => decide (n' ≤ n)
+            | none => false
         | _ => false
     | _, _ => false
 
@@ -798,7 +824,9 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
       match g.stmts[stmtIdx]? with
       | some (.assign v _) | some (.sample v _) =>
           let tail := g.stmts.drop (stmtIdx + 1)
-          if (stmtsReads tail).contains v || stmtsHasOracleCall tail || advReadsVarInStmts v tail then
+          if (stmtsReads tail).contains v ||
+             (g.privateState.contains v && stmtsHasOracleCall tail) ||
+             advReadsVarInStmts v tail then
             none
           else
             some { g with stmts := g.stmts.take stmtIdx ++ tail }

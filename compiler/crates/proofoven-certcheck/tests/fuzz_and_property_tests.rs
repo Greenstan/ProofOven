@@ -325,15 +325,47 @@ fn mutate_single_node(expr: &CryptoExpr) -> CryptoExpr {
     }
 }
 
+fn seed_guarded_rule_subst(rule_id: &str, subst: &mut BTreeMap<String, CryptoExpr>) {
+    match rule_id {
+        "rw_mul_mask_left_elim" => {
+            subst.insert("m".into(), CryptoExpr::Const(CryptoConst::One));
+        }
+        "rw_aead_aad_mismatch_reject" => {
+            subst.insert("ad1".into(), CryptoExpr::Const(CryptoConst::Sym("ad1".into())));
+            subst.insert("ad2".into(), CryptoExpr::Const(CryptoConst::Sym("ad2".into())));
+        }
+        "rw_frame_disjoint_table_swap" => {
+            subst.insert("k1".into(), CryptoExpr::Const(CryptoConst::Sym("k1".into())));
+            subst.insert("k2".into(), CryptoExpr::Const(CryptoConst::Sym("k2".into())));
+        }
+        "rw_presample_reprogram_disjoint" => {
+            subst.insert("kv".into(), CryptoExpr::Const(CryptoConst::Sym("kv".into())));
+            subst.insert("k".into(), CryptoExpr::Const(CryptoConst::Sym("k".into())));
+        }
+        "rw_frame_fresh_comm" => {
+            subst.insert("s1".into(), CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs1".into())]));
+            subst.insert("s2".into(), CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs2".into())]));
+        }
+        "rw_effect_sample_swap" => {
+            subst.insert("x".into(), CryptoExpr::Var("x_fresh".into()));
+            subst.insert("y".into(), CryptoExpr::Var("y_fresh".into()));
+            subst.insert("e".into(), CryptoExpr::Var("e_pure".into()));
+            subst.insert("D".into(), CryptoExpr::Var("D_pure".into()));
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn fuzz_5000_crypto_expr_ast_replay_and_mutation_rejection() {
     let table = canonical_rule_table();
-    assert_eq!(table.len(), 152);
+    assert_eq!(table.len(), 153);
     let mut rng = Rng::new(0xC0DE_CAFE_BEEF_1337);
 
     for i in 0..5_000 {
         let rule = &table[i % table.len()];
         let mut subst = BTreeMap::new();
+        seed_guarded_rule_subst(rule.rule_id, &mut subst);
         let mut bound = BTreeSet::new();
         let inst_lhs = instantiate_pattern_fresh(&rule.lhs, &mut rng, &mut subst, &mut bound);
         let ctx_depth = rng.gen_range(5);
@@ -391,10 +423,11 @@ fn repo_root() -> PathBuf {
 }
 
 fn extract_crypto_expr_lean_rules(src: &str) -> Vec<String> {
-    // Extract every `⟨"rw_...", ...⟩` inside `def canonicalRuleTable`
+    // Extract every `⟨"rw_...", ...⟩` across `rules_s1 .. rules_p6_rest` feeding `canonicalRuleTable`
     let start = src
-        .find("def canonicalRuleTable")
-        .expect("canonicalRuleTable not found in CryptoExpr.lean");
+        .find("def rules_s1")
+        .or_else(|| src.find("def canonicalRuleTable"))
+        .expect("canonicalRuleTable rules not found in CryptoExpr.lean");
     let end = src[start..]
         .find("theorem canonicalRuleTable_length")
         .expect("canonicalRuleTable_length not found in CryptoExpr.lean");
@@ -440,10 +473,10 @@ fn exact_152_rule_bijection_lock_against_lean_kernel() {
         .into_iter()
         .map(String::from)
         .collect();
-    assert_eq!(rust_ids.len(), 152, "Rust canonical table must have 152 rules");
+    assert_eq!(rust_ids.len(), 153, "Rust canonical table must have 153 rules");
 
     let rust_set: BTreeSet<String> = rust_ids.iter().cloned().collect();
-    assert_eq!(rust_set.len(), 152, "Rust rule IDs must be unique (no duplicates)");
+    assert_eq!(rust_set.len(), 153, "Rust rule IDs must be unique (no duplicates)");
 
     let root = repo_root();
     let crypto_expr_path = root.join("lean/ProofOven/Kernel/CryptoExpr.lean");
@@ -455,8 +488,8 @@ fn exact_152_rule_bijection_lock_against_lean_kernel() {
 
     assert_eq!(
         lean_table_ids.len(),
-        152,
-        "CryptoExpr.lean must have 152 rules"
+        153,
+        "CryptoExpr.lean must have 153 rules"
     );
     assert_eq!(
         rust_ids, lean_table_ids,
@@ -471,9 +504,9 @@ fn exact_152_rule_bijection_lock_against_lean_kernel() {
     let extra_in_soundness: Vec<&String> = soundness_ids.difference(&rust_set).collect();
     assert!(
         missing_in_soundness.is_empty() && extra_in_soundness.is_empty(),
-        "152-rule bijection mismatch vs RewriteSoundness.lean! missing={missing_in_soundness:?}, extra={extra_in_soundness:?}"
+        "153-rule bijection mismatch vs RewriteSoundness.lean! missing={missing_in_soundness:?}, extra={extra_in_soundness:?}"
     );
-    assert_eq!(soundness_ids.len(), 152);
+    assert_eq!(soundness_ids.len(), 153);
 }
 
 // ============================================================================

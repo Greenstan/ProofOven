@@ -525,10 +525,12 @@ def combinations : List Nat → Nat → List (List Nat)
   | x :: xs, k + 1 =>
     (combinations xs k).map (fun rest => x :: rest) ++ combinations xs (k + 1)
 
-/-- All required maximal passive corruption sets strictly below reconstruction `threshold`
-    (size `threshold - 1`) among `{1, ..., totalParties}` (`R2-LEAN-04`). -/
+/-- All required maximal passive corruption sets of size `threshold`
+    among `{1, ..., totalParties}` (`R2-LEAN-04`, matching `core_v3_sim.rs`).
+    `threshold = 0` yields `[[]]` (passive network eavesdropper, e.g. OTP / `F_SMT`);
+    `threshold = 1` with `totalParties = 3` yields `[[1], [2], [3]]` (Shamir 2-of-3). -/
 def requiredCorruptionSets (totalParties threshold : Nat) : List (List Nat) :=
-  combinations (partyRange totalParties) (threshold - 1)
+  combinations (partyRange totalParties) threshold
 
 def isStrictlySortedInRange (n : Nat) : Nat → List Nat → Bool
   | _, [] => true
@@ -552,36 +554,35 @@ def noDupListNat : List (List Nat) → Bool
   | x :: xs => (!memListNat x xs) && noDupListNat xs
 
 /-- Verifies (`R2-LEAN-04`, `DEEP-KRN-RO1`):
-    - `0 < totalParties`, `0 < threshold`, and `threshold < totalParties`
-      (rejecting `threshold = 0` and all-corrupted `threshold = totalParties`, e.g., 3-of-3 Shamir);
-    - well-formed non-duplicate corruption subsets strictly below `threshold`
-      (`corruptedParties.length < threshold`, rejecting 2-of-3 / 3-of-3 over-threshold corruption);
+    - `0 < totalParties` and `threshold < totalParties`
+      (rejecting all-corrupted `threshold ≥ totalParties`, e.g., 3-of-3 Shamir, while allowing
+       `threshold = 0` passive eavesdropper on `F_SMT` and `threshold = 1` on 2-of-3 Shamir);
+    - well-formed non-duplicate corruption subsets of size at most `threshold`
+      (`corruptedParties.length ≤ threshold`, rejecting 2-of-3 / 3-of-3 over-threshold corruption);
     - complete coverage of every required maximal passive corruption set in
       `requiredCorruptionSets totalParties threshold`. -/
 def checkCorruptionCoverage (totalParties threshold : Nat)
     (cases : List CorruptionCaseCert) : Bool :=
   let covered := cases.map (·.corruptedParties)
   decide (0 < totalParties) &&
-  decide (0 < threshold) &&
   decide (threshold < totalParties) &&
   noDupListNat covered &&
   cases.all (fun c =>
     isStrictlySortedInRange totalParties 0 c.corruptedParties &&
-    decide (c.corruptedParties.length < threshold)) &&
+    decide (c.corruptedParties.length ≤ threshold)) &&
   (requiredCorruptionSets totalParties threshold).all (fun req => memListNat req covered)
 
 theorem checkCorruptionCoverage_sound (totalParties threshold : Nat)
     (cases : List CorruptionCaseCert)
     (h : checkCorruptionCoverage totalParties threshold cases = true) :
     0 < totalParties ∧
-    0 < threshold ∧
     threshold < totalParties ∧
-    (∀ c, c ∈ cases → c.corruptedParties.length < threshold) ∧
+    (∀ c, c ∈ cases → c.corruptedParties.length ≤ threshold) ∧
     ∀ req, req ∈ requiredCorruptionSets totalParties threshold →
       ∃ c, c ∈ cases ∧ c.corruptedParties = req := by
   simp only [checkCorruptionCoverage, Bool.and_eq_true, decide_eq_true_eq] at h
-  rcases h with ⟨⟨⟨⟨⟨hpos, htpos⟩, hlt⟩, _⟩, hcasesLen⟩, hcov⟩
-  refine ⟨hpos, htpos, hlt, ?_, ?_⟩
+  rcases h with ⟨⟨⟨⟨hpos, hlt⟩, _⟩, hcasesLen⟩, hcov⟩
+  refine ⟨hpos, hlt, ?_, ?_⟩
   · intro c hc
     have hcase := (List.all_eq_true.mp hcasesLen) c hc
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hcase
@@ -609,7 +610,7 @@ def checkCaseCert (q : Nat) (threshold : Nat) (declaredLeakage : List String)
   (!c.caseName.isEmpty) &&
   (!c.realSampleVar.isEmpty) &&
   (!c.simSampleVar.isEmpty) &&
-  decide (c.corruptedParties.length < threshold) &&
+  decide (c.corruptedParties.length ≤ threshold) &&
   (match c.simModulus with | none => true | some sm => sm == q) &&
   checkHonestOutputs c.realSampleVar c.simSampleVar c.realHonestOut c.idealHonestOut &&
   simIsIsolated declaredLeakage c.simView &&
@@ -617,8 +618,8 @@ def checkCaseCert (q : Nat) (threshold : Nat) (declaredLeakage : List String)
 
 /-- Decidable top-level verifier for Slice 3 simulation security certificates (`SimCertV3`,
     `R2-LEAN-04`, `AUD-SIM-1/2`, `DEEP-KRN-RO1`):
-    rejects `modulus ≤ 1`, `threshold = 0`, `threshold ≥ totalParties`,
-    `corruptedParties.length ≥ threshold`, mismatched `simModulus`, and mismatched honest outputs. -/
+    rejects `modulus ≤ 1`, `threshold ≥ totalParties`, `corruptedParties.length > threshold`,
+    mismatched `simModulus`, and mismatched honest outputs. -/
 def checkSimCertV3 (cert : SimCertV3) : Bool :=
   decide (1 < cert.modulus) &&
   (!cert.protocolName.isEmpty) &&
@@ -633,12 +634,11 @@ def checkSimCertV3 (cert : SimCertV3) : Bool :=
 def SimCertHolds (cert : SimCertV3) : Prop :=
   1 < cert.modulus ∧
   0 < cert.totalParties ∧
-  0 < cert.threshold ∧
   cert.threshold < cert.totalParties ∧
   (∀ req, req ∈ requiredCorruptionSets cert.totalParties cert.threshold →
     ∃ c, c ∈ cert.cases ∧ c.corruptedParties = req) ∧
   (∀ c, c ∈ cert.cases →
-    c.corruptedParties.length < cert.threshold ∧
+    c.corruptedParties.length ≤ cert.threshold ∧
     (∀ sm, c.simModulus = some sm → sm = cert.modulus) ∧
     (∀ s1 s2 leak samp,
       evalSimExpr cert.modulus s1 leak samp c.simView =
@@ -668,9 +668,9 @@ theorem checkSimCertV3_sound (cert : SimCertV3) (hvalid : checkSimCertV3 cert = 
     SimCertHolds cert := by
   simp only [checkSimCertV3, Bool.and_eq_true, decide_eq_true_eq] at hvalid
   rcases hvalid with ⟨⟨⟨⟨⟨hq, _⟩, _⟩, _⟩, hcov⟩, hcases⟩
-  obtain ⟨hpos, htpos, hlt, _, hallReq⟩ :=
+  obtain ⟨hpos, hlt, _, hallReq⟩ :=
     checkCorruptionCoverage_sound cert.totalParties cert.threshold cert.cases hcov
-  refine ⟨hq, hpos, htpos, hlt, hallReq, ?_⟩
+  refine ⟨hq, hpos, hlt, hallReq, ?_⟩
   intro c hc
   have hcase : checkCaseCert cert.modulus cert.threshold cert.declaredLeakage c = true :=
     (List.all_eq_true.mp hcases) c hc

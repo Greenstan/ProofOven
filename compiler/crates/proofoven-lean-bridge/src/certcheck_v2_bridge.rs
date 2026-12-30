@@ -6,7 +6,8 @@ use crate::certcheck_bridge::{
     parse_rat_bound, DifferentialCertReport, E_CERTCHECK_LEAN_DIVERGENCE,
 };
 use crate::crypto_expr::{
-    find_rewrite_path, sexp_to_deep_crypto_expr, RewriteDir as BridgeRewriteDir,
+    find_rewrite_path, normalize_expr_for_lean, sexp_to_deep_crypto_expr,
+    RewriteDir as BridgeRewriteDir,
 };
 use crate::emit::{derive_module_name, lean_string, sanitize_ident, sanitize_module_name};
 use crate::runner;
@@ -131,27 +132,32 @@ fn convert_deep_binop(op: DeepCryptoBinOp) -> CryptoBinOp {
 }
 
 fn convert_deep_expr(e: &DeepCryptoExpr) -> CryptoExpr {
+    let norm = normalize_expr_for_lean(e.clone());
+    convert_deep_expr_inner(&norm)
+}
+
+fn convert_deep_expr_inner(e: &DeepCryptoExpr) -> CryptoExpr {
     match e {
         DeepCryptoExpr::Var(s) => CryptoExpr::Var(s.clone()),
         DeepCryptoExpr::Const(c) => CryptoExpr::Const(convert_deep_const(c)),
         DeepCryptoExpr::UnOp(op, inner) => {
-            CryptoExpr::UnOp(convert_deep_unop(*op), Box::new(convert_deep_expr(inner)))
+            CryptoExpr::UnOp(convert_deep_unop(*op), Box::new(convert_deep_expr_inner(inner)))
         }
         DeepCryptoExpr::BinOp(op, l, r) => CryptoExpr::BinOp(
             convert_deep_binop(*op),
-            Box::new(convert_deep_expr(l)),
-            Box::new(convert_deep_expr(r)),
+            Box::new(convert_deep_expr_inner(l)),
+            Box::new(convert_deep_expr_inner(r)),
         ),
         DeepCryptoExpr::LetBind(x, val, body) => CryptoExpr::LetBind(
             x.clone(),
-            Box::new(convert_deep_expr(val)),
-            Box::new(convert_deep_expr(body)),
+            Box::new(convert_deep_expr_inner(val)),
+            Box::new(convert_deep_expr_inner(body)),
         ),
         DeepCryptoExpr::Sample(x, dist, body) => {
-            CryptoExpr::Sample(x.clone(), dist.clone(), Box::new(convert_deep_expr(body)))
+            CryptoExpr::Sample(x.clone(), dist.clone(), Box::new(convert_deep_expr_inner(body)))
         }
         DeepCryptoExpr::App(f, args) => {
-            CryptoExpr::App(f.clone(), args.iter().map(convert_deep_expr).collect())
+            CryptoExpr::App(f.clone(), args.iter().map(convert_deep_expr_inner).collect())
         }
     }
 }

@@ -1,0 +1,15 @@
+level L3
+module OtpConst256(secparam lambda = 128):
+  game G1:
+    k <-$ Bits(128)
+    c = 0x111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000 xor k
+    return c
+  game G2:
+    c <-$ Bits(128)
+    return c
+  theorem t_otpc256
+    threat unbounded passive adversary
+    claim: G1 === G2
+    bound: 0
+  proof:
+    G1 ~> G2 by egg | loss: 0

@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "rigor_level": "L3",
+  "protocol_name": "ForgeTwoXZero",
+  "theorem_name": "double_plaintext_is_zero",
+  "typed_ir_blake3": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "proof_pure_digest": "785a0e514e119eb79f6e2758f557f818aaf4e91b9d9c8d9c43247e85614db148",
+  "claim_start": "DoublePlaintext",
+  "claim_end": "ConstantZero",
+  "declared_assumptions": [],
+  "claimed_bound": { "const_part": { "num": "0", "den": "1" }, "terms": {} },
+  "hops": [
+    {
+      "from_game": "DoublePlaintext",
+      "to_game": "ConstantZero",
+      "loss": { "const_part": { "num": "0", "den": "1" }, "terms": {} },
+      "evidence": {
+        "kind": "crypto_expr_equiv",
+        "lhs": {
+          "node": "bin_op",
+          "data": [
+            "mod_add",
+            { "node": "bin_op", "data": ["dec", { "node": "var", "data": "sk" }, { "node": "var", "data": "c" }] },
+            { "node": "bin_op", "data": ["dec", { "node": "var", "data": "sk" }, { "node": "var", "data": "c" }] }
+          ]
+        },
+        "rhs": { "node": "const", "data": { "kind": "zero" } },
+        "steps": [
+          { "rule_id": "rw_paillier_add_hom", "dir": "backward", "path": { "step": "here" } },
+          { "rule_id": "rw_gm_xor_hom", "dir": "forward", "path": { "step": "here" } },
+          { "rule_id": "rw_xor_self", "dir": "forward", "path": { "step": "here" } }
+        ]
+      }
+    }
+  ],
+  "axioms": ["propext", "Classical.choice", "Quot.sound"],
+  "lrat_proofs": []
+}

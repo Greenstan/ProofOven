@@ -2507,10 +2507,13 @@ pub fn synthesize_v3_for_theorem(
         cost = bundle.cost_summary,
     );
 
+    let cert_blake3 = cert.core_blake3.clone();
+    trusted_base[1] = format!(".oven -> CoreV3 lowering (blake3:{cert_blake3})");
+
     V3SynthesisOutcome {
         certificate: Some(cert),
         check_result: Some(check_result),
-        core_blake3: Some(core_blake3),
+        core_blake3: Some(cert_blake3),
         failure_reason: None,
         advantage_curve: None,
         proved_statement: Some(proved_statement),

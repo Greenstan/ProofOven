@@ -3511,8 +3511,13 @@ fn normalize_sample_binders_for_rewrite(expr: &DeepCryptoExpr) -> DeepCryptoExpr
     match expr {
         DeepCryptoExpr::Sample(var, dist, body) => {
             let nb = normalize_sample_binders_for_rewrite(body);
+            // RT-W1-2: Only normalize to `"r"` when `var` is actually free in a `Gexp` body;
+            // dead samples (`!nb.has_free_var(var)`) must normalize to `"k"` to match
+            // `rw_dead_sample_elim` / `rw_dead_sample_elim_zq` in `CryptoExpr.lean`.
             let base_target = match (&nb, dist.as_str()) {
-                (DeepCryptoExpr::BinOp(DeepCryptoBinOp::Gexp, _, _), _) => "r",
+                (DeepCryptoExpr::BinOp(DeepCryptoBinOp::Gexp, _, _), _) if nb.has_free_var(var) => {
+                    "r"
+                }
                 _ => "k",
             };
             let suffix = var.rfind("$t$").map(|i| &var[i..]).unwrap_or("");
@@ -3944,6 +3949,75 @@ pub fn check_adjacent_games_equiv_with_params(
     check_adjacent_games_equiv_with_context(g1, p1, &empty_types, g2, p2, &empty_types)
 }
 
+/// Align matching outer `Sample` binder names across `(e1, e2)` when `e1` and `e2`
+/// have the same outer sampling distribution sequence (preventing `normalize_sample_binders_for_rewrite`
+/// from picking `(k, r)` on `g^(a+b)` vs `(_c0, k)` on `g^a * g^b`).
+fn rename_bound_sample_var(expr: &DeepCryptoExpr, old: &str, new_name: &str) -> DeepCryptoExpr {
+    match expr {
+        DeepCryptoExpr::Sample(v, d, b) if v == old => DeepCryptoExpr::Sample(
+            new_name.to_string(),
+            d.clone(),
+            Box::new(b.subst_var(old, &DeepCryptoExpr::Var(new_name.to_string()))),
+        ),
+        DeepCryptoExpr::Sample(v, d, b) => DeepCryptoExpr::Sample(
+            v.clone(),
+            d.clone(),
+            Box::new(rename_bound_sample_var(b, old, new_name)),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn align_outer_sample_binders(e1: &DeepCryptoExpr, e2: &DeepCryptoExpr) -> DeepCryptoExpr {
+    match (e1, e2) {
+        (
+            DeepCryptoExpr::Sample(v1, d1, b1),
+            DeepCryptoExpr::Sample(v2, d2, b2),
+        ) if d1 == d2 => {
+            if v1 == v2 {
+                DeepCryptoExpr::Sample(
+                    v2.clone(),
+                    d2.clone(),
+                    Box::new(align_outer_sample_binders(b1, b2)),
+                )
+            } else if !b2.has_any_var(v1) {
+                let renamed_b2 = b2.subst_var(v2, &DeepCryptoExpr::Var(v1.clone()));
+                DeepCryptoExpr::Sample(
+                    v1.clone(),
+                    d2.clone(),
+                    Box::new(align_outer_sample_binders(b1, &renamed_b2)),
+                )
+            } else if !b2.has_free_var(v1) {
+                let tmp = format!("__align_{v1}");
+                if !b2.has_any_var(&tmp) {
+                    let b2_renamed_bound = rename_bound_sample_var(b2, v1, &tmp);
+                    if !b2_renamed_bound.has_any_var(v1) {
+                        let b2_swapped =
+                            b2_renamed_bound.subst_var(v2, &DeepCryptoExpr::Var(v1.clone()));
+                        return DeepCryptoExpr::Sample(
+                            v1.clone(),
+                            d2.clone(),
+                            Box::new(align_outer_sample_binders(b1, &b2_swapped)),
+                        );
+                    }
+                }
+                DeepCryptoExpr::Sample(
+                    v2.clone(),
+                    d2.clone(),
+                    Box::new(align_outer_sample_binders(b1, b2)),
+                )
+            } else {
+                DeepCryptoExpr::Sample(
+                    v2.clone(),
+                    d2.clone(),
+                    Box::new(align_outer_sample_binders(b1, b2)),
+                )
+            }
+        }
+        _ => e2.clone(),
+    }
+}
+
 /// Full context-aware equivalence checker carrying both effectful parameter/impure-fn names
 /// (`AUD-PRV-21`) and declared game parameter type tags (`DEEP-KRN-12`, e.g. `m: Bits(256)`).
 pub fn check_adjacent_games_equiv_with_context(
@@ -3958,9 +4032,12 @@ pub fn check_adjacent_games_equiv_with_context(
     let eff2: BTreeSet<String> = p2.iter().cloned().collect();
     let c1 = canonicalize_game_stmts_with_params(g1, &eff1);
     let c2 = canonicalize_game_stmts_with_params(g2, &eff2);
-    let e1 = normalize_sample_binders_for_rewrite(&lower_canon_stmts_rec(&c1, &eff1, t1));
-    let e2 = normalize_sample_binders_for_rewrite(&lower_canon_stmts_rec(&c2, &eff2, t2));
-    let (e1, e2) = canonical_binder_pair(&e1, &e2);
+    let raw1 = lower_canon_stmts_rec(&c1, &eff1, t1);
+    let raw2 = lower_canon_stmts_rec(&c2, &eff2, t2);
+    let (cb1, cb2) = canonical_binder_pair(&raw1, &raw2);
+    let e1 = normalize_sample_binders_for_rewrite(&cb1);
+    let e2_raw = normalize_sample_binders_for_rewrite(&cb2);
+    let e2 = align_outer_sample_binders(&e1, &e2_raw);
 
     // AUD-PRV-7: Never equate games containing an empty/invalid sampling distribution (`uniform(5..2)`).
     if expr_has_invalid_empty_dist(&e1) || expr_has_invalid_empty_dist(&e2) {
@@ -3972,7 +4049,7 @@ pub fn check_adjacent_games_equiv_with_context(
         };
     }
 
-    if (c1 == c2 && t1 == t2) || e1 == e2 {
+    if e1 == e2 {
         return GameEquivResult::CanonIdentical {
             lhs_expr: e1,
             rhs_expr: e2,

@@ -621,26 +621,87 @@ fn match_pat_rec<'a>(
     }
 }
 
-/// Capture / freshness side-condition guard for binder-bearing rules in `canonical_rule_table`.
-///
-/// Prevents variable-capture forgeries such as applying `rw_otp_mask_elim` to
-/// `sample k in k ^ k`, or `rw_game_dead_assign_elim` to `let x = 0 in x`.
+/// Check whether `expr` contains any `.Sample` node (pure/deterministic expressions return `false`).
+pub fn has_sample(expr: &CryptoExpr) -> bool {
+    match expr {
+        CryptoExpr::Var(_) | CryptoExpr::Const(_) => false,
+        CryptoExpr::UnOp(_, e) => has_sample(e),
+        CryptoExpr::BinOp(_, l, r) => has_sample(l) || has_sample(r),
+        CryptoExpr::LetBind(_, r, b) => has_sample(r) || has_sample(b),
+        CryptoExpr::Sample(_, _, _) => true,
+        CryptoExpr::App(_, args) => args.iter().any(has_sample),
+    }
+}
+
+/// Capture / freshness / purity / distinct-constant side-condition guard mirroring
+/// `CryptoExpr.lean`'s `evalSideCond` (`R2-LEAN-01`, `R3-PRV-05`, `R3-PRV-11`, `KI-02`).
 fn check_binder_freshness(
     rule_id: &str,
     subst: &BTreeMap<String, CryptoExpr>,
 ) -> bool {
-    let not_free = |binder: &str, metavar: &str| -> bool {
+    let resolve = |meta: &str| -> CryptoExpr {
         subst
-            .get(metavar)
-            .is_none_or(|expr| !has_free_var(binder, expr))
+            .get(meta)
+            .cloned()
+            .unwrap_or_else(|| CryptoExpr::Var(meta.to_string()))
+    };
+    let not_free = |binder: &str, metavar: &str| -> bool {
+        !has_free_var(binder, &resolve(metavar))
+    };
+    let pure_meta = |metavar: &str| -> bool { !has_sample(&resolve(metavar)) };
+    let distinct_const = |a: &str, b: &str| -> bool {
+        match (resolve(a), resolve(b)) {
+            (CryptoExpr::Const(CryptoConst::Sym(s1)), CryptoExpr::Const(CryptoConst::Sym(s2))) => {
+                s1 != s2
+            }
+            (CryptoExpr::Const(CryptoConst::Zero), CryptoExpr::Const(CryptoConst::One))
+            | (CryptoExpr::Const(CryptoConst::One), CryptoExpr::Const(CryptoConst::Zero)) => true,
+            _ => false,
+        }
+    };
+    let unit_const = |m: &str| -> bool {
+        matches!(resolve(m), CryptoExpr::Const(CryptoConst::One))
+    };
+    let is_frame_state = |m: &str| -> bool {
+        matches!(resolve(m), CryptoExpr::App(f, _) if f == "frame_state")
     };
 
     match rule_id {
+        // Pure-metavariable algebraic / MBA rules — 1-to-1 match with `CryptoExpr.lean` (`R2-LEAN-01`, `RT-W1-7`).
+        "rw_xor_self"
+        | "rw_sub_self"
+        | "rw_gmul_inv_right"
+        | "rw_mod_sub_self"
+        | "rw_grp_mul_inv_self"
+        | "rw_bv_and_absorb_or"
+        | "rw_bv_or_absorb_and"
+        | "rw_mod_add_neg_left"
+        | "rw_mod_dist_left"
+        | "rw_grp_mul_inv_left"
+        | "rw_grp_exp_mul_dist" => pure_meta("a"),
+        "rw_xor_cancel_right" | "rw_mod_sub_cancel" => pure_meta("b"),
+        "rw_mod_dist_right" => pure_meta("c"),
+        "rw_gexp_add" => pure_meta("g"),
+        "rw_pairing_mul_left" => pure_meta("h"),
+        "rw_bv_and_mask_idemp" => pure_meta("m"),
+        "rw_bv_and_idemp"
+        | "rw_bv_or_idemp"
+        | "rw_bv_sub_self"
+        | "rw_mba_add_not_cancel" => pure_meta("x"),
+        "rw_bv_xor_cancel_right" | "rw_bv_xor_cancel_left" => pure_meta("y"),
+        "rw_mba_add_to_xor_and"
+        | "rw_mba_xor_and_to_add"
+        | "rw_mba_or_to_xor_and"
+        | "rw_mba_xor_to_or_sub_and"
+        | "rw_mba_sub_to_xor_andnot"
+        | "rw_mba_and_or_sum"
+        | "rw_mba_xor_double_and" => pure_meta("x") && pure_meta("y"),
+        // Binder-bearing distributional & game rules
         "rw_otp_mask_elim"
         | "rw_add_mask_elim"
         | "rw_xor_mask_left_elim"
-        | "rw_add_mask_left_elim"
-        | "rw_mul_mask_left_elim" => not_free("k", "m"),
+        | "rw_add_mask_left_elim" => not_free("k", "m"),
+        "rw_mul_mask_left_elim" => not_free("k", "m") && unit_const("m"),
         "rw_gexp_blind" => not_free("r", "g") && not_free("r", "x"),
         "rw_dead_sample_elim" | "rw_dead_sample_elim_zq" => not_free("k", "body"),
         "rw_sample_unused_elim" => not_free("x", "body"),
@@ -648,6 +709,15 @@ fn check_binder_freshness(
         "rw_hcoeff_cbc_iv_xor" => not_free("iv", "k") && not_free("iv", "m"),
         "rw_game_dead_assign_elim" => not_free("x", "b"),
         "rw_game_alpha_rename" => not_free("x", "b") && not_free("y", "b"),
+        // Distinct-constant & frame-state guarded rules
+        "rw_aead_aad_mismatch_reject" => distinct_const("ad1", "ad2"),
+        "rw_frame_disjoint_table_swap" => distinct_const("k1", "k2"),
+        "rw_presample_reprogram_disjoint" => distinct_const("kv", "k"),
+        "rw_frame_fresh_comm" => is_frame_state("s1") && is_frame_state("s2"),
+        // KI-02 Part 3: rw_effect_sample_swap
+        "rw_effect_sample_swap" => {
+            not_free("x", "y") && not_free("x", "e") && not_free("y", "D")
+        }
         _ => true,
     }
 }
@@ -988,9 +1058,9 @@ pub fn canonical_rule_table() -> Vec<RewriteRule> {
         r("rw_tdp_invert_eval", bin(TdpEval, v("pk"), bin(TdpInv, v("td"), v("y"))), v("y")),
         r("rw_ntt_intt_inv", un(Intt, un(Ntt, v("x"))), v("x")),
         r("rw_intt_ntt_inv", un(Ntt, un(Intt, v("x"))), v("x")),
-        r("rw_paillier_add_hom", bin(Dec, v("sk"), bin(CtMul, v("c1"), v("c2"))), bin(ModAdd, bin(Dec, v("sk"), v("c1")), bin(Dec, v("sk"), v("c2")))),
-        r("rw_gm_xor_hom", bin(Dec, v("sk"), bin(CtMul, v("c1"), v("c2"))), bin(Xor, bin(Dec, v("sk"), v("c1")), bin(Dec, v("sk"), v("c2")))),
-        r("rw_elgamal_mul_hom", bin(Dec, v("sk"), bin(CtMul, v("c1"), v("c2"))), bin(Gmul, bin(Dec, v("sk"), v("c1")), bin(Dec, v("sk"), v("c2")))),
+        r("rw_paillier_add_hom", app("paillier_dec", vec![v("sk"), app("paillier_ct_mul", vec![v("c1"), v("c2")])]), bin(ModAdd, app("paillier_dec", vec![v("sk"), v("c1")]), app("paillier_dec", vec![v("sk"), v("c2")]))),
+        r("rw_gm_xor_hom", app("gm_dec", vec![v("sk"), app("gm_ct_mul", vec![v("c1"), v("c2")])]), bin(Xor, app("gm_dec", vec![v("sk"), v("c1")]), app("gm_dec", vec![v("sk"), v("c2")]))),
+        r("rw_elgamal_mul_hom", app("elgamal_dec", vec![v("sk"), app("elgamal_ct_mul", vec![v("c1"), v("c2")])]), bin(Gmul, app("elgamal_dec", vec![v("sk"), v("c1")]), app("elgamal_dec", vec![v("sk"), v("c2")]))),
         // Phase 4B: BitVec / Masking / Shift / DeMorgan / ARX (16)
         r("rw_bv_and_comm", bin(BvAnd, v("a"), v("b")), bin(BvAnd, v("b"), v("a"))),
         r("rw_bv_or_comm", bin(BvOr, v("a"), v("b")), bin(BvOr, v("b"), v("a"))),
@@ -1105,6 +1175,12 @@ pub fn canonical_rule_table() -> Vec<RewriteRule> {
         r("rw_agm_pairing_poly_check", bin(AgmPairCheck, v("p1"), v("p2")), app("poly_zero_at_tau", vec![v("p1"), v("p2")])),
         r("rw_agm_kzg_eval_open", bin(KzgOpen, v("C"), v("pi")), app("kzg_verified", vec![v("C"), v("pi")])),
         r("rw_ggm_blind_handle_iso", un(BlindHandle, un(BlindHandle, v("h"))), v("h")),
+        // KI-02 Part 3: Commutative Probability + State Monad (1)
+        r(
+            "rw_effect_sample_swap",
+            app("effect_bind", vec![v("y"), v("e"), app("sample", vec![v("x"), v("D"), v("b")])]),
+            app("sample", vec![v("x"), v("D"), app("effect_bind", vec![v("y"), v("e"), v("b")])]),
+        ),
     ]
 }
 

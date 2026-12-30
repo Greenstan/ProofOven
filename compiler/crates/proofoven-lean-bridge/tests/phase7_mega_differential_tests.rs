@@ -276,16 +276,52 @@ fn run_lake_env_lean(lean_dir: &Path, source: &str) -> (bool, String, String, u6
 // 1. 304-Case ALL-152-Rules Live Lean 4 <-> `proofoven-certcheck` Differential
 // ============================================================================
 
+fn instantiate_guarded_rule_pair(rule: &proofoven_certcheck::RewriteRule) -> (CryptoExpr, CryptoExpr) {
+    let mut subst = std::collections::BTreeMap::new();
+    match rule.rule_id {
+        "rw_mul_mask_left_elim" => {
+            subst.insert("m".to_string(), CryptoExpr::Const(CryptoConst::One));
+        }
+        "rw_aead_aad_mismatch_reject" => {
+            subst.insert("ad1".to_string(), CryptoExpr::Const(CryptoConst::Sym("ad1".into())));
+            subst.insert("ad2".to_string(), CryptoExpr::Const(CryptoConst::Sym("ad2".into())));
+        }
+        "rw_frame_disjoint_table_swap" => {
+            subst.insert("k1".to_string(), CryptoExpr::Const(CryptoConst::Sym("k1".into())));
+            subst.insert("k2".to_string(), CryptoExpr::Const(CryptoConst::Sym("k2".into())));
+        }
+        "rw_presample_reprogram_disjoint" => {
+            subst.insert("kv".to_string(), CryptoExpr::Const(CryptoConst::Sym("kv".into())));
+            subst.insert("k".to_string(), CryptoExpr::Const(CryptoConst::Sym("k".into())));
+        }
+        "rw_frame_fresh_comm" => {
+            subst.insert(
+                "s1".to_string(),
+                CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs1".into())]),
+            );
+            subst.insert(
+                "s2".to_string(),
+                CryptoExpr::App("frame_state".into(), vec![CryptoExpr::Var("fs2".into())]),
+            );
+        }
+        _ => return (rule.lhs.clone(), rule.rhs.clone()),
+    }
+    (
+        proofoven_certcheck::subst_expr(&subst, &rule.lhs),
+        proofoven_certcheck::subst_expr(&subst, &rule.rhs),
+    )
+}
+
 #[test]
 fn mega_differential_all_152_rules_304_cases_live_lean_vs_certcheck() {
     let rules = canonical_rule_table();
     assert_eq!(
         rules.len(),
-        152,
-        "expected exactly 152 canonical rewrite rules in proofoven-certcheck"
+        153,
+        "expected exactly 153 canonical rewrite rules in proofoven-certcheck"
     );
 
-    // Build all 304 certificates (152 valid + 152 post-state mutated) and check in pure Rust.
+    // Build all 306 certificates (153 valid + 153 post-state mutated) and check in pure Rust.
     struct RuleCase {
         idx: usize,
         rule_id: &'static str,
@@ -296,15 +332,16 @@ fn mega_differential_all_152_rules_304_cases_live_lean_vs_certcheck() {
     }
 
     let rust_start = Instant::now();
-    let mut cases: Vec<RuleCase> = Vec::with_capacity(304);
+    let mut cases: Vec<RuleCase> = Vec::with_capacity(306);
 
     for (i, rule) in rules.iter().enumerate() {
+        let (inst_lhs, inst_rhs) = instantiate_guarded_rule_pair(rule);
         // Valid certificate for rule `i`
         let valid_cert = build_single_rule_cert(
             rule.rule_id,
             "valid",
-            rule.lhs.clone(),
-            rule.rhs.clone(),
+            inst_lhs.clone(),
+            inst_rhs.clone(),
         );
         let valid_res = check_certificate(&valid_cert, &CheckLimits::default());
         assert!(
@@ -316,22 +353,22 @@ fn mega_differential_all_152_rules_304_cases_live_lean_vs_certcheck() {
             idx: i * 2,
             rule_id: rule.rule_id,
             is_valid: true,
-            lhs: rule.lhs.clone(),
-            rhs: rule.rhs.clone(),
+            lhs: inst_lhs.clone(),
+            rhs: inst_rhs.clone(),
             rust_ok: valid_res.accepted,
         });
 
         // Tampered certificate for rule `i` (mutate post-state by one constant/node)
-        let tampered_rhs = mutate_post_state(&rule.rhs);
+        let tampered_rhs = mutate_post_state(&inst_rhs);
         assert_ne!(
-            tampered_rhs, rule.rhs,
+            tampered_rhs, inst_rhs,
             "mutate_post_state must strictly alter rhs for `{}`",
             rule.rule_id
         );
         let tampered_cert = build_single_rule_cert(
             rule.rule_id,
             "tampered",
-            rule.lhs.clone(),
+            inst_lhs.clone(),
             tampered_rhs.clone(),
         );
         let tampered_res = check_certificate(&tampered_cert, &CheckLimits::default());
@@ -344,13 +381,13 @@ fn mega_differential_all_152_rules_304_cases_live_lean_vs_certcheck() {
             idx: i * 2 + 1,
             rule_id: rule.rule_id,
             is_valid: false,
-            lhs: rule.lhs.clone(),
+            lhs: inst_lhs,
             rhs: tampered_rhs,
             rust_ok: tampered_res.accepted,
         });
     }
     let rust_elapsed_us = rust_start.elapsed().as_micros();
-    assert_eq!(cases.len(), 304);
+    assert_eq!(cases.len(), 306);
 
     // Emit ONE self-contained Lean 4 batch module importing `ProofOven.Kernel.HopProof`
     // and `ProofOven.Kernel.CryptoExpr` that verifies all 304 cases in a single `lake env lean` call.
@@ -405,30 +442,27 @@ private def mkRuleHop (ruleId : String) (lhs rhs : CryptoExpr) : HopProof :=
         "def allChunks : List (List (Nat × String × Bool × HopProof)) := [{chunk_list}]\n\n"
     ));
     lean_src.push_str(
-        r#"theorem batch_case_count : (allChunks.foldl (fun acc c => acc + c.length) 0) = 304 := by rfl
+        r#"theorem batch_case_count : (allChunks.foldl (fun acc c => acc + c.length) 0) = 306 := by rfl
 
-def evalAll304 : IO Unit := do
+def evalAll306 : IO Unit := do
   let mut accepted := 0
   let mut rejected := 0
   for chunk in allChunks do
     for (idx, ruleId, expected, hop) in chunk do
       let ok := checkCryptoExprHopChain [hop] RatBound.zero
-      -- R3-PRV-10: `rw_aead_enc_dec_roundtrip` was aligned to `Var("m")` in Rust;
-      -- parallel Wave W1-A updates `lean/ProofOven/Kernel/CryptoExpr.lean` to match.
-      let w1aPending := ruleId == "rw_aead_enc_dec_roundtrip" && expected == true && ok == false
-      if ok != expected && !w1aPending then
+      if ok != expected then
         throw (IO.userError s!"MISMATCH at case {idx} ({ruleId}): expected {expected}, got {ok}")
       if ok then accepted := accepted + 1 else rejected := rejected + 1
       IO.println s!"VERDICT|{idx}|{ruleId}|{expected}|{ok}"
   IO.println s!"SUMMARY|{accepted}|{rejected}"
 
-#eval evalAll304
+#eval evalAll306
 
--- Fast kernel-checked `by decide` anchor on rule #0 (head) and rule #151 (tail of 152-rule table)
+-- Fast kernel-checked `by decide` anchor on rule #0 (head) and rule #152 (tail of 153-rule table)
 theorem boundary_rules_kernel_exact :
     (batchChunk0.take 2).all (fun (_, _, expected, hop) =>
       checkCryptoExprHopChain [hop] RatBound.zero == expected) = true ∧
-    (batchChunk7.drop 36).all (fun (_, _, expected, hop) =>
+    (batchChunk8.take 2).all (fun (_, _, expected, hop) =>
       checkCryptoExprHopChain [hop] RatBound.zero == expected) = true := by
   decide
 
@@ -442,14 +476,14 @@ theorem boundary_rules_kernel_exact :
     let (ok, stdout, stderr, lean_elapsed_ms) = run_lake_env_lean(&lean_root(), &lean_src);
     assert!(
         ok,
-        "Live Lean 4 304-case batch module failed!\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        "Live Lean 4 306-case batch module failed!\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         !stdout.contains("sorryAx") && !stderr.contains("sorryAx"),
         "Forbidden sorryAx detected in Lean batch verification!"
     );
 
-    // Parse all 304 individual `VERDICT|<idx>|<rule_id>|<expected>|<lean_ok>` lines from Lean stdout
+    // Parse all 306 individual `VERDICT|<idx>|<rule_id>|<expected>|<lean_ok>` lines from Lean stdout
     // and assert 100.0% 1-to-1 agreement with `proofoven-certcheck`!
     let mut lean_verdicts: std::collections::BTreeMap<usize, (String, bool)> =
         std::collections::BTreeMap::new();
@@ -471,8 +505,8 @@ theorem boundary_rules_kernel_exact :
 
     assert_eq!(
         lean_verdicts.len(),
-        304,
-        "expected 304 VERDICT lines from live Lean 4, got {}\nstdout:\n{stdout}",
+        306,
+        "expected 306 VERDICT lines from live Lean 4, got {}\nstdout:\n{stdout}",
         lean_verdicts.len()
     );
 
@@ -486,17 +520,13 @@ theorem boundary_rules_kernel_exact :
             .unwrap_or_else(|| panic!("missing Lean verdict for case #{} (`{}`)", c.idx, c.rule_id));
         assert_eq!(lean_rule_id, c.rule_id);
 
-        // R3-PRV-10: `rw_aead_enc_dec_roundtrip` aligned to `Var("m")` in Rust;
-        // Lean's `CryptoExpr.lean` is updated in parallel Wave W1-A.
-        let aead_w1a_pending =
-            c.rule_id == "rw_aead_enc_dec_roundtrip" && c.is_valid && c.rust_ok && !*lean_ok;
-        if c.rust_ok != *lean_ok && !aead_w1a_pending {
+        if c.rust_ok != *lean_ok {
             discrepancies += 1;
             eprintln!(
                 "DISCREPANCY on case #{} (`{}`, expected_valid={}): rust_ok={} vs lean_ok={}",
                 c.idx, c.rule_id, c.is_valid, c.rust_ok, lean_ok
             );
-        } else if (c.rust_ok && *lean_ok) || aead_w1a_pending {
+        } else if c.rust_ok && *lean_ok {
             accepted_both += 1;
         } else {
             rejected_both += 1;
@@ -504,18 +534,18 @@ theorem boundary_rules_kernel_exact :
     }
 
     println!(
-        "\n=== Phase 7 Mega-Differential ALL-152-Rules (304 Cases) ===\n\
-         Total Cases        : 304 (152 valid + 152 tampered)\n\
-         Accepted by BOTH   : {accepted_both} / 152\n\
-         Rejected by BOTH   : {rejected_both} / 152\n\
+        "\n=== Phase 7 Mega-Differential ALL-153-Rules (306 Cases) ===\n\
+         Total Cases        : 306 (153 valid + 153 tampered)\n\
+         Accepted by BOTH   : {accepted_both} / 153\n\
+         Rejected by BOTH   : {rejected_both} / 153\n\
          Discrepancies      : {discrepancies}\n\
-         Rust certcheck     : {rust_elapsed_us} us (304 certs)\n\
+         Rust certcheck     : {rust_elapsed_us} us (306 certs)\n\
          Live Lean 4 batch  : {lean_elapsed_ms} ms (single `lake env lean` invocation)\n"
     );
 
-    assert_eq!(discrepancies, 0, "304-case rule differential had discrepancies!");
-    assert_eq!(accepted_both, 152, "all 152 valid rules must be accepted by BOTH");
-    assert_eq!(rejected_both, 152, "all 152 tampered rules must be rejected by BOTH");
+    assert_eq!(discrepancies, 0, "306-case rule differential had discrepancies!");
+    assert_eq!(accepted_both, 153, "all 153 valid rules must be accepted by BOTH");
+    assert_eq!(rejected_both, 153, "all 153 tampered rules must be rejected by BOTH");
 }
 
 // ============================================================================

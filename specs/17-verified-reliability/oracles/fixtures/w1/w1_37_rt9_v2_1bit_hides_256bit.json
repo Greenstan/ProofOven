@@ -1,0 +1,66 @@
+{
+  "schema_version": 2,
+  "rigor_level": "L3",
+  "protocol_name": "OneBitOTP256",
+  "theorem_name": "one_bit_key_hides_256bit_secret",
+  "typed_ir_blake3": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "proof_pure_digest": "dd99c0e429ef7081ef0ecb713f629b28d0a6b6bbd1117c6c0cb932be91c7ea0e",
+  "claim_start": "G_Real_1BitOTP",
+  "claim_end": "G_Ideal_Uniform1Bit",
+  "games": {
+    "G_Real_1BitOTP": {
+      "name": "G_Real_1BitOTP",
+      "params": [],
+      "private_state": [],
+      "stmts": [
+        { "kind": "sample", "var": "m", "domain": { "kind": "bits", "n": 256 } },
+        { "kind": "assign", "var": "u", "expr": { "node": "var", "data": "m" } },
+        { "kind": "sample", "var": "k", "domain": { "kind": "bits", "n": 1 } },
+        { "kind": "return", "expr": { "node": "app", "data": ["pair", [{ "node": "var", "data": "m" }, { "node": "bin_op", "data": ["xor", { "node": "var", "data": "k" }, { "node": "var", "data": "u" }] }]] } }
+      ]
+    },
+    "G_Ideal_Uniform1Bit": {
+      "name": "G_Ideal_Uniform1Bit",
+      "params": [],
+      "private_state": [],
+      "stmts": [
+        { "kind": "sample", "var": "m", "domain": { "kind": "bits", "n": 256 } },
+        { "kind": "assign", "var": "u", "expr": { "node": "var", "data": "m" } },
+        { "kind": "sample", "var": "k", "domain": { "kind": "bits", "n": 1 } },
+        { "kind": "return", "expr": { "node": "app", "data": ["pair", [{ "node": "var", "data": "m" }, { "node": "var", "data": "k" }]] } }
+      ]
+    }
+  },
+  "declared_assumptions": [],
+  "claimed_bound": { "const_part": { "num": "0", "den": "1" }, "terms": {} },
+  "hops": [
+    {
+      "from_game": "G_Real_1BitOTP",
+      "to_game": "G_Ideal_Uniform1Bit",
+      "loss": { "const_part": { "num": "0", "den": "1" }, "terms": {} },
+      "evidence": {
+        "kind": "program_equiv",
+        "steps": [
+          {
+            "kind": "bijective_sample",
+            "stmt_idx": 2,
+            "var": "k",
+            "param_var": "p",
+            "fwd_expr": { "node": "bin_op", "data": ["xor", { "node": "var", "data": "p" }, { "node": "var", "data": "u" }] },
+            "inv_expr": { "node": "bin_op", "data": ["xor", { "node": "var", "data": "p" }, { "node": "var", "data": "u" }] },
+            "fwd_inv_steps": [{ "rule_id": "rw_xor_cancel_right", "dir": "forward", "path": { "step": "here" } }],
+            "inv_fwd_steps": [{ "rule_id": "rw_xor_cancel_right", "dir": "forward", "path": { "step": "here" } }]
+          },
+          {
+            "kind": "expr_rewrite_at",
+            "stmt_idx": 3,
+            "expected_rhs": { "node": "app", "data": ["pair", [{ "node": "var", "data": "m" }, { "node": "var", "data": "k" }]] },
+            "steps": [{ "rule_id": "rw_xor_cancel_right", "dir": "forward", "path": { "step": "app_arg", "next": [1, { "step": "here" }] } }]
+          }
+        ]
+      }
+    }
+  ],
+  "axioms": ["propext", "Classical.choice", "Quot.sound"],
+  "lrat_proofs": []
+}

@@ -296,12 +296,12 @@ def canonicalAssumptionGames (name : String) : Option (GameIr × GameIr) :=
 ## 5. Policy Predicates (`isUnchoppedMd`, `isPqHybridAssumption`) & `HopEvidenceV2`
 -/
 
-private def listStartsWith : List Char → List Char → Bool
+def listStartsWith : List Char → List Char → Bool
   | _, [] => true
   | [], _ :: _ => false
   | x :: xs, y :: ys => (x == y) && listStartsWith xs ys
 
-private def listHasSub : List Char → List Char → Bool
+def listHasSub : List Char → List Char → Bool
   | _, [] => true
   | [], _ :: _ => false
   | xs@(_ :: tail), sub => listStartsWith xs sub || listHasSub tail sub
@@ -311,13 +311,13 @@ private def listHasSub : List Char → List Char → Bool
 def strHasSub (s sub : String) : Bool :=
   if sub.data.isEmpty then false else listHasSub s.data sub.data
 
-private def isAsciiAlphaNum (c : Char) : Bool :=
+def isAsciiAlphaNum (c : Char) : Bool :=
   ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z')
 
-private def toLowerAsciiChar (c : Char) : Char :=
+def toLowerAsciiChar (c : Char) : Char :=
   if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
 
-private def normAlphaNumLower (s : String) : String :=
+def normAlphaNumLower (s : String) : String :=
   String.mk ((s.data.filter isAsciiAlphaNum).map toLowerAsciiChar)
 
 /-- Rejects plain / unchopped Merkle–Damgård constructions (vulnerable to length-extension),
@@ -330,7 +330,7 @@ def isUnchoppedMd (construction : String) : Bool :=
                 strHasSub norm "widepipe"
   isMd && !isSafe
 
-private def hasPqHybridTag (s : String) : Bool :=
+def hasPqHybridTag (s : String) : Bool :=
   let lc := String.mk (s.data.map toLowerAsciiChar)
   let hasPq := strHasSub lc "mlwe" || strHasSub lc "lwe" || strHasSub lc "msis" ||
                strHasSub lc "ml-kem" || strHasSub lc "ml_kem" || strHasSub lc "ml-dsa" ||
@@ -390,7 +390,7 @@ def resolveAssumptionGames (assumptionName : String)
   | some _ => none
   | none   => canonicalAssumptionGames assumptionName
 
-private def lookupPosSymCoeff (terms : List (String × NonNegRat)) (key : String) : Option NonNegRat :=
+def lookupPosSymCoeff (terms : List (String × NonNegRat)) (key : String) : Option NonNegRat :=
   if terms.any (fun p => p.1 == key && p.2.num > 0) then
     some (RatBound.coeffOfList key terms)
   else none
@@ -398,7 +398,7 @@ private def lookupPosSymCoeff (terms : List (String × NonNegRat)) (key : String
 /-- Strict symbolic-term verification for `reductionV2` (`R2-LEAN-05`, `R3-BRG-06`):
     rejects empty `symTerms` (no zero-Adv bypass) and rejects any zero-coefficient term,
     requiring a positive symbolic term for `assumptionName` with coefficient `≥ advFactor`. -/
-private def reductionSymTermsOk (assumptionName : String) (advFactor : NonNegRat)
+def reductionSymTermsOk (assumptionName : String) (advFactor : NonNegRat)
     (loss : RatBound) : Bool :=
   if loss.symTerms.isEmpty then false
   else if !loss.symTerms.all (fun p => p.2.num > 0) then false
@@ -414,7 +414,7 @@ private def reductionSymTermsOk (assumptionName : String) (advFactor : NonNegRat
     | some c => advFactor.leBool c
     | none   => false
 
-private def cnfNoZeroLit (cnf : Lrat.CnfFormula) : Bool :=
+def cnfNoZeroLit (cnf : Lrat.CnfFormula) : Bool :=
   cnf.all (fun c => c.all (fun l => l != (0 : Int)))
 
 /-- Check that every `reductionV2` / `agmV2` (recursively inside `hybridLiftV2`) cites an
@@ -434,12 +434,10 @@ def HopEvidenceV2.isValidFor (games : List (String × GameIr))
   | .programEquiv steps =>
       StatRuleV2.isZeroRatBound hopLoss &&
       GameIr.replayPrhlSteps gFrom gTo steps
-  | .badEventV2 badFlag prBadProof prBadBound =>
-      !isBlankStr badFlag &&
-      !GameIr.stmtsGuaranteeBad badFlag gFrom.stmts &&
-      GameIr.isIdenticalUntilBad gFrom gTo badFlag &&
-      prBadProof.checkBound prBadBound &&
-      prBadBound.leBool hopLoss
+  | .badEventV2 _ _ _ =>
+      -- PC-03 / S17-A-02: fail closed (matching Rust `hop_v2.rs`) until `PrBadProof`
+      -- arithmetic is semantically bound to the hop's `GameIr` ASTs.
+      false
   | .reductionV2 assumptionName reductionCtx oracleName realSteps idealSteps
       advantageFactor reductionLossTerm customAssumptionGames =>
       !isBlankStr assumptionName &&

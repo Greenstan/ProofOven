@@ -125,13 +125,15 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
     let dir = temp_dir("certify_both_all12");
     let mut total_certs = 0usize;
     let mut f3_underbaked_count = 0usize;
-    let mut prf04_mismatch_count = 0usize;
+    let prf04_mismatch_count = 0usize;
 
-    // Wave 1' (Spec 15 F1/F3 & Spec 14 PRF-04/07):
-    // - 4 stdlib modules have mechanically verified reductions -> Proofed (exit 0) + 100% Rust<->Lean cert parity.
-    // - 8 stdlib modules use unchecked tactics (hinted egg, stat_tvd, hybrid, etc.) -> fail-closed Underbaked (exit 3, E_PROVER_UNCHECKED_TACTIC).
-    // - 1 stdlib module (`frontier_advanced.oven`) fails closed on uninterpreted `BLS12_381_gt_pow` `effect_bind` -> Burnt (exit 5, E_PROVER_REDUCTION_ENDPOINT_MISMATCH).
+    // Wave 1' + Spec 17 W1 (KI-02 Parts 1-3):
+    // - 5 stdlib modules have mechanically verified reductions (including `frontier_advanced.oven`
+    //   via `rw_effect_sample_swap`) -> Proofed (exit 0) + 100% Rust<->Lean cert parity.
+    // - 8 stdlib modules use unchecked tactics (hinted egg, stat_tvd, hybrid, etc.) -> fail-closed
+    //   Underbaked (exit 3, E_PROVER_UNCHECKED_TACTIC).
     let verified_modules: BTreeSet<&str> = [
+        "frontier_advanced.oven",
         "frontier_modes.oven",
         "pq_tlp.oven",
         "rabin_gm_paillier.oven",
@@ -170,20 +172,6 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
             "json",
         ]);
         let j = parse_json(&out);
-
-        if spec.file_name == "frontier_advanced.oven" {
-            // Wave 1' (Spec 14 PRF-04/07): uninterpreted `BLS12_381_gt_pow` effect_bind fails closed.
-            assert_eq!(out.status.code(), Some(5), "frontier_advanced.oven: {j}");
-            assert_eq!(j["verdict"], "Burnt");
-            assert!(
-                j["diagnostics"].as_array().is_some_and(|ds| ds
-                    .iter()
-                    .any(|d| d["code"] == "E_PROVER_REDUCTION_ENDPOINT_MISMATCH")),
-                "expected E_PROVER_REDUCTION_ENDPOINT_MISMATCH on frontier_advanced.oven: {j}"
-            );
-            prf04_mismatch_count += 1;
-            continue;
-        }
 
         if !verified_modules.contains(spec.file_name) {
             // Wave 1' (Spec 15 F3): unchecked tactics fail closed as Underbaked (exit 3).
@@ -330,11 +318,11 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
         total_certs += certs.len();
     }
 
-    // Wave 1' (Spec 15 F1/F3): 4 verified-reduction modules emit 4 dual-checked L3 certs;
-    // 8 modules fail closed with E_PROVER_UNCHECKED_TACTIC; 1 fails closed on effect_bind mismatch.
-    assert_eq!(total_certs, 4, "expected 4 verified L3 stdlib certs under Wave 1' F3");
+    // Spec 15 F1/F3 + Spec 17 W1 (KI-02): 5 verified-reduction modules emit 5 dual-checked L3 certs;
+    // 8 modules fail closed with E_PROVER_UNCHECKED_TACTIC; 0 effect_bind mismatches remain.
+    assert_eq!(total_certs, 5, "expected 5 verified L3 stdlib certs after KI-02");
     assert_eq!(f3_underbaked_count, 8, "expected 8 F3-underbaked stdlib modules");
-    assert_eq!(prf04_mismatch_count, 1, "expected 1 PRF-04 effect_bind mismatch module");
+    assert_eq!(prf04_mismatch_count, 0, "expected 0 PRF-04 effect_bind mismatch modules after KI-02");
 
     // Also verify human-readable output displays the `◌ PROOFED` badge cleanly (fast --certify-rust)
     // Wave 1' (Spec 15 F1): clean L3 without V3 semantic cert displays `PROOFED`.

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "rigor_level": "L3",
+  "protocol_name": "ForgeXorSample",
+  "theorem_name": "two_indep_uniform_xor_is_zero",
+  "typed_ir_blake3": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "proof_pure_digest": "85f5254767a559c45dc44cfafd0e552e4929e433453ac39ef1187d9823e7112c",
+  "claim_start": "TwoIndepCoins",
+  "claim_end": "ConstantZero",
+  "declared_assumptions": [],
+  "claimed_bound": { "const_part": { "num": "0", "den": "1" }, "terms": {} },
+  "hops": [
+    {
+      "from_game": "TwoIndepCoins",
+      "to_game": "ConstantZero",
+      "loss": { "const_part": { "num": "0", "den": "1" }, "terms": {} },
+      "evidence": {
+        "kind": "crypto_expr_equiv",
+        "lhs": {
+          "node": "bin_op",
+          "data": [
+            "xor",
+            { "node": "sample", "data": ["k", "BitVec", { "node": "var", "data": "k" }] },
+            { "node": "sample", "data": ["k", "BitVec", { "node": "var", "data": "k" }] }
+          ]
+        },
+        "rhs": { "node": "const", "data": { "kind": "zero" } },
+        "steps": [{ "rule_id": "rw_xor_self", "dir": "forward", "path": { "step": "here" } }]
+      }
+    }
+  ],
+  "axioms": ["propext", "Classical.choice", "Quot.sound"],
+  "lrat_proofs": []
+}

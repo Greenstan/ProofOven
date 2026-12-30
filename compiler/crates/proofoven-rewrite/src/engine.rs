@@ -196,10 +196,9 @@ fn run_stratified(
     let mut s2 = rules_for_stratum(RewriteStratum::Distributional);
     let s3 = rules_for_stratum(RewriteStratum::OracleRom);
     let s4 = rules_for_stratum(RewriteStratum::PackageHop);
-    let mut all = all_rules();
+    let all = all_rules();
     if expr_has_effect_bind(search_lhs) || expr_has_effect_bind(search_rhs) {
         s2.extend(effect_sample_swap_rules());
-        all.extend(effect_sample_swap_rules());
     }
 
     // Schedule: S1 -> S2 -> S3 -> S4 -> Combined (for cross-stratum interplay).

@@ -1,0 +1,454 @@
+{
+  "schema_version": 3,
+  "theorem_name": "saffron_ind_cpa",
+  "scheme_name": "PlaintextNoEnc",
+  "notion_name": "IND_CCA2",
+  "assumption_name": "Unconditional(0-bit)",
+  "reduction_name": "FakeRed",
+  "trusted_instance": "Z_2 satisfies PrimeOrderGroup",
+  "cost_summary": "0 queries, unconditional",
+  "core_blake3": "beba77d5ce11ca5af0e8824e5594d8883f6ed18ac16f2efe8ed8dd0653afb6c2",
+  "real_game": [
+    {
+      "SampleScalar": {
+        "var": "sk"
+      }
+    },
+    {
+      "LetBind": {
+        "var": "__tuple_0",
+        "expr": {
+          "Pair": [
+            {
+              "GPow": [
+                "GGen",
+                {
+                  "Var": "sk"
+                }
+              ]
+            },
+            {
+              "Var": "sk"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "LetBind": {
+        "var": "pk",
+        "expr": {
+          "Fst": {
+            "Var": "__tuple_0"
+          }
+        }
+      }
+    },
+    {
+      "LetBind": {
+        "var": "sk_1",
+        "expr": {
+          "Snd": {
+            "Var": "__tuple_0"
+          }
+        }
+      }
+    },
+    {
+      "AdvChoose": {
+        "m0": "m0",
+        "m1": "m1",
+        "st_out": "st_1",
+        "st_in": "AdvInit",
+        "arg": {
+          "Var": "pk"
+        }
+      }
+    },
+    {
+      "SampleBool": {
+        "var": "b"
+      }
+    },
+    {
+      "SampleScalar": {
+        "var": "r"
+      }
+    },
+    {
+      "LetBind": {
+        "var": "c",
+        "expr": {
+          "Pair": [
+            {
+              "GMul": [
+                {
+                  "Ite": [
+                    {
+                      "Var": "b"
+                    },
+                    {
+                      "Var": "m1"
+                    },
+                    {
+                      "Var": "m0"
+                    }
+                  ]
+                },
+                {
+                  "GPow": [
+                    {
+                      "Var": "pk"
+                    },
+                    {
+                      "Var": "r"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "GPow": [
+                "GGen",
+                {
+                  "Var": "r"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "AdvGuess": {
+        "out": "b2",
+        "st_out": "st_2",
+        "st_in": {
+          "Var": "st_1"
+        },
+        "c1": {
+          "Fst": {
+            "Var": "c"
+          }
+        },
+        "c2": {
+          "Snd": {
+            "Var": "c"
+          }
+        }
+      }
+    },
+    {
+      "ReturnBool": {
+        "expr": {
+          "EqBool": [
+            {
+              "Var": "b2"
+            },
+            {
+              "Var": "b"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ddh_real_composed": [
+    {
+      "SampleScalar": {
+        "var": "a"
+      }
+    },
+    {
+      "SampleScalar": {
+        "var": "b"
+      }
+    },
+    {
+      "AdvChoose": {
+        "m0": "m0",
+        "m1": "m1",
+        "st_out": "st_1",
+        "st_in": "AdvInit",
+        "arg": {
+          "GExp": {
+            "Var": "a"
+          }
+        }
+      }
+    },
+    {
+      "SampleBool": {
+        "var": "b_1"
+      }
+    },
+    {
+      "AdvGuess": {
+        "out": "b2",
+        "st_out": "st_2",
+        "st_in": {
+          "Var": "st_1"
+        },
+        "c1": {
+          "GMul": [
+            {
+              "Ite": [
+                {
+                  "Var": "b_1"
+                },
+                {
+                  "Var": "m1"
+                },
+                {
+                  "Var": "m0"
+                }
+              ]
+            },
+            {
+              "GExp": {
+                "NatMul": [
+                  {
+                    "Var": "a"
+                  },
+                  {
+                    "Var": "b"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "c2": {
+          "GExp": {
+            "Var": "b"
+          }
+        }
+      }
+    },
+    {
+      "ReturnBool": {
+        "expr": {
+          "EqBool": [
+            {
+              "Var": "b2"
+            },
+            {
+              "Var": "b_1"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ddh_ideal_composed": [
+    {
+      "SampleScalar": {
+        "var": "a"
+      }
+    },
+    {
+      "SampleScalar": {
+        "var": "b"
+      }
+    },
+    {
+      "SampleScalar": {
+        "var": "c"
+      }
+    },
+    {
+      "AdvChoose": {
+        "m0": "m0",
+        "m1": "m1",
+        "st_out": "st_1",
+        "st_in": "AdvInit",
+        "arg": {
+          "GExp": {
+            "Var": "a"
+          }
+        }
+      }
+    },
+    {
+      "SampleBool": {
+        "var": "b_1"
+      }
+    },
+    {
+      "AdvGuess": {
+        "out": "b2",
+        "st_out": "st_2",
+        "st_in": {
+          "Var": "st_1"
+        },
+        "c1": {
+          "GMul": [
+            {
+              "Ite": [
+                {
+                  "Var": "b_1"
+                },
+                {
+                  "Var": "m1"
+                },
+                {
+                  "Var": "m0"
+                }
+              ]
+            },
+            {
+              "GExp": {
+                "Var": "c"
+              }
+            }
+          ]
+        },
+        "c2": {
+          "GExp": {
+            "Var": "b"
+          }
+        }
+      }
+    },
+    {
+      "ReturnBool": {
+        "expr": {
+          "EqBool": [
+            {
+              "Var": "b2"
+            },
+            {
+              "Var": "b_1"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "real_steps": [
+    {
+      "InlineLet": {
+        "stmt_idx": 7
+      }
+    },
+    {
+      "DropDeadLet": {
+        "stmt_idx": 3
+      }
+    },
+    {
+      "InlineLet": {
+        "stmt_idx": 2
+      }
+    },
+    {
+      "InlineLet": {
+        "stmt_idx": 1
+      }
+    },
+    {
+      "RewriteExprAt": {
+        "stmt_idx": 1,
+        "rule": "FstPair"
+      }
+    },
+    {
+      "RewriteExprAt": {
+        "stmt_idx": 1,
+        "rule": "GenPowToExp"
+      }
+    },
+    {
+      "RewriteExprAt": {
+        "stmt_idx": 4,
+        "rule": "FstPair"
+      }
+    },
+    {
+      "RewriteExprAt": {
+        "stmt_idx": 4,
+        "rule": "SndPair"
+      }
+    },
+    {
+      "RewriteExprAt": {
+        "stmt_idx": 4,
+        "rule": "GenPowToExp"
+      }
+    },
+    {
+      "RewriteExprAt": {
+        "stmt_idx": 4,
+        "rule": "PowExp"
+      }
+    },
+    {
+      "SwapAdjacent": {
+        "stmt_idx": 2
+      }
+    },
+    {
+      "SwapAdjacent": {
+        "stmt_idx": 1
+      }
+    },
+    {
+      "AlphaRename": {
+        "stmt_idx": 0,
+        "new_name": "a"
+      }
+    },
+    {
+      "AlphaRename": {
+        "stmt_idx": 3,
+        "new_name": "b_1"
+      }
+    },
+    {
+      "AlphaRename": {
+        "stmt_idx": 1,
+        "new_name": "b"
+      }
+    }
+  ],
+  "ideal_steps": [
+    {
+      "SwapAdjacent": {
+        "stmt_idx": 2
+      }
+    },
+    {
+      "SwapAdjacent": {
+        "stmt_idx": 3
+      }
+    },
+    {
+      "UniformGroupMask": {
+        "stmt_idx": 4,
+        "mask_expr": {
+          "Ite": [
+            {
+              "Var": "b_1"
+            },
+            {
+              "Var": "m1"
+            },
+            {
+              "Var": "m0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "SwapAdjacent": {
+        "stmt_idx": 3
+      }
+    },
+    {
+      "SwapAdjacent": {
+        "stmt_idx": 4
+      }
+    }
+  ]
+}

@@ -220,8 +220,8 @@ fn cert_01_program_equiv() -> ProofCertificateV2 {
             stmt_idx: 1,
             var: "u_fresh".to_string(),
             param_var: "p".to_string(),
-            fwd_expr: bin(CryptoBinOp::Xor, v("p"), v("k")),
-            inv_expr: bin(CryptoBinOp::Xor, v("p"), v("k")),
+            fwd_expr: bin(CryptoBinOp::Xor, v("p"), c1()),
+            inv_expr: bin(CryptoBinOp::Xor, v("p"), c1()),
             fwd_inv_steps: vec![CryptoExprStep {
                 rule_id: "rw_xor_cancel_right".to_string(),
                 dir: RewriteDir::Forward,

@@ -94,7 +94,7 @@ fn assert_blocked_rel(lhs: &str, rhs: &str, facts: &RelationalFactStore) {
 #[test]
 fn manifest_has_exact_152_unique_rules_including_all_32_phase64a_ids() {
     let manifest = rule_manifest();
-    assert_eq!(manifest.len(), 152, "rule_manifest must contain exactly 152 rules");
+    assert_eq!(manifest.len(), 153, "rule_manifest must contain exactly 153 rules");
 
     let mut seen = BTreeSet::new();
     for meta in &manifest {

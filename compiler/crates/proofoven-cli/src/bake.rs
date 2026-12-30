@@ -3264,7 +3264,17 @@ fn certify_prover_report_v2(
                 rust_cert_results.push(res);
             }
             if canonical_certs.is_empty() && !prover_report.theorems.is_empty() {
+                all_ok = false;
                 certificates_failed = prover_report.theorems.len();
+                diagnostics.push(DiagnosticEnvelope::error(
+                    "E_CERT_REJECTED",
+                    OvenVerdict::Burnt,
+                    Span::default(),
+                    "ProofCertificateV2 (--cert-v2) synthesis failed: zero V2 certificates could be produced for declared L3 theorem(s)".to_string(),
+                ));
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
+                    combine_verdict(v, OvenVerdict::Burnt)
+                }));
             }
             let elapsed_us = t0.elapsed().as_micros();
             if all_ok {
@@ -3696,7 +3706,17 @@ pub(crate) fn certify_prover_report(
                 rust_cert_results.push(res);
             }
             if canonical_certs.is_empty() && !prover_report.theorems.is_empty() {
+                all_ok = false;
                 certificates_failed = prover_report.theorems.len();
+                diagnostics.push(DiagnosticEnvelope::error(
+                    "E_CERT_REJECTED",
+                    OvenVerdict::Burnt,
+                    Span::default(),
+                    "ProofCertificateV2 (--cert-v2) synthesis failed: zero V2 certificates could be produced for declared L3 theorem(s)".to_string(),
+                ));
+                verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
+                    combine_verdict(v, OvenVerdict::Burnt)
+                }));
             }
             let elapsed_us = t0.elapsed().as_micros();
             if all_ok {
@@ -8200,6 +8220,99 @@ fn check_cert_v3_source_binding(
                     rc.kind_label(),
                     rc.theorem_name()
                 ));
+            }
+            // RT-W1-1: Verify ALL certificate metadata fields match the freshly recompiled source cert
+            // (prevents forging scheme_name, notion_name e.g. IND_CCA2, assumption_name, reduction_name,
+            // trusted_instance, or cost_summary on a valid CoreV3 digest).
+            match (cert, rc) {
+                (V3AnyCert::IndCpaDdh(c), V3AnyCert::IndCpaDdh(r)) => {
+                    for (field, cv, rv) in [
+                        ("scheme_name", c.scheme_name.as_str(), r.scheme_name.as_str()),
+                        ("notion_name", c.notion_name.as_str(), r.notion_name.as_str()),
+                        ("assumption_name", c.assumption_name.as_str(), r.assumption_name.as_str()),
+                        ("reduction_name", c.reduction_name.as_str(), r.reduction_name.as_str()),
+                        ("cost_summary", c.cost_summary.as_str(), r.cost_summary.as_str()),
+                    ] {
+                        if cv != rv {
+                            mismatches.push(format!(
+                                "cert[{idx}] (`{}`): metadata field `{field}` mismatch (cert=`{cv}`, recompiled=`{rv}`)",
+                                cert.theorem_name()
+                            ));
+                        }
+                    }
+                    if c.trusted_instance != r.trusted_instance {
+                        mismatches.push(format!(
+                            "cert[{idx}] (`{}`): metadata field `trusted_instance` mismatch (cert={:?}, recompiled={:?})",
+                            cert.theorem_name(),
+                            c.trusted_instance,
+                            r.trusted_instance
+                        ));
+                    }
+                }
+                (V3AnyCert::EufCmaMac(c), V3AnyCert::EufCmaMac(r)) => {
+                    for (field, cv, rv) in [
+                        ("scheme_name", c.scheme_name.as_str(), r.scheme_name.as_str()),
+                        ("notion_name", c.notion_name.as_str(), r.notion_name.as_str()),
+                        ("assumption_name", c.assumption_name.as_str(), r.assumption_name.as_str()),
+                        ("reduction_name", c.reduction_name.as_str(), r.reduction_name.as_str()),
+                        ("claimed_guess_num", c.claimed_guess_num.as_str(), r.claimed_guess_num.as_str()),
+                        ("claimed_guess_den", c.claimed_guess_den.as_str(), r.claimed_guess_den.as_str()),
+                    ] {
+                        if cv != rv {
+                            mismatches.push(format!(
+                                "cert[{idx}] (`{}`): metadata field `{field}` mismatch (cert=`{cv}`, recompiled=`{rv}`)",
+                                cert.theorem_name()
+                            ));
+                        }
+                    }
+                }
+                (V3AnyCert::Simulation(c), V3AnyCert::Simulation(r)) => {
+                    for (field, cv, rv) in [
+                        ("protocol_name", c.protocol_name.as_str(), r.protocol_name.as_str()),
+                        ("functionality_name", c.functionality_name.as_str(), r.functionality_name.as_str()),
+                    ] {
+                        if cv != rv {
+                            mismatches.push(format!(
+                                "cert[{idx}] (`{}`): metadata field `{field}` mismatch (cert=`{cv}`, recompiled=`{rv}`)",
+                                cert.theorem_name()
+                            ));
+                        }
+                    }
+                    if c.declared_leakage != r.declared_leakage
+                        || c.modulus != r.modulus
+                        || c.total_parties != r.total_parties
+                        || c.threshold != r.threshold
+                    {
+                        mismatches.push(format!(
+                            "cert[{idx}] (`{}`): simulation parameters mismatch against recompiled source",
+                            cert.theorem_name()
+                        ));
+                    }
+                }
+                (V3AnyCert::HybridKemDem(c), V3AnyCert::HybridKemDem(r)) => {
+                    for (field, cv, rv) in [
+                        ("scheme_name", c.scheme_name.as_str(), r.scheme_name.as_str()),
+                        ("kem_param", c.kem_param.as_str(), r.kem_param.as_str()),
+                        ("dem_param", c.dem_param.as_str(), r.dem_param.as_str()),
+                    ] {
+                        if cv != rv {
+                            mismatches.push(format!(
+                                "cert[{idx}] (`{}`): metadata field `{field}` mismatch (cert=`{cv}`, recompiled=`{rv}`)",
+                                cert.theorem_name()
+                            ));
+                        }
+                    }
+                    if c.assumptions != r.assumptions
+                        || c.claimed_kem_coeff != r.claimed_kem_coeff
+                        || c.claimed_dem_coeff != r.claimed_dem_coeff
+                    {
+                        mismatches.push(format!(
+                            "cert[{idx}] (`{}`): hybrid KEM-DEM parameters mismatch against recompiled source",
+                            cert.theorem_name()
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
     }

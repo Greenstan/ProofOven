@@ -352,12 +352,16 @@ fn prhl_all_8_rules_positive() {
         replay_prhl_steps(&g_s0, &g_s1, &[PrhlStep::SwapIndependent { stmt_idx: 0 }], &lim).is_ok()
     );
 
-    // 4. BijectiveSample (OTP: r |-> r ^ m, inverse z |-> z ^ m)
+    // 4. BijectiveSample (OTP: r |-> r ^ m, inverse z |-> z ^ m, with m proven Bits(128))
     let g_b0 = GameIr {
         name: "B0".to_string(),
-        params: vec!["m".to_string()],
+        params: vec![],
         private_state: vec![],
         stmts: vec![
+            GameStmt::Sample {
+                var: "m".to_string(),
+                domain: Domain::Bits { n: 128 },
+            },
             GameStmt::Sample {
                 var: "r".to_string(),
                 domain: Domain::Bits { n: 128 },
@@ -371,9 +375,13 @@ fn prhl_all_8_rules_positive() {
     };
     let g_b1 = GameIr {
         name: "B1".to_string(),
-        params: vec!["m".to_string()],
+        params: vec![],
         private_state: vec![],
         stmts: vec![
+            GameStmt::Sample {
+                var: "m".to_string(),
+                domain: Domain::Bits { n: 128 },
+            },
             GameStmt::Sample {
                 var: "r".to_string(),
                 domain: Domain::Bits { n: 128 },
@@ -395,7 +403,7 @@ fn prhl_all_8_rules_positive() {
         &g_b1,
         &[
             PrhlStep::BijectiveSample {
-                stmt_idx: 0,
+                stmt_idx: 1,
                 var: "r".to_string(),
                 param_var: "z".to_string(),
                 fwd_expr: bin(CryptoBinOp::Xor, v("z"), v("m")),
@@ -404,7 +412,7 @@ fn prhl_all_8_rules_positive() {
                 inv_fwd_steps: vec![cancel_step.clone()],
             },
             PrhlStep::ExprRewriteAt {
-                stmt_idx: 1,
+                stmt_idx: 2,
                 expected_rhs: v("r"),
                 steps: vec![cancel_step],
             },

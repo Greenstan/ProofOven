@@ -248,28 +248,35 @@ theorem probe_r2_lean_01_collapse
         else f"non-collapse holds (collapse proof rejected, rc={rc1})",
     )
 
-    # 2. R2-LEAN-02: Do HopProof / HopProofV2 still have vacuous `false = true` checkers?
+    # 2. R2-LEAN-02: Verify fail-closed V1/V2 variants are explicitly proved fail-closed
+    #    (not used as vacuous `false = true -> ...` soundness theorems), while supported
+    #    V2 ProgramEquiv and `identical_until_bad_non_vacuous` are non-vacuously inhabited.
     probe_r2_02 = """import ProofOven.Kernel.HopProof
 import ProofOven.Kernel.HopProofV2
+import ProofOven.Metatheory.GameIrSoundness
 open ProofOven.Kernel
 
-theorem probe_vacuous_v1_hcoeff (ev : HCoeffEvidence) (loss : RatBound)
-    (h : (HopEvidence.hCoeff ev).isValidFor loss = true) : False := by
-  simp [HopEvidence.isValidFor] at h
+#check @ProofOven.Metatheory.GameIrSoundness.bad_event_v2_fail_closed
+#check @ProofOven.Metatheory.GameIrSoundness.identical_until_bad_non_vacuous
 
-theorem probe_vacuous_v2_badevent (games : List (String × GameIr)) (assumps : List String)
-    (gFrom gTo : GameIr) (loss : RatBound) (flag : String) (p : PrBadProof) (b : RatBound)
-    (h : (HopEvidenceV2.badEventV2 flag p b).isValidFor games assumps gFrom gTo loss = true) :
-    False := by
-  simp [HopEvidenceV2.isValidFor] at h
+def probeUnitGame : GameIr where
+  name := "G0"
+  params := []
+  privateState := []
+  stmts := [.ret (.const .zero)]
+
+theorem probe_v2_program_equiv_inhabited :
+    (HopEvidenceV2.programEquiv []).isValidFor
+      [("G0", probeUnitGame)] [] probeUnitGame probeUnitGame RatBound.zero = true := by
+  decide
 """
     rc2, out2 = run_lake_lean_probe(lean_root, probe_r2_02, tmpdir, "probe_r2_02")
     record(
         "R2-LEAN-02_HopProof_non_vacuous",
-        rc2 != 0,
-        "BROKEN: HopEvidence/HopEvidenceV2 isValidFor still reduces to false = true (-> False)"
+        rc2 == 0,
+        f"non-vacuous inhabited ProgramEquiv + fail-closed/non-vacuous GameIrSoundness verified (rc={rc2})"
         if rc2 == 0
-        else f"non-vacuous (False proof rejected, rc={rc2})",
+        else f"FAILED: R2-LEAN-02 non-vacuity probe failed (rc={rc2}): {out2.strip()[:200]}",
     )
 
     # 3. R2-LEAN-03: Does CoreV3.checkReductionCertV3 still accept forged `return true` game?
@@ -333,6 +340,16 @@ def run_audit_axioms_bypass_probes(oven_bin: Path, lean_root: Path, tmpdir: Path
             "AUD-LEAN-02_audit_axioms_spaced_attr_bypass",
             "\n@[simp ] axiom o8HiddenAttrAxiom : False\n",
             "`@[simp ] axiom` bypassing `oven audit-axioms`",
+        ),
+        (
+            "RT-W1-4_audit_axioms_env_bypass",
+            (
+                '\nopen Classical in axiom o8OpenInAxiom : False\n'
+                '@[\n  deprecated "x"\n] axiom o8MultilineAttrAxiom : False\n'
+                'private theorem o8PrivateNativeDecide : 1 + 1 = 2 := by native_decide\n'
+                'axiom _elambda_o8_pwn : False\n'
+            ),
+            "`open ... in axiom`, multiline `@[...]`, `private native_decide`, or `_elambda_*` axiom bypassing `oven audit-axioms`",
         ),
     ]
 

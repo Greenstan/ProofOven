@@ -3,7 +3,8 @@
 //! for 1-to-1 differential verification.
 
 use crate::crypto_expr::{
-    find_rewrite_path, sexp_to_deep_crypto_expr, RewriteDir as BridgeRewriteDir,
+    find_rewrite_path, normalize_expr_for_lean, sexp_to_deep_crypto_expr,
+    RewriteDir as BridgeRewriteDir,
 };
 use crate::emit::{derive_module_name, lean_string, sanitize_ident, sanitize_module_name};
 use crate::runner;
@@ -117,27 +118,32 @@ fn convert_binop(op: DeepCryptoBinOp) -> CryptoBinOp {
 }
 
 fn convert_expr(e: &DeepCryptoExpr) -> CryptoExpr {
+    let norm = normalize_expr_for_lean(e.clone());
+    convert_expr_inner(&norm)
+}
+
+fn convert_expr_inner(e: &DeepCryptoExpr) -> CryptoExpr {
     match e {
         DeepCryptoExpr::Var(s) => CryptoExpr::Var(s.clone()),
         DeepCryptoExpr::Const(c) => CryptoExpr::Const(convert_const(c)),
         DeepCryptoExpr::UnOp(op, inner) => {
-            CryptoExpr::UnOp(convert_unop(*op), Box::new(convert_expr(inner)))
+            CryptoExpr::UnOp(convert_unop(*op), Box::new(convert_expr_inner(inner)))
         }
         DeepCryptoExpr::BinOp(op, l, r) => CryptoExpr::BinOp(
             convert_binop(*op),
-            Box::new(convert_expr(l)),
-            Box::new(convert_expr(r)),
+            Box::new(convert_expr_inner(l)),
+            Box::new(convert_expr_inner(r)),
         ),
         DeepCryptoExpr::LetBind(x, val, body) => CryptoExpr::LetBind(
             x.clone(),
-            Box::new(convert_expr(val)),
-            Box::new(convert_expr(body)),
+            Box::new(convert_expr_inner(val)),
+            Box::new(convert_expr_inner(body)),
         ),
         DeepCryptoExpr::Sample(x, dist, body) => {
-            CryptoExpr::Sample(x.clone(), dist.clone(), Box::new(convert_expr(body)))
+            CryptoExpr::Sample(x.clone(), dist.clone(), Box::new(convert_expr_inner(body)))
         }
         DeepCryptoExpr::App(f, args) => {
-            CryptoExpr::App(f.clone(), args.iter().map(convert_expr).collect())
+            CryptoExpr::App(f.clone(), args.iter().map(convert_expr_inner).collect())
         }
     }
 }

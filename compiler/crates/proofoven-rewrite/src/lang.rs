@@ -280,8 +280,49 @@ pub fn is_symbolic_zmod(q: u64) -> bool {
     q == 0 || (q & (1u64 << 63)) != 0
 }
 
-/// Parse a typed bit literal atom emitted by lowering (`$bvlit$128$deadbeef`).
+/// Parse `$bigint$0x...` or `$bigint$<dec>` literal into its exact minimum bit-width (`RT-W1-3`)
+/// so a 256-bit constant cannot be treated as an untyped 128-bit symbol and masked by `Bits(128)`.
+pub fn parse_bigint_literal(sym: &str) -> Option<DomainType> {
+    let raw = sym.strip_prefix("$bigint$")?;
+    let trimmed = raw.trim_start_matches('-');
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        let clean: String = hex.chars().filter(|c| *c != '_').collect();
+        let nz = clean.trim_start_matches('0');
+        if nz.is_empty() {
+            return Some(DomainType::BitVec(1));
+        }
+        let first = nz.chars().next()?.to_digit(16)?;
+        let top_bits = (4 - first.leading_zeros().saturating_sub(28)) as u64;
+        let total_bits = ((nz.len() - 1) as u64) * 4 + top_bits.max(1);
+        return Some(DomainType::BitVec(total_bits.max(1)));
+    }
+    // Decimal `$bigint$<digits>`: compute exact bit-length via repeated halving (arbitrary precision).
+    let clean: String = trimmed.chars().filter(|c| *c != '_').collect();
+    if clean.is_empty() || !clean.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut digits: Vec<u8> = clean.bytes().map(|b| b - b'0').collect();
+    let mut bits: u64 = 0;
+    while let Some(pos) = digits.iter().position(|&d| d != 0) {
+        let mut carry: u8 = 0;
+        for d in &mut digits[pos..] {
+            let cur = carry * 10 + *d;
+            *d = cur / 2;
+            carry = cur % 2;
+        }
+        bits = bits.saturating_add(1);
+    }
+    Some(DomainType::BitVec(bits.max(1)))
+}
+
+/// Parse typed bitvector literal `$bvlit$<width>$<hex>` or `$bigint$...` (`RT-W1-3`).
 pub fn parse_typed_literal(sym: &str) -> Option<DomainType> {
+    if let Some(dom) = parse_bigint_literal(sym) {
+        return Some(dom);
+    }
     let rest = sym.strip_prefix("$bvlit$")?;
     let (w, _) = rest.split_once('$')?;
     let n = w.parse::<u64>().ok()?;
@@ -322,9 +363,10 @@ pub fn bitvec_width_at_least(key: u64, required: u64) -> bool {
 }
 
 /// True when `sym` is an untyped free game-input symbol (e.g. `m` in `c = m xor k`)
-/// rather than a typed literal, typed sampled variable, or distribution token.
+/// rather than a typed literal, bigint/str/dist token, or typed sampled variable (`RT-W1-3`).
 pub fn is_untyped_free_symbol(sym: &str) -> bool {
-    parse_var_type_tag(sym).is_none()
+    !sym.starts_with('$')
+        && parse_var_type_tag(sym).is_none()
         && parse_typed_literal(sym).is_none()
         && parse_dist_token(sym).is_none()
 }
