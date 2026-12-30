@@ -163,6 +163,7 @@ fn reject_domain_collision_split() {
         }],
         used_rules: vec!["rw_ro_domain_split".to_string()],
         replayed_valid: false,
+        reversed: false,
     };
     assert!(replay_trace(&forged).is_err());
 }
@@ -266,6 +267,7 @@ fn corrupted_trace_rejected_by_independent_replayer() {
         steps: Vec::new(),
         used_rules: Vec::new(),
         replayed_valid: false,
+        reversed: false,
     };
     assert!(replay_trace(&empty_forgery).is_err());
 
@@ -281,6 +283,7 @@ fn corrupted_trace_rejected_by_independent_replayer() {
         }],
         used_rules: vec!["rw_otp_mask_elim".to_string()],
         replayed_valid: false,
+        reversed: false,
     };
     assert!(replay_trace(&forged_back_otp).is_err());
 
@@ -696,6 +699,7 @@ fn sort_inference_and_sort_conflict_block_cross_sort_rewrites() {
         }],
         used_rules: vec!["rw_xor_self".to_string()],
         replayed_valid: false,
+        reversed: false,
     };
     assert!(
         replay_trace(&forged_cross_sort).is_err(),
@@ -1096,6 +1100,7 @@ fn w1p2_27_mul_mask_left_elim_rejects_symbolic_moduli() {
             }],
             used_rules: vec!["rw_mul_mask_left_elim".to_string()],
             replayed_valid: false,
+            reversed: false,
         };
         assert!(
             replay_trace(&forged).is_err(),
@@ -1107,4 +1112,50 @@ fn w1p2_27_mul_mask_left_elim_rejects_symbolic_moduli() {
     // while `ZqStar(16)` where `gcd(2, 16) == 2 != 1` is still rejected!
     assert_proved("(sample k $zqstar$17 (mul 2 k))", "(sample k $zqstar$17 k)");
     assert_not_proved("(sample k $zqstar$16 (mul 2 k))", "(sample k $zqstar$16 k)");
+}
+
+#[test]
+fn g13_symmetric_proof_extraction_reverses_metavar_dropping_rules() {
+    // Forward direction: `(sample a $zq$q (sub a a))` ->* `0`
+    let g1 = "(sample a $zq$q (sub a a))";
+    let g2 = "0";
+    let fwd = assert_proved(g1, g2);
+    assert!(!fwd.reversed, "forward reduction should not set reversed");
+    assert!(!fwd.steps.is_empty());
+
+    // Reverse direction: `0` ->* `(sample a $zq$q (sub a a))` MUST ALSO prove via symmetric
+    // reverse extraction (`reversed: true`) with a forward-closed, replay-valid step chain!
+    let rev = assert_proved(g2, g1);
+    assert!(
+        rev.reversed,
+        "reverse direction of metavar-dropping rule must set reversed=true"
+    );
+    assert_eq!(rev.lhs, g2);
+    assert_eq!(rev.rhs, g1);
+    assert!(!rev.steps.is_empty());
+    assert!(
+        rev.steps.iter().all(|s| s.direction == "forward"),
+        "reversed trace steps must all be forward-closed: {:?}",
+        rev.steps
+    );
+
+    // Forging a direct backward application of a metavariable-dropping rule (`rw_sub_self`
+    // or `rw_dead_sample_elim_zq`) MUST still be rejected by `replay_trace`!
+    let forged_backward = RewriteProofTrace {
+        lhs: "0".to_string(),
+        rhs: "(sub a a)".to_string(),
+        steps: vec![RewriteStep {
+            rule_id: "rw_sub_self".to_string(),
+            direction: "backward".to_string(),
+            before: "0".to_string(),
+            after: "(sub a a)".to_string(),
+        }],
+        used_rules: vec!["rw_sub_self".to_string()],
+        replayed_valid: false,
+        reversed: false,
+    };
+    assert!(
+        replay_trace(&forged_backward).is_err(),
+        "replay_trace must reject backward metavar-introducing rw_sub_self"
+    );
 }

@@ -91,6 +91,7 @@ fn prove_equiv_inner(
             steps: Vec::new(),
             used_rules: Vec::new(),
             replayed_valid: true,
+            reversed: false,
         });
     }
 
@@ -337,7 +338,7 @@ fn run_stratified(
         );
     }
 
-    // Alpha-permuted RHS check for commuted binders under alpha-normalization
+    // Alpha-permuted RHS/LHS check for commuted binders under alpha-normalization
     // (e.g. `(sample a U (sample b Zq (pair a b)))` vs `(sample y Zq (sample x U (pair x y)))`).
     if let Some(alt_rhs) = find_alpha_permuted_match(&egraph, lhs_id, search_rhs) {
         return build_proved_trace(
@@ -345,6 +346,16 @@ fn run_stratified(
             orig_rhs,
             search_lhs,
             &alt_rhs,
+            replay_facts,
+            &mut egraph,
+        );
+    }
+    if let Some(alt_lhs) = find_alpha_permuted_match(&egraph, rhs_id, search_lhs) {
+        return build_proved_trace(
+            orig_lhs,
+            orig_rhs,
+            &alt_lhs,
+            search_rhs,
             replay_facts,
             &mut egraph,
         );
@@ -466,15 +477,12 @@ fn permute<T: Clone>(items: &mut [T], start: usize, out: &mut Vec<Vec<T>>) {
     }
 }
 
-fn build_proved_trace(
-    orig_lhs: &RecExpr<CryptoLang>,
-    orig_rhs: &RecExpr<CryptoLang>,
-    search_lhs: &RecExpr<CryptoLang>,
-    search_rhs: &RecExpr<CryptoLang>,
-    replay_facts: Option<&RelationalFactStore>,
+fn extract_trace_steps(
+    search_from: &RecExpr<CryptoLang>,
+    search_to: &RecExpr<CryptoLang>,
     egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
-) -> EquivOutcome {
-    let mut explanation = egraph.explain_equivalence(search_lhs, search_rhs);
+) -> Result<(Vec<RewriteStep>, Vec<String>), String> {
+    let mut explanation = egraph.explain_equivalence(search_from, search_to);
     let flat = explanation.make_flat_explanation();
 
     let mut steps = Vec::new();
@@ -485,9 +493,9 @@ fn build_proved_trace(
         let before = flat_strs[i].clone();
         let after = flat_strs[i + 1].clone();
         let Some((raw_rule, direction)) = extract_rule_annotation(&flat[i + 1]) else {
-            return EquivOutcome::NotEquivalent {
-                reason: format!("internal error: missing rule annotation between '{before}' and '{after}'"),
-            };
+            return Err(format!(
+                "internal error: missing rule annotation between '{before}' and '{after}'"
+            ));
         };
         let (rule_id, dir_str) = match direction {
             "forward" => decode_egg_rule_name(raw_rule),
@@ -530,23 +538,63 @@ fn build_proved_trace(
         i += 1;
     }
 
-    let trace = RewriteProofTrace {
-        lhs: orig_lhs.to_string(),
-        rhs: orig_rhs.to_string(),
-        steps,
-        used_rules,
-        replayed_valid: false,
+    Ok((steps, used_rules))
+}
+
+fn build_proved_trace(
+    orig_lhs: &RecExpr<CryptoLang>,
+    orig_rhs: &RecExpr<CryptoLang>,
+    search_lhs: &RecExpr<CryptoLang>,
+    search_rhs: &RecExpr<CryptoLang>,
+    replay_facts: Option<&RelationalFactStore>,
+    egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+) -> EquivOutcome {
+    // 1. Primary direction: extract `search_lhs ->* search_rhs` and verify forward-closed replay.
+    let fwd_err = match extract_trace_steps(search_lhs, search_rhs, egraph) {
+        Ok((steps, used_rules)) => {
+            let trace = RewriteProofTrace {
+                lhs: orig_lhs.to_string(),
+                rhs: orig_rhs.to_string(),
+                steps,
+                used_rules,
+                replayed_valid: false,
+                reversed: false,
+            };
+            match replay_trace_with_facts(&trace, replay_facts) {
+                Ok(()) => {
+                    return EquivOutcome::Proved(RewriteProofTrace {
+                        replayed_valid: true,
+                        ..trace
+                    });
+                }
+                Err(reason) => format!("extracted proof trace failed independent replay: {reason}"),
+            }
+        }
+        Err(reason) => reason,
     };
 
-    match replay_trace_with_facts(&trace, replay_facts) {
-        Ok(()) => EquivOutcome::Proved(RewriteProofTrace {
-            replayed_valid: true,
-            ..trace
-        }),
-        Err(reason) => EquivOutcome::NotEquivalent {
-            reason: format!("extracted proof trace failed independent replay: {reason}"),
-        },
+    // 2. G13 (RT-5-1): Symmetric reverse extraction `search_rhs ->* search_lhs`.
+    // When forward extraction walks a metavariable-dropping rule backward (e.g. `0` ~>
+    // `(sample a $zq$q (sub a a))`), extracting in the reverse direction yields a clean,
+    // closed-metavariable trace (`(sub a a) -> 0`, `(sample a $zq$q 0) -> 0`) with `reversed: true`.
+    if let Ok((rev_steps, rev_used_rules)) = extract_trace_steps(search_rhs, search_lhs, egraph) {
+        let rev_trace = RewriteProofTrace {
+            lhs: orig_lhs.to_string(),
+            rhs: orig_rhs.to_string(),
+            steps: rev_steps,
+            used_rules: rev_used_rules,
+            replayed_valid: false,
+            reversed: true,
+        };
+        if replay_trace_with_facts(&rev_trace, replay_facts).is_ok() {
+            return EquivOutcome::Proved(RewriteProofTrace {
+                replayed_valid: true,
+                ..rev_trace
+            });
+        }
     }
+
+    EquivOutcome::NotEquivalent { reason: fwd_err }
 }
 
 /// When `egg` fires `rw_dead_sample_elim` / `rw_dead_sample_elim_zq` on a body `B` that shares
@@ -796,20 +844,29 @@ pub fn replay_trace_with_facts(
         return Ok(());
     }
 
+    let (expected_start, expected_end) = if trace.reversed {
+        (&rhs_expr, &lhs_expr)
+    } else {
+        (&lhs_expr, &rhs_expr)
+    };
+
     let first_before = parse_expr(&trace.steps[0].before)?;
-    if !alpha_equiv(&lhs_expr, &first_before) {
+    if !alpha_equiv(expected_start, &first_before) {
         return Err(format!(
-            "trace start '{}' does not match lhs '{}'",
-            trace.steps[0].before, trace.lhs
+            "trace start '{}' does not match {} '{}'",
+            trace.steps[0].before,
+            if trace.reversed { "rhs" } else { "lhs" },
+            if trace.reversed { &trace.rhs } else { &trace.lhs }
         ));
     }
 
     let last_after = parse_expr(&trace.steps.last().unwrap().after)?;
-    if !alpha_equiv(&last_after, &rhs_expr) {
+    if !alpha_equiv(expected_end, &last_after) {
         return Err(format!(
-            "trace end '{}' does not match rhs '{}'",
+            "trace end '{}' does not match {} '{}'",
             trace.steps.last().unwrap().after,
-            trace.rhs
+            if trace.reversed { "lhs" } else { "rhs" },
+            if trace.reversed { &trace.lhs } else { &trace.rhs }
         ));
     }
 
@@ -863,6 +920,16 @@ pub fn replay_trace_with_facts(
             .parse()
             .map_err(|e| format!("invalid rule rhs pattern '{dst_pat_str}': {e}"))?;
 
+        // G13 (RT-5-1): Reject any step whose target pattern introduces metavariables absent
+        // from its source pattern (e.g. backward application of `rw_sub_self`, `rw_xor_self`,
+        // `rw_dead_sample_elim`, `rw_dead_sample_elim_zq`, `rw_mod_mul_zero`).
+        if !pattern_is_metavar_closed(&src_pat.ast, &dst_pat.ast) {
+            return Err(format!(
+                "step {idx}: rule '{}' in '{}' direction introduces unbound metavariable(s) absent from source pattern",
+                step.rule_id, step.direction
+            ));
+        }
+
         if !verify_single_step(
             &step.rule_id,
             &step.direction,
@@ -882,6 +949,26 @@ pub fn replay_trace_with_facts(
     }
 
     Ok(())
+}
+
+fn pattern_is_metavar_closed(
+    src_pat: &PatternAst<CryptoLang>,
+    dst_pat: &PatternAst<CryptoLang>,
+) -> bool {
+    let mut src_vars = BTreeSet::new();
+    for node in src_pat.as_ref() {
+        if let ENodeOrVar::Var(v) = node {
+            src_vars.insert(*v);
+        }
+    }
+    for node in dst_pat.as_ref() {
+        if let ENodeOrVar::Var(v) = node {
+            if !src_vars.contains(v) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Verify that `after[a_id]` is obtained from `before[b_id]` by applying `(src_pat -> dst_pat)`
@@ -1880,6 +1967,8 @@ fn expr_has_relational_ops(expr: &RecExpr<CryptoLang>) -> bool {
         matches!(
             n,
             CryptoLang::FrameBind(_)
+                | CryptoLang::FreshFrame(_)
+                | CryptoLang::UnusedFrame(_)
                 | CryptoLang::TablePut(_)
                 | CryptoLang::RoReprogram(_)
                 | CryptoLang::GameLet(_)

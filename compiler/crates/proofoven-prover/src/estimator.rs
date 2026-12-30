@@ -74,6 +74,9 @@ pub struct RefineProfile {
     pub explicit_params: BTreeMap<String, String>,
     pub estimators: BTreeMap<String, String>,
     pub declared_assumptions: BTreeSet<String>,
+    /// Minimum sampled key/secret entropy bits introspected from declared
+    /// `assumption` `Real`/`Ideal` games, keyed by normalized assumption base name (`G14`).
+    pub assumption_game_key_caps: BTreeMap<String, f64>,
     /// Resolved argument descriptors keyed by canonical assumption name (`PRP(X)`).
     pub resolved_assumptions: BTreeMap<String, ResolvedAssumptionArg>,
     /// Effective symmetric/scheme key-space bit length `log2|K|` for the theorem.
@@ -246,6 +249,32 @@ impl RefineProfile {
                     self.parse_prime_order_group_bounds(name, bounds, decl.span);
                 }
                 _ => {}
+            }
+        }
+
+        // Pass 3 (G14 / RT-7-1): Introspect sampled key/secret entropy inside declared
+        // `TopDecl::Assumption` Real/Ideal games so assumptions like `OT_IND` with
+        // `k <-$ Bits(1)` are capped to their true keyspace entropy rather than `lambda`.
+        let mut num_env = build_assumption_numeric_env(decls, self.lambda);
+        for (k, v) in &self.explicit_params {
+            if let Some(n) = eval_numeric_str(v).or_else(|| v.trim().parse::<f64>().ok()) {
+                num_env.insert(k.clone(), n);
+            }
+        }
+        for decl in decls {
+            if let TopDecl::Assumption { name, games, .. } = &decl.node {
+                let base = normalize_ident_key(
+                    name.split('(').next().unwrap_or(name).trim(),
+                );
+                if base.is_empty() {
+                    continue;
+                }
+                if let Some(min_bits) = assumption_games_min_key_bits(games, &num_env) {
+                    self.assumption_game_key_caps
+                        .entry(base)
+                        .and_modify(|prev| *prev = prev.min(min_bits))
+                        .or_insert(min_bits);
+                }
             }
         }
     }
@@ -991,6 +1020,35 @@ pub fn estimate_theorem_with_issues(
             .unwrap_or_else(|| is_decision_family(name));
 
         let mut est = classify_and_estimate_assumption(name, profile, lambda, desc, &mut issues);
+
+        // G14 (RT-7-1): Monotonic assumption-game keyspace entropy cap.
+        // If the assumption is declared with concrete `Real`/`Ideal` games sampling a key/secret
+        // (e.g. `k <-$ Bits(1)`, `k <-$ Bytes(1)`, `k <-$ Z(17)`), cap classical security at
+        // `cap_bits` and quantum security at `cap_bits / 2.0` (Grover).
+        let (assump_base_raw, _) = parse_assumption_parts(name);
+        let assump_base_key = normalize_ident_key(&assump_base_raw);
+        let game_key_cap = profile
+            .assumption_game_key_caps
+            .get(&assump_base_key)
+            .copied()
+            .or_else(|| {
+                assump_base_raw.rsplit_once('.').and_then(|(_, suf)| {
+                    profile
+                        .assumption_game_key_caps
+                        .get(&normalize_ident_key(suf))
+                        .copied()
+                })
+            });
+        if let Some(cap) = game_key_cap {
+            let cap_bits = cap.max(0.0);
+            let lowered_c = cap_bits + 1e-9 < est.classical_bits;
+            let lowered_q = est.quantum_bits.is_some_and(|q| 0.5 * cap_bits + 1e-9 < q);
+            est.classical_bits = est.classical_bits.min(cap_bits);
+            est.quantum_bits = est.quantum_bits.map(|q| q.min(0.5 * cap_bits));
+            if lowered_c || lowered_q {
+                est.label = format!("{} [assumption game keyspace cap]", est.label);
+            }
+        }
 
         // Monotonic keyspace cap: symmetric/scheme security is bounded by
         // log2|K| classically and log2|K|/2 under Grover. The cap may only lower.
@@ -2999,4 +3057,420 @@ fn classify_and_estimate_assumption(
     }
 
     native_assumption_estimate(name, meta, desc, profile, lambda, issues)
+}
+
+// ── G14 (RT-7-1): Introspect Sampled Key/Secret Entropy in Declared Assumption Games ──
+
+fn flatten_top_decls_ref<'a>(
+    items: &'a [proofoven_syntax::Spanned<TopDecl>],
+    out: &mut Vec<&'a proofoven_syntax::Spanned<TopDecl>>,
+) {
+    for item in items {
+        out.push(item);
+        if let TopDecl::Module { body, .. } = &item.node {
+            flatten_top_decls_ref(body, out);
+        }
+    }
+}
+
+fn build_assumption_numeric_env(
+    decls: &[&proofoven_syntax::Spanned<TopDecl>],
+    lambda_override: Option<f64>,
+) -> crate::keyspace::NumericEnv {
+    let mut env = crate::keyspace::NumericEnv::new();
+    for decl in decls {
+        match &decl.node {
+            TopDecl::Module { params, .. } => {
+                for p in params {
+                    if let Some(def) = &p.default {
+                        if let Some(v) = crate::keyspace::eval_expr_numeric(&def.node, &env) {
+                            env.entry(p.name.clone()).or_insert(v);
+                        }
+                    }
+                }
+            }
+            TopDecl::SecParam { name, default } => {
+                if let Some(def) = default {
+                    if let Some(v) = crate::keyspace::eval_expr_numeric(&def.node, &env) {
+                        env.entry(name.clone()).or_insert(v);
+                    }
+                }
+            }
+            TopDecl::Const { name, value, .. } => {
+                if let Some(v) = crate::keyspace::eval_expr_numeric(&value.node, &env) {
+                    env.insert(name.clone(), v);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(lam) = lambda_override {
+        env.insert("lambda".to_string(), lam);
+    } else {
+        env.entry("lambda".to_string()).or_insert(128.0);
+    }
+    env
+}
+
+fn collect_if_cond_idents_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_cond_vars_expr(&cond.node, out);
+            collect_if_cond_idents_expr(&cond.node, out);
+            collect_if_cond_idents_expr(&then_expr.node, out);
+            collect_if_cond_idents_expr(&else_expr.node, out);
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
+            collect_if_cond_idents_expr(&expr.node, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_if_cond_idents_expr(&lhs.node, out);
+            collect_if_cond_idents_expr(&rhs.node, out);
+        }
+        Expr::Call { callee, args, using } => {
+            collect_if_cond_idents_expr(&callee.node, out);
+            for a in args {
+                collect_if_cond_idents_expr(&a.value.node, out);
+            }
+            for (_, e) in using {
+                collect_if_cond_idents_expr(&e.node, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_if_cond_idents_expr(&base.node, out),
+        Expr::Index { base, index } => {
+            collect_if_cond_idents_expr(&base.node, out);
+            collect_if_cond_idents_expr(&index.node, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_if_cond_idents_expr(&x.node, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_cond_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(id) => {
+            out.insert(id.clone());
+        }
+        Expr::Unary { expr, .. } => collect_cond_vars_expr(&expr.node, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_cond_vars_expr(&lhs.node, out);
+            collect_cond_vars_expr(&rhs.node, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_if_cond_idents_stmts(
+    stmts: &[proofoven_syntax::Spanned<Stmt>],
+    out: &mut BTreeSet<String>,
+) {
+    for s in stmts {
+        match &s.node {
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                collect_cond_vars_expr(&cond.node, out);
+                collect_if_cond_idents_expr(&cond.node, out);
+                collect_if_cond_idents_stmts(then_branch, out);
+                if let Some(eb) = else_branch {
+                    collect_if_cond_idents_stmts(eb, out);
+                }
+            }
+            Stmt::Assign { value, .. } => collect_if_cond_idents_expr(&value.node, out),
+            Stmt::Recv { source, .. } => collect_if_cond_idents_expr(&source.node, out),
+            Stmt::Return(Some(e)) | Stmt::Output(e) | Stmt::Yield(e) => {
+                collect_if_cond_idents_expr(&e.node, out);
+            }
+            Stmt::Expr(e) => collect_if_cond_idents_expr(&e.node, out),
+            Stmt::For { iter, body, .. } => {
+                collect_if_cond_idents_expr(&iter.node, out);
+                collect_if_cond_idents_stmts(body, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_if_cond_idents_expr(&cond.node, out);
+                collect_if_cond_idents_stmts(body, out);
+            }
+            Stmt::Loop { body } => collect_if_cond_idents_stmts(body, out),
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    collect_if_cond_idents_stmts(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn pattern_idents(pat: &proofoven_syntax::Pattern, out: &mut Vec<String>) {
+    match pat {
+        proofoven_syntax::Pattern::Ident(s) => out.push(s.clone()),
+        proofoven_syntax::Pattern::Tuple(ps) => {
+            for p in ps {
+                pattern_idents(p, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn call_callee_last_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Ident(s) => Some(s.as_str()),
+        Expr::Field { field, .. } => Some(field.as_str()),
+        _ => None,
+    }
+}
+
+fn sample_dist_key_bits(
+    dist: &Expr,
+    pattern: Option<&proofoven_syntax::Pattern>,
+    cond_vars: &BTreeSet<String>,
+    env: &crate::keyspace::NumericEnv,
+) -> Option<f64> {
+    let mut bound_names = Vec::new();
+    if let Some(p) = pattern {
+        pattern_idents(p, &mut bound_names);
+    }
+    let is_challenge_coin_var = !bound_names.is_empty()
+        && bound_names.iter().all(|v| cond_vars.contains(v));
+    let is_key_named = bound_names
+        .iter()
+        .any(|v| crate::keyspace::is_key_param_name(v));
+
+    match dist {
+        Expr::Bits { width: Some(w), .. } => Some(*w as f64),
+        Expr::Call { callee, args, .. } => {
+            let last = call_callee_last_name(&callee.node)?;
+            let norm = normalize_ident_key(last);
+            match norm.as_str() {
+                "bits" | "bitvec" | "word" => {
+                    let n = args
+                        .first()
+                        .and_then(|a| crate::keyspace::eval_expr_numeric(&a.value.node, env))?;
+                    Some(n.max(0.0))
+                }
+                "bytes" => {
+                    let n = args
+                        .first()
+                        .and_then(|a| crate::keyspace::eval_expr_numeric(&a.value.node, env))?;
+                    Some((8.0 * n).max(0.0))
+                }
+                "z" | "zmod" | "zq" => {
+                    let q = args
+                        .first()
+                        .and_then(|a| crate::keyspace::eval_expr_numeric(&a.value.node, env))?;
+                    if q >= 1.0 {
+                        Some(q.log2())
+                    } else {
+                        Some(0.0)
+                    }
+                }
+                "uniform" => {
+                    let first = args.first()?;
+                    if let Expr::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = &first.value.node
+                    {
+                        let lo = crate::keyspace::eval_expr_numeric(&start.node, env)?;
+                        let hi = crate::keyspace::eval_expr_numeric(&end.node, env)?;
+                        let count = if *inclusive { hi - lo + 1.0 } else { hi - lo };
+                        if count >= 1.0 {
+                            Some(count.log2())
+                        } else {
+                            Some(0.0)
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        Expr::Ident(name) => {
+            let norm = normalize_ident_key(name);
+            match norm.as_str() {
+                "byte" | "u8" => Some(8.0),
+                "u16" => Some(16.0),
+                "u32" => Some(32.0),
+                "u64" => Some(64.0),
+                "bit" => {
+                    if is_challenge_coin_var {
+                        None
+                    } else {
+                        Some(1.0)
+                    }
+                }
+                "bool" => {
+                    // Skip 1-bit challenge coins `b <-$ Bool` (e.g. `if b then m1 else m0`),
+                    // while capping when `Bool` is sampled directly into a key/secret variable.
+                    if is_key_named && !is_challenge_coin_var {
+                        Some(1.0)
+                    } else {
+                        None
+                    }
+                }
+                _ => norm
+                    .strip_prefix('z')
+                    .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .map(|q| if q >= 1.0 { q.log2() } else { 0.0 }),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn scan_inline_samples_expr(
+    expr: &Expr,
+    cond_vars: &BTreeSet<String>,
+    env: &crate::keyspace::NumericEnv,
+    out: &mut Vec<f64>,
+) {
+    match expr {
+        Expr::InlineSample(dist) => {
+            if let Some(bits) = sample_dist_key_bits(&dist.node, None, cond_vars, env) {
+                out.push(bits);
+            }
+        }
+        Expr::Unary { expr, .. } | Expr::Card(expr) | Expr::Prob(expr) => {
+            scan_inline_samples_expr(&expr.node, cond_vars, env, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            scan_inline_samples_expr(&lhs.node, cond_vars, env, out);
+            scan_inline_samples_expr(&rhs.node, cond_vars, env, out);
+        }
+        Expr::Call { callee, args, using } => {
+            scan_inline_samples_expr(&callee.node, cond_vars, env, out);
+            for a in args {
+                scan_inline_samples_expr(&a.value.node, cond_vars, env, out);
+            }
+            for (_, e) in using {
+                scan_inline_samples_expr(&e.node, cond_vars, env, out);
+            }
+        }
+        Expr::Field { base, .. } => scan_inline_samples_expr(&base.node, cond_vars, env, out),
+        Expr::Index { base, index } => {
+            scan_inline_samples_expr(&base.node, cond_vars, env, out);
+            scan_inline_samples_expr(&index.node, cond_vars, env, out);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                scan_inline_samples_expr(&x.node, cond_vars, env, out);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            scan_inline_samples_expr(&cond.node, cond_vars, env, out);
+            scan_inline_samples_expr(&then_expr.node, cond_vars, env, out);
+            scan_inline_samples_expr(&else_expr.node, cond_vars, env, out);
+        }
+        _ => {}
+    }
+}
+
+fn scan_assumption_game_samples(
+    stmts: &[proofoven_syntax::Spanned<Stmt>],
+    cond_vars: &BTreeSet<String>,
+    env: &crate::keyspace::NumericEnv,
+    out: &mut Vec<f64>,
+) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Sample { pattern, dist } => {
+                if let Some(bits) = sample_dist_key_bits(&dist.node, Some(pattern), cond_vars, env) {
+                    out.push(bits);
+                }
+            }
+            Stmt::Assign { value, .. } => scan_inline_samples_expr(&value.node, cond_vars, env, out),
+            Stmt::Recv { source, .. } => scan_inline_samples_expr(&source.node, cond_vars, env, out),
+            Stmt::Return(Some(e)) | Stmt::Output(e) | Stmt::Yield(e) => {
+                scan_inline_samples_expr(&e.node, cond_vars, env, out);
+            }
+            Stmt::Expr(e) => scan_inline_samples_expr(&e.node, cond_vars, env, out),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                scan_inline_samples_expr(&cond.node, cond_vars, env, out);
+                scan_assumption_game_samples(then_branch, cond_vars, env, out);
+                if let Some(eb) = else_branch {
+                    scan_assumption_game_samples(eb, cond_vars, env, out);
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                scan_inline_samples_expr(&iter.node, cond_vars, env, out);
+                scan_assumption_game_samples(body, cond_vars, env, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                scan_inline_samples_expr(&cond.node, cond_vars, env, out);
+                scan_assumption_game_samples(body, cond_vars, env, out);
+            }
+            Stmt::Loop { body } => scan_assumption_game_samples(body, cond_vars, env, out),
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    scan_assumption_game_samples(body, cond_vars, env, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn assumption_games_min_key_bits(
+    games: &[proofoven_syntax::Spanned<TopDecl>],
+    env: &crate::keyspace::NumericEnv,
+) -> Option<f64> {
+    let mut caps = Vec::new();
+    for g in games {
+        if let TopDecl::Game { body, .. } = &g.node {
+            let mut cond_vars = BTreeSet::new();
+            collect_if_cond_idents_stmts(body, &mut cond_vars);
+            scan_assumption_game_samples(body, &cond_vars, env, &mut caps);
+        }
+    }
+    caps.into_iter().reduce(f64::min)
+}
+
+/// Introspect the minimum sampled key/secret entropy (in bits) across all `Real`/`Ideal`
+/// games of any user-declared `assumption` in `ir` matching `assump_name` (`G14` / `RT-7-1`).
+pub fn assumption_game_min_key_bits(ir: &proofoven_ir::TypedIr, assump_name: &str) -> Option<f64> {
+    let (base_raw, _) = parse_assumption_parts(assump_name);
+    let target_key = normalize_ident_key(&base_raw);
+    let target_suffix = base_raw
+        .rsplit_once('.')
+        .map(|(_, suf)| normalize_ident_key(suf));
+    let mut decls = Vec::new();
+    flatten_top_decls_ref(&ir.ast.items, &mut decls);
+    let env = build_assumption_numeric_env(&decls, None);
+
+    let mut min_bits: Option<f64> = None;
+    for decl in &decls {
+        if let TopDecl::Assumption { name, games, .. } = &decl.node {
+            let decl_base = normalize_ident_key(name.split('(').next().unwrap_or(name).trim());
+            let matches = decl_base == target_key
+                || target_suffix.as_deref().is_some_and(|s| decl_base == s);
+            if matches {
+                if let Some(bits) = assumption_games_min_key_bits(games, &env) {
+                    min_bits = Some(min_bits.map_or(bits, |prev| prev.min(bits)));
+                }
+            }
+        }
+    }
+    min_bits
 }

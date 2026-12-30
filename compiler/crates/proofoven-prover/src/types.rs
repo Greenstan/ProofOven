@@ -35,6 +35,8 @@ pub struct ReductionEndpointTraceIR {
     pub used_rules: Vec<String>,
     #[serde(default)]
     pub replayed_valid: bool,
+    #[serde(default)]
+    pub reversed: bool,
 }
 
 impl ReductionEndpointTraceIR {
@@ -46,6 +48,7 @@ impl ReductionEndpointTraceIR {
             steps: self.steps.clone(),
             used_rules: self.used_rules.clone(),
             replayed_valid: self.replayed_valid,
+            reversed: self.reversed,
         }
     }
 }

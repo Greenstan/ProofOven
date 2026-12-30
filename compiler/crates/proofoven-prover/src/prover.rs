@@ -20,7 +20,7 @@ use crate::estimator::{
     is_shor_broken_assumption, RefineProfile,
 };
 use crate::game_lower::{
-    check_adjacent_games_equiv_with_context, check_reduction_hop_with_context, collect_impure_fns,
+    check_adjacent_games_equiv_with_group_context, check_reduction_hop_with_context, collect_impure_fns,
     collect_resolved_games, expr_eq_ignore_span, extract_assumption_games, resolve_local_game,
     GameEquivResult, ReductionCheckResult, ResolvedGame,
 };
@@ -2593,8 +2593,14 @@ impl<'a> ProofContext<'a> {
                     .components
                     .iter()
                     .all(|c| !c.conditional_on.is_empty());
+            // G14 (RT-7-1): A concrete keyspace cap derived from a declared assumption's
+            // Real/Ideal games (e.g. `k <-$ Bits(1)`) establishes a genuine attack bound
+            // even when the assumption argument is a user-defined primitive.
+            let has_concrete_game_key_cap = est.components.iter().any(|c| {
+                c.estimator.contains("assumption game keyspace cap") && !c.meets_target
+            });
             if est.regime != SecurityRegime::PerfectIT
-                && !all_unestablished
+                && (!all_unestablished || has_concrete_game_key_cap)
                 && est.overall_provable_bits + 1e-6 < est.target_bits
             {
                 has_weak = true;
@@ -3385,13 +3391,15 @@ impl<'a> ProofContext<'a> {
                         p1.extend(self.impure_fns.iter().cloned());
                         let mut p2 = rt.params.clone();
                         p2.extend(self.impure_fns.iter().cloned());
-                        match check_adjacent_games_equiv_with_context(
+                        match check_adjacent_games_equiv_with_group_context(
                             &rf.body,
                             &p1,
                             &rf.param_types,
+                            &rf.group_params,
                             &rt.body,
                             &p2,
                             &rt.param_types,
+                            &rt.group_params,
                         ) {
                             GameEquivResult::CanonIdentical { lhs_expr, .. } => {
                                 if status == HopStatus::Verified {
@@ -3414,6 +3422,7 @@ impl<'a> ProofContext<'a> {
                                             steps: Vec::new(),
                                             used_rules: vec!["rw_game_alpha_rename".to_string()],
                                             replayed_valid: true,
+                                            reversed: false,
                                         }),
                                         reduction_real_trace: None,
                                         reduction_ideal_trace: None,
@@ -3635,13 +3644,15 @@ impl<'a> ProofContext<'a> {
                             p1.extend(self.impure_fns.iter().cloned());
                             let mut p2 = rt.params.clone();
                             p2.extend(self.impure_fns.iter().cloned());
-                            match check_adjacent_games_equiv_with_context(
+                            match check_adjacent_games_equiv_with_group_context(
                                 &rf.body,
                                 &p1,
                                 &rf.param_types,
+                                &rf.group_params,
                                 &rt.body,
                                 &p2,
                                 &rt.param_types,
+                                &rt.group_params,
                             ) {
                                 GameEquivResult::CanonIdentical { .. }
                                 | GameEquivResult::RewriteProved { .. } => {}

@@ -38,6 +38,10 @@ pub struct RewriteProofTrace {
     pub steps: Vec<RewriteStep>,
     pub used_rules: Vec<String>,
     pub replayed_valid: bool,
+    /// When `true`, `steps` is a valid forward-closed rewrite chain proving `rhs ->* lhs`
+    /// (symmetry of equivalence), avoiding unsound backward metavariable-introducing steps.
+    #[serde(default)]
+    pub reversed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
