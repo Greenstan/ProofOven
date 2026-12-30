@@ -20,9 +20,10 @@ use crate::estimator::{
     is_shor_broken_assumption, RefineProfile,
 };
 use crate::game_lower::{
-    check_adjacent_games_equiv_with_group_context, check_reduction_hop_with_context, collect_impure_fns,
-    collect_resolved_games, expr_eq_ignore_span, extract_assumption_games, resolve_local_game,
-    GameEquivResult, ReductionCheckResult, ResolvedGame,
+    check_adjacent_games_equiv_with_file_context, check_reduction_hop_with_file_context,
+    collect_file_lower_context, collect_impure_fns, collect_resolved_games, expr_eq_ignore_span,
+    extract_assumption_games, resolve_local_game, FileLowerContext, GameEquivResult,
+    ReductionCheckResult, ResolvedGame,
 };
 use crate::infoflow::{check_infoflow, is_secret_name};
 use crate::types::{
@@ -373,6 +374,7 @@ struct ProofContext<'a> {
     lemma_assumptions: BTreeMap<String, Vec<String>>,
     declared_lemmas: BTreeSet<String>,
     impure_fns: BTreeSet<String>,
+    file_lower_ctx: FileLowerContext,
     known_decls: BTreeSet<String>,
     declared_callables: BTreeSet<String>,
     declared_assumptions: BTreeSet<String>,
@@ -605,6 +607,7 @@ impl<'a> ProofContext<'a> {
         let mut lemma_assumptions: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut declared_lemmas = BTreeSet::new();
         let impure_fns = collect_impure_fns(&all_decls);
+        let file_lower_ctx = collect_file_lower_context(&all_decls);
         let mut known_decls = BTreeSet::new();
         let mut declared_callables = BTreeSet::new();
         let mut declared_assumptions = BTreeSet::new();
@@ -899,6 +902,7 @@ impl<'a> ProofContext<'a> {
             lemma_assumptions,
             declared_lemmas,
             impure_fns,
+            file_lower_ctx,
             known_decls,
             declared_callables,
             declared_assumptions,
@@ -1546,6 +1550,7 @@ impl<'a> ProofContext<'a> {
         let mut has_corrupt_case_branch = false;
         let mut top_bound = BoundExpr::zero();
         let mut saw_case = false;
+        let mut all_case_labels: Vec<String> = Vec::new();
         let mut defined_games: BTreeSet<String> = self.top_games.clone();
         let mut local_games: BTreeMap<String, ResolvedGame> = self.resolved_games.clone();
         let mut top_local_bound: BTreeSet<String> = BTreeSet::new();
@@ -1561,6 +1566,7 @@ impl<'a> ProofContext<'a> {
                 } => {
                     saw_case = true;
                     let case_label = format!("{}({})", kind, parties.join(", "));
+                    all_case_labels.push(case_label.clone());
                     let is_corrupt_case = kind.eq_ignore_ascii_case("corrupt")
                         || kind.eq_ignore_ascii_case("malicious")
                         || kind.eq_ignore_ascii_case("sim");
@@ -1840,19 +1846,30 @@ impl<'a> ProofContext<'a> {
                         .last()
                         .map(|h| h.to_game.as_str())
                         .unwrap_or(claim_lhs.as_str());
-                    for (cname, chain) in &by_case {
-                        if cname == "main" {
+                    let mut any_case_continues_from_main = false;
+                    let mut reported_empty_case_mismatch = false;
+                    let mut checked_case_labels: BTreeSet<String> = BTreeSet::new();
+                    for cname in &all_case_labels {
+                        if !checked_case_labels.insert(cname.clone()) {
                             continue;
                         }
-                        let explicit: Vec<&HopVerification> = chain
-                            .iter()
-                            .copied()
-                            .filter(|h| !(h.from_game == "Start" && h.to_game == "Goal"))
-                            .collect();
+                        let chain_opt = by_case.get(cname);
+                        let explicit: Vec<&HopVerification> = chain_opt
+                            .map(|chain| {
+                                chain
+                                    .iter()
+                                    .copied()
+                                    .filter(|h| !(h.from_game == "Start" && h.to_game == "Goal"))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         if !explicit.is_empty() {
                             check_chain_continuity(&explicit, &mut diags, &mut has_failure);
                             let cf = &explicit[0].from_game;
                             let ct = &explicit[explicit.len() - 1].to_game;
+                            if cf.as_str() == expected_case_start {
+                                any_case_continues_from_main = true;
+                            }
                             if cf.as_str() != expected_case_start && cf.as_str() != claim_lhs.as_str() {
                                 has_failure = true;
                                 diags.push(
@@ -1881,7 +1898,51 @@ impl<'a> ProofContext<'a> {
                                     .with_cause(BurnCause::BoundFalsified),
                                 );
                             }
+                        } else if chain_opt.is_none_or(|c| c.is_empty())
+                            && expected_case_start != claim_rhs.as_str()
+                        {
+                            // RT3-7-1: An empty `case` block cannot bypass endpoint checking!
+                            // Without case hops, this branch stops at `expected_case_start`.
+                            has_failure = true;
+                            reported_empty_case_mismatch = true;
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_ENDPOINT_MISMATCH",
+                                    OvenVerdict::Burnt,
+                                    claim.span,
+                                    format!(
+                                        "case '{cname}' in '{name}' ends at '{expected_case_start}' with no hops reaching claim RHS '{claim_rhs}'"
+                                    ),
+                                )
+                                .with_cause(BurnCause::BoundFalsified)
+                                .with_repair(format!(
+                                    "Add hops in case '{cname}' connecting '{expected_case_start}' to '{claim_rhs}'."
+                                )),
+                            );
                         }
+                    }
+                    // RT3-7-1: If top-level `main_hops` is non-empty and NO case continues from
+                    // `main_hops.last().to_game`, then `main_hops` itself MUST reach `claim_rhs`!
+                    if !main_hops.is_empty()
+                        && !any_case_continues_from_main
+                        && !reported_empty_case_mismatch
+                        && expected_case_start != claim_rhs.as_str()
+                    {
+                        has_failure = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_ENDPOINT_MISMATCH",
+                                OvenVerdict::Burnt,
+                                claim.span,
+                                format!(
+                                    "top-level hop chain in '{name}' ends at '{expected_case_start}', expected claim RHS '{claim_rhs}'"
+                                ),
+                            )
+                            .with_cause(BurnCause::BoundFalsified)
+                            .with_repair(format!(
+                                "End the top-level hop chain at '{claim_rhs}' or continue from '{expected_case_start}' in each case branch."
+                            )),
+                        );
                     }
                 }
             }
@@ -3287,6 +3348,9 @@ impl<'a> ProofContext<'a> {
                             .with_cause(BurnCause::BoundFalsified)
                             .with_repair("`by egg` / `by rewrite` only proves exact (0-loss) equivalences."),
                         );
+                        if loss.has_negative_term() {
+                            hop_loss = BoundExpr::zero();
+                        }
                     }
                 }
 
@@ -3391,15 +3455,18 @@ impl<'a> ProofContext<'a> {
                         p1.extend(self.impure_fns.iter().cloned());
                         let mut p2 = rt.params.clone();
                         p2.extend(self.impure_fns.iter().cloned());
-                        match check_adjacent_games_equiv_with_group_context(
+                        match check_adjacent_games_equiv_with_file_context(
                             &rf.body,
                             &p1,
                             &rf.param_types,
                             &rf.group_params,
+                            &rf.non_group_params,
                             &rt.body,
                             &p2,
                             &rt.param_types,
                             &rt.group_params,
+                            &rt.non_group_params,
+                            &self.file_lower_ctx,
                         ) {
                             GameEquivResult::CanonIdentical { lhs_expr, .. } => {
                                 if status == HopStatus::Verified {
@@ -3644,15 +3711,18 @@ impl<'a> ProofContext<'a> {
                             p1.extend(self.impure_fns.iter().cloned());
                             let mut p2 = rt.params.clone();
                             p2.extend(self.impure_fns.iter().cloned());
-                            match check_adjacent_games_equiv_with_group_context(
+                            match check_adjacent_games_equiv_with_file_context(
                                 &rf.body,
                                 &p1,
                                 &rf.param_types,
                                 &rf.group_params,
+                                &rf.non_group_params,
                                 &rt.body,
                                 &p2,
                                 &rt.param_types,
                                 &rt.group_params,
+                                &rt.non_group_params,
+                                &self.file_lower_ctx,
                             ) {
                                 GameEquivResult::CanonIdentical { .. }
                                 | GameEquivResult::RewriteProved { .. } => {}
@@ -4241,15 +4311,41 @@ impl<'a> ProofContext<'a> {
                                     .map(|(r, i)| (r.as_slice(), i.as_slice()));
                                 let empty_params: &[String] = &[];
                                 let empty_types = BTreeMap::new();
-                                let (from_params, from_types) = local_games
-                                    .get(from_game)
-                                    .map(|g| (g.params.as_slice(), &g.param_types))
-                                    .unwrap_or((empty_params, &empty_types));
-                                let (to_params, to_types) = local_games
+                                let empty_groups = BTreeSet::new();
+                                let (from_params, from_types, from_groups, from_non_groups) =
+                                    local_games
+                                        .get(from_game)
+                                        .map(|g| {
+                                            (
+                                                g.params.as_slice(),
+                                                &g.param_types,
+                                                &g.group_params,
+                                                &g.non_group_params,
+                                            )
+                                        })
+                                        .unwrap_or((
+                                            empty_params,
+                                            &empty_types,
+                                            &empty_groups,
+                                            &empty_groups,
+                                        ));
+                                let (to_params, to_types, to_groups, to_non_groups) = local_games
                                     .get(to_game)
-                                    .map(|g| (g.params.as_slice(), &g.param_types))
-                                    .unwrap_or((empty_params, &empty_types));
-                                match check_reduction_hop_with_context(
+                                    .map(|g| {
+                                        (
+                                            g.params.as_slice(),
+                                            &g.param_types,
+                                            &g.group_params,
+                                            &g.non_group_params,
+                                        )
+                                    })
+                                    .unwrap_or((
+                                        empty_params,
+                                        &empty_types,
+                                        &empty_groups,
+                                        &empty_groups,
+                                    ));
+                                match check_reduction_hop_with_file_context(
                                     &target_assump,
                                     user_games,
                                     rdecl.params,
@@ -4257,10 +4353,15 @@ impl<'a> ProofContext<'a> {
                                     from_stmts,
                                     from_params,
                                     from_types,
+                                    from_groups,
+                                    from_non_groups,
                                     to_stmts,
                                     to_params,
                                     to_types,
+                                    to_groups,
+                                    to_non_groups,
                                     &self.impure_fns,
+                                    &self.file_lower_ctx,
                                 ) {
                                     ReductionCheckResult::Verified {
                                         real_trace,
@@ -5610,6 +5711,30 @@ impl<'a> ProofContext<'a> {
                     format!("hop '{from_game} ~> {to_game}' uses unknown strategy '{other}'"),
                 ));
             }
+        }
+
+        // RT3-7-1: Universal soundness guard — reject ANY hop (explicit or inferred,
+        // including `by hybrid`) whose `hop_loss` contains a negative term, and sanitize
+        // the returned loss so a failed negative hop can NEVER cancel another hop's bound!
+        if hop_loss.has_negative_term() {
+            if status != HopStatus::Failed {
+                status = HopStatus::Failed;
+                *has_failure = true;
+                detail = format!(
+                    "hop '{from_game} ~> {to_game}' has negative loss '{}'",
+                    hop_loss.format_canonical()
+                );
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_LEAN_COST_MISMATCH",
+                        OvenVerdict::Burnt,
+                        span,
+                        detail.clone(),
+                    )
+                    .with_cause(BurnCause::BoundFalsified),
+                );
+            }
+            hop_loss = BoundExpr::zero();
         }
 
         // Spec 15 F3 (PRF-11a..j): Any tactic whose precondition was NOT mechanically verified
