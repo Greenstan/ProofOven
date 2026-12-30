@@ -49,7 +49,11 @@ This prompt lives at `specs/23-website-and-docs/orchestrator_prompt.md`.
    changes a security result (`bake`/`attack`), or it at least produces
    warnings or analysis output. The same holds for every CLI argument. Every
    effect is documented precisely, and the whole language can be understood
-   from the docs.
+   from the docs. The same goes for types, built-in functions and the names
+   used in examples: related items (the numeric types, or `on input`,
+   `deliver`, `send`, `leak`, `P -> Q: ...`) are compared, not just listed,
+   so a reader never has to read the code to choose between them (§4.7,
+   §6.3.1 to §6.3.3).
 4. **Implementations shown in every language.** When something is implemented
    in more than one place (Rust and `.oven`, or Lean, or anything else), the
    docs show all of them, their layer and role, and which one the verifier
@@ -160,6 +164,8 @@ And the prose must not read like generated marketing: no em dashes, no
         site.md                      routes, generators, data sources, tests
         theory.tsv                   every concept -> page -> Theory block state,
                                      definitions covered, references (§6.9)
+        underexplained.tsv           names and groups the docs mention without
+                                     explaining or comparing (§4.7)
         evidence/                    command logs and outputs
       plan/
         ia_plan.md                   old pages -> new pages, routes, redirects, nav
@@ -375,6 +381,76 @@ any formal background, and what the Theory block must contain.
                   from the textbook definition
     state         TODO | DRAFTED | REVIEWED | WAIVED (reason)
 
+### 4.7 Under-explained term sweep (`inventory/underexplained.tsv`)
+
+The surface inventory (§4.1) finds what the compiler accepts. This sweep
+finds what the docs **mention without explaining**: names that appear in
+prose, tables or examples with no definition the reader can reach, and
+groups of related items listed together with no account of how they
+differ. Three cases found at the snapshot show the pattern:
+
+1. **Types lumped together.** The syntax overview lists `Nat`, `Int`,
+   `Z_26`, `Z_q`, `Z(n)`, `Z_p^*` and `F_p` in one table cell with a single
+   line about literals. Nothing says what values each type holds, what
+   arithmetic does (wrap-around, reduction mod $n$, overflow, error), how
+   they convert, which one an operation returns, or how the evaluator, the
+   prover, codegen and the estimators treat each (for example, `Nat` is a
+   domain in `compiler/crates/proofoven-eval/src/stdlib/mod.rs` and is
+   lowered to `i64` in `compiler/crates/proofoven-cli/src/rust_codegen.rs`;
+   whether non-negativity is enforced anywhere is to be checked). A reader
+   has to read the code to guess, or misreads the name.
+2. **Example identifiers that look built in.** The `F_PSI_SUM` example uses
+   `leak(...)`, `deliver(...)`, `keys(...)`, `ServerPairs(...)`,
+   `ClientSet(...)`, `inter`, `sum`, list comprehensions and `|x|`, and
+   nests one `on input` inside another, with none of them defined on the
+   page. Some are built-ins (`keys` is in the stdlib; `leak` and `deliver`
+   are handled by the evaluator), while `ServerPairs` and `ClientSet` are
+   user-chosen message tags matched as patterns by `on input` (see the
+   handler matching in `compiler/crates/proofoven-eval/src/eval.rs`). The
+   page does not say which is which, so a reader cannot tell what they may
+   rename.
+3. **Related constructs named but not compared.** `on input(P, ...)`,
+   `on recv`, `deliver`, `send`, `leak`, `P: ...` and `P -> Q: ...` appear in
+   lists (for example in the party-label adequacy rule) without a page that
+   explains what each does, who sees the value, whether the adversary sees
+   or controls it, how each shows up in the trace, simulation and proof,
+   the options each takes, and when to use which.
+
+Apply the same search to every concept, not only these. Method:
+
+- **Every name in every code block and inline code span** in `docs/**` and
+  the site content is extracted and classified as: keyword, operator,
+  built-in function, stdlib item, type, user-defined in the same example,
+  user-chosen tag or pattern, or unknown. Built-ins, keywords, operators,
+  stdlib items and types must resolve to a canonical entry (§6.3). Unknown
+  names are gaps.
+- **Lists and tables of related items** (type tables, operator tables,
+  option lists, "X, Y or Z" in prose) are flagged when the page does not
+  say how the items differ.
+- **Families of related constructs** are listed for comparison pages
+  (§6.3.2). Candidates to check at the commit, not assume: the numeric and
+  algebraic types; collections and their operations (sets, maps, lists,
+  `inter`, `keys`, `|x|`, comprehensions, `sum`); sampling and randomness
+  forms; functionality and protocol communication (`on input`, `on recv`,
+  `deliver`, `send`, `leak`, `P: ...`, `P -> Q: ...`, corruption handlers);
+  game equivalence and hops (`~=`, `~>`, `by reduce`, other tactics);
+  theorem clauses (`assuming`, `claim`, `bound`, `loss`); levels L0 to L3;
+  threat and corruption options; declaration kinds (scheme, protocol,
+  functionality, game, scenario, simulator); CLI commands that overlap
+  (`bake`, `attack`, `estimate`, and the others).
+
+Columns:
+
+    id            U-<nnn>
+    location      file:line / page anchor
+    term          the name or the group of names
+    kind          undefined-name | lumped-list | uncompared-family |
+                  user-vs-builtin-ambiguous | one-line-definition
+    resolves_to   canonical entry, or blank
+    needs         what the reader is missing (value set, semantics,
+                  differences, options, use cases, which names are free)
+    gap           GAP-xxx
+
 ==============================================================================
 ## 5. Phase 2 --- Plan (no repository edits outside the spec folder)
 
@@ -541,6 +617,67 @@ generated from the registry and checked against it.
 The test: a reader with no access to the source can predict what a keyword or
 flag does from the docs. To check it, a reviewer who did not write the page
 tries to predict the outputs of a few programs from the docs alone.
+
+#### 6.3.1 Types
+
+Every built-in type gets its own entry, not a shared table cell. Each entry
+states:
+
+- the set of values, in mathematical notation (for example
+  $\mathbb{N} = \{0, 1, 2, \ldots\}$, $\mathbb{Z}$, $\mathbb{Z}_n =
+  \{0, \ldots, n-1\}$ with arithmetic mod $n$, $\mathbb{Z}_p^*$, the field
+  $\mathbb{F}_p$), and what the implementation actually stores (width,
+  bounds, representation), including where those differ;
+- literals, how a literal's type is inferred, and what happens when a value
+  does not fit;
+- every operation and what it returns, including the edge cases: overflow,
+  underflow, negative results on a natural number type, division and
+  inverses (and what happens for a non-invertible element), equality and
+  comparison, and mixing types;
+- conversions between types, implicit and explicit;
+- how each layer treats it: the evaluator and VM, the type checker, the
+  prover and certificates, Rust codegen, the estimators and cryptanalysis;
+- which type to use when, with a decision table across the family (for
+  example "an index or count: `Nat`; a signed quantity: `Int`; arithmetic in
+  a group or ring of order $n$: `Z(n)`; a field element: `F_p`") and an
+  example where picking the wrong one changes the output or the verdict.
+
+Write the name out on first use (`Nat`, natural numbers). A reader should
+never have to guess from an abbreviation.
+
+#### 6.3.2 Comparison pages for families of constructs
+
+For every family found by §4.7, one page that puts the members side by side:
+
+- a table: member, what it does, who receives or sees the value, what the
+  adversary sees or controls, where it may appear, its options, how it
+  appears in run output, traces, simulation and proofs, and its
+  diagnostics;
+- one runnable example per member and one example that swaps one member for
+  another and shows how the output or the security result changes (for
+  example `deliver` versus `send` versus `leak` in the same functionality,
+  or `P: ...` versus `P -> Q: ...` in the same protocol);
+- the options of each member, each with its effect (§4.2);
+- use cases: when to use each, and the common mistake of using the wrong one;
+- links to each member's reference entry and to the Theory section where
+  the family has a cryptographic meaning (for example ideal functionality
+  outputs and leakage in simulation-based security).
+
+The communication family (`on input`, `on recv`, `deliver`, `send`, `leak`,
+`P: ...`, `P -> Q: ...`, and nested handlers) and the numeric type family
+are required pages.
+
+#### 6.3.3 Every example explains its names
+
+- Every name in an example is either defined on the page, linked to its
+  canonical entry on first use, or marked as user-chosen. User-chosen names
+  that look like built-ins (message tags such as `ServerPairs(...)`, party
+  names, state variables) are called out: "`ServerPairs` is a tag chosen by
+  the author; `on input` matches messages built with it".
+- Nontrivial examples get a short walk-through after the code: what each
+  line does, in order, and what the output shows.
+- A name that appears only in an example and has no entry is a gap, even if
+  the example runs.
 
 ### 6.4 Implementations and code links
 
@@ -1001,7 +1138,17 @@ CI fails on new violations.
   licence and mode, and every embedded one has a redistributable licence; generated
   diagrams are regenerated in CI and compared, so a stale picture fails.
 
-### 7.6 CI
+### 7.6 Undefined-term check
+
+A script that runs the extraction of §4.7 over `docs/**` and the site
+content: every name in code blocks and inline code is resolved against the
+surface inventory, the stdlib catalog and the declarations in the same
+block. It prints the names that resolve to nothing and the built-ins used
+on a page that neither defines nor links them, and exits non-zero on new
+hits. User-chosen names are accepted when the page marks them (§6.3.3).
+Report the baseline count and the final count.
+
+### 7.7 CI
 
 Add these checks to the repository CI (`.github/workflows/ci.yml` or the
 current workflow) and document how to run them locally. The docs tests must
@@ -1031,6 +1178,11 @@ describe).
     where the docs fail or mislead;
   - try a renamed/perturbed program to see whether the docs describe general
     behaviour or a special case;
+  - read each page as a newcomer and list every name or term used without
+    an explanation, every list of related items whose differences are not
+    stated, and every place where the reader would have to read the code to
+    choose between options (for example which numeric type to use, or
+    whether to `send`, `deliver` or `leak` a value);
   - check the status labels (a labelled in-progress feature that quietly
     works, or a working feature hidden as in progress).
   Confirmed findings become gaps, docs tests and reopened work packages.
@@ -1108,7 +1260,13 @@ and the auditor reproduced its evidence.
    security, quantum adversaries), and the assumptions page explains the
    complexity background and how the assumptions relate. The theory checks
    (§7.5) pass.
-9. The red team, the independent auditor and the external gate found no open
+9. Every row of `inventory/underexplained.tsv` is closed: each type has its
+   own entry with value set, operations, edge cases and a decision table;
+   each family of related constructs has a comparison page with examples of
+   each member and of swapping one for another; every name in every example
+   is defined, linked or marked user-chosen. The undefined-term check (§7.6)
+   passes.
+10. The red team, the independent auditor and the external gate found no open
    confirmed critical problem; cleanup is done; the final report is delivered.
 
 ==============================================================================
