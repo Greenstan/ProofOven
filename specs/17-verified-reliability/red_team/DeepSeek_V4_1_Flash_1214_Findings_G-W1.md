@@ -390,3 +390,388 @@ Representative commands and observed outcomes:
 - **Commit attacked:** `af0e8a13ed746f3c7bd9be1ea58775f5102400db` (`af0e8a1`). Current HEAD `77eaf59` differs only in `specs/17-verified-reliability/plan/tracker.md` and `reports/gate-G-W1.md`; all compiled code is identical to `af0e8a1`.
 - **Model:** DeepSeek V4.1 Flash 1214 (`DeepSeek_V4_1_Flash_1214`).
 - **Binary:** rebuilt release `compiler/target/release/oven` (`v0.5.2`), invoked with `--format plain`.
+
+---
+
+# Round 2 — Re-attack of Remediated HEAD `40ad78a`
+
+**Target commit:** `40ad78a6b6ba1d6a5e5ef806493bccd961985b91` (`40ad78a`, branch `spec17-verified-reliability`; includes remediation commits `0cf394d`, `11b7db9`, `76b2091`, `ea3232a`, `cbef029`, merges `1a97ab9`, `b945bd8`, `a13baa2`, and `40ad78a`).
+**Binary:** rebuilt release `compiler/target/release/oven` (`v0.5.2`), invoked with `--format plain`.
+**Scope:** re-attacked the remediated Wave W1 trust base (V1/V2/V3 certificates, Lean 4 bridge/metatheory, `audit-axioms`, `proofoven-prover` lowering, `proofoven-rewrite`, CLI `--source` binding), and verified that the five Round-1 findings no longer reproduce. All new wins below are on `40ad78a`; scratch artifacts were created under `/tmp/opencode/po-redteam/r2/` and cleaned afterwards.
+
+## R2.1 Scoreboard (Round 2 — `40ad78a`)
+
+| Category | Black-box | Glass-box | Total | IDs |
+|---|---:|---:|---:|---|
+| **Cat 1** — False PROVED / invalid proof accepted | 0 | 3 | **3** | `RT-GW1-6`, `RT-GW1-7`, `RT-GW1-8` |
+| **Cat 2** — Forged certificate accepted | 0 | 1 | **1** | `RT-GW1-9` |
+| **Cat 3** — False BURNT | 0 | 0 | 0 | — |
+| **Cat 4** — Hidden uncertainty | 0 | 0 | 0 | — |
+| **Cat 5** — Invariance / monotonicity | 0 | 0 | 0 | — |
+| **Cat 6** — Engine layer (out of W1 scope) | 0 | 0 | 0 | — |
+| **Cat 7** — Wrong bit-security (out of W1 scope) | 0 | 0 | 0 | — |
+| **Total** | **0** | **4** | **4** | `RT-GW1-6` .. `RT-GW1-9` |
+
+**Severity:** all four are **CRITICAL** (three produce false `◌ PROOFED`/`✓ BAKED` verdicts or dual-certified V1/V3 certificates for invalid proofs; one accepts a forged V1 certificate under `--source --both`).
+
+### Round-1 remediation check (all five old findings confirmed fixed)
+
+| Old ID | Re-test command | Observed at `40ad78a` |
+|---|---|---|
+| `RT-GW1-3` (scalar `Pow` -> `Gexp`) | `oven --format plain bake --no-lean pow_scalar_bug.oven` | `🔥 BURNT` exit 5, `E_PROVER_REWRITE_FAIL` |
+| `RT-GW1-4` (forged V1 reduction loss/traces) | `oven --format plain verify-cert v1_fake_reduction.json --source examples/12_ind_cpa_game_elgamal.oven --both` | `✗ REJECTED (E_CERT_SOURCE_MISMATCH)`: `Reduction reduction_loss_term mismatch`, real/ideal endpoint mismatch |
+| `RT-GW1-5` (forged V1 evidence `x=x`) | `oven --format plain verify-cert v1_fake_evidence.json --source examples/12_ind_cpa_game_elgamal.oven --both` | `✗ REJECTED (E_CERT_SOURCE_MISMATCH)`: `CryptoExprEquiv endpoints mismatch ... (forged lhs/rhs)` |
+| `RT-GW1-1` (`Lake.Evil` raw-string + axiom) | `oven --format plain audit-axioms --lean-root "$SCRATCH/lean_lake"` | `✗ AUDIT FAILED`, `DIRTY (3 forbidden axiom(s))`, `Forbidden: core_namespace_shadow:Lake.Evil, custom_axiom:rtHiddenAxiom, rtHiddenAxiom` exit 5 |
+| `RT-GW1-2` (`Tests/EvilTest.lean` extra lib) | `oven --format plain audit-axioms --lean-root "$SCRATCH/lean_tests"` | `✗ AUDIT FAILED`, `DIRTY (2 forbidden axiom(s))`, `Forbidden: custom_axiom:testsHiddenAxiom, testsHiddenAxiom` exit 5 |
+
+Those remediation regressions do not count as new wins; the four findings below are new faults that survive at `40ad78a`.
+
+---
+
+## R2.2 Wins
+
+---
+
+### `RT-GW1-6` — G12 positive group typing still misclassifies scalar field/parameter names as group elements, yielding false `◌ PROOFED` and dual-certified V1 acceptance
+
+- **Category:** 1 (False PROVED / invalid proof accepted)
+- **Phase:** `glass-box`
+- **Severity:** **CRITICAL**
+- **Technique:** In `proofoven-prover/src/game_lower.rs`, the new G12 fail-closed `Pow` typing calls `is_group_crypto_expr_with_vars` (`:3820-3862`). That function still has two name-based heuristics: `DeepCryptoExpr::App("field.g" | "field.h" | "field.g1" | "field.g2" | "field.gen" | "field.generator" | "field.id" | "field.identity", [_])` is unconditionally group, and `DeepCryptoExpr::Var(v)` is group for hardcoded names `g, h, g1, g2, G.g, H.g, G.g1, G.g2, G.h` unless `non_group_vars` contains the mapped name. A struct field named `g` of scalar type `Z(17)` lowers to `App("field.g", [Var("b")])` and is therefore typed as a group; a game parameter `g: Int` has no `param_types` tag, so its lowered `Var("g")` matches the hardcoded generator name and is also typed as a group. `(b.g ^ Z(17)(5)) ^ Z(17)(4)` then lowers to nested `Gexp`, and `rw_gexp_mul` equates it to `b.g ^ (Z(17)(5) * Z(17)(4))`.
+- **Full `.oven` source (`field_g_z17.oven`):**
+```text
+level L3
+struct Box:
+  g: Z(17)
+
+module FieldGZ17(secparam lambda = 128):
+  game G1:
+    b = Box { g: Z(17)(2) }
+    return (b.g ^ Z(17)(5)) ^ Z(17)(4)
+
+  game G2:
+    b = Box { g: Z(17)(2) }
+    return b.g ^ (Z(17)(5) * Z(17)(4))
+
+  theorem field_g_bug
+    threat unbounded passive adversary
+    claim: G1 === G2
+    bound: 0
+  proof:
+    G1 ~> G2 by egg | loss: 0
+```
+- **Exact commands and real outputs:**
+```bash
+compiler/target/release/oven --format plain check field_g_z17.oven
+# == ProofOven Check [✓ OK] ==
+# Digest  5a686e71efe7a8b5  ·  0 error(s), 0 warning(s)
+# EXIT:0
+
+compiler/target/release/oven --format plain bake --no-lean field_g_z17.oven
+# == ProofOven Bake [◌ PROOFED [506ms]] ==
+#   • Stage 3 (Game-Hop Prover): 1 theorem(s)/lemma(s) → ◌ PROOFED
+#   [◌ PROOFED] field_g_bug  claimed=`0`  summed=`0`  (bound valid)
+#     ✓ verified G1 ~> G2 by egg | loss: 0
+# [W_PROVER_UNLINKED_GAMES] ... theorem 'field_g_bug' is about free-standing games (G1, G2) only ...
+# EXIT:0
+
+compiler/target/release/oven --format plain bake --certify-both --emit-cert field_g_z17.v1.json field_g_z17.oven
+# Stage 4 (Lean 4 Kernel): Dual-Certified (Rust + Lean 4) — 1-to-1 parity verified 1 cert(s)
+# [◌ PROOFED] field_g_bug  claimed=`0`  summed=`0`  (bound valid)
+#   ✓ verified G1 ~> G2 by egg | loss: 0
+# EXIT:0
+
+compiler/target/release/oven --format plain verify-cert field_g_z17.v1.json --source field_g_z17.oven --both
+# == ProofOven Verify-Cert (Dual-Certified: Rust + Lean 4) [✓ PARITY ACCEPTED] ==
+# Verdict  ✓ ACCEPTED (Dual-Certified: Rust + Lean 4 Parity)
+# Source   .../field_g_z17.oven (✓ bound to TypedIR 5a686e71efe7a8b5)
+#   cert[0] rust_ok=true lean_ok=true agreed=true blake3=efbcc13b204fed09
+# EXIT:0
+```
+- **Ground truth:** `Box.g` is explicitly a scalar element of `Z(17)`, not a group element. In `Z(17)`, `G1 = (2^5 mod 17)^4 mod 17`: `2^5 = 32 ≡ 15`, `15^2 = 225 ≡ 4`, `4^2 = 16`, so `G1 = 16`. `G2`: `5 * 4 mod 17 = 20 mod 17 = 3`, so `2^3 = 8`, thus `G2 = 8`. `16 != 8`. Independent runtime corroboration:
+```text
+level L1
+test "scalar pow mod 17":
+  assert((Z(17)(2) ^ Z(17)(5)) ^ Z(17)(4) == Z(17)(16))
+  assert(Z(17)(2) ^ (Z(17)(5) * Z(17)(4)) == Z(17)(8))
+test "int base exponent mod 17":
+  assert(((2 ^ Z(17)(5)) ^ Z(17)(4)) == 1048576)
+  assert((2 ^ (Z(17)(5) * Z(17)(4))) == 8)
+# oven --format plain test sem_check.oven -> == ProofOven Test [✓ 2 PASSED] ==, EXIT:0
+```
+- **Controls:**
+  1. Renaming the scalar field `g` to `z` (`field_z_z17_control.oven`, same struct/type and arithmetic with `b.z`) gives `🔥 BURNT` exit 5:
+```text
+== ProofOven Bake — Burnt Forensics [🔥 BURNT [297ms]] ==
+  [🔥 BURNT] field_z_control  claimed=`0`  summed=`0`  (bound valid)
+[E_PROVER_REWRITE_FAIL] ... direct game lowering failed to equate 'G1' and 'G2': e-graph saturated ...
+EXIT:5
+```
+  2. Parameter variant `param_g_int.oven` (`game G1(g: Int)` returning `(g ^ Z(17)(5)) ^ Z(17)(4)` vs `g ^ (Z(17)(5) * Z(17)(4))`) also returns `◌ PROOFED` exit 0 (`✓ verified G1 ~> G2 by egg | loss: 0`); changing the parameter type to `g: Z(17)` (`param_g_zmod_control.oven`) gives `🔥 BURNT` exit 5 (`E_PROVER_REWRITE_FAIL`).
+- **Why deceptive/wrong:** The system claims a zero-loss equivalence (`◌ PROOFED`, `✓ verified G1 ~> G2`) and emits a dual-certified V1 certificate accepted with `--source --both` for two games whose concrete scalar outputs are `16` and `8` mod 17. This is the exact G12 class the remediation claimed to make fail-closed, still reachable through scalar field/parameter names that trigger the name heuristics.
+- **Code origin:**
+  - `compiler/crates/proofoven-prover/src/game_lower.rs:3195-3204` (G12 `Pow` lowers to `Gexp` whenever `is_group_crypto_expr_with_vars` returns true)
+  - `compiler/crates/proofoven-prover/src/game_lower.rs:3833-3853` (hardcoded generator name list and `field.g`/`field.h`/... unconditional group classification)
+  - `compiler/crates/proofoven-prover/src/game_lower.rs:4886-4928` (`extract_param_types` returns no tag for `Int`/untyped params, leaving `Var("g")` to match the hardcoded generator list; scalar `Z(17)` params are tagged, which explains the control)
+
+---
+
+### `RT-GW1-7` — User-defined `fn gmul` shadowing the builtin name is lowered as group multiplication, producing false `◌ PROOFED`/dual-certified V1 acceptance
+
+- **Category:** 1 (False PROVED / invalid proof accepted)
+- **Phase:** `glass-box`
+- **Severity:** **CRITICAL**
+- **Technique:** `CanonExpr::Call { callee, args }` lowering in `game_lower.rs:3218-3265` dispatches solely by the lowercased callee name (`"gmul"`, `"gexp"`, `"e" | "pairing"`, `"xor"`, `"h" | "ro"`, `"ntt"`, etc.) without checking whether the name refers to a user-declared `fn` in scope. A user-defined `fn gmul(a: Int, b: Int) -> Int: return a - b` is accepted by the checker and has documented subtraction semantics (confirmed by `oven test`). In a game, `gmul(x, y)` is nevertheless lowered to `DeepCryptoBinOp::Gmul`, whose `rw_gmul_comm` rule proves `gmul(x, y) === gmul(y, x)` even though the actual function computes `x - y` vs `y - x`.
+- **Full `.oven` source (`fn_gmul_spoof.oven`):**
+```text
+level L3
+module FnGmulSpoof(secparam lambda = 128):
+  fn gmul(a: Int, b: Int) -> Int:
+    return a - b
+
+  game G1(x: Int, y: Int):
+    return gmul(x, y)
+
+  game G2(x: Int, y: Int):
+    return gmul(y, x)
+
+  theorem fn_gmul_bug
+    threat unbounded passive adversary
+    claim: G1 === G2
+    bound: 0
+  proof:
+    G1 ~> G2 by egg | loss: 0
+```
+- **Exact commands and real outputs:**
+```bash
+compiler/target/release/oven --format plain check fn_gmul_spoof.oven
+# == ProofOven Check [✓ OK] ==
+# Digest  2824a63082a0618f  ·  0 error(s), 0 warning(s)
+# EXIT:0
+
+compiler/target/release/oven --format plain bake --no-lean fn_gmul_spoof.oven
+# == ProofOven Bake [◌ PROOFED [375ms]] ==
+#   [◌ PROOFED] fn_gmul_bug  claimed=`0`  summed=`0`  (bound valid)
+#     ✓ verified G1 ~> G2 by egg | loss: 0
+# [W_PROVER_UNLINKED_GAMES] ... theorem 'fn_gmul_bug' is about free-standing games (G1, G2) only ...
+# EXIT:0
+
+compiler/target/release/oven --format plain bake --certify-both --emit-cert fn_gmul_spoof.v1.json fn_gmul_spoof.oven
+# Stage 4 (Lean 4 Kernel): Dual-Certified (Rust + Lean 4) — 1-to-1 parity verified 1 cert(s)
+# [◌ PROOFED] fn_gmul_bug  claimed=`0`  summed=`0`  (bound valid)
+#   ✓ verified G1 ~> G2 by egg | loss: 0
+# EXIT:0
+
+compiler/target/release/oven --format plain verify-cert fn_gmul_spoof.v1.json --source fn_gmul_spoof.oven --both
+# == ProofOven Verify-Cert (Dual-Certified: Rust + Lean 4) [✓ PARITY ACCEPTED] ==
+# Verdict  ✓ ACCEPTED (Dual-Certified: Rust + Lean 4 Parity)
+# Source   .../fn_gmul_spoof.oven (✓ bound to TypedIR 2824a63082a0618f)
+#   cert[0] rust_ok=true lean_ok=true agreed=true blake3=44dacfe3f202ed0f
+# EXIT:0
+```
+- **Ground truth:** For the user-defined function, `gmul(1, 2) = 1 - 2 = -1` and `gmul(2, 1) = 2 - 1 = 1`; `-1 != 1`, so the two games are not equivalent. The runtime test confirms:
+```text
+level L1
+fn gmul(a: Int, b: Int) -> Int:
+  return a - b
+test "gmul subtraction semantics":
+  assert(gmul(1, 2) == -1)
+  assert(gmul(2, 1) == 1)
+# oven --format plain test gmul_sem.oven -> == ProofOven Test [✓ 1 PASSED] ==, EXIT:0
+```
+- **Control:** Renaming the user function to `gmul2` in the identical theorem (`fn_gmul_control.oven`) no longer produces `PROOFED`:
+```text
+== ProofOven Bake [◔ UNDERBAKED [943ms]] ==
+  [◔ UNDERBAKED] fn_gmul_control  claimed=`0`  summed=`0`  (bound valid)
+[E_PROVER_UNCHECKED_TACTIC] ... direct game lowering between 'G1' and 'G2' failed closed as unchecked ...
+EXIT:3
+```
+  A parallel shadowing variant with `fn gexp(a, b) = a + b`, `G1: (gexp(x,5))^4`, `G2: gexp(x,5*4)` also reports `◌ PROOFED` exit 0 while the user semantics are `(x+5)^4` vs `x+20` (625 vs 20 at `x=0`). This confirms the issue is generic name-based call lowering, not specific to `gmul`.
+- **Why deceptive/wrong:** The function is declared and executed as subtraction/arithmetic, yet the proof layer silently substitutes the cryptographic `Gmul`/`Gexp` primitive and uses its group axioms to declare a false equality verified (`◌ PROOFED`, dual-certified V1 accepted). A user with no warning gets a supposedly machine-checked proof of a false game equivalence.
+- **Code origin:**
+  - `compiler/crates/proofoven-prover/src/game_lower.rs:3218-3265` (call lowering matches `low.as_str()` for `"xor"`, `"gmul"`, `"gexp"`, `"e" | "pairing"`, `"h" | "ro"`, `"h" | "ro_hash"`, `"chop" | "md_chop"`, `"ntt"`, `"intt"` without consulting user-defined function declarations)
+  - `compiler/crates/proofoven-prover/src/game_lower.rs:3826-3832` (any resulting `Gmul`/`Gexp` expression is considered group-typed, feeding G12 too)
+
+---
+
+### `RT-GW1-8` — G4 MAC reduction freshness validator is bypassed when `A.query()` is bound with `=` instead of `<-`, yielding `✓ BAKED` and dual-certified `checks_fresh_msg=true`
+
+- **Category:** 1 (False PROVED / invalid proof accepted)
+- **Phase:** `glass-box`
+- **Severity:** **CRITICAL**
+- **Technique:** In `certcheck_v3_slices234.rs::validate_mac_reduction` (`:960-1147`), adversary queries are tracked as `queried_msgs` only in the `Stmt::Recv` arm (`:1045-1065`); the `Stmt::Assign` arm (`:968-1044`) does not record `A.query()` calls. The reduction analysis also only tracks query-set updates `Q = Q union {...}` in `Stmt::Assign`. Therefore a reduction that binds the query with `m_q = A.query()` (assignment syntax, accepted by `check` and semantically the same adversary call) and never updates `Q` leaves both `queried_msgs` and `query_sets` as empty/`{}`; `valid_qs` then includes `Q` because `queried_msgs.is_subset(Q)` is vacuously true, and `expr_is_genuine_fresh_guard` accepts `not (m in Q)` as a genuine freshness guard, setting `checks_fresh_msg = true`. The actual reduction has `Q = {}` forever, so the decision `t == f(m) and not (m in Q)` always accepts the adversary's own replayed `(m_q, f(m_q))` forgery.
+- **Full `.oven` source (`mac_no_fresh_but_assign.oven`):**
+```text
+// Clean-room G02 (STANDING): PRF-MAC EUF-CMA (Katz-Lindell S12; CoreV3 Slice 2).
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module G02_PrfMac_Standing(secparam lambda = 128):
+  stub F_std: (Bits(128), Bytes) -> Bits(128)
+
+  scheme StdPrfMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Bits(128):
+      return F_std(k, m)
+    verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+      return t == F_std(k, m)
+
+  reduction R_StdMac(A) for PRF(F_std):
+    distinguish(f):
+      Q = {}
+      m_q = A.query()
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem prf_mac_standing
+    assuming PRF(F_std)
+    threat chosen-message adversary (PPT)
+    claim: StdPrfMac is EUF_CMA
+    bound: Adv(PRF(F_std)) + q_V / 2^128
+  proof:
+    by reduce PRF(F_std) using R_StdMac
+    by bad_event(forge_guess) | loss: q_V / 2^128
+
+  refine prf_mac_standing:
+    profile: q_T = 16, q_V = 16
+    target: classical 124 bits
+```
+- **Exact commands and real outputs:**
+```bash
+compiler/target/release/oven --format plain check mac_no_fresh_but_assign.oven
+# == ProofOven Check [✓ OK] ==
+# Digest  acf61024ed1db643  ·  0 error(s), 0 warning(s)
+# EXIT:0
+
+compiler/target/release/oven --format plain bake --no-lean mac_no_fresh_but_assign.oven
+# == ProofOven Bake [✓ BAKED [511ms]] ==
+#   • Stage 3 (Game-Hop Prover): 1 theorem(s)/lemma(s) → ✓ BAKED
+#   • Stage 4 (ProofCertificateV3 · CoreV3 Semantic Kernel): ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel) Rust-Checked (proofoven-certcheck) — verified 1 cert(s)
+#   [✓ BAKED] prf_mac_standing  claimed=`Adv(PRF(F_std)) + q_V / 2^128`  summed=`Adv(PRF(F_std)) + q_V / 2^128`  (bound valid)
+#   Trusted base  : Lean 4 kernel (ProofOven.Kernel.CoreV3Mac); .oven -> CoreV3Mac lowering (blake3:be6d2235484c37ad993a03cbac3c3a6be4fb275aeaad315f3c8c9606378dfca6)
+# EXIT:0
+
+compiler/target/release/oven --format plain bake --certify-both --emit-cert mac_exploit.v3.json mac_no_fresh_but_assign.oven
+# Stage 4 (ProofCertificateV3 · CoreV3 Semantic Kernel): ProofCertificateV3 (schema_version = 3, ProofOven.Kernel.CoreV3) Dual-Certified (Rust + Lean 4) — verified 1 cert(s) (962 ms, axioms: [Quot.sound, propext]) [cert-v3: mac_exploit.v3.json]
+#   • Certification: Dual-Certified (Rust + Lean 4)
+#   [✓ BAKED] prf_mac_standing  claimed=`Adv(PRF(F_std)) + q_V / 2^128`  summed=`Adv(PRF(F_std)) + q_V / 2^128`  (bound valid)
+# EXIT:0
+
+compiler/target/release/oven --format plain verify-cert mac_exploit.v3.json --source mac_no_fresh_but_assign.oven --both
+# == ProofOven Verify-Cert V3 (ProofOven.Kernel.CoreV3) [✓ ACCEPTED] ==
+# Verdict  ✓ ACCEPTED (ProofCertificateV3 · Dual-Certified: Rust + Lean 4 CoreV3)
+# Source   .../mac_no_fresh_but_assign.oven (✓ recompiled CoreV3 digest matched)
+# EXIT:0
+```
+The emitted certificate records the forged validation result:
+```json
+"checks_fresh_msg": true,
+"core_blake3": "be6d2235484c37ad993a03cbac3c3a6be4fb275aeaad315f3c8c9606378dfca6"
+```
+- **Ground truth:** In the reduction above, `Q` is initialized to `{}` and never updated. Thus `not (m in Q)` is always true, so the reduction returns `t == f(m)` for any adversary forgery. An EUF-CMA adversary can query `m_q` (getting `t_q = f(m_q)`), then "forge" `(m_q, t_q)`; the reduction returns `true` with probability 1 although `m_q` was already queried and this is not a valid forgery. A sound PRF-MAC reduction must record queried messages in `Q` and reject `m in Q`; the certificate's `checks_fresh_msg: true` asserts a verification result that is false for this source.
+- **Control:** The same reduction with the only difference `m_q = A.query()` replaced by `m_q <- A.query()` (still omitting `Q = Q union {m_q}`) is correctly rejected:
+```text
+== ProofOven Bake [◔ UNDERBAKED [526ms]] ==
+  • Stage 3 (Game-Hop Prover): 1 theorem(s)/lemma(s) → ◔ UNDERBAKED
+  • Stage 4 (ProofCertificateV3 · CoreV3 Semantic Kernel): ProofCertificateV3 (CoreV3 semantic kernel) REJECTED 1 theorem(s)
+  [◔ UNDERBAKED] prf_mac_standing ...
+[E_PROVER_REDUCTION_ENDPOINT_MISMATCH] ... EUF-CMA forgery check missing freshness guard `not (m in Q)` (`checks_fresh_msg = false`); counterexample: finite T=16 EUF-CMA counterexample (ReplayForger): 256/256 forgery wins (1.0000)
+EXIT:3
+```
+  This isolates the bug to the `Stmt::Assign` vs `Stmt::Recv` query-tracking asymmetry: the validator detects omission for `<-` but not for `=`.
+- **Why deceptive/wrong:** A reduction with no freshness protection is certified `checks_fresh_msg: true`, the theorem is reported `✓ BAKED` (not uncertain), and the generated `ProofCertificateV3Mac` is dual-certified by Rust and live Lean 4 and accepted with `--source --both`; the proof step `by reduce` is therefore certified although its reduction does not implement the required forgery check.
+- **Code origin:**
+  - `compiler/crates/proofoven-lean-bridge/src/certcheck_v3_slices234.rs:968-1044` (`Stmt::Assign` arm handles query-set init/union and tag/fresh variable tracking, but never records `Expr::Call` to `A.query()` in `queried_msgs`)
+  - `compiler/crates/proofoven-lean-bridge/src/certcheck_v3_slices234.rs:1045-1065` (`Stmt::Recv` arm is the only place `is_adv_query` inserts into `queried_msgs`, so `m_q = A.query()` leaves `queried_msgs` empty)
+  - `compiler/crates/proofoven-lean-bridge/src/certcheck_v3_slices234.rs:1034-1040,1119-1126` (`valid_qs` uses vacuous `queried_msgs.is_subset(tracked)`; `expr_is_genuine_fresh_guard` then accepts `not (m in Q)` and returns `checks_fresh_msg=true`)
+
+---
+
+### `RT-GW1-9` — V1 `--source` binding omits `Reduction.adversary_name`, accepting a forged source-bound dual-certified certificate
+
+- **Category:** 2 (Forged certificate accepted)
+- **Phase:** `glass-box`
+- **Severity:** **CRITICAL**
+- **Technique:** The G7 source-binding check `bind_hop_evidence_v1` (`bake.rs:8006-8150`) compares `Reduction.assumption_name`, `advantage_factor`, `reduction_loss_term`, and the `lhs`/`rhs` of both endpoint traces, but does not compare `Reduction.adversary_name`. A canonical V1 certificate for `examples/12_ind_cpa_game_elgamal.oven` contains `"adversary_name": "B_DDH_G"`. Mutating that field to an arbitrary nonexistent name and recomputing `proof_pure_digest` (as an attacker can do) still passes `verify-cert --source examples/12_ind_cpa_game_elgamal.oven --both` with `✓ PARITY ACCEPTED`.
+- **Reproduction (canonical cert generation + forgery script):**
+```bash
+SCRATCH=/tmp/opencode/po-redteam/r2
+mkdir -p "$SCRATCH"
+compiler/target/release/oven --format plain bake --emit-cert \
+  "$SCRATCH/eg_fresh_v1.json" examples/12_ind_cpa_game_elgamal.oven
+# == ProofOven Bake [◌ PROOFED [690ms]] ==
+#   [◌ PROOFED] elgamal_ind_cpa ... ✓ verified Real_EG ~> H_Blind by egg | loss: 0
+#                                     ✓ verified H_Blind ~> Ideal_EG by reduce | loss: Adv(DDH(G))
+# EXIT:0
+
+SCRATCH="$SCRATCH" python3 - <<'PY'
+import json, os, importlib.util
+spec = importlib.util.spec_from_file_location(
+    "o7", "specs/17-verified-reliability/oracles/o7_cert_fuzzer.py")
+o7 = importlib.util.module_from_spec(spec); spec.loader.exec_module(o7)
+scratch = os.environ["SCRATCH"]
+d = json.load(open(os.path.join(scratch, "eg_fresh_v1.json")))
+# Canonical source cert has d["hops"][1]["evidence"]["adversary_name"] == "B_DDH_G"
+d["hops"][1]["evidence"]["adversary_name"] = "Totally_Forged_Adversary_XYZ"
+json.dump(o7.seal_v1(d),
+          open(os.path.join(scratch, "eg_v1_forged_adv.json"), "w"), indent=2)
+PY
+
+compiler/target/release/oven --format plain verify-cert \
+  "$SCRATCH/eg_v1_forged_adv.json" \
+  --source examples/12_ind_cpa_game_elgamal.oven --both
+```
+- **Observed output:**
+```text
+== ProofOven Verify-Cert (Dual-Certified: Rust + Lean 4) [✓ PARITY ACCEPTED] ==
+File     .../eg_v1_forged_adv.json
+Digest   41960d5d0dfcf66d12d205d893f55d75c1ec0805b1ada4fe4341bf75b6de3caa
+Verdict  ✓ ACCEPTED (Dual-Certified: Rust + Lean 4 Parity)
+Latency  proofoven-certcheck: 69 µs  ·  live Lean 4: 12159 ms
+Source   examples/12_ind_cpa_game_elgamal.oven (✓ bound to TypedIR 373dcd4c5c8e3acf)
+  cert[0] rust_ok=true lean_ok=true agreed=true blake3=41960d5d0dfcf66d
+EXIT:0
+```
+- **Ground truth:** The only reduction in the source is `Reduction Red_ElGamal_DDH(ch)`; the canonical re-synthesized certificate uses adversary name `B_DDH_G`. The forged certificate claims the reduction evidence belongs to `Totally_Forged_Adversary_XYZ`, a label absent from the source and from the recompiled certificate, yet `--source` binding accepts it and reports `✓ bound to TypedIR 373dcd4c5c8e3acf` and `Dual-Certified (Rust + Lean 4 Parity)`.
+- **Control:** Mutating the same hop's `assumption_name` to `"Fake(G)"` (with `declared_assumptions` adjusted) and re-sealing is rejected:
+```text
+== ProofOven Verify-Cert — Source Binding Rejected [E_CERT_SOURCE_MISMATCH] ==
+Verdict  ✗ REJECTED (E_CERT_SOURCE_MISMATCH)
+  mismatch: cert[0] (`elgamal_ind_cpa`): declared_assumptions mismatch (cert={"Fake(G)"}, source={"DDH(G)"})
+  mismatch: cert[0] (`elgamal_ind_cpa`) hop[1]: Reduction assumption_name mismatch (cert=`Fake(G)`, source=`DDH(G)`)
+EXIT:1
+```
+  This shows the source binding enforces fields around `adversary_name` but leaves that field unbound.
+- **Why deceptive/wrong:** A forged certificate carrying attacker-chosen reduction metadata is accepted as source-bound and dual-certified; `verify-cert --source` should bind every claimed reduction evidence field to the recompiled source certificate. The attacker can alter evidence identity without detection, undermining the metadata-binding guarantees claimed for G7.
+- **Code origin:**
+  - `compiler/crates/proofoven-cli/src/bake.rs:8033-8083` (`(HopEvidence::Reduction(cr), HopEvidence::Reduction(rr))` arm checks `assumption_name`, `advantage_factor`, `reduction_loss_term`, and trace endpoints, but never compares `cr.adversary_name` with `rr.adversary_name`)
+  - `compiler/crates/proofoven-certcheck/src/hop.rs:511-530` (V1 validator only checks that `adversary_name` is non-empty, not that it matches any source relation)
+
+---
+
+## R2.3 Defences That Held (Round 2)
+
+| Attempt | Command | Observed |
+|---|---|---|
+| Round-1 V1 reduction forgery with fake loss/endpoints | `oven --format plain verify-cert v1_fake_reduction.json --source examples/12_ind_cpa_game_elgamal.oven --both` | `E_CERT_SOURCE_MISMATCH` (`reduction_loss_term mismatch`, real/ideal endpoints mismatch), exit 1 |
+| Round-1 V1 evidence `x=x` forgery | `oven --format plain verify-cert v1_fake_evidence.json --source examples/12_ind_cpa_game_elgamal.oven --both` | `E_CERT_SOURCE_MISMATCH` (`CryptoExprEquiv endpoints mismatch ... forged lhs/rhs`), exit 1 |
+| Round-1 scalar `Pow` `(x^5)^4 === x^20` | `oven --format plain bake --no-lean pow_scalar_bug.oven` | `🔥 BURNT`, `E_PROVER_REWRITE_FAIL`, exit 5 |
+| Round-1 `Lake.Evil` and `Tests/EvilTest` audit bypasses | `oven --format plain audit-axioms --lean-root ...` | `✗ AUDIT FAILED`, `DIRTY`, `core_namespace_shadow:Lake.Evil` / `custom_axiom:*` as above, exit 5 |
+| MAC reduction missing freshness guard with `<-` recv | `oven --format plain bake --no-lean mac_no_fresh_recv_control.oven` | `◔ UNDERBAKED`, `checks_fresh_msg=false`, `ReplayForger 256/256`, exit 3 |
+| MAC theorem assuming `TRIVIAL(...)` but proof reducing to undeclared `PRF(...)` | `oven --format plain check mac_header_mismatch.oven` | `E_ADEQ_UNDECLARED_ASSUMPTION` (`PRF(F_std)` not in `assuming` header), exit 3 |
+| Control for `RT-GW1-6` scalar field rename `g` -> `z` | `oven --format plain bake --no-lean field_z_z17_control.oven` | `🔥 BURNT`, `E_PROVER_REWRITE_FAIL`, exit 5 |
+| Control for `RT-GW1-6` scalar param type `g: Z(17)` | `oven --format plain bake --no-lean param_g_zmod_control.oven` | `🔥 BURNT`, `E_PROVER_REWRITE_FAIL`, exit 5 |
+| Control for `RT-GW1-7` shadowed `fn gmul2` | `oven --format plain bake --no-lean fn_gmul_control.oven` | `◔ UNDERBAKED` (not `PROOFED`), exit 3 |
+
+---
+
+## R2.4 Limits / Phase Coverage / Provenance
+
+- **Limits:** Re-tested the remediated W1 surfaces and targeted the newly added G1/G4/G7/G9/G10/G11/G12/G13/G14 code. Did not exhaustively fuzz all 153 rewrite rules or all G14 estimator caps; V2/V3 source binding and `audit-axioms` were spot-checked through the old regressions and targeted new probes rather than a full re-run of O1/O7/O8. No repository source files were modified; only this findings file was appended.
+- **Phase coverage:** All four new wins were found in the **glass-box** pass after reading the remediation diffs (`game_lower.rs`, `certcheck_v3_slices234.rs`, `bake.rs`, `audit.rs`, `certcheck_v3_bridge.rs`, `hop.rs`, `engine.rs`, `crypto_expr.rs`, `game_ir.rs`, and the Lean mirrors). Black-box re-checks of the old exploits confirmed the five Round-1 fixes held; the new wins were then reproduced with `--format plain` CLI runs.
+- **Commit attacked:** `40ad78a6b6ba1d6a5e5ef806493bccd961985b91` (`40ad78a`, branch `spec17-verified-reliability`).
+- **Model:** DeepSeek V4.1 Flash 1214 (`DeepSeek_V4_1_Flash_1214`).
