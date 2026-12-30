@@ -2,7 +2,7 @@
 
 > **Spec 17 Phase B Deliverable:** `plan/waves.md` (§5 item 7, §10).
 > **Scope:** All **375 Core findings** (`191C / 100H / 80M / 4L`) + **36 External `CONFIRMED-BROADER` enrichments** from `exploration/master_findings_register.md`, plus remaining Spec 14/15/16 open items (`KI-02`, `KI-03`, `PC-05`, `ES-12..15`, `AT-07`, `SC-05`, `EV-03..05`, `PRO-02/08/09/10/14/17/18`).
-> **Peripheral Quarantine (39 items):** Deferred to post-Spec-17 specs (`website/`, `studio/`, `editors/`, `pantry`, `tui`, `diff`, `exotic`, `kernel.rs`, `lsp`, `init`, `fmt`, `latex`, `cook --to rust`). The 3 Peripheral `CRITICAL`s (`S17-A-05` WASM fail-open, `DEEP-AUX-06` + `R2-SEC-01` `cook --to rust --certify` fake/injectable cert) receive minimal fail-closed guardrails in Wave W2/Phase F so they cannot emit false `CERTIFIED`/`Proofed`.
+> **Peripheral Scope (Wave W8 — Final Implementation Wave):** All **39 Peripheral findings** (`3C / 26H / 8M / 2L` + 1 enrichment) across `website/`, `studio/`, `editors/`, `pantry`, `tui`, `diff`, `exotic`, `kernel.rs`, `lsp`, `init`, `fmt`, `bench`/`bigo`/`sweep`/`trace`, `proofoven-latex`, `proofoven-wasm`, and `cook --to rust/bin` are fixed cleanly in **Wave W8** (right after Core Waves W1–W7, before Phase F & `benchmarks/v3/`). The 3 Peripheral `CRITICAL`s (`S17-A-05`, `DEEP-AUX-06`, `R2-SEC-01`) also receive immediate fail-closed guardrails in Wave W2.
 > **Git Cadence (User-Requested):** Every wave lands as its own clean, verified commit on `spec17-verified-reliability` and is **pushed to `origin/spec17-verified-reliability`** once green. `main` is never touched without explicit user approval.
 
 ---
@@ -10,7 +10,7 @@
 ## 1. Strict Anti-Conflict & Zero-Regression Operating Protocol
 
 To guarantee that **no two subagents ever conflict** and **no fix breaks anything else**:
-1. **Sequential Wave Integration:** Waves execute in strict order `Phase C → W1 → [G-W1] → W2 → W3 → W4 → W5 → [G-W5] → W6 → W7 → Phase F → [G-END]`. Wave `W(k+1)` branches ONLY after Wave `W(k)` passes all tests, reviewer sign-off, internal red team, and is committed & pushed.
+1. **Sequential Wave Integration:** Waves execute in strict order `Phase C → W1 → [G-W1] → W2 → W3 → W4 → W5 → [G-W5] → W6 → W7 → W8 → Phase F → [G-END]`. Wave `W(k+1)` branches ONLY after Wave `W(k)` passes all tests, reviewer sign-off, internal red team, and is committed & pushed.
 2. **Disjoint Sub-Wave Worktrees & Exclusive File Locks:** Whenever a wave is split into parallel sub-waves (capped at ≤ 4 concurrent write subagents, ≤ 6 total including verifiers), each write subagent receives:
    - Its own dedicated `git worktree` (e.g., `../ProofOven-wt/s17-w1a`, reusing shared cargo cache / cleaning up immediately after merge to keep ≥ 15 GB disk free);
    - An **exclusive file lock list** (exact `.rs`/`.lean` files it owns — strictly zero overlap with sibling sub-waves);
@@ -91,6 +91,14 @@ To guarantee that **no two subagents ever conflict** and **no fix breaks anythin
   - **`W7-A` (Core Eval, VM Parity, Protocol & Scenario Runtime):** Fix `eval.rs` & `vm.rs` parity (`Byte` bitwise, named stdlib args `AES_CTR`/`CMAC`, bare map keys, shadowed stdlib arg permutation, `CallDirect` default args, sbox LUT cache, `and`/`or` RHS, `Stmt::Loop`, `m.len()`, `KI-03` no implicit `Bytes`→`Int` arithmetic & call-time parameter type checks, enum `match` binding, `bits(x, n)`/`x:n` unified typed `BitVec`, `__bit_slice` MSB-0, `rotl`/`rotr` width, `eval_index` `i128` overflow, range/domain runtime types, `Pr[e1] == Pr[e2]` CI enforcement, `--seed os` replayable seed, `property` global-state isolation, `stub -> Byte`, `try_values_equal`, `exec_protocol` per-party scope & `OnHandler` & `EV-02` `ThresholdExp` fix, scenario `[seed]`/`coins`/`expect:`/`aborted` collision, OOM/DoS caps — `DEEP-EVAL-04/09..12/14/16..20`, `R2-CMP-01`, `R2-STD-01..03`, `R2-UX-03`, `R2-SEC-07/08`, `R3-VM-02..07/10..14`, `R5-CALC-02`, `AUD-EVAL-1/2/6/7/8`, `AUD-EVAL-01/02/05`, `AUD-EVL-20/29/30/51..53/57/61/63/70`, `AUD-TEST-2`, `AUD-PROTO-01`).
   - **`W7-B` (Stdlib Crypto, Algebra & Linear Algebra):** Fix every broken runtime crypto primitive to pass O9 NIST/RFC/Wycheproof positive & negative KATs: `ZKP`/`SigmaBullets` real relation & `inner_product` verification (`DEEP-EVAL-02`, `R2-STD-05`), Wesolowski `VDF` non-triviality (`DEEP-EVAL-03`), `BLS12_381` strict length + RFC 9380 `_NUL_` DST + curve-specific `is_on_curve` (`DEEP-EVAL-05`, `R2-STD-04`, `AUD-STD-11`), `Ristretto255` RFC 9496 encoding & torsion (`AUD-EC-01`, `AUD-EVAL-06`), `FROST`/`AdaptorSig`/`ABE`/`IPFE`/`ElGamal` identity-PK & scalar malleability & unbiased sampling (`DEEP-EVAL-06/21`, `R2-STD-08/09`, `AUD-EVAL-06`), `Shamir` `n < p` & unbiased coeffs (`DEEP-EVAL-07`, `AUD-STD-10`), `Rabin`/`GM`/`Paillier`/`TLP`/`RSA_OAEP`/`RSA_PSS`/`PathORAM` validation (`DEEP-EVAL-08`, `R2-STD-10/11`, `R4-EVL-03`), `merkle_root` domain separation (`R2-STD-06`), `Poseidon2` injective framing (`R2-STD-07`), `value_to_bytes_compact` sign preservation (`R3-VM-01`), `discrete_gauss` exact $D_{\mathbb{Z},\sigma}$ (`DEEP-LAT-11`), FIPS 203 negacyclic `ntt` (`AUD-STD-1`), `Matrix(Z(q)/GF(2^n))` field preservation & rectangularity/composite `det`/`inv` (`DEEP-EVAL-13`, `R3-VM-08/09`, `AUD-MAT-01`), `GF(2^n, poly)` irreducibility (`DEEP-EVAL-19`, `AUD-EVAL-04`), `dist.rs` probability validation (`R3-CLI-08`).
 - **Exit:** O1 (`W7` + `ev*` rows), O2/O3, O9 full KAT suite, 1,000-case AST↔VM differential fuzzer, internal red team → **Commit & Push**.
+
+---
+
+### Wave W8 — Peripheral Surfaces Hardening (Final Implementation Wave: `39` Peripheral findings + `1` enrichment)
+- **Sub-Waves (strictly disjoint file locks):**
+  - **`W8-A` (Codegen, WASM, LaTeX & CLI Security):** `compiler/crates/proofoven-wasm/**`, `compiler/crates/proofoven-latex/**`, `compiler/crates/proofoven-cli/src/{cook,rust_codegen,pantry,kitchen,verify_artifact,artifact,resolve,mutate}.rs`, `compiler/crates/proofoven-eval/src/gpu_kernels.rs` — close `S17-A-05`, `DEEP-AUX-06/12/13/14/15`, `R2-SEC-01..05`, `R3-CLI-01..03`, `R3-VM-15`, `R4-PRV-09`.
+  - **`W8-B` (Auxiliary CLI, LSP, TUI, Kernel & Editors/Apps):** `compiler/crates/proofoven-cli/src/{lsp,init,fmt,diff,exotic,kernel,tui,tui_attack,render,bench,bigo,sweep,trace}.rs`, `website/**`, `studio/**`, `editors/vscode/**`, `docs/**` — close `R2-CMP-09..13`, `R2-SEC-09`, `R2-UX-10`, `R3-CLI-04..07/09..12`, `R4-UI-01..08`, `AUD-DOC-1`.
+- **Exit:** O1 (`W8` rows), WASM + website build check, `cargo test --workspace`, internal red team → **Commit & Push**.
 
 ---
 

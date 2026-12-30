@@ -11,8 +11,8 @@
 |---|---|---:|---|---|---|
 | **Phase A** | Baseline, 10 reference tools, 67 literature entries, 5-round exploration (28 reports) + calibration | 311 internal | **DONE** | `65f8ea3` | **Gate `G-A`** |
 | **Gate `G-A` Triage** | 4 external auditor models (`191/191` verified, `0` non-repro), cross-dedupe into Master Register | +103 new (+37 broader) = **414** | **DONE** | `216bb20`, `d807abd` | Closed with user approval |
-| **Phase B** | `plan/{semantics,tcb,verdicts,engines,oracles,corpus,waves,toolchain,risks,tracker,benchmarks_v3}.md` | — | **IN REVIEW** | *(this commit)* | **STOP: User Plan Approval** |
-| **Phase C** | Build O1–O12 oracles (`oracles/`) + 215-case labelled corpus (`corpus/`) + baseline failing-first run | 375 Core + 36 Broader encoded | `PENDING` | — | — |
+| **Phase B** | `plan/{semantics,tcb,verdicts,engines,oracles,corpus,waves,toolchain,risks,tracker,benchmarks_v3}.md` | — | **APPROVED** | `2d90dd9` + W8 | Approved by user |
+| **Phase C** | Build O1–O12 oracles (`oracles/`) + labelled corpus (`corpus/`) + baseline failing-first run | 414 Master + 37 Broader | **IN PROGRESS** | — | — |
 | **Wave W1** | Trust Base: Lean 4 kernel/metatheory, V3/V1/V2 certcheck, rewrites, `game_lower`, `bound_algebra`, `KI-02` | `100` (`82C/8H/10M`) + `12` | `PENDING` | — | **STOP: External Gate `G-W1`** |
 | **Wave W2** | Verdict Lattice, `bake`, scheme negative probes, JSON/SARIF `ok` invariant, Peripheral CRIT guardrails | `28` (`18C/6H/4M`) + `3` | `PENDING` | — | Internal red team |
 | **Wave W3** | Estimator (`min`→sum, no defaults, `ES-03/06/07/08/11`), `keyspace.rs`, catalog/provenance tables | `43` (`31C/6H/6M`) + `5` | `PENDING` | — | Internal red team |
@@ -20,8 +20,8 @@
 | **Wave W5** | `proofoven-engines` (Tamarin `1.12.0` + ProVerif `2.05` + O12), `infoflow.rs`, `symbolic_msr`/`trace_equiv` | `7` (`4C/2H/1M`) | `PENDING` | — | **STOP: External Gate `G-W5`** |
 | **Wave W6** | Front-end: `proofoven-syntax` + `proofoven-ir` (full types, scoping, `freshness`, `threat`, `primitives`) | `67` (`15C/23H/28M/1L`) + `4` | `PENDING` | — | Internal red team |
 | **Wave W7** | Runtime: `proofoven-eval` (AST↔VM parity, `KI-03`, `BitVec`, stdlib crypto O9 KATs, protocols/scenarios) | `70` (`18C/33H/18M/1L`) + `7` | `PENDING` | — | Internal red team |
-| **Phase F** | Cleanup, full validation, corpus re-bake diff, docs parity, **`benchmarks/v3/`**, `reports/final.md` | All 375 Core closed | `PENDING` | — | **STOP: External Gate `G-END`** |
-| **Deferred (Post-S17)** | Peripheral surfaces (`website/`, `studio/`, `editors/`, `pantry`, `tui`, `diff`, `exotic`, `lsp`, `latex`, etc.) | `39` (`3C* / 26H / 8M / 2L`) | `DEFERRED` | — | *(3 CRIT guardrailed in W2/F)* |
+| **Wave W8** | Peripheral Surfaces (`wasm`, `latex`, `cook --to rust`, `pantry`, `lsp`, `tui`, `diff`, `exotic`, `kernel`, `website`, `studio`, `editors`) | `39` (`3C/26H/8M/2L`) + `1` | `PENDING` | — | Internal red team |
+| **Phase F** | Cleanup, full validation, corpus re-bake diff, docs parity, **`benchmarks/v3/`**, `reports/final.md` | All **414** findings closed | `PENDING` | — | **STOP: External Gate `G-END`** |
 
 ---
 
