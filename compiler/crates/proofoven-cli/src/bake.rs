@@ -2672,6 +2672,9 @@ const CPA_DISTINGUISHER_REFUTED_NOTIONS: &[&str] = &[
 
 const CCA_DISTINGUISHER_REFUTED_NOTIONS: &[&str] = &[
     "SPRP",
+    "PRP_CCA",
+    "PRP_CCA2",
+    "SYM_IND_CCA",
     "IND_CCA",
     "IND_CCA2",
     "KEM_IND_CCA",
@@ -7872,6 +7875,7 @@ fn validate_ac4_prime_expr(expr: &Expr, label: &str) -> Result<BigInt, String> {
 }
 
 fn resolve_ac4_top_prime(decls: &[&Spanned<TopDecl>]) -> Option<Result<BigInt, String>> {
+    let mut found: Option<(BigInt, String)> = None;
     for d in decls {
         if let TopDecl::Const { name, value, .. } = &d.node {
             let upper = name.to_ascii_uppercase();
@@ -7879,11 +7883,23 @@ fn resolve_ac4_top_prime(decls: &[&Spanned<TopDecl>]) -> Option<Result<BigInt, S
                 upper.as_str(),
                 "FIELD_PRIME" | "ZK_PRIME" | "PRIME_MODULUS" | "MODULUS_P"
             ) {
-                return Some(validate_ac4_prime_expr(&value.node, &format!("const `{name}`")));
+                let cand = match validate_ac4_prime_expr(&value.node, &format!("const `{name}`")) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
+                };
+                if let Some((prev, prev_name)) = &found {
+                    if *prev != cand {
+                        return Some(Err(format!(
+                            "conflicting top-level modulus declarations: const `{prev_name}` = {prev} vs const `{name}` = {cand}"
+                        )));
+                    }
+                } else {
+                    found = Some((cand, name.clone()));
+                }
             }
         }
     }
-    None
+    found.map(|(p, _)| Ok(p))
 }
 
 fn resolve_ac4_circuit_prime(
@@ -7894,15 +7910,32 @@ fn resolve_ac4_circuit_prime(
     top_prime: Option<&Result<BigInt, String>>,
     default_prime: &BigInt,
 ) -> Result<BigInt, String> {
+    let mut declared: Option<(BigInt, String)> = None;
+    let mut record = |cand_res: Result<BigInt, String>, label: String| -> Result<(), String> {
+        let cand = cand_res?;
+        if let Some((prev, prev_label)) = &declared {
+            if *prev != cand {
+                return Err(format!(
+                    "conflicting field modulus declarations: {prev_label} = {prev} vs {label} = {cand}"
+                ));
+            }
+        } else {
+            declared = Some((cand, label));
+        }
+        Ok(())
+    };
+
     for attr in attrs {
         if matches!(
             attr.name.to_ascii_lowercase().as_str(),
             "prime" | "field" | "modulus" | "fp"
         ) {
+            let label = format!("@{}", attr.name);
             if let Some(arg) = attr.args.first() {
-                return validate_ac4_prime_expr(&arg.value.node, &format!("@{}", attr.name));
+                record(validate_ac4_prime_expr(&arg.value.node, &label), label)?;
+            } else {
+                return Err(format!("{label} attribute is missing modulus argument"));
             }
-            return Err(format!("@{} attribute is missing modulus argument", attr.name));
         }
     }
     for (k, v) in state {
@@ -7910,7 +7943,8 @@ fn resolve_ac4_circuit_prime(
             k.to_ascii_lowercase().as_str(),
             "p" | "prime" | "modulus" | "field_prime"
         ) {
-            return validate_ac4_prime_expr(&v.node, &format!("state.{k}"));
+            let label = format!("state.{k}");
+            record(validate_ac4_prime_expr(&v.node, &label), label)?;
         }
     }
     for param in public_params.iter().chain(private_params.iter()) {
@@ -7924,11 +7958,20 @@ fn resolve_ac4_circuit_prime(
             if is_field {
                 for a in args {
                     if let Some(e) = unwrap_ac4_type_arg_expr(a) {
-                        return validate_ac4_prime_expr(&e.node, "Field(...)");
+                        record(
+                            validate_ac4_prime_expr(&e.node, "Field(...)"),
+                            format!("Field({})", param.name),
+                        )?;
                     }
                 }
             }
         }
+    }
+    if let Some(Err(err)) = top_prime {
+        return Err(err.clone());
+    }
+    if let Some((p, _)) = declared {
+        return Ok(p);
     }
     match top_prime {
         Some(res) => res.clone(),
@@ -8041,6 +8084,86 @@ fn extract_constraint_expr_polys(
     }
 }
 
+fn eval_const_bool_ac4(expr: &Expr, prime: &BigInt, ssa_env: &BTreeMap<String, String>) -> Option<bool> {
+    match expr {
+        Expr::Bool(b) => Some(*b),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } => Some(!eval_const_bool_ac4(&inner.node, prime, ssa_env)?),
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => match (
+            eval_const_bool_ac4(&lhs.node, prime, ssa_env),
+            eval_const_bool_ac4(&rhs.node, prime, ssa_env),
+        ) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
+        Expr::Binary {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+        } => match (
+            eval_const_bool_ac4(&lhs.node, prime, ssa_env),
+            eval_const_bool_ac4(&rhs.node, prime, ssa_env),
+        ) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        },
+        Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } => {
+            let lp = expr_to_fp_poly(&lhs.node, prime, ssa_env)?;
+            let rp = expr_to_fp_poly(&rhs.node, prime, ssa_env)?;
+            let diff = lp.sub(&rp);
+            if diff.is_zero() {
+                Some(true)
+            } else if diff.is_nonzero_constant() {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Expr::Binary {
+            op: BinOp::Ne,
+            lhs,
+            rhs,
+        } => {
+            let lp = expr_to_fp_poly(&lhs.node, prime, ssa_env)?;
+            let rp = expr_to_fp_poly(&rhs.node, prime, ssa_env)?;
+            let diff = lp.sub(&rp);
+            if diff.is_zero() {
+                Some(false)
+            } else if diff.is_nonzero_constant() {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        Expr::Binary { op, lhs, rhs }
+            if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) =>
+        {
+            let l = eval_const_bigint_ac4(&lhs.node)?;
+            let r = eval_const_bigint_ac4(&rhs.node)?;
+            Some(match op {
+                BinOp::Lt => l < r,
+                BinOp::Le => l <= r,
+                BinOp::Gt => l > r,
+                BinOp::Ge => l >= r,
+                _ => unreachable!(),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Extract polynomial constraints from a circuit body using SSA versioning for local
 /// reassignments so `t = x + 1; t = t + 1` and `acc = w1; acc = acc + w2` never collapse
 /// or produce false self-contradictions (`DEEP-SLV-12`, `AUD-CA-03`, `R5-EST-01`).
@@ -8086,6 +8209,39 @@ fn extract_circuit_polys(
                     non_poly_stmts += 1;
                 }
             }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => match eval_const_bool_ac4(&cond.node, prime, ssa_env) {
+                Some(true) => {
+                    non_poly_stmts += extract_circuit_polys(
+                        then_branch,
+                        prime,
+                        polys,
+                        ssa_env,
+                        ssa_counter,
+                        ssa_locals,
+                        reserved_names,
+                    );
+                }
+                Some(false) => {
+                    if let Some(eb) = else_branch {
+                        non_poly_stmts += extract_circuit_polys(
+                            eb,
+                            prime,
+                            polys,
+                            ssa_env,
+                            ssa_counter,
+                            ssa_locals,
+                            reserved_names,
+                        );
+                    }
+                }
+                None => {
+                    non_poly_stmts += 1;
+                }
+            },
             Stmt::Return(None) => {}
             Stmt::Return(Some(expr)) => match &expr.node {
                 Expr::Bool(true) => {}
@@ -8976,12 +9132,14 @@ pub fn cmd_attack(
     });
     // TOOL-02: Only plugin findings with severity `error` (or critical/burnt) cause exit 5;
     // `warning` / `info` findings are reported without failing with exit 5.
+    // Model-illformed `E_ZK_INVALID_MODULUS` maps to exit 1 (matching `cmd_bake`).
     let has_plugin_errors = plugin_report.as_ref().is_some_and(|pr| {
         pr.findings.iter().any(|f| {
-            matches!(
-                f.severity.trim().to_ascii_lowercase().as_str(),
-                "error" | "critical" | "burnt"
-            )
+            f.code != "E_ZK_INVALID_MODULUS"
+                && matches!(
+                    f.severity.trim().to_ascii_lowercase().as_str(),
+                    "error" | "critical" | "burnt"
+                )
         })
     });
     let has_plugin_warnings = plugin_report.as_ref().is_some_and(|pr| {
@@ -8998,7 +9156,10 @@ pub fn cmd_attack(
     let has_ac4_findings = ac4_reports
         .iter()
         .any(|r| r.status == "under_constrained" || r.status == "over_constrained_unsat");
-    let has_ac4_invalid_prime = ac4_reports.iter().any(|r| r.status == "invalid_prime");
+    let has_ac4_invalid_prime = ac4_reports.iter().any(|r| r.status == "invalid_prime")
+        || plugin_report.as_ref().is_some_and(|pr| {
+            pr.findings.iter().any(|f| f.code == "E_ZK_INVALID_MODULUS")
+        });
     let has_ac4_unknown = ac4_reports.iter().any(|r| r.status == "unknown");
     let bv_failed = bv_probe
         .as_ref()

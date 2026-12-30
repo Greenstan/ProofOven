@@ -653,3 +653,445 @@ mod smt_mock_tests {
         );
     }
 }
+
+// ============================================================================
+// 4. Wave W4 Red-Team Regression Tests (Bugs #3, #4, #5, #10, #15, #16, #21)
+// ============================================================================
+
+#[test]
+fn w4_rt_bug3_constant_and_dynamic_if_cannot_bypass_dof_checks() {
+    // Bug #3a: `if true: assert(true)` must constant-fold and NOT disable nonlinear/opaque DOF.
+    let const_if = r#"
+@circuit
+fn nonlin_dof_const_if(pub_x: Field, priv_a: Field, priv_b: Field, priv_c: Field):
+  assert(priv_a * priv_b * priv_c == pub_x)
+  if true:
+    assert(true)
+  return true
+"#;
+    let (ast, ir) = parse_and_lower(const_if);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "E_ZK_UNDERDETERMINED_SYSTEM"),
+        "constant `if true: assert(true)` must not suppress DOF check: {findings:?}"
+    );
+
+    // Bug #3b: trivial `if true:` must also keep Tier-1 linear rank-deficiency detection active.
+    let const_if_linear = r#"
+@circuit
+fn linear_dof_const_if(priv_x: Field, priv_y: Field):
+  assert(priv_x + priv_y == 1)
+  if true:
+    assert(true)
+"#;
+    let (ast, ir) = parse_and_lower(const_if_linear);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "E_ZK_UNDERDETERMINED_SYSTEM"),
+        "constant `if true:` must not disable linear DOF check: {findings:?}"
+    );
+
+    // Bug #3c: genuine dynamic `if` with vacuous branches must NOT suppress top-level DOF check.
+    let dyn_if = r#"
+@circuit
+fn nonlin_dof_dyn_if(pub_sel: Field, pub_x: Field, priv_a: Field, priv_b: Field, priv_c: Field):
+  assert(priv_a * priv_b * priv_c == pub_x)
+  if pub_sel == 0:
+    assert(true)
+  else:
+    assert(true)
+"#;
+    let (ast, ir) = parse_and_lower(dyn_if);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "E_ZK_UNDERDETERMINED_SYSTEM"),
+        "dynamic `if` with vacuous branches must not suppress DOF check: {findings:?}"
+    );
+
+    // Zero-FP control: exhaustive `if`/`else` genuinely constraining `priv_w` in both branches.
+    let valid_if = r#"
+@circuit
+fn valid_branch_constraint(pub_sel: Field, pub_out: Field, priv_w: Field):
+  if pub_sel == 0:
+    assert(pub_out == 5)
+    assert(priv_w == 5)
+  else:
+    assert(pub_out == 15)
+    assert(priv_w == 15)
+"#;
+    let (ast, ir) = parse_and_lower(valid_if);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings.iter().all(|f| f.severity != "error"),
+        "valid exhaustive branch constraint must have 0 errors: {findings:?}"
+    );
+}
+
+#[test]
+fn w4_rt_bug4_tautological_and_vacuous_if_conditions_do_not_constrain_witness() {
+    // Bug #4a: `if priv_secret == priv_secret: assert(true) else: assert(true)`.
+    let self_eq = r#"
+@circuit
+fn taut_cond_bypass(pub_x: Field, priv_a: Field, priv_secret: Field):
+  assert(priv_a == pub_x)
+  if priv_secret == priv_secret:
+    assert(true)
+  else:
+    assert(true)
+"#;
+    let (ast, ir) = parse_and_lower(self_eq);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "E_ZK_UNCONSTRAINED_WITNESS" && f.witness_var == "priv_secret"),
+        "if priv_secret == priv_secret must not silence E_ZK_UNCONSTRAINED_WITNESS: {findings:?}"
+    );
+
+    // Bug #4b: nonlinear polynomial tautology in condition.
+    let poly_taut = r#"
+@circuit
+fn poly_taut_cond(pub_x: Field, priv_a: Field, priv_secret: Field):
+  assert(priv_a == pub_x)
+  if priv_secret * (priv_secret + 1) == priv_secret * priv_secret + priv_secret:
+    assert(true)
+  else:
+    assert(true)
+"#;
+    let (ast, ir) = parse_and_lower(poly_taut);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "E_ZK_UNCONSTRAINED_WITNESS" && f.witness_var == "priv_secret"),
+        "polynomial tautology condition must not silence E_ZK_UNCONSTRAINED_WITNESS: {findings:?}"
+    );
+
+    // Bug #4c: non-tautological condition whose branches impose no differing constraints.
+    let dead_branches = r#"
+@circuit
+fn empty_branches_cond(pub_x: Field, priv_a: Field, priv_secret: Field):
+  assert(priv_a == pub_x)
+  if priv_secret == 0:
+    assert(true)
+  else:
+    assert(true)
+"#;
+    let (ast, ir) = parse_and_lower(dead_branches);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "E_ZK_UNCONSTRAINED_WITNESS" && f.witness_var == "priv_secret"),
+        "condition over vacuous branches must not silence E_ZK_UNCONSTRAINED_WITNESS: {findings:?}"
+    );
+}
+
+#[test]
+fn w4_rt_bug5_and_bug10_range_check_helper_branch_and_bound_soundness() {
+    // Bug #5a: nonlinear tautology in helper `fn range_check(x)`.
+    let nonlin_taut = r#"
+fn range_check(x: Field) -> Bool:
+  assert(x * (x + 1) == x * x + x)
+  return true
+
+zk_tx NonlinTautRange(out: Field)
+  private: (w: Field, u: Field)
+  require:
+    out == w + 1
+    range_check(w)
+    range_check(u)
+"#;
+    let (ast, ir) = parse_and_lower(nonlin_taut);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.witness_var == "w"),
+        "nonlinear tautology in range_check must not silence W_ZK_MISSING_RANGE_CHECK: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "E_ZK_UNCONSTRAINED_WITNESS" && f.witness_var == "u"),
+        "nonlinear tautology in range_check must not silence E_ZK_UNCONSTRAINED_WITNESS: {findings:?}"
+    );
+
+    // Bug #5b: vacuous lower bound `x >= 1` in helper `fn range_check(x)`.
+    let lower_only = r#"
+fn range_check(x: Field) -> Bool:
+  assert(x >= 1)
+  return true
+
+zk_tx LowerBoundOnlyRange(out: Field)
+  private: (w: Field)
+  require:
+    out == w + 1
+    range_check(w)
+"#;
+    let (ast, ir) = parse_and_lower(lower_only);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.witness_var == "w"),
+        "one-sided x >= 1 in range_check must not silence W_ZK_MISSING_RANGE_CHECK: {findings:?}"
+    );
+
+    // Bug #5c: partial 2-arg helper checking only arg 0 called as `range_check(0, w1)`.
+    let partial_helper = r#"
+fn range_check(a: Field, b: Field) -> Bool:
+  assert(a < 10)
+  return true
+
+zk_tx PartialHelperBypass(out: Field)
+  private: (w1: Field)
+  require:
+    out == w1 + 1
+    range_check(0, w1)
+"#;
+    let (ast, ir) = parse_and_lower(partial_helper);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.witness_var == "w1"),
+        "partial range_check(0, w1) must not silence W_ZK_MISSING_RANGE_CHECK on w1: {findings:?}"
+    );
+
+    // Bug #5d: quadratic multi-root must require `< p / 2` bound on that exact variable.
+    let loose_quad = r#"
+fn range_check(x: Field) -> Bool:
+  assert(x < 50000)
+  return true
+
+zk_tx LooseQuadRange(y: Field)
+  private: (w: Field)
+  state:
+    prime = 65537
+  require:
+    w * w == y
+    range_check(w)
+"#;
+    let (ast, ir) = parse_and_lower(loose_quad);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "E_ZK_QUADRATIC_MULTIROOT" && f.witness_var == "w"),
+        "upper bound 50000 >= p/2 must not silence E_ZK_QUADRATIC_MULTIROOT: {findings:?}"
+    );
+
+    // Zero-FP control: real `< p/2` helper bound on the exact checked variable.
+    let tight_quad = r#"
+fn range_check(x: Field) -> Bool:
+  assert(x < 32768)
+  return true
+
+zk_tx TightQuadRange(y: Field)
+  private: (w: Field)
+  state:
+    prime = 65537
+  require:
+    w * w == y
+    range_check(w)
+"#;
+    let (ast, ir) = parse_and_lower(tight_quad);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        !findings.iter().any(|f| f.code == "E_ZK_QUADRATIC_MULTIROOT"),
+        "real < p/2 helper bound must prevent E_ZK_QUADRATIC_MULTIROOT FP: {findings:?}"
+    );
+
+    // Bug #10a: `if false: assert(priv_a < 10)` must NOT silence W_ZK_MISSING_RANGE_CHECK.
+    let dead_range = r#"
+@circuit
+fn dead_branch_range(pub_out: Field, priv_a: Field):
+  assert(pub_out == priv_a + 1)
+  if false:
+    assert(priv_a < 10)
+"#;
+    let (ast, ir) = parse_and_lower(dead_range);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.witness_var == "priv_a"),
+        "dead `if false:` range check must not silence W_ZK_MISSING_RANGE_CHECK: {findings:?}"
+    );
+
+    // Bug #10b: single/asymmetric dynamic branch must intersect (not union) range_checked_vars.
+    let one_sided_range = r#"
+@circuit
+fn one_sided_range_fn(pub_sel: Field, pub_out: Field, priv_a: Field):
+  assert(pub_out == priv_a + 1)
+  if pub_sel == 0:
+    assert(priv_a < 10)
+  else:
+    assert(true)
+"#;
+    let (ast, ir) = parse_and_lower(one_sided_range);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.witness_var == "priv_a"),
+        "one-branch range check must not silence W_ZK_MISSING_RANGE_CHECK: {findings:?}"
+    );
+
+    // Zero-FP control: range check present on BOTH exhaustive branches.
+    let both_branches_range = r#"
+@circuit
+fn both_branches_range_fn(pub_sel: Field, pub_out: Field, priv_a: Field):
+  assert(pub_out == priv_a + 1)
+  if pub_sel == 0:
+    assert(priv_a < 10)
+  else:
+    assert(priv_a < 20)
+"#;
+    let (ast, ir) = parse_and_lower(both_branches_range);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.witness_var == "priv_a"),
+        "range check on both branches must satisfy W_ZK_MISSING_RANGE_CHECK: {findings:?}"
+    );
+
+    // Bug #10c: `!explicit_prime` huge upper bound `a < 10^80` must NOT silence W_ZK_MISSING_RANGE_CHECK.
+    let huge_bound = r#"
+zk_tx HugeBoundRange(out: Field)
+  private: (a: Field)
+  require:
+    out == a + 1
+    a < 10^80
+"#;
+    let (ast, ir) = parse_and_lower(huge_bound);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.witness_var == "a"),
+        "huge implicit bound a < 10^80 must not silence W_ZK_MISSING_RANGE_CHECK: {findings:?}"
+    );
+}
+
+#[test]
+fn w4_rt_bug15_and_bug16_invalid_and_conflicting_moduli_fail_closed() {
+    // Bug #15: invalid moduli (composite, 1, unparseable string) emit E_ZK_INVALID_MODULUS.
+    for mod_lit in ["15", "1", "\"abc\""] {
+        let src = format!(
+            r#"
+zk_tx BadPrime(x: Field)
+  private: (w: Field)
+  state:
+    prime = {mod_lit}
+  require:
+    w == x
+"#
+        );
+        let (ast, ir) = parse_and_lower(&src);
+        let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+        assert!(
+            findings.iter().any(|f| f.code == "E_ZK_INVALID_MODULUS"),
+            "prime = {mod_lit} must emit E_ZK_INVALID_MODULUS, got: {findings:?}"
+        );
+    }
+
+    // Bug #16a: second invalid modulus key must NOT be ignored behind a valid first key.
+    let second_invalid = r#"
+@prime(65537)
+zk_tx SecondInvalidMod(x: Field)
+  private: (w: Field)
+  state:
+    modulus = 15
+  require:
+    w == x
+"#;
+    let (ast, ir) = parse_and_lower(second_invalid);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings.iter().any(|f| f.code == "E_ZK_INVALID_MODULUS"),
+        "composite secondary modulus must emit E_ZK_INVALID_MODULUS, got: {findings:?}"
+    );
+
+    // Bug #16b: conflicting valid modulus declarations must fail closed.
+    let conflicting = r#"
+@prime(17)
+zk_tx ConflictingMod(x: Field)
+  private: (w: Field)
+  state:
+    prime = 65537
+  require:
+    w == x
+"#;
+    let (ast, ir) = parse_and_lower(conflicting);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        findings.iter().any(|f| f.code == "E_ZK_INVALID_MODULUS"),
+        "conflicting modulus declarations must emit E_ZK_INVALID_MODULUS, got: {findings:?}"
+    );
+
+    // Zero-FP control: matching redundant modulus declarations succeed.
+    let matching = r#"
+@prime(65537)
+zk_tx MatchingMod(x: Field)
+  private: (w: Field)
+  state:
+    prime = 65537
+  require:
+    w == x
+"#;
+    let (ast, ir) = parse_and_lower(matching);
+    let findings = UnderConstrainedCircuitDetector::new().analyze(&ast, &ir);
+    assert!(
+        !findings.iter().any(|f| f.code == "E_ZK_INVALID_MODULUS"),
+        "matching modulus declarations must not emit E_ZK_INVALID_MODULUS, got: {findings:?}"
+    );
+}
+
+#[test]
+fn w4_rt_bug21_toyspn16_boomerang_counts_all_rounds_and_aes_division_honesty() {
+    // Bug #21a: ToySpn16 with upper_rounds=2, lower_rounds=1 must include round 1 (`upper_rounds - 1`).
+    let spn_2_1 = analyze_boomerang_bct(BoomerangCipher::ToySpn16 {
+        name: "PRESENT-16".to_string(),
+        sbox: PRESENT_SBOX.to_vec(),
+        upper_rounds: 2,
+        lower_rounds: 1,
+    })
+    .expect("PRESENT-16 2+1 boomerang");
+    let total_active =
+        spn_2_1.upper_active_sboxes + spn_2_1.switch_active_sboxes + spn_2_1.lower_active_sboxes;
+    assert!(
+        spn_2_1.upper_active_sboxes >= 2,
+        "2 upper rounds must count at least 2 active S-boxes (round 0 + round 1), got upper={} total={} ({})",
+        spn_2_1.upper_active_sboxes,
+        total_active,
+        spn_2_1.summary
+    );
+    assert!(
+        total_active >= 3,
+        "3-round SPN boomerang must count >= 3 active S-boxes across all 3 rounds, got {total_active}"
+    );
+
+    // Bug #21b: AES division with active_bytes > 1 does not run concrete execution, so
+    // `concrete_xor_sum_zero` MUST be false when `concrete_multiset_size == 0`.
+    for (rounds, active_bytes) in [(3usize, 2usize), (4usize, 4usize)] {
+        let rep = search_division_property(DivisionCipher::Aes {
+            rounds,
+            active_bytes,
+        })
+        .expect("AES multi-byte division");
+        assert_eq!(rep.concrete_multiset_size, 0);
+        assert!(
+            !rep.concrete_xor_sum_zero,
+            "AES {rounds}r active_bytes={active_bytes} must report concrete_xor_sum_zero=false when no concrete check ran"
+        );
+    }
+}
