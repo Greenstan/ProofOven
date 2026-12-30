@@ -141,6 +141,28 @@ author. Try boring bypasses first; clever ones are optional.
   models where reference/exported translation changes quantifier/order/sampling
   semantics.
 
+### 9. Audit dossier, refutation bridge, and trace attacks
+
+- Forge or alter dossier/hop-graph statements, bounds, assumption lists,
+  model/game digests, dependency edges, or `ADMITTED` markers; make a heuristic
+  or unproven hop report as `PROVED`; make a failed reference proof report as
+  `NATIVE_REFUTED`.
+- Attack exact bound/tightness checks: overflow/rounding, malformed rational/
+  interval expressions, invalid probability > 1 or negative losses, off-by-one
+  parameter sweeps, unsupported asymptotic form silently accepted, or heuristic
+  model-adequacy flagged as proof/refutation.
+- Attack the shared proof-hole -> spec 20 attack bridge: wrong game/oracle/view
+  target, weak adversary interface, statement digest mismatch, self-asserted
+  attack output, over-budget bounded search accepted, or proof-gap classified
+  as refuted.
+- Attack canonical trace validation/replay: forged/spoofed trace, missing/extra
+  events, wrong view or session ordering, model mismatch, unsafe minimisation,
+  validator sharing adapter parser code, or a trace bypassing independent replay
+  to reach `VERIFIED_ATTACK`/`NATIVE_REFUTED`.
+- Attack proof-audit corpus/claims: overstate `proof_gap`/`model_only` as
+  refuted/replicated, omit fixed controls or citation/fidelity checks, or hide
+  unsupported/asymptotic/Tier 3 cases behind favorable labels.
+
 ## Finding classes
 
 Use `SOUND-FP`, `SOUND-FN`, `EVIDENCE-ESCALATION`, `TRANSLATION-MISMATCH`,

@@ -97,7 +97,7 @@ Prioritize anything that can change a security verdict or evidence class.
      silent suppression/filtering of reference errors/timeouts.
 
 6. **Oracles, corpus, coverage, and reports**
-   - Re-run O1-O12 runners; check baseline, expected classes, counts, pinned
+   - Re-run O1-O14 runners; check baseline, expected classes, counts, pinned
      versions. Verify upstream corpus provenance/licenses and that fetch/setup
      scripts are real. Check shared corpus tests both success and negative cases.
    - Check coverage matrix truthfulness: every adapter/tool version/status row,
@@ -124,6 +124,26 @@ Prioritize anything that can change a security verdict or evidence class.
      output class is label-only. Migration guide from each reference tool is
      accurate and doesn't require users to run external commands manually for
      supported frontend flows.
+
+9. **Proof-audit dossier, refutation bridge, and trace validation**
+   - Does the dossier/hop-graph schema enforce statement/model/assumption/bound
+     digest binding, acyclicity, and explicit `ADMITTED` inventory, or can an
+     informal/prose justification be accepted as proved?
+   - Can a failed reference proof, unproven lemma, timeout, heuristic, or
+     malformed diagnostic become `NATIVE_REFUTED`? Are `PROOF-GAP`,
+     `MODEL-MISMATCH`, `ASSUMPTION-MISMATCH`, `BOUND-INCONCLUSIVE`, and
+     `NATIVE_REFUTED` mapped exactly per plan section 3?
+   - Does exact concrete-security bound/tightness arithmetic reject invalid
+     bounds/probabilities/parameter assignments only through checked arithmetic,
+     and does asymptotic/Big-O reasoning stay explicitly bounded/delegated?
+   - Does the proof-hole -> spec 20 attack-obligation bridge generate the exact
+     intended game/oracle/view/interface and accept only replayed witnesses or
+     kernel-checked exact violations? Is model-adequacy checking sound and not
+     promoted beyond its exact/heuristic label?
+   - Is the canonical symbolic trace validator/replayer independent of external
+     adapter code, view/digest/budget enforcing, and able to reject forged,
+     model-mismatched, or unreplayable traces? Does supported-fragment protocol
+     export have translation validation and honest unsupported errors?
 
 ## Finding classes
 

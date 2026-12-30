@@ -3,9 +3,15 @@
 > **Status:** Planned, 2026-12-29. Nothing in this folder has been executed yet.
 > **Scope:** (a) one ProofOven frontend that exports models to, invokes, maps
 > the results of, and imports certificates/witnesses from the major
-> cryptographic proof tools, and (b) native ProofOven proof kernel/tactic
-> automation for the feasible, reliable fragments, grown incrementally through
-> shadow/differential testing against those reference tools.
+> cryptographic proof tools, (b) native ProofOven proof kernel/tactic automation
+> for the feasible, reliable fragments, grown incrementally through
+> shadow/differential testing against those reference tools, and (c) native
+> proof-audit primitives: a structured proof dossier/hop graph, exact
+> concrete-security bound/parameter checks, model-adequacy checks, a
+> proof-hole -> attack-obligation bridge (shared with spec 20), and an
+> independent symbolic-trace validator/replayer. External proof/symbolic tools
+> remain optional exporters/oracles; no prose proof parsing or general
+> reduction/asymptotic checker is promised.
 > **Builds on:** spec 15 (semantic core and verdicts), spec 16 (soundness
 > remediation), spec 17 (verified reliability program: reliability contract,
 > reference-engine oracles, waves and gates), spec 20 (scriptable cryptanalysis
@@ -38,6 +44,13 @@ Make ProofOven the one place a cryptographer runs proof work:
    reason class, as defined by Spec 17. External-tool results stay labelled as
    reference-verified unless a native proof certificate independently checks
    them.
+5. **Auditable claims and honest refutation.** Accept a structured proof
+   dossier/hop graph, attach machine-checked obligations, exact
+   concrete-security bound/parameter checks, model-adequacy checks, and the
+   shared proof-hole -> attack-obligation bridge (spec 20 section 4.10), so a
+   proof gap can be located and, when a concrete counterexample exists,
+   independently verified as `NATIVE_REFUTED`—never guessed from a failed
+   external proof.
 
 Non-goal: proving all of EasyCrypt/CryptoVerif/Squirrel/SSProve-level
 cryptography natively in this spec, or an autonomous proof discoverer.
@@ -86,6 +99,15 @@ trusted base T, with engine and version recorded:
   attack trace is back-translated into ProofOven's execution model and
   independently replayed/checked natively before being labelled a verified
   attack. Otherwise it remains `REFERENCE_TRACE_UNREPLAYED`.
+- **NATIVE_REFUTED**: an obligation/claim is refuted relative to stated model M,
+  assumptions A, and trusted base T by either (a) an exact finite-domain
+  counterexample or exact bound/violation check accepted by a kernel-side
+  checker, or (b) a spec 20 `verified_witness` replayed under the obligation's
+  declared model/view/oracle interface and bound to its digests. The report
+  states the refutation kind (`counterexample`, `bound_violated`,
+  `verified_attack`) and exact statement/assumption/model digests. A failed
+  proof, timeout, reference-tool rejection, or heuristic is never
+  `NATIVE_REFUTED`.
 
 ### 3.2 EXPLICITLY UNCERTAIN
 
@@ -98,6 +120,15 @@ With a reason class and what would resolve it:
 - `ASSUMPTION-UNRESOLVED` / `ASSUMPTION-INAPPLICABLE` / `ASSUMPTION-BROKEN`.
 - `MODEL-GAP` -- property outside model M (e.g. side channel, implementation
   behavior not modeled).
+- `MODEL-MISMATCH` -- the audited statement/assumption/model or bound digest or
+  interface does not match the claim/model being checked.
+- `ASSUMPTION-MISMATCH` -- an assumption's applicability, parameter range,
+  distribution, or query-bound side condition fails.
+- `PROOF-GAP(hop, obligation, reason)` -- a structured hop/obligation is
+  admitted/unproved or a reference proof script rejected/failed to establish it
+  (location and failing goal recorded); this is not a refutation.
+- `BOUND-INCONCLUSIVE` -- the claimed bound/tightness inequality could not be
+  checked in the native exact fragment or by an approved checker.
 - `TRANSLATION-UNVERIFIED` -- model exported/imported without audited
   translation validation.
 - `REFERENCE-TRACE-UNREPLAYED` -- external attack trace not yet replayed in
@@ -129,6 +160,8 @@ lemma OTP_correct              SHADOW_AGREED   native + EasyCrypt<ver>, model di
 protocol NSL auth              REFERENCE_PROVED ProVerif<ver>, translation digest ...
 protocol example invariant     DISAGREEMENT    native PROVED vs Tamarin falsified trace ... [BLOCK]
 goal hard_fragment             UNSUPPORTED     native lacks fork/rewind; use --backend easycrypt
+hop  H3 up-to-bad              NATIVE_REFUTED  exact finite counterexample / verified spec-20 attack ...
+hop  H4 reduction              PROOF-GAP       unproved simulation side condition at obligation H4.goal2 ...
 ```
 
 ---
@@ -186,7 +219,17 @@ Advanced research fragments are staged after kernel/semantics support exists.
   bound normalization.
 - Finite-domain/small-instance obligation checking with exact rational/measure
   arithmetic where the state space fits declared budgets, with explicit
-  `BUDGET-EXHAUSTED` otherwise.
+  `BUDGET-EXHAUSTED` otherwise; include bounded finite/exact counterexample or
+  distinguisher search over small GameIr/oracle state spaces.
+- Exact concrete-security bound/tightness arithmetic: rational/interval
+  expression AST, probability normalisation, union-bound/bad-event loss
+  accounting, and parameter-sweep violation checks. Asymptotic/Big-O reasoning
+  is limited to an explicitly bounded algebraic fragment or delegated to
+  approved checkers (e.g. Lean/Mathlib); no general asymptotic proof checker.
+- Structured proof-audit dossier/hop-graph schema with obligation statuses,
+  admitted-step inventory, statement/assumption/model digest binding,
+  model-adequacy/vacuity structural checks (exact where decidable, otherwise
+  labelled heuristic), and proof-hole -> attack-obligation export (section 4.4).
 - More parameterized core templates analogous to existing CoreV3 slices:
   standard PRF/PRP/OWF/DDH-style reductions, OTP/masking, PRF-MAC EUF-CMA,
   hybrid KEM+DEM, isolated passive simulation, modular-additive/XOR OTP
@@ -227,6 +270,71 @@ Tier 2 exact tactics/families are finalized after Phase A corpus analysis and
 approved at G-21-B; Tier 3 items are listed as explicit non-goals, not silent
 gaps.
 
+Native-core boundary for proof auditing: no parsing/formalization of arbitrary
+paper prose, no arbitrary-reduction validity checker, no general symbolic
+protocol engine (shared boundary with spec 20), and no general
+asymptotic/complexity proof replacement. Those are expressed as structured
+obligations and delegated to optional reference tools/Lean or remain explicitly
+`UNSUPPORTED`/`PROOF-GAP`.
+
+### 4.3 Proof-audit dossier and hop graph (native core)
+
+A **proof dossier** is a versioned `.oven`/JSON artifact that records the
+structured skeleton of a claim to audit without pretending to be a full formal
+proof or a parser for academic prose:
+
+- exact claim/security notion, theorem statement, model/threat model,
+  assumptions, parameters, and claimed bound (with statement/model digests);
+- games/protocol states, named hops between them, each with its justification
+  kind (equality/rename, sampling/bijection, indistinguishability, up-to-bad,
+  hybrid, reduction template, assumption use, citation), claimed bound/loss,
+  side conditions, and admitted facts;
+- per-hop obligation nodes and statuses (`NATIVE_PROVED`, `REFERENCE_PROVED`,
+  `ADMITTED`, `PROOF-GAP`, `UNSUPPORTED`, `MODEL-MISMATCH`,
+  `ASSUMPTION-MISMATCH`, `NATIVE_REFUTED`, etc.).
+
+It builds on the existing ProofScript/GameIr/ProofCertificate structures. The
+native checker validates structure, types, digests, dependency DAG acyclicity,
+explicit `ADMITTED` inventory, and exact arithmetic obligations; it does not
+accept an informal justification as proved. Export to LaTeX/JSON and optional
+export to a reference proof tool are supported. Every hop must either close an
+obligation or remain explicitly admitted/gapped—never silently dropped.
+
+### 4.4 Refutation bridge, model checks, and trace validation (shared with Spec 20)
+
+- **Proof-hole -> attack-obligation export.** A structured obligation/hop (or
+  structured proof-script goal) can be compiled into the shared spec 20
+  `AttackObligation` envelope: exact claim/bound, GameIr/protocol/model/
+  statement digests, assumptions, adversary/oracle interface, required
+  views, and provenance. Attack scripts/suites or bounded search are untrusted;
+  only a spec 20 replayed witness or an exact kernel-side finite/bound check
+  produces `NATIVE_REFUTED`. No autonomous attack discovery is promised.
+- **Exact bound/tightness checks.** Concrete-security expressions and parameter
+  sweeps use exact rational/interval arithmetic, probability normalisation, and
+  loss/union-bound accounting; a found exact violation produces
+  `NATIVE_REFUTED(kind=bound_violated)` with the assignment. Unsupported or
+  asymptotic bounds remain `BOUND-INCONCLUSIVE`/`UNSUPPORTED`.
+- **Model-adequacy/vacuity checks.** Structural/exact checks for mismatched
+  statement/model/assumption digests, missing adversary oracle access or
+  challenge visibility, trivially satisfied/vacuous properties, degenerate
+  simulators, unused or non-applicable assumptions, and parameter/query-bound
+  mismatches. Exact where decidable; otherwise labelled heuristic and never a
+  refutation or proof on their own.
+- **Reference rejection diagnostics.** Where a reference tool exposes a failed
+  goal, unproven lemma, side condition, or axiom, the adapter stores the raw
+  artifact and maps it to `PROOF-GAP`/`inconclusive` with the location; a failed
+  proof script is never treated as a refutation of the theorem.
+- **Symbolic trace validation.** Shared canonical trace schema with spec 20;
+  imported Tamarin/ProVerif/DeepSec traces are untrusted. An independent native
+  trace validator/replayer checks them against the `.oven` protocol semantics
+  and declared view before `VERIFIED_ATTACK`; otherwise
+  `REFERENCE_TRACE_UNREPLAYED`/model-mismatch. Supported-fragment protocol
+  export and the common equational/property library mirror spec 20 section
+  4.10; no new symbolic engine is added.
+- **Semantic shadow comparison.** Shadow mode compares statement/model/bound/
+  assumption compatibility and failing obligations, not only status strings;
+  every disagreement points to the exact hop/game/obligation that diverged.
+
 ---
 
 ## 5. Architecture
@@ -245,6 +353,11 @@ New CLI surface (names finalized at G-21-B; likely `oven prove`):
   model/proof artifacts explicitly.
 - `--certificate <path>` -- emit native certificate; `--require-native` fails
   unless the obligation has a native certificate (no reference fallback).
+- `oven prove <dossier.oven> --audit --format json|latex` -- parse/typecheck a
+  proof-audit dossier/hop graph, report per-hop statuses/admitted inventory;
+  `--emit-attack-obligation <hop>` exports a shared spec 20 obligation, and
+  `--trace <path>` validates/replays an imported symbolic trace. External proof
+  and symbolic tools remain optional backend/export choices.
 - `--format json|sarif`, exit codes strictly aligned with Spec 17 classes.
 - One report lists every obligation across backends, artifacts, engine versions,
   digests, and uncertainty reasons.
@@ -282,8 +395,15 @@ Spec 21/Spec 17 classes, with test fixtures capturing each output form:
 
 - definite proof success with metainfo -> `REFERENCE_PROVED` (only after
   model/translation digest checking and, where relevant, proof/axiom audit).
-- definite attack/counterexample -> `VERIFIED_ATTACK` after native replay/
-  validation; otherwise `REFERENCE_TRACE_UNREPLAYED`.
+- definite attack/counterexample -> parse into the canonical trace schema and
+  `VERIFIED_ATTACK` only after independent native replay/validation; otherwise
+  `REFERENCE_TRACE_UNREPLAYED`.
+- proof script rejected / unproven lemma / failed side condition while the
+  statement is not refuted -> `PROOF-GAP(hop,goal)` / `NO_PROOF`, with the
+  raw failing-goal artifact stored; never `NATIVE_REFUTED`.
+- exact finite counterexample or exact bound violation from an approved checker
+  -> `NATIVE_REFUTED` with statement/assumption/model digests and assignment;
+  otherwise `INCONCLUSIVE`.
 - can't prove / incomplete / unknown / timeout / budget -> `NO_PROOF` or
   `INCONCLUSIVE`, never `REFERENCE_PROVED`.
 - tool error/crash/missing/unsupported input -> `ENGINE-ERROR` /
@@ -312,9 +432,15 @@ wrong theorem.
   recheck if available; verify theorem statement binding to the obligation
   (no name-only or opaque trust); otherwise class is `REFERENCE_PROVED` with
   the tool named, not `NATIVE_PROVED`.
-- **Trace back-translation:** parse attack trace/counterexample into a
-  structured ProofOven trace; execute/validate in ProofOven's semantics on the
-  target model and fresh inputs where applicable; only then `VERIFIED_ATTACK`.
+- **Trace back-translation:** parse attack trace/counterexample into the shared
+  canonical ProofOven trace schema; execute/validate in ProofOven's semantics on
+  the target model and fresh inputs where applicable; only then
+  `VERIFIED_ATTACK`.
+- **Proof-dossier export/import:** export the structured claim/model/hop graph
+  where a backend consumes it; record translator/model/hop digests. A tool
+  rejecting an exported proof yields `PROOF-GAP`, not refutation; any bound,
+  assumption, or statement mismatch blocks the result as `MODEL-MISMATCH`/
+  `ASSUMPTION-MISMATCH`.
 
 ### 5.5 Native proof engine
 
@@ -341,6 +467,10 @@ Build inside the existing prover/certcheck/Lean bridge structure:
   inspection and migrated; no opaque prover-only internal state.
 
 ### 5.6 Shadow mode and native replacement ladder
+
+Shadow comparisons cover semantic statement/model/bound/assumption compatibility
+and failing obligations, not only terminal status strings; every disagreement
+must identify the hop/game/obligation where engines diverged.
 
 For each proof family/workload, track a maturity state:
 
@@ -447,6 +577,17 @@ expected to spawn subagents** to achieve full coverage.
 - **O12 -- Reproducibility/artifact oracle:** pinned environment/toolchain,
   deterministic model serialization, model/proof/translation/tool digests in
   artifacts, offline re-check, no cache poisoning.
+- **O13 -- Proof-audit dossier/hop-graph oracle:** valid/invalid/forged
+  dossiers; statement/assumption/model/bound mismatch; admitted-step inventory;
+  exact bound/tightness arithmetic and parameter sweeps; model-adequacy/vacuity
+  fixtures; proof-gap classification; no failed proof, reference rejection, or
+  heuristic becomes `NATIVE_REFUTED` or `PROVED`.
+- **O14 -- Refutation bridge and trace-validation oracle:** proof-hole ->
+  spec 20 attack-obligation fixtures produce replayed witnesses; exact finite
+  counterexample/bound-violation fixtures produce `NATIVE_REFUTED`; forged,
+  spoofed, unreplayable, or model-mismatched symbolic traces are rejected;
+  bridge/trace-checker code is independent of untrusted parsers/exporters;
+  controls stay clean.
 
 ### 6.3 Review gates (stop for user approval)
 
@@ -479,7 +620,7 @@ fixtures, reopen waves, stop for approval.
   proof-automation/certificate-checking papers; Spec 17's usability/reliability
   findings; proof engineering for pRHL/relational logics.
 - Build `reports/baseline.md`, `reports/tool-matrix.md`, `reports/literature.md`,
-  and draft O1-O12 plans; run existing tests and collect baseline counts.
+  and draft O1-O14 plans; run existing tests and collect baseline counts.
 - Draft exact Tier 1/Tier 2 native fragments with feasibility notes (Phase B
   finalizes).
 
@@ -493,6 +634,10 @@ Gate G-21-A.
   - tactic set and soundness-lemma requirements for Tier 0-2;
   - adapter registry/API, CLI, status mapping tables, translator validation
     method, artifact bundle format;
+  - proof-audit dossier/hop-graph schema, obligation statuses, exact
+    bound/tightness checker grammar, model-adequacy checks, shared
+    attack-obligation and canonical trace schemas, and supported-fragment
+    protocol/library export matrix;
   - native replacement ladder, shadow-mode rules, native parity exit targets per
     family;
   - subagent coverage assignments and gate checklist.
@@ -502,9 +647,11 @@ Gate G-21-B.
 
 ### Phase C -- Oracles and corpus first (no production behavior changes)
 
-- Implement O1-O12 harnesses/runners first; collect pinned upstream tool
+- Implement O1-O14 harnesses/runners first; collect pinned upstream tool
   corpora (respect licences; no vendoring GPL; fetch scripts documented);
-  build synthetic shared proof corpus and negative/mutant/translation fixtures.
+  build synthetic shared proof corpus and negative/mutant/translation fixtures,
+  including proof-audit dossiers, proof-hole/refutation fixtures, and canonical
+  symbolic trace replay/forgery fixtures.
 - Baseline runs reproduce current gaps and record expected classes; runner
   exits non-zero until missing features are built.
 - Set up isolated environments/images or documented installation scripts for
@@ -521,14 +668,18 @@ Gate G-21-C.
   (model export, invocation, status parsing, proof artifacts, status-map tests,
   qualification of supported fragments).
 - **D3:** symbolic adapters: ProVerif, Tamarin, DeepSec, SAPIC+ where
-  applicable; trace parsing, back-translation to native execution, replay;
-  missing/unavailable/timeouts/unknown handling.
+  applicable; trace parsing into the shared canonical trace schema, native
+  validator/replay, best-effort minimisation, structured failed-goal/rejection
+  diagnostics; missing/unavailable/timeouts/unknown handling.
 - **D4:** translator validation for all exporters/importers (structural checks,
-  round-trip/idempotence, golden outputs, mutation tests); statement/digest
-  binding; tool/version refusal on mismatch.
+  round-trip/idempotence, golden outputs, mutation tests); supported-fragment
+  protocol/dossier export and common equational/property library support matrix;
+  statement/assumption/bound/digest binding; tool/version refusal on mismatch.
 - **D5:** shadow-mode runner and baseline native-vs-reference parity report on
-  O4 corpus; `REFERENCE_PROVED` vs `NATIVE_PROVED` labelling tests; optional
-  general proof tool adapters (Lean/Rocq/Coq/F*) as scope allows.
+  O4 corpus; semantic statement/game/bound comparison; `REFERENCE_PROVED` vs
+  `NATIVE_PROVED` labelling tests and `PROOF-GAP` vs `NATIVE_REFUTED`
+  classification tests; optional general proof tool adapters (Lean/Rocq/Coq/F*)
+  as scope allows.
 
 Gate G-21-D (external audit/red-team focused on adapters, translators, status
 mapping, frontend).
@@ -541,6 +692,13 @@ mapping, frontend).
 - **E2:** Tier 1 rules/templates; port existing fixed kernels onto general
   kernel where appropriate; alpha/rename/inline/sample/rewrite/bound tactics
   with soundness lemmas and tests.
+- **E2b:** native proof-audit dossier/hop-graph schema, obligation statuses,
+  admitted inventory, exact concrete-security bound/tightness checker with
+  parameter sweeps, and model-adequacy/vacuity structural checks; fixtures for
+  forged/mismatched/gapped dossiers and no-false-refutation rules.
+- **E2c:** proof-hole -> spec 20 attack-obligation bridge, bounded finite/exact
+  counterexample search, `NATIVE_REFUTED` classification and replay-binding
+  tests (shared `AttackObligation` and trace schemas).
 - **E3:** relational/program logic for Tier 2 structured game proofs; tactic
   semantics, proof states, checker rules; only feasible rules, fail-closed
   everything else.
@@ -574,12 +732,13 @@ Gate G-21-F / continuous as scheduled.
 
 ### Phase G -- Cleanup, validation, documentation, release
 
-- Full validation: O1-O12, all manifests/corpora, existing tests/examples,
+- Full validation: O1-O14, all manifests/corpora, existing tests/examples,
   certificate replay, pinned offline bundle, shadow parity final, mutation
   kill rate, fuzz clean window.
 - Docs: CLI/front-end manual, adapter authoring, status mapping, proof-script/
-  tactic language, native fragment maturity matrix, migration guide from each
-  reference tool, known limitations/non-goals, trust model.
+  tactic language, proof-audit dossier/hop-graph and refutation-bridge guide,
+  native fragment maturity matrix, migration guide from each reference tool,
+  known limitations/non-goals, trust model.
 - `reports/final.md`: what is native vs reference, parity numbers per family,
   unresolved disagreements (must be zero for definite shared claims),
   uncertainty catalogue, exact commands, unresolved Tier 3 items, audit and
@@ -602,7 +761,8 @@ specs/21-native-proof-automation/
   reports/                    (baseline, design, status-maps/<tool>.md,
                                parity, findings, coverage, gate-21-*.md, final)
   corpus/                     (shared proof corpus, negative/mutant corpus,
-                               translation fixtures; manifests + runners)
+                               translation fixtures, dossiers/hop-graphs,
+                               trace/refutation fixtures; manifests + runners)
   tools/                      (corpus runners, reference-environment setup docs,
                                capture fixtures, subagent coverage scripts)
 ```
@@ -622,7 +782,7 @@ Proposed code areas (final names in Phase B):
 
 ## 9. Exit criteria
 
-1. O1-O12 and existing test/correctness/examples suites pass; no regressions or
+1. O1-O14 and existing test/correctness/examples suites pass; no regressions or
    unreviewed verdict changes.
 2. Every reference adapter in section 4.1 (for the approved version matrix) has:
    export/import where applicable, pinned version reporting, isolated
@@ -647,6 +807,24 @@ Proposed code areas (final names in Phase B):
 8. Final report documents exact native coverage, reference-tool coverage,
    non-goals (Tier 3), trust base/axioms, reproducible commands, and
    environment/version requirements.
+9. A structured proof-audit dossier/hop graph can be parsed, typechecked, and
+   digest-bound natively; admitted steps are inventoried, exact concrete-security
+   bound/tightness and parameter-sweep checks work, and model-adequacy/vacuity
+   structural checks are implemented with honest heuristic/exact labels.
+10. Proof-hole -> attack-obligation bridge and bounded finite/exact counterexample
+    search produce either a spec 20 replayed witness or a kernel-checked exact
+    counterexample/bound violation labelled `NATIVE_REFUTED`; proof gaps, failed
+    reference proofs, timeouts, and heuristics never produce a refutation, and
+    bounded-search exhaustion is `INCONCLUSIVE`.
+11. Canonical symbolic trace validation/replay is independent of external
+    adapters, rejects forged/unreplayable/model-mismatched traces, and accepts a
+    valid trace as `VERIFIED_ATTACK`; protocol export covers a declared supported
+    fragment with translation validation and a common equational/property
+    library support matrix; no core audit workflow requires an external install.
+12. The proof-audit flaw cross-corpus (shared with spec 20) classifies selected
+    spec 17 `flaw_*`/standard broken-proof entries honestly
+    (`refuted_native`/`refuted_by_attack`/`proof_gap`/`model_only`/`unsupported`/
+    `out_of_scope`) with fixed controls and verified citations.
 
 ---
 
@@ -663,6 +841,11 @@ Proposed code areas (final names in Phase B):
 | Subagents game/shortcut verification | Independent roles, no self-audit, orchestrator reproduces findings, coverage matrix, external gates on another model family |
 | Scope/expensive corpus/tool integration | Oracles-first phased waves; exact Tier 1/2 scope approved G-21-B; optional adapters incremental; Tier 3 deferred |
 | Proof explosion/performance | Budgets, caching, tactic search bounds, `INCONCLUSIVE`, simple fragments first; measured benchmarks |
+| Dossier/hop graph under-specified or heuristic shown as proof/refutation | Explicit `ADMITTED`/`PROOF-GAP` inventory; exact vs heuristic labels; negative/mutant dossier oracle O13; no prose parsing claim |
+| Refutation bridge miscompiles obligation or over-trusts attack output | Shared digest-bound `AttackObligation`; attack scripts untrusted; spec 20 replay kernel; independent trace validator/replayer; red-team/fuzz fixtures |
+| Exact bound checker gives false certainty or overreaches asymptotics | Rational/interval semantics with side-condition checks; concrete-security scope only; asymptotic/Big-O remains bounded or delegated/`BOUND-INCONCLUSIVE` |
+| Native audit scope creeps into proof-assistant/symbolic-engine research | Tier boundaries and explicit non-goals; optional reference adapters; native core limited to dossier/obligation/trace/bounded checks; gate approval |
+| New audit workflows become external-tool dependent | Native W17/core dossier/trace/bounded checks run without external installs; missing tools explicit `UNSUPPORTED`/`ENGINE-UNAVAILABLE`; optionality tested |
 
 ---
 
@@ -671,7 +854,9 @@ Proposed code areas (final names in Phase B):
 - EasyCrypt; CryptoVerif; ProVerif; Tamarin; DeepSec; Squirrel; SSProve;
   SAPIC+; Lean 4; Rocq/Coq; F*.
 - Spec 17 (`specs/17-verified-reliability/`) reliability contract, oracles,
-  and gates; Spec 15 semantic core; Spec 20 scriptable cryptanalysis workbench.
+  and gates; Spec 15 semantic core; Spec 20 scriptable cryptanalysis workbench
+  (shared `AttackObligation`/canonical trace envelope, section 4.10, and
+  proof-audit flaw cross-corpus, section 7.6).
 - Proof-assistant/certificate-checking practice: small trusted kernels,
   proof-producing automation, axiom audits, differential/kill-rate testing.
 - Upstream tool documentation and example suites for corpus selection
@@ -682,7 +867,8 @@ Proposed code areas (final names in Phase B):
 ## 12. Order and rough size
 
 Phase A (1-2 weeks) -> Phase B (1 week) -> Phase C (1-2 weeks) -> Phase D
-(3-5 weeks; parallel per tool) -> Phase E (4-8+ weeks for Tier 0-2; exact
-scope from B) -> Phase G (1-2 weeks), with Phase F continuous/parallel and
-external gates at every phase. These are planning estimates; G-21-B and
-G-21-E re-estimate from measured corpus results.
+(4-6 weeks; parallel per tool, including supported-fragment protocol/dossier
+export and trace validation) -> Phase E (5-10+ weeks for Tier 0-2 plus native
+dossier/refutation/bound-check core; exact scope from B) -> Phase G (1-2 weeks),
+with Phase F continuous/parallel and external gates at every phase. These are
+planning estimates; G-21-B and G-21-E re-estimate from measured corpus results.

@@ -211,6 +211,22 @@ Attempt boring bypasses first; clever ones are optional.
 - Try to get nondeterministic results across two identical runs with the same
   documented seed policy, or reproducible results that depend on hidden state.
 
+### 12. Proof-derived obligations and symbolic traces
+
+- Tamper with obligation/model/statement/view digests or target fields; make a
+  proof hole or failed reference proof appear as `REFUTED`/`BURNT`; make the
+  bridge target a weaker game, oracle interface, or selected parameter set.
+- Feed a malicious obligation/script pair that self-asserts advantage or embeds
+  an expected witness; check bounded search is rejected when over budget.
+- Spoof or craft canonical traces: wrong view, missing event, wrong session/party
+  ordering, model-mismatched trace, truncated/duplicated events, hostile JSON/
+  Unicode, adapter parser/exporter code path that skips native validation.
+- Make trace minimisation alter the witness semantics; make a supported-fragment
+  exporter silently drop a construct/theory or accept an unsupported one; test
+  common equational/library mismatches and provenance/digest tampering.
+- Claim a `proof_gap` or `out_of_scope` proof-audit row is `refuted_native` /
+  `refuted_by_attack`, or skip a fixed control/citation check.
+
 ## Finding classes
 
 Use `SOUND-FP`, `SOUND-FN`, `EVIDENCE-ESCALATION`, `REPLAY-BYPASS`,

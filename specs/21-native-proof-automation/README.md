@@ -7,8 +7,13 @@ to, invokes, maps the results of, and imports proofs/traces from the major
 cryptographic proof tools (EasyCrypt, CryptoVerif, Squirrel, SSProve, ProVerif,
 Tamarin, DeepSec, SAPIC+, optional Lean/Rocq/F*) while growing native
 ProofOven proof kernels, tactics, and proof-producing automation for feasible
-and reliable fragments. Native engines earn trust through shadow/differential
-parity against the reference tools and independent audits.
+and reliable fragments. It also provides native proof-audit primitives—a
+structured proof dossier/hop graph, exact concrete-security bound/tightness
+checks, model-adequacy checks, a shared proof-hole -> attack-obligation bridge
+with Spec 20, and independent symbolic-trace validation/replay. Native engines
+earn trust through shadow/differential parity against the reference tools and
+independent audits; external proof/symbolic tools stay optional exporters and
+oracles, not required core dependencies.
 
 ## Files
 

@@ -10,10 +10,14 @@
 > **Relation to other specs:** spec 16 repairs the soundness of the existing
 > hard-coded attack detectors; spec 17 defines the reliability contract,
 > reference-tool oracles, and generic attack roadmap; spec 18 covers the
-> typechecker's one-time-key freshness pass. Spec 20 does **not** replace any of
-> them. It adds the missing analyst-facing layer: a first-class script surface
-> and an independent replay/evidence boundary. Do not merge spec 20 into spec
-> 16 or 18.
+> typechecker's one-time-key freshness pass; spec 21 owns structured proof
+> dossiers, proof obligations, and optional reference proof/symbolic adapters.
+> Spec 20 does **not** replace any of them. It adds the missing analyst-facing
+> layer: a first-class script surface and an independent replay/evidence
+> boundary. Spec 20 and spec 21 share one obligation/trace envelope (section
+> 4.10): proof holes become untrusted attack obligations, and imported symbolic
+> counterexample traces are validated/replayed natively before becoming
+> verified attacks. Do not merge spec 20 into spec 16, 18, or 21.
 
 ---
 
@@ -40,7 +44,13 @@ Success means an analyst can:
 7. use interop (Python/Sage front ends, solver backends, model extraction,
    protocol-tool export/import) to move existing work into ProofOven without
    friction, while ProofOven remains the primary authoring, evidence, and
-   replay environment.
+   replay environment;
+8. execute structured attack obligations derived from ProofOven proof dossiers
+   or proof holes as ordinary untrusted attacks/suites, reporting only a
+   replayable witness or an honest gap; and
+9. import symbolic counterexample traces from optional reference tools into a
+   canonical trace schema, validate and replay them natively, and minimise
+   them on a best-effort basis without ever trusting the external trace.
 
 Explicit non-goal: an autonomous human-level cryptanalyst. Scripts are written
 by humans (or AI research assistants) and checked mechanically. Interop is a
@@ -120,6 +130,12 @@ replay machinery in the kernel.
     result is labelled `heuristic`, `statistical_candidate`, `verified_witness`
     (after replay) or `inconclusive`, and names the target, view and model
     assumptions it used.
+14. **One canonical obligation and trace envelope.** Proof holes, attack
+    obligations, symbolic counterexample traces and external-tool diagnostics
+    share versioned schemas bound to exact statement/model/view digests. A proof
+    gap, failed external proof, or invalid trace is never a refutation; only a
+    replayable concrete witness or an exact kernel-checked finite-domain/bound
+    violation can become `REFUTED`.
 
 ---
 
@@ -176,7 +192,15 @@ The SDK must expose, at minimum:
 - success predicate and goal kind (`KeyRecovery`, `MessageRecovery`,
   `Forgery`, `Distinguisher`, `Unlinkability`, `SoundnessBreak`);
 - transcript capture for independent replay;
-- declared views and visibility queries (defined below).
+- declared views and visibility queries (defined below);
+- structured attack obligations received from the spec 21 proof-audit side
+  (obligation id, exact claim/bound, target/game/protocol/model digests,
+  assumptions, adversary/oracle interface and required views): data only, never
+  trusted code; the attack must still produce a witness accepted by the replay
+  kernel; and
+- bounded finite/exact counterexample or distinguisher search over small
+  GameIr/oracle state spaces with declared budgets (exhaustion is
+  `INCONCLUSIVE`).
 
 **Views and visibility**
 
@@ -374,6 +398,11 @@ recorded in JSON and the horizon receipt.
 - `oven attack --script <path>`: discovers and runs a single script by kind;
   `--plugin` remains an alias for legacy detectors; `--pillar` remains for
   built-ins.
+- `oven attack ... --obligation <path>` binds a suite/script or bounded search
+  to the shared spec 21 attack-obligation envelope (verifying digests and
+  required views); `oven attack --trace <path>` validates/replays a canonical
+  symbolic trace under the declared view. Neither form lets external JSON or a
+  trace claim success without native replay/validation.
 - `oven bake`: folds verified attack findings into the existing verdict
   aggregation rules; heuristic warnings are shown but do not silently change a
   proof verdict. If a script finds a verified attack in a theorem's game, it
@@ -631,7 +660,43 @@ class and assumptions (section 3 principle 13).
   replay), migration recipes from Python/Sage notebooks, and benchmark
   scripts. Every example must run in CI and state its expected result class.
 
-### 4.10 Adoption and migration: ProofOven as the main tool
+### 4.10 Proof-derived attack obligations, canonical traces, and external-tool bridge
+
+ProofOven's native refutation workflow is intentionally one-way and evidence-bound:
+
+- The proof side (spec 21) may emit a structured **attack obligation** from a
+  proof dossier hop or structured proof goal: obligation id, exact claim/bound,
+  game/protocol/model digest, assumptions, declared adversary/oracle interface
+  and required views. This is data, not trusted code.
+- Spec 20 executes an attack suite/script or bounded search against that
+  obligation under the same view/oracle/budget/replay rules as any other attack.
+  A proof hole or failed external proof is **not** evidence; only a verified
+  witness or an exact kernel-checked finite-domain/bound violation can produce
+  a refutation: recorded in spec 20 evidence as `verified_witness`/`BURNT` and
+  reported to spec 21 as `NATIVE_REFUTED`, bound to the obligation digest.
+- **Canonical symbolic trace schema** (versioned JSON): ordered events,
+  party/session/state/message terms, channels, adversary actions,
+  compromises/leaks, and provenance/tool version. Imported traces are untrusted.
+  A native trace validator/replayer checks the trace against the `.oven`
+  protocol semantics and declared view; only an accepted trace becomes a
+  verified attack; otherwise report `REFERENCE_TRACE_UNREPLAYED` or a
+  model-mismatch reason. Trace minimisation is best-effort under the same
+  budget/evidence labels.
+- Protocol export adapters for Tamarin/ProVerif/DeepSec are optional exporters
+  for a declared supported fragment of the native protocol IR, with translator
+  digest/validation; a construct/theory outside the fragment is `UNSUPPORTED`,
+  never silently altered. Common equational/property library entries declare
+  their backend support matrix.
+- External tool failures can be imported as diagnostics (e.g. failed goal or
+  unproven lemma) where the tool exposes structured output; they are
+  `inconclusive`/`PROOF-GAP` inputs, never `REFUTED` or `PROVED`.
+- **Bounded native counterexample search** is limited to finite/small exact
+  state spaces and declared budgets using the existing evaluator/native
+  solvers; larger spaces are `INCONCLUSIVE`. No new general symbolic protocol
+  engine is added (section 11); full verification remains with existing native
+  Horn/MSR/diff services or optional spec-21 adapters.
+
+### 4.11 Adoption and migration: ProofOven as the main tool
 
 Interop must have a migration path, not become a permanent detour:
 
@@ -819,6 +884,25 @@ expected verified witnesses and profiles; out-of-domain probes cannot become
 `BURNT`; controls remain clean; JSON includes selector/domain/coverage
 metadata; budget overflow is honest and inconclusive.
 
+### Phase 4C -- Proof-derived attack obligations and canonical symbolic traces
+
+- Implement the shared `AttackObligation` data model/schema with spec 21
+  (obligation/model/statement/assumption/view digests), CLI/JSON binding, and a
+  proof-hole -> attack-obligation adapter over `.oven` GameIr/dossier fixtures.
+- Implement the canonical symbolic trace schema and an independent native trace
+  validator/replayer (separate from external adapter code), with trace
+  minimisation and triage/model-mismatch diagnostics. Add negative fixtures for
+  forged, spoofed, model-mismatched, or unreplayable traces.
+- Add bounded finite/exact counterexample/distinguisher search entry points over
+  small GameIr/oracle state spaces (declared budget; fail closed).
+- Ensure a proof gap or failed reference proof stays `PROOF-GAP`/`inconclusive`;
+  only a replayed concrete witness or exact kernel-checked violation can produce
+  a verified refutation and block a claim through `oven bake`.
+
+Acceptance: obligation bridge fixtures produce replayable witnesses; proof
+holes/failed external proofs never refute; forged symbolic traces fail; model
+mismatch is explicitly triaged; controls remain clean.
+
 ### Phase 5 -- Solver/search SDK for symmetric and algebraic analysis
 
 - Expose round/function model extraction from `BitWordIR`, bit-vector ops,
@@ -883,8 +967,13 @@ Acceptance: external fixtures behave; no external output can directly produce
   checked model + digest + provenance report; include an `oven import`
   scaffold that produces a compilable `.oven` target/suite.
 - Add export adapters: Sage, SMT-LIB, CNF/DIMACS, LP/MPS, LaTeX; protocol model
-  export/import to reference tools where fragments apply; attack-trace
-  back-translation and native replay.
+  export/import to reference tools for a declared supported fragment with
+  translator validation and an explicit unsupported-construct matrix;
+  attack-trace back-translation into the canonical schema and native replay.
+  Imported structured failure diagnostics (failed goal/unproven lemma) are stored
+  as untrusted proof-gap artifacts, never refutations. Add a curated common
+  equational/property library and backend support matrix; arbitrary user-defined
+  theory translation across tools is not claimed.
 - Add test-vector/implementation hooks (Wycheproof, NIST ACVP/CAVP, KATs,
   optional Kani/CBMC/SAW/Jasmin/etc. adapters through the external protocol).
 - Add the native classical/statistics helper pack (language models, chi-square,
@@ -939,6 +1028,11 @@ verified-attack-blocks-claim and heuristic-does-not-block-claim.
 - Validate the reference workload matrix (section 7.4): run each workload
   end-to-end, record time/tool/dependency/evidence class, and update
   `reports/workload-matrix.md` with pass/fail and limitations.
+- Build the selected proof-audit flaw cross-corpus (section 7.6) from spec 17
+  `flaw_*` notes and standard broken proofs as `.oven` dossiers/targets, with
+  verified citations, expected audit-outcome classes, fixed controls, and
+  model-fidelity notes; run them through the dossier/obligation bridge and
+  report honest `model_only`/`unsupported`/`out_of_scope` entries.
 - Ship the worked recipe suite: Caesar/Vigenere/substitution, ECB/CBC/GCM
   nonce reuse, ECDSA nonce reuse, RSA padding oracle, DES weak keys and 2DES
   MITM, ChaCha nonce reuse, Poly1305 one-time-key reuse, hash length
@@ -1075,6 +1169,8 @@ exits non-zero while any required row fails.
 | `s*` | Solver/search scripts | toy SPN differential trails; AES-like active S-box bound + LRAT; linear trail; impossible differential; boomerang/division sample; invalid trail rejected; timeout = `INCONCLUSIVE` |
 | `x*` | External protocol | Sage/Python script success, fake success, bad JSON, crash, timeout, large output, path traversal, env/network attempt, missing tool version |
 | `hist*` | Historical attack replication | `fixtures/historical/` entries from section 7.5: broken model produces expected verified witness/trace/class, fixed control clean, citation/fidelity metadata present, status class matches; `out_of_scope`/`model_only` rows never reported as replicated; no live target/network |
+| `o*` | Proof-derived obligations, bounded refutation, and model checks | proof-audit/dossier fixtures map proof holes to attack obligations; bounded finite/exact counterexample or violation checks yield verified `REFUTED`; proof-gap/failed external proof stays `PROOF-GAP`/inconclusive; out-of-budget search is `INCONCLUSIVE`; model/assumption mismatch is diagnosed; controls clean |
+| `tr*` | Canonical symbolic traces and replay validation | valid protocol trace imports and replays under declared view; malformed/forged/unreplayable/model-mismatch traces rejected; minimised trace preserves witness semantics; no trace path bypasses native validation/replay |
 | `i*` | Interop, extraction, migration | Python package round-trip; Sage helper/notebook-generated suite; solver adapter model/witness/proof extraction; BONC/CLAASP-style model import with checked digest; wrong extractor rejected; `oven import` scaffold compiles and matches source; export Sage/SMT-LIB/CNF/LP/LaTeX round-trip; protocol model export status mapping; attack-trace back-translation replayed; Wycheproof/ACVP/KAT hook; offline pinned artifact bundle; native `.oven` examples need no optional external install |
 | `t*` | Trust boundary / replay kernel | script emits `BURNT`/advantage/witness with no replay; script reports fake advantage; target digest changes between claim and replay (TOCTOU); replay on fresh random inputs fails; fixed-probe special-casing; oracle leak; budget tampering; duplicate script/registry shadowing |
 | `m*` | Metamorphic / invariance | rename variables/functions/schemes, alias wrappers, reorder independent statements, add comments/whitespace/dead code: results unchanged in class (never promoted/demoted)? For dynamic probes results should remain same evidence class except where semantics truly change |
@@ -1141,17 +1237,19 @@ lists. Classes:
 | W14 | Migrate a Python/Sage experiment or existing script into a native `.oven` suite | Native-only | `oven import`/scaffold + migration recipes + parity check |
 | W15 | Inspect intermediate values through declared views and check transcript binding, domain separation and visibility (`sees`, `exposed_in_transcript`, `taint`) | Native-only | View/visibility SDK + protocol recipe scripts + replay under the same view |
 | W16 | Classical/statistical analysis and RNG bias checks with calibrated candidates (Caesar/Vigenere/substitution, chi-square/IoC, PRNG state recovery and null controls) | Native-only | Statistics/classical helper pack + `statistical_candidate` evidence class + negative controls |
+| W17 | Audit a structured proof dossier/hop graph and attempt refutation of a proof hole via bounded exact search or a spec 20 attack obligation | Native-only (bounded) | Proof dossier/hop graph + exact bound/violation checks + obligation bridge + replay |
+| W18 | Import a symbolic protocol counterexample trace, independently validate/replay it natively, and minimise it | ProofOven-primary (adapter allowed) | Canonical trace schema + native trace validator/replayer + optional symbolic adapter |
 
 **Measured targets (approved at G-20-A, provisional):**
 
-- at least **12 of 16** workloads complete end-to-end with ProofOven as the
+- at least **14 of 18** workloads complete end-to-end with ProofOven as the
   primary driver;
-- at least **9 workloads native-only**, including W01-W04, W09, and W14-W16;
+- at least **11 workloads native-only**, including W01-W04, W09, W14-W17;
 - exactly one declared out-of-scope workload (W12), reachable only via
   documented adapter hooks;
 - every workload records exact command, wall time, tool versions/dependencies,
   evidence class, and limitations in `reports/workload-matrix.md`;
-- no core workload (W01-W04, W09, W14-W16) may require an optional external
+- no core workload (W01-W04, W09, W14-W17) may require an optional external
   dependency in its documented primary path.
 
 If a workload misses its class at a gate, it is reported as a plan gap; do not
@@ -1257,6 +1355,19 @@ approved at G-20-A):
 Add `hist*` manifest rows alongside `h*`/`p*`/`s*`/`i*` rows so the CI runner
 tracks historical replication and fixed controls permanently.
 
+### 7.6 Proof-audit flaw cross-corpus
+
+A selected subset of the spec 17 `flaw_*` literature cases and standard broken
+proofs is transcribed, in cooperation with spec 21, into `.oven` proof
+dossiers/hop graphs with a target model, verified citations, model-fidelity
+notes, a fixed control, and an expected audit outcome class. Outcome classes
+are: `refuted_native` (kernel-checked exact finite counterexample or bound
+violation), `refuted_by_attack` (spec 20 replayed witness), `proof_gap`
+(unproved admitted hop/obligation), `model_only`, `unsupported`, and
+`out_of_scope`. The corpus is offline/local, never claims automated
+understanding of paper prose, and maps `proof_gap`/model failures honestly
+rather than overstating replication. Fixture rows use `o*`/`hist*`.
+
 ---
 
 ## 8. Red-team and audit plan
@@ -1307,6 +1418,14 @@ reopen the affected wave, and wait for approval.
 - **Solver trust:** unverified SAT/MILP/SMT/LRAT output accepted; unchecked
   model; tampered proof certificate; solver version drift; `UNSAT`/timeout
   mis-mapping.
+- **Obligation/refutation bridge:** tampered obligation/model/statement/view
+  digest; proof-gap or failed external proof shown as `REFUTED`; attack target
+  miscompiled to the wrong game/oracle/view; bounded search accepted beyond
+  budget; fabricated or unreplayed counterexample.
+- **Symbolic trace validation:** trace validator sharing trusted code with an
+  untrusted parser/exporter; trace skipping the declared view or digest; trace
+  minimisation changing witness semantics; protocol exporter silently dropping a
+  construct/theory; common equational-library mismatch.
 - **Protocol/integration:** JSON schema confusion, duplicate IDs, Unicode/control
   characters in script output, output injection into Lean/LaTeX/SARIF/shell,
   path traversal in run directories, registry shadowing/duplicate scripts,
@@ -1361,6 +1480,8 @@ specs/20-scriptable-cryptanalysis-workbench/
   fixtures/            (created in Phase 1)
     suites/            (attacksuite.oven examples and bindings)
     historical/        (section 7.5 corpus entries)
+    proof-audit/       (section 7.6 dossier/target entries)
+    traces/            (canonical symbolic trace fixtures)
     workloads/         (section 7.4 end-to-end workload scripts)
   manifest.tsv
   tools/
@@ -1440,8 +1561,8 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
    ACVP/KAT hook works offline; reference workflows complete natively in
    `.oven` without mandatory external installs.
 10. **Workload matrix:** section 7.4 targets are met and published in
-    `reports/workload-matrix.md` (at least 12/16 ProofOven-primary, at least
-    9 native-only including W01-W04/W09/W14-W16, W12 documented out-of-scope/hook
+    `reports/workload-matrix.md` (at least 14/18 ProofOven-primary, at least
+    11 native-only including W01-W04/W09/W14-W17, W12 documented out-of-scope/hook
     only, no core workload requiring optional external installs), with exact
     commands/times/dependencies/evidence recorded.
 11. **Historical replication:** section 7.5 corpus is fully triaged and
@@ -1455,7 +1576,27 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
     as limitations with fixtures; audit reports are committed.
 13. Final report states exactly what is experimental, what is verified, what is
     out of scope, how many reference workflows are native-only, historical
-    replication scoreboard, and how to reproduce every acceptance number.
+    replication and proof-audit scoreboards, and how to reproduce every
+    acceptance number.
+14. **Proof-derived obligations and bounded refutation:** a proof hole/dossier
+    fixture maps to an attack obligation and either gets a replayed witness or a
+    kernel-checked exact counterexample/bound violation (`REFUTED`), while
+    proof gaps, failed external proofs, and heuristic findings never become
+    refutations; bounded search exhaustion is `INCONCLUSIVE`.
+15. **Canonical symbolic traces:** a valid imported protocol trace is validated
+    and replayed natively under the declared view, and forged/unreplayable or
+    model-mismatched traces are rejected; trace minimisation preserves the
+    verified witness.
+16. **Supported-fragment protocol export and libraries:** declared-fragment
+    protocol export/import has translation digests and validation tests; a
+    common equational/property library publishes its backend support matrix;
+    outside-fragment constructs fail explicitly; native core workflows need no
+    external tool install.
+17. **Proof-audit cross-corpus:** selected spec 17 `flaw_*`/standard broken-proof
+    entries are classified honestly (`refuted_native`, `refuted_by_attack`,
+    `proof_gap`, `model_only`, `unsupported`, `out_of_scope`) with fixed
+    controls and citations; no prose-understanding or overstated-replication
+    claim is made.
 
 ---
 
@@ -1500,6 +1641,20 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 - Claiming a historical attack is "replicated" without a verified witness/trace
   and a clean fixed control; model-only/out-of-scope entries stay explicitly
   labelled.
+- Parsing or semantically understanding arbitrary informal paper proofs,
+  PDFs, or LaTeX prose; extracting a hop graph from free text; or claiming an
+  informal proof invalid without a formalized obligation and a machine-checked
+  counterexample/exact violation or an explicit proof gap.
+- General arbitrary-reduction validity checking, asymptotic/complexity proof
+  checking, or native forking/rewinding, UC/AsyncUC, H-coefficient,
+  indifferentiability, QROM/O2H, AGM/GGM, and lattice-reduction proofs; these
+  remain Tier 3 reference-tool territory via spec 21 adapters.
+- Building a new general symbolic protocol engine or arbitrary user-defined
+  equational-theory translation across external tools; use existing symbolic
+  services, bounded trace validation/replay, and a fixed supported-fragment
+  common library.
+- Treating a failed external proof, proof script, timeout, or proof gap as a
+  refutation of the theorem.
 
 ---
 
@@ -1521,6 +1676,9 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 | Scope explosion | Waves gated; Phase 0 design approves minimum viable surface (three script kinds, suite/range syntax, one reference each, one solver + one import adapter) before extensions |
 | Usability/UX neglect limits adoption | Usability fixtures/workflows, Jupyter/Sage helpers, migration docs, TUI/trace explorer milestones, usability review at gates |
 | Historical benchmarks become a toy demo rather than real validation | Primary-source citations, fidelity notes, independent audit, fixed controls, explicit model_only/out_of_scope classes, published scoreboard |
+| Proof-derived obligations or traces are miscompiled/spoofed or over-trusted | Versioned digest-bound schemas; attacker data remains untrusted; independent native trace validator/replayer; spec 20 replay kernel; negative/fuzz fixtures |
+| Native scope creeps into a proof assistant or symbolic-engine research program | Explicit non-goals and tiered scope; adapters only for advanced proof/symbolic work; native core limited to dossier/obligation/trace/evidence/bounded checks; gate approval required |
+| New audit workflows become externally tool-dependent | Native core workloads W17 and dossier/trace/bounded checks run without external installs; missing tools produce explicit `UNSUPPORTED`/`ENGINE-UNAVAILABLE`; adapter optionality tested |
 | Workload matrix self-graded or avoids hard cases | Provisional measured targets fixed in plan; baseline and per-gate status recorded; user approval required for reclassification |
 | Performance/DoS | Declared budgets, timeouts, limits, fuzz tests, no uncontrolled external downloads |
 
@@ -1530,10 +1688,12 @@ Proposed code areas (final crate/module names decided in Phase 0 design):
 
 Phase 0 (1-2 weeks) -> Phase 1 (1 week) -> Phase 2 (1-2 weeks) ->
 Phase 3 (2 weeks) -> Phase 4 (2-3 weeks) -> Phase 4B (1-2 weeks) ->
-Phase 5 (2-4 weeks, solver work split by family) -> Phase 6 (1-2 weeks) ->
-Phase 6B (2-4 weeks for core adapters + migration; optional adapters
-incremental) -> Phase 7 (1 week) -> Phase 7B (2-3 weeks for historical corpus +
-workload matrix) -> Phase 8 (1-2 weeks) -> Phase 9 (1 week). Phase 5 can
+Phase 4C (1-2 weeks for proof-derived obligations, canonical traces, bounded
+checks) -> Phase 5 (2-4 weeks, solver work split by family) -> Phase 6 (1-2
+weeks) -> Phase 6B (2-5 weeks for core adapters + migration + supported-fragment
+protocol export/library; optional adapters incremental) -> Phase 7 (1 week) ->
+Phase 7B (3-4 weeks for historical/proof-audit corpus + workload matrix) ->
+Phase 8 (1-2 weeks) -> Phase 9 (1 week). Phase 5 can
 overlap with Phases 6-7 after the evidence model is stable. Historical fixture
 modeling can begin in Phase 1 and proceed incrementally. These are planning
 estimates only; each gate re-estimates from measured fixtures.

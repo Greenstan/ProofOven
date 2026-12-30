@@ -53,7 +53,15 @@ Deliverable goals:
    `REFERENCE_ONLY -> NATIVE_CANDIDATE -> SHADOW -> NATIVE_DEFAULT ->
    NATIVE_ONLY` through measured parity, shadow disagreements, mutation kill
    rates, independent audit, and explicit user approval at gates.
-5. **Extensive verification.** Build oracles/corpus first; use independent
+5. **Proof-audit core (native).** Implement the structured proof dossier/hop
+   graph, exact concrete-security bound/tightness and parameter checks,
+   model-adequacy/vacuity structural checks, shared proof-hole -> spec 20
+   attack-obligation bridge, bounded finite/exact counterexample search, and
+   independent canonical symbolic-trace validation/replay. Keep external
+   proof/symbolic tools as optional exporters/oracles; failed proofs/gaps stay
+   `PROOF-GAP`/inconclusive, and only replayed witnesses or kernel-checked exact
+   violations become `NATIVE_REFUTED`.
+6. **Extensive verification.** Build oracles/corpus first; use independent
    subagents for full coverage, independent audit, and red-teaming.
 
 Explicit non-goals:
@@ -67,6 +75,10 @@ Explicit non-goals:
   parity; enabling unchecked tactics; side-channel/implementation verification.
 - Reporting reference-tool success as native success, or mapping unknown/
   timeout/crash/cannot-prove to PROVED.
+- Parsing/formalizing arbitrary paper prose into proof dossiers, arbitrary
+  reduction validity checking, general asymptotic/complexity proof checking, a
+  new general symbolic protocol engine, or treating a failed proof/reference
+  rejection/timeout as a theorem refutation.
 
 ## 2. The reliability contract (must enforce everywhere)
 
@@ -166,7 +178,11 @@ Finalize and write `reports/design.md`:
   bundle format.
 - Shadow-mode semantics, per-family promotion/demotion rules, parity metrics
   and exit thresholds.
-- Corpus/oracle design (O1-O12), subagent coverage assignments, test-runner
+- Proof-audit dossier/hop-graph schema, obligation statuses, exact
+  bound/tightness checker grammar, model-adequacy checks, shared
+  `AttackObligation`/canonical trace schemas, and supported-fragment
+  protocol/library export matrix.
+- Corpus/oracle design (O1-O14), subagent coverage assignments, test-runner
   contract, environment/pinned-tool policy.
 - Exact deliverables/file layout and proposed code modules.
 
@@ -176,12 +192,13 @@ changes outside the spec folder.
 
 ### Phase C -- Oracles and corpus first
 
-- Implement O1-O12 runners/fixtures BEFORE production changes:
+- Implement O1-O14 runners/fixtures BEFORE production changes:
   existing suite manifest runners; native replay oracle; per-tool status
   captured-output fixtures; shared proof corpus; negative/mutant corpus;
   translation/metamorphic fixtures; mutation/kill harness; shadow parity
   harness; CLI/artifact oracle; fuzz harnesses; coverage report; reproducibility
-  bundle check.
+  bundle check; proof-audit dossier/hop-graph oracle and refutation-bridge/
+  canonical-trace oracle.
 - Collect upstream tool example corpora via documented fetch/setup scripts
   (user approves downloads/installs; no GPL vendoring); pin commits/versions;
   record licences. Build hand-written cross-paradigm obligations for OTP,
@@ -231,6 +248,12 @@ translators, status maps, artifacts, isolation. User approval.
 - **E2:** Tier 0/1 production rules/tactics from approved list, each with Lean
   soundness lemma, Rust replay rule, positive/negative tests, mutation tests.
   Existing CoreV3 fixed kernels integrated/reused where sound.
+- **E2b:** native proof-audit dossier/hop-graph checker, admitted inventory,
+  exact concrete-security bound/tightness + parameter-sweep checks, and
+  model-adequacy/vacuity structural checks with honest exact/heuristic labels.
+- **E2c:** proof-hole -> spec 20 attack-obligation bridge, bounded finite/exact
+  counterexample search, `NATIVE_REFUTED` classification/replay binding, and
+  independent canonical symbolic-trace validation/replay fixtures.
 - **E3:** Tier 2 relational/program logic and certified tactics for the
   approved feasible families (structured imperative programs, adversary
   calls, sampling, conditionals, loops/termination side conditions, oracle
@@ -317,3 +340,6 @@ promote a native family without shadow evidence and explicit approval.
   resolved or explicitly accepted; regression fixtures in place; full suite
   green; docs complete; final report honest about native vs reference vs
   unsupported/non-goal.
+- Proof-audit dossier/refutation/trace core passes O13/O14, with no failed
+  proof/timeout/heuristic promoted to `NATIVE_REFUTED`/`PROVED`, and native core
+  workflows run without optional external installs.

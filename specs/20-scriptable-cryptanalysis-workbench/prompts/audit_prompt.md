@@ -155,6 +155,21 @@ security verdict or evidence class.
      linking GPL tools, no network default)?
    - Are fixture counts/acceptance numbers reproducible?
 
+12. **Proof-derived obligations and canonical symbolic traces**
+   - Can a proof hole, failed external proof, timeout, or untrusted obligation
+     payload become a verified `REFUTED`/`BURNT` result without a replayed
+     concrete witness or kernel-checked exact violation?
+   - Does the obligation bridge verify statement/model/view/script digests and
+     compile the intended game/oracle/interface rather than a weaker target?
+   - Is the canonical trace validator/replayer independent of external adapter
+     parsing, does it enforce declared views and budgets, and does it reject
+     forged, unreplayable, or model-mismatched traces?
+   - Does trace minimisation preserve the verified witness, and do supported
+     fragment protocol exports preserve semantics while rejecting unsupported
+     constructs explicitly?
+   - Does a proof-gap/diagnostic stay `PROOF-GAP`/inconclusive, and do
+     historical/proof-audit corpus rows avoid overstated replication?
+
 ## Finding classes
 
 Use the Spec 17 taxonomy plus workbench-specific labels:
