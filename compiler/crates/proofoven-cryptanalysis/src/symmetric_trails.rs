@@ -3216,7 +3216,7 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
             let r_active = |r: usize| -> usize {
                 n_vars[r].iter().filter(|&&v| sol.value(v) > 0.5).count()
             };
-            let upper_active: usize = (0..upper_rounds.saturating_sub(1)).map(r_active).sum();
+            let upper_active: usize = (0..switch_round).map(r_active).sum();
             let switch_active = r_active(switch_round);
             let lower_active: usize = ((switch_round + 1)..total_r).map(r_active).sum();
             let total_weight = sol.objective_value;
@@ -4056,7 +4056,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 let zero = xor_sum.iter().all(|&b| b == 0);
                 (256usize, zero, (zero == integral_found) && lrat_verified)
             } else {
-                (0usize, integral_found, lrat_verified)
+                (0usize, false, lrat_verified)
             };
 
             let summary = format!(
