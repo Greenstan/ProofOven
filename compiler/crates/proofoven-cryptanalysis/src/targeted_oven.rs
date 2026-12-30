@@ -290,6 +290,76 @@ fn ecdsa_hnp_from_map(m: &BTreeMap<String, Value>) -> Option<EcdsaHnpTarget> {
     })
 }
 
+fn rsa_key_from_map(m: &BTreeMap<String, Value>) -> Option<RsaKeyTarget> {
+    let n = map_big(m, "n")?;
+    let e = map_big(m, "e")?;
+    let mut t = RsaKeyTarget::public(n, e);
+    t.label = map_str(m, "label").map(str::to_string);
+    t.c = map_big(m, "c");
+    t.p = map_big(m, "p");
+    t.q = map_big(m, "q");
+    t.d = map_big(m, "d");
+    t.dp = map_big(m, "dp");
+    t.dq = map_big(m, "dq");
+    t.qinv = map_big(m, "qinv");
+    if let Some(Value::List(items)) = m.get("primes").or_else(|| m.get("factors")) {
+        t.primes = items.iter().filter_map(bigint_from_value).collect();
+    }
+    t.partial_p_msb = m.get("partial_p_msb").and_then(partial_hint_from_value);
+    t.partial_p_lsb = m.get("partial_p_lsb").and_then(partial_hint_from_value);
+    t.partial_d_msb = m.get("partial_d_msb").and_then(partial_hint_from_value);
+    t.partial_d_lsb = m.get("partial_d_lsb").and_then(partial_hint_from_value);
+    t.partial_dp_msb = m.get("partial_dp_msb").and_then(partial_hint_from_value);
+    t.partial_dp_lsb = m.get("partial_dp_lsb").and_then(partial_hint_from_value);
+    t.partial_dq_msb = m.get("partial_dq_msb").and_then(partial_hint_from_value);
+    t.partial_dq_lsb = m.get("partial_dq_lsb").and_then(partial_hint_from_value);
+    t.faulty_signature = map_big(m, "faulty_signature").or_else(|| map_big(m, "faulty_s"));
+    t.signature = map_big(m, "signature").or_else(|| map_big(m, "s"));
+    t.message = map_big(m, "message").or_else(|| map_big(m, "m"));
+    t.related_c = map_big(m, "related_c").or_else(|| map_big(m, "c2"));
+    t.related_delta = map_big(m, "related_delta").or_else(|| map_big(m, "delta"));
+    t.pad_bits = map_big(m, "pad_bits").and_then(|b| b.to_usize());
+    t.message_prefix = map_big(m, "message_prefix").or_else(|| map_big(m, "prefix"));
+    t.message_prefix_shift = map_big(m, "message_prefix_shift")
+        .or_else(|| map_big(m, "prefix_shift"))
+        .and_then(|b| b.to_usize());
+    Some(t)
+}
+
+fn rsa_broadcast_from_map(m: &BTreeMap<String, Value>) -> Option<RsaBroadcastTarget> {
+    let e = map_big(m, "e")?.to_u32()?;
+    let items = match m.get("pairs")? {
+        Value::List(xs) => xs,
+        _ => return None,
+    };
+    let mut pairs = Vec::new();
+    for item in items {
+        let Value::Map(pm) = item else { return None };
+        pairs.push(RsaCongruence {
+            c: map_big(pm, "c")?,
+            n: map_big(pm, "n")?,
+            a: map_big(pm, "a"),
+            b: map_big(pm, "b"),
+        });
+    }
+    Some(RsaBroadcastTarget {
+        label: map_str(m, "label").map(str::to_string),
+        e,
+        pairs,
+    })
+}
+
+fn rsa_common_modulus_from_map(m: &BTreeMap<String, Value>) -> Option<RsaCommonModulusTarget> {
+    Some(RsaCommonModulusTarget {
+        label: map_str(m, "label").map(str::to_string),
+        n: map_big(m, "n")?,
+        c1: map_big(m, "c1")?,
+        e1: map_big(m, "e1")?,
+        c2: map_big(m, "c2")?,
+        e2: map_big(m, "e2")?,
+    })
+}
+
 /// Try to interpret an evaluated `.oven` value as a concrete target.
 pub fn target_from_value(v: &Value) -> Option<ConcreteTarget> {
     let Value::Map(m) = v else {
@@ -297,78 +367,11 @@ pub fn target_from_value(v: &Value) -> Option<ConcreteTarget> {
     };
     if let Some(kind) = map_str(m, "kind") {
         return match kind {
-            "rsa_key" => {
-                let n = map_big(m, "n")?;
-                let e = map_big(m, "e")?;
-                let mut t = RsaKeyTarget::public(n, e);
-                t.label = map_str(m, "label").map(str::to_string);
-                t.c = map_big(m, "c");
-                t.p = map_big(m, "p");
-                t.q = map_big(m, "q");
-                t.d = map_big(m, "d");
-                t.dp = map_big(m, "dp");
-                t.dq = map_big(m, "dq");
-                t.qinv = map_big(m, "qinv");
-                if let Some(Value::List(items)) =
-                    m.get("primes").or_else(|| m.get("factors"))
-                {
-                    t.primes = items
-                        .iter()
-                        .filter_map(bigint_from_value)
-                        .collect();
-                }
-                t.partial_p_msb = m.get("partial_p_msb").and_then(partial_hint_from_value);
-                t.partial_p_lsb = m.get("partial_p_lsb").and_then(partial_hint_from_value);
-                t.partial_d_msb = m.get("partial_d_msb").and_then(partial_hint_from_value);
-                t.partial_d_lsb = m.get("partial_d_lsb").and_then(partial_hint_from_value);
-                t.partial_dp_msb = m.get("partial_dp_msb").and_then(partial_hint_from_value);
-                t.partial_dp_lsb = m.get("partial_dp_lsb").and_then(partial_hint_from_value);
-                t.partial_dq_msb = m.get("partial_dq_msb").and_then(partial_hint_from_value);
-                t.partial_dq_lsb = m.get("partial_dq_lsb").and_then(partial_hint_from_value);
-                t.faulty_signature = map_big(m, "faulty_signature").or_else(|| map_big(m, "faulty_s"));
-                t.signature = map_big(m, "signature").or_else(|| map_big(m, "s"));
-                t.message = map_big(m, "message").or_else(|| map_big(m, "m"));
-                t.related_c = map_big(m, "related_c").or_else(|| map_big(m, "c2"));
-                t.related_delta = map_big(m, "related_delta").or_else(|| map_big(m, "delta"));
-                t.pad_bits = map_big(m, "pad_bits").and_then(|b| b.to_usize());
-                t.message_prefix = map_big(m, "message_prefix").or_else(|| map_big(m, "prefix"));
-                t.message_prefix_shift = map_big(m, "message_prefix_shift")
-                    .or_else(|| map_big(m, "prefix_shift"))
-                    .and_then(|b| b.to_usize());
-                Some(ConcreteTarget::RsaKey(t))
+            "rsa_key" => rsa_key_from_map(m).map(ConcreteTarget::RsaKey),
+            "rsa_broadcast" => rsa_broadcast_from_map(m).map(ConcreteTarget::RsaBroadcast),
+            "rsa_common_modulus" => {
+                rsa_common_modulus_from_map(m).map(ConcreteTarget::RsaCommonModulus)
             }
-            "rsa_broadcast" => {
-                let e = map_big(m, "e")?.to_u32()?;
-                let items = match m.get("pairs")? {
-                    Value::List(xs) => xs,
-                    _ => return None,
-                };
-                let mut pairs = Vec::new();
-                for item in items {
-                    let Value::Map(pm) = item else { return None };
-                    pairs.push(RsaCongruence {
-                        c: map_big(pm, "c")?,
-                        n: map_big(pm, "n")?,
-                        a: map_big(pm, "a"),
-                        b: map_big(pm, "b"),
-                    });
-                }
-                Some(ConcreteTarget::RsaBroadcast(RsaBroadcastTarget {
-                    label: map_str(m, "label").map(str::to_string),
-                    e,
-                    pairs,
-                }))
-            }
-            "rsa_common_modulus" => Some(ConcreteTarget::RsaCommonModulus(
-                RsaCommonModulusTarget {
-                    label: map_str(m, "label").map(str::to_string),
-                    n: map_big(m, "n")?,
-                    c1: map_big(m, "c1")?,
-                    e1: map_big(m, "e1")?,
-                    c2: map_big(m, "c2")?,
-                    e2: map_big(m, "e2")?,
-                },
-            )),
             "rsa_moduli" => {
                 let moduli = bigint_list_from_value(m.get("moduli")?)?;
                 Some(ConcreteTarget::RsaModuli(RsaModuliTarget {
@@ -422,18 +425,21 @@ pub fn target_from_value(v: &Value) -> Option<ConcreteTarget> {
         };
     }
     // Inferred shapes.
-    if let (Some(n), Some(e)) = (map_big(m, "n"), map_big(m, "e")) {
-        let mut t = RsaKeyTarget::public(n, e);
-        t.label = map_str(m, "label").map(str::to_string);
-        t.c = map_big(m, "c");
-        t.p = map_big(m, "p");
-        t.q = map_big(m, "q");
-        t.d = map_big(m, "d");
-        t.dp = map_big(m, "dp");
-        t.dq = map_big(m, "dq");
-        t.qinv = map_big(m, "qinv");
-        t.partial_p_msb = m.get("partial_p_msb").and_then(partial_hint_from_value);
-        t.partial_p_lsb = m.get("partial_p_lsb").and_then(partial_hint_from_value);
+    if let Some(t) = rsa_common_modulus_from_map(m) {
+        return Some(ConcreteTarget::RsaCommonModulus(t));
+    }
+    if let Some(t) = rsa_broadcast_from_map(m) {
+        return Some(ConcreteTarget::RsaBroadcast(t));
+    }
+    if let Some(moduli_val) = m.get("moduli")
+        && let Some(moduli) = bigint_list_from_value(moduli_val)
+    {
+        return Some(ConcreteTarget::RsaModuli(RsaModuliTarget {
+            label: map_str(m, "label").map(str::to_string),
+            moduli,
+        }));
+    }
+    if let Some(t) = rsa_key_from_map(m) {
         return Some(ConcreteTarget::RsaKey(t));
     }
     if let (Some(g), Some(h), Some(p)) = (map_big(m, "g"), map_big(m, "h"), map_big(m, "p")) {
@@ -565,6 +571,8 @@ fn extract_from_sboxes(session: &EvalSession) -> Vec<ConcreteTarget> {
 fn looks_like_structured_target(m: &BTreeMap<String, Value>) -> bool {
     let has = |k: &str| m.contains_key(k);
     (has("n") && has("e"))
+        || (has("n") && has("c1") && has("e1") && has("c2") && has("e2"))
+        || (has("e") && has("pairs"))
         || (has("g") && has("h") && has("p"))
         || (has("a") && has("b") && has("q"))
         || (has("table") && m.len() <= 5)
@@ -610,36 +618,38 @@ fn collect_from_globals(session: &EvalSession) -> Vec<ConcreteTarget> {
         }
     }
     // Grouped top-level scalar constants commonly used in examples.
+    // Require explicit domain-prefixed names (`rsa_n`/`rsa_e`) so unrelated
+    // generic constants `N`/`e` are never misclassified as RSA parameters.
     let big = |key: &str| globals.get(key).and_then(bigint_from_value);
-    if out.is_empty() {
-        if let (Some(n), Some(e)) = (big("rsa_n").or_else(|| big("N")), big("rsa_e").or_else(|| big("e"))) {
-            let mut t = RsaKeyTarget::public(n, e);
-            t.label = Some("rsa_key".to_string());
-            t.c = big("rsa_c").or_else(|| big("c"));
-            t.p = big("rsa_p");
-            t.q = big("rsa_q");
-            t.d = big("rsa_d");
-            t.dp = big("rsa_dp");
-            t.dq = big("rsa_dq");
-            t.qinv = big("rsa_qinv");
-            out.push(ConcreteTarget::RsaKey(t));
-        } else if let (Some(g), Some(h), Some(p)) = (big("dlog_g"), big("dlog_h"), big("dlog_p")) {
-            out.push(ConcreteTarget::DiscreteLog(DiscreteLogTarget {
-                label: Some("dlog".to_string()),
-                g,
-                h,
-                p,
-                order: big("dlog_order"),
-                order_bound: big("dlog_order_bound").and_then(|x| u64::try_from(&x).ok()),
+    if let (Some(n), Some(e)) = (big("rsa_n"), big("rsa_e")) {
+        let mut t = RsaKeyTarget::public(n, e);
+        t.label = Some("rsa_key".to_string());
+        t.c = big("rsa_c");
+        t.p = big("rsa_p");
+        t.q = big("rsa_q");
+        t.d = big("rsa_d");
+        t.dp = big("rsa_dp");
+        t.dq = big("rsa_dq");
+        t.qinv = big("rsa_qinv");
+        out.push(ConcreteTarget::RsaKey(t));
+    }
+    if let (Some(g), Some(h), Some(p)) = (big("dlog_g"), big("dlog_h"), big("dlog_p")) {
+        out.push(ConcreteTarget::DiscreteLog(DiscreteLogTarget {
+            label: Some("dlog".to_string()),
+            g,
+            h,
+            p,
+            order: big("dlog_order"),
+            order_bound: big("dlog_order_bound").and_then(|x| u64::try_from(&x).ok()),
+        }));
+    }
+    if let Some(Value::List(moduli)) = globals.get("rsa_moduli") {
+        let mods: Option<Vec<BigInt>> = moduli.iter().map(bigint_from_value).collect();
+        if let Some(moduli) = mods {
+            out.push(ConcreteTarget::RsaModuli(RsaModuliTarget {
+                label: Some("rsa_moduli".to_string()),
+                moduli,
             }));
-        } else if let Some(Value::List(moduli)) = globals.get("rsa_moduli") {
-            let mods: Option<Vec<BigInt>> = moduli.iter().map(bigint_from_value).collect();
-            if let Some(moduli) = mods {
-                out.push(ConcreteTarget::RsaModuli(RsaModuliTarget {
-                    label: Some("rsa_moduli".to_string()),
-                    moduli,
-                }));
-            }
         }
     }
     out
@@ -786,9 +796,7 @@ pub fn extract_targets_from_oven(
         }
     } else {
         extraction.targets = collect_from_globals(&session);
-        if extraction.targets.is_empty() {
-            extraction.targets = extract_from_sboxes(&session);
-        }
+        extraction.targets.extend(extract_from_sboxes(&session));
         extraction.party_views = session.party_views.clone();
         extraction.trace = session.trace.clone();
     }
@@ -898,6 +906,34 @@ fn partial_hint_from_text(s: &str) -> Option<crate::targeted::PartialPrimeHint> 
     })
 }
 
+fn split_top_level_kv(part: &str) -> Option<(&str, &str)> {
+    let mut depth = 0i32;
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in part.char_indices() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_quote = Some(ch),
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => depth -= 1,
+            ':' | '=' if depth == 0 => {
+                return Some((&part[..idx], &part[idx + ch.len_utf8()..]));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn scan_named_map(text: &str) -> Option<BTreeMap<String, String>> {
     let t = text.trim();
     if !(t.starts_with('{') && t.ends_with('}')) {
@@ -945,7 +981,7 @@ fn scan_named_map(text: &str) -> Option<BTreeMap<String, String>> {
         parts.push(cur);
     }
     for part in parts {
-        let Some((k, v)) = part.split_once(':').or_else(|| part.split_once('=')) else {
+        let Some((k, v)) = split_top_level_kv(&part) else {
             continue;
         };
         let key = unquote_field(k);
@@ -1104,27 +1140,104 @@ fn scan_all_texts(views: &BTreeMap<String, PartyView>, events: &[TraceEvent]) ->
     texts
 }
 
-fn infer_curve_order(texts: &[String], params: &BTreeMap<String, String>) -> BigInt {
+fn bigint_list_from_text(s: &str) -> Option<Vec<BigInt>> {
+    let t = s.trim();
+    let inner = t.strip_prefix('[')?.strip_suffix(']')?;
+    let mut out = Vec::new();
+    for item in inner.split(',') {
+        let cleaned = unquote_field(item);
+        if cleaned.is_empty() {
+            continue;
+        }
+        out.push(parse_bigint(&cleaned).ok()?);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn infer_curve_name(texts: &[String]) -> Option<&'static str> {
+    for t in texts {
+        let lower = t.to_ascii_lowercase();
+        if lower.contains("secp256k1") {
+            return Some("secp256k1");
+        }
+        if lower.contains("p256") || lower.contains("secp256r1") || lower.contains("p-256") {
+            return Some("P256");
+        }
+        if lower.contains("p384") || lower.contains("secp384r1") || lower.contains("p-384") {
+            return Some("P384");
+        }
+        if lower.contains("p521") || lower.contains("secp521r1") || lower.contains("p-521") {
+            return Some("P521");
+        }
+        if lower.contains("bn254") || lower.contains("alt_bn128") {
+            return Some("BN254");
+        }
+        if lower.contains("ristretto255") || lower.contains("ed25519") {
+            return Some("Ristretto255");
+        }
+        if lower.contains("bls12") {
+            return Some("BLS12_381_G1");
+        }
+    }
+    None
+}
+
+fn order_for_named_curve(name: &str) -> Option<BigInt> {
+    match name {
+        "secp256k1" => parse_bigint(
+            "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+        )
+        .ok(),
+        "P256" => Some(proofoven_eval::stdlib::crypto::ec_order_for_curve("P256")),
+        "P384" => Some(proofoven_eval::stdlib::crypto::ec_order_for_curve("P384")),
+        "P521" => parse_bigint(
+            "0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+        )
+        .ok(),
+        "BN254" => parse_bigint(
+            "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001",
+        )
+        .ok(),
+        "Ristretto255" => Some(proofoven_eval::stdlib::crypto::ec_order_for_curve("Ristretto255")),
+        "BLS12_381_G1" => Some(proofoven_eval::stdlib::crypto::ec_order_for_curve("BLS12_381_G1")),
+        _ => None,
+    }
+}
+
+fn infer_curve_order(
+    texts: &[String],
+    maps: &[BTreeMap<String, String>],
+    params: &BTreeMap<String, String>,
+) -> Result<BigInt, String> {
     if let Some(raw) = params
         .get("curve_order_q")
         .or_else(|| params.get("q"))
         .and_then(|s| parse_bigint(s).ok())
     {
-        return raw;
+        return Ok(raw);
     }
-    for t in texts {
-        let lower = t.to_ascii_lowercase();
-        if lower.contains("p256") || lower.contains("secp256r1") || lower.contains("p-256") {
-            return proofoven_eval::stdlib::crypto::ec_order_for_curve("P256");
+    for map in maps {
+        if let Some(raw) = map.get("curve_order_q").and_then(|s| parse_bigint(s).ok()) {
+            return Ok(raw);
         }
-        if lower.contains("ristretto255") || lower.contains("ed25519") {
-            return proofoven_eval::stdlib::crypto::ec_order_for_curve("Ristretto255");
-        }
-        if lower.contains("bls12") {
-            return proofoven_eval::stdlib::crypto::ec_order_for_curve("BLS12_381_G1");
+        let is_ecdsa_map = (map.contains_key("r") && map.contains_key("s"))
+            || map.contains_key("samples")
+            || map.contains_key("signatures");
+        if is_ecdsa_map
+            && let Some(raw) = map.get("q").and_then(|s| parse_bigint(s).ok())
+        {
+            return Ok(raw);
         }
     }
-    proofoven_eval::stdlib::crypto::ec_order_for_curve("P256")
+    if let Some(curve) = infer_curve_name(texts)
+        && let Some(ord) = order_for_named_curve(curve)
+    {
+        return Ok(ord);
+    }
+    Err(
+        "could not determine ECDSA/Schnorr curve order from trace (missing curve_order_q/q or recognized curve name); pass --param curve_order_q=<order>"
+            .to_string(),
+    )
 }
 
 /// Build concrete targets from executed party views and trace events.
@@ -1134,6 +1247,10 @@ pub fn targets_from_views_and_trace(
     params: &BTreeMap<String, String>,
 ) -> Result<Vec<ConcreteTarget>, String> {
     let texts = scan_all_texts(views, events);
+    let mut all_maps: Vec<BTreeMap<String, String>> = Vec::new();
+    for text in &texts {
+        all_maps.extend(scan_all_named_maps(text));
+    }
     let mut samples_by_key: BTreeMap<(String, String, String), EcdsaSample> = BTreeMap::new();
     for text in &texts {
         for smp in samples_from_text(text) {
@@ -1142,107 +1259,171 @@ pub fn targets_from_views_and_trace(
                 smp.s.to_string(),
                 smp.z.to_string(),
             );
-            samples_by_key.entry(key).or_insert(smp);
+            samples_by_key
+                .entry(key)
+                .and_modify(|existing| {
+                    if existing.leaked_value.is_none() && smp.leaked_value.is_some() {
+                        existing.leaked_value = smp.leaked_value.clone();
+                    }
+                })
+                .or_insert(smp);
         }
     }
     let mut targets = Vec::new();
     if !samples_by_key.is_empty() {
         let samples: Vec<EcdsaSample> = samples_by_key.into_values().collect();
-        let q = infer_curve_order(&texts, params);
-        let leaked_msb_bits = params
+        let q = infer_curve_order(&texts, &all_maps, params)?;
+        let leaked_lsb_bits = params
+            .get("leaked_lsb_bits")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .or_else(|| {
+                all_maps
+                    .iter()
+                    .find_map(|m| m.get("leaked_lsb_bits").and_then(|s| s.trim().parse().ok()))
+            });
+        let explicit_msb_bits = params
             .get("leaked_msb_bits")
             .and_then(|s| s.trim().parse::<usize>().ok())
             .or_else(|| {
-                // Trivial hint: if every sample has a leaked value, guess width from max bit-length.
-                let q_bits = q.bits() as usize;
-                let all_leak = samples.iter().all(|s| s.leaked_value.is_some());
-                if all_leak && samples.iter().any(|s| s.leaked_value.as_ref().is_some_and(|v| !v.is_zero())) {
-                    let max_bits = samples
-                        .iter()
-                        .filter_map(|s| s.leaked_value.as_ref().map(|v| v.bits() as usize))
-                        .max()
-                        .unwrap_or(0);
-                    if max_bits > 0 && max_bits < q_bits {
-                        Some(max_bits)
-                    } else {
-                        None
-                    }
+                all_maps
+                    .iter()
+                    .find_map(|m| m.get("leaked_msb_bits").and_then(|s| s.trim().parse().ok()))
+            });
+        let leaked_msb_bits = explicit_msb_bits.or_else(|| {
+            if leaked_lsb_bits.is_some() {
+                return None;
+            }
+            // Trivial hint: only guess MSB width when neither explicit MSB nor LSB width is set.
+            let q_bits = q.bits() as usize;
+            let all_leak = samples.iter().all(|s| s.leaked_value.is_some());
+            if all_leak
+                && samples
+                    .iter()
+                    .any(|s| s.leaked_value.as_ref().is_some_and(|v| !v.is_zero()))
+            {
+                let max_bits = samples
+                    .iter()
+                    .filter_map(|s| s.leaked_value.as_ref().map(|v| v.bits() as usize))
+                    .max()
+                    .unwrap_or(0);
+                if max_bits > 0 && max_bits < q_bits {
+                    Some(max_bits)
                 } else {
                     None
                 }
-            });
-        let leaked_lsb_bits = params
-            .get("leaked_lsb_bits")
-            .and_then(|s| s.trim().parse::<usize>().ok());
+            } else {
+                None
+            }
+        });
+        let default_curve = infer_curve_name(&texts).unwrap_or("P256");
+        let public_key = all_maps.iter().find_map(|m| {
+            let pk_raw = m.get("public_key")?;
+            let pm = scan_named_map(pk_raw)?;
+            let curve = pm
+                .get("curve")
+                .map(String::as_str)
+                .unwrap_or(default_curve)
+                .to_string();
+            Some(EcdsaPublicKey {
+                curve,
+                x: pm.get("x").and_then(|s| parse_bigint(s).ok()),
+                y: pm.get("y").and_then(|s| parse_bigint(s).ok()),
+                exp: pm.get("exp").and_then(|s| parse_bigint(s).ok()),
+                inf: pm.get("inf").is_some_and(|s| s.trim().eq_ignore_ascii_case("true")),
+            })
+        });
         targets.push(ConcreteTarget::EcdsaHnp(EcdsaHnpTarget {
             label: Some("trace_ecdsa".to_string()),
             curve_order_q: q,
             samples,
             leaked_msb_bits,
             leaked_lsb_bits,
-            public_key: None,
+            public_key,
             bkz_block_size: params
                 .get("bkz_block_size")
                 .and_then(|s| s.trim().parse::<usize>().ok()),
         }));
     }
     // Parse map-shaped values from views/events into non-ECDSA targets.
-    for text in &texts {
-        for map in scan_all_named_maps(text) {
-            if map.contains_key("r") && map.contains_key("s") {
-                continue;
-            }
-            if let (Some(n), Some(e)) = (map.get("n"), map.get("e"))
-                && let (Ok(n), Ok(e)) = (parse_bigint(n), parse_bigint(e))
+    for map in &all_maps {
+        if map.contains_key("r") && map.contains_key("s") {
+            continue;
+        }
+        if let Some(moduli) = map.get("moduli").and_then(|x| bigint_list_from_text(x)) {
+            targets.push(ConcreteTarget::RsaModuli(RsaModuliTarget {
+                label: Some("trace_rsa_moduli".to_string()),
+                moduli,
+            }));
+        } else if let (Some(n), Some(e)) = (map.get("n"), map.get("e"))
+            && let (Ok(n), Ok(e)) = (parse_bigint(n), parse_bigint(e))
+        {
+            let mut t = RsaKeyTarget::public(n, e);
+            t.label = Some("trace_rsa".to_string());
+            t.c = map.get("c").and_then(|x| parse_bigint(x).ok());
+            t.p = map.get("p").and_then(|x| parse_bigint(x).ok());
+            t.q = map.get("q").and_then(|x| parse_bigint(x).ok());
+            t.d = map.get("d").and_then(|x| parse_bigint(x).ok());
+            t.dp = map.get("dp").and_then(|x| parse_bigint(x).ok());
+            t.dq = map.get("dq").and_then(|x| parse_bigint(x).ok());
+            t.qinv = map.get("qinv").and_then(|x| parse_bigint(x).ok());
+            if let Some(primes) = map
+                .get("primes")
+                .or_else(|| map.get("factors"))
+                .and_then(|x| bigint_list_from_text(x))
             {
-                let mut t = RsaKeyTarget::public(n, e);
-                t.label = Some("trace_rsa".to_string());
-                if let Some(c) = map.get("c").and_then(|x| parse_bigint(x).ok()) {
-                    t.c = Some(c);
-                }
-                t.p = map.get("p").and_then(|x| parse_bigint(x).ok());
-                t.q = map.get("q").and_then(|x| parse_bigint(x).ok());
-                t.d = map.get("d").and_then(|x| parse_bigint(x).ok());
-                t.dp = map.get("dp").and_then(|x| parse_bigint(x).ok());
-                t.dq = map.get("dq").and_then(|x| parse_bigint(x).ok());
-                t.qinv = map.get("qinv").and_then(|x| parse_bigint(x).ok());
-                t.partial_p_msb = map
-                    .get("partial_p_msb")
-                    .and_then(|x| partial_hint_from_text(x));
-                t.partial_p_lsb = map
-                    .get("partial_p_lsb")
-                    .and_then(|x| partial_hint_from_text(x));
-                t.partial_d_msb = map.get("partial_d_msb").and_then(|x| partial_hint_from_text(x));
-                t.partial_d_lsb = map.get("partial_d_lsb").and_then(|x| partial_hint_from_text(x));
-                t.partial_dp_msb = map.get("partial_dp_msb").and_then(|x| partial_hint_from_text(x));
-                t.partial_dp_lsb = map.get("partial_dp_lsb").and_then(|x| partial_hint_from_text(x));
-                t.partial_dq_msb = map.get("partial_dq_msb").and_then(|x| partial_hint_from_text(x));
-                t.partial_dq_lsb = map.get("partial_dq_lsb").and_then(|x| partial_hint_from_text(x));
-                t.faulty_signature = map.get("faulty_signature").or_else(|| map.get("faulty_s")).and_then(|x| parse_bigint(x).ok());
-                t.signature = map.get("signature").and_then(|x| parse_bigint(x).ok());
-                t.message = map.get("message").and_then(|x| parse_bigint(x).ok());
-                t.related_c = map.get("related_c").or_else(|| map.get("c2")).and_then(|x| parse_bigint(x).ok());
-                t.related_delta = map.get("related_delta").or_else(|| map.get("delta")).and_then(|x| parse_bigint(x).ok());
-                t.pad_bits = map.get("pad_bits").and_then(|x| x.trim().parse().ok());
-                t.message_prefix = map.get("message_prefix").or_else(|| map.get("prefix")).and_then(|x| parse_bigint(x).ok());
-                t.message_prefix_shift = map.get("message_prefix_shift").or_else(|| map.get("prefix_shift")).and_then(|x| x.trim().parse().ok());
-                targets.push(ConcreteTarget::RsaKey(t));
-            } else if let (Some(g), Some(h), Some(p)) = (
-                map.get("g").and_then(|x| parse_bigint(x).ok()),
-                map.get("h").and_then(|x| parse_bigint(x).ok()),
-                map.get("p").and_then(|x| parse_bigint(x).ok()),
-            ) {
-                targets.push(ConcreteTarget::DiscreteLog(DiscreteLogTarget {
-                    label: Some("trace_dlog".to_string()),
-                    g,
-                    h,
-                    p,
-                    order: map.get("order").and_then(|x| parse_bigint(x).ok()),
-                    order_bound: map
-                        .get("order_bound")
-                        .and_then(|x| x.trim().parse().ok()),
-                }));
+                t.primes = primes;
             }
+            t.partial_p_msb = map.get("partial_p_msb").and_then(|x| partial_hint_from_text(x));
+            t.partial_p_lsb = map.get("partial_p_lsb").and_then(|x| partial_hint_from_text(x));
+            t.partial_d_msb = map.get("partial_d_msb").and_then(|x| partial_hint_from_text(x));
+            t.partial_d_lsb = map.get("partial_d_lsb").and_then(|x| partial_hint_from_text(x));
+            t.partial_dp_msb = map.get("partial_dp_msb").and_then(|x| partial_hint_from_text(x));
+            t.partial_dp_lsb = map.get("partial_dp_lsb").and_then(|x| partial_hint_from_text(x));
+            t.partial_dq_msb = map.get("partial_dq_msb").and_then(|x| partial_hint_from_text(x));
+            t.partial_dq_lsb = map.get("partial_dq_lsb").and_then(|x| partial_hint_from_text(x));
+            t.faulty_signature = map
+                .get("faulty_signature")
+                .or_else(|| map.get("faulty_s"))
+                .and_then(|x| parse_bigint(x).ok());
+            t.signature = map
+                .get("signature")
+                .or_else(|| map.get("s"))
+                .and_then(|x| parse_bigint(x).ok());
+            t.message = map
+                .get("message")
+                .or_else(|| map.get("m"))
+                .and_then(|x| parse_bigint(x).ok());
+            t.related_c = map
+                .get("related_c")
+                .or_else(|| map.get("c2"))
+                .and_then(|x| parse_bigint(x).ok());
+            t.related_delta = map
+                .get("related_delta")
+                .or_else(|| map.get("delta"))
+                .and_then(|x| parse_bigint(x).ok());
+            t.pad_bits = map.get("pad_bits").and_then(|x| x.trim().parse().ok());
+            t.message_prefix = map
+                .get("message_prefix")
+                .or_else(|| map.get("prefix"))
+                .and_then(|x| parse_bigint(x).ok());
+            t.message_prefix_shift = map
+                .get("message_prefix_shift")
+                .or_else(|| map.get("prefix_shift"))
+                .and_then(|x| x.trim().parse().ok());
+            targets.push(ConcreteTarget::RsaKey(t));
+        } else if let (Some(g), Some(h), Some(p)) = (
+            map.get("g").and_then(|x| parse_bigint(x).ok()),
+            map.get("h").and_then(|x| parse_bigint(x).ok()),
+            map.get("p").and_then(|x| parse_bigint(x).ok()),
+        ) {
+            targets.push(ConcreteTarget::DiscreteLog(DiscreteLogTarget {
+                label: Some("trace_dlog".to_string()),
+                g,
+                h,
+                p,
+                order: map.get("order").and_then(|x| parse_bigint(x).ok()),
+                order_bound: map.get("order_bound").and_then(|x| x.trim().parse().ok()),
+            }));
         }
     }
     targets = dedup_targets(targets);
