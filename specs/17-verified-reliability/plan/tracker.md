@@ -13,7 +13,7 @@
 | **Gate `G-A` Triage** | 4 external auditor models (`191/191` verified, `0` non-repro), cross-dedupe into Master Register | +103 new (+37 broader) = **414** | **DONE** | `216bb20`, `d807abd` | Closed with user approval |
 | **Phase B** | `plan/{semantics,tcb,verdicts,engines,oracles,corpus,waves,toolchain,risks,tracker,benchmarks_v3}.md` | — | **APPROVED** | `2d90dd9` + W8 | Approved by user |
 | **Phase C** | Build O1–O12 oracles (`oracles/`) + 103-case labelled corpus (`corpus/`) + baseline failing-first run | 121 O1 + 103 Corpus + O2–O12 | **DONE** | `26c4685` | 121/121 BUG, SV-COMP −549 |
-| **Wave W1** | Trust Base: Lean 4 kernel/metatheory, V3/V1/V2 certcheck, rewrites, `game_lower`, `bound_algebra`, `KI-02` + 4 internal red-team rounds (50 wins fixed) | `100` (`82C/8H/10M`) + `12` + `50` RT | **READY FOR GATE `G-W1`** | *(pushed at G-W1)* | **STOP: External Gate `G-W1`** |
+| **Wave W1** | Trust Base: Lean 4 kernel/metatheory, V3/V1/V2 certcheck, rewrites, `game_lower`, `bound_algebra`, `KI-02` + 4 internal red-team rounds (50 wins fixed) | `100` (`82C/8H/10M`) + `12` + `50` RT | **READY FOR GATE `G-W1`** | `af0e8a1` | **STOP: External Gate `G-W1`** |
 | **Wave W2** | Verdict Lattice, `bake`, scheme negative probes, JSON/SARIF `ok` invariant, Peripheral CRIT guardrails | `28` (`18C/6H/4M`) + `3` | `PENDING` | — | Internal red team |
 | **Wave W3** | Estimator (`min`→sum, no defaults, `ES-03/06/07/08/11`), `keyspace.rs`, catalog/provenance tables | `43` (`31C/6H/6M`) + `5` | `PENDING` | — | Internal red team |
 | **Wave W4** | Cryptanalysis (`reduction_falsify`, `witness`, `targeted`), Solvers (`AC4`, `UFLIA`, `LRA`, `MILP`, `Z3`), Lattice | `60` (`23C/22H/13M/2L`) + `5` | `PENDING` | — | Internal red team |
