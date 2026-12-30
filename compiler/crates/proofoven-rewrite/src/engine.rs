@@ -1154,13 +1154,11 @@ fn check_rule_side_condition(
                         None => true,
                         _ => false,
                     };
-                    if !domain_ok {
+                    // W1-P2-27: Never run `gcd` on a symbolic modulus hash tag!
+                    if !domain_ok || q == 0 || is_symbolic_zmod(q) {
                         return false;
                     }
                     // Invertibility check when the message multiplier is a known constant.
-                    if q == 0 {
-                        return false;
-                    }
                     let constant = match &expr[m_id] {
                         CryptoLang::Const(c) => Some(*c),
                         CryptoLang::One => Some(1),

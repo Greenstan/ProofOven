@@ -1126,79 +1126,142 @@ fn lower_pattern_tag(pat: &Pattern) -> CanonExpr {
     }
 }
 
+/// Lower a pattern assignment into `CanonStmt`s without collapsing index/field writes (`W1-P2-24`).
+/// - `T[idx] = val` -> `T = tbl_upd(T, idx, val)`
+/// - `obj.f = val` -> `obj = field_upd(obj, "$field$f", val)`
+fn emit_pattern_assign(pattern: &Pattern, rhs: CanonExpr, out: &mut Vec<CanonStmt>) {
+    match pattern {
+        Pattern::Wildcard => {}
+        Pattern::Ident(name) => {
+            out.push(CanonStmt::Assign {
+                var: name.clone(),
+                rhs,
+            });
+        }
+        Pattern::Index { base, index } => {
+            out.push(CanonStmt::Assign {
+                var: base.clone(),
+                rhs: CanonExpr::Call {
+                    callee: "tbl_upd".to_string(),
+                    args: vec![
+                        CanonExpr::Var(base.clone()),
+                        lower_syntax_expr(&index.node),
+                        rhs,
+                    ],
+                },
+            });
+        }
+        Pattern::Field { base, field } => {
+            out.push(CanonStmt::Assign {
+                var: base.clone(),
+                rhs: CanonExpr::Call {
+                    callee: "field_upd".to_string(),
+                    args: vec![
+                        CanonExpr::Var(base.clone()),
+                        CanonExpr::Str(format!("$field${field}")),
+                        rhs,
+                    ],
+                },
+            });
+        }
+        Pattern::Tuple(pats) => {
+            if let CanonExpr::Tuple(elems) = rhs {
+                if elems.len() == pats.len() {
+                    for (p, el) in pats.iter().zip(elems.into_iter()) {
+                        emit_pattern_assign(p, el, out);
+                    }
+                    return;
+                }
+                let tmp = format!("__tup_tmp_{}", out.len());
+                out.push(CanonStmt::Assign {
+                    var: tmp.clone(),
+                    rhs: CanonExpr::Tuple(elems),
+                });
+                for (idx, p) in pats.iter().enumerate() {
+                    if !matches!(p, Pattern::Wildcard) {
+                        emit_pattern_assign(
+                            p,
+                            CanonExpr::Call {
+                                callee: format!("__proj_{idx}"),
+                                args: vec![CanonExpr::Var(tmp.clone())],
+                            },
+                            out,
+                        );
+                    }
+                }
+                return;
+            }
+            let tmp = format!("__tup_tmp_{}", out.len());
+            out.push(CanonStmt::Assign {
+                var: tmp.clone(),
+                rhs,
+            });
+            for (idx, p) in pats.iter().enumerate() {
+                if !matches!(p, Pattern::Wildcard) {
+                    emit_pattern_assign(
+                        p,
+                        CanonExpr::Call {
+                            callee: format!("__proj_{idx}"),
+                            args: vec![CanonExpr::Var(tmp.clone())],
+                        },
+                        out,
+                    );
+                }
+            }
+        }
+        other => {
+            out.push(CanonStmt::Assign {
+                var: pattern_primary_name(other),
+                rhs,
+            });
+        }
+    }
+}
+
 pub fn lower_syntax_stmts(stmts: &[Spanned<Stmt>]) -> Vec<CanonStmt> {
     let mut out = Vec::with_capacity(stmts.len());
     for s in stmts {
         match &s.node {
             Stmt::Assign { pattern, value, .. } => {
-                if let Pattern::Tuple(pats) = pattern {
-                    let rhs = lower_syntax_expr(&value.node);
-                    if let CanonExpr::Tuple(elems) = rhs {
-                        if elems.len() == pats.len() {
-                            for (p, el) in pats.iter().zip(elems.into_iter()) {
-                                if !matches!(p, Pattern::Wildcard) {
-                                    out.push(CanonStmt::Assign {
-                                        var: pattern_primary_name(p),
-                                        rhs: el,
-                                    });
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                    let tmp = format!("__tup_tmp_{}", out.len());
-                    out.push(CanonStmt::Assign {
-                        var: tmp.clone(),
-                        rhs: lower_syntax_expr(&value.node),
-                    });
-                    for (idx, p) in pats.iter().enumerate() {
-                        if !matches!(p, Pattern::Wildcard) {
-                            out.push(CanonStmt::Assign {
-                                var: pattern_primary_name(p),
-                                rhs: CanonExpr::Call {
-                                    callee: format!("__proj_{idx}"),
-                                    args: vec![CanonExpr::Var(tmp.clone())],
-                                },
-                            });
-                        }
-                    }
-                } else {
-                    out.push(CanonStmt::Assign {
-                        var: pattern_primary_name(pattern),
-                        rhs: lower_syntax_expr(&value.node),
-                    });
-                }
+                emit_pattern_assign(pattern, lower_syntax_expr(&value.node), &mut out);
             }
             Stmt::Sample { pattern, dist } => {
-                out.push(CanonStmt::Sample {
-                    var: pattern_primary_name(pattern),
-                    dist: lower_syntax_expr(&dist.node),
-                });
+                let d = lower_syntax_expr(&dist.node);
+                if matches!(
+                    pattern,
+                    Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Tuple(_)
+                ) {
+                    let tmp = format!("__samp_tmp_{}", out.len());
+                    out.push(CanonStmt::Sample {
+                        var: tmp.clone(),
+                        dist: d,
+                    });
+                    emit_pattern_assign(pattern, CanonExpr::Var(tmp), &mut out);
+                } else {
+                    out.push(CanonStmt::Sample {
+                        var: pattern_primary_name(pattern),
+                        dist: d,
+                    });
+                }
             }
             Stmt::Recv {
                 pattern, source, ..
             } => {
-                if let Pattern::Tuple(pats) = pattern {
+                let src = lower_syntax_expr(&source.node);
+                if matches!(
+                    pattern,
+                    Pattern::Index { .. } | Pattern::Field { .. } | Pattern::Tuple(_)
+                ) {
                     let tmp = format!("__recv_tmp_{}", out.len());
                     out.push(CanonStmt::Recv {
                         var: tmp.clone(),
-                        source: lower_syntax_expr(&source.node),
+                        source: src,
                     });
-                    for (idx, p) in pats.iter().enumerate() {
-                        if !matches!(p, Pattern::Wildcard) {
-                            out.push(CanonStmt::Assign {
-                                var: pattern_primary_name(p),
-                                rhs: CanonExpr::Call {
-                                    callee: format!("__proj_{idx}"),
-                                    args: vec![CanonExpr::Var(tmp.clone())],
-                                },
-                            });
-                        }
-                    }
+                    emit_pattern_assign(pattern, CanonExpr::Var(tmp), &mut out);
                 } else {
                     out.push(CanonStmt::Recv {
                         var: pattern_primary_name(pattern),
-                        source: lower_syntax_expr(&source.node),
+                        source: src,
                     });
                 }
             }
@@ -1581,6 +1644,8 @@ fn is_pure_expr_with_params(expr: &CanonExpr, effect_params: &BTreeSet<String>) 
                 || low.contains("write")
                 || low.contains("put")
                 || low.contains("update")
+                || low == "tbl_upd"
+                || low == "field_upd"
                 || low.contains("recv")
                 || low.contains("random")
                 || low.contains("rand_")
@@ -2445,6 +2510,41 @@ fn collect_stmts_assigned_vars(stmts: &[CanonStmt], out: &mut BTreeSet<String>) 
     }
 }
 
+/// True if every control-flow path through `stmts` terminates in an explicit `Return`.
+fn branch_definitely_returns(stmts: &[CanonStmt]) -> bool {
+    for s in stmts {
+        match s {
+            CanonStmt::Return(_) => return true,
+            CanonStmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                if branch_definitely_returns(then_branch)
+                    && branch_definitely_returns(else_branch)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// True if any control-flow path through `stmts` executes an explicit `Return`.
+fn branch_may_return(stmts: &[CanonStmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        CanonStmt::Return(_) => true,
+        CanonStmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => branch_may_return(then_branch) || branch_may_return(else_branch),
+        _ => false,
+    })
+}
+
 fn preserve_branch_and_loop_mutations(
     stmts: &[CanonStmt],
     outer_defined: &BTreeSet<String>,
@@ -2469,13 +2569,18 @@ fn preserve_branch_and_loop_mutations(
                 let mutates_live = assigned
                     .iter()
                     .any(|v| rest_reads.contains(v) || defined.contains(v));
-                if !rest.is_empty() && mutates_live && depth < 6 {
+                // W1-P2-23: Always thread `rest` into fall-through branches whenever either
+                // branch can return early OR mutates a live variable, so `if c: return 0; return 1`
+                // NEVER collapses with `if c: dead = 1 else: return 0; return 1`!
+                let has_early_return =
+                    branch_may_return(then_branch) || branch_may_return(else_branch);
+                if !rest.is_empty() && (mutates_live || has_early_return) && depth < 12 {
                     let mut tb = then_branch.clone();
-                    if !matches!(tb.last(), Some(CanonStmt::Return(_))) {
+                    if !branch_definitely_returns(&tb) {
                         tb.extend_from_slice(rest);
                     }
                     let mut eb = else_branch.clone();
-                    if !matches!(eb.last(), Some(CanonStmt::Return(_))) {
+                    if !branch_definitely_returns(&eb) {
                         eb.extend_from_slice(rest);
                     }
                     let tb = preserve_branch_and_loop_mutations(&tb, &defined, depth + 1);
@@ -2869,11 +2974,20 @@ fn lower_canon_expr_to_crypto_expr_env(
     match expr {
         CanonExpr::Int(0) => DeepCryptoExpr::Const(DeepCryptoConst::Zero),
         CanonExpr::Int(1) => DeepCryptoExpr::Const(DeepCryptoConst::One),
-        CanonExpr::Int(n) if *n > 1 => DeepCryptoExpr::Const(DeepCryptoConst::Nat(*n as u64)),
-        CanonExpr::Int(n) => DeepCryptoExpr::UnOp(
-            DeepCryptoUnOp::Neg,
-            Box::new(DeepCryptoExpr::Const(DeepCryptoConst::Nat(n.unsigned_abs() as u64))),
-        ),
+        // W1-P2-22: Never truncate `i128` via `as u64`! Values outside `0..=u64::MAX` (or
+        // negative values whose magnitude exceeds `u64::MAX`) emit lossless `$bigint$<n>`.
+        CanonExpr::Int(n) if *n > 1 && *n <= u64::MAX as i128 => {
+            DeepCryptoExpr::Const(DeepCryptoConst::Nat(*n as u64))
+        }
+        CanonExpr::Int(n) if *n < 0 && n.unsigned_abs() <= u64::MAX as u128 => {
+            let mag = if *n == -1 {
+                DeepCryptoExpr::Const(DeepCryptoConst::One)
+            } else {
+                DeepCryptoExpr::Const(DeepCryptoConst::Nat(n.unsigned_abs() as u64))
+            };
+            DeepCryptoExpr::UnOp(DeepCryptoUnOp::Neg, Box::new(mag))
+        }
+        CanonExpr::Int(n) => DeepCryptoExpr::Const(DeepCryptoConst::Sym(format!("$bigint${n}"))),
         CanonExpr::Bool(true) => DeepCryptoExpr::Const(DeepCryptoConst::Sym("$bool$true".to_string())),
         CanonExpr::Bool(false) => DeepCryptoExpr::Const(DeepCryptoConst::Sym("$bool$false".to_string())),
         CanonExpr::Str(s) => DeepCryptoExpr::Const(DeepCryptoConst::Sym(s.clone())),
@@ -3076,13 +3190,14 @@ fn lower_canon_stmts_rec(
     var_types: &BTreeMap<String, String>,
 ) -> DeepCryptoExpr {
     let Some((first, rest)) = stmts.split_first() else {
-        return DeepCryptoExpr::Const(DeepCryptoConst::Zero);
+        // W1-P2-23: Fall-through without explicit `return` must NEVER collapse to `Zero` (`return 0`).
+        return DeepCryptoExpr::Var("$fallthrough$".to_string());
     };
     match first {
         CanonStmt::Return(e) => e
             .as_ref()
             .map(|x| lower_canon_expr_to_crypto_expr_env(x, var_types))
-            .unwrap_or(DeepCryptoExpr::Const(DeepCryptoConst::Zero)),
+            .unwrap_or_else(|| DeepCryptoExpr::Var("$unit$".to_string())),
         CanonStmt::Assign { var, rhs } => {
             let r = lower_canon_expr_to_crypto_expr_env(rhs, var_types);
             let mut rest_env = var_types.clone();
@@ -3139,6 +3254,27 @@ fn lower_canon_stmts_rec(
             else_branch,
         } => {
             let c = lower_canon_expr_to_crypto_expr_env(cond, var_types);
+            // W1-P2-23: Thread `rest` into any branch that does not definitely return so early
+            // returns skip `rest` while fall-through branches execute `rest`.
+            if !rest.is_empty()
+                && (branch_may_return(then_branch) || branch_may_return(else_branch))
+            {
+                let t = if branch_definitely_returns(then_branch) {
+                    lower_canon_stmts_rec(then_branch, effect_params, var_types)
+                } else {
+                    let mut tb = then_branch.clone();
+                    tb.extend_from_slice(rest);
+                    lower_canon_stmts_rec(&tb, effect_params, var_types)
+                };
+                let e = if branch_definitely_returns(else_branch) {
+                    lower_canon_stmts_rec(else_branch, effect_params, var_types)
+                } else {
+                    let mut eb = else_branch.clone();
+                    eb.extend_from_slice(rest);
+                    lower_canon_stmts_rec(&eb, effect_params, var_types)
+                };
+                return DeepCryptoExpr::App("ite".to_string(), vec![c, t, e]);
+            }
             let t = lower_canon_stmts_rec(then_branch, effect_params, var_types);
             let e = lower_canon_stmts_rec(else_branch, effect_params, var_types);
             let branch_expr = DeepCryptoExpr::App("ite".to_string(), vec![c, t, e]);
@@ -6341,6 +6477,46 @@ pub fn check_reduction_hop(
     from_game: &[Spanned<Stmt>],
     to_game: &[Spanned<Stmt>],
 ) -> ReductionCheckResult {
+    let empty_params: &[String] = &[];
+    let empty_types = BTreeMap::new();
+    let empty_impure = BTreeSet::new();
+    check_reduction_hop_with_context(
+        assump_name,
+        user_assump_games,
+        red_params,
+        red_body,
+        from_game,
+        empty_params,
+        &empty_types,
+        to_game,
+        empty_params,
+        &empty_types,
+        &empty_impure,
+    )
+}
+
+/// Full context-aware reduction hop verifier (`W1-P2-25`): passes module `impure_fns` AND
+/// game `params`/`param_types` into all reduction endpoint equivalence checks so impure
+/// functions (e.g. `coin() xor coin()`) never self-cancel inside reduction endpoints.
+#[allow(clippy::too_many_arguments)]
+pub fn check_reduction_hop_with_context(
+    assump_name: &str,
+    user_assump_games: Option<(&[Spanned<Stmt>], &[Spanned<Stmt>])>,
+    red_params: &[Param],
+    red_body: &[Spanned<Stmt>],
+    from_game: &[Spanned<Stmt>],
+    from_params: &[String],
+    from_types: &BTreeMap<String, String>,
+    to_game: &[Spanned<Stmt>],
+    to_params: &[String],
+    to_types: &BTreeMap<String, String>,
+    impure_fns: &BTreeSet<String>,
+) -> ReductionCheckResult {
+    let mut p_from: Vec<String> = from_params.to_vec();
+    p_from.extend(impure_fns.iter().cloned());
+    let mut p_to: Vec<String> = to_params.to_vec();
+    p_to.extend(impure_fns.iter().cloned());
+
     let candidates: Vec<(Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)> =
         if let Some((r, i)) = user_assump_games {
             vec![(r.to_vec(), i.to_vec())]
@@ -6365,7 +6541,9 @@ pub fn check_reduction_hop(
         let mut fwd_real_ok: Option<ReductionEndpointTraceIR> = None;
         let mut fwd_real_err: Option<String> = None;
         for ir in &inst_reals {
-            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv(from_game, ir)) {
+            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv_with_context(
+                from_game, &p_from, from_types, ir, &p_from, from_types,
+            )) {
                 Ok(tr) => {
                     fwd_real_ok = Some(tr);
                     break;
@@ -6381,7 +6559,9 @@ pub fn check_reduction_hop(
         let mut fwd_ideal_ok: Option<ReductionEndpointTraceIR> = None;
         let mut fwd_ideal_err: Option<String> = None;
         for ii in &inst_ideals {
-            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv(ii, to_game)) {
+            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv_with_context(
+                ii, &p_to, to_types, to_game, &p_to, to_types,
+            )) {
                 Ok(tr) => {
                     fwd_ideal_ok = Some(tr);
                     break;
@@ -6406,7 +6586,9 @@ pub fn check_reduction_hop(
         let mut rev_ideal_ok: Option<ReductionEndpointTraceIR> = None;
         let mut rev_ideal_err: Option<String> = None;
         for ii in &inst_ideals {
-            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv(from_game, ii)) {
+            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv_with_context(
+                from_game, &p_from, from_types, ii, &p_from, from_types,
+            )) {
                 Ok(tr) => {
                     rev_ideal_ok = Some(tr);
                     break;
@@ -6422,7 +6604,9 @@ pub fn check_reduction_hop(
         let mut rev_real_ok: Option<ReductionEndpointTraceIR> = None;
         let mut rev_real_err: Option<String> = None;
         for ir in &inst_reals {
-            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv(ir, to_game)) {
+            match equiv_result_to_endpoint_trace(check_adjacent_games_equiv_with_context(
+                ir, &p_to, to_types, to_game, &p_to, to_types,
+            )) {
                 Ok(tr) => {
                     rev_real_ok = Some(tr);
                     break;

@@ -12,14 +12,15 @@ use proofoven_syntax::{
 
 use crate::bound_algebra::{
     canonical_assump_name, format_expr_compact, parse_bound_ast, parse_bound_ast_lower,
-    parse_bound_str, try_extract_hybrid_multiplier, BoundExpr, ExactRat, SymCoeff,
+    parse_bound_str, try_extract_hybrid_multiplier, AdvKey, BoundExpr, BoundMismatch, ExactRat,
+    SymCoeff,
 };
 use crate::estimator::{
     check_estimator_family_mismatch, curve_order_bits, estimate_theorem_with_issues,
     is_shor_broken_assumption, RefineProfile,
 };
 use crate::game_lower::{
-    check_adjacent_games_equiv_with_context, check_reduction_hop, collect_impure_fns,
+    check_adjacent_games_equiv_with_context, check_reduction_hop_with_context, collect_impure_fns,
     collect_resolved_games, expr_eq_ignore_span, extract_assumption_games, resolve_local_game,
     GameEquivResult, ReductionCheckResult, ResolvedGame,
 };
@@ -2232,28 +2233,29 @@ impl<'a> ProofContext<'a> {
             }
         }
 
-        // Spec 14 PRF-04: Evaluate EVERY `check_bound lhs <= rhs` using exact `BoundExpr`
-        // comparison, including `max(...)`, `case corrupt(X)`, and `claimed_bound`!
-        let claimed_for_cb = claimed_expr
+        // Spec 14 PRF-04 + W1-P2-21: Evaluate EVERY `check_bound lhs <= rhs` using exact
+        // polarity-sound `BoundExpr` comparison (`LHS` upper-bound, `RHS` lower-bound),
+        // including `max(...)`, `sqrt(...)`, `case corrupt(X)`, and `claimed_bound`!
+        let claimed_lower_cb = claimed_expr
             .as_ref()
             .cloned()
             .unwrap_or_else(BoundExpr::zero);
+        let claimed_upper_cb = headers
+            .bound
+            .as_ref()
+            .map(|b| parse_bound_ast(&b.node))
+            .unwrap_or_else(BoundExpr::zero);
         for (cb_span, cb_lhs, cb_rhs) in pending_check_bounds {
-            let eval_l = eval_check_bound_expr(
+            match eval_check_bound_relation(
+                BinOp::Le,
                 &cb_lhs.node,
-                &case_bound_map,
-                &claimed_for_cb,
-                &summed_bound,
-            );
-            let eval_r = eval_check_bound_expr(
                 &cb_rhs.node,
                 &case_bound_map,
-                &claimed_for_cb,
+                &claimed_upper_cb,
+                &claimed_lower_cb,
                 &summed_bound,
-            );
-            match (eval_l, eval_r) {
-                (Ok(lb), Ok(rb)) => {
-                    let mms = lb.check_le(&rb);
+            ) {
+                Ok((lb, rb, mms)) => {
                     if !mms.is_empty() {
                         bound_algebra_valid = false;
                         has_failure = true;
@@ -2276,7 +2278,7 @@ impl<'a> ProofContext<'a> {
                         }
                     }
                 }
-                (Err(err), _) | (_, Err(err)) => {
+                Err(err) => {
                     bound_algebra_valid = false;
                     has_failure = true;
                     diags.push(
@@ -3997,6 +3999,36 @@ impl<'a> ProofContext<'a> {
                                     )
                                     .with_cause(BurnCause::BoundFalsified),
                                 );
+                            } else {
+                                // W1-P2-26: Enforce coefficient >= 1 on Adv(target_assump) (reject
+                                // fractional reduction losses like `(1 / 10^9) * Adv(DDH(G))`).
+                                let linear_target = AdvKey::linear(&target_assump);
+                                let mut target_coeff = SymCoeff::default();
+                                for (k, c) in &exp_b.adv_terms {
+                                    if assump_matches(&k.name, &target_assump)
+                                        && k.root_exponent_le(&linear_target)
+                                    {
+                                        target_coeff.add_assign(c);
+                                    }
+                                }
+                                let one_coeff = SymCoeff::constant_exact(ExactRat::one());
+                                if !one_coeff.is_le(&target_coeff) {
+                                    status = HopStatus::Failed;
+                                    *has_failure = true;
+                                    detail = format!(
+                                        "reduction to '{target_assump}' cannot claim fractional loss below 1 * Adv({target_assump}), got '{}'",
+                                        exp_b.format_canonical()
+                                    );
+                                    diags.push(
+                                        DiagnosticEnvelope::error(
+                                            "E_PROVER_REDUCE_INVALID_LOSS",
+                                            OvenVerdict::Burnt,
+                                            span,
+                                            detail.clone(),
+                                        )
+                                        .with_cause(BurnCause::BoundFalsified),
+                                    );
+                                }
                             }
                         } else if !target_assump.is_empty()
                             && exp_b.adv_terms.is_empty()
@@ -4014,6 +4046,33 @@ impl<'a> ProofContext<'a> {
                                 span,
                                 detail.clone(),
                             ));
+                        } else if !target_assump.is_empty() && !exp_b.adv_terms.is_empty() {
+                            // W1-P2-26: Also reject fractional Adv(...) loss (< 1) on capability reductions.
+                            let linear_any = AdvKey::linear(&target_assump);
+                            let mut total_adv_coeff = SymCoeff::default();
+                            for (k, c) in &exp_b.adv_terms {
+                                if k.root_exponent_le(&linear_any) {
+                                    total_adv_coeff.add_assign(c);
+                                }
+                            }
+                            let one_coeff = SymCoeff::constant_exact(ExactRat::one());
+                            if !one_coeff.is_le(&total_adv_coeff) {
+                                status = HopStatus::Failed;
+                                *has_failure = true;
+                                detail = format!(
+                                    "reduction to '{target_assump}' cannot claim fractional Adv(...) loss below 1, got '{}'",
+                                    exp_b.format_canonical()
+                                );
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_REDUCE_INVALID_LOSS",
+                                        OvenVerdict::Burnt,
+                                        span,
+                                        detail.clone(),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified),
+                                );
+                            }
                         }
                     }
                 } else if !target_assump.is_empty() {
@@ -4169,13 +4228,28 @@ impl<'a> ProofContext<'a> {
                                     .assumption_games
                                     .get(&assump_base_low)
                                     .map(|(r, i)| (r.as_slice(), i.as_slice()));
-                                match check_reduction_hop(
+                                let empty_params: &[String] = &[];
+                                let empty_types = BTreeMap::new();
+                                let (from_params, from_types) = local_games
+                                    .get(from_game)
+                                    .map(|g| (g.params.as_slice(), &g.param_types))
+                                    .unwrap_or((empty_params, &empty_types));
+                                let (to_params, to_types) = local_games
+                                    .get(to_game)
+                                    .map(|g| (g.params.as_slice(), &g.param_types))
+                                    .unwrap_or((empty_params, &empty_types));
+                                match check_reduction_hop_with_context(
                                     &target_assump,
                                     user_games,
                                     rdecl.params,
                                     rdecl.body,
                                     from_stmts,
+                                    from_params,
+                                    from_types,
                                     to_stmts,
+                                    to_params,
+                                    to_types,
+                                    &self.impure_fns,
                                 ) {
                                     ReductionCheckResult::Verified {
                                         real_trace,
@@ -8161,24 +8235,61 @@ fn is_scheme_kind_param(param: &Param) -> bool {
     )
 }
 
-/// Evaluate a `check_bound` expression recursively using exact `BoundExpr` arithmetic,
-/// resolving `claimed_bound`, `summed_bound`, `max(...)`, and `case <kind>(<parties>)` references.
+/// Evaluate a `check_bound` expression recursively using polarity-sound exact `BoundExpr`
+/// arithmetic (`W1-P2-21`), resolving `claimed_bound`, `summed_bound`, `max(...)`, and
+/// `case <kind>(<parties>)` references.
+/// - `upper == true`: sound upper-bound evaluation (for LHS of `<=` / RHS of `>=`).
+/// - `upper == false`: sound lower-bound evaluation (for RHS of `<=` / LHS of `>=`).
 fn eval_check_bound_expr(
     expr: &Expr,
     case_bounds: &BTreeMap<String, BoundExpr>,
-    claimed: &BoundExpr,
+    claimed_upper: &BoundExpr,
+    claimed_lower: &BoundExpr,
     summed: &BoundExpr,
+    upper: bool,
 ) -> Result<BoundExpr, String> {
     match expr {
-        Expr::Ident(id) if id == "claimed_bound" => Ok(claimed.clone()),
+        Expr::Ident(id) if id == "claimed_bound" => Ok(if upper {
+            claimed_upper.clone()
+        } else {
+            claimed_lower.clone()
+        }),
         Expr::Ident(id) if id == "summed_bound" => Ok(summed.clone()),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => {
+            let v = eval_check_bound_expr(
+                &inner.node,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+                !upper,
+            )?;
+            Ok(v.negate())
+        }
         Expr::Binary {
             op: BinOp::Add,
             lhs,
             rhs,
         } => {
-            let l = eval_check_bound_expr(&lhs.node, case_bounds, claimed, summed)?;
-            let r = eval_check_bound_expr(&rhs.node, case_bounds, claimed, summed)?;
+            let l = eval_check_bound_expr(
+                &lhs.node,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+                upper,
+            )?;
+            let r = eval_check_bound_expr(
+                &rhs.node,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+                upper,
+            )?;
             Ok(l.add(&r))
         }
         Expr::Binary {
@@ -8186,8 +8297,22 @@ fn eval_check_bound_expr(
             lhs,
             rhs,
         } => {
-            let l = eval_check_bound_expr(&lhs.node, case_bounds, claimed, summed)?;
-            let r = eval_check_bound_expr(&rhs.node, case_bounds, claimed, summed)?;
+            let l = eval_check_bound_expr(
+                &lhs.node,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+                upper,
+            )?;
+            let r = eval_check_bound_expr(
+                &rhs.node,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+                !upper,
+            )?;
             Ok(l.add(&r.negate()))
         }
         Expr::Call { callee, args, .. } => {
@@ -8201,11 +8326,13 @@ fn eval_check_bound_expr(
                     evaluated.push(eval_check_bound_expr(
                         &a.value.node,
                         case_bounds,
-                        claimed,
+                        claimed_upper,
+                        claimed_lower,
                         summed,
+                        upper,
                     )?);
                 }
-                return Ok(BoundExpr::max_all(&evaluated));
+                return Ok(BoundExpr::max_all_with_polarity(&evaluated, upper));
             }
             if cname.to_ascii_lowercase().starts_with("case_") {
                 let party_args = args
@@ -8222,9 +8349,141 @@ fn eval_check_bound_expr(
                     case_bounds.keys().collect::<Vec<_>>()
                 ));
             }
-            Ok(parse_bound_ast(expr))
+            Ok(if upper {
+                parse_bound_ast(expr)
+            } else {
+                parse_bound_ast_lower(expr)
+            })
         }
-        _ => Ok(parse_bound_ast(expr)),
+        _ => Ok(if upper {
+            parse_bound_ast(expr)
+        } else {
+            parse_bound_ast_lower(expr)
+        }),
+    }
+}
+
+/// Sound polarity-aware checker for `check_bound` relations (`<=`, `>=`, `==`):
+/// - `<=`: `eval(lhs, upper=true) <= eval(rhs, upper=false)` (with universal `max` splitting)
+/// - `>=`: `eval(rhs, upper=true) <= eval(lhs, upper=false)`
+/// - `==`: BOTH `<=` and `>=` directions must hold!
+fn eval_check_bound_le(
+    lhs: &Expr,
+    rhs: &Expr,
+    case_bounds: &BTreeMap<String, BoundExpr>,
+    claimed_upper: &BoundExpr,
+    claimed_lower: &BoundExpr,
+    summed: &BoundExpr,
+) -> Result<(BoundExpr, BoundExpr, Vec<BoundMismatch>), String> {
+    // Universal property of `max` on LHS: `max(a_1, ..., a_m) <= R` iff `forall i: a_i <= R`.
+    if let Expr::Call { callee, args, .. } = lhs {
+        if format_expr_compact(&callee.node).eq_ignore_ascii_case("max") && !args.is_empty() {
+            let lb = eval_check_bound_expr(
+                lhs,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+                true,
+            )?;
+            let rb = eval_check_bound_expr(
+                rhs,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+                false,
+            )?;
+            let mut all_errs = Vec::new();
+            for a in args {
+                let (_, _, mms) = eval_check_bound_le(
+                    &a.value.node,
+                    rhs,
+                    case_bounds,
+                    claimed_upper,
+                    claimed_lower,
+                    summed,
+                )?;
+                all_errs.extend(mms);
+            }
+            return Ok((lb, rb, all_errs));
+        }
+    }
+    let lb = eval_check_bound_expr(lhs, case_bounds, claimed_upper, claimed_lower, summed, true)?;
+    let rb = eval_check_bound_expr(rhs, case_bounds, claimed_upper, claimed_lower, summed, false)?;
+    // Sound sufficient check for `L <= max(b_1, ..., b_n)`: if all `b_j` are valid non-negative
+    // bounds and there exists `j` such that `L <= b_j`, then `L <= max(b_1, ..., b_n)` holds.
+    if let Expr::Call { callee, args, .. } = rhs {
+        if format_expr_compact(&callee.node).eq_ignore_ascii_case("max") && !args.is_empty() {
+            let mut rhs_evals = Vec::with_capacity(args.len());
+            for a in args {
+                rhs_evals.push(eval_check_bound_expr(
+                    &a.value.node,
+                    case_bounds,
+                    claimed_upper,
+                    claimed_lower,
+                    summed,
+                    false,
+                )?);
+            }
+            let all_valid_nonneg = rhs_evals.iter().all(|b| {
+                !b.has_negative_term()
+                    && !b.exact_stat_terms.keys().any(|st| {
+                        matches!(st, crate::bound_algebra::StatTerm::Raw(r) if r.starts_with("invalid_"))
+                    })
+            });
+            if all_valid_nonneg && rhs_evals.iter().any(|b| lb.check_le(b).is_empty()) {
+                return Ok((lb, rb, Vec::new()));
+            }
+        }
+    }
+    let mms = lb.check_le(&rb);
+    Ok((lb, rb, mms))
+}
+
+fn eval_check_bound_relation(
+    op: BinOp,
+    lhs: &Expr,
+    rhs: &Expr,
+    case_bounds: &BTreeMap<String, BoundExpr>,
+    claimed_upper: &BoundExpr,
+    claimed_lower: &BoundExpr,
+    summed: &BoundExpr,
+) -> Result<(BoundExpr, BoundExpr, Vec<BoundMismatch>), String> {
+    match op {
+        BinOp::Le => eval_check_bound_le(lhs, rhs, case_bounds, claimed_upper, claimed_lower, summed),
+        BinOp::Ge => {
+            let (rb, lb, mms) = eval_check_bound_le(
+                rhs,
+                lhs,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+            )?;
+            Ok((lb, rb, mms))
+        }
+        BinOp::Eq => {
+            let (lb1, rb1, mut mms1) = eval_check_bound_le(
+                lhs,
+                rhs,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+            )?;
+            let (_, _, mms2) = eval_check_bound_le(
+                rhs,
+                lhs,
+                case_bounds,
+                claimed_upper,
+                claimed_lower,
+                summed,
+            )?;
+            mms1.extend(mms2);
+            Ok((lb1, rb1, mms1))
+        }
+        _ => eval_check_bound_le(lhs, rhs, case_bounds, claimed_upper, claimed_lower, summed),
     }
 }
 
