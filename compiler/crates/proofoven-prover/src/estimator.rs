@@ -3556,8 +3556,10 @@ fn scan_assumption_game_samples(
 }
 
 fn is_ideal_assumption_game_name(name: &str) -> bool {
-    let low = name.trim().to_ascii_lowercase();
-    low == "ideal" || low.starts_with("ideal_") || low.ends_with("_ideal")
+    let t = name.trim();
+    t.eq_ignore_ascii_case("ideal")
+        || t.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("ideal_"))
+        || (t.len() >= 6 && t.get(t.len() - 6..).is_some_and(|s| s.eq_ignore_ascii_case("_ideal")))
 }
 
 fn assumption_games_min_key_bits(

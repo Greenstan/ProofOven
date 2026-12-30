@@ -7519,6 +7519,35 @@ fn check_duplicate_declarations(
             TopDecl::TypeAlias { name, .. } => Some(("type", name.as_str())),
             TopDecl::Module { name, .. } => Some(("module", name.as_str())),
             TopDecl::Algebra { name, .. } => Some(("algebra", name.as_str())),
+            TopDecl::Assumption { name, games, .. } => {
+                // Opus R2-2: Reject duplicate (case-insensitive) game names inside an `assumption`.
+                let mut seen_games: BTreeMap<String, (String, Span)> = BTreeMap::new();
+                for g in games {
+                    if let TopDecl::Game { name: gname, .. } = &g.node {
+                        let key = gname.trim().to_ascii_lowercase();
+                        if let Some((prev_name, prev_span)) = seen_games.get(&key) {
+                            let mut d = DiagnosticEnvelope::error(
+                                "E_DUPLICATE_DECL",
+                                OvenVerdict::Raw,
+                                g.span,
+                                format!(
+                                    "duplicate game '{gname}' in assumption '{name}' (collides with '{prev_name}')"
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(format!(
+                                "Remove or rename the duplicate game '{gname}' in assumption '{name}' so each assumption game (e.g. Real/Ideal) is unique."
+                            ));
+                            d.secondary_spans
+                                .push((*prev_span, format!("first declaration of game '{prev_name}'")));
+                            diags.push(d);
+                        } else {
+                            seen_games.insert(key, (gname.clone(), g.span));
+                        }
+                    }
+                }
+                None
+            }
             _ => None,
         };
 
