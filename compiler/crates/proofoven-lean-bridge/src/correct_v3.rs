@@ -72,6 +72,13 @@ impl LowerShape {
             _ => None,
         }
     }
+    fn elem_ring_mod(&self) -> Option<u64> {
+        match self {
+            LowerShape::Ring(q) => Some(*q),
+            LowerShape::List(inner, _) => inner.elem_ring_mod(),
+            _ => None,
+        }
+    }
     fn bit_width(&self) -> Option<u32> {
         match self {
             LowerShape::Bits(w) => Some(*w),
@@ -190,6 +197,10 @@ struct Lowerer {
     helper_bind_x: bool,
     bound_c_vars: BTreeSet<String>,
     fresh_counter: u32,
+    /// RT3-1-3: Expected ring modulus of the enclosing function return type (from declared
+    /// `Z_q`/`F_q` return type, NEVER from `% q`). Unreduced `+`/`-`/`*` only lowers to
+    /// `ModAdd`/`ModSub`/`ModMul` when both operands AND the enclosing context share `Ring(q)`.
+    expected_ret_ring: Option<u64>,
 }
 
 fn collect_free_c_vars(e: &CExpr, out: &mut BTreeSet<String>) {
@@ -312,21 +323,13 @@ impl Lowerer {
                 let ls = self.infer_shape(&lhs.node, shapes, comp);
                 let rs = self.infer_shape(&rhs.node, shapes, comp);
                 match op {
-                    BinOp::Mod => {
-                        if let Some(q) = eval_const_u128(&rhs.node)
-                            && q > 0
-                            && q <= u64::MAX as u128
-                        {
-                            LowerShape::Ring(q as u64)
-                        } else {
-                            LowerShape::Scalar
-                        }
-                    }
+                    // RT3-1-3: `a % q` evaluates to an integer in `0..q`, NEVER a contagious
+                    // `LowerShape::Ring(q)` that silently reduces enclosing unreduced `+`/`-`/`*`!
+                    BinOp::Mod => LowerShape::Scalar,
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                        if let Some(q) = ls.ring_mod().or_else(|| rs.ring_mod()) {
-                            LowerShape::Ring(q)
-                        } else {
-                            LowerShape::Scalar
+                        match (ls.ring_mod(), rs.ring_mod()) {
+                            (Some(lq), Some(rq)) if lq == rq => LowerShape::Ring(lq),
+                            _ => LowerShape::Scalar,
                         }
                     }
                     BinOp::Xor => {
@@ -541,8 +544,14 @@ impl Lowerer {
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
                     let ls = self.infer_shape(&lhs.node, shapes, comp.as_ref());
                     let rs = self.infer_shape(&rhs.node, shapes, comp.as_ref());
-                    if let Some(q) = ls.ring_mod().or_else(|| rs.ring_mod()) {
-                        return self.lower_ring_expr(expr, q, env, shapes, comp);
+                    // RT3-1-3: Only lower unreduced `+`/`-`/`*` to ring arithmetic when BOTH
+                    // operands have the SAME genuine `LowerShape::Ring(q)` (from declared `Z_q`/`F_q`
+                    // types, never from `% q`) AND the enclosing return context expects `Ring(q)`.
+                    if let (Some(lq), Some(rq)) = (ls.ring_mod(), rs.ring_mod())
+                        && lq == rq
+                        && self.expected_ret_ring == Some(lq)
+                    {
+                        return self.lower_ring_expr(expr, lq, env, shapes, comp);
                     }
                 }
                 if matches!(op, BinOp::Xor) {
@@ -1004,7 +1013,10 @@ impl Lowerer {
                         if let Some((ref xb, _)) = first_value {
                             self.bound_c_vars.insert(xb.clone());
                         }
+                        let prev_ret_ring = self.expected_ret_ring;
+                        self.expected_ret_ring = helper.ret_shape.elem_ring_mod();
                         let body_res = self.lower_block(&helper.body, helper_env, helper_shapes, &mut helper_pre, &mut no_comp);
+                        self.expected_ret_ring = prev_ret_ring;
                         if let Some((ref xb, _)) = first_value {
                             self.bound_c_vars.remove(xb);
                         }
@@ -1222,6 +1234,27 @@ fn normalize_mod(lhs: CExpr, q: u64) -> CExpr {
                 return CExpr::ModSub(
                     Box::new(strip_mod_q(*a, q)),
                     Box::new(strip_mod_q((**ka).clone(), q)),
+                    q,
+                );
+            }
+            // `(ModSub(x, y, q) + q) % q` and `(q + ModSub(x, y, q)) % q` simplify to `ModSub(x, y, q)`.
+            if let CExpr::ModSub(ref x, ref y, mq) = *a
+                && mq == q
+                && is_nat_lit(&b, q)
+            {
+                return CExpr::ModSub(
+                    Box::new(strip_mod_q((**x).clone(), q)),
+                    Box::new(strip_mod_q((**y).clone(), q)),
+                    q,
+                );
+            }
+            if let CExpr::ModSub(ref x, ref y, mq) = *b
+                && mq == q
+                && is_nat_lit(&a, q)
+            {
+                return CExpr::ModSub(
+                    Box::new(strip_mod_q((**x).clone(), q)),
+                    Box::new(strip_mod_q((**y).clone(), q)),
                     q,
                 );
             }
@@ -1663,6 +1696,7 @@ fn lower_trace_expr(
         helper_bind_x: false,
         bound_c_vars: BTreeSet::new(),
         fresh_counter: 0,
+        expected_ret_ring: None,
     };
     let mut no_comp = None;
     lower.lower_expr(&expr.node, env, shapes, &mut no_comp)
@@ -2353,6 +2387,7 @@ fn lower_scheme_sym_with_trace(
             helper_bind_x: true,
             bound_c_vars: BTreeSet::new(),
             fresh_counter: 0,
+            expected_ret_ring: shape_from_canon(enc_ret_ty).elem_ring_mod(),
         };
         let enc_core = enc_lower.lower_block(
             &enc_body_exp,
@@ -2383,6 +2418,13 @@ fn lower_scheme_sym_with_trace(
             helper_bind_x: true,
             bound_c_vars: BTreeSet::new(),
             fresh_counter: 0,
+            expected_ret_ring: derived
+                .decl
+                .ret
+                .as_ref()
+                .map(shape_from_type_expr)
+                .and_then(|s| s.elem_ring_mod())
+                .or_else(|| msg_canon_ty.and_then(|t| shape_from_canon(t).elem_ring_mod())),
         };
         let dec_core = dec_lower.lower_block(
             &dec_body_exp,
@@ -2467,6 +2509,7 @@ fn lower_scheme_sym_with_trace(
         helper_bind_x: true,
         bound_c_vars: BTreeSet::new(),
         fresh_counter: 0,
+        expected_ret_ring: shape_from_canon(enc_ret_ty).elem_ring_mod(),
     };
     let enc_core = enc_lower.lower_block(
         &enc_body_exp,
@@ -2488,6 +2531,7 @@ fn lower_scheme_sym_with_trace(
         helper_bind_x: true,
         bound_c_vars: BTreeSet::new(),
         fresh_counter: 0,
+        expected_ret_ring: shape_from_canon(dec_ret_ty).elem_ring_mod(),
     };
     let dec_core = dec_lower.lower_block(
         &dec_body_exp,

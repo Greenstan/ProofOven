@@ -926,22 +926,30 @@ pub(crate) fn stmts_eq_ignore_span(a: &[Spanned<Stmt>], b: &[Spanned<Stmt>]) -> 
             .all(|(x, y)| stmt_eq_ignore_span(&x.node, &y.node))
 }
 
-/// Extract `(real_body, ideal_body)` from an assumption's nested `games`.
+/// Extract `(real_body, ideal_body)` from an assumption's nested `games`, failing closed
+/// on duplicate game names (case-insensitively, e.g. `Real` + `real` or two `Real` games — Opus R2-2).
 pub(crate) fn extract_assumption_real_ideal<'a>(
     games: &'a [Spanned<TopDecl>],
-) -> (Option<&'a [Spanned<Stmt>]>, Option<&'a [Spanned<Stmt>]>) {
+) -> Result<(Option<&'a [Spanned<Stmt>]>, Option<&'a [Spanned<Stmt>]>), String> {
+    let mut seen_names: BTreeSet<String> = BTreeSet::new();
     let mut real_body = None;
     let mut ideal_body = None;
     for g in games {
         if let TopDecl::Game { name, body, .. } = &g.node {
-            if name.eq_ignore_ascii_case("Real") {
+            let low = name.to_ascii_lowercase();
+            if !seen_names.insert(low.clone()) {
+                return Err(format!(
+                    "assumption declares duplicate game `{name}` (case-insensitive collision)"
+                ));
+            }
+            if low == "real" {
                 real_body = Some(body.as_slice());
-            } else if name.eq_ignore_ascii_case("Ideal") {
+            } else if low == "ideal" {
                 ideal_body = Some(body.as_slice());
             }
         }
     }
-    (real_body, ideal_body)
+    Ok((real_body, ideal_body))
 }
 
 /// G1: Reject any local `assumption <Name>` that shadows a stdlib assumption (e.g. `DDH`, `PRF`,
@@ -989,8 +997,8 @@ pub(crate) fn check_no_invalid_stdlib_assumption_shadowing(
                     std_spec.name
                 ));
             }
-            let (loc_real, loc_ideal) = extract_assumption_real_ideal(games);
-            let (std_real, std_ideal) = extract_assumption_real_ideal(std_games);
+            let (loc_real, loc_ideal) = extract_assumption_real_ideal(games)?;
+            let (std_real, std_ideal) = extract_assumption_real_ideal(std_games)?;
             let matches_canonical = match ((loc_real, std_real), (loc_ideal, std_ideal)) {
                 ((Some(lr), Some(sr)), (Some(li), Some(si))) => {
                     stmts_eq_ignore_span(lr, sr) && stmts_eq_ignore_span(li, si)
@@ -1116,8 +1124,47 @@ pub(crate) fn bind_call_args_by_names<'a>(
 struct SchemeMethodsV3<'a> {
     keygen: FnDeclRef<'a>,
     encrypt: FnDeclRef<'a>,
-    decrypt: Option<FnDeclRef<'a>>,
+    decrypt: FnDeclRef<'a>,
     roles: BTreeMap<String, String>,
+}
+
+/// RT3-1-2: Resolve a scheme method's canonical role (`keygen` / `encrypt` / `decrypt`)
+/// matching Stage 1 `proofoven_ir::schemes::canonical_method_role`, PKE aliases
+/// (`dec`, `decipher`, `open`, `enc`, `encipher`, `gen`), and explicit `@roles(...)` overrides.
+fn resolve_pke_method_role(
+    method_name: &str,
+    scheme_roles: &BTreeMap<String, String>,
+    method_roles: &BTreeMap<String, String>,
+) -> Option<&'static str> {
+    // 1. Method-level explicit `@roles(role = "decrypt")` or `@roles(method = "decrypt")`
+    for key in ["role", "method"] {
+        if let Some(val) = method_roles.get(key) {
+            if let Some(canon) = proofoven_ir::schemes::canonical_method_role(val.as_str()) {
+                return Some(canon);
+            }
+            match val.as_str() {
+                "decipher" | "open" => return Some("decrypt"),
+                "encipher" => return Some("encrypt"),
+                _ => {}
+            }
+        }
+    }
+    // 2. Scheme-level explicit `@roles(keygen = "...", encrypt = "...", decrypt = "...")`
+    for role in ["keygen", "encrypt", "decrypt"] {
+        if scheme_roles.get(role).map(String::as_str) == Some(method_name) {
+            return Some(role);
+        }
+    }
+    // 3. Canonical Stage 1 IR method role aliases (`keygen`/`gen`, `encrypt`/`enc`, `decrypt`/`dec`)
+    if let Some(canon) = proofoven_ir::schemes::canonical_method_role(method_name) {
+        return Some(canon);
+    }
+    // 4. Extended PKE aliases (`decipher`, `open`, `encipher`)
+    match method_name {
+        "decipher" | "open" => Some("decrypt"),
+        "encipher" => Some("encrypt"),
+        _ => None,
+    }
 }
 
 fn find_scheme_methods<'a>(
@@ -1134,7 +1181,8 @@ fn find_scheme_methods<'a>(
         return Err(format!("scheme `{scheme_name}` not found in module AST"));
     };
 
-    let mut roles = extract_roles_map(scheme_attrs);
+    let scheme_roles = extract_roles_map(scheme_attrs);
+    let mut roles = scheme_roles.clone();
     let mut keygen = None;
     let mut encrypt = None;
     let mut decrypt = None;
@@ -1147,27 +1195,38 @@ fn find_scheme_methods<'a>(
             ..
         } = &item.node
         {
-            for (k, v) in extract_roles_map(attrs) {
-                roles.insert(k, v);
+            let method_roles = extract_roles_map(attrs);
+            for (k, v) in &method_roles {
+                roles.insert(k.clone(), v.clone());
             }
-            match name.as_str() {
-                "keygen" => {
-                    keygen = Some(FnDeclRef {
-                        params: params.as_slice(),
-                        body: body.as_slice(),
-                    });
+            let fn_ref = FnDeclRef {
+                params: params.as_slice(),
+                body: body.as_slice(),
+            };
+            match resolve_pke_method_role(name.as_str(), &scheme_roles, &method_roles) {
+                Some("keygen") => {
+                    if keygen.is_some() {
+                        return Err(format!(
+                            "scheme `{scheme_name}` defines duplicate `keygen` method (`{name}`)"
+                        ));
+                    }
+                    keygen = Some(fn_ref);
                 }
-                "encrypt" => {
-                    encrypt = Some(FnDeclRef {
-                        params: params.as_slice(),
-                        body: body.as_slice(),
-                    });
+                Some("encrypt") => {
+                    if encrypt.is_some() {
+                        return Err(format!(
+                            "scheme `{scheme_name}` defines duplicate `encrypt` method (`{name}`)"
+                        ));
+                    }
+                    encrypt = Some(fn_ref);
                 }
-                "decrypt" => {
-                    decrypt = Some(FnDeclRef {
-                        params: params.as_slice(),
-                        body: body.as_slice(),
-                    });
+                Some("decrypt") => {
+                    if decrypt.is_some() {
+                        return Err(format!(
+                            "scheme `{scheme_name}` defines duplicate `decrypt` method (`{name}`)"
+                        ));
+                    }
+                    decrypt = Some(fn_ref);
                 }
                 _ => {}
             }
@@ -1176,10 +1235,15 @@ fn find_scheme_methods<'a>(
 
     let kg = keygen.ok_or_else(|| format!("scheme `{scheme_name}` missing `keygen` method"))?;
     let enc = encrypt.ok_or_else(|| format!("scheme `{scheme_name}` missing `encrypt` method"))?;
+    let dec = decrypt.ok_or_else(|| {
+        format!(
+            "scheme `{scheme_name}` missing `decrypt` method (mandatory for PKE CoreV3 certification)"
+        )
+    })?;
     Ok(SchemeMethodsV3 {
         keygen: kg,
         encrypt: enc,
-        decrypt,
+        decrypt: dec,
         roles,
     })
 }
@@ -2538,18 +2602,14 @@ pub fn lower_scheme_ind_cpa_ddh_to_core_v3(
         }
     }
 
-    let decrypt_check_error = if let Some(decrypt) = scheme_methods.decrypt {
-        verify_pke_decrypt_correctness(
-            &group_name,
-            scheme_methods.keygen,
-            scheme_methods.encrypt,
-            decrypt,
-            &scheme_methods.roles,
-        )
-        .err()
-    } else {
-        None
-    };
+    let decrypt_check_error = verify_pke_decrypt_correctness(
+        &group_name,
+        scheme_methods.keygen,
+        scheme_methods.encrypt,
+        scheme_methods.decrypt,
+        &scheme_methods.roles,
+    )
+    .err();
 
     let real_game = lower_ind_cpa_real_game(
         &group_name,
