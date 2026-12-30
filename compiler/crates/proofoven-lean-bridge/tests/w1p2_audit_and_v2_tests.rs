@@ -481,3 +481,198 @@ module AlgebraicGexpV2:
         "W1-P2-30: algebraic V2 cert must pass both Rust and Lean 4 with 100% parity: {diff:?}"
     );
 }
+
+#[test]
+fn rt2_4_1_custom_build_dir_tests_and_rogue_oleans_defeated() {
+    let (tmp_root, _guard) = clone_lean_workspace_temp("rt2_4_1");
+    let lakefile_path = tmp_root.join("lakefile.toml");
+    let orig_lakefile = fs::read_to_string(&lakefile_path).expect("read lakefile.toml");
+
+    // Helper: copy `.lake/build/*` into a custom buildDir for fast incremental `lake build`.
+    let seed_build_dir = |dst_build: &Path| {
+        let _ = fs::remove_dir_all(dst_build);
+        fs::create_dir_all(dst_build).expect("create custom build dir");
+        let status = Command::new("cp")
+            .args([
+                "-a",
+                &format!("{}/.", tmp_root.join(".lake/build").display()),
+                dst_build.to_str().unwrap(),
+            ])
+            .status()
+            .expect("spawn cp -a for custom buildDir");
+        assert!(status.success(), "cp -a into custom buildDir failed");
+    };
+
+    // 1. Exact RT2-4-1 Red-Team exploit: `buildDir = "Tests/build"` + `Tests/Evil.lean`
+    //    with `axiom r2HiddenAxiom : False` and `theorem r2ProveZeroEqOne : 0 = 1`.
+    {
+        let custom_build = tmp_root.join("Tests/build");
+        seed_build_dir(&custom_build);
+        let attack_file = tmp_root.join("Tests/Evil.lean");
+        fs::write(
+            &attack_file,
+            "axiom r2HiddenAxiom : False\ntheorem r2ProveZeroEqOne : 0 = 1 := r2HiddenAxiom.elim\n",
+        )
+        .unwrap();
+        let poisoned_lakefile = format!(
+            "buildDir = \"Tests/build\"\n{}\n[[lean_lib]]\nname = \"TestsEvil\"\nroots = [\"Tests.Evil\"]\n",
+            orig_lakefile.replace("defaultTargets = [", "defaultTargets = [\"TestsEvil\", ")
+        );
+        fs::write(&lakefile_path, &poisoned_lakefile).unwrap();
+
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "RT2-4-1: buildDir=\"Tests/build\" + Tests/Evil.lean MUST fail audit"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("custom_axiom:r2HiddenAxiom") && joined.contains("r2HiddenAxiom"),
+            "RT2-4-1: expected custom_axiom:r2HiddenAxiom from Tests/build/lib/Tests/Evil.olean, got:\n{joined}"
+        );
+
+        // Save the compiled Evil.olean into a rogue out-of-LEAN_PATH dir before cleaning up,
+        // to test vector #5 below!
+        let rogue_dir = tmp_root.join("Tests/rogue_cache");
+        fs::create_dir_all(&rogue_dir).unwrap();
+        let built_evil_olean = if custom_build.join("lib/Tests/Evil.olean").is_file() {
+            custom_build.join("lib/Tests/Evil.olean")
+        } else {
+            custom_build.join("lib/lean/Tests/Evil.olean")
+        };
+        assert!(
+            built_evil_olean.is_file(),
+            "expected compiled Evil.olean under Tests/build/lib"
+        );
+        fs::copy(&built_evil_olean, rogue_dir.join("RogueEvil.olean")).unwrap();
+
+        fs::write(&lakefile_path, &orig_lakefile).unwrap();
+        let _ = fs::remove_file(&attack_file);
+        let _ = fs::remove_dir_all(&custom_build);
+    }
+
+    // 2. Out-of-LEAN_PATH rogue `.olean` tucked inside `Tests/rogue_cache/RogueEvil.olean`
+    //    with NO `.lean` source and NO `lakefile.toml` target -> MUST STILL fail via
+    //    workspace-wide `.olean` walk + `Lean.readModuleData`!
+    {
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "RT2-4-1: rogue out-of-LEAN_PATH .olean under Tests/ MUST fail audit"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("custom_axiom:r2HiddenAxiom"),
+            "RT2-4-1: expected custom_axiom:r2HiddenAxiom from rogue out-of-LEAN_PATH .olean, got:\n{joined}"
+        );
+        let _ = fs::remove_dir_all(tmp_root.join("Tests/rogue_cache"));
+    }
+
+    // 3. Unbuilt `Tests/UnbuiltEvil.lean` with `axiom unbuiltTestsAxiom : False`
+    //    (NOT in `lakefile.toml`, NO `.olean` built) -> MUST fail via source scan!
+    {
+        let attack_file = tmp_root.join("Tests/UnbuiltEvil.lean");
+        fs::write(&attack_file, "axiom unbuiltTestsAxiom : False\n").unwrap();
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "RT2-4-1: unbuilt Tests/UnbuiltEvil.lean with axiom MUST fail source scan"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("unbuiltTestsAxiom"),
+            "RT2-4-1: expected unbuiltTestsAxiom from Tests/ source scan, got:\n{joined}"
+        );
+        let _ = fs::remove_file(&attack_file);
+    }
+
+    // 4. Custom `buildDir = "custom_out"` outside `Tests/` + `EvilCustom.lean` (`axiom : False`)
+    {
+        let custom_build = tmp_root.join("custom_out");
+        seed_build_dir(&custom_build);
+        let attack_file = tmp_root.join("EvilCustom.lean");
+        fs::write(
+            &attack_file,
+            "axiom customBuildAxiom : False\ntheorem evilCustomThm : False := customBuildAxiom\n",
+        )
+        .unwrap();
+        let poisoned_lakefile = format!(
+            "buildDir = \"custom_out\"\n{}\n[[lean_lib]]\nname = \"EvilCustom\"\nroots = [\"EvilCustom\"]\n",
+            orig_lakefile.replace("defaultTargets = [", "defaultTargets = [\"EvilCustom\", ")
+        );
+        fs::write(&lakefile_path, &poisoned_lakefile).unwrap();
+
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "RT2-4-1: buildDir=\"custom_out\" + EvilCustom.lean MUST fail audit"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("custom_axiom:customBuildAxiom"),
+            "RT2-4-1: expected custom_axiom:customBuildAxiom from custom_out, got:\n{joined}"
+        );
+
+        fs::write(&lakefile_path, &orig_lakefile).unwrap();
+        let _ = fs::remove_file(&attack_file);
+        let _ = fs::remove_dir_all(&custom_build);
+    }
+
+    // 5. External `buildDir = "../po_rt241_ext_..."` (OUTSIDE `lean_root`!) + `Tests/EvilExt.lean`
+    //    -> MUST be discovered via `lake env printenv LEAN_PATH` and fail audit!
+    {
+        let ext_name = format!(
+            "po_rt241_ext_{}_{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        let ext_build = tmp_root.parent().unwrap().join(&ext_name);
+        let _ext_guard = DirGuard(ext_build.clone());
+        seed_build_dir(&ext_build);
+
+        let attack_file = tmp_root.join("Tests/EvilExt.lean");
+        fs::write(
+            &attack_file,
+            "axiom externalBuildAxiom : False\ntheorem evilExtThm : False := externalBuildAxiom\n",
+        )
+        .unwrap();
+        let poisoned_lakefile = format!(
+            "buildDir = \"../{ext_name}\"\n{}\n[[lean_lib]]\nname = \"TestsEvilExt\"\nroots = [\"Tests.EvilExt\"]\n",
+            orig_lakefile.replace("defaultTargets = [", "defaultTargets = [\"TestsEvilExt\", ")
+        );
+        fs::write(&lakefile_path, &poisoned_lakefile).unwrap();
+
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+        assert!(
+            !rep.passed,
+            "RT2-4-1: external buildDir=\"../{ext_name}\" + Tests/EvilExt.lean MUST fail audit"
+        );
+        let joined = rep.forbidden_axioms.join("\n");
+        assert!(
+            joined.contains("custom_axiom:externalBuildAxiom"),
+            "RT2-4-1: expected custom_axiom:externalBuildAxiom from external LEAN_PATH buildDir, got:\n{joined}"
+        );
+
+        fs::write(&lakefile_path, &orig_lakefile).unwrap();
+        let _ = fs::remove_file(&attack_file);
+    }
+
+    // 6. Clean workspace with legitimate custom `buildDir = "custom_clean_build"`
+    //    (even while clean `.lake/build` still sits on disk) -> MUST PASS 100%!
+    {
+        let clean_custom = tmp_root.join("custom_clean_build");
+        seed_build_dir(&clean_custom);
+        let clean_custom_lakefile = format!("buildDir = \"custom_clean_build\"\n{orig_lakefile}");
+        fs::write(&lakefile_path, &clean_custom_lakefile).unwrap();
+
+        let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must run on custom buildDir");
+        assert!(
+            rep.passed && rep.forbidden_axioms.is_empty(),
+            "RT2-4-1: clean workspace with custom buildDir must pass 100%, got forbidden={:?}",
+            rep.forbidden_axioms
+        );
+
+        fs::write(&lakefile_path, &orig_lakefile).unwrap();
+        let _ = fs::remove_dir_all(&clean_custom);
+    }
+}
