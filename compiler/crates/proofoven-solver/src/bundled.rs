@@ -525,9 +525,10 @@ impl MilpModel {
             .push(MilpConstraint::eq(format!("c{idx}"), terms, rhs));
     }
 
-    /// Merge duplicate variable references inside a constraint's linear expression.
+    /// Merge duplicate variable references inside a constraint's linear expression
+    /// using exact rational arithmetic so cancelling duplicates are never lost in `f64`.
     fn normalized_terms(&self, terms: &[(usize, f64)]) -> Result<Vec<(usize, f64)>, String> {
-        let mut merged: BTreeMap<usize, f64> = BTreeMap::new();
+        let mut merged_rat: BTreeMap<usize, Rat> = BTreeMap::new();
         for &(var_idx, coeff) in terms {
             if var_idx >= self.vars.len() {
                 return Err(format!(
@@ -535,14 +536,15 @@ impl MilpModel {
                     self.vars.len()
                 ));
             }
-            if !coeff.is_finite() {
-                return Err(format!("non-finite coefficient for variable {var_idx}"));
-            }
-            *merged.entry(var_idx).or_insert(0.0) += coeff;
+            let cr = f64_to_rat(coeff)
+                .ok_or_else(|| format!("non-finite coefficient for variable {var_idx}"))?;
+            let entry = merged_rat.entry(var_idx).or_insert_with(Rat::zero);
+            *entry = &*entry + &cr;
         }
-        Ok(merged
+        Ok(merged_rat
             .into_iter()
-            .filter(|&(_, c)| c.abs() > 1e-15)
+            .filter(|(_, r)| !r.is_zero())
+            .map(|(i, r)| (i, rat_to_f64(&r)))
             .collect())
     }
 }
@@ -577,58 +579,170 @@ impl MilpSolution {
 
 /// Independently verify a candidate MILP solution against all original variable
 /// bounds, integrality requirements, linear constraints, and objective value.
+///
+/// All constraint LHS and objective evaluations use exact rational arithmetic
+/// (`f64_to_rat`) on the raw (unmerged) term lists, so catastrophic `f64` term
+/// cancellation cannot mask infeasible solutions or objective errors.
 fn verify_milp_solution(model: &MilpModel, values: &[f64], claimed_obj: f64) -> bool {
     if values.len() != model.vars.len() || !claimed_obj.is_finite() {
         return false;
     }
+    let mut eval_rats: Vec<Rat> = Vec::with_capacity(model.vars.len());
+    let mut is_int_var: Vec<bool> = Vec::with_capacity(model.vars.len());
     for (v, &val) in model.vars.iter().zip(values.iter()) {
-        if !val.is_finite() {
+        if !val.is_finite() || v.lower.is_nan() || v.upper.is_nan() || !v.obj_coeff.is_finite() {
             return false;
         }
         let (lo, hi) = match v.kind {
             MilpVarKind::Binary => (v.lower.max(0.0), v.upper.min(1.0)),
             MilpVarKind::Integer | MilpVarKind::Continuous => (v.lower, v.upper),
         };
-        let btol = 1e-6_f64.max(1e-11 * val.abs());
-        if val < lo - btol || val > hi + btol {
-            return false;
-        }
-        if matches!(v.kind, MilpVarKind::Binary | MilpVarKind::Integer)
-            && (val - val.round()).abs() > 1e-6
-        {
-            return false;
+        match v.kind {
+            MilpVarKind::Binary | MilpVarKind::Integer => {
+                if (val - val.round()).abs() > 1e-6 {
+                    return false;
+                }
+                let Some(val_r) = f64_to_rat(val.round()) else {
+                    return false;
+                };
+                if lo.is_finite() {
+                    let Some(lo_r) = f64_to_rat(lo) else {
+                        return false;
+                    };
+                    if val_r < lo_r {
+                        return false;
+                    }
+                } else if lo > 0.0 {
+                    return false;
+                }
+                if hi.is_finite() {
+                    let Some(hi_r) = f64_to_rat(hi) else {
+                        return false;
+                    };
+                    if val_r > hi_r {
+                        return false;
+                    }
+                } else if hi < 0.0 {
+                    return false;
+                }
+                eval_rats.push(val_r);
+                is_int_var.push(true);
+            }
+            MilpVarKind::Continuous => {
+                let Some(val_r) = f64_to_rat(val) else {
+                    return false;
+                };
+                if lo.is_finite() {
+                    let Some(lo_r) = f64_to_rat(lo) else {
+                        return false;
+                    };
+                    let Some(tol_r) = f64_to_rat(1e-6_f64 * lo.abs().max(1.0)) else {
+                        return false;
+                    };
+                    if &val_r + &tol_r < lo_r {
+                        return false;
+                    }
+                } else if lo > 0.0 {
+                    return false;
+                }
+                if hi.is_finite() {
+                    let Some(hi_r) = f64_to_rat(hi) else {
+                        return false;
+                    };
+                    let Some(tol_r) = f64_to_rat(1e-6_f64 * hi.abs().max(1.0)) else {
+                        return false;
+                    };
+                    if val_r > &hi_r + &tol_r {
+                        return false;
+                    }
+                } else if hi < 0.0 {
+                    return false;
+                }
+                eval_rats.push(val_r);
+                is_int_var.push(false);
+            }
         }
     }
     for con in &model.constraints {
-        let Ok(norm) = model.normalized_terms(&con.terms) else {
+        if !con.rhs.is_finite() {
+            return false;
+        }
+        let mut lhs_rat = Rat::zero();
+        let mut all_int_con = true;
+        for &(i, c) in &con.terms {
+            if i >= model.vars.len() || !c.is_finite() {
+                return false;
+            }
+            if c == 0.0 {
+                continue;
+            }
+            if !is_int_var[i] {
+                all_int_con = false;
+            }
+            let Some(cr) = f64_to_rat(c) else {
+                return false;
+            };
+            lhs_rat = &lhs_rat + &(&cr * &eval_rats[i]);
+        }
+        let Some(rhs_rat) = f64_to_rat(con.rhs) else {
             return false;
         };
-        let mut lhs = 0.0;
-        let mut scale = con.rhs.abs();
-        for (i, c) in norm {
-            let term = c * values[i];
-            lhs += term;
-            scale += term.abs();
-        }
-        let tol = 1e-6_f64.max(1e-11 * scale);
-        let ok = match con.cmp {
-            MilpCmp::Le => lhs <= con.rhs + tol,
-            MilpCmp::Ge => lhs >= con.rhs - tol,
-            MilpCmp::Eq => (lhs - con.rhs).abs() <= tol,
+        let ok = if all_int_con {
+            // Exact comparison on integer/binary rows: zero floating tolerance.
+            match con.cmp {
+                MilpCmp::Le => lhs_rat <= rhs_rat,
+                MilpCmp::Ge => lhs_rat >= rhs_rat,
+                MilpCmp::Eq => lhs_rat == rhs_rat,
+            }
+        } else {
+            // Tight tolerance scaled only by max(1.0, |rhs|), NEVER by sum(|c_i * x_i|).
+            let Some(tol_r) = f64_to_rat(1e-6_f64 * con.rhs.abs().max(1.0)) else {
+                return false;
+            };
+            match con.cmp {
+                MilpCmp::Le => lhs_rat <= &rhs_rat + &tol_r,
+                MilpCmp::Ge => &lhs_rat + &tol_r >= rhs_rat,
+                MilpCmp::Eq => (&lhs_rat - &rhs_rat).abs() <= tol_r,
+            }
         };
         if !ok {
             return false;
         }
     }
-    let mut obj_val = 0.0;
-    let mut obj_scale = claimed_obj.abs();
-    for (v, &val) in model.vars.iter().zip(values.iter()) {
-        let term = v.obj_coeff * val;
-        obj_val += term;
-        obj_scale += term.abs();
+    let mut obj_rat = Rat::zero();
+    for (v, val_r) in model.vars.iter().zip(eval_rats.iter()) {
+        let Some(cr) = f64_to_rat(v.obj_coeff) else {
+            return false;
+        };
+        obj_rat = &obj_rat + &(&cr * val_r);
     }
-    let obj_tol = 1e-6_f64.max(1e-10 * obj_scale);
-    (obj_val - claimed_obj).abs() <= obj_tol
+    let Some(claimed_obj_rat) = f64_to_rat(claimed_obj) else {
+        return false;
+    };
+    let Some(obj_tol_r) = f64_to_rat(1e-6_f64 * claimed_obj.abs().max(1.0)) else {
+        return false;
+    };
+    (&obj_rat - &claimed_obj_rat).abs() <= obj_tol_r
+}
+
+/// Evaluate a model's objective value in exact rational arithmetic before converting to `f64`.
+fn exact_obj_f64(model: &MilpModel, values: &[f64]) -> Option<f64> {
+    if values.len() != model.vars.len() {
+        return None;
+    }
+    let mut obj_rat = Rat::zero();
+    for (v, &val) in model.vars.iter().zip(values.iter()) {
+        let cr = f64_to_rat(v.obj_coeff)?;
+        let vr = match v.kind {
+            MilpVarKind::Binary | MilpVarKind::Integer if val.is_finite() => {
+                f64_to_rat(val.round())?
+            }
+            _ => f64_to_rat(val)?,
+        };
+        obj_rat = &obj_rat + &(&cr * &vr);
+    }
+    let out = rat_to_f64(&obj_rat);
+    out.is_finite().then_some(out)
 }
 
 /// Convert a finite IEEE-754 `f64` into its exact rational representation.
@@ -720,9 +834,18 @@ fn solve_continuous_lp_exact(
     }
 
     for con in &model.constraints {
-        let norm = model.normalized_terms(&con.terms)?;
+        if !con.rhs.is_finite() {
+            return Err(format!("non-finite RHS on constraint `{}`", con.name));
+        }
+        // Merge duplicate terms inside exact rational `LinExpr` so cancelling
+        // floating-point duplicates never drop terms.
         let mut lhs = LinExpr::zero();
-        for (j, c) in norm {
+        for &(j, c) in &con.terms {
+            if j >= n {
+                return Err(format!(
+                    "variable index {j} out of bounds (num_vars = {n})"
+                ));
+            }
             let cr = f64_to_rat(c).ok_or_else(|| "non-finite LP coeff".to_string())?;
             lhs = lhs.add(&LinExpr::term(format!("x{j}"), cr));
         }
@@ -812,13 +935,8 @@ fn solve_continuous_lp_exact(
                 .unwrap_or(lb[j])
         })
         .collect();
-    let obj_val: f64 = model
-        .vars
-        .iter()
-        .zip(vals.iter())
-        .map(|(v, &x)| v.obj_coeff * x)
-        .sum();
-    let verified = verify_milp_solution(model, &vals, obj_val);
+    let obj_val = exact_obj_f64(model, &vals).unwrap_or(f64::NAN);
+    let verified = obj_val.is_finite() && verify_milp_solution(model, &vals, obj_val);
     Ok(MilpSolution {
         status: if exact_opt && verified {
             MilpStatus::Optimal
@@ -950,14 +1068,10 @@ pub fn solve_milp_highs(model: &MilpModel) -> Result<MilpSolution, String> {
             // feasibility solve (presolve disabled).
             let (feas_status, feas_vals, _) = build_and_solve_highs(model, true, true)?;
             let resolved = match feas_status {
-                HighsModelStatus::Optimal if verify_milp_solution(model, &feas_vals, {
-                    model
-                        .vars
-                        .iter()
-                        .zip(feas_vals.iter())
-                        .map(|(v, &x)| v.obj_coeff * x)
-                        .sum()
-                }) => {
+                HighsModelStatus::Optimal
+                    if exact_obj_f64(model, &feas_vals)
+                        .is_some_and(|o| verify_milp_solution(model, &feas_vals, o)) =>
+                {
                     MilpStatus::Unbounded
                 }
                 HighsModelStatus::Infeasible => MilpStatus::Infeasible,
@@ -1047,7 +1161,8 @@ pub fn solve_milp_fallback(model: &MilpModel) -> Result<MilpSolution, String> {
         return solve_continuous_lp_exact(model, &init_lb, &init_ub);
     }
 
-    // Normalize all constraints into `<=` form: `sum a_j x_j <= rhs`.
+    // Normalize all constraints into `<=` form: `sum a_j x_j <= rhs`,
+    // merging duplicate terms in exact rational arithmetic to avoid cancellation.
     let mut le_rows: Vec<(Vec<(usize, f64)>, f64)> = Vec::new();
     for con in &model.constraints {
         if !con.rhs.is_finite() {
@@ -1083,6 +1198,8 @@ pub fn solve_milp_fallback(model: &MilpModel) -> Result<MilpSolution, String> {
         && obj.iter().all(|&c| (c - c.round()).abs() <= 1e-9);
 
     // Feasibility-based bound tightening (FBBT) on `<=` constraints.
+    // Rows with high dynamic range are skipped so floating cancellation can never
+    // prune a feasible point or accept an infeasible tightening.
     let propagate = |lb: &mut [f64], ub: &mut [f64]| -> bool {
         let mut changed = true;
         let mut iters = 0usize;
@@ -1091,18 +1208,36 @@ pub fn solve_milp_fallback(model: &MilpModel) -> Result<MilpSolution, String> {
             iters += 1;
             for (row, rhs) in &le_rows {
                 let mut min_act = 0.0;
+                let mut sum_abs = 0.0;
+                let mut max_term_abs = rhs.abs();
                 for &(j, a) in row {
-                    min_act += if a > 0.0 { a * lb[j] } else { a * ub[j] };
+                    let prod = if a > 0.0 { a * lb[j] } else { a * ub[j] };
+                    let pa = prod.abs();
+                    sum_abs += pa;
+                    if pa > max_term_abs {
+                        max_term_abs = pa;
+                    }
+                    min_act += prod;
                 }
-                if min_act > *rhs + 1e-7 {
+                let scale = rhs.abs().max(1.0);
+                if !min_act.is_finite()
+                    || !sum_abs.is_finite()
+                    || max_term_abs > 1e8 * scale
+                    || sum_abs > 1e8 * scale
+                {
+                    continue;
+                }
+                let err_bound = (row.len() as f64 + 4.0) * 1e-14 * (sum_abs + rhs.abs());
+                if min_act > *rhs + 1e-7_f64.max(err_bound) {
                     return false;
                 }
                 for &(j, a) in row {
                     let contrib = if a > 0.0 { a * lb[j] } else { a * ub[j] };
                     let rest_min = min_act - contrib;
-                    let slack = *rhs - rest_min;
+                    let max_slack = *rhs - rest_min + err_bound;
                     if a > 0.0 {
-                        let mut new_ub = slack / a;
+                        let mut new_ub = max_slack / a;
+                        new_ub += 1e-12 * new_ub.abs();
                         if is_int[j] {
                             new_ub = (new_ub + 1e-9).floor();
                         }
@@ -1114,7 +1249,8 @@ pub fn solve_milp_fallback(model: &MilpModel) -> Result<MilpSolution, String> {
                             changed = true;
                         }
                     } else if a < 0.0 {
-                        let mut new_lb = slack / a;
+                        let mut new_lb = max_slack / a;
+                        new_lb -= 1e-12 * new_lb.abs();
                         if is_int[j] {
                             new_lb = (new_lb - 1e-9).ceil();
                         }
@@ -1158,21 +1294,30 @@ pub fn solve_milp_fallback(model: &MilpModel) -> Result<MilpSolution, String> {
             continue;
         }
 
-        // Compute interval lower bound on minimized objective.
+        // Compute interval lower bound on minimized objective, skipping pruning when
+        // objective terms have high dynamic range that could suffer f64 cancellation.
         let mut obj_lb = 0.0;
+        let mut obj_sum_abs = 0.0;
         for j in 0..n {
-            obj_lb += if obj[j] >= 0.0 {
+            let term = if obj[j] >= 0.0 {
                 obj[j] * lb[j]
             } else {
                 obj[j] * ub[j]
             };
+            obj_sum_abs += term.abs();
+            obj_lb += term;
         }
         let cutoff = if all_int_obj && best_obj.is_finite() {
             best_obj - 1.0 + 1e-7
         } else {
             best_obj - 1e-7
         };
-        if obj_lb > cutoff {
+        if best_obj.is_finite()
+            && obj_lb.is_finite()
+            && obj_sum_abs.is_finite()
+            && obj_sum_abs <= 1e8 * best_obj.abs().max(1.0)
+            && obj_lb > cutoff
+        {
             continue;
         }
 
@@ -1227,18 +1372,19 @@ pub fn solve_milp_fallback(model: &MilpModel) -> Result<MilpSolution, String> {
 
             // All variables fixed: evaluate candidate point and independently verify.
             let mut pt = vec![0.0; n];
-            let mut val_obj = 0.0;
             for j in 0..n {
                 pt[j] = if is_int[j] {
                     lb[j].round()
                 } else {
                     0.5 * (lb[j] + ub[j])
                 };
-                val_obj += obj[j] * pt[j];
             }
-            if verify_milp_solution(model, &pt, sign * val_obj) && val_obj < best_obj - 1e-9 {
-                best_obj = val_obj;
-                best_vals = Some(pt);
+            if let Some(exact_obj) = exact_obj_f64(model, &pt) {
+                let val_obj = sign * exact_obj;
+                if verify_milp_solution(model, &pt, exact_obj) && val_obj < best_obj - 1e-9 {
+                    best_obj = val_obj;
+                    best_vals = Some(pt);
+                }
             }
             continue;
         };
@@ -1317,7 +1463,19 @@ pub fn solve_milp_fallback(model: &MilpModel) -> Result<MilpSolution, String> {
 pub fn solve_milp(model: &MilpModel) -> Result<MilpSolution, String> {
     #[cfg(feature = "bundled-highs")]
     {
-        solve_milp_highs(model)
+        match solve_milp_highs(model) {
+            Ok(sol) => Ok(sol),
+            // HiGHS rejects valid finite matrix values > 1e15 (`large_matrix_value`).
+            // Fall back to the exact-rational-verified pure-Rust solver; invalid models
+            // (NaN bounds, non-finite coeffs/RHS, bad var indices) still return Err.
+            Err(highs_err) => {
+                if highs_err.starts_with("HiGHS failed to build model:") {
+                    solve_milp_fallback(model)
+                } else {
+                    Err(highs_err)
+                }
+            }
+        }
     }
     #[cfg(not(feature = "bundled-highs"))]
     {
