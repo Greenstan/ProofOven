@@ -355,6 +355,16 @@ pub fn check_hybrid_cert_v3(cert: &ProofCertificateV3Hybrid) -> CertCheckResultV
         );
     }
 
+    if cert.kem_param == cert.dem_param {
+        return CertCheckResultV3Hybrid::reject(
+            computed_digest,
+            format!(
+                "kem_param and dem_param must be distinct assumptions, both were `{}`",
+                cert.kem_param
+            ),
+        );
+    }
+
     // Condition 1: G0 real hybrid ciphertext must be Pair(KemCt, DemEncrypt(KemSsReal, PlainMsg)).
     if cert.real_cipher_expr != HybridExpr::canonical_real() {
         return CertCheckResultV3Hybrid::reject(

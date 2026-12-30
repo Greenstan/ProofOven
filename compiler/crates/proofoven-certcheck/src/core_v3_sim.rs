@@ -630,8 +630,8 @@ pub fn check_sim_cert_v3(cert: &ProofCertificateV3Sim) -> CertCheckResultV3Sim {
         );
     }
 
-    if cert.modulus == 0 {
-        return CertCheckResultV3Sim::reject(computed_digest, 0, "modulus must be >= 1");
+    if cert.modulus < 2 {
+        return CertCheckResultV3Sim::reject(computed_digest, 0, "modulus must be >= 2");
     }
 
     if let Err(err) = check_corruption_coverage(cert.total_parties, cert.threshold, &cert.cases) {

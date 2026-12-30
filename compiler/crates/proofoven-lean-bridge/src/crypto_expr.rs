@@ -202,7 +202,7 @@ fn canonical_rule_table() -> Vec<RulePat> {
         r("rw_ssp_comp_id_left", bin(PkgSeq, cid(), v("P")), v("P")),
         r("rw_ssp_comp_id_right", bin(PkgSeq, v("P"), cid()), v("P")),
         r("rw_ssp_par_comm", bin(PkgPar, v("P"), v("Q")), bin(PkgPar, v("Q"), v("P"))),
-        r("rw_aead_enc_dec_roundtrip", app("aead_dec", vec![v("k"), v("n"), v("ad"), app("aead_enc", vec![v("k"), v("n"), v("ad"), v("m")])]), app("some", vec![v("m")])),
+        r("rw_aead_enc_dec_roundtrip", app("aead_dec", vec![v("k"), v("n"), v("ad"), app("aead_enc", vec![v("k"), v("n"), v("ad"), v("m")])]), v("m")),
         r("rw_kem_encaps_decaps_roundtrip", app("kem_decaps", vec![v("sk"), un(ProjFst, app("kem_encaps", vec![v("pk"), v("r")]))]), app("some", vec![un(ProjSnd, app("kem_encaps", vec![v("pk"), v("r")]))])),
         r("rw_pkg_seq_assoc", bin(PkgSeq, bin(PkgSeq, v("P"), v("Q")), v("R")), bin(PkgSeq, v("P"), bin(PkgSeq, v("Q"), v("R")))),
         r("rw_pkg_seq_id_left", bin(PkgSeq, cid(), v("P")), v("P")),

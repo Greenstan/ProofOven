@@ -967,7 +967,27 @@ pub fn validate_hop_v2(
                     detail: "ReductionV2 reduction_loss_term must be non-zero".to_string(),
                 });
             }
-            if !reduction_loss_term.terms.is_empty() {
+            if let Some((zero_key, _)) = reduction_loss_term
+                .terms
+                .iter()
+                .find(|(_, coeff)| coeff.is_zero())
+            {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: format!(
+                        "ReductionV2 symbolic term `{zero_key}` has zero coefficient (forbidden)"
+                    ),
+                });
+            }
+            if reduction_loss_term.terms.is_empty() {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: format!(
+                        "ReductionV2 reduction_loss_term must carry an explicit symbolic advantage term for `{assumption_name}`"
+                    ),
+                });
+            }
+            {
                 let adv_paren = format!("Adv({assumption_name})");
                 let adv_under = format!("Adv_{assumption_name}");
                 let matched_coeff = reduction_loss_term
@@ -1002,37 +1022,20 @@ pub fn validate_hop_v2(
                 });
             }
 
-            let (l_a, r_a) = match custom_assumption_games {
-                Some((l, r)) => {
-                    if l.stmts.is_empty() || r.stmts.is_empty() {
-                        return Err(RejectReason::InvalidReductionEvidence {
-                            hop_index,
-                            detail: "custom_assumption_games must have non-empty stmts".to_string(),
-                        });
-                    }
-                    validate_game_limits(l, limits).map_err(|detail| {
-                        RejectReason::InvalidGameIr {
-                            game_name: l.name.clone(),
-                            detail,
-                        }
-                    })?;
-                    validate_game_limits(r, limits).map_err(|detail| {
-                        RejectReason::InvalidGameIr {
-                            game_name: r.name.clone(),
-                            detail,
-                        }
-                    })?;
-                    (l.clone(), r.clone())
+            if custom_assumption_games.is_some() {
+                return Err(RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: "unsupported ReductionV2 custom_assumption_games: arbitrary assumption games are not bound to a verified assumption definition (fail closed)".to_string(),
+                });
+            }
+            let (l_a, r_a) = canonical_assumption_games(assumption_name).ok_or_else(|| {
+                RejectReason::InvalidReductionEvidence {
+                    hop_index,
+                    detail: format!(
+                        "unknown assumption `{assumption_name}` (no canonical assumption games)"
+                    ),
                 }
-                None => canonical_assumption_games(assumption_name).ok_or_else(|| {
-                    RejectReason::InvalidReductionEvidence {
-                        hop_index,
-                        detail: format!(
-                            "unknown assumption `{assumption_name}` (no canonical games and no custom_assumption_games)"
-                        ),
-                    }
-                })?,
-            };
+            })?;
 
             validate_game_limits(reduction_ctx, limits).map_err(|detail| {
                 RejectReason::InvalidGameIr {
@@ -1173,6 +1176,20 @@ pub fn validate_hop_v2(
                 "next",
             );
 
+            let scaled_loss = scale_rat_bound(
+                step_loss,
+                &NonNegRat::from_u64(*hybrid_count),
+                limits.max_rat_bits,
+            )?;
+            if !scaled_loss.le_bound(hop_loss) {
+                return Err(RejectReason::HopLossExceedsClaim {
+                    hop_index,
+                    detail: format!(
+                        "HybridLiftV2 scaled loss ({hybrid_count} * step_loss) exceeds hop loss"
+                    ),
+                });
+            }
+
             if let Err(first_err) = validate_hop_v2(
                 hop_index,
                 &h_i,
@@ -1194,20 +1211,6 @@ pub fn validate_hop_v2(
                     nesting_depth + 1,
                 )
                 .map_err(|_| first_err)?;
-            }
-
-            let scaled_loss = scale_rat_bound(
-                step_loss,
-                &NonNegRat::from_u64(*hybrid_count),
-                limits.max_rat_bits,
-            )?;
-            if !scaled_loss.le_bound(hop_loss) {
-                return Err(RejectReason::HopLossExceedsClaim {
-                    hop_index,
-                    detail: format!(
-                        "HybridLiftV2 scaled loss ({hybrid_count} * step_loss) exceeds hop loss"
-                    ),
-                });
             }
             Ok(())
         }
@@ -1290,7 +1293,12 @@ pub fn validate_hop_v2(
                     detail: "QromO2hV2 extract_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+            // S17-A-02 / PC-03: arithmetic-only O2H bound does not bind reprogram_var
+            // semantics to the hop's endpoint games; fail closed.
+            Err(RejectReason::InvalidQromO2h {
+                hop_index,
+                detail: "unsupported QromO2hV2 evidence: arithmetic-only O2H bound is not bound to the hop's game ASTs (fail closed)".to_string(),
+            })
         }
 
         HopEvidenceV2::HCoeffV2 {
@@ -1418,7 +1426,12 @@ pub fn validate_hop_v2(
                     detail: "IndiffV2 dist_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+            // S17-A-02 / PC-03: arithmetic-only capacity bound does not verify
+            // simulator equivalence against the hop's endpoint games; fail closed.
+            Err(RejectReason::InvalidIndiff {
+                hop_index,
+                detail: "unsupported IndiffV2 evidence: simulator/capacity arithmetic is not bound to the hop's game ASTs (fail closed)".to_string(),
+            })
         }
 
         HopEvidenceV2::AgmV2 {
@@ -1502,7 +1515,12 @@ pub fn validate_hop_v2(
                     detail: "AgmV2 extract_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+            // S17-A-02 / PC-03: arithmetic-only Schwartz-Zippel bound does not verify
+            // algebraic extraction on the hop's endpoint games; fail closed.
+            Err(RejectReason::InvalidAgm {
+                hop_index,
+                detail: "unsupported AgmV2 evidence: arithmetic-only AGM bound is not bound to the hop's game ASTs (fail closed)".to_string(),
+            })
         }
 
         HopEvidenceV2::TreeForkingV2 {
@@ -1582,7 +1600,12 @@ pub fn validate_hop_v2(
                     detail: "TreeForkingV2 extract_bound exceeds hop loss".to_string(),
                 });
             }
-            Ok(())
+            // S17-A-02: arithmetic-only forking bound never inspects the hop's endpoint
+            // games (`g_from`, `g_to`); fail closed.
+            Err(RejectReason::TreeForkingInvalid {
+                hop_index,
+                detail: "unsupported TreeForkingV2 evidence: arithmetic-only forking bound is not bound to the hop's game ASTs (fail closed)".to_string(),
+            })
         }
 
         HopEvidenceV2::LratUnsatV2 { cnf, steps } => {
@@ -1590,6 +1613,11 @@ pub fn validate_hop_v2(
                 RejectReason::LratInvalid {
                     detail: err.to_string(),
                 }
+            })?;
+            // DEEP-SLV-01: standalone LRAT UNSAT refutation is not linked to the hop's
+            // endpoint games (`g_from`, `g_to`); fail closed.
+            Err(RejectReason::LratInvalid {
+                detail: "unsupported LratUnsatV2 hop evidence: CNF formula is not linked to the hop's endpoint games (fail closed)".to_string(),
             })
         }
 

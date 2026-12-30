@@ -8,8 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Strip Lean 4 line comments (`--`), nested block comments (`/- ... -/`), and string literals
-/// so lexical scans for `sorry`, `axiom`, and `theorem` do not trigger inside documentation or prose.
+/// Strip Lean 4 line comments (`--`), nested block comments (`/- ... -/`), string literals
+/// (`"..."`), and char literals (`'...'`, including `'"'` and `'\\''`) so lexical scans for
+/// `sorry`, `axiom`, and `theorem` do not trigger inside prose and cannot be blinded by `'"'`.
 pub fn strip_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
@@ -66,12 +67,131 @@ pub fn strip_comments_and_strings(src: &str) -> String {
             continue;
         }
 
+        // AUD-LEAN-01: Recognize Lean 4 character literals (`'"'`, `'\\''`, `'a'`, `'\\x22'`, `'\\u0022'`)
+        // without opening a string literal; distinguish from identifier prime (`x'`) via previous char.
+        if bytes[i] == b'\'' {
+            let prev_is_ident = out
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'');
+            if !prev_is_ident {
+                if let Some(after) = skip_lean_char_literal(src, i) {
+                    i = after;
+                    out.push(' ');
+                    continue;
+                }
+            }
+        }
+
         let ch = src[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
 
     out
+}
+
+/// If `src[start..]` starts a Lean 4 character literal (`'c'`, `'\\n'`, `'\\''`, `'\\xHH'`, `'\\uHHHH'`),
+/// return the byte offset immediately after the closing `'`.
+fn skip_lean_char_literal(src: &str, start: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if bytes.get(start) != Some(&b'\'') {
+        return None;
+    }
+    let next_idx = start + 1;
+    let first = *bytes.get(next_idx)?;
+    if first == b'\'' || first == b'\n' || first == b'\r' {
+        return None;
+    }
+    if first == b'\\' {
+        let esc = *bytes.get(next_idx + 1)?;
+        let close_pos = match esc {
+            b'x' => next_idx + 4,
+            b'u' => next_idx + 6,
+            _ => next_idx + 2,
+        };
+        if bytes.get(close_pos) == Some(&b'\'') {
+            return Some(close_pos + 1);
+        }
+        return None;
+    }
+    let ch = src[next_idx..].chars().next()?;
+    let close_pos = next_idx + ch.len_utf8();
+    if bytes.get(close_pos) == Some(&b'\'') {
+        return Some(close_pos + 1);
+    }
+    None
+}
+
+/// Strip leading Lean 4 `@[...]` attribute blocks (including arbitrary whitespace, commas,
+/// nested brackets, and multiple consecutive attributes) from a line, returning the remaining slice.
+fn strip_leading_lean_attrs(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        if !trimmed.starts_with("@[") {
+            return trimmed;
+        }
+        let bytes = trimmed.as_bytes();
+        let mut depth = 0usize;
+        let mut i = 1usize; // at '['
+        let mut closed = None;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'[' => depth += 1,
+                b']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        closed = Some(i + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        match closed {
+            Some(end) => s = &trimmed[end..],
+            None => return trimmed,
+        }
+    }
+}
+
+/// Skip leading declaration modifiers (`private`, `protected`, `noncomputable`, `unsafe`,
+/// `partial`, `scoped`, `local`, and any interleaved `@[...]` attribute blocks).
+/// Returns `(remaining_str, saw_private)`.
+fn strip_decl_modifiers(mut s: &str) -> (&str, bool) {
+    let mut saw_private = false;
+    loop {
+        s = strip_leading_lean_attrs(s);
+        let mut matched_kw = false;
+        for kw in [
+            "private",
+            "protected",
+            "noncomputable",
+            "unsafe",
+            "partial",
+            "scoped",
+            "local",
+        ] {
+            if let Some(rest) = s.strip_prefix(kw) {
+                let boundary = rest
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_whitespace() || c == '@');
+                if boundary {
+                    if kw == "private" {
+                        saw_private = true;
+                    }
+                    s = rest.trim_start();
+                    matched_kw = true;
+                    break;
+                }
+            }
+        }
+        if !matched_kw {
+            return (s, saw_private);
+        }
+    }
 }
 
 fn is_ident_char(ch: char) -> bool {
@@ -196,23 +316,16 @@ pub fn extract_qualified_theorems(lean_source: &str) -> Vec<String> {
             continue;
         }
 
-        // Skip `theorem` mentions inside `where` / expressions that are not declarations.
-        let mut idx = 0usize;
-        while idx < tokens.len()
-            && matches!(
-                tokens[idx],
-                "private" | "protected" | "noncomputable" | "@[simp]" | "@[inline]"
-            )
-        {
-            idx += 1;
-        }
-        if tokens.get(idx) == Some(&"theorem") {
-            if let Some(name_tok) = tokens.get(idx + 1) {
+        // AUD-LEAN-02: Parse arbitrary `@[...]` attribute blocks and modifiers before `theorem`.
+        let (decl_rest, is_private) = strip_decl_modifiers(trimmed);
+        let decl_tokens: Vec<&str> = decl_rest.split_whitespace().collect();
+        if decl_tokens.first() == Some(&"theorem") {
+            if let Some(name_tok) = decl_tokens.get(1) {
                 let name = name_tok
                     .chars()
                     .take_while(|&c| is_ident_char(c))
                     .collect::<String>();
-                if !name.is_empty() && tokens.first() != Some(&"private") {
+                if !name.is_empty() && !is_private {
                     let ns_parts: Vec<&str> = scopes
                         .iter()
                         .filter_map(|s| match s {
@@ -292,17 +405,11 @@ pub fn extract_declared_axioms(lean_source: &str) -> Vec<String> {
             }
             continue;
         }
-        let mut idx = 0usize;
-        while idx < tokens.len()
-            && matches!(
-                tokens[idx],
-                "private" | "protected" | "noncomputable" | "@[simp]" | "@[inline]"
-            )
-        {
-            idx += 1;
-        }
-        if tokens.get(idx) == Some(&"axiom") {
-            if let Some(name_tok) = tokens.get(idx + 1) {
+        // AUD-LEAN-02: Parse arbitrary `@[...]` attribute blocks and modifiers before `axiom`.
+        let (decl_rest, _is_private) = strip_decl_modifiers(trimmed);
+        let decl_tokens: Vec<&str> = decl_rest.split_whitespace().collect();
+        if decl_tokens.first() == Some(&"axiom") {
+            if let Some(name_tok) = decl_tokens.get(1) {
                 let name = name_tok
                     .chars()
                     .take_while(|&c| is_ident_char(c))

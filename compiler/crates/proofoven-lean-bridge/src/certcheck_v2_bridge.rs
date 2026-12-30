@@ -1153,10 +1153,27 @@ fn try_emit_theorem_v2(
             });
         }
 
-        let (claim_start, claim_end) = (
-            hops.first().unwrap().from_game.clone(),
-            hops.last().unwrap().to_game.clone(),
-        );
+        let claim_endpoints: Option<(String, String)> = item
+            .and_then(|t| t.claim.as_deref())
+            .and_then(|claim_txt| {
+                for op in ["===", "~=_c", "~=_s", "~="] {
+                    if let Some((l, r)) = claim_txt.split_once(op) {
+                        let lhs = l.trim().split('(').next().unwrap_or("").trim();
+                        let rhs = r.trim().split('(').next().unwrap_or("").trim();
+                        if !lhs.is_empty() && !rhs.is_empty() {
+                            return Some((lhs.to_string(), rhs.to_string()));
+                        }
+                    }
+                }
+                None
+            });
+        let (claim_start, claim_end) = match claim_endpoints {
+            Some((lhs, rhs)) => (lhs, rhs),
+            None => (
+                hops.first().unwrap().from_game.clone(),
+                hops.last().unwrap().to_game.clone(),
+            ),
+        };
         let theorem_name = if multi_case {
             format!("{}__{}", thm.theorem_name, sanitize_ident(&case_name))
         } else {
@@ -1833,8 +1850,8 @@ fn lean_stat_rule_v2(
 fn lean_hop_evidence_v2(
     ev: &HopEvidenceV2,
     g_from: Option<&GameIr>,
-    g_to: Option<&GameIr>,
-    hop_loss: &RatBound,
+    _g_to: Option<&GameIr>,
+    _hop_loss: &RatBound,
     extra_checks: &mut Vec<String>,
     live_witnesses: &mut Vec<(String, String)>,
 ) -> String {
@@ -1864,20 +1881,44 @@ fn lean_hop_evidence_v2(
             reduction_loss_term,
             custom_assumption_games,
         } => {
-            let assump_pair = custom_assumption_games
-                .clone()
-                .or_else(|| canonical_assumption_games(assumption_name));
-            let ideal_start = assump_pair.and_then(|(l_a, r_a)| {
-                let inst_r = inline_all_oracle_calls(reduction_ctx, oracle_name, &l_a).ok()?;
-                let inst_i = inline_all_oracle_calls(reduction_ctx, oracle_name, &r_a).ok()?;
-                let fwd_ok = g_from
-                    .is_some_and(|gf| replay_prhl_steps(gf, &inst_r, real_steps, &limits).is_ok());
-                if fwd_ok {
-                    Some(inst_i)
-                } else {
-                    Some(inst_r)
+            // AUD-CERT-36 / R3-BRG-06 / R4-PRV-02: Mirror fail-closed ReductionV2 checks in Lean parity.
+            if custom_assumption_games.is_some()
+                || reduction_loss_term.terms.is_empty()
+                || reduction_loss_term.terms.values().any(|v| v.is_zero())
+            {
+                extra_checks.push("false".to_string());
+            }
+            let assump_pair = if custom_assumption_games.is_some() {
+                None
+            } else {
+                canonical_assumption_games(assumption_name)
+            };
+            let ideal_start = match assump_pair {
+                Some((l_a, r_a)) => {
+                    let inst_r = inline_all_oracle_calls(reduction_ctx, oracle_name, &l_a);
+                    let inst_i = inline_all_oracle_calls(reduction_ctx, oracle_name, &r_a);
+                    match (inst_r, inst_i) {
+                        (Ok(ir_g), Ok(ii_g)) => {
+                            let fwd_ok = g_from.is_some_and(|gf| {
+                                replay_prhl_steps(gf, &ir_g, real_steps, &limits).is_ok()
+                            });
+                            if fwd_ok {
+                                Some(ii_g)
+                            } else {
+                                Some(ir_g)
+                            }
+                        }
+                        _ => {
+                            extra_checks.push("false".to_string());
+                            None
+                        }
+                    }
                 }
-            });
+                None => {
+                    extra_checks.push("false".to_string());
+                    None
+                }
+            };
 
             let real_steps_lit = lean_prhl_steps(g_from, real_steps, extra_checks);
             let ideal_steps_lit =
@@ -1945,25 +1986,32 @@ fn lean_hop_evidence_v2(
             query_count,
             guess_prob,
             extract_bound,
-        } => format!(
-            "(.qromO2hV2 {} {} {query_count} {} {})",
-            lean_o2h_variant(*variant),
-            lean_string(reprogram_var),
-            lean_non_neg_rat(guess_prob),
-            lean_rat_bound(extract_bound)
-        ),
+        } => {
+            // S17-A-02 / PC-03: fail closed in Lean parity as well.
+            extra_checks.push("false".to_string());
+            format!(
+                "(.qromO2hV2 {} {} {query_count} {} {})",
+                lean_o2h_variant(*variant),
+                lean_string(reprogram_var),
+                lean_non_neg_rat(guess_prob),
+                lean_rat_bound(extract_bound)
+            )
+        }
         HopEvidenceV2::HCoeffV2 {
             bad_flag,
             bad_prob_proof,
             bad_prob_bound,
             good_ratio_deficit,
-        } => format!(
-            "(.hCoeffV2 {} {} {} {})",
-            lean_string(bad_flag),
-            lean_pr_bad_proof(bad_prob_proof),
-            lean_rat_bound(bad_prob_bound),
-            lean_rat_bound(good_ratio_deficit)
-        ),
+        } => {
+            extra_checks.push("false".to_string());
+            format!(
+                "(.hCoeffV2 {} {} {} {})",
+                lean_string(bad_flag),
+                lean_pr_bad_proof(bad_prob_proof),
+                lean_rat_bound(bad_prob_bound),
+                lean_rat_bound(good_ratio_deficit)
+            )
+        }
         HopEvidenceV2::IndiffV2 {
             construction,
             ideal_primitive,
@@ -1972,14 +2020,17 @@ fn lean_hop_evidence_v2(
             query_budget,
             capacity_bits,
             dist_bound,
-        } => format!(
-            "(.indiffV2 {} {} {} {} {query_budget} {capacity_bits} {})",
-            lean_string(construction),
-            lean_string(ideal_primitive),
-            lean_game_ir(simulator_game),
-            lean_string_list(private_vars),
-            lean_rat_bound(dist_bound)
-        ),
+        } => {
+            extra_checks.push("false".to_string());
+            format!(
+                "(.indiffV2 {} {} {} {} {query_budget} {capacity_bits} {})",
+                lean_string(construction),
+                lean_string(ideal_primitive),
+                lean_game_ir(simulator_game),
+                lean_string_list(private_vars),
+                lean_rat_bound(dist_bound)
+            )
+        }
         HopEvidenceV2::AgmV2 {
             group_name,
             assumption_name,
@@ -1988,24 +2039,31 @@ fn lean_hop_evidence_v2(
             linear_rep_vars,
             extract_bound,
             quantum_threat,
-        } => format!(
-            "(.agmV2 {} {} {poly_degree} {field_bits} {} {} {quantum_threat})",
-            lean_string(group_name),
-            lean_string(assumption_name),
-            lean_string_list(linear_rep_vars),
-            lean_rat_bound(extract_bound)
-        ),
+        } => {
+            extra_checks.push("false".to_string());
+            format!(
+                "(.agmV2 {} {} {poly_degree} {field_bits} {} {} {quantum_threat})",
+                lean_string(group_name),
+                lean_string(assumption_name),
+                lean_string_list(linear_rep_vars),
+                lean_rat_bound(extract_bound)
+            )
+        }
         HopEvidenceV2::TreeForkingV2 {
             arities,
             query_count,
             challenge_bits,
             extract_bound,
-        } => format!(
-            "(.treeForkingV2 {} {query_count} {challenge_bits} {})",
-            lean_nat_list(arities),
-            lean_rat_bound(extract_bound)
-        ),
+        } => {
+            extra_checks.push("false".to_string());
+            format!(
+                "(.treeForkingV2 {} {query_count} {challenge_bits} {})",
+                lean_nat_list(arities),
+                lean_rat_bound(extract_bound)
+            )
+        }
         HopEvidenceV2::LratUnsatV2 { cnf, steps } => {
+            extra_checks.push("false".to_string());
             format!(
                 "(.lratUnsatV2 {} {})",
                 lean_cnf_formula(cnf),
@@ -2016,21 +2074,9 @@ fn lean_hop_evidence_v2(
             theorem_name,
             live_verified,
         } => {
-            if *live_verified && !theorem_name.trim().is_empty() {
-                // PC-05: generate the exact expected statement from this hop's games
-                // and loss; the emitted Lean check elaborates the witness theorem
-                // against this type instead of trusting only its name.
-                let expected = match (g_from, g_to) {
-                    (Some(gf), Some(gt)) => format!(
-                        "(ProofOven.Kernel.HopWitnessStatement {} {} {})",
-                        lean_game_ir(gf),
-                        lean_game_ir(gt),
-                        lean_rat_bound(hop_loss)
-                    ),
-                    _ => "False".to_string(),
-                };
-                live_witnesses.push((theorem_name.clone(), expected));
-            }
+            // PC-05 / R2-LEAN-05: fail closed unconditionally for unverified LeanWitnessV2.
+            extra_checks.push("false".to_string());
+            let _ = live_witnesses;
             format!("(.leanWitnessV2 {} {live_verified})", lean_string(theorem_name))
         }
     }
@@ -2041,6 +2087,20 @@ fn serialize_cert_v2_struct(
     extra_checks: &mut Vec<String>,
     live_witnesses: &mut Vec<(String, String)>,
 ) -> String {
+    // R3-BRG-06: Enforce Unicode blank-string parity (including NBSP `\u{00A0}`) in Lean checks.
+    let limits = CheckLimits::default();
+    if cert.protocol_name.trim().is_empty()
+        || cert.theorem_name.trim().is_empty()
+        || cert.claim_start.trim().is_empty()
+        || cert.claim_end.trim().is_empty()
+    {
+        extra_checks.push("false".to_string());
+    }
+    for game in cert.games.values() {
+        if proofoven_certcheck::game_ir::validate_game_limits(game, &limits).is_err() {
+            extra_checks.push("false".to_string());
+        }
+    }
     let games_lits: Vec<String> = cert
         .games
         .iter()

@@ -700,6 +700,12 @@ pub(crate) fn validate_hop_evidence(
                 RejectReason::LratInvalid {
                     detail: err.to_string(),
                 }
+            })?;
+            // DEEP-SLV-01: A standalone LRAT UNSAT refutation is not linked to this hop's
+            // endpoint games (`from_game`/`to_game`); fail closed so `[[1],[-1]]` cannot
+            // certify arbitrary game equivalences at loss 0.
+            Err(RejectReason::LratInvalid {
+                detail: "unsupported V1 `lrat_unsat` hop evidence: CNF formula is not linked to the hop's endpoint games (fail closed)".to_string(),
             })
         }
 

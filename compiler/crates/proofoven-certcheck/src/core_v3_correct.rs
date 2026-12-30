@@ -6,6 +6,8 @@
 //! algebraic shape checker, strict JSON verifier, BLAKE3 digest, and Lean emitter.
 
 use crate::cert::{is_valid_blake3_hex, prescan_strict_json};
+use num_bigint::BigUint;
+use num_traits::{ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,6 +16,8 @@ pub const CORE_V3_CORRECT_KIND: &str = "correctness";
 pub const CORRECT_MAX_EXHAUSTIVE: u128 = 100_000;
 pub const MAX_CORRECT_EXPR_DEPTH: usize = 512;
 pub const MAX_CORRECT_EXPR_NODES: usize = 250_000;
+pub const MAX_CORRECT_LIST_LEN: u64 = 10_000;
+pub const MAX_CORRECT_SHIFT_BITS: usize = 4_096;
 
 // ============================================================================
 // 1. Core AST (1-to-1 mirror of CoreV3Correct.lean)
@@ -21,7 +25,7 @@ pub const MAX_CORRECT_EXPR_NODES: usize = 250_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CVal {
-    Nat(u128),
+    Nat(BigUint),
     Bool(bool),
     Pair(Box<CVal>, Box<CVal>),
     List(Vec<CVal>),
@@ -276,7 +280,7 @@ fn bind_params(params: &[String], args: &[CVal], mut env: Env) -> Env {
 pub fn eval_c_expr(env: &Env, expr: &CExpr) -> CVal {
     match expr {
         CExpr::Var(name) => env_get(env, name),
-        CExpr::NatLit(n) => CVal::Nat(*n as u128),
+        CExpr::NatLit(n) => CVal::Nat(BigUint::from(*n)),
         CExpr::BoolLit(b) => CVal::Bool(*b),
         CExpr::Pair(a, b) => CVal::Pair(
             Box::new(eval_c_expr(env, a)),
@@ -310,11 +314,17 @@ pub fn eval_c_expr(env: &Env, expr: &CExpr) -> CVal {
             _ => CVal::Err,
         },
         CExpr::MapRange { var, bound, body } => match eval_c_expr(env, bound) {
-            CVal::Nat(n) => CVal::List(
-                (0..n)
-                    .map(|i| eval_c_expr(&env_set(env.clone(), var, CVal::Nat(i)), body))
-                    .collect(),
-            ),
+            // AUD-COR-44: Bound MapRange length to prevent capacity-overflow panics / OOM DoS.
+            CVal::Nat(n) => match n.to_u64() {
+                Some(len) if len <= MAX_CORRECT_LIST_LEN => CVal::List(
+                    (0..len)
+                        .map(|i| {
+                            eval_c_expr(&env_set(env.clone(), var, CVal::Nat(BigUint::from(i))), body)
+                        })
+                        .collect(),
+                ),
+                _ => CVal::Err,
+            },
             _ => CVal::Err,
         },
         CExpr::ZipMap {
@@ -337,31 +347,37 @@ pub fn eval_c_expr(env: &Env, expr: &CExpr) -> CVal {
             _ => CVal::Err,
         },
         CExpr::Len(e) => match eval_c_expr(env, e) {
-            CVal::List(xs) => CVal::Nat(xs.len() as u128),
+            CVal::List(xs) => CVal::Nat(BigUint::from(xs.len())),
             _ => CVal::Err,
         },
         CExpr::Index(e, i) => match (eval_c_expr(env, e), eval_c_expr(env, i)) {
-            (CVal::List(xs), CVal::Nat(idx)) => xs
-                .get(usize::try_from(idx).unwrap_or(usize::MAX))
-                .cloned()
+            (CVal::List(xs), CVal::Nat(idx)) => idx
+                .to_usize()
+                .and_then(|u| xs.get(u).cloned())
                 .unwrap_or(CVal::Err),
             _ => CVal::Err,
         },
         CExpr::Add(a, b) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
-            (CVal::Nat(x), CVal::Nat(y)) => CVal::Nat(x.saturating_add(y)),
+            (CVal::Nat(x), CVal::Nat(y)) => CVal::Nat(x + y),
             _ => CVal::Err,
         },
         CExpr::Sub(a, b) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
-            (CVal::Nat(x), CVal::Nat(y)) => CVal::Nat(x.saturating_sub(y)),
+            (CVal::Nat(x), CVal::Nat(y)) => {
+                if x >= y {
+                    CVal::Nat(x - y)
+                } else {
+                    CVal::Nat(BigUint::zero())
+                }
+            }
             _ => CVal::Err,
         },
         CExpr::Mul(a, b) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
-            (CVal::Nat(x), CVal::Nat(y)) => CVal::Nat(x.saturating_mul(y)),
+            (CVal::Nat(x), CVal::Nat(y)) => CVal::Nat(x * y),
             _ => CVal::Err,
         },
         CExpr::Mod(a, b) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
             (CVal::Nat(x), CVal::Nat(y)) => {
-                if y == 0 {
+                if y.is_zero() {
                     CVal::Err
                 } else {
                     CVal::Nat(x % y)
@@ -382,21 +398,28 @@ pub fn eval_c_expr(env: &Env, expr: &CExpr) -> CVal {
             _ => CVal::Err,
         },
         CExpr::Shl(a, b) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
-            (CVal::Nat(x), CVal::Nat(y)) => CVal::Nat(
-                u32::try_from(y)
-                    .ok()
-                    .and_then(|s| x.checked_shl(s))
-                    .unwrap_or(0),
-            ),
+            // R3-BRG-04: Exact unbounded Nat shift-left matching Lean `Nat.shiftLeft`,
+            // capped at MAX_CORRECT_SHIFT_BITS to prevent OOM DoS.
+            (CVal::Nat(x), CVal::Nat(y)) => {
+                if x.is_zero() {
+                    CVal::Nat(BigUint::zero())
+                } else if let Some(s) = y.to_usize()
+                    && s <= MAX_CORRECT_SHIFT_BITS
+                {
+                    CVal::Nat(x << s)
+                } else {
+                    CVal::Err
+                }
+            }
             _ => CVal::Err,
         },
         CExpr::Shr(a, b) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
-            (CVal::Nat(x), CVal::Nat(y)) => CVal::Nat(
-                u32::try_from(y)
-                    .ok()
-                    .map(|s| x >> s)
-                    .unwrap_or(0),
-            ),
+            // R3-BRG-04: Exact unbounded Nat shift-right matching Lean `Nat.shiftRight`
+            // (never wraps shift count mod 128!).
+            (CVal::Nat(x), CVal::Nat(y)) => match y.to_usize() {
+                Some(s) if (s as u64) < x.bits() => CVal::Nat(x >> s),
+                _ => CVal::Nat(BigUint::zero()),
+            },
             _ => CVal::Err,
         },
         CExpr::Eq(a, b) => CVal::Bool(eval_c_expr(env, a) == eval_c_expr(env, b)),
@@ -434,31 +457,33 @@ pub fn eval_c_expr(env: &Env, expr: &CExpr) -> CVal {
                 if *q == 0 {
                     CVal::Err
                 } else {
-                    CVal::Nat((x + y) % (*q as u128))
+                    let qb = BigUint::from(*q);
+                    CVal::Nat((x + y) % qb)
                 }
             }
             _ => CVal::Err,
         },
         CExpr::ModSub(a, b, q) => match (eval_c_expr(env, a), eval_c_expr(env, b)) {
             (CVal::Nat(x), CVal::Nat(y)) => {
-                let q = *q as u128;
-                if q == 0 {
+                if *q == 0 {
                     CVal::Err
                 } else {
-                    CVal::Nat((x + q - (y % q)) % q)
+                    let qb = BigUint::from(*q);
+                    let ym = y % &qb;
+                    CVal::Nat((x + &qb - ym) % qb)
                 }
             }
             _ => CVal::Err,
         },
-        CExpr::NatList(xs) => CVal::List(xs.iter().map(|&n| CVal::Nat(n as u128)).collect()),
+        CExpr::NatList(xs) => CVal::List(xs.iter().map(|&n| CVal::Nat(BigUint::from(n))).collect()),
         CExpr::RotList { left, list, amount } => {
             match (eval_c_expr(env, list), eval_c_expr(env, amount)) {
                 (CVal::List(xs), CVal::Nat(k)) => {
                     if xs.len() <= 1 {
                         CVal::List(xs)
                     } else {
-                        let len = xs.len() as u128;
-                        let rem = (k % len) as usize;
+                        let len = BigUint::from(xs.len());
+                        let rem = (k % len).to_usize().unwrap_or(0);
                         if *left {
                             let mut out = xs[rem..].to_vec();
                             out.extend_from_slice(&xs[..rem]);
@@ -505,10 +530,10 @@ pub fn eval_c_pre(m: &CCMethod, args: &[CVal]) -> bool {
 // ============================================================================
 
 fn domain_nat_only(d: &CDomain) -> bool {
-    matches!(d, CDomain::Nat(_) | CDomain::AnyNat)
+    matches!(d, CDomain::Nat(b) if *b > 0) || matches!(d, CDomain::AnyNat)
 }
 fn domain_nat_below(q: u64, d: &CDomain) -> bool {
-    matches!(d, CDomain::Nat(bound) if *bound <= q)
+    matches!(d, CDomain::Nat(bound) if *bound > 0 && *bound <= q)
 }
 fn domain_is_list_nat(d: &CDomain) -> bool {
     matches!(d, CDomain::ListOf(elem, _) if domain_nat_only(elem))
@@ -586,13 +611,19 @@ fn msg_list_below(q: u64, s: &CCScheme) -> bool {
     domain_list_below(q, &s.msg_domain)
 }
 
-fn list_cartesian(vals: &[CVal], n: u64) -> Vec<Vec<CVal>> {
-    let mut acc = vec![Vec::new()];
-    if n > 10_000 {
-        return Vec::new();
+fn list_cartesian(vals: &[CVal], n: u64) -> Option<Vec<Vec<CVal>>> {
+    // AUD-COR-42: Fail closed (`None`) instead of returning empty `Vec` when `n > MAX_CORRECT_LIST_LEN`
+    // or when the element domain is empty (prevents vacuous `.all()` acceptance).
+    if vals.is_empty() || n > MAX_CORRECT_LIST_LEN {
+        return None;
     }
+    let mut acc = vec![Vec::new()];
     for _ in 0..n {
-        let mut next = Vec::new();
+        let next_len = (acc.len() as u128).checked_mul(vals.len() as u128)?;
+        if next_len > CORRECT_MAX_EXHAUSTIVE {
+            return None;
+        }
+        let mut next = Vec::with_capacity(next_len as usize);
         for tail in &acc {
             for x in vals {
                 let mut row = Vec::with_capacity(tail.len() + 1);
@@ -603,17 +634,23 @@ fn list_cartesian(vals: &[CVal], n: u64) -> Vec<Vec<CVal>> {
         }
         acc = next;
     }
-    acc
+    Some(acc)
 }
 
 fn finite_values(d: &CDomain) -> Option<Vec<CVal>> {
     match d {
-        CDomain::Nat(bound) => Some((0..(*bound as u128)).map(CVal::Nat).collect()),
+        // R2-LEAN-06: Reject empty domain `CDomain::Nat(0)`.
+        CDomain::Nat(0) => None,
+        CDomain::Nat(bound) => Some((0..*bound).map(|n| CVal::Nat(BigUint::from(n))).collect()),
         CDomain::Bool => Some(vec![CVal::Bool(false), CVal::Bool(true)]),
         CDomain::Pair(a, b) => {
             let xs = finite_values(a)?;
             let ys = finite_values(b)?;
-            let mut out = Vec::new();
+            let prod = (xs.len() as u128).checked_mul(ys.len() as u128)?;
+            if prod > CORRECT_MAX_EXHAUSTIVE {
+                return None;
+            }
+            let mut out = Vec::with_capacity(prod as usize);
             for x in xs {
                 for y in &ys {
                     out.push(CVal::Pair(Box::new(x.clone()), Box::new(y.clone())));
@@ -622,8 +659,11 @@ fn finite_values(d: &CDomain) -> Option<Vec<CVal>> {
             Some(out)
         }
         CDomain::ListOf(elem, Some(n)) => {
+            if *n > MAX_CORRECT_LIST_LEN {
+                return None;
+            }
             let xs = finite_values(elem)?;
-            let rows = list_cartesian(&xs, *n);
+            let rows = list_cartesian(&xs, *n)?;
             Some(rows.into_iter().map(CVal::List).collect())
         }
         CDomain::ListOf(_, None) | CDomain::AnyNat => None,
@@ -632,6 +672,8 @@ fn finite_values(d: &CDomain) -> Option<Vec<CVal>> {
 
 fn domain_size_capped(cap: u128, d: &CDomain) -> Option<u128> {
     match d {
+        // R2-LEAN-06: Reject empty domain `CDomain::Nat(0)`.
+        CDomain::Nat(0) => None,
         CDomain::Nat(bound) => {
             let b = *bound as u128;
             if b <= cap { Some(b) } else { None }
@@ -646,7 +688,17 @@ fn domain_size_capped(cap: u128, d: &CDomain) -> Option<u128> {
             if p <= cap { Some(p) } else { None }
         }
         CDomain::ListOf(elem, Some(n)) => {
+            // AUD-COR-42 / AUD-COR-44: Cap list length and handle `se == 1` in O(1).
+            if *n > MAX_CORRECT_LIST_LEN {
+                return None;
+            }
             let se = domain_size_capped(cap, elem)?;
+            if se == 0 {
+                return None;
+            }
+            if se == 1 {
+                return if 1 <= cap { Some(1) } else { None };
+            }
             let mut p = 1u128;
             for _ in 0..*n {
                 p = p.checked_mul(se)?;
@@ -661,14 +713,16 @@ fn domain_size_capped(cap: u128, d: &CDomain) -> Option<u128> {
 }
 
 fn check_pair_exhaustive(s: &CCScheme, k: &CVal, m: &CVal) -> bool {
+    // DEEP-KRN-11: A failing assert/verify precondition inside encrypt or decrypt aborts on
+    // a valid domain input `(k, m)` and MUST fail correctness rather than vacuously passing.
     if !eval_c_pre(&s.encrypt, &[m.clone(), k.clone()]) {
-        return true;
+        return false;
     }
     match eval_c_method(&s.encrypt, &[m.clone(), k.clone()]) {
         CVal::Err => false,
         c => {
             if !eval_c_pre(&s.decrypt, &[c.clone(), k.clone()]) {
-                return true;
+                return false;
             }
             match eval_c_method(&s.decrypt, &[c, k.clone()]) {
                 CVal::Err => false,
@@ -685,7 +739,7 @@ pub fn correct_domains_within_exhaustive_budget(s: &CCScheme) -> bool {
     ) else {
         return false;
     };
-    sk.saturating_mul(sm) <= CORRECT_MAX_EXHAUSTIVE
+    sk > 0 && sm > 0 && sk.saturating_mul(sm) <= CORRECT_MAX_EXHAUSTIVE
 }
 
 fn exhaustive_check(s: &CCScheme) -> bool {
@@ -695,13 +749,16 @@ fn exhaustive_check(s: &CCScheme) -> bool {
     ) else {
         return false;
     };
-    if sk.saturating_mul(sm) > CORRECT_MAX_EXHAUSTIVE {
+    if sk == 0 || sm == 0 || sk.saturating_mul(sm) > CORRECT_MAX_EXHAUSTIVE {
         return false;
     }
     let (Some(ks), Some(ms)) = (finite_values(&s.key_domain), finite_values(&s.msg_domain))
     else {
         return false;
     };
+    if ks.is_empty() || ms.is_empty() {
+        return false;
+    }
     ks.iter()
         .all(|k| ms.iter().all(|m| check_pair_exhaustive(s, k, m)))
 }
@@ -1877,7 +1934,13 @@ pub fn sanitize_lean_ident(raw: &str) -> String {
     }
     match s.as_str() {
         "def" | "theorem" | "lemma" | "example" | "inductive" | "structure" | "where" | "match"
-        | "with" | "fun" | "let" | "if" | "then" | "else" => format!("po_{s}"),
+        | "with" | "fun" | "let" | "if" | "then" | "else" | "import" | "namespace" | "end"
+        | "section" | "in" | "do" | "by" | "class" | "instance" | "open" | "export" | "private"
+        | "protected" | "noncomputable" | "abbrev" | "axiom" | "constant" | "variable"
+        | "universe" | "have" | "show" | "calc" | "forall" | "exists" | "true" | "false"
+        | "Type" | "Prop" | "Sort" | "return" | "for" | "while" | "mut" | "try" | "catch"
+        | "finally" | "throw" | "sorry" | "admit" | "partial" | "unsafe" | "mutual"
+        | "deriving" | "extends" => format!("po_{s}"),
         _ => s,
     }
 }

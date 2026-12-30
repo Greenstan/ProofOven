@@ -399,6 +399,43 @@ impl<'de> Deserialize<'de> for NonNegRat {
     }
 }
 
+/// Deserialize a `BTreeMap<String, V>` while rejecting any duplicate JSON object keys
+/// (`R3-BRG-07`: prevents silent last-key-wins overwrite even if called directly via `serde_json::from_str`).
+pub(crate) fn deserialize_no_dup_btreemap<'de, D, V>(
+    deserializer: D,
+) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct NoDupMapVisitor<V>(std::marker::PhantomData<V>);
+
+    impl<'de, V: Deserialize<'de>> Visitor<'de> for NoDupMapVisitor<V> {
+        type Value = BTreeMap<String, V>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object with unique keys")
+        }
+
+        fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+        where
+            M: MapAccess<'de>,
+        {
+            let mut map = BTreeMap::new();
+            while let Some((key, value)) = access.next_entry::<String, V>()? {
+                if map.insert(key.clone(), value).is_some() {
+                    return Err(de::Error::custom(format!(
+                        "duplicate JSON object key `{key}`"
+                    )));
+                }
+            }
+            Ok(map)
+        }
+    }
+
+    deserializer.deserialize_map(NoDupMapVisitor(std::marker::PhantomData))
+}
+
 /// Exact non-negative rational + symbolic linear advantage bound:
 /// `const_part + ∑_{k} terms[k] * k`, where every symbolic key denotes a non-negative
 /// cryptographic advantage or probability term.
@@ -406,7 +443,7 @@ impl<'de> Deserialize<'de> for NonNegRat {
 #[serde(deny_unknown_fields)]
 pub struct RatBound {
     pub const_part: NonNegRat,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_no_dup_btreemap")]
     pub terms: BTreeMap<String, NonNegRat>,
 }
 

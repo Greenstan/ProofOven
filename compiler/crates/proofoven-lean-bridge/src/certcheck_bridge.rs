@@ -1089,12 +1089,17 @@ fn try_emit_theorem_certcheck_v1(
             }
         }
 
-        // Spec 14 PRF-01 / PRF-16: NEVER emit a synthetic `G0 == G0` zero-hop certificate
-        // when a theorem has an empty proof or non-identical endpoints!
-        let (claim_start, claim_end) =
-            if let (Some(first), Some(last)) = (hops.first(), hops.last()) {
-                (first.from_game.clone(), last.to_game.clone())
-            } else if let Some((lhs, rhs, true)) = &claim_endpoints {
+        // Spec 14 PRF-01 / PRF-16 & Spec 17 R3-PRV-02: Bind `claim_start`/`claim_end` to
+        // `claim: LHS === RHS` (or `~=_c`/`~=_s`) whenever present so an unanchored chain
+        // like `Real ~> Real` for `claim: Real === Ideal` is rejected by `check_certificate`.
+        let (claim_start, claim_end) = match (&claim_endpoints, hops.first(), hops.last()) {
+            (Some((lhs, rhs, _)), Some(_), Some(_))
+                if !lhs.trim().is_empty() && !rhs.trim().is_empty() =>
+            {
+                (lhs.clone(), rhs.clone())
+            }
+            (_, Some(first), Some(last)) => (first.from_game.clone(), last.to_game.clone()),
+            (Some((lhs, rhs, true)), None, None) => {
                 if lhs.trim().is_empty() || thm.admit_count > 0 {
                     return Err(format!(
                         "unproved theorem cannot emit certificate: '{}'",
@@ -1102,12 +1107,14 @@ fn try_emit_theorem_certcheck_v1(
                     ));
                 }
                 (lhs.clone(), rhs.clone())
-            } else {
+            }
+            _ => {
                 return Err(format!(
                     "unproved theorem cannot emit certificate: '{}' has empty proof with non-identical endpoints",
                     thm.theorem_name
                 ));
-            };
+            }
+        };
 
         let theorem_name = if multi_case {
             format!("{}__{}", thm.theorem_name, sanitize_ident(&case_name))
@@ -1684,8 +1691,8 @@ fn lean_hop_evidence_and_extra(
             let cnf_lit = lean_cnf_formula(cnf);
             let steps_lit = lean_lrat_steps(steps);
             let ev_lean = format!(".cryptanalyticLrat {cnf_lit} {steps_lit}");
-            let extra = format!("({cnf_lit}).all (fun c => c.all (fun l => l != (0 : Int)))");
-            (ev_lean, extra)
+            // DEEP-SLV-01: unlinked V1 LratUnsat hop fails closed in both Rust and Lean.
+            (ev_lean, "false".to_string())
         }
         HopEvidence::HybridLift { count_expr, inner } => {
             let (inner_lean, inner_extra) =
@@ -1842,8 +1849,15 @@ pub fn emit_lean_from_cert_v1(cert: &ProofCertificateV1) -> String {
 
     // Pure-Init Lean 4 helper predicates matching `proofoven-certcheck` 1-to-1.
     out.push_str(
-        r#"private def isBlank (s : String) : Bool :=
-  s.data.all (fun c => c == ' ' || c == '\t' || c == '\n' || c == '\r')
+        r#"private def isUnicodeWhitespace (c : Char) : Bool :=
+  let n := c.toNat
+  c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+  n == 0x000B || n == 0x000C || n == 0x0085 || n == 0x00A0 ||
+  n == 0x1680 || (0x2000 ≤ n && n ≤ 0x200A) || n == 0x2028 ||
+  n == 0x2029 || n == 0x202F || n == 0x205F || n == 0x3000
+
+private def isBlank (s : String) : Bool :=
+  s.data.all isUnicodeWhitespace
 
 private def isLowerHexChar (c : Char) : Bool :=
   ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f')

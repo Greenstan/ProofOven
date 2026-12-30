@@ -25,7 +25,7 @@ pub struct ProofCertificateV2 {
     pub proof_pure_digest: String,
     pub claim_start: String,
     pub claim_end: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rat::deserialize_no_dup_btreemap")]
     pub games: BTreeMap<String, GameIr>,
     #[serde(default)]
     pub declared_assumptions: Vec<String>,
