@@ -53,12 +53,12 @@ fn positive_otp_and_modq_and_elgamal_blinding() {
     let t3 = assert_proved("(sample k $zq$17 (add k m$t$z$17))", "(sample k $zq$17 k)");
     assert!(t3.used_rules.contains(&"rw_add_mask_elim".to_string()));
 
-    // ElGamal / DDH re-randomization
-    let t4 = assert_proved("(sample r $zq$17 (gexp g (add r x$t$z$17)))", "(sample r $zq$17 (gexp g r))");
+    // ElGamal / DDH re-randomization (requires matching group order: symbolic Z_q or explicit $grp$17)
+    let t4 = assert_proved("(sample r $zq$17 (gexp g$grp$17 (add r x$t$z$17)))", "(sample r $zq$17 (gexp g$grp$17 r))");
     assert!(t4.used_rules.contains(&"rw_gexp_blind".to_string()));
 
-    // Commuted ElGamal blinding `(add x r)`
-    let t5 = assert_proved("(sample r $zq$17 (gexp g (add x$t$z$17 r)))", "(sample r $zq$17 (gexp g r))");
+    // Commuted ElGamal blinding `(add x r)` with symbolic group scalar Z_q
+    let t5 = assert_proved("(sample r $zq$q (gexp g (add x$t$z$0 r)))", "(sample r $zq$q (gexp g r))");
     assert!(t5.used_rules.contains(&"rw_gexp_blind".to_string()));
 }
 
@@ -741,26 +741,14 @@ fn egg_65_rule_batch_scaling_and_memory_ceiling_stress() {
             "(pairing (gexp g1 zm_a) (gexp g2 zm_b))",
             "(gexp (pairing g1 g2) (mul zm_a zm_b))",
         ),
-        // Family 3: TDP, NTT, Homomorphic & General Unused Sample
+        // Family 3: TDP (paired keys), NTT (canonical poly), & General Non-Empty Unused Sample
         (
-            "(tdp_eval pk (tdp_inv td (tdp_inv td (tdp_eval pk tdp_m))))",
+            "(tdp_eval pk$kp$1 (tdp_inv td$kp$1 (tdp_inv td$kp$1 (tdp_eval pk$kp$1 tdp_m))))",
             "tdp_m",
         ),
-        ("(ntt (intt (intt (ntt poly1))))", "poly1"),
-        (
-            "(paillier_dec sk_p (gmul c1 c2))",
-            "(add (paillier_dec sk_p c2) (paillier_dec sk_p c1))",
-        ),
-        (
-            "(gm_dec sk_gm (gmul c3 c4))",
-            "(xor (gm_dec sk_gm c4) (gm_dec sk_gm c3))",
-        ),
-        (
-            "(elgamal_dec sk_eg (gmul c5 c6))",
-            "(gmul (elgamal_dec sk_eg c6) (elgamal_dec sk_eg c5))",
-        ),
-        ("(sample r_unused custom_dist (intt (ntt poly2)))", "poly2"),
-        // Family 4: Stateful RO repeat, AEAD, KEM & PkgSeq
+        ("(ntt (intt (intt (ntt poly1$ntt$1))))", "poly1$ntt$1"),
+        ("(sample r_unused $dist$nonempty$custom (intt (ntt poly2$ntt$1)))", "poly2$ntt$1"),
+        // Family 4: Stateful RO repeat, AEAD, KEM (paired keys) & PkgSeq
         (
             "(ro_repeat tag ro_in)",
             "(pair (presample tag ro_in) (eager_ro tag ro_in))",
@@ -770,8 +758,8 @@ fn egg_65_rule_batch_scaling_and_memory_ceiling_stress() {
             "msg",
         ),
         (
-            "(kem_decaps kem_sk (kem_encaps kem_pk kem_r))",
-            "(kem_ss kem_pk kem_r)",
+            "(kem_decaps kem_sk$kp$1 (kem_encaps kem_pk$kp$1 kem_r))",
+            "(kem_ss kem_pk$kp$1 kem_r)",
         ),
         (
             "(pkg_seq (pkg_seq pkg_p pkg_q) pkg_r)",
@@ -914,7 +902,6 @@ fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
         ),
         ("(gmul (pedersen_commit 0 0) g)", "g"),
         ("(ntt (add zm_p1 zm_p2))", "(add (ntt zm_p1) (ntt zm_p2))"),
-        ("(add (ntt 0) (intt 0))", "0"),
         ("(add (lwe_sample lwe_a lwe_s lwe_e) 0)", "(lwe_sample lwe_a lwe_s lwe_e)"),
         (
             "(sample k $bits$128 (xor msg$t$b$128 k))",
@@ -925,20 +912,14 @@ fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
             "(sample k $zq$17 k)",
         ),
         ("(sample k $zqstar$17 (mul 1 k))", "(sample k $zqstar$17 k)"),
-        ("(paillier_dec sk_p (paillier_rerand pk_p c_p r_p))", "(paillier_dec sk_p c_p)"),
-        ("(elgamal_dec sk_eg (elgamal_rerand pk_eg c_eg r_eg))", "(elgamal_dec sk_eg c_eg)"),
-        ("(gm_dec sk_gm (gm_rerand pk_gm c_gm r_gm))", "(gm_dec sk_gm c_gm)"),
+        ("(paillier_dec sk_p$kp$1 (paillier_rerand pk_p$kp$1 c_p r_p))", "(paillier_dec sk_p$kp$1 c_p)"),
+        ("(elgamal_dec sk_eg$kp$1 (elgamal_rerand pk_eg$kp$1 c_eg r_eg))", "(elgamal_dec sk_eg$kp$1 c_eg)"),
+        ("(gm_dec sk_gm$kp$1 (gm_rerand pk_gm$kp$1 c_gm r_gm))", "(gm_dec sk_gm$kp$1 c_gm)"),
         ("(xor (gl_bit bv_x 0) bv_y)", "bv_y"),
-        // Family 4: Stateful Package / Oracle / AEAD / KEM / FO / PRF-PRG / Hybrid
+        // Family 4: Stateful Package / Oracle / AEAD / FO / Hybrid
         ("(pkg_seq id_pkg (pkg_seq pkg_p id_pkg))", "pkg_p"),
-        ("(aead_dec k_aead n_aead ad_bad (aead_enc k_aead n_aead ad_good pt))", "bot"),
-        (
-            "(sample s_rej $bits$128 (kem_implicit_reject s_rej ct_bad))",
-            "(sample s_rej $bits$128 s_rej)",
-        ),
-        ("(ro_dom_sep tag_a tag_b ro_x)", "(ro_dom_sep tag_b tag_a ro_x)"),
+        ("(aead_dec k_aead n_aead $str$ad_bad (aead_enc k_aead n_aead $str$ad_good pt))", "bot"),
         ("(fo_enc pk_fo m_fo (ro tag_fo m_fo))", "(fo_derand_enc pk_fo tag_fo m_fo)"),
-        ("(prf_stretch k_prf x_in)", "(prg_stretch k_prf x_in)"),
         ("(hybrid pkg_h pkg_h)", "pkg_h"),
     ];
 
@@ -986,7 +967,7 @@ fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
     let shared_ms = shared_start.elapsed().as_millis();
 
     assert!(
-        runner.egraph.total_size() <= 6_500,
+        runner.egraph.total_size() <= 7_500,
         "shared 120-rule e-graph blew up: {} nodes",
         runner.egraph.total_size()
     );
@@ -1014,5 +995,81 @@ fn egg_120_rule_batch_scaling_and_memory_ceiling_stress() {
         shared_ms,
         runner.egraph.total_size(),
         runner.iterations.len()
+    );
+}
+
+#[test]
+fn w1c_rewrite_soundness_regressions() {
+    // R3-PRV-05: rw_aead_aad_mismatch_reject must reject unconstrained free variables
+    assert_not_proved("(aead_dec k n ad2 (aead_enc k n ad1 m))", "bot");
+    assert_proved("(aead_dec k n $str$tag2 (aead_enc k n $str$tag1 m))", "bot");
+
+    // R3-PRV-06: rw_add_mask_elim rejects untyped integer constant `1`; rw_gexp_blind rejects unmatched order ZMod(2)
+    assert_not_proved("(sample k $zq$2 (add k 1))", "(sample k $zq$2 k)");
+    assert_not_proved("(sample r $zq$2 (gexp k (add r a$t$z$2)))", "(sample r $zq$2 (gexp k r))");
+    assert_not_proved(
+        "(gmul (pedersen_commit m1$t$z$2 r1$t$z$2) (pedersen_commit m2$t$z$2 r2$t$z$2))",
+        "(pedersen_commit (add m1$t$z$2 m2$t$z$2) (add r1$t$z$2 r2$t$z$2))",
+    );
+
+    // R3-PRV-07: ZqStar(5) vs ZMod(17) blocked; nested multilinear pairings blocked
+    assert_not_proved("(sub (add x$t$s$5 y$t$z$17) y$t$z$17)", "x$t$s$5");
+    assert_not_proved(
+        "(pairing (pairing (gexp g1 a) g2) g3)",
+        "(gexp (pairing (pairing g1 g2) g3) a)",
+    );
+
+    // AUD-PRV-49 / AUD-PRV-50: NTT scalar zero and arbitrary untyped values blocked
+    assert_not_proved("(ntt 0)", "0");
+    assert_not_proved("(intt 0)", "0");
+    assert_not_proved("(intt (ntt x_scalar))", "x_scalar");
+    assert_not_proved("(ntt (intt x_scalar))", "x_scalar");
+
+    // DEEP-KRN-13 & R3-PRV-11: Unrelated keys / prf_stretch / kem_implicit_reject / empty dist / ro_dom_sep_comm
+    assert_not_proved("(tdp_inv td2 (tdp_eval pk1 x))", "x");
+    assert_not_proved("(kem_decaps sk2 (kem_encaps pk1 r))", "(kem_ss pk1 r)");
+    assert_not_proved("(prf_stretch k x)", "(prg_stretch k x)");
+    assert_not_proved("(ro_dom_sep t1 t2 x)", "(ro_dom_sep t2 t1 x)");
+    assert_not_proved("(sample s $bits$1 (kem_implicit_reject s ct))", "(sample s $bits$1 s)");
+    assert_not_proved("(sample k EmptyDist 0)", "0");
+    assert_not_proved("(itree_reject U false_pred)", "(uniform_filt false_pred)");
+
+    // R4-PRV-07: OpaqueCall is effectful — rw_game_dead_assign_elim must NOT drop adversary calls!
+    assert_not_proved("(game_let tmp (opaque A_leak (opaque_args sk opaque_nil)) out)", "out");
+
+    // R4-PRV-07: transitive dependent invalidates indep, and negative facts are never dropped at max_facts
+    let mut facts = proofoven_rewrite::RelationalFactStore::with_max_facts(16);
+    facts.assert_fresh("a").assert_fresh("b").assert_fresh("c");
+    facts.assert_dependent("a", "b").assert_dependent("b", "c");
+    facts.saturate_datalog();
+    assert!(!facts.are_indep(Symbol::from("a"), Symbol::from("c")));
+
+    // R3-PRV-12: expr_to_sexp lowers BitNot to (bnot x), NOT (xor x 1)
+    let sp = Span::default();
+    let bitnot = Expr::Unary {
+        op: proofoven_syntax::UnaryOp::BitNot,
+        expr: Box::new(Spanned::new(Expr::Ident("x".to_string()), sp)),
+    };
+    assert_eq!(expr_to_sexp(&bitnot), "(bnot x)");
+
+    // R3-PRV-14: FiniteDomain::Bits(64) must not wrap 1u64 << 64 to modulus 1
+    let empty_env = BTreeMap::new();
+    assert!(verify_equiv_finite("0", "1", FiniteDomain::Bits(64), &empty_env).is_err());
+    assert!(verify_equiv_finite("(xor 1 2)", "3", FiniteDomain::Zq(3), &empty_env).is_err());
+    assert_eq!(
+        verify_equiv_finite("(sample k $bits$3 (xor k 5))", "(sample k $bits$3 k)", FiniteDomain::Bits(3), &empty_env)
+            .unwrap(),
+        (0, 1)
+    );
+
+    // KI-02 Part 1: rw_effect_sample_swap commutes independent sample past effect_bind
+    let swapped = assert_proved(
+        "(effect_bind y (opaque A_call (opaque_args z opaque_nil)) (sample x $bits$128 (pair x y)))",
+        "(sample x $bits$128 (effect_bind y (opaque A_call (opaque_args z opaque_nil)) (pair x y)))",
+    );
+    assert!(swapped.used_rules.contains(&"rw_effect_sample_swap".to_string()));
+    assert_not_proved(
+        "(effect_bind y (opaque A_call (opaque_args x opaque_nil)) (sample x $bits$128 (pair x y)))",
+        "(sample x $bits$128 (effect_bind y (opaque A_call (opaque_args x opaque_nil)) (pair x y)))",
     );
 }

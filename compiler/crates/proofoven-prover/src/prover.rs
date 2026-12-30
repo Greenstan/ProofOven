@@ -11,17 +11,17 @@ use proofoven_syntax::{
 };
 
 use crate::bound_algebra::{
-    canonical_assump_name, extract_hybrid_multiplier, format_expr_compact, parse_bound_ast,
-    parse_bound_str, BoundExpr, ExactRat, SymCoeff,
+    canonical_assump_name, format_expr_compact, parse_bound_ast, parse_bound_str,
+    try_extract_hybrid_multiplier, BoundExpr, ExactRat, SymCoeff,
 };
 use crate::estimator::{
     check_estimator_family_mismatch, curve_order_bits, estimate_theorem_with_issues,
     is_shor_broken_assumption, RefineProfile,
 };
 use crate::game_lower::{
-    check_adjacent_games_equiv_with_params, check_reduction_hop, collect_resolved_games,
-    expr_eq_ignore_span, extract_assumption_games, resolve_local_game, GameEquivResult,
-    ReductionCheckResult, ResolvedGame,
+    check_adjacent_games_equiv_with_context, check_reduction_hop, collect_impure_fns,
+    collect_resolved_games, expr_eq_ignore_span, extract_assumption_games, resolve_local_game,
+    GameEquivResult, ReductionCheckResult, ResolvedGame,
 };
 use crate::infoflow::{check_infoflow, is_secret_name};
 use crate::types::{
@@ -368,7 +368,10 @@ struct ProofContext<'a> {
     ir: &'a TypedIr,
     cfg: &'a ProverConfig,
     lemma_bounds: BTreeMap<String, BoundExpr>,
+    lemma_claims: BTreeMap<String, (String, String)>,
+    lemma_assumptions: BTreeMap<String, Vec<String>>,
     declared_lemmas: BTreeSet<String>,
+    impure_fns: BTreeSet<String>,
     known_decls: BTreeSet<String>,
     declared_callables: BTreeSet<String>,
     declared_assumptions: BTreeSet<String>,
@@ -597,7 +600,10 @@ impl<'a> ProofContext<'a> {
         collect_decls(&ir.ast.items, &mut all_decls);
 
         let mut lemma_bounds = BTreeMap::new();
+        let mut lemma_claims: BTreeMap<String, (String, String)> = BTreeMap::new();
+        let mut lemma_assumptions: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut declared_lemmas = BTreeSet::new();
+        let impure_fns = collect_impure_fns(&all_decls);
         let mut known_decls = BTreeSet::new();
         let mut declared_callables = BTreeSet::new();
         let mut declared_assumptions = BTreeSet::new();
@@ -740,14 +746,19 @@ impl<'a> ProofContext<'a> {
                     } else {
                         lemma_bounds.insert(name.clone(), BoundExpr::zero());
                     }
-                }
-                TopDecl::Theorem { name, headers, .. } => {
-                    known_decls.insert(name.clone());
-                    if let Some(b) = &headers.bound {
-                        lemma_bounds.insert(name.clone(), parse_bound_ast(&b.node));
-                    } else {
-                        lemma_bounds.insert(name.clone(), BoundExpr::zero());
+                    if let Some(claim) = &headers.claim {
+                        if let Some((lhs_g, rhs_g)) = extract_claim_game_endpoints(&claim.node) {
+                            lemma_claims.insert(name.clone(), (lhs_g, rhs_g));
+                        }
                     }
+                    let mut lem_assumps = Vec::new();
+                    for a in headers.assuming.iter().chain(headers.requires.iter()) {
+                        lem_assumps.push(canonical_assump_name(&format_expr_compact(&a.node)));
+                    }
+                    lemma_assumptions.insert(name.clone(), lem_assumps);
+                }
+                TopDecl::Theorem { name, .. } => {
+                    known_decls.insert(name.clone());
                 }
                 TopDecl::Game { name, .. } => {
                     known_decls.insert(name.clone());
@@ -883,7 +894,10 @@ impl<'a> ProofContext<'a> {
             ir,
             cfg,
             lemma_bounds,
+            lemma_claims,
+            lemma_assumptions,
             declared_lemmas,
+            impure_fns,
             known_decls,
             declared_callables,
             declared_assumptions,
@@ -1647,7 +1661,30 @@ impl<'a> ProofContext<'a> {
                         checked_simulators,
                         &mut diags,
                     );
-                    case_bound_map.insert(normalize_case_key(kind.as_str(), parties), case_sum.clone());
+                    let case_key = normalize_case_key(kind.as_str(), parties);
+                    // R3-PRV-08: Reject duplicate case branches instead of silently overwriting `case_bound_map`.
+                    if case_bound_map.contains_key(&case_key) {
+                        has_failure = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_DUPLICATE_CASE",
+                                OvenVerdict::Burnt,
+                                item.span,
+                                format!(
+                                    "duplicate case branch '{case_label}' in theorem/lemma '{name}'"
+                                ),
+                            )
+                            .with_cause(BurnCause::BoundFalsified)
+                            .with_repair("Merge duplicate case branches into a single case block."),
+                        );
+                        let merged = BoundExpr::max_all(&[
+                            case_bound_map.get(&case_key).cloned().unwrap_or_default(),
+                            case_sum.clone(),
+                        ]);
+                        case_bound_map.insert(case_key, merged);
+                    } else {
+                        case_bound_map.insert(case_key, case_sum.clone());
+                    }
                     case_bounds.push(case_sum);
                 }
                 _ => {
@@ -1694,12 +1731,160 @@ impl<'a> ProofContext<'a> {
             }
         }
 
+        // R3-PRV-08: Top-level hops execute sequentially BEFORE any `case` split,
+        // so the total advantage bound is `top_bound + max(case_bounds)`, NEVER `max(top_bound, case_bounds)`!
         let summed_bound = if saw_case {
-            case_bounds.push(top_bound);
-            BoundExpr::max_all(&case_bounds)
+            top_bound.add(&BoundExpr::max_all(&case_bounds))
         } else {
             top_bound
         };
+
+        // R3-PRV-02: Bind hop chains to `claim: LHS <op> RHS` and enforce adjacent continuity!
+        if let Some(claim) = &headers.claim {
+            if let Some((claim_lhs, claim_rhs)) = extract_claim_game_endpoints(&claim.node) {
+                let mut by_case: BTreeMap<String, Vec<&HopVerification>> = BTreeMap::new();
+                for h in &hops {
+                    by_case.entry(h.case_name.clone()).or_default().push(h);
+                }
+                let check_chain_continuity =
+                    |chain: &[&HopVerification], diags: &mut Vec<DiagnosticEnvelope>, has_failure: &mut bool| {
+                        for w in chain.windows(2) {
+                            let prev = w[0];
+                            let next = w[1];
+                            if prev.to_game == "Goal" || next.from_game == "Start" {
+                                continue;
+                            }
+                            if prev.to_game != next.from_game {
+                                *has_failure = true;
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_HOP_DISCONTINUITY",
+                                        OvenVerdict::Burnt,
+                                        claim.span,
+                                        format!(
+                                            "disconnected hop chain in '{name}' ({}): '{}' ends at '{}' but next hop starts at '{}'",
+                                            prev.case_name, prev.from_game, prev.to_game, next.from_game
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified)
+                                    .with_repair(format!(
+                                        "Ensure adjacent hops connect (`{} ~> {}`).",
+                                        prev.to_game, next.from_game
+                                    )),
+                                );
+                            }
+                        }
+                    };
+
+                if !saw_case {
+                    let main_hops: Vec<&HopVerification> =
+                        by_case.get("main").cloned().unwrap_or_default();
+                    let explicit_hops: Vec<&HopVerification> = main_hops
+                        .iter()
+                        .copied()
+                        .filter(|h| !(h.from_game == "Start" && h.to_game == "Goal"))
+                        .collect();
+                    if !explicit_hops.is_empty() {
+                        check_chain_continuity(&explicit_hops, &mut diags, &mut has_failure);
+                        let first_from = &explicit_hops[0].from_game;
+                        let last_to = &explicit_hops[explicit_hops.len() - 1].to_game;
+                        let endpoints_ok =
+                            (*first_from == claim_lhs && *last_to == claim_rhs)
+                                || (*first_from == claim_rhs && *last_to == claim_lhs);
+                        if !endpoints_ok {
+                            has_failure = true;
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_ENDPOINT_MISMATCH",
+                                    OvenVerdict::Burnt,
+                                    claim.span,
+                                    format!(
+                                        "hop chain in '{name}' connects '{first_from} ~> ... ~> {last_to}', which does not match claimed endpoints '{claim_lhs}' and '{claim_rhs}'"
+                                    ),
+                                )
+                                .with_cause(BurnCause::BoundFalsified)
+                                .with_repair(format!(
+                                    "Start the hop chain at '{claim_lhs}' and end at '{claim_rhs}'."
+                                )),
+                            );
+                        }
+                    }
+                } else {
+                    let main_hops: Vec<&HopVerification> = by_case
+                        .get("main")
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|h| !(h.from_game == "Start" && h.to_game == "Goal"))
+                        .collect();
+                    if !main_hops.is_empty() {
+                        check_chain_continuity(&main_hops, &mut diags, &mut has_failure);
+                        if main_hops[0].from_game != claim_lhs {
+                            has_failure = true;
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_ENDPOINT_MISMATCH",
+                                    OvenVerdict::Burnt,
+                                    claim.span,
+                                    format!(
+                                        "top-level hop chain in '{name}' starts at '{}', expected claim LHS '{claim_lhs}'",
+                                        main_hops[0].from_game
+                                    ),
+                                )
+                                .with_cause(BurnCause::BoundFalsified),
+                            );
+                        }
+                    }
+                    let expected_case_start = main_hops
+                        .last()
+                        .map(|h| h.to_game.as_str())
+                        .unwrap_or(claim_lhs.as_str());
+                    for (cname, chain) in &by_case {
+                        if cname == "main" {
+                            continue;
+                        }
+                        let explicit: Vec<&HopVerification> = chain
+                            .iter()
+                            .copied()
+                            .filter(|h| !(h.from_game == "Start" && h.to_game == "Goal"))
+                            .collect();
+                        if !explicit.is_empty() {
+                            check_chain_continuity(&explicit, &mut diags, &mut has_failure);
+                            let cf = &explicit[0].from_game;
+                            let ct = &explicit[explicit.len() - 1].to_game;
+                            if cf.as_str() != expected_case_start && cf.as_str() != claim_lhs.as_str() {
+                                has_failure = true;
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_HOP_DISCONTINUITY",
+                                        OvenVerdict::Burnt,
+                                        claim.span,
+                                        format!(
+                                            "case '{cname}' in '{name}' starts at '{cf}', expected '{expected_case_start}'"
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified),
+                                );
+                            }
+                            if ct.as_str() != claim_rhs.as_str() {
+                                has_failure = true;
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_ENDPOINT_MISMATCH",
+                                        OvenVerdict::Burnt,
+                                        claim.span,
+                                        format!(
+                                            "case '{cname}' in '{name}' ends at '{ct}', expected claim RHS '{claim_rhs}'"
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Spec 14 PRF-01: Reject unproved theorems/lemmas with empty proof and non-identical endpoints.
         if hops.is_empty() && !claim_is_syntactically_reflexive(headers.claim.as_ref()) {
@@ -1770,11 +1955,10 @@ impl<'a> ProofContext<'a> {
                                 || low.contains("mobile")
                         }
                     };
-                    if requires_corrupt_coverage
-                        && has_corrupt_case_branch
-                        && !covered_corrupt_parties.contains("*")
-                        && !covered_corrupt_parties.contains("all")
-                    {
+                    // R3-PRV-08: Always enforce per-party corruption coverage when threat requires it —
+                    // never bypass when `case corrupt(...)` is omitted or uses wildcard `all`/`*`!
+                    if requires_corrupt_coverage {
+                        let _ = has_corrupt_case_branch;
                         let missing: Vec<&str> = party_list
                             .iter()
                             .map(String::as_str)
@@ -3156,11 +3340,56 @@ impl<'a> ProofContext<'a> {
                     let g_from = local_games.get(from_game);
                     let g_to = local_games.get(to_game);
                     if let (Some(rf), Some(rt)) = (g_from, g_to) {
-                        match check_adjacent_games_equiv_with_params(
+                        // R3-PRV-09: Reject games with broken `with:` patches, unknown bases, or cycles.
+                        if !rf.patch_errors.is_empty() || !rt.patch_errors.is_empty() {
+                            let all_errs: Vec<String> = rf
+                                .patch_errors
+                                .iter()
+                                .chain(rt.patch_errors.iter())
+                                .cloned()
+                                .collect();
+                            status = HopStatus::Failed;
+                            *has_failure = true;
+                            detail = format!(
+                                "invalid game patch/inheritance on '{from_game} ~> {to_game}': {}",
+                                all_errs.join("; ")
+                            );
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_PROVER_INVALID_GAME_PATCH",
+                                    OvenVerdict::Burnt,
+                                    span,
+                                    detail.clone(),
+                                )
+                                .with_cause(BurnCause::BoundFalsified),
+                            );
+                            return (
+                                HopVerification {
+                                    case_name: case_name.to_string(),
+                                    from_game: from_game.to_string(),
+                                    to_game: to_game.to_string(),
+                                    strategy: kind.to_string(),
+                                    loss_expr: hop_loss.format_canonical(),
+                                    status,
+                                    proof_trace: None,
+                                    reduction_real_trace: None,
+                                    reduction_ideal_trace: None,
+                                    detail,
+                                },
+                                hop_loss,
+                            );
+                        }
+                        let mut p1 = rf.params.clone();
+                        p1.extend(self.impure_fns.iter().cloned());
+                        let mut p2 = rt.params.clone();
+                        p2.extend(self.impure_fns.iter().cloned());
+                        match check_adjacent_games_equiv_with_context(
                             &rf.body,
-                            &rf.params,
+                            &p1,
+                            &rf.param_types,
                             &rt.body,
-                            &rt.params,
+                            &p2,
+                            &rt.param_types,
                         ) {
                             GameEquivResult::CanonIdentical { lhs_expr, .. } => {
                                 if status == HopStatus::Verified {
@@ -3334,15 +3563,16 @@ impl<'a> ProofContext<'a> {
 
                 // 5. High-level `.oven` rewrite hint verification (NO blind whitelist!).
                 if handled_sexpr {
-                    // Already validated S-expr pair above; falls through to F3 check below.
+                    // Already validated S-expr pair above; S17-A-06: defer V3 simulation hops as Inconclusive.
                     if status == HopStatus::Verified && in_declared_sim_case {
-                        mechanically_verified = true;
+                        status = HopStatus::Inconclusive;
                     }
                 } else if strategy.args.is_empty() {
                     if in_declared_sim_case && status == HopStatus::Verified {
-                        // Spec 15 Slice 3: Inside a declared-simulator `realizes` case, defer
-                        // exact simulation equivalence to Stage 4 `CoreV3Sim`.
-                        mechanically_verified = true;
+                        // Spec 15 Slice 3 / S17-A-06: Inside a declared-simulator `realizes` case,
+                        // defer exact simulation equivalence to Stage 4 `CoreV3Sim` (never mark
+                        // `mechanically_verified = true` in Stage 3!).
+                        status = HopStatus::Inconclusive;
                         detail = format!(
                             "simulation equivalence '{from_game} ~> {to_game}' deferred to CoreV3Sim"
                         );
@@ -3399,11 +3629,17 @@ impl<'a> ProofContext<'a> {
                         if let (Some(rf), Some(rt)) =
                             (local_games.get(from_game), local_games.get(to_game))
                         {
-                            match check_adjacent_games_equiv_with_params(
+                            let mut p1 = rf.params.clone();
+                            p1.extend(self.impure_fns.iter().cloned());
+                            let mut p2 = rt.params.clone();
+                            p2.extend(self.impure_fns.iter().cloned());
+                            match check_adjacent_games_equiv_with_context(
                                 &rf.body,
-                                &rf.params,
+                                &p1,
+                                &rf.param_types,
                                 &rt.body,
-                                &rt.params,
+                                &p2,
+                                &rt.param_types,
                             ) {
                                 GameEquivResult::CanonIdentical { .. }
                                 | GameEquivResult::RewriteProved { .. } => {}
@@ -3528,22 +3764,73 @@ impl<'a> ProofContext<'a> {
                             continue;
                         }
 
-                        // (d) Declared zero-loss lemma in scope.
-                        if self.known_decls.contains(&h) {
-                            if let Some(lb) = self.lemma_bounds.get(&h) {
-                                if !lb.is_zero() {
-                                    status = HopStatus::Failed;
-                                    *has_failure = true;
-                                    detail = format!(
-                                        "lemma '{h}' has non-zero bound '{}' and cannot be discharged by exact `egg` hop",
-                                        lb.format_canonical()
-                                    );
-                                    diags.push(DiagnosticEnvelope::error(
-                                        "E_PROVER_REWRITE_NONZERO_LOSS",
-                                        OvenVerdict::Burnt,
-                                        arg.span,
-                                        detail.clone(),
-                                    ));
+                        // (d) Declared zero-loss `lemma` in scope (AUD-PRV-02: NEVER accept non-lemmas,
+                        // unproved lemmas, or mismatched endpoints!).
+                        if self.declared_lemmas.contains(&h) {
+                            if lemma_proved.get(&h) != Some(&true) {
+                                self.check_cited_lemma_proved(
+                                    &h,
+                                    arg.span,
+                                    lemma_proved,
+                                    lemma_verdicts,
+                                    &mut status,
+                                    admit_count,
+                                    has_underbaked,
+                                    diags,
+                                );
+                            } else {
+                                if let Some(lb) = self.lemma_bounds.get(&h) {
+                                    if !lb.is_zero() {
+                                        status = HopStatus::Failed;
+                                        *has_failure = true;
+                                        detail = format!(
+                                            "lemma '{h}' has non-zero bound '{}' and cannot be discharged by exact `egg` hop",
+                                            lb.format_canonical()
+                                        );
+                                        diags.push(DiagnosticEnvelope::error(
+                                            "E_PROVER_REWRITE_NONZERO_LOSS",
+                                            OvenVerdict::Burnt,
+                                            arg.span,
+                                            detail.clone(),
+                                        ));
+                                    }
+                                }
+                                if let Some((lem_lhs, lem_rhs)) = self.lemma_claims.get(&h) {
+                                    let ep_match = (lem_lhs == from_game && lem_rhs == to_game)
+                                        || (lem_lhs == to_game && lem_rhs == from_game);
+                                    if !ep_match
+                                        && from_game != "Start"
+                                        && to_game != "Goal"
+                                    {
+                                        status = HopStatus::Failed;
+                                        *has_failure = true;
+                                        detail = format!(
+                                            "cited lemma '{h}' proves '{lem_lhs} ~ {lem_rhs}', which does not match hop '{from_game} ~> {to_game}'"
+                                        );
+                                        diags.push(DiagnosticEnvelope::error(
+                                            "E_PROVER_LEMMA_ENDPOINT_MISMATCH",
+                                            OvenVerdict::Burnt,
+                                            arg.span,
+                                            detail.clone(),
+                                        ));
+                                    }
+                                }
+                                if let Some(lem_assumps) = self.lemma_assumptions.get(&h) {
+                                    for a in lem_assumps {
+                                        if !a.is_empty() && !assump_in_cone(a, assumption_cone) {
+                                            status = HopStatus::Failed;
+                                            *has_failure = true;
+                                            detail = format!(
+                                                "cited lemma '{h}' requires undeclared assumption '{a}'"
+                                            );
+                                            diags.push(DiagnosticEnvelope::error(
+                                                "E_PROVER_UNSAT_OBLIGATION",
+                                                OvenVerdict::Burnt,
+                                                arg.span,
+                                                detail.clone(),
+                                            ));
+                                        }
+                                    }
                                 }
                             }
                             continue;
@@ -3570,7 +3857,7 @@ impl<'a> ProofContext<'a> {
                         );
                     } else if status == HopStatus::Verified {
                         if in_declared_sim_case {
-                            mechanically_verified = true;
+                            status = HopStatus::Inconclusive;
                         }
                         detail = format!("verified rewrite obligation(s): {}", checked_hints.join(", "));
                     }
@@ -3780,13 +4067,14 @@ impl<'a> ProofContext<'a> {
                             let red_assump = canonical_assump_name(&format_expr_compact(
                                 &red_assump_expr.node,
                             ));
-                            if !target_assump.is_empty()
-                                && !assump_matches(&red_assump, &target_assump)
+                            if (!target_assump.is_empty()
+                                && !assump_matches(&red_assump, &target_assump))
+                                || !assump_in_cone(&red_assump, assumption_cone)
                             {
                                 status = HopStatus::Failed;
                                 *has_failure = true;
                                 detail = format!(
-                                    "reduction '{rname}' is declared for '{red_assump}', not '{target_assump}'"
+                                    "reduction '{rname}' is declared for '{red_assump}', which does not match target '{target_assump}' / theorem assumptions"
                                 );
                                 diags.push(
                                     DiagnosticEnvelope::error(
@@ -3797,7 +4085,7 @@ impl<'a> ProofContext<'a> {
                                     )
                                     .with_cause(BurnCause::BoundFalsified)
                                     .with_repair(format!(
-                                        "Match the reduction header `reduction {rname}(...) for {target_assump}:` with the hop assumption."
+                                        "Match the reduction header `reduction {rname}(...) for {target_assump}:` with the declared assumption."
                                     )),
                                 );
                             }
@@ -4067,9 +4355,24 @@ impl<'a> ProofContext<'a> {
                         hop_loss = exp_b;
                     } else if let Some(step_b) = self.lemma_bounds.get(&using_ref) {
                         let range_expr = strategy.args.first().map(|a| &a.node);
-                        let mult = range_expr
-                            .map(extract_hybrid_multiplier)
-                            .unwrap_or_else(|| SymCoeff::constant(1.0));
+                        let mult = match range_expr {
+                            Some(re) => match try_extract_hybrid_multiplier(re) {
+                                Ok(m) => m,
+                                Err(err) => {
+                                    status = HopStatus::Failed;
+                                    *has_failure = true;
+                                    detail = err.clone();
+                                    diags.push(DiagnosticEnvelope::error(
+                                        "E_PROVER_INVALID_HYBRID_RANGE",
+                                        OvenVerdict::Burnt,
+                                        span,
+                                        err,
+                                    ));
+                                    SymCoeff::constant_int(0)
+                                }
+                            },
+                            None => SymCoeff::constant(1.0),
+                        };
                         hop_loss = step_b.mul_by_coeff(&mult);
                     } else {
                         let mut sum_adv = BoundExpr::zero();
@@ -4094,17 +4397,33 @@ impl<'a> ProofContext<'a> {
                                 is_hybrid_kem_dem: true,
                                 claimed_bound: claimed_bound_str.to_string(),
                             });
-                            mechanically_verified = true;
+                            // S17-A-06: Defer Stage 4 CoreV3Hybrid verification as Inconclusive, never Verified!
+                            status = HopStatus::Inconclusive;
                             detail = format!(
-                                "functor hybrid KEM-DEM proof for '{sname} is IND_CPA' (ready for CoreV3Hybrid)"
+                                "functor hybrid KEM-DEM proof for '{sname} is IND_CPA' (deferred to CoreV3Hybrid)"
                             );
                         }
                     }
                 } else {
                     let range_expr = strategy.args.first().map(|a| &a.node);
-                    let mult = range_expr
-                        .map(extract_hybrid_multiplier)
-                        .unwrap_or_else(|| SymCoeff::var("delta"));
+                    let mult = match range_expr {
+                        Some(re) => match try_extract_hybrid_multiplier(re) {
+                            Ok(m) => m,
+                            Err(err) => {
+                                status = HopStatus::Failed;
+                                *has_failure = true;
+                                detail = err.clone();
+                                diags.push(DiagnosticEnvelope::error(
+                                    "E_PROVER_INVALID_HYBRID_RANGE",
+                                    OvenVerdict::Burnt,
+                                    span,
+                                    err,
+                                ));
+                                SymCoeff::constant_int(0)
+                            }
+                        },
+                        None => SymCoeff::var("delta"),
+                    };
                     let using_ref = strategy
                         .args
                         .get(1)
@@ -4112,7 +4431,7 @@ impl<'a> ProofContext<'a> {
                         .unwrap_or_default();
 
                     let ref_known = using_ref.is_empty()
-                        || self.known_decls.contains(&using_ref)
+                        || self.declared_lemmas.contains(&using_ref)
                         || assump_in_cone(&using_ref, assumption_cone);
 
                     if !ref_known {
@@ -4128,7 +4447,11 @@ impl<'a> ProofContext<'a> {
                             ),
                         ));
                     } else {
-                        let lemma_step_bound = self.lemma_bounds.get(&using_ref).cloned();
+                        let lemma_step_bound = if self.declared_lemmas.contains(&using_ref) {
+                            self.lemma_bounds.get(&using_ref).cloned()
+                        } else {
+                            None
+                        };
                         match (explicit_loss.clone(), lemma_step_bound) {
                             (None, Some(step_b)) => {
                                 hop_loss = step_b.mul_by_coeff(&mult);
@@ -4168,6 +4491,42 @@ impl<'a> ProofContext<'a> {
                                     hop_loss = BoundExpr::zero();
                                 } else if !using_ref.is_empty() {
                                     hop_loss = BoundExpr::adv(&using_ref, mult.clone());
+                                }
+                            }
+                        }
+                        // R5-PRV-04: Always enforce that every assumption in `hop_loss` AND in the
+                        // cited lemma's own `assuming` header is declared by the citing theorem,
+                        // EVEN when `| loss:` is omitted!
+                        for k in hop_loss.adv_terms.keys() {
+                            if !assump_in_cone(&k.name, assumption_cone) {
+                                status = HopStatus::Failed;
+                                *has_failure = true;
+                                detail = format!(
+                                    "hybrid loss references undeclared assumption 'Adv({})'",
+                                    k.name
+                                );
+                                diags.push(DiagnosticEnvelope::error(
+                                    "E_PROVER_UNSAT_OBLIGATION",
+                                    OvenVerdict::Burnt,
+                                    span,
+                                    detail.clone(),
+                                ));
+                            }
+                        }
+                        if let Some(lem_assumps) = self.lemma_assumptions.get(&using_ref) {
+                            for a in lem_assumps {
+                                if !a.is_empty() && !assump_in_cone(a, assumption_cone) {
+                                    status = HopStatus::Failed;
+                                    *has_failure = true;
+                                    detail = format!(
+                                        "cited hybrid lemma '{using_ref}' requires undeclared assumption '{a}'"
+                                    );
+                                    diags.push(DiagnosticEnvelope::error(
+                                        "E_PROVER_UNSAT_OBLIGATION",
+                                        OvenVerdict::Burnt,
+                                        span,
+                                        detail.clone(),
+                                    ));
                                 }
                             }
                         }
@@ -4389,9 +4748,48 @@ impl<'a> ProofContext<'a> {
                 }
                 }
 
+                // R5-PRV-04: Always enforce that every assumption in `hop_loss` and in the cited
+                // lemma's `assuming` header is declared by the citing theorem even when `| loss:` is omitted!
+                for k in hop_loss.adv_terms.keys() {
+                    if !assump_in_cone(&k.name, assumption_cone) {
+                        status = HopStatus::Failed;
+                        *has_failure = true;
+                        detail = format!(
+                            "bad_event loss references undeclared assumption 'Adv({})'",
+                            k.name
+                        );
+                        diags.push(DiagnosticEnvelope::error(
+                            "E_PROVER_UNSAT_OBLIGATION",
+                            OvenVerdict::Burnt,
+                            span,
+                            detail.clone(),
+                        ));
+                    }
+                }
+                if let Some(lem) = &using_lemma {
+                    if let Some(lem_assumps) = self.lemma_assumptions.get(lem) {
+                        for a in lem_assumps {
+                            if !a.is_empty() && !assump_in_cone(a, assumption_cone) {
+                                status = HopStatus::Failed;
+                                *has_failure = true;
+                                detail = format!(
+                                    "cited bad_event lemma '{lem}' requires undeclared assumption '{a}'"
+                                );
+                                diags.push(DiagnosticEnvelope::error(
+                                    "E_PROVER_UNSAT_OBLIGATION",
+                                    OvenVerdict::Burnt,
+                                    span,
+                                    detail.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
+
                 if status == HopStatus::Verified {
                     if is_euf_cma_with_reduce {
-                        mechanically_verified = true;
+                        // S17-A-06: Defer Stage 4 CoreV3Mac verification as Inconclusive, never Verified!
+                        status = HopStatus::Inconclusive;
                         *saw_bad_event_hop = true;
                     }
                     detail = format!(
@@ -4504,7 +4902,8 @@ impl<'a> ProofContext<'a> {
                 }
                 if status == HopStatus::Verified {
                     if in_declared_sim_case && kind == "stat_tvd" {
-                        mechanically_verified = true;
+                        // S17-A-06: Defer Stage 4 CoreV3Sim verification as Inconclusive, never Verified!
+                        status = HopStatus::Inconclusive;
                         detail = format!(
                             "statistical TVD simulation hop '{from_game} ~> {to_game}' deferred to CoreV3Sim"
                         );
@@ -6823,8 +7222,8 @@ fn algebraic_obligation_for_hint(hint: &str) -> Option<(&'static str, &'static s
         "group_exp_comm" => Some(("(gmul (gexp g a) (gexp g b))", "(gexp g (add b a))")),
         "elgamal_hom_correct" => Some(("(gmul (gexp g a) (gexp g b))", "(gexp g (add a b))")),
         "bijective_reparam" => Some((
-            "(sample r $zq$17 (gexp g (add r x$t$z$17)))",
-            "(sample r $zq$17 (gexp g r))",
+            "(sample r $zq$17 (gexp g$grp$17 (add r x$t$z$17)))",
+            "(sample r $zq$17 (gexp g$grp$17 r))",
         )),
         "otp_perfect" => Some((
             "(sample k $bits$128 (xor k m$t$b$128))",
@@ -7390,9 +7789,40 @@ fn assump_matches(a: &str, b: &str) -> bool {
     if !a_base.eq_ignore_ascii_case(b_base) {
         return false;
     }
+    // AUD-PRV-2: When both sides carry parameters, they MUST match (`DDH(H)` != `DDH(G)`).
+    // One-side parameterless compatibility (`DDH` vs `DDH(G)`) is preserved for `PRF-06`,
+    // while `by reduce` ALSO verifies `assump_in_cone(&red_assump, assumption_cone)` directly
+    // so bare `by reduce DDH` can NEVER bridge `for DDH(H)` to `assuming DDH(G)`!
     match (a_params, b_params) {
-        (Some(ap), Some(bp)) if !ap.is_empty() && !bp.is_empty() => ap == bp,
+        (Some(ap), Some(bp)) => ap == bp,
         _ => true,
+    }
+}
+
+fn extract_claim_game_endpoints(expr: &Expr) -> Option<(String, String)> {
+    match expr {
+        Expr::Binary {
+            op: BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf,
+            lhs,
+            rhs,
+        } => {
+            let normalize_ep = |raw: String| -> String {
+                let t = raw.trim();
+                if t.starts_with("Real(") || t.starts_with("Ideal(") {
+                    t.to_string()
+                } else {
+                    t.split('(').next().unwrap_or("").trim().to_string()
+                }
+            };
+            let l = normalize_ep(format_expr_compact(&lhs.node));
+            let r = normalize_ep(format_expr_compact(&rhs.node));
+            if l.is_empty() || r.is_empty() {
+                None
+            } else {
+                Some((l, r))
+            }
+        }
+        _ => None,
     }
 }
 
@@ -7658,14 +8088,31 @@ fn collect_non_exact_perfect_tactics(
                 ProofItem::HopChain { hops, .. } => {
                     for step in hops {
                         let k = step.strategy.kind.as_str();
-                        if !matches!(k, "egg" | "rewrite" | "canonicalize" | "reduce") {
+                        // R2-UX-04: Zero-loss `stat_tvd` / `renyi` on `===` is an unverified
+                        // gap (ParBaked/Underbaked), NEVER a Burnt `E_PROVER_PERF_NONZERO_BOUND`!
+                        let zero_loss_stat = matches!(k, "stat_tvd" | "renyi")
+                            && step
+                                .loss
+                                .as_ref()
+                                .or(step.strategy.loss.as_deref())
+                                .is_some_and(|l| parse_bound_ast(&l.node).is_zero());
+                        if !matches!(k, "egg" | "rewrite" | "canonicalize" | "reduce")
+                            && !zero_loss_stat
+                        {
                             out.push((k.to_string(), step.target.span));
                         }
                     }
                 }
                 ProofItem::ByStrategy(strat) => {
                     let k = strat.kind.as_str();
-                    if !matches!(k, "egg" | "rewrite" | "canonicalize" | "reduce") {
+                    let zero_loss_stat = matches!(k, "stat_tvd" | "renyi")
+                        && strat
+                            .loss
+                            .as_deref()
+                            .is_some_and(|l| parse_bound_ast(&l.node).is_zero());
+                    if !matches!(k, "egg" | "rewrite" | "canonicalize" | "reduce")
+                        && !zero_loss_stat
+                    {
                         out.push((k.to_string(), item.span));
                     }
                 }

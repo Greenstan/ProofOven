@@ -104,6 +104,7 @@ define_language! {
         "uniform_filt"        = UniformFilt(Id),
         "game_let"            = GameLet([Id; 3]),
         "game_rename"         = GameRename([Id; 3]),
+        "effect_bind"         = EffectBind([Id; 3]),
 
         // Phase 6.4a: H-Coeff / Indiff / AGM / GGM
         "hcoeff_adv"          = HcoeffAdv([Id; 3]),
@@ -146,7 +147,9 @@ pub enum Sort {
     Unknown,
     BitVec,
     ZMod,
+    GroupId,
     Group,
+    GroupGT,
     Dist,
     Pkg,
     Conflict,
@@ -157,15 +160,25 @@ impl Sort {
     pub fn join(self, other: Self) -> Self {
         match (self, other) {
             (Sort::Unknown, s) | (s, Sort::Unknown) => s,
+            (Sort::GroupId, Sort::Group) | (Sort::Group, Sort::GroupId) => Sort::Group,
+            (Sort::GroupId, Sort::GroupGT) | (Sort::GroupGT, Sort::GroupId) => Sort::GroupGT,
             (s1, s2) if s1 == s2 => s1,
             _ => Sort::Conflict,
         }
     }
 
-    /// True iff `self` is compatible with `expected` (i.e. `Unknown` or equal to `expected`).
+    /// True iff `self` is compatible with `expected` (i.e. `Unknown` or equal to `expected`,
+    /// plus `GroupId` compatible with `Group` and `GroupGT`).
     /// Always `false` for `Sort::Conflict` or any distinct known sort.
     pub fn is_compatible(self, expected: Sort) -> bool {
-        self == Sort::Unknown || self == expected
+        self == Sort::Unknown
+            || self == expected
+            || (self == Sort::GroupId && matches!(expected, Sort::Group | Sort::GroupGT))
+    }
+
+    /// True iff `self` is a group sort (`GroupId`, `Group`, or `GroupGT`) or `Unknown`.
+    pub fn is_any_group(self) -> bool {
+        matches!(self, Sort::Unknown | Sort::GroupId | Sort::Group | Sort::GroupGT)
     }
 }
 
@@ -213,17 +226,58 @@ pub fn parse_dist_token(sym: &str) -> Option<DomainType> {
         if rest == "q" || rest == "sym" {
             return Some(DomainType::ZMod(0));
         }
+        if let Some(sym_name) = rest.strip_prefix("sym$") {
+            if sym_name.is_empty() {
+                return None;
+            }
+            let h = blake3::hash(sym_name.as_bytes());
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&h.as_bytes()[..8]);
+            let tag = u64::from_le_bytes(bytes) | (1u64 << 63);
+            return Some(DomainType::ZMod(tag));
+        }
         let q = rest.parse::<u64>().ok()?;
         (q > 0).then_some(DomainType::ZMod(q))
     } else if let Some(rest) = sym.strip_prefix("$zqstar$") {
         if rest == "q" || rest == "sym" {
             return Some(DomainType::ZqStar(0));
         }
+        if let Some(sym_name) = rest.strip_prefix("sym$") {
+            if sym_name.is_empty() {
+                return None;
+            }
+            let h = blake3::hash(sym_name.as_bytes());
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&h.as_bytes()[..8]);
+            let tag = u64::from_le_bytes(bytes) | (1u64 << 63);
+            return Some(DomainType::ZqStar(tag));
+        }
         let q = rest.parse::<u64>().ok()?;
         (q > 0).then_some(DomainType::ZqStar(q))
     } else {
         None
     }
+}
+
+/// Extract an explicit group-order tag `$grp$<q>` attached to a group element symbol, if any.
+pub fn parse_group_order_tag(sym: &str) -> Option<u64> {
+    let idx = sym.rfind("$grp$")?;
+    let rest = &sym[idx + 5..];
+    rest.parse::<u64>().ok()
+}
+
+/// Return true if `sym` represents an explicit canonical constant literal tag (e.g., `$str$...`,
+/// `$bvlit$...`, `$bytes$...`) rather than an unconstrained free variable.
+pub fn is_const_tag_symbol(sym: &str) -> bool {
+    sym.starts_with("$str$")
+        || sym.starts_with("$bvlit$")
+        || sym.starts_with("$bytes$")
+        || sym.starts_with("lit_str_")
+}
+
+/// Return true if `q` denotes a symbolic group scalar modulus (`0` or hash-tagged symbolic `Z_q`).
+pub fn is_symbolic_zmod(q: u64) -> bool {
+    q == 0 || (q & (1u64 << 63)) != 0
 }
 
 /// Parse a typed bit literal atom emitted by lowering (`$bvlit$128$deadbeef`).
@@ -501,10 +555,42 @@ impl CryptoAnalysis {
             }
 
             // Group & Pairing operators
-            CryptoLang::Gen | CryptoLang::GId => Sort::Group,
-            CryptoLang::GInv(a) => Sort::Group.join(child_sort(a)),
-            CryptoLang::GMul([a, b]) | CryptoLang::Pairing([a, b]) => {
-                Sort::Group.join(child_sort(a)).join(child_sort(b))
+            CryptoLang::Gen => Sort::Group,
+            CryptoLang::GId => Sort::GroupId,
+            CryptoLang::GInv(a) => {
+                let sa = child_sort(a);
+                if sa == Sort::GroupGT {
+                    Sort::GroupGT
+                } else if sa == Sort::GroupId {
+                    Sort::GroupId
+                } else {
+                    Sort::Group.join(sa)
+                }
+            }
+            CryptoLang::GMul([a, b]) => {
+                let sa = child_sort(a);
+                let sb = child_sort(b);
+                if sa == Sort::GroupId && sb == Sort::GroupId {
+                    Sort::GroupId
+                } else if sa == Sort::GroupGT || sb == Sort::GroupGT {
+                    if sa.is_compatible(Sort::GroupGT) && sb.is_compatible(Sort::GroupGT) {
+                        Sort::GroupGT
+                    } else {
+                        Sort::Conflict
+                    }
+                } else {
+                    Sort::Group.join(sa).join(sb)
+                }
+            }
+            CryptoLang::Pairing([a, b]) => {
+                let sa = child_sort(a);
+                let sb = child_sort(b);
+                // Bilinear pairing e: G1 x G2 -> GT strictly rejects GT inputs (no multilinear nesting).
+                if sa.is_compatible(Sort::Group) && sb.is_compatible(Sort::Group) {
+                    Sort::GroupGT
+                } else {
+                    Sort::Conflict
+                }
             }
             CryptoLang::ElGamalDec([_, c])
             | CryptoLang::PaillierRerand([_, c, _])
@@ -520,9 +606,13 @@ impl CryptoAnalysis {
                 }
             }
             CryptoLang::GExp([base, exp]) => {
-                let base_s = Sort::Group.join(child_sort(base));
+                let bs = child_sort(base);
                 let exp_s = Sort::ZMod.join(child_sort(exp));
-                if base_s == Sort::Group && exp_s == Sort::ZMod {
+                if exp_s != Sort::ZMod {
+                    Sort::Conflict
+                } else if bs == Sort::GroupGT {
+                    Sort::GroupGT
+                } else if bs.is_compatible(Sort::Group) {
                     Sort::Group
                 } else {
                     Sort::Conflict
@@ -604,6 +694,7 @@ impl CryptoAnalysis {
             | CryptoLang::UniformFilt(_)
             | CryptoLang::GameLet(_)
             | CryptoLang::GameRename(_)
+            | CryptoLang::EffectBind(_)
             | CryptoLang::EmEnc(_)
             | CryptoLang::PermEval(_)
             | CryptoLang::CbcBlock(_)
@@ -647,6 +738,22 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
             // BitVec and ZMod e-classes in a shared multi-stratum e-graph.
             if cd.constant.is_some() && !cd.const_conflict && cd.sort == Sort::Conflict {
                 Sort::Unknown
+            } else if matches!(
+                enode,
+                CryptoLang::Pairing(_)
+                    | CryptoLang::GMul(_)
+                    | CryptoLang::GInv(_)
+                    | CryptoLang::GExp(_)
+            ) && matches!(cd.sort, Sort::GroupGT | Sort::Conflict)
+                && egraph[*id].nodes.iter().any(|n| matches!(n, CryptoLang::GId))
+            {
+                if matches!(enode, CryptoLang::Pairing(_)) {
+                    Sort::GroupId
+                } else if cd.sort == Sort::Conflict {
+                    Sort::GroupId
+                } else {
+                    cd.sort
+                }
             } else {
                 cd.sort
             }
@@ -667,9 +774,13 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
             let mut out: Option<DomainType> = None;
             for id in ids {
                 let dom = d(id).domain?;
-                match (out, dom) {
-                    (None, DomainType::ZMod(q)) => out = Some(DomainType::ZMod(q)),
-                    (Some(DomainType::ZMod(q1)), DomainType::ZMod(q2)) if q1 == q2 => {}
+                let q = match dom {
+                    DomainType::ZMod(q) | DomainType::ZqStar(q) => q,
+                    _ => return None,
+                };
+                match out {
+                    None => out = Some(DomainType::ZMod(q)),
+                    Some(DomainType::ZMod(q1)) if q1 == q => {}
                     _ => return None,
                 }
             }
@@ -749,7 +860,8 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
             }
             CryptoLang::Sample([var, dist, body])
             | CryptoLang::FrameBind([var, dist, body])
-            | CryptoLang::GameLet([var, dist, body]) => {
+            | CryptoLang::GameLet([var, dist, body])
+            | CryptoLang::EffectBind([var, dist, body]) => {
                 let dist_d = d(dist);
                 let body_d = d(body);
                 let mut free_vars = body_d.free_vars.clone();
@@ -989,7 +1101,8 @@ fn collect_free_vars(
         }
         CryptoLang::Sample([var, dist, body])
         | CryptoLang::FrameBind([var, dist, body])
-        | CryptoLang::GameLet([var, dist, body]) => {
+        | CryptoLang::GameLet([var, dist, body])
+        | CryptoLang::EffectBind([var, dist, body]) => {
             // `dist` is evaluated in the outer scope.
             collect_free_vars(expr, *dist, bound, out);
             if let CryptoLang::Symbol(binder) = expr[*var] {
@@ -1036,7 +1149,8 @@ fn collect_var_counts(
         }
         CryptoLang::Sample([var, dist, body])
         | CryptoLang::FrameBind([var, dist, body])
-        | CryptoLang::GameLet([var, dist, body]) => {
+        | CryptoLang::GameLet([var, dist, body])
+        | CryptoLang::EffectBind([var, dist, body]) => {
             collect_var_counts(expr, *dist, bound, out);
             if let CryptoLang::Symbol(binder) = expr[*var] {
                 *bound.entry(binder).or_insert(0) += 1;
@@ -1117,11 +1231,13 @@ fn alpha_norm_rec(
         }
         CryptoLang::Sample([var, dist, body])
         | CryptoLang::FrameBind([var, dist, body])
-        | CryptoLang::GameLet([var, dist, body]) => {
+        | CryptoLang::GameLet([var, dist, body])
+        | CryptoLang::EffectBind([var, dist, body]) => {
             let rebuild = |v_id: Id, d_id: Id, b_id: Id| match &expr[id] {
                 CryptoLang::Sample(_) => CryptoLang::Sample([v_id, d_id, b_id]),
                 CryptoLang::FrameBind(_) => CryptoLang::FrameBind([v_id, d_id, b_id]),
                 CryptoLang::GameLet(_) => CryptoLang::GameLet([v_id, d_id, b_id]),
+                CryptoLang::EffectBind(_) => CryptoLang::EffectBind([v_id, d_id, b_id]),
                 _ => unreachable!(),
             };
             // Normalize `dist` under the outer environment (before binding `var`).
@@ -1181,7 +1297,8 @@ fn collect_bound_names(expr: &RecExpr<CryptoLang>, id: Id, out: &mut Vec<Symbol>
     match &expr[id] {
         CryptoLang::Sample([var, dist, body])
         | CryptoLang::FrameBind([var, dist, body])
-        | CryptoLang::GameLet([var, dist, body]) => {
+        | CryptoLang::GameLet([var, dist, body])
+        | CryptoLang::EffectBind([var, dist, body]) => {
             collect_bound_names(expr, *dist, out);
             if let CryptoLang::Symbol(sym) = expr[*var] {
                 if !out.contains(&sym) {
@@ -1227,11 +1344,13 @@ fn rename_bound_rec(
         }
         CryptoLang::Sample([var, dist, body])
         | CryptoLang::FrameBind([var, dist, body])
-        | CryptoLang::GameLet([var, dist, body]) => {
+        | CryptoLang::GameLet([var, dist, body])
+        | CryptoLang::EffectBind([var, dist, body]) => {
             let rebuild = |v_id: Id, d_id: Id, b_id: Id| match &expr[id] {
                 CryptoLang::Sample(_) => CryptoLang::Sample([v_id, d_id, b_id]),
                 CryptoLang::FrameBind(_) => CryptoLang::FrameBind([v_id, d_id, b_id]),
                 CryptoLang::GameLet(_) => CryptoLang::GameLet([v_id, d_id, b_id]),
+                CryptoLang::EffectBind(_) => CryptoLang::EffectBind([v_id, d_id, b_id]),
                 _ => unreachable!(),
             };
             let dist_id = rename_bound_rec(expr, *dist, target_names, next_idx, env, out);

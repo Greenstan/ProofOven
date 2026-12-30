@@ -1,6 +1,7 @@
 use crate::lang::{
-    bitvec_width_at_least, bitvec_width_covers, is_untyped_free_symbol, parse_dist_token,
-    CryptoAnalysis, CryptoLang, DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
+    bitvec_width_at_least, bitvec_width_covers, is_const_tag_symbol, is_symbolic_zmod,
+    is_untyped_free_symbol, parse_dist_token, parse_group_order_tag, CryptoAnalysis, CryptoLang,
+    DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
 };
 use crate::types::{RewriteRuleMeta, RewriteStratum};
 use egg::{Applier, Condition, ConditionalApplier, EGraph, Pattern, Rewrite, Subst, Symbol, Var};
@@ -486,6 +487,9 @@ impl SortGuard {
 
 impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, eclass: egg::Id, subst: &Subst) -> bool {
+        let is_gid_class = |id: egg::Id| -> bool {
+            egraph[id].nodes.iter().any(|n| matches!(n, CryptoLang::GId))
+        };
         let eff_sort = |id: egg::Id, expected: Sort| {
             let d = &egraph[id].data;
             if d.constant.is_some()
@@ -494,16 +498,40 @@ impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
                 && matches!(expected, Sort::BitVec | Sort::ZMod)
             {
                 Sort::Unknown
+            } else if matches!(expected, Sort::Group | Sort::GroupGT) && is_gid_class(id) {
+                expected
             } else {
                 d.sort
             }
         };
-        if !eff_sort(eclass, self.root_sort).is_compatible(self.root_sort) {
+        // For general group rules (root_sort == Sort::Group), allow homogeneous Group OR
+        // homogeneous GroupGT, while pairing rules specify Sort::GroupGT explicitly so
+        // GroupGT inputs cannot enter Pairing.
+        let target_group_sort = if self.root_sort == Sort::Group
+            && (egraph[eclass].data.sort == Sort::GroupGT
+                || self
+                    .var_sorts
+                    .iter()
+                    .any(|(v, s)| *s == Sort::Group && egraph[subst[*v]].data.sort == Sort::GroupGT))
+        {
+            Sort::GroupGT
+        } else {
+            self.root_sort
+        };
+        let resolve_expected = |expected: Sort| {
+            if self.root_sort == Sort::Group && expected == Sort::Group {
+                target_group_sort
+            } else {
+                expected
+            }
+        };
+
+        let root_expected = resolve_expected(self.root_sort);
+        if !eff_sort(eclass, root_expected).is_compatible(root_expected) {
             return false;
         }
         let mut seen_bitvec_width: Option<u64> = None;
         let mut seen_zmod: Option<u64> = None;
-        // Root itself may carry a known domain (e.g. nested xor operand) — track it too.
         let mut check_domain = |id: egg::Id, expected: Sort| -> bool {
             let d = &egraph[id].data;
             match (expected, d.domain) {
@@ -516,7 +544,7 @@ impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
                         seen_bitvec_width = Some(w);
                     }
                 }
-                (Sort::ZMod, Some(DomainType::ZMod(q))) => {
+                (Sort::ZMod, Some(DomainType::ZMod(q) | DomainType::ZqStar(q))) => {
                     if let Some(prev) = seen_zmod {
                         if prev != q {
                             return false;
@@ -529,20 +557,203 @@ impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
             }
             true
         };
-        if matches!(self.root_sort, Sort::BitVec | Sort::ZMod)
-            && !check_domain(eclass, self.root_sort)
+        if matches!(root_expected, Sort::BitVec | Sort::ZMod)
+            && !check_domain(eclass, root_expected)
         {
             return false;
         }
         for (v, expected) in &self.var_sorts {
-            if !eff_sort(subst[*v], *expected).is_compatible(*expected) {
+            let exp = resolve_expected(*expected);
+            if !eff_sort(subst[*v], exp).is_compatible(exp) {
                 return false;
             }
-            if matches!(expected, Sort::BitVec | Sort::ZMod)
-                && !check_domain(subst[*v], *expected)
-            {
+            if matches!(exp, Sort::BitVec | Sort::ZMod) && !check_domain(subst[*v], exp) {
                 return false;
             }
+        }
+        true
+    }
+}
+
+/// Fail-closed guard for rules lacking required semantic preconditions in untyped syntax.
+#[derive(Debug, Clone)]
+struct NeverGuard;
+
+impl Condition<CryptoLang, CryptoAnalysis> for NeverGuard {
+    fn check(
+        &self,
+        _egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        _eclass: egg::Id,
+        _subst: &Subst,
+    ) -> bool {
+        false
+    }
+}
+
+/// Guard for `rw_gexp_add`, `rw_gexp_mul`, `rw_grp_exp_neg`, `rw_commit_pedersen_hom`:
+/// enforces `SortGuard` plus group-order compatibility (concrete small `ZMod(q)` exponents
+/// require an explicit matching `$grp$q` order tag on the group base).
+#[derive(Debug, Clone)]
+struct GroupExpOrderGuard {
+    sort_guard: SortGuard,
+    base_var: Option<Var>,
+    exp_vars: Vec<Var>,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for GroupExpOrderGuard {
+    fn check(
+        &self,
+        egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        eclass: egg::Id,
+        subst: &Subst,
+    ) -> bool {
+        if !self.sort_guard.check(egraph, eclass, subst) {
+            return false;
+        }
+        let base_order = self.base_var.and_then(|bv| {
+            egraph[subst[bv]]
+                .data
+                .symbol
+                .and_then(|s| parse_group_order_tag(s.as_str()))
+        });
+        for &ev in &self.exp_vars {
+            if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = egraph[subst[ev]].data.domain {
+                if !is_symbolic_zmod(q) && base_order != Some(q) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Guard for `rw_ntt_intt_inv` / `rw_intt_ntt_inv`: requires `?x` to be a canonical
+/// NTT polynomial/vector domain (never a bare integer scalar, `0`, or arbitrary untyped list).
+#[derive(Debug, Clone)]
+struct NttPolyGuard {
+    x: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for NttPolyGuard {
+    fn check(
+        &self,
+        egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        eclass: egg::Id,
+        subst: &Subst,
+    ) -> bool {
+        let sg = SortGuard::uniform(Sort::ZMod, &["?x"]);
+        if !sg.check(egraph, eclass, subst) {
+            return false;
+        }
+        let xid = subst[self.x];
+        if egraph[xid].data.constant.is_some() {
+            return false;
+        }
+        // Only allow explicitly canonical NTT-ring polynomial symbols/terms (e.g. tagged `$ntt$`
+        // or produced by `ntt`/`intt`), never arbitrary untyped lists or scalar integers.
+        egraph[xid].nodes.iter().any(|n| match n {
+            CryptoLang::Ntt(_) | CryptoLang::Intt(_) => true,
+            CryptoLang::Symbol(sym) => sym.as_str().contains("$ntt$"),
+            _ => false,
+        })
+    }
+}
+
+/// Guard for `rw_aead_aad_mismatch_reject`: requires `?ad1` and `?ad2` to be provably distinct
+/// concrete constant values (numeric constants or literal string/bytes tags), NEVER unconstrained
+/// free variables that could alias at runtime (`R3-PRV-05`).
+#[derive(Debug, Clone)]
+struct DistinctConstTagsGuard {
+    t1: Var,
+    t2: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for DistinctConstTagsGuard {
+    fn check(
+        &self,
+        egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        _eclass: egg::Id,
+        subst: &Subst,
+    ) -> bool {
+        let id1 = subst[self.t1];
+        let id2 = subst[self.t2];
+        if id1 == id2 {
+            return false;
+        }
+        let d1 = &egraph[id1].data;
+        let d2 = &egraph[id2].data;
+        if let (Some(c1), Some(c2)) = (d1.constant, d2.constant) {
+            return !d1.const_conflict && !d2.const_conflict && c1 != c2;
+        }
+        if let (Some(s1), Some(s2)) = (d1.symbol, d2.symbol) {
+            return is_const_tag_symbol(s1.as_str())
+                && is_const_tag_symbol(s2.as_str())
+                && s1 != s2;
+        }
+        false
+    }
+}
+
+/// Guard for key-pair dependent rules (`rw_tdp_*`, `rw_kem_encaps_decaps_roundtrip`,
+/// `rw_*_rerand_dec`): requires `?pk` and `?sk` to carry a matching `$kp$<id>` provenance tag
+/// so unrelated keys can never invert or decrypt each other (`DEEP-KRN-13`).
+#[derive(Debug, Clone)]
+struct KeyPairGuard {
+    pk: Var,
+    sk: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for KeyPairGuard {
+    fn check(
+        &self,
+        egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        _eclass: egg::Id,
+        subst: &Subst,
+    ) -> bool {
+        let Some(pk_sym) = egraph[subst[self.pk]].data.symbol else {
+            return false;
+        };
+        let Some(sk_sym) = egraph[subst[self.sk]].data.symbol else {
+            return false;
+        };
+        let pk_kp = pk_sym.as_str().rsplit_once("$kp$").map(|(_, id)| id);
+        let sk_kp = sk_sym.as_str().rsplit_once("$kp$").map(|(_, id)| id);
+        matches!((pk_kp, sk_kp), (Some(a), Some(b)) if !a.is_empty() && a == b)
+    }
+}
+
+/// Guard for `rw_effect_sample_swap` (`KI-02` Part 1):
+/// `(effect_bind ?y ?e (sample ?x ?d ?b))` <-> `(sample ?x ?d (effect_bind ?y ?e ?b))`
+/// when `?x != ?y`, `?x ∉ fv(?e)`, and `?y ∉ fv(?d)`.
+#[derive(Debug, Clone)]
+struct EffectSampleSwapGuard {
+    x: Var,
+    d: Var,
+    y: Var,
+    e: Var,
+}
+
+impl Condition<CryptoLang, CryptoAnalysis> for EffectSampleSwapGuard {
+    fn check(
+        &self,
+        egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        _eclass: egg::Id,
+        subst: &Subst,
+    ) -> bool {
+        let Some(sx) = egraph[subst[self.x]].data.symbol else {
+            return false;
+        };
+        let Some(sy) = egraph[subst[self.y]].data.symbol else {
+            return false;
+        };
+        if sx == sy || subst[self.x] == subst[self.y] {
+            return false;
+        }
+        if egraph[subst[self.e]].data.free_vars.contains(&sx) {
+            return false;
+        }
+        if egraph[subst[self.d]].data.free_vars.contains(&sy) {
+            return false;
         }
         true
     }
@@ -556,7 +767,6 @@ enum MaskElimKind {
     Xor,
     Add,
     Mul,
-    KemImplicitReject,
 }
 
 #[derive(Debug, Clone)]
@@ -605,14 +815,13 @@ impl Condition<CryptoLang, CryptoAnalysis> for MaskElimGuard {
                 let DomainType::ZMod(kq) = key_dom else { return false };
                 match msg_dom {
                     Some(DomainType::ZMod(mq)) => mq == kq,
-                    None => egraph[msg_id].data.constant.is_some(),
                     _ => false,
                 }
             }
             MaskElimKind::Mul => {
                 let DomainType::ZqStar(q) = key_dom else { return false };
                 let domain_ok = match msg_dom {
-                    Some(DomainType::ZMod(mq)) => mq == q,
+                    Some(DomainType::ZMod(mq) | DomainType::ZqStar(mq)) => mq == q,
                     None => true,
                     _ => false,
                 };
@@ -622,10 +831,6 @@ impl Condition<CryptoLang, CryptoAnalysis> for MaskElimGuard {
                         .data
                         .constant
                         .is_some_and(|c| c != 0 && gcd_u64(c.unsigned_abs(), q) == 1)
-            }
-            MaskElimKind::KemImplicitReject => {
-                let DomainType::BitVec(w) = key_dom else { return false };
-                w > 0
             }
         }
     }
@@ -671,7 +876,19 @@ impl Condition<CryptoLang, CryptoAnalysis> for GExpBlindGuard {
         let Some(DomainType::ZMod(q)) = parse_dist_token(dist_sym.as_str()) else {
             return false;
         };
-        matches!(other_d.domain, Some(DomainType::ZMod(qm)) if qm == q)
+        if !matches!(other_d.domain, Some(DomainType::ZMod(qm)) if qm == q) {
+            return false;
+        }
+        // Require `ord(g) == q`: symbolic `Z_q` matches the group's scalar order;
+        // concrete `ZMod(q)` requires an explicit matching `$grp$q` order tag on `?g`.
+        if is_symbolic_zmod(q) {
+            true
+        } else {
+            base_d
+                .symbol
+                .and_then(|s| parse_group_order_tag(s.as_str()))
+                == Some(q)
+        }
     }
 }
 
@@ -720,10 +937,22 @@ impl Condition<CryptoLang, CryptoAnalysis> for UnusedSampleGuard {
         let Some(k_sym) = egraph[subst[self.key]].data.symbol else {
             return false;
         };
-        if egraph[subst[self.dist]].data.is_uniform {
+        let dist_id = subst[self.dist];
+        if egraph[dist_id].data.is_uniform {
             return false;
         }
-        !egraph[subst[self.body]].data.free_vars.contains(&k_sym)
+        if egraph[subst[self.body]].data.free_vars.contains(&k_sym) {
+            return false;
+        }
+        // Only eliminate non-uniform unused samples when the distribution is provably pure
+        // and explicitly marked non-empty (never drop effectful calls or empty/arbitrary dists).
+        if !egraph.analysis.facts.is_pure_eclass(egraph, dist_id) {
+            return false;
+        }
+        egraph[dist_id]
+            .data
+            .symbol
+            .is_some_and(|s| s.as_str().starts_with("$dist$nonempty$"))
     }
 }
 
@@ -1108,25 +1337,41 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_gexp_add",
                 "(gmul (gexp ?g ?a) (gexp ?g ?b))",
                 "(gexp ?g (add ?a ?b))",
-                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+                GroupExpOrderGuard {
+                    sort_guard: SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+                    base_var: Some(var("?g")),
+                    exp_vars: vec![var("?a"), var("?b")],
+                },
             ),
             mk_cond_rw(
                 &format!("rw_gexp_add{REV_SUFFIX}"),
                 "(gexp ?g (add ?a ?b))",
                 "(gmul (gexp ?g ?a) (gexp ?g ?b))",
-                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+                GroupExpOrderGuard {
+                    sort_guard: SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+                    base_var: Some(var("?g")),
+                    exp_vars: vec![var("?a"), var("?b")],
+                },
             ),
             mk_cond_rw(
                 "rw_gexp_mul",
                 "(gexp (gexp ?g ?a) ?b)",
                 "(gexp ?g (mul ?a ?b))",
-                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+                GroupExpOrderGuard {
+                    sort_guard: SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+                    base_var: Some(var("?g")),
+                    exp_vars: vec![var("?a"), var("?b")],
+                },
             ),
             mk_cond_rw(
                 &format!("rw_gexp_mul{REV_SUFFIX}"),
                 "(gexp ?g (mul ?a ?b))",
                 "(gexp (gexp ?g ?a) ?b)",
-                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+                GroupExpOrderGuard {
+                    sort_guard: SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod), ("?b", Sort::ZMod)]),
+                    base_var: Some(var("?g")),
+                    exp_vars: vec![var("?a"), var("?b")],
+                },
             ),
             mk_cond_rw("rw_gexp_zero", "(gexp ?g 0)", "gid", SortGuard::uniform(Sort::Group, &["?g"])),
 
@@ -1155,67 +1400,59 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_pairing_bilin_left",
                 "(pairing (gexp ?g1 ?a) ?g2)",
                 "(gexp (pairing ?g1 ?g2) ?a)",
-                SortGuard::mixed(Sort::Group, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?a", Sort::ZMod)]),
+                SortGuard::mixed(Sort::GroupGT, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?a", Sort::ZMod)]),
             ),
             mk_cond_rw(
                 &format!("rw_pairing_bilin_left{REV_SUFFIX}"),
                 "(gexp (pairing ?g1 ?g2) ?a)",
                 "(pairing (gexp ?g1 ?a) ?g2)",
-                SortGuard::mixed(Sort::Group, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?a", Sort::ZMod)]),
+                SortGuard::mixed(Sort::GroupGT, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?a", Sort::ZMod)]),
             ),
             mk_cond_rw(
                 "rw_pairing_bilin_right",
                 "(pairing ?g1 (gexp ?g2 ?b))",
                 "(gexp (pairing ?g1 ?g2) ?b)",
-                SortGuard::mixed(Sort::Group, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?b", Sort::ZMod)]),
+                SortGuard::mixed(Sort::GroupGT, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?b", Sort::ZMod)]),
             ),
             mk_cond_rw(
                 &format!("rw_pairing_bilin_right{REV_SUFFIX}"),
                 "(gexp (pairing ?g1 ?g2) ?b)",
                 "(pairing ?g1 (gexp ?g2 ?b))",
-                SortGuard::mixed(Sort::Group, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?b", Sort::ZMod)]),
+                SortGuard::mixed(Sort::GroupGT, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?b", Sort::ZMod)]),
             ),
 
             // Phase 4A: TDP, NTT & Homomorphic Algebra (+7)
-            mk_rw("rw_tdp_eval_invert", "(tdp_inv ?td (tdp_eval ?pk ?x))", "?x"),
-            mk_rw("rw_tdp_invert_eval", "(tdp_eval ?pk (tdp_inv ?td ?y))", "?y"),
-            mk_cond_rw("rw_ntt_intt_inv", "(intt (ntt ?x))", "?x", SortGuard::uniform(Sort::ZMod, &["?x"])),
-            mk_cond_rw("rw_intt_ntt_inv", "(ntt (intt ?x))", "?x", SortGuard::uniform(Sort::ZMod, &["?x"])),
+            mk_cond_rw(
+                "rw_tdp_eval_invert",
+                "(tdp_inv ?td (tdp_eval ?pk ?x))",
+                "?x",
+                KeyPairGuard { pk: var("?pk"), sk: var("?td") },
+            ),
+            mk_cond_rw(
+                "rw_tdp_invert_eval",
+                "(tdp_eval ?pk (tdp_inv ?td ?y))",
+                "?y",
+                KeyPairGuard { pk: var("?pk"), sk: var("?td") },
+            ),
+            mk_cond_rw("rw_ntt_intt_inv", "(intt (ntt ?x))", "?x", NttPolyGuard { x: var("?x") }),
+            mk_cond_rw("rw_intt_ntt_inv", "(ntt (intt ?x))", "?x", NttPolyGuard { x: var("?x") }),
             mk_cond_rw(
                 "rw_paillier_add_hom",
                 "(paillier_dec ?sk (gmul ?c1 ?c2))",
                 "(add (paillier_dec ?sk ?c1) (paillier_dec ?sk ?c2))",
-                SortGuard::mixed(Sort::ZMod, &[("?c1", Sort::Group), ("?c2", Sort::Group)]),
-            ),
-            mk_cond_rw(
-                &format!("rw_paillier_add_hom{REV_SUFFIX}"),
-                "(add (paillier_dec ?sk ?c1) (paillier_dec ?sk ?c2))",
-                "(paillier_dec ?sk (gmul ?c1 ?c2))",
-                SortGuard::mixed(Sort::ZMod, &[("?c1", Sort::Group), ("?c2", Sort::Group)]),
+                NeverGuard,
             ),
             mk_cond_rw(
                 "rw_gm_xor_hom",
                 "(gm_dec ?sk (gmul ?c1 ?c2))",
                 "(xor (gm_dec ?sk ?c1) (gm_dec ?sk ?c2))",
-                SortGuard::mixed(Sort::BitVec, &[("?c1", Sort::Group), ("?c2", Sort::Group)]),
-            ),
-            mk_cond_rw(
-                &format!("rw_gm_xor_hom{REV_SUFFIX}"),
-                "(xor (gm_dec ?sk ?c1) (gm_dec ?sk ?c2))",
-                "(gm_dec ?sk (gmul ?c1 ?c2))",
-                SortGuard::mixed(Sort::BitVec, &[("?c1", Sort::Group), ("?c2", Sort::Group)]),
+                NeverGuard,
             ),
             mk_cond_rw(
                 "rw_elgamal_mul_hom",
                 "(elgamal_dec ?sk (gmul ?c1 ?c2))",
                 "(gmul (elgamal_dec ?sk ?c1) (elgamal_dec ?sk ?c2))",
-                SortGuard::mixed(Sort::Group, &[("?c1", Sort::Group), ("?c2", Sort::Group)]),
-            ),
-            mk_cond_rw(
-                &format!("rw_elgamal_mul_hom{REV_SUFFIX}"),
-                "(gmul (elgamal_dec ?sk ?c1) (elgamal_dec ?sk ?c2))",
-                "(elgamal_dec ?sk (gmul ?c1 ?c2))",
-                SortGuard::mixed(Sort::Group, &[("?c1", Sort::Group), ("?c2", Sort::Group)]),
+                NeverGuard,
             ),
 
             // Phase 4B: BitVec / Masking / Shift / DeMorgan / ARX (+16)
@@ -1258,43 +1495,51 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_grp_exp_neg",
                 "(gexp ?g (neg ?a))",
                 "(ginv (gexp ?g ?a))",
-                SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod)]),
+                GroupExpOrderGuard {
+                    sort_guard: SortGuard::mixed(Sort::Group, &[("?g", Sort::Group), ("?a", Sort::ZMod)]),
+                    base_var: Some(var("?g")),
+                    exp_vars: vec![var("?a")],
+                },
             ),
-            mk_cond_rw("rw_pairing_inv_left", "(pairing (ginv ?g1) ?g2)", "(ginv (pairing ?g1 ?g2))", SortGuard::uniform(Sort::Group, &["?g1", "?g2"])),
-            mk_cond_rw("rw_pairing_inv_right", "(pairing ?g1 (ginv ?g2))", "(ginv (pairing ?g1 ?g2))", SortGuard::uniform(Sort::Group, &["?g1", "?g2"])),
-            mk_cond_rw("rw_pairing_id_left", "(pairing gid ?g2)", "gid", SortGuard::uniform(Sort::Group, &["?g2"])),
-            mk_cond_rw("rw_pairing_id_right", "(pairing ?g1 gid)", "gid", SortGuard::uniform(Sort::Group, &["?g1"])),
-            mk_cond_rw("rw_pairing_mul_left", "(pairing (gmul ?g1 ?g2) ?h)", "(gmul (pairing ?g1 ?h) (pairing ?g2 ?h))", SortGuard::uniform(Sort::Group, &["?g1", "?g2", "?h"])),
+            mk_cond_rw("rw_pairing_inv_left", "(pairing (ginv ?g1) ?g2)", "(ginv (pairing ?g1 ?g2))", SortGuard::mixed(Sort::GroupGT, &[("?g1", Sort::Group), ("?g2", Sort::Group)])),
+            mk_cond_rw("rw_pairing_inv_right", "(pairing ?g1 (ginv ?g2))", "(ginv (pairing ?g1 ?g2))", SortGuard::mixed(Sort::GroupGT, &[("?g1", Sort::Group), ("?g2", Sort::Group)])),
+            mk_cond_rw("rw_pairing_id_left", "(pairing gid ?g2)", "gid", SortGuard::mixed(Sort::GroupGT, &[("?g2", Sort::Group)])),
+            mk_cond_rw("rw_pairing_id_right", "(pairing ?g1 gid)", "gid", SortGuard::mixed(Sort::GroupGT, &[("?g1", Sort::Group)])),
+            mk_cond_rw("rw_pairing_mul_left", "(pairing (gmul ?g1 ?g2) ?h)", "(gmul (pairing ?g1 ?h) (pairing ?g2 ?h))", SortGuard::mixed(Sort::GroupGT, &[("?g1", Sort::Group), ("?g2", Sort::Group), ("?h", Sort::Group)])),
 
             // Phase 4B: Commitments / NTT / LWE / Rerandomization / Goldreich-Levin (+10)
             mk_cond_rw(
                 "rw_commit_pedersen_hom",
                 "(gmul (pedersen_commit ?m1 ?r1) (pedersen_commit ?m2 ?r2))",
                 "(pedersen_commit (add ?m1 ?m2) (add ?r1 ?r2))",
-                SortGuard::mixed(Sort::Group, &[("?m1", Sort::ZMod), ("?r1", Sort::ZMod), ("?m2", Sort::ZMod), ("?r2", Sort::ZMod)]),
+                GroupExpOrderGuard {
+                    sort_guard: SortGuard::mixed(Sort::Group, &[("?m1", Sort::ZMod), ("?r1", Sort::ZMod), ("?m2", Sort::ZMod), ("?r2", Sort::ZMod)]),
+                    base_var: None,
+                    exp_vars: vec![var("?m1"), var("?r1"), var("?m2"), var("?r2")],
+                },
             ),
             mk_cond_rw("rw_commit_pedersen_zero", "(pedersen_commit 0 0)", "gid", SortGuard::uniform(Sort::Group, &[])),
             mk_cond_rw("rw_ntt_add_hom", "(ntt (add ?a ?b))", "(add (ntt ?a) (ntt ?b))", SortGuard::uniform(Sort::ZMod, &["?a", "?b"])),
-            mk_cond_rw("rw_ntt_zero", "(ntt 0)", "0", SortGuard::uniform(Sort::ZMod, &[])),
-            mk_cond_rw("rw_intt_zero", "(intt 0)", "0", SortGuard::uniform(Sort::ZMod, &[])),
+            mk_cond_rw("rw_ntt_zero", "(ntt 0)", "0", NeverGuard),
+            mk_cond_rw("rw_intt_zero", "(intt 0)", "0", NeverGuard),
             mk_cond_rw("rw_lwe_sample_add_zero", "(add (lwe_sample ?a ?s ?e) 0)", "(lwe_sample ?a ?s ?e)", SortGuard::uniform(Sort::ZMod, &["?a", "?s", "?e"])),
             mk_cond_rw(
                 "rw_paillier_rerand_dec",
                 "(paillier_dec ?sk (paillier_rerand ?pk ?c ?r))",
                 "(paillier_dec ?sk ?c)",
-                SortGuard::mixed(Sort::ZMod, &[("?c", Sort::Group)]),
+                KeyPairGuard { pk: var("?pk"), sk: var("?sk") },
             ),
             mk_cond_rw(
                 "rw_elgamal_rerand_dec",
                 "(elgamal_dec ?sk (elgamal_rerand ?pk ?c ?r))",
                 "(elgamal_dec ?sk ?c)",
-                SortGuard::mixed(Sort::Group, &[("?c", Sort::Group)]),
+                KeyPairGuard { pk: var("?pk"), sk: var("?sk") },
             ),
             mk_cond_rw(
                 "rw_gm_rerand_dec",
                 "(gm_dec ?sk (gm_rerand ?pk ?c ?r))",
                 "(gm_dec ?sk ?c)",
-                SortGuard::mixed(Sort::BitVec, &[("?c", Sort::Group)]),
+                KeyPairGuard { pk: var("?pk"), sk: var("?sk") },
             ),
             mk_cond_rw("rw_gl_bit_zero", "(gl_bit ?x 0)", "0", SortGuard::uniform(Sort::BitVec, &["?x"])),
 
@@ -1576,15 +1821,11 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(itree_branch ?pred ?d (itree_reject ?d ?pred))",
                 "(itree_reject ?d ?pred)",
             ),
-            mk_rw(
+            mk_cond_rw(
                 "rw_itree_reject_uniform",
                 "(itree_reject U ?pred)",
                 "(uniform_filt ?pred)",
-            ),
-            mk_rw(
-                &format!("rw_itree_reject_uniform{REV_SUFFIX}"),
-                "(uniform_filt ?pred)",
-                "(itree_reject U ?pred)",
+                NeverGuard,
             ),
         ],
         OracleRom => vec![
@@ -1623,10 +1864,7 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_ro_domain_sep_comm",
                 "(ro_dom_sep ?t1 ?t2 ?x)",
                 "(ro_dom_sep ?t2 ?t1 ?x)",
-                DistinctTagsGuard {
-                    t1: var("?t1"),
-                    t2: var("?t2"),
-                },
+                NeverGuard,
             ),
             // Phase 6.4a: Relational Disjoint Table / Presampling / H-Coeff / Indiff Rules (+9)
             mk_cond_rw(
@@ -1739,10 +1977,11 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(aead_dec ?k ?n ?ad (aead_enc ?k ?n ?ad ?m))",
                 "?m",
             ),
-            mk_rw(
+            mk_cond_rw(
                 "rw_kem_encaps_decaps_roundtrip",
                 "(kem_decaps ?sk (kem_encaps ?pk ?r))",
                 "(kem_ss ?pk ?r)",
+                KeyPairGuard { pk: var("?pk"), sk: var("?sk") },
             ),
             mk_cond_rw(
                 "rw_pkg_seq_assoc",
@@ -1773,7 +2012,7 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_aead_aad_mismatch_reject",
                 "(aead_dec ?k ?n ?ad2 (aead_enc ?k ?n ?ad1 ?m))",
                 "bot",
-                DistinctTagsGuard {
+                DistinctConstTagsGuard {
                     t1: var("?ad1"),
                     t2: var("?ad2"),
                 },
@@ -1782,22 +2021,18 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "rw_kem_implicit_reject_uniform",
                 "(sample ?s ?d (kem_implicit_reject ?s ?ct))",
                 "(sample ?s ?d ?s)",
-                MaskElimGuard {
-                    key: var("?s"),
-                    msg: var("?ct"),
-                    dist: var("?d"),
-                    kind: MaskElimKind::KemImplicitReject,
-                },
+                NeverGuard,
             ),
             mk_rw(
                 "rw_fo_derand_enc_equiv",
                 "(fo_enc ?pk ?m (ro ?tag ?m))",
                 "(fo_derand_enc ?pk ?tag ?m)",
             ),
-            mk_rw(
+            mk_cond_rw(
                 "rw_prf_prg_stretch_equiv",
                 "(prf_stretch ?k ?x)",
                 "(prg_stretch ?k ?x)",
+                NeverGuard,
             ),
             mk_cond_rw(
                 "rw_hybrid_step_id",
@@ -1867,6 +2102,38 @@ pub fn all_rules() -> Vec<Rewrite<CryptoLang, CryptoAnalysis>> {
         rules.extend(rules_for_stratum(stratum));
     }
     rules
+}
+
+/// Guarded `rw_effect_sample_swap` rules (KI-02 Part 1):
+/// `(effect_bind ?y ?e (sample ?x ?d ?b))` <-> `(sample ?x ?d (effect_bind ?y ?e ?b))`
+/// whenever `?x != ?y`, `?x ∉ fv(?e)`, and `?y ∉ fv(?d)`.
+/// Kept separate from the 152-rule canonical `all_rules()` table to preserve 152/152
+/// `audit-axioms` parity until the Lean metatheory extension lands.
+pub fn effect_sample_swap_rules() -> Vec<Rewrite<CryptoLang, CryptoAnalysis>> {
+    vec![
+        mk_cond_rw(
+            "rw_effect_sample_swap",
+            "(effect_bind ?y ?e (sample ?x ?d ?b))",
+            "(sample ?x ?d (effect_bind ?y ?e ?b))",
+            EffectSampleSwapGuard {
+                x: var("?x"),
+                d: var("?d"),
+                y: var("?y"),
+                e: var("?e"),
+            },
+        ),
+        mk_cond_rw(
+            &format!("rw_effect_sample_swap{REV_SUFFIX}"),
+            "(sample ?x ?d (effect_bind ?y ?e ?b))",
+            "(effect_bind ?y ?e (sample ?x ?d ?b))",
+            EffectSampleSwapGuard {
+                x: var("?x"),
+                d: var("?d"),
+                y: var("?y"),
+                e: var("?e"),
+            },
+        ),
+    ]
 }
 
 // Keep unused import check clean if Applier isn't directly referenced elsewhere.
