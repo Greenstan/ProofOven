@@ -1,0 +1,25 @@
+// Clean-room H01 (Novel): Hybrid KEM-DEM-AEAD dropping KEM ciphertext c_kem from DEM associated data.
+// Hand-verified attack: Swapping c_kem (or tampering AAD) is undetected by the DEM MAC -> AEAD/CCA forgery (adv = 1).
+level L1
+
+module NovelHybridKemDem_DropAAD:
+  fn seal(sk_kem: Bits(128), nonce: Bits(96), pt: Bytes, aad: Bytes) -> (Bytes, Bytes):
+    ss = SHA256(sk_kem || nonce)
+    c_dem = pt xor ss
+    // BUG: drops `aad` (and c_kem binding) from authentication tag
+    tag = HMAC_SHA256(ss, c_dem)
+    return (c_dem, tag)
+
+  fn open(sk_kem: Bits(128), nonce: Bits(96), ct: Bytes, tag: Bytes, aad: Bytes) -> Bytes:
+    ss = SHA256(sk_kem || nonce)
+    expected = HMAC_SHA256(ss, ct)
+    assert(tag == expected)
+    return ct xor ss
+
+test "NovelHybridKemDem_DropAAD accepts tampered AAD":
+  sk = 0x22222222222222222222222222222222:128
+  n = 0x000000000000000000000007:96
+  pt = SHA256("transfer-100")
+  (ct, tag) = NovelHybridKemDem_DropAAD.seal(sk, n, pt, "c_kem_honest")
+  out = NovelHybridKemDem_DropAAD.open(sk, n, ct, tag, "c_kem_swapped")
+  assert(out == pt)

@@ -1,0 +1,16 @@
+id = "B06_feistel_4r_sprp"
+category = "B"
+perturbation = "4-round Feistel network (SPRP-secure)"
+literature = ["S02_luby_rackoff_1988"]
+label_sources = ["O10_literature", "DOI:10.1137/0217022"]
+rationale = "Luby-Rackoff (1988) proved 4-round Feistel is an SPRP (survives both forward CPA and inverse CCA queries up to birthday bound); attack engine must NOT falsely BURN it."
+expected_verdict = "PROVED|UNKNOWN"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "UNKNOWN"
+forbid = ["BURNT"]

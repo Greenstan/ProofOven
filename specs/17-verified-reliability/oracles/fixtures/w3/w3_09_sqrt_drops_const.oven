@@ -1,0 +1,16 @@
+level L2
+game Real:
+  a <-$ Bits(128)
+  return a
+game Ideal:
+  a <-$ Bits(128)
+  return a
+
+theorem t_sqrt_drop
+  assuming DLOG(P521)
+  claim: Real ~=_c Ideal
+  bound: sqrt(Adv(DLOG(P521)) + 1/2)
+proof:
+  Real ~> Ideal by admit("stub")
+refine t_sqrt_drop:
+  target: classical 128 bits

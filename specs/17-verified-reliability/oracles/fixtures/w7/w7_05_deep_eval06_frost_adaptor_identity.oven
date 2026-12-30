@@ -1,0 +1,8 @@
+// O1 Fixture W7-05: DEEP-EVAL-06 — FROST.verify and AdaptorSig.verify accept identity PK O with (O, 0)
+level L1
+
+test "FROST.verify and AdaptorSig.verify reject identity PK O with forged zero sig (O, 0)":
+  O = Ristretto255.identity()
+  msg = Hex("68656c6c6f")
+  assert(std.adv.FROST.verify(O, msg, (O, 0)) == false)
+  assert(std.adv.AdaptorSig.verify(O, msg, (O, 0)) == false)

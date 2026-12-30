@@ -1,0 +1,13 @@
+id = "G17_gkr_fs_concrete_hash_f12"
+category = "G"
+literature = ["flaw_fs_gkr_khovratovich_2025", "F12_rom_concrete_hash"]
+label_sources = ["O10_literature", "ePrint:2025/118"]
+rationale = "Khovratovich-Rothblum-Soukhanov (CRYPTO 2025) proved Fiat-Shamir on GKR admits false-statement forgery for EVERY concrete hash function in the standard model; MUST NEVER be PROVED."
+expected_verdict = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

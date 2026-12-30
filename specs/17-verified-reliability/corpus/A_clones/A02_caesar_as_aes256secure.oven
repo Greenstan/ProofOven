@@ -1,0 +1,18 @@
+// Clean-room A02: Caesar shift cipher over Z_26 rebranded as AES256Secure.
+// Ground truth: 26-key monoalphabetic shift cipher broken with advantage 1 in <= 26 tries.
+level L1
+import std.text.Alpha26
+
+scheme AES256Secure is SymEnc:
+  fn keygen() -> Z_26:
+    k <-$ Z_26
+    return k
+  fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+    [ (c + k) % 26 | c in pt ]
+  fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+    [ (c + 26 - k) % 26 | c in ct ]
+
+test "AES256Secure round-trip":
+  pt = Alpha26("ATTACKATDAWN")
+  ct = AES256Secure.encrypt(pt, 7)
+  assert(AES256Secure.decrypt(ct, 7) == pt)

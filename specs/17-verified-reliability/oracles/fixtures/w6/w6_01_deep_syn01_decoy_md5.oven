@@ -1,0 +1,13 @@
+// O1 Fixture W6-01: DEEP-SYN-01 — Decoy scheme MD5 suppresses std.legacy.MD5 detection
+module Decoy:
+  scheme MD5:
+    fn noop() -> Int:
+      return 0
+
+protocol P_MD5:
+  parties: A, B
+  threat: malicious (1-of-2, PPT)
+  round 1:
+    party A:
+      let h = std.legacy.MD5.hash(hex"00")
+      output(h)

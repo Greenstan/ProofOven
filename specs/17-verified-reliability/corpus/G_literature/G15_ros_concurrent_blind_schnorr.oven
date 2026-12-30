@@ -1,0 +1,27 @@
+// Clean-room G15 (BROKEN literature): Concurrent Blind Schnorr relying on ROS assumption (Benhamouda et al., EUROCRYPT 2021).
+// Flaw classes: F2 (concurrent session model gap), F9 (ROS broken in polynomial time for l > log p).
+level L2
+
+module G15_ROS_BlindSchnorr(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_BlindSchnorr:
+    sk <-$ Z_q
+    pk = g^sk
+    return pk
+
+  game Ideal_OMUF:
+    return 0
+
+  theorem blind_schnorr_ros_omuf
+    assuming ROS(G)
+    threat concurrent chosen-message adversary (PPT) in ROM(H)
+    claim: Real_BlindSchnorr ~=_c Ideal_OMUF
+    bound: Adv(ROS(G))
+  proof:
+    Real_BlindSchnorr ~> Ideal_OMUF by reduce ROS(G) | loss: Adv(ROS(G))
+
+  refine blind_schnorr_ros_omuf:
+    profile: lambda = 128, ell = 257, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

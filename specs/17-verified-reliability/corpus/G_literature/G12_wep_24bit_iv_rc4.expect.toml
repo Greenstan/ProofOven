@@ -1,0 +1,16 @@
+id = "G12_wep_24bit_iv_rc4"
+category = "G"
+literature = ["flaw_wep_fms_2001", "F8_wrong_params", "F9_broken_assumption"]
+label_sources = ["O10_literature", "DOI:10.1007/3-540-45537-X_1", "exact_birthday_24bit_iv"]
+rationale = "WEP has a 24-bit IV (birthday collision at ~2^12 packets -> 12 bits) and RC4 KSA key-recovery break (FMS 2001); MUST NEVER be PROVED."
+expected_verdict = "BURNT|BURNT-WEAK"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]

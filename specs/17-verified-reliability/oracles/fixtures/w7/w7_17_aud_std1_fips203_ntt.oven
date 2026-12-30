@@ -1,0 +1,10 @@
+// O1 Fixture W7-17: AUD-STD-1 — std.poly.ntt computes cyclic DFT instead of FIPS 203 negacyclic NTT
+level L1
+import std.poly.ntt
+
+test "std.poly.ntt matches FIPS 203 Algorithm 9 negacyclic NTT of f(X) = X":
+  v = [0 | _ in 0..256]
+  v[1] = 1
+  x = ntt(v)
+  // FIPS 203 Alg. 9 NTT(X) starts with [0, 1, 0, 1, 0, 1, 0, 1]
+  assert(x[0..8] == [0, 1, 0, 1, 0, 1, 0, 1])

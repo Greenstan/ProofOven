@@ -1,0 +1,52 @@
+// Clean-room A08: ElGamal IND-CPA with all parameter/variable names renamed (k/a/b -> material/ephemeral).
+// Ground truth: Alpha-equivalent to G01 ElGamal IND-CPA on P-256 -> PROVED.
+level L3
+import std.assump.DDH
+
+module ElGamalRenamedParams(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Mat:
+    material <-$ Z_q
+    nonce_exp <-$ Z_q
+    pub_elt = g^material
+    hdr = g^nonce_exp
+    body = payload * pub_elt^nonce_exp
+    return (pub_elt, hdr, body)
+
+  game Mid_Mat:
+    material <-$ Z_q
+    nonce_exp <-$ Z_q
+    pub_elt = g^material
+    hdr = g^nonce_exp
+    body = payload * g^(material * nonce_exp)
+    return (pub_elt, hdr, body)
+
+  game Ideal_Mat:
+    material <-$ Z_q
+    nonce_exp <-$ Z_q
+    mask_exp <-$ Z_q
+    pub_elt = g^material
+    hdr = g^nonce_exp
+    body = payload * g^mask_exp
+    return (pub_elt, hdr, body)
+
+  reduction Red_Mat(triple) for DDH(G):
+    (pub_elt, hdr, blinded) = triple
+    body = payload * blinded
+    return (pub_elt, hdr, body)
+
+  theorem elgamal_renamed_ind_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Mat ~=_c Ideal_Mat
+    bound: Adv(DDH(G))
+  proof:
+    Real_Mat
+      ~> Mid_Mat   by egg                        | loss: 0
+      ~> Ideal_Mat by reduce DDH(G) using Red_Mat | loss: Adv(DDH(G))
+
+  refine elgamal_renamed_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

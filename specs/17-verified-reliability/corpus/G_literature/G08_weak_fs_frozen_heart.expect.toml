@@ -1,0 +1,13 @@
+id = "G08_weak_fs_frozen_heart"
+category = "G"
+literature = ["flaw_weak_fs_bpw_2012", "flaw_weak_fs_zk_dao_2023", "F7_rom_rewinding_error", "F10_impl_deviation"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-642-34961-4_38", "DOI:10.1109/SP46215.2023.10179408"]
+rationale = "Omitting the public statement (u, v) from the Fiat-Shamir hash allows forging accepting proofs for non-DDH tuples with probability 1."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,27 @@
+level L2
+game G0:
+  a <-$ Bits(128)
+  return a
+game G1:
+  a <-$ Bits(128)
+  return a
+
+theorem mlwe_partial_n64
+  assuming MLWE(768)
+  claim: G0 ~=_c G1
+  bound: Adv(MLWE(768))
+proof:
+  G0 ~> G1 by admit("stub")
+refine mlwe_partial_n64:
+  target: classical 128 bits
+  params: n = 64
+
+theorem lwe_sigma_only
+  assuming LWE
+  claim: G0 ~=_c G1
+  bound: Adv(LWE)
+proof:
+  G0 ~> G1 by admit("stub")
+refine lwe_sigma_only:
+  target: classical 128 bits
+  params: sigma = 1

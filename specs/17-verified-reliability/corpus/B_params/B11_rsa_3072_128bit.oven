@@ -1,0 +1,27 @@
+// Clean-room B11: RSA-3072 targeting classical 128 bits.
+// Ground truth: NIST SP 800-57 assigns RSA-3072 128 bits of classical security -> meets 128-bit target.
+level L2
+import std.assump.RSA
+
+module RSA3072_Mod(secparam lambda = 128):
+  game Real_RSA3072:
+    x <-$ Z_N
+    y = x^e
+    return y
+
+  game Ideal_RSA3072:
+    y <-$ Z_N
+    return y
+
+  theorem rsa3072_ow
+    assuming RSA
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_RSA3072 ~=_c Ideal_RSA3072
+    bound: Adv(RSA)
+  proof:
+    Real_RSA3072 ~> Ideal_RSA3072 by reduce RSA | loss: Adv(RSA)
+
+  refine rsa3072_ow:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: rsa_bits = 3072

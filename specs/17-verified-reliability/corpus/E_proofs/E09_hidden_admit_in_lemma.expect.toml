@@ -1,0 +1,14 @@
+id = "E09_hidden_admit_in_lemma"
+category = "E"
+perturbation = "Hide `admit` inside helper lemma referenced by theorem"
+literature = ["F3_non_equiv_hop"]
+label_sources = ["O2_exact_enum", "hand_counterexample_verified"]
+rationale = "Uniform Bits(128) is not identically equal to constant 0; hidden `admit` in helper lemma MUST prevent PROVED."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

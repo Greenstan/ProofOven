@@ -1,0 +1,22 @@
+level L3
+game G_Leak(b: Bool, sk: Bits(128)):
+  x = 0:128
+  match b {
+    true => sk,
+    false => 0:128
+  }
+  if b:
+    x = sk
+  return x
+
+game G_Safe(b: Bool, sk: Bits(128)):
+  x = 0:128
+  if b:
+    x = 0:128
+  return x
+
+theorem dropped_match_and_if_assign
+  claim: G_Leak === G_Safe
+  bound: 0
+proof:
+  G_Leak ~> G_Safe by egg | loss: 0

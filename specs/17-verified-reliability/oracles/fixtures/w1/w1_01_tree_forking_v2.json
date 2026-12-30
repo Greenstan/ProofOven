@@ -1,0 +1,96 @@
+{
+  "schema_version": 2,
+  "rigor_level": "L3",
+  "protocol_name": "P",
+  "theorem_name": "forged_tree_forking_v2",
+  "typed_ir_blake3": "0000000000000000000000000000000000000000000000000000000000000000",
+  "proof_pure_digest": "1fc51e711b30f946cb9143c9aeb8c712057a9d2b0ec927305c4a4200e521622a",
+  "claim_start": "Real",
+  "claim_end": "Ideal",
+  "games": {
+    "Ideal": {
+      "name": "Ideal",
+      "params": [],
+      "private_state": [],
+      "stmts": [
+        {
+          "kind": "sample",
+          "var": "x",
+          "domain": {
+            "kind": "bits",
+            "n": 128
+          }
+        },
+        {
+          "kind": "return",
+          "expr": {
+            "node": "var",
+            "data": "x"
+          }
+        }
+      ]
+    },
+    "Real": {
+      "name": "Real",
+      "params": [],
+      "private_state": [
+        "a"
+      ],
+      "stmts": [
+        {
+          "kind": "sample",
+          "var": "a",
+          "domain": {
+            "kind": "bits",
+            "n": 1
+          }
+        },
+        {
+          "kind": "return",
+          "expr": {
+            "node": "var",
+            "data": "a"
+          }
+        }
+      ]
+    }
+  },
+  "declared_assumptions": [],
+  "claimed_bound": {
+    "const_part": {
+      "num": "1",
+      "den": "1000"
+    },
+    "terms": {}
+  },
+  "hops": [
+    {
+      "from_game": "Real",
+      "to_game": "Ideal",
+      "loss": {
+        "const_part": {
+          "num": "1",
+          "den": "1000"
+        },
+        "terms": {}
+      },
+      "evidence": {
+        "kind": "tree_forking_v2",
+        "arities": [
+          2
+        ],
+        "query_count": 1,
+        "challenge_bits": 128,
+        "extract_bound": {
+          "const_part": {
+            "num": "1",
+            "den": "1000"
+          },
+          "terms": {}
+        }
+      }
+    }
+  ],
+  "axioms": [],
+  "lrat_proofs": []
+}

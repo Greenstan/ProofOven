@@ -1,0 +1,13 @@
+level L2
+game Real:
+  x <-$ Bits(128)
+  return x
+game Ideal:
+  x <-$ Bits(128)
+  return x
+theorem T
+  assuming FAKE_NONEXISTENT_ASSUMPTION(G)
+  claim: Real ~=_c Ideal
+  bound: Adv(FAKE_NONEXISTENT_ASSUMPTION(G))
+proof:
+  Real ~> Ideal by canonicalize

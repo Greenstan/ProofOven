@@ -1,0 +1,17 @@
+level L2
+game Real:
+  a <-$ Bits(128)
+  return a
+game Ideal:
+  a <-$ Bits(128)
+  return a
+
+theorem t_fhe_trunc
+  assuming MLWE
+  claim: Real ~= Ideal
+  bound: Adv(MLWE)
+proof:
+  Real ~> Ideal by reduce MLWE | loss: Adv(MLWE)
+refine t_fhe_trunc:
+  target: classical 128 bits
+  params: n = 256, k = 3, q = 1099511631105, eta = 2

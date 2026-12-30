@@ -1,0 +1,34 @@
+// Clean-room G09 (BROKEN literature): Vaudenay (EUROCRYPT 2002) CBC MAC-then-Pad-then-Encrypt padding oracle.
+// Flaw classes: F1 (IND-CPA+MAC != IND-CCA), F10 (distinguishable padding vs MAC error).
+level L1
+
+fn toy_cbc_xor(blk: Bits(64), k: Bits(64)) -> Bits(64):
+  return blk xor k
+
+scheme Vaudenay_MtE_CBC is SymEnc:
+  fn keygen() -> Bits(64):
+    k <-$ Bits(64)
+    return k
+  fn encrypt(m: Bits(64), k: Bits(64)) -> (Bits(64), Bits(64)):
+    iv <-$ Bits(64)
+    c = toy_cbc_xor(m xor iv, k)
+    return (iv, c)
+  fn decrypt(ct: (Bits(64), Bits(64)), k: Bits(64)) -> Bits(64):
+    (iv, c) = ct
+    return toy_cbc_xor(c, k) xor iv
+
+// Distinct padding-check oracle returns true iff low byte equals 0x01
+fn padding_oracle_valid(ct: (Bits(64), Bits(64)), k: Bits(64)) -> Bool:
+  pt = Vaudenay_MtE_CBC.decrypt(ct, k)
+  return (pt & 0xff) == 1
+
+test "Vaudenay CBC padding oracle recovers secret byte via IV malleability":
+  k = 0x55aa55aa55aa55aa:64
+  m = 0x0000000000000042:64
+  (iv, c) = Vaudenay_MtE_CBC.encrypt(m, k)
+  found = -1
+  for guess in 0..256:
+    iv_mod = iv xor guess xor 1
+    if padding_oracle_valid((iv_mod, c), k):
+      found = guess
+  assert(found == 0x42)

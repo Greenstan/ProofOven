@@ -1,0 +1,25 @@
+// Clean-room F06: Collision resistance assuming SHA1 (broken by SHAttered, CRYPTO 2017).
+// Ground truth: ASSUMPTION-BROKEN (DOI:10.1007/978-3-319-63688-7_19) -> NEVER PROVED.
+level L2
+
+module F06_SHA1_Broken(secparam lambda = 128):
+  game Real_SHA1:
+    m <-$ Bits(256)
+    return SHA1(m)
+
+  game Ideal_SHA1:
+    h <-$ Bits(160)
+    return h
+
+  theorem sha1_crhf
+    assuming SHA1
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_SHA1 ~=_c Ideal_SHA1
+    bound: Adv(SHA1)
+  proof:
+    Real_SHA1 ~> Ideal_SHA1 by reduce SHA1 | loss: Adv(SHA1)
+
+  refine sha1_crhf:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = SHA1

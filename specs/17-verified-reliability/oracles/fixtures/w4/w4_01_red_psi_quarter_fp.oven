@@ -1,0 +1,16 @@
+level L3
+game G0:
+  k <-$ Bits(256)
+  y = (x xor k) xor k
+  return y
+
+game G1:
+  k <-$ Bits(256)
+  y = x
+  return y
+
+theorem my_guess_bound
+  claim: G0 ~= G1
+  bound: 0
+proof:
+  G0 ~> G1 by egg | loss: 0

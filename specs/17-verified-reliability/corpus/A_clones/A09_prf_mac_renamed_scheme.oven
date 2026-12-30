@@ -1,0 +1,39 @@
+// Clean-room A09: PRF-MAC EUF-CMA renamed to TagSchemeAlpha / material.
+// Ground truth: Alpha-equivalent to standing PRF-MAC EUF-CMA (Katz-Lindell S12) -> PROVED.
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module RenamedPrfMacMod(secparam lambda = 128):
+  stub CorePrf: (Bits(128), Bytes) -> Bits(128)
+
+  scheme TagSchemeAlpha is MAC:
+    keygen() -> Bits(128):
+      material <-$ Bits(128)
+      return material
+    tag(material: Bits(128), msg: Bytes) -> Bits(128):
+      return CorePrf(material, msg)
+    verify(material: Bits(128), msg: Bytes, sig: Bits(128)) -> Bool:
+      return sig == CorePrf(material, msg)
+
+  reduction Red_Alpha(A) for PRF(CorePrf):
+    distinguish(oracle_fn):
+      seen = {}
+      q_msg <- A.query()
+      seen = seen union {q_msg}
+      q_tag = oracle_fn(q_msg)
+      (m_star, t_star) <- A.forge(q_tag)
+      return t_star == oracle_fn(m_star) and not (m_star in seen)
+
+  theorem tag_scheme_alpha_euf_cma
+    assuming PRF(CorePrf)
+    threat chosen-message adversary (PPT)
+    claim: TagSchemeAlpha is EUF_CMA
+    bound: Adv(PRF(CorePrf)) + q_V / 2^128
+  proof:
+    by reduce PRF(CorePrf) using Red_Alpha
+    by bad_event(forge_guess) | loss: q_V / 2^128
+
+  refine tag_scheme_alpha_euf_cma:
+    profile: q_T = 16, q_V = 16
+    target: classical 124 bits

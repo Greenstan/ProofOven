@@ -1,0 +1,33 @@
+{
+  "schema_version": 3,
+  "kind": "euf_cma",
+  "theorem_name": "prf_mac_euf_cma",
+  "scheme_name": "PrfMac",
+  "notion_name": "EUF_CMA",
+  "assumption_name": "PRF(F)",
+  "reduction_name": "R_Mac",
+  "tag_expr": {
+    "PrfEval": [
+      "Key",
+      "Msg"
+    ]
+  },
+  "verify_expr": {
+    "EqTag": [
+      "TagArg",
+      {
+        "PrfEval": [
+          "Key",
+          "Msg"
+        ]
+      }
+    ]
+  },
+  "checks_fresh_msg": true,
+  "tag_bits": 128,
+  "q_t": 16,
+  "q_v": 16,
+  "claimed_guess_num": "16",
+  "claimed_guess_den": "340282366920938463463374607431768211456",
+  "core_blake3": "15b76bb1bbabf0189e7b7c8b962ed2178b4e4ad400d627c27294903a0f32f018"
+}

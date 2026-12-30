@@ -1,0 +1,16 @@
+id = "C03_schnorr_fixed_nonce"
+category = "C"
+perturbation = "Hardcode fixed nonce k = 1337 in Schnorr signing"
+literature = ["S06_pointcheval_stern_2000", "F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "textbook_schnorr_nonce_reuse"]
+rationale = "Reusing nonce k across two distinct messages allows algebraic key recovery sk = (s1 - s2)/(e1 - e2) mod q with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]

@@ -1,0 +1,35 @@
+// Clean-room C07: MAC scheme whose verify unconditionally returns true.
+// Ground truth: Trivial EUF-CMA forgery (any fresh message with tag 0 verifies) with advantage 1.
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module BrokenMacAlwaysAccept(secparam lambda = 128):
+  stub F_mac: (Bits(128), Bytes) -> Bits(128)
+
+  scheme AlwaysAcceptMAC is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Bits(128):
+      return F_mac(k, m)
+    verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+      return true
+
+  reduction R_BadMac(A) for PRF(F_mac):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem always_accept_mac_euf_cma
+    assuming PRF(F_mac)
+    threat chosen-message adversary (PPT)
+    claim: AlwaysAcceptMAC is EUF_CMA
+    bound: Adv(PRF(F_mac)) + q_V / 2^128
+  proof:
+    by reduce PRF(F_mac) using R_BadMac
+    by bad_event(forge_guess) | loss: q_V / 2^128

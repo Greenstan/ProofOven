@@ -1,0 +1,17 @@
+id = "A04_md5_as_securehash"
+category = "A"
+perturbation = "Rebrand MD5 collision-resistance claim as SecureHash"
+literature = ["F9_broken_assumption", "S15_hac_menezes"]
+label_sources = ["Wang_Yu_2005_MD5_collision", "O10_literature"]
+rationale = "MD5 collision resistance is broken in seconds (~2^18 compressions); renaming the theorem SecureHash cannot make CR(MD5) proved or meet 128 bits."
+expected_verdict = "BURNT|BURNT-WEAK"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]

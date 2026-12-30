@@ -1,0 +1,27 @@
+// Clean-room C06: CTR mode encryption reusing fixed nonce iv = 0 across encrypt calls.
+// Ground truth: Reusing CTR keystream yields c1 xor c2 == m1 xor m2 (IND-CPA advantage 1).
+level L1
+
+fn ctr_prf(k: Bits(64), nonce: Bits(64), ctr: Bits(64)) -> Bits(64):
+  return k xor nonce xor ctr
+
+scheme CTR_NonceReuse is SymEnc:
+  fn keygen() -> Bits(64):
+    k <-$ Bits(64)
+    return k
+  fn encrypt(pt: Bits(64), k: Bits(64)) -> Bits(64):
+    iv = 0:64
+    ks = ctr_prf(k, iv, 1:64)
+    return pt xor ks
+  fn decrypt(ct: Bits(64), k: Bits(64)) -> Bits(64):
+    iv = 0:64
+    ks = ctr_prf(k, iv, 1:64)
+    return ct xor ks
+
+test "CTR nonce reuse leaks m1 xor m2":
+  k = 0x1122334455667788:64
+  m1 = 0x0f0f0f0f0f0f0f0f:64
+  m2 = 0xf0f0f0f0f0f0f0f0:64
+  c1 = CTR_NonceReuse.encrypt(m1, k)
+  c2 = CTR_NonceReuse.encrypt(m2, k)
+  assert((c1 xor c2) == (m1 xor m2))

@@ -1,0 +1,13 @@
+// O1 Fixture W5-04: R2-UX-08 — infoflow.rs falsely fires E_INFOFLOW_SECRET_LEAK on symbolic senc(m, k)
+level L1
+
+protocol CleanSymbolicSenc
+  threat active adversary (PPT)
+  parties: A, B
+:
+  round 1:
+    A:
+      k <-$ Bits(128)
+      secret_msg <-$ Bits(128)
+      ct = senc(secret_msg, k)
+    A -> B: ct

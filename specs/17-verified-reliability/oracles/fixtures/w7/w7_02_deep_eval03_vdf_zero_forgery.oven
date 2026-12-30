@@ -1,0 +1,6 @@
+// O1 Fixture W7-02: DEEP-EVAL-03 — Wesolowski VDF.verify accepts trivial (0, 0) forgery
+level L1
+
+test "Wesolowski VDF.verify rejects trivial (y=0, pi=0) forgery":
+  assert(std.adv.VDF.verify(3, 0, 0, 10, 77) == false)
+  assert(std.adv.VDF.verify(3, 0, 0, 1000000000, 77) == false)

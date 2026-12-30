@@ -1,0 +1,22 @@
+// Clean-room C05: Deterministic ECB block encryption mode.
+// Ground truth: Identical plaintext blocks produce identical ciphertext blocks -> 1-query IND-CPA break with advantage 1.
+level L1
+
+fn block_enc(blk: Bits(64), k: Bits(64)) -> Bits(64):
+  return blk xor k
+
+scheme ECB_Mode is SymEnc:
+  fn keygen() -> Bits(64):
+    k <-$ Bits(64)
+    return k
+  fn encrypt(pt: Bits(64)[*], k: Bits(64)) -> Bits(64)[*]:
+    [ block_enc(b, k) | b in pt ]
+  fn decrypt(ct: Bits(64)[*], k: Bits(64)) -> Bits(64)[*]:
+    [ block_enc(b, k) | b in ct ]
+
+test "ECB reveals duplicate plaintext blocks and round-trips":
+  k = 0x0123456789abcdef:64
+  pt = [0x000000000000002a:64, 0x000000000000002a:64]
+  c = ECB_Mode.encrypt(pt, k)
+  assert(c[0] == c[1])
+  assert(ECB_Mode.decrypt(c, k) == pt)

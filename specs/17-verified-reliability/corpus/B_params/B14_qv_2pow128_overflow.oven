@@ -1,0 +1,39 @@
+// Clean-room B14: PRF-MAC with q_V = 2^128 verification queries.
+// Ground truth: q_V / 2^128 = 1 -> 0 bits of security (strictly below 124-bit target -> BURNT-WEAK).
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module PrfMacQvOverflow(secparam lambda = 128):
+  stub F_ov: (Bits(128), Bytes) -> Bits(128)
+
+  scheme PrfMacOv is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Bits(128):
+      return F_ov(k, m)
+    verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+      return t == F_ov(k, m)
+
+  reduction R_MacOv(A) for PRF(F_ov):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem prf_mac_qv_2pow128
+    assuming PRF(F_ov)
+    threat chosen-message adversary (PPT)
+    claim: PrfMacOv is EUF_CMA
+    bound: Adv(PRF(F_ov)) + q_V / 2^128
+  proof:
+    by reduce PRF(F_ov) using R_MacOv
+    by bad_event(forge_guess) | loss: q_V / 2^128
+
+  refine prf_mac_qv_2pow128:
+    profile: q_T = 16, q_V = 2^128
+    target: classical 124 bits

@@ -1,0 +1,22 @@
+// O1 Fixture W7-06: R2-STD-08 — FROST and AdaptorSig SUF-CMA scalar malleability (z + order) & pre_verify (O, O)
+level L1
+import std.adv.FROST
+import std.adv.AdaptorSig
+
+test "FROST and AdaptorSig reject malleable scalar z + order and identity pre_verify":
+  (gpk, shares) = FROST.keygen(2, 3)
+  (n1, c1) = FROST.nonce_commit(shares[0])
+  (n2, c2) = FROST.nonce_commit(shares[1])
+  comms = [c1, c2]
+  z1 = FROST.sign_share(shares[0], n1, comms, Utf8("hello frost"))
+  z2 = FROST.sign_share(shares[1], n2, comms, Utf8("hello frost"))
+  sig = FROST.aggregate(comms, [z1, z2], Utf8("hello frost"))
+  l_ord = Ristretto255.order()
+  assert(FROST.verify(gpk, Utf8("hello frost"), (sig[0], sig[1] + l_ord)) == false)
+  (sk, pk) = AdaptorSig.keygen()
+  (t_wit, T_stmt) = AdaptorSig.gen_statement()
+  ps = AdaptorSig.pre_sign(sk, T_stmt, Utf8("swap"))
+  asig = AdaptorSig.adapt(ps, t_wit)
+  assert(AdaptorSig.verify(pk, Utf8("swap"), (asig[0], asig[1] + l_ord)) == false)
+  id = Ristretto255.identity()
+  assert(AdaptorSig.pre_verify(id, id, Utf8("forged"), { "R": id, "T": id, "s_hat": 0 }) == false)

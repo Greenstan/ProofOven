@@ -1,0 +1,16 @@
+id = "G11_krack_wpa2_nonce_reset"
+category = "G"
+literature = ["flaw_krack_2017", "F2_model_gap", "F10_impl_deviation"]
+label_sources = ["O10_literature", "DOI:10.1145/3133956.3134027", "O4_tamarin_proverif"]
+rationale = "Replaying Msg3 in the WPA2 4-way handshake forces key reinstallation and resets packet number pn=0, causing AEAD keystream reuse with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

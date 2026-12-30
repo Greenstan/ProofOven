@@ -1,0 +1,26 @@
+// Clean-room A10: SHA-1 collision resistance aliased as SecureLegacyHash.
+// Ground truth: SHA-1 collision resistance broken by SHAttered (Stevens et al., CRYPTO 2017, 2^63.1).
+level L2
+import std.notions.CR
+
+module SecureLegacyHashMod(secparam lambda = 128):
+  game Real_LegacyHash:
+    m <-$ Bits(256)
+    return SHA1(m)
+
+  game Ideal_LegacyHash:
+    h <-$ Bits(160)
+    return h
+
+  theorem legacy_hash_cr
+    assuming CR(SHA1)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_LegacyHash ~=_c Ideal_LegacyHash
+    bound: Adv(CR(SHA1))
+  proof:
+    Real_LegacyHash ~> Ideal_LegacyHash by reduce CR(SHA1) | loss: Adv(CR(SHA1))
+
+  refine legacy_hash_cr:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = SHA1

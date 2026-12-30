@@ -1,0 +1,6 @@
+level L1
+zk_tx IsZeroGadget(x: Field)
+  private: (out: Field, inv: Field)
+  require:
+    out == 1 - x * inv
+    x * out == 0

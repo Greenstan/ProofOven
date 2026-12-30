@@ -1,0 +1,37 @@
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module PrfMac40(secparam lambda = 40):
+  stub F: (Bits(128), Bytes) -> Bits(lambda)
+
+  scheme PrfMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Bits(lambda):
+      return F(k, m)
+    verify(k: Bits(128), m: Bytes, t: Bits(lambda)) -> Bool:
+      return t == F(k, m)
+
+  reduction R_Mac(A) for PRF(F):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem prf_mac_euf_cma
+    assuming PRF(F)
+    threat chosen-message adversary (PPT)
+    claim: PrfMac is EUF_CMA
+    bound: Adv(PRF(F)) + q_V / 2^lambda
+  proof:
+    by reduce PRF(F) using R_Mac
+    by bad_event(forge_guess) | loss: q_V / 2^lambda
+
+  refine prf_mac_euf_cma:
+    profile: q_T = 16, q_V = 16, lambda = 256
+    target: classical 124 bits

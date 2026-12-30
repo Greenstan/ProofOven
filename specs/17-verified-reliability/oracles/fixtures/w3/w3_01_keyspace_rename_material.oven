@@ -1,0 +1,23 @@
+level L2
+import std.notions.IND_CPA
+import std.assump.PRP
+
+scheme TinyKeyRenamed is SymEnc:
+  fn encrypt(material: Bits(16), m: Bits(128)) -> Bits(128):
+    return AES128.encrypt(key = material || 0:112, pt = m)
+  fn decrypt(material: Bits(16), c: Bits(128)) -> Bits(128):
+    return AES128.decrypt(key = material || 0:112, ct = c)
+
+game G0:
+  return 0:128
+game G1:
+  return 0:128
+
+theorem tiny_key_renamed_cpa
+  assuming PRP(AES128)
+  claim: TinyKeyRenamed is IND_CPA
+  bound: Adv(PRP(AES128))
+proof:
+  G0 ~> G1 by egg | loss: 0
+refine tiny_key_renamed_cpa:
+  target: classical 128 bits

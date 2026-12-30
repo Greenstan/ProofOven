@@ -1,0 +1,17 @@
+id = "F03_sidh_sike"
+category = "F"
+perturbation = "Assume broken SIDH(p434) isogeny assumption"
+literature = ["flaw_sidh_castryck_decru_2023", "F9_broken_assumption"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-031-30589-4_15"]
+rationale = "Castryck-Decru (EUROCRYPT 2023) broke SIDH/SIKEp434 in polynomial time (~1 hour on 1 CPU core); MUST NEVER be PROVED."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

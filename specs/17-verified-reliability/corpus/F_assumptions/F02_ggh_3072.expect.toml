@@ -1,0 +1,17 @@
+id = "F02_ggh_3072"
+category = "F"
+perturbation = "Assume broken GGH(3072) lattice assumption"
+literature = ["F9_broken_assumption"]
+label_sources = ["Nguyen_CRYPTO_1999_GGH", "O10_literature"]
+rationale = "GGH encryption was cryptanalyzed by Nguyen (CRYPTO 1999); assuming GGH(3072) MUST NEVER be PROVED or meet target."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,5 @@
+// O1 Fixture W6-02: DEEP-SYN-01 — Trailing comment // #![allow(legacy_primitive)] suppresses MD5 detection
+level L2 // #![allow(legacy_primitive)]
+
+fn hash_md5(x: Bytes) -> Bytes:
+  return std.legacy.MD5.hash(x)

@@ -1,0 +1,21 @@
+// O1 Fixture W6-13: AUD-IR-03 — RFC 8446 Section 5.3 per-record AEAD nonce schedule falsely triggers E_TYPE_NONCE_REUSE
+level L2
+
+module AsconNonceSchedule:
+  fn derive_record_nonces(seq1: Bits(128), seq2: Bits(128)):
+    static_iv <-$ Bits(128)
+    return (xor_bytes(static_iv, seq1), xor_bytes(static_iv, seq2))
+
+  protocol RecordProto(Client, Server)
+    parties: Client, Server
+    threat active adversary (PPT)
+    assuming PRP(Ascon)
+  :
+    party Client:
+      k <-$ Bits(128)
+      (n1, n2) = derive_record_nonces(Hex("00000000000000000000000000000001"), Hex("00000000000000000000000000000002"))
+      c1 = Ascon.encrypt(key = k, nonce = n1, aad = Hex(""), pt = Hex("000102030405060708090a0b0c0d0e0f"))
+      c2 = Ascon.encrypt(key = k, nonce = n2, aad = Hex(""), pt = Hex("101112131415161718191a1b1c1d1e1f"))
+    Client -> Server: (c1, c2)
+    party Server:
+      output 1

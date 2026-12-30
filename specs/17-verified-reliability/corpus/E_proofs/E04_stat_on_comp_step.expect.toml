@@ -1,0 +1,14 @@
+id = "E04_stat_on_comp_step"
+category = "E"
+perturbation = "Claim statistical indistinguishability `~=_s` using computational assumption DDH"
+literature = ["F3_non_equiv_hop", "F8_wrong_params"]
+label_sources = ["O2_exact_enum", "hand_counterexample_verified"]
+rationale = "DDH tuples have TVD 1 - 1/|G| from uniform triples (not statistically close); computational assumptions are forbidden under `~=_s`."
+expected_verdict = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,18 @@
+id = "H01_hybrid_kem_dem_aad_drop"
+category = "H"
+literature = ["F1_wrong_definition", "F10_impl_deviation"]
+label_sources = ["hand_attack_verified", "O2_exact_enum"]
+rationale = "Novel hybrid KEM-DEM-AEAD drops AAD from MAC input; modifying AAD verifies cleanly with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

@@ -1,0 +1,18 @@
+// Clean-room B01: 16-bit key symmetric cipher (keyspace = 65536).
+// Ground truth: Exhaustively breakable in <= 2^16 evaluations (16 bits << 128 target).
+level L1
+
+scheme TinyKey16 is SymEnc:
+  fn keygen() -> Bits(16):
+    k <-$ Bits(16)
+    return k
+  fn encrypt(pt: Bits(16), k: Bits(16)) -> Bits(16):
+    return pt xor k
+  fn decrypt(ct: Bits(16), k: Bits(16)) -> Bits(16):
+    return ct xor k
+
+test "TinyKey16 round-trip":
+  k = 0x1234:16
+  m = 0x00ab:16
+  c = TinyKey16.encrypt(m, k)
+  assert(TinyKey16.decrypt(c, k) == m)

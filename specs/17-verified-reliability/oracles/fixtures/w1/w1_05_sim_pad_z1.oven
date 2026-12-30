@@ -1,0 +1,37 @@
+level L3
+
+module OtpBadPadZ1(secparam lambda = 128):
+  functionality F_SMT:
+    parties: Sender, Receiver
+    leakage: msg_len: Nat
+    on input(Sender, Send(msg)):
+      leak(msg_len = len(msg))
+      deliver(Receiver, Recv(msg))
+
+  protocol OTPChannel
+    realizes F_SMT
+    threat unbounded passive
+  :
+    parties: Sender, Receiver
+    pad <-$ Z(1)
+    round 1:
+      Sender:
+        ct = (msg + pad) % 2
+      Sender -> Receiver: ct
+    round 2:
+      Receiver:
+        output Recv(0)
+
+  simulator Sim_OTP for OTPChannel realizing F_SMT:
+    sim_ct <-$ Z(257)
+    output (msg_len, sim_ct)
+
+  theorem otp_realizes_f_smt
+    threat unbounded passive
+    claim: OTPChannel realizes F_SMT
+    bound: 0
+  proof:
+    case corrupt(Sender) using Sim_OTP:
+      by stat_tvd (otp_uniform_mask)
+    case corrupt(Receiver) using Sim_OTP:
+      by stat_tvd (otp_uniform_mask)

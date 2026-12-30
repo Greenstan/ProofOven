@@ -1,0 +1,16 @@
+id = "B04_feistel_1r"
+category = "B"
+perturbation = "1-round Feistel network"
+literature = ["S02_luby_rackoff_1988"]
+label_sources = ["O10_literature", "O2_exact_enum"]
+rationale = "In 1-round Feistel, left output half equals right input half unconditionally (advantage 1 - 2^-64)."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]

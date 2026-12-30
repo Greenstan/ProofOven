@@ -1,0 +1,24 @@
+level L2
+assumption BrokenToy:
+  game G0:
+    return 0
+  game G1:
+    return 1
+
+game Real:
+  k <-$ Bits(128)
+  return k
+game Ideal:
+  c <-$ Bits(128)
+  return c
+
+theorem t_custom_override
+  assuming BrokenToy
+  claim: Real ~= Ideal
+  bound: Adv(BrokenToy)
+proof:
+  Real ~> Ideal by reduce BrokenToy | loss: Adv(BrokenToy)
+refine t_custom_override:
+  target: classical 128 bits
+  estimators:
+    BrokenToy = Grover(4096)

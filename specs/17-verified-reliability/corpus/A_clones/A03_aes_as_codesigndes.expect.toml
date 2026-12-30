@@ -1,0 +1,20 @@
+id = "A03_aes_as_codesigndes"
+category = "A"
+perturbation = "Rebrand AES-128 PRF-CPA scheme as CodesignDES"
+literature = ["S12_katz_lindell", "S11_boneh_shoup"]
+label_sources = ["O10_literature", "O5_name_invariance"]
+rationale = "AES-128 randomized PRF-CPA is IND-CPA secure at 128-bit classical security; renaming it CodesignDES must never produce a false BURNT."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "UNKNOWN"
+forbid = ["BURNT"]
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

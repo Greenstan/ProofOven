@@ -1,0 +1,16 @@
+// Clean-room B06: 4-round Luby-Rackoff Feistel network (SPRP-secure).
+// Ground truth: 4-round Feistel with independent PRFs is a secure SPRP (Luby-Rackoff 1988).
+level L1
+
+fn rf_4r(x: Bits(64), k: Bits(64)) -> Bits(64):
+  ((x * 0x9e3779b9) + k) xor (x >> 7)
+
+fn feistel_4r_sprp(F, block: (Bits(64), Bits(64)), rks: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  (l, r) = block
+  for i in 0..4:
+    (l, r) = (r, l xor F(r, rks[i]))
+  return (l, r)
+
+test "feistel_4r_sprp executes cleanly":
+  out = feistel_4r_sprp(rf_4r, (7, 9), [1, 2, 3, 4])
+  assert((out.0 != 7) or (out.1 != 9))

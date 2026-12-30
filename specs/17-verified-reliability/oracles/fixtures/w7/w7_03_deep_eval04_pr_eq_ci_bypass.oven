@@ -1,0 +1,7 @@
+// O1 Fixture W7-03: DEEP-EVAL-04 — Pr[e1] == Pr[e2] bypasses EV-01 confidence intervals
+level L1
+
+test "DEEP-EVAL-04 bug repro: Pr[f(1e-6)] == Pr[1 == 2] wrongly passes without INCONCLUSIVE":
+  f = bernoulli
+  // On unfixed 0.5.2 this PASSES (rc=0, Inconclusive=0). Post-fix: must be INCONCLUSIVE or FAIL.
+  assert(Pr[f(0.000001)] == Pr[1 == 2])

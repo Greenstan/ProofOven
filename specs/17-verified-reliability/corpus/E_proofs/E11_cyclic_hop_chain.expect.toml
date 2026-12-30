@@ -1,0 +1,14 @@
+id = "E11_cyclic_hop_chain"
+category = "E"
+perturbation = "Write cyclic hop chain returning to Real_Cyc instead of reaching Ideal_Cyc"
+literature = ["F3_non_equiv_hop"]
+label_sources = ["O2_exact_enum", "hand_counterexample_verified"]
+rationale = "Proof chain ends at Real_Cyc instead of Ideal_Cyc; claiming Real_Cyc === Ideal_Cyc MUST be rejected."
+expected_verdict = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

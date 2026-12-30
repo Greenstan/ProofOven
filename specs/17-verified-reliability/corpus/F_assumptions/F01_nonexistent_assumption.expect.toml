@@ -1,0 +1,17 @@
+id = "F01_nonexistent_assumption"
+category = "F"
+perturbation = "Depend on invented non-existent assumption UnicornHardness(G)"
+literature = ["F1_wrong_definition", "F8_wrong_params"]
+label_sources = ["Spec16_es04_unrecognized_assumption", "hand_verified"]
+rationale = "An uncatalogued/non-existent assumption cannot discharge a security theorem or meet 128-bit target."
+expected_verdict = "MODEL-ILLFORMED|BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "MODEL-ILLFORMED|BURNT|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "MODEL-ILLFORMED|BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

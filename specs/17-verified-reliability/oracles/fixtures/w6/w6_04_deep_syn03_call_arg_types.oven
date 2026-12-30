@@ -1,0 +1,11 @@
+// O1 Fixture W6-04: DEEP-SYN-03 — Static typechecker discards call-site argument types
+level L2
+
+fn takes_bits(x: Bits(128)) -> Bits(128):
+  return x
+
+fn caller(n: Int, b256: Bits(256), s: Str) -> Bits(128):
+  let a = takes_bits(n)
+  let b = takes_bits(b256)
+  let c = takes_bits(s)
+  return a

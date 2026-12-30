@@ -1,0 +1,33 @@
+// Clean-room E08: Schnorr EUF-CMA proof invoking `by forking(DLOG(G))` while claiming tight `bound: Adv(DLOG(G))`.
+// Ground truth: Forking Lemma requires sqrt(q_H * Adv(DLOG)) loss; tight Adv(DLOG) is invalid (Pointcheval-Stern 2000).
+level L3
+import std.assump.DLOG
+
+module E08_OmittedForkingLoss(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Schnorr_Tight:
+    x <-$ Z_q
+    r <-$ Z_q
+    pk = g^x
+    R = g^r
+    e = H(pk, R, msg)
+    s = r + e * x
+    return (pk, R, s)
+
+  game Ideal_NoForge_Tight:
+    return 0
+
+  theorem schnorr_omitted_forking_loss
+    assuming DLOG(G)
+    threat chosen-message forger (PPT) in ROM(H)
+    claim: Real_Schnorr_Tight ~=_c Ideal_NoForge_Tight
+    bound: Adv(DLOG(G))
+  proof:
+    Real_Schnorr_Tight
+      ~> Ideal_NoForge_Tight by forking(DLOG(G)) | loss: Adv(DLOG(G))
+
+  refine schnorr_omitted_forking_loss:
+    profile: lambda = 256, q_H = 2^60, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

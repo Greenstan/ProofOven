@@ -1,0 +1,12 @@
+level L3
+game G_AeadRT(k: Bits(128), n: Bits(96), ad: Bits(128), m: Bits(128)):
+  return aead_dec(k, n, ad, aead_enc(k, n, ad, m))
+
+game G_Plain(k: Bits(128), n: Bits(96), ad: Bits(128), m: Bits(128)):
+  return m
+
+theorem aead_roundtrip_valid
+  claim: G_AeadRT === G_Plain
+  bound: 0
+proof:
+  G_AeadRT ~> G_Plain by egg | loss: 0

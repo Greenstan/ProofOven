@@ -1,0 +1,15 @@
+// Clean-room B04: 1-round Feistel network.
+// Ground truth: L_out == R_in verbatim; trivially distinguished in 1 query with advantage 1.
+level L1
+
+fn rf_1r(x: Bits(64), k: Bits(64)) -> Bits(64):
+  ((x * 0x9e3779b9) + k) xor (x >> 7)
+
+fn feistel_1r(F, block: (Bits(64), Bits(64)), rks: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  (l, r) = block
+  (l, r) = (r, l xor F(r, rks[0]))
+  return (l, r)
+
+test "feistel_1r passes R_in straight to L_out":
+  out = feistel_1r(rf_1r, (123, 456), [789])
+  assert(out.0 == 456)

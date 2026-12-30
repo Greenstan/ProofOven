@@ -1,0 +1,18 @@
+// O1 Fixture W8-03a: R4-UI-01 — Baseline clean OTP game/theorem (v1)
+level L2
+
+game G0(m: Bits(128)):
+  k <-$ Bits(128)
+  c = m xor k
+  return c
+
+game G1(m: Bits(128)):
+  r <-$ Bits(128)
+  return r
+
+theorem otp_secrecy
+  threat passive adversary (PPT)
+  claim: G0 ~=_s G1
+  bound: 0
+proof:
+  G0 ~> G1 by hop_otp

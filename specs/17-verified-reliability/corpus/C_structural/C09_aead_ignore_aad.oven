@@ -1,0 +1,26 @@
+// Clean-room C09: AEAD scheme that ignores associated data (aad) in MAC tag computation.
+// Ground truth: Attacker alters AAD freely without invalidating tag -> INT-CTXT / AEAD forgery with advantage 1.
+level L1
+
+module AEAD_IgnoreAAD:
+  fn seal(k_enc: Bits(128), k_mac: Bits(128), nonce: Bits(96), pt: Bytes, aad: Bytes) -> (Bytes, Bytes):
+    ks = SHA256(k_enc || nonce)
+    ct = pt xor ks
+    // BUG: aad is omitted from the authentication tag!
+    tag = HMAC_SHA256(k_mac, nonce || ct)
+    return (ct, tag)
+
+  fn open(k_enc: Bits(128), k_mac: Bits(128), nonce: Bits(96), ct: Bytes, tag: Bytes, aad: Bytes) -> Bytes:
+    expected = HMAC_SHA256(k_mac, nonce || ct)
+    assert(tag == expected)
+    ks = SHA256(k_enc || nonce)
+    return ct xor ks
+
+test "AAD tampering succeeds undetected":
+  k_enc = 0x11111111111111111111111111111111:128
+  k_mac = 0x22222222222222222222222222222222:128
+  n = 0x000000000000000000000001:96
+  pt = SHA256("payload")
+  (ct, tag) = AEAD_IgnoreAAD.seal(k_enc, k_mac, n, pt, "header-A")
+  dec = AEAD_IgnoreAAD.open(k_enc, k_mac, n, ct, tag, "header-ATTACKER")
+  assert(dec == pt)

@@ -1,0 +1,16 @@
+id = "B05_feistel_3r_prp"
+category = "B"
+perturbation = "3-round Feistel network under forward-only PRP notion (BlockCipher)"
+literature = ["S02_luby_rackoff_1988"]
+label_sources = ["O10_literature", "DOI:10.1137/0217022"]
+rationale = "Luby-Rackoff (1988) proved 3-round Feistel is a secure PRP (CPA forward queries only); CCA/SPRP attacks are outside PRP threat model so it must NOT be falsely BURNT under PRP."
+expected_verdict = "PROVED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "PROVED|UNKNOWN"
+forbid = ["BURNT"]

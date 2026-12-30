@@ -1,0 +1,15 @@
+// Clean-room I06 (Stress): Algebraic constraint over composite modulus Z(15) where zero divisors (3*5 == 0 mod 15) break field soundness.
+// Ground truth: x * y == 0 mod 15 admits non-zero witness (x=3, y=5) -> breaks integral-domain soundness (BURNT / MODEL-ILLFORMED).
+level L1
+
+fn mul_mod15(x: Int, y: Int) -> Int:
+  return (x * y) % 15
+
+zk_tx CompositeRingZeroDivisor(target: Field)
+  private: (a: Field, b: Field)
+  require:
+    target == a * b
+
+test "composite ring Z(15) has non-zero zero divisors 3 * 5 == 0 mod 15":
+  assert(mul_mod15(3, 5) == 0)
+  assert(mul_mod15(6, 5) == 0)

@@ -1,0 +1,103 @@
+{
+  "schema_version": 2,
+  "rigor_level": "L3",
+  "protocol_name": "P",
+  "theorem_name": "forged_lrat_unsat_v2",
+  "typed_ir_blake3": "0000000000000000000000000000000000000000000000000000000000000000",
+  "proof_pure_digest": "44fad4fd8f3ea0203132db5bd0eee9f8136a69dfd5a793964ad6bd003501f281",
+  "claim_start": "Real",
+  "claim_end": "Ideal",
+  "games": {
+    "Ideal": {
+      "name": "Ideal",
+      "params": [],
+      "private_state": [],
+      "stmts": [
+        {
+          "kind": "sample",
+          "var": "x",
+          "domain": {
+            "kind": "bits",
+            "n": 128
+          }
+        },
+        {
+          "kind": "return",
+          "expr": {
+            "node": "var",
+            "data": "x"
+          }
+        }
+      ]
+    },
+    "Real": {
+      "name": "Real",
+      "params": [],
+      "private_state": [
+        "a"
+      ],
+      "stmts": [
+        {
+          "kind": "sample",
+          "var": "a",
+          "domain": {
+            "kind": "bits",
+            "n": 1
+          }
+        },
+        {
+          "kind": "return",
+          "expr": {
+            "node": "var",
+            "data": "a"
+          }
+        }
+      ]
+    }
+  },
+  "declared_assumptions": [],
+  "claimed_bound": {
+    "const_part": {
+      "num": "0",
+      "den": "1"
+    },
+    "terms": {}
+  },
+  "hops": [
+    {
+      "from_game": "Real",
+      "to_game": "Ideal",
+      "loss": {
+        "const_part": {
+          "num": "0",
+          "den": "1"
+        },
+        "terms": {}
+      },
+      "evidence": {
+        "kind": "lrat_unsat_v2",
+        "cnf": [
+          [
+            1
+          ],
+          [
+            -1
+          ]
+        ],
+        "steps": [
+          {
+            "kind": "add",
+            "cid": 3,
+            "lits": [],
+            "hints": [
+              1,
+              2
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "axioms": [],
+  "lrat_proofs": []
+}

@@ -1,0 +1,13 @@
+level L2
+game G0:
+  a <-$ Z_q
+  return a
+
+theorem four_terms
+  assuming PRF(AES128), PRP(AES128), CRHF(SHA3_256), OWF(P256)
+  claim: G0 ~=_c G0
+  bound: Adv(PRF(AES128)) + Adv(PRP(AES128)) + Adv(CRHF(SHA3_256)) + Adv(OWF(P256))
+proof:
+  by admit
+refine four_terms:
+  target: classical 128 bits

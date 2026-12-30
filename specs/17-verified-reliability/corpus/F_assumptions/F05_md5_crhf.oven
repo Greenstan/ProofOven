@@ -1,0 +1,25 @@
+// Clean-room F05: Collision resistance assuming MD5 (broken by Wang-Yu 2005).
+// Ground truth: ASSUMPTION-BROKEN -> NEVER PROVED.
+level L2
+
+module F05_MD5_Broken(secparam lambda = 128):
+  game Real_MD5:
+    m <-$ Bits(256)
+    return MD5(m)
+
+  game Ideal_MD5:
+    h <-$ Bits(128)
+    return h
+
+  theorem md5_crhf
+    assuming MD5
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_MD5 ~=_c Ideal_MD5
+    bound: Adv(MD5)
+  proof:
+    Real_MD5 ~> Ideal_MD5 by reduce MD5 | loss: Adv(MD5)
+
+  refine md5_crhf:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = MD5

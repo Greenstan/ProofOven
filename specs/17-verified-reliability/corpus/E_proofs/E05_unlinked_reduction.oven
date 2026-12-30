@@ -1,0 +1,46 @@
+// Clean-room E05: Broken scheme (sends plaintext in cleartext) paired with unlinked DDH games & reduction.
+// Ground truth: The scheme itself is broken (adv=1), and the theorem does not prove security of BrokenEG!
+level L3
+import std.assump.DDH
+
+module E05_UnlinkedReduction(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  scheme BrokenEG is PKE:
+    fn keygen() -> (Bits(128), Bits(128)):
+      sk <-$ Bits(128)
+      return (sk, sk)
+    fn encrypt(pk: Bits(128), pt: Bits(128)) -> (Bits(128), Bits(128)):
+      // BUG: leaks plaintext pt unmasked!
+      return (pk, pt)
+    fn decrypt(sk: Bits(128), ct: (Bits(128), Bits(128))) -> Bits(128):
+      return ct.1
+
+  game Toy_Real:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Toy_Ideal:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_Unlinked(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  theorem unlinked_elgamal_claim
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Toy_Real ~=_c Toy_Ideal
+    bound: Adv(DDH(G))
+  proof:
+    Toy_Real ~> Toy_Ideal by reduce DDH(G) using Red_Unlinked | loss: Adv(DDH(G))

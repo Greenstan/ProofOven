@@ -1,0 +1,11 @@
+// O1 Fixture W6-03: DEEP-SYN-02 — Type erasure allows mixing Z(17) <-> Z(23) and Bits(128) xor Bits(256)
+level L2
+
+fn bad_mod(x: Z(17)) -> Z(23):
+  return x
+
+fn bad_xor_width(a: Bits(128), b: Bits(256)) -> Bits(128):
+  return a xor b
+
+fn bad_secret_to_public(s: Secret(Bits(128))) -> Public(Bits(128)):
+  return s

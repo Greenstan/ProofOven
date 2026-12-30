@@ -1,0 +1,7 @@
+@allow(legacy_primitive) // note: not two_time_pad
+// O1 Fixture W6-08: R3-INV-08 — Comment // two_time_pad suppresses E_TYPE_NONCE_REUSE file-wide
+level L2
+
+fn bad_otp(m1: Bits(128), m2: Bits(128)) -> (Bits(128), Bits(128)):
+  k <-$ Bits(128)
+  return (m1 xor k, m2 xor k)

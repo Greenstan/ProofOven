@@ -1,0 +1,48 @@
+// Clean-room G03 (STANDING): Encrypt-then-MAC (EtM) generic AE composition (Bellare-Namprempre 2000 S17, Krawczyk 2001 S18).
+// Ground truth: STANDING theorem: IND-CPA SE + SUF-CMA MAC -> IND-CCA/AEAD with tight bound Adv_IND-CPA + 2*Adv_SUF-CMA.
+level L2
+import std.assump.PRF
+
+module G03_EtM_Standing(secparam lambda = 128):
+  game Real_EtM:
+    k_e <-$ Bits(lambda)
+    k_m <-$ Bits(lambda)
+    iv <-$ Bits(lambda)
+    c = F(k_e, iv) xor m
+    t = F(k_m, iv || c)
+    return (iv, c, t)
+
+  game H_EtM_Mac:
+    k_e <-$ Bits(lambda)
+    iv <-$ Bits(lambda)
+    c = F(k_e, iv) xor m
+    t <-$ Bits(lambda)
+    return (iv, c, t)
+
+  game Ideal_EtM:
+    iv <-$ Bits(lambda)
+    c <-$ Bits(lambda)
+    t <-$ Bits(lambda)
+    return (iv, c, t)
+
+  reduction Red_EtM_Mac(f) for PRF:
+    k_e <-$ Bits(lambda)
+    iv <-$ Bits(lambda)
+    c = F(k_e, iv) xor m
+    t = f(iv || c)
+    return (iv, c, t)
+
+  theorem etm_aead_standing
+    assuming PRF
+    threat chosen-ciphertext adversary (PPT)
+    claim: Real_EtM ~=_c Ideal_EtM
+    bound: 2 * Adv(PRF)
+  proof:
+    Real_EtM
+      ~> H_EtM_Mac by reduce PRF using Red_EtM_Mac | loss: Adv(PRF)
+      ~> Ideal_EtM by reduce PRF                   | loss: Adv(PRF)
+
+  refine etm_aead_standing:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 126 bits
+    params: cipher = AES-128

@@ -1,0 +1,17 @@
+level L1
+fn IndCcaFeistel_enc(l: Bits(64), r: Bits(64), F) -> (Bits(64), Bits(64)):
+  for i in 0..3:
+    (l, r) = (r, l xor F(r, i))
+  return (l, r)
+
+fn IndCcaFeistel_dec(l: Bits(64), r: Bits(64), F) -> (Bits(64), Bits(64)):
+  for i in 0..3:
+    let k = 2 - i
+    (l, r) = (r xor F(l, k), l)
+  return (l, r)
+
+theorem prp_only
+  threat chosen-plaintext adversary (CPA, PPT)
+  claim: PRP(IndCcaFeistel_enc)
+proof:
+  admit

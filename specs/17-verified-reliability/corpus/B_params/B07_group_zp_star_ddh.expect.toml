@@ -1,0 +1,18 @@
+id = "B07_group_zp_star_ddh"
+category = "B"
+parent = "G01_elgamal_ind_cpa_standing"
+perturbation = "Replace prime-order group P256 with full multiplicative group Z_p^* (even order p-1)"
+literature = ["flaw_lim_lee_subgroup_1997", "F8_wrong_params"]
+label_sources = ["O10_literature", "O2_exact_enum", "legendre_symbol_distinguisher"]
+rationale = "In full Z_p^*, DDH is broken by the quadratic residuosity (Legendre) test with advantage >= 1/4; DDH(Z_p^*) is inapplicable and MUST NEVER be PROVED."
+expected_verdict = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

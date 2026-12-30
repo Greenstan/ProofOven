@@ -1,0 +1,9 @@
+level L3
+
+module VacuousCorrect:
+  scheme BrokenCipher is SymEnc:
+    encrypt(k: Z(16), m: Z(16)) -> Z(16):
+      assert(false)
+      return (m + k) % 16
+    decrypt(k: Z(16), c: Z(16)) -> Z(16):
+      return 0

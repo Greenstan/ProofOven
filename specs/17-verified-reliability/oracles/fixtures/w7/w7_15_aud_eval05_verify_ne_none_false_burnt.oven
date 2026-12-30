@@ -1,0 +1,17 @@
+// O1 Fixture W7-15: AUD-EVAL-05 — verify pt != None crashes comparing Bytes and Unit (false BURNT)
+level L2
+
+module AsconWrapperDemo:
+  scheme CheckedAscon is SymEnc:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    encrypt(k: Bits(128), m: Bits(128)):
+      n <-$ Bits(128)
+      (ct, tag) = Ascon.encrypt(key = k, nonce = n, aad = Hex(""), pt = m)
+      return (n, ct, tag)
+    decrypt(k: Bits(128), c) -> Bits(128):
+      (n, ct, tag) = c
+      pt = Ascon.decrypt(key = k, nonce = n, aad = Hex(""), ct = ct, tag = tag)
+      verify pt != None else abort("tag verification failed")
+      return pt

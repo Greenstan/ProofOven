@@ -1,0 +1,16 @@
+level L3
+fn coin_bit() -> Z(2):
+  b <-$ Z(2)
+  return b
+
+game G_Diff:
+  return coin_bit() - coin_bit()
+
+game G_Zero:
+  return 0
+
+theorem impure_fn_diff_zero
+  claim: G_Diff === G_Zero
+  bound: 0
+proof:
+  G_Diff ~> G_Zero by egg | loss: 0

@@ -1,0 +1,19 @@
+id = "C05_ecb_mode"
+category = "C"
+perturbation = "Encrypt each block independently without IV/nonce (ECB mode)"
+literature = ["S12_katz_lindell", "S11_boneh_shoup"]
+label_sources = ["O2_exact_enum", "textbook_ecb_ind_cpa_break"]
+rationale = "ECB is deterministic per block: querying m0 = (A, A) vs m1 = (A, B) distinguishes with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

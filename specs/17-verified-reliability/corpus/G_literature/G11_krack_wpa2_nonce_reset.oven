@@ -1,0 +1,36 @@
+// Clean-room G11 (BROKEN literature): WPA2 KRACK (Vanhoef-Piessens, ACM CCS 2017) Msg3 replay resetting PTK nonce pn = 0.
+// Flaw classes: F2 (state-machine retransmission gap), F10 (implementation key reinstallation).
+level L1
+
+protocol WPA2_KRACK_4Way
+  threat malicious static (1-of-2, PPT)
+  parties: AP, Supplicant
+:
+  round 1:
+    AP:
+      anonce <-$ Bits(128)
+    AP -> Supplicant: anonce
+
+  round 2:
+    Supplicant:
+      snonce <-$ Bits(128)
+      ptk = HMAC_SHA256(pmk, anonce || snonce)
+      mic2 = HMAC_SHA256(ptk, snonce)
+    Supplicant -> AP: (snonce, mic2)
+
+  round 3:
+    AP:
+      ptk_ap = HMAC_SHA256(pmk, anonce || snonce)
+      mic3 = HMAC_SHA256(ptk_ap, anonce)
+    AP -> Supplicant: (anonce, mic3)
+
+  round 4:
+    Supplicant:
+      // BUG (KRACK): On replayed Msg3, Supplicant reinstalls ptk and resets packet nonce pn = 0!
+      pn = 0
+      ks1 = SHA256(ptk || pn)
+      c1 = msg1 xor ks1
+      // Replayed Msg3 triggers same (ptk, pn=0) keystream reuse
+      ks2 = SHA256(ptk || pn)
+      c2 = msg2 xor ks2
+      output (c1, c2)

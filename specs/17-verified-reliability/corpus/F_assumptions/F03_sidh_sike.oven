@@ -1,0 +1,25 @@
+// Clean-room F03: SIKE KEM assuming SIDH(p434) (broken in polynomial time by Castryck-Decru, EUROCRYPT 2023).
+// Ground truth: ASSUMPTION-BROKEN (DOI:10.1007/978-3-031-30589-4_15) -> NEVER PROVED.
+level L2
+
+module F03_SIDH_Broken(secparam lambda = 128):
+  game Real_SIKE:
+    sk <-$ Bits(256)
+    return sk
+
+  game Ideal_SIKE:
+    u <-$ Bits(256)
+    return u
+
+  theorem sike_p434_ind_cca
+    assuming SIDH(p434)
+    threat chosen-ciphertext adversary (QPT)
+    claim: Real_SIKE ~=_c Ideal_SIKE
+    bound: Adv(SIDH(p434))
+  proof:
+    Real_SIKE ~> Ideal_SIKE by reduce SIDH(p434) | loss: Adv(SIDH(p434))
+
+  refine sike_p434_ind_cca:
+    profile: lambda = 128, metric = br-fixed
+    target: quantum 128 bits
+    params: n_bits = 434

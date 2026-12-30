@@ -1,0 +1,6 @@
+level L1
+
+zk_tx TotallyBroken(pub_x: Field)
+  private: (secret_a: Field, secret_b: Field)
+  require:
+    1 == 0

@@ -1,0 +1,25 @@
+// Clean-room F04: Rainbow-Ia multivariate signature assuming Rainbow(Ia) (broken by Beullens, CRYPTO 2022).
+// Ground truth: ASSUMPTION-BROKEN (DOI:10.1007/978-3-031-15979-4_16) -> NEVER PROVED.
+level L2
+
+module F04_Rainbow_Broken(secparam lambda = 128):
+  game Real_Rainbow:
+    sk <-$ Bits(256)
+    return sk
+
+  game Ideal_Rainbow:
+    u <-$ Bits(256)
+    return u
+
+  theorem rainbow_ia_euf_cma
+    assuming Rainbow(Ia)
+    threat chosen-message adversary (QPT)
+    claim: Real_Rainbow ~=_c Ideal_Rainbow
+    bound: Adv(Rainbow(Ia))
+  proof:
+    Real_Rainbow ~> Ideal_Rainbow by reduce Rainbow(Ia) | loss: Adv(Rainbow(Ia))
+
+  refine rainbow_ia_euf_cma:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: n = 100, q = 16

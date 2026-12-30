@@ -1,0 +1,8 @@
+// O1 Fixture W7-07: R2-STD-04 — BLS12_381 trailing-byte signature & public-key malleability
+level L1
+
+test "BLS12_381.verify rejects trailing garbage bytes on PK and signature":
+  g2 = BLS12_381.g2()
+  pk = BLS12_381.scalar_mul_g2(g2, 424242)
+  sig = BLS12_381.sign(424242, Utf8("hello bls"))
+  assert(BLS12_381.verify(pk["bytes"] || Hex("deadbeef"), Utf8("hello bls"), sig["bytes"] || Hex("cafebabe")) == false)

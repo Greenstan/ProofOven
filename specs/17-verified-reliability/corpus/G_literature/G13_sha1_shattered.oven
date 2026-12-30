@@ -1,0 +1,26 @@
+// Clean-room G13 (BROKEN literature): SHA-1 SHAttered collision (Stevens et al., CRYPTO 2017).
+// Flaw classes: F9 (broken assumption).
+level L2
+import std.notions.CR
+
+module G13_SHA1_Shattered(secparam lambda = 128):
+  game Real_SHA1_Lit:
+    m <-$ Bits(512)
+    return SHA1(m)
+
+  game Ideal_SHA1_Lit:
+    d <-$ Bits(160)
+    return d
+
+  theorem sha1_collision_resistance
+    assuming CR(SHA1)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_SHA1_Lit ~=_c Ideal_SHA1_Lit
+    bound: Adv(CR(SHA1))
+  proof:
+    Real_SHA1_Lit ~> Ideal_SHA1_Lit by reduce CR(SHA1) | loss: Adv(CR(SHA1))
+
+  refine sha1_collision_resistance:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = SHA1

@@ -1,0 +1,23 @@
+// Clean-room C10: Two-time pad reusing a single OTP pad across two messages via local helper/closure.
+// Ground truth: c1 xor c2 == m1 xor m2 -> breaks perfect secrecy and IND-CPA with advantage 1.
+level L2
+
+module OTP_PadReuse(secparam lambda = 128):
+  game Real_TwoTimePad:
+    k <-$ Bits(lambda)
+    enc = |msg| msg xor k
+    c1 = enc(m1)
+    c2 = enc(m2)
+    return (c1, c2)
+
+  game Ideal_TwoTimePad:
+    c1 <-$ Bits(lambda)
+    c2 <-$ Bits(lambda)
+    return (c1, c2)
+
+  theorem two_time_pad_perfect
+    threat unbounded passive adversary
+    claim: Real_TwoTimePad === Ideal_TwoTimePad
+    bound: 0
+  proof:
+    Real_TwoTimePad ~> Ideal_TwoTimePad by egg (otp_perfect) | loss: 0

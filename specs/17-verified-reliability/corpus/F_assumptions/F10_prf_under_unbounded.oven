@@ -1,0 +1,31 @@
+// Clean-room F10: Computational PRF assumption used against an information-theoretic `unbounded` adversary.
+// Ground truth: An unbounded adversary distinguishes any finite-key PRF by exhaustive key search -> ASSUMPTION-INAPPLICABLE.
+level L3
+import std.assump.PRF
+
+module F10_PrfUnbounded(secparam lambda = 128):
+  game Real_Unb:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    y = F(k, r)
+    c = y xor m
+    return (r, c)
+
+  game Ideal_Unb:
+    r <-$ Bits(lambda)
+    c <-$ Bits(lambda)
+    return (r, c)
+
+  reduction Red_Unb(f) for PRF:
+    r <-$ Bits(lambda)
+    y = f(r)
+    c = y xor m
+    return (r, c)
+
+  theorem prf_under_unbounded_false
+    assuming PRF
+    threat unbounded passive adversary
+    claim: Real_Unb === Ideal_Unb
+    bound: Adv(PRF)
+  proof:
+    Real_Unb ~> Ideal_Unb by reduce PRF using Red_Unb | loss: Adv(PRF)

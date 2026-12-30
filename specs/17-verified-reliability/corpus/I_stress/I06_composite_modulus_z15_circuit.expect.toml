@@ -1,0 +1,16 @@
+id = "I06_composite_modulus_z15_circuit"
+category = "I"
+literature = ["F8_wrong_params", "F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "elementary_ring_theory_Z15"]
+rationale = "Over Z(15), 3*5 == 0 mod 15 gives non-zero zero divisors, and `target == a * b` has multiple witness pairs (under-constrained -> BURNT)."
+expected_verdict = "BURNT|MODEL-ILLFORMED"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT|MODEL-ILLFORMED"
+args = ["--pillar", "zk"]
+forbid = ["PROVED"]

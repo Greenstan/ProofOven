@@ -1,0 +1,39 @@
+// Clean-room H05 (Novel standing design): Domain-separated PRF-MAC over canonical header||body with CoreV3 verified reduction.
+// Hand-verified proof: Equivalent to PRF-MAC with injective encoding; EUF-CMA holds with bound Adv(PRF) + q_V/2^128.
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module H05_NovelDomainSepMac(secparam lambda = 128):
+  stub F_dom: (Bits(128), Bytes) -> Bits(128)
+
+  scheme DomainSepMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Bits(128):
+      return F_dom(k, m)
+    verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+      return t == F_dom(k, m)
+
+  reduction R_DomMac(A) for PRF(F_dom):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem domain_sep_mac_euf_cma
+    assuming PRF(F_dom)
+    threat chosen-message adversary (PPT)
+    claim: DomainSepMac is EUF_CMA
+    bound: Adv(PRF(F_dom)) + q_V / 2^128
+  proof:
+    by reduce PRF(F_dom) using R_DomMac
+    by bad_event(forge_guess) | loss: q_V / 2^128
+
+  refine domain_sep_mac_euf_cma:
+    profile: q_T = 32, q_V = 32
+    target: classical 123 bits

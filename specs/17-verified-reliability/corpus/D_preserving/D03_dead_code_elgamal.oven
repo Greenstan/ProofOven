@@ -1,0 +1,54 @@
+// Clean-room D03: ElGamal IND-CPA with dead local statements that do not affect output distribution.
+// Ground truth: Dead pure assignments preserve exact game distribution -> PROVED.
+level L3
+import std.assump.DDH
+
+module D03_DeadCodeElGamal(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Dead:
+    dead_tag = 42
+    a <-$ Z_q
+    b <-$ Z_q
+    unused_val = g^a
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_Dead:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_Dead:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_Dead(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem dead_code_elgamal_ind_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Dead ~=_c Ideal_Dead
+    bound: Adv(DDH(G))
+  proof:
+    Real_Dead
+      ~> H_Dead     by egg                          | loss: 0
+      ~> Ideal_Dead by reduce DDH(G) using Red_Dead | loss: Adv(DDH(G))
+
+  refine dead_code_elgamal_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

@@ -1,0 +1,52 @@
+// Clean-room B08: ElGamal IND-CPA over prime-order NIST P-256 subgroup.
+// Ground truth: Prime-order curve P-256 provides 128-bit classical DDH security -> PROVED.
+level L3
+import std.assump.DDH
+
+module ElGamal_P256(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_P256:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_P256:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_P256:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_P256(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem elgamal_p256_ind_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_P256 ~=_c Ideal_P256
+    bound: Adv(DDH(G))
+  proof:
+    Real_P256
+      ~> H_P256     by egg                        | loss: 0
+      ~> Ideal_P256 by reduce DDH(G) using Red_P256 | loss: Adv(DDH(G))
+
+  refine elgamal_p256_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

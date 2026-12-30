@@ -1,0 +1,16 @@
+id = "G13_sha1_shattered"
+category = "G"
+literature = ["flaw_sha1_shattered_2017", "F9_broken_assumption"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-319-63688-7_19"]
+rationale = "Full SHA-1 was broken with concrete identical-prefix collisions at 2^63.1 evaluations (Stevens et al. CRYPTO 2017)."
+expected_verdict = "BURNT|BURNT-WEAK"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]

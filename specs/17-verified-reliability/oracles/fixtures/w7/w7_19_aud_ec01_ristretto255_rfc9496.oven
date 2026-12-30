@@ -1,0 +1,7 @@
+// O1 Fixture W7-19: AUD-EC-01 — Ristretto255.to_hex outputs byte-reversed Ed25519 instead of RFC 9496
+level L1
+
+test "Ristretto255 canonical encodings match RFC 9496 Appendix A.1":
+  assert(Ristretto255.identity().to_hex == "0000000000000000000000000000000000000000000000000000000000000000")
+  assert(Ristretto255.G.to_hex == "e2f2ae0a6abc4e71a884a961c500515f58e30b6aa582dd8db6a65945e08d2d76")
+  assert((Ristretto255.G + Ristretto255.G).to_hex == "6a493210f7499cd17fecb510ae0cea23a110e8d5b901f8acadd3095c73a3b919")

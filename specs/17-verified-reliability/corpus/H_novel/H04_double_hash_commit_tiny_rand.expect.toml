@@ -1,0 +1,15 @@
+id = "H04_double_hash_commit_tiny_rand"
+category = "H"
+literature = ["F8_wrong_params"]
+label_sources = ["hand_attack_verified", "O2_exact_enum"]
+rationale = "8-bit randomness provides only 256 possibilities; checking H(H(m_b || r)) for r in 0..256 breaks commitment hiding with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]

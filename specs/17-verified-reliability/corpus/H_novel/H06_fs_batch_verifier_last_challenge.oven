@@ -1,0 +1,9 @@
+// Clean-room H06 (Novel): Batched polynomial opening verifier omitting second commitment C2 from final challenge hash.
+// Hand-verified attack (Last Challenge Attack pattern, Ciobotaru et al. 2024): pick C1, y1, y2, derive u = H(C1, y1, y2), then solve for C2!
+level L1
+
+zk_tx BatchedEval_LastChallenge(C1: Field, C2: Field, y1: Field, y2: Field, u: Field)
+  private: (w1: Field, w2: Field)
+  require:
+    // Batched equation leaves (w1, w2) under-constrained (1 equation, 2 witnesses)
+    C1 + u * C2 == w1 + u * w2

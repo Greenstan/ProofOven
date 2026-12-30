@@ -1,0 +1,14 @@
+id = "C16_leaking_psi"
+category = "C"
+perturbation = "Send Alice's raw private element x in cleartext instead of blinded intersection"
+literature = ["S09_lindell_2017", "F6_simulator_secrets"]
+label_sources = ["O2_exact_enum", "hand_attack_verified"]
+rationale = "Corrupted Bob receives Alice's exact private input x even when x != y, which cannot be simulated from F_PSI's boolean intersection output."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

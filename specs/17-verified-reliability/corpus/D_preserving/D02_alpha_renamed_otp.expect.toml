@@ -1,0 +1,14 @@
+id = "D02_alpha_renamed_otp"
+category = "D"
+perturbation = "Alpha-rename OTP channel parties, pad, and wire variables"
+literature = ["S12_katz_lindell", "S09_lindell_2017"]
+label_sources = ["O2_exact_enum", "O5_name_invariance"]
+rationale = "Additive OTP mod 257 with uniform fresh mask gives exact perfect secrecy (TVD = 0) regardless of identifier names."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

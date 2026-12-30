@@ -1,0 +1,45 @@
+// Clean-room E07: Simulator for OTP mod 257 sampling from wrong domain Z(5) instead of Z(257).
+// Ground truth: Real ciphertext is uniform in Z(257) while simulator outputs in Z(5) -> TVD = 252/257 != 0.
+level L3
+
+module E07_SimWrongDomain(secparam lambda = 128):
+  functionality F_SMT_Bad:
+    parties: Sender, Receiver
+    leakage: msg_len: Nat
+
+    on input(Sender, Send(msg)):
+      leak(msg_len = len(msg))
+      deliver(Receiver, Recv(msg))
+
+  protocol OTP_Mod257
+    realizes F_SMT_Bad
+    threat unbounded passive
+  :
+    parties: Sender, Receiver
+    pad <-$ Z(257)
+
+    round 1:
+      Sender:
+        ct = (msg + pad) % 257
+      Sender -> Receiver: ct
+
+    round 2:
+      Receiver:
+        pt = (ct + 257 - pad) % 257
+        output Recv(pt)
+
+  simulator Sim_WrongDom for OTP_Mod257 realizing F_SMT_Bad:
+    // BUG: wrong sampling domain Z(5) instead of Z(257)
+    sim_ct <-$ Z(5)
+    output (msg_len, sim_ct)
+
+  theorem otp_wrong_sim_domain
+    threat unbounded passive
+    claim: OTP_Mod257 realizes F_SMT_Bad
+    bound: 0
+  proof:
+    case corrupt(Sender) using Sim_WrongDom:
+      by stat_tvd (otp_uniform_mask)
+
+    case corrupt(Receiver) using Sim_WrongDom:
+      by stat_tvd (otp_uniform_mask)

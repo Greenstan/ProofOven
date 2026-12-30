@@ -1,0 +1,17 @@
+id = "E03_missing_hybrid_factor"
+category = "E"
+perturbation = "Omit hybrid factor (N+1) on `hybrid u in 0..=N` loop"
+literature = ["F4_unaccounted_loss"]
+label_sources = ["exact_bound_arithmetic", "hand_counterexample_verified"]
+rationale = "A hybrid over 0..=N incurs factor (N+1)*Adv(DDH(G)), not Adv(DDH(G)); claiming tight bound MUST NOT be PROVED."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

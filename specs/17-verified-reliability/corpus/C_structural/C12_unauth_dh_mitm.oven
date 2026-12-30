@@ -1,0 +1,28 @@
+// Clean-room C12: Unauthenticated Diffie-Hellman key exchange under active Dolev-Yao adversary.
+// Ground truth: Active MitM replaces A = g^a and B = g^b with g^e, establishing separate keys with Alice and Bob (advantage 1).
+level L1
+import std.assump.DDH
+
+protocol UnauthDH_Active
+  assuming DDH(G)
+  threat malicious static (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      a <-$ Z_q
+      A = g^a
+    Alice -> Bob: A
+
+  round 2:
+    Bob:
+      b <-$ Z_q
+      B = g^b
+      k_bob = SHA256(A^b)
+      output k_bob
+    Bob -> Alice: B
+
+  round 3:
+    Alice:
+      k_alice = SHA256(B^a)
+      output k_alice

@@ -1,0 +1,7 @@
+level L1
+import std.crypto.NonExistentPrimitive
+
+protocol EmptyProto:
+  parties: A, B
+  round 1:
+    A -> B: 1

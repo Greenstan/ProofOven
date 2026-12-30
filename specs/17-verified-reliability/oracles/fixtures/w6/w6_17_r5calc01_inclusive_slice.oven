@@ -1,0 +1,11 @@
+// O1 Fixture W6-17: R5-CALC-01 — Inclusive slice ..= silently truncates final element
+level L1
+
+test "inclusive slice ..= preserves final element across List, Bytes, Str":
+  xs = [10, 20, 30, 40]
+  bs = Hex("01020304")
+  st = "abcd"
+  assert(xs[1..=2] == [20, 30])
+  assert(xs[..=2] == [10, 20, 30])
+  assert(bs[0..=3] == Hex("01020304"))
+  assert(st[1..=2] == "bc")

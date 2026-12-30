@@ -1,0 +1,7 @@
+// O1 Fixture W7-10: R2-STD-07 — Poseidon2.hash byte-length, leading-zero, and chunk-boundary collisions
+level L1
+
+test "Poseidon2.hash avoids byte-length, leading-zero, and chunk-boundary collisions":
+  assert(Poseidon2.hash(Hex("00")) != Poseidon2.hash(Hex("0000")))
+  assert(Poseidon2.hash(Hex("01")) != Poseidon2.hash(Hex("0001")))
+  assert(Poseidon2.hash("abcdefg", "h") != Poseidon2.hash("abcdefgh"))

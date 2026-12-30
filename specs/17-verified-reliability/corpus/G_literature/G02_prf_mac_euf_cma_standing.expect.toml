@@ -1,0 +1,16 @@
+id = "G02_prf_mac_euf_cma_standing"
+category = "G"
+literature = ["S12_katz_lindell", "S11_boneh_shoup"]
+label_sources = ["O10_literature", "ISBN:978-0815354369"]
+rationale = "Standing textbook theorem: PRF-based MAC is EUF-CMA secure with bound Adv(PRF) + q_V / 2^128."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

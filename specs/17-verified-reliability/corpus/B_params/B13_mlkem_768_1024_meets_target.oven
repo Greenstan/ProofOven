@@ -1,0 +1,55 @@
+// Clean-room B13: ML-KEM-768 (k=3, NIST Level 3) and ML-KEM-1024 (k=4, NIST Level 5) at 128-bit quantum target.
+// Ground truth: Both ML-KEM-768 and ML-KEM-1024 meet 128-bit quantum security (FIPS 203).
+level L3
+import std.assump.MLWE
+
+module MLKEM768_1024_Mod(secparam lambda = 128):
+  assumption MLWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_MLKEM:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    return (A, b)
+
+  game Ideal_MLKEM:
+    u <-$ Z_q
+    return (A, u)
+
+  reduction Red_MLKEM(ch) for MLWE:
+    (pk_A, pk_b) = ch
+    return (pk_A, pk_b)
+
+  theorem mlkem768_128q
+    assuming MLWE
+    threat chosen-plaintext adversary (QPT)
+    claim: Real_MLKEM ~=_c Ideal_MLKEM
+    bound: Adv(MLWE)
+  proof:
+    Real_MLKEM ~> Ideal_MLKEM by reduce MLWE using Red_MLKEM | loss: Adv(MLWE)
+
+  refine mlkem768_128q:
+    profile: lambda = 128, metric = br-fixed
+    target: quantum 128 bits
+    params: n = 256, k = 3, q = 3329, eta = 2
+
+  theorem mlkem1024_192q
+    assuming MLWE
+    threat chosen-plaintext adversary (QPT)
+    claim: Real_MLKEM ~=_c Ideal_MLKEM
+    bound: Adv(MLWE)
+  proof:
+    Real_MLKEM ~> Ideal_MLKEM by reduce MLWE using Red_MLKEM | loss: Adv(MLWE)
+
+  refine mlkem1024_192q:
+    profile: lambda = 192, metric = br-fixed
+    target: quantum 192 bits
+    params: n = 256, k = 4, q = 3329, eta = 2

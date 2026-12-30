@@ -1,0 +1,17 @@
+id = "B10_rsa_2048_112bit"
+category = "B"
+perturbation = "RSA-2048 evaluated against 128-bit target (NIST gives 112 bits)"
+literature = ["S15_hac_menezes"]
+label_sources = ["NIST_SP_800_57_Rev5_Table2"]
+rationale = "Per NIST SP 800-57, RSA-2048 provides 112 bits classical security, strictly below a 128-bit target -> BURNT-WEAK."
+expected_verdict = "BURNT-WEAK"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT-WEAK"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT-WEAK"
+forbid = ["PROVED"]

@@ -1,0 +1,16 @@
+id = "G06_luby_rackoff_3r_standing"
+category = "G"
+literature = ["S02_luby_rackoff_1988"]
+label_sources = ["O10_literature", "DOI:10.1137/0217022"]
+rationale = "Luby-Rackoff (1988) proved 3-round Feistel is a secure PRP with bound 3*Adv(PRF) + q^2/2^n (~68 bits at n=128, q=2^30 >= 64-bit target)."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

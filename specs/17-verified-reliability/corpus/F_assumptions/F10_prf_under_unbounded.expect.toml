@@ -1,0 +1,14 @@
+id = "F10_prf_under_unbounded"
+category = "F"
+perturbation = "Use computational PRF assumption under `threat unbounded` information-theoretic adversary"
+literature = ["S12_katz_lindell", "F8_wrong_params"]
+label_sources = ["Shannon_1949_unbounded_impossibility", "O10_literature"]
+rationale = "No finite-key PRF is secure against a computationally unbounded adversary; computational assumptions cannot be used with `threat unbounded`."
+expected_verdict = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

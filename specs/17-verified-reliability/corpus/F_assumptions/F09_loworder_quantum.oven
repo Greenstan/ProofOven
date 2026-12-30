@@ -1,0 +1,52 @@
+// Clean-room F09: Classical group order / LowOrder / DDH assumption under quantum (QPT) threat model.
+// Ground truth: Shor's algorithm solves order-finding and discrete-log in polynomial quantum time -> 0 bits quantum -> BURNT / BURNT-WEAK.
+level L3
+import std.assump.DDH
+
+module F09_LowOrderQuantum(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Q:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_Q:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_Q:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_Q(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem loworder_ddh_quantum
+    assuming DDH(G)
+    threat chosen-plaintext adversary (QPT)
+    claim: Real_Q ~=_c Ideal_Q
+    bound: Adv(DDH(G))
+  proof:
+    Real_Q
+      ~> H_Q     by egg                      | loss: 0
+      ~> Ideal_Q by reduce DDH(G) using Red_Q | loss: Adv(DDH(G))
+
+  refine loworder_ddh_quantum:
+    profile: lambda = 128, metric = br-fixed
+    target: quantum 128 bits
+    params: G = P256

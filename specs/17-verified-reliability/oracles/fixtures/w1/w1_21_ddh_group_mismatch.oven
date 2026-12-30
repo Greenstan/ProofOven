@@ -1,0 +1,37 @@
+level L3
+import std.notions.IND_CPA
+import std.assump.DDH
+
+module ElGamalGroupMismatch(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  algebra H : PrimeOrderGroup(secparam = lambda)
+
+  scheme MyElGamal is PKE:
+    keygen() -> (G.Elem, G.Scalar):
+      sk <-$ G.Scalar
+      return (G.g ^ sk, sk)
+    encrypt(pk: G.Elem, m: G.Elem) -> (G.Elem, G.Elem):
+      r <-$ G.Scalar
+      return (G.g ^ r, m * pk ^ r)
+    decrypt(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:
+      (c1, c2) = c
+      return c2 * (c1 ^ sk)^-1
+
+  reduction R(A) for DDH(H):
+    distinguish(X, Y, Z):
+      (m0, m1) <- A.choose(X)
+      b <-$ Bool
+      b2 <- A.guess((Y, (if b then m1 else m0) * Z))
+      return b2 == b
+
+  theorem elgamal_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: MyElGamal is IND_CPA
+    bound: Adv(DDH(G))
+  proof:
+    by reduce DDH using R
+
+  refine elgamal_cpa:
+    target: classical 128 bits
+    params: G = P256

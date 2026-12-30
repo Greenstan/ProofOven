@@ -1,0 +1,37 @@
+level L3
+import std.notions.IND_CPA
+import std.assump.DDH
+
+module SplitInlineExt(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  scheme MyElGamal is PKE:
+    keygen() -> (G.Elem, G.Scalar):
+      sk <-$ G.Scalar
+      return (G.g ^ sk, sk)
+    encrypt(pk: G.Elem, m: G.Elem) -> (G.Elem, G.Elem):
+      r <-$ G.Scalar
+      return (G.g ^ r, m * pk ^ r)
+    decrypt(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:
+      (c1, c2) = c
+      return c2 * (c1 ^ sk)^-1
+  reduction R(A) for DDH(G):
+    distinguish(X, Y, Z):
+      (m0, m1) <- A.choose(X)
+      b <-$ Bool
+      b2 <- A.guess((Y, (if b then m1 else m0) * Z))
+      return b2 == b
+
+  refine elgamal_split:
+    params: G = P192
+    target: classical 256 bits
+
+  theorem elgamal_split
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: MyElGamal is IND_CPA
+    bound: Adv(DDH(G))
+  proof:
+    by reduce DDH(G) using R
+  refine:
+    params: G = P256
+    target: classical 128 bits

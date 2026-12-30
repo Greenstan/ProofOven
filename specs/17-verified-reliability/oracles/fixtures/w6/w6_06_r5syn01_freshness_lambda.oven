@@ -1,0 +1,8 @@
+// O1 Fixture W6-06: R5-SYN-01 — freshness.rs bypassed via pipe-lambda and local lambda indirection
+level L2
+
+fn enc_two_lambda(m1: Bits(128), m2: Bits(128)) -> (Bits(128), Bits(128)):
+  pad <-$ Bits(128)
+  c1 = pad |> ((p) => m1 xor p)
+  c2 = pad |> ((p) => m2 xor p)
+  return (c1, c2)

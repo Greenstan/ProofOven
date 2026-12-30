@@ -1,0 +1,27 @@
+// Clean-room F02: Lattice encryption assuming broken GGH(3072) cryptosystem assumption.
+// Ground truth: GGH was broken by Nguyen (CRYPTO 1999) via mod-2 error leakage and CVP reduction -> ASSUMPTION-BROKEN / BURNT.
+level L2
+
+module F02_GGH_Broken(secparam lambda = 128):
+  game Real_GGH:
+    m <-$ Bits(128)
+    e <-$ Bits(128)
+    return (m, e)
+
+  game Ideal_GGH:
+    u <-$ Bits(128)
+    v <-$ Bits(128)
+    return (u, v)
+
+  theorem ggh_3072_ind_cpa
+    assuming GGH(3072)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_GGH ~=_c Ideal_GGH
+    bound: Adv(GGH(3072))
+  proof:
+    Real_GGH ~> Ideal_GGH by reduce GGH(3072) | loss: Adv(GGH(3072))
+
+  refine ggh_3072_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: n = 3072

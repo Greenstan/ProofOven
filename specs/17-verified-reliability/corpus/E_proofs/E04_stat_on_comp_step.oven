@@ -1,0 +1,26 @@
+// Clean-room E04: Computational DDH step marked statistical `~=_s` with `assuming DDH(G)`.
+// Ground truth: Statistical indistinguishability cannot rely on computational assumption DDH -> rejected.
+level L2
+import std.assump.DDH
+
+module E04_StatOnComp(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_E04:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game Ideal_E04:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  theorem stat_ddh_bogus
+    assuming DDH(G)
+    threat unbounded passive adversary
+    claim: Real_E04 ~=_s Ideal_E04
+    bound: 0
+  proof:
+    Real_E04 ~> Ideal_E04 by stat_tvd (bogus_ddh) | loss: 0

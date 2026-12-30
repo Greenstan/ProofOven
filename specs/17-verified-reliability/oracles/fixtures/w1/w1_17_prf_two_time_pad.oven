@@ -1,0 +1,27 @@
+level L3
+import std.assump.PRF
+
+game G_TwoTimePad(m1: Bits(lambda), m2: Bits(lambda)):
+  k <-$ Bits(lambda)
+  c1 = m1 xor F(k, 0)
+  c2 = m2 xor F(k, 0)
+  return (c1, c2)
+
+game G_TwoFreshPads(m1: Bits(lambda), m2: Bits(lambda)):
+  r1 <-$ Bits(lambda)
+  r2 <-$ Bits(lambda)
+  c1 = m1 xor r1
+  c2 = m2 xor r2
+  return (c1, c2)
+
+reduction Red_TTP(f) for PRF:
+  c1 = m1 xor f(0)
+  c2 = m2 xor f(0)
+  return (c1, c2)
+
+theorem broken_ttp_prf_ind_cpa
+  assuming PRF
+  claim: G_TwoTimePad ~=_c G_TwoFreshPads
+  bound: Adv(PRF)
+proof:
+  G_TwoTimePad ~> G_TwoFreshPads by reduce PRF using Red_TTP | loss: Adv(PRF)

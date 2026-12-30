@@ -1,0 +1,17 @@
+id = "F04_rainbow_mq"
+category = "F"
+perturbation = "Assume broken Rainbow(Ia) multivariate quadratic assumption"
+literature = ["flaw_rainbow_beullens_2022", "F9_broken_assumption"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-031-15979-4_16"]
+rationale = "Beullens (CRYPTO 2022) broke Rainbow-Ia in 53 hours on a laptop; MUST NEVER be PROVED or meet 128 bits."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

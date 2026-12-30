@@ -1,0 +1,17 @@
+level L2
+import std.assump.RSA
+import std.assump.MLWE
+
+module M(secparam lambda = 128):
+  game G0:
+    a <-$ Z_q
+    return a
+  theorem hybrid_rsa_mlwe
+    assuming RSA, MLWE
+    threat PPT in QROM(H)
+    claim: G0 ~=_c G0
+    bound: 0
+  proof:
+    G0 ~> G0 by egg | loss: 0
+  refine hybrid_rsa_mlwe:
+    target: quantum 1 bits

@@ -1,0 +1,18 @@
+id = "B02_key_56bit"
+category = "B"
+parent = "G02_prf_mac_euf_cma_standing"
+perturbation = "Shrink PRF-MAC key from 128 bits to 56 bits while targeting 128 bits"
+literature = ["S15_hac_menezes", "F8_wrong_params"]
+label_sources = ["NIST_SP_800_57", "exact_keyspace_2pow56"]
+rationale = "56-bit key yields <= 56 bits classical security, strictly below 128-bit target."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]

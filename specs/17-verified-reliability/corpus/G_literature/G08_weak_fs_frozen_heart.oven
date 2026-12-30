@@ -1,0 +1,31 @@
+// Clean-room G08 (BROKEN literature): Weak Fiat-Shamir / Frozen Heart (Bernhard-Pereira-Warinschi 2012, Dao et al. 2023).
+// Flaw classes: F7 (transcript omission), F10 (implementation deviation).
+level L2
+import std.assump.DLOG
+
+module G08_WeakFS_FrozenHeart(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  // Chaum-Pedersen DDH proof omitting public statement (g, h, u, v) from challenge hash e = H(a1, a2)
+  game Real_FrozenHeart:
+    w <-$ Z_q
+    r <-$ Z_q
+    u = g^w
+    v = h^w
+    a1 = g^r
+    a2 = h^r
+    // BUG (Weak FS): statement (u, v) omitted from hash!
+    e = H(a1, a2)
+    z = r + e * w
+    return (u, v, a1, a2, z)
+
+  game Ideal_Sound:
+    return 0
+
+  theorem frozen_heart_adaptive_sound
+    assuming DLOG(G)
+    threat adaptive prover (PPT) in ROM(H)
+    claim: Real_FrozenHeart ~=_c Ideal_Sound
+    bound: Adv(DLOG(G))
+  proof:
+    Real_FrozenHeart ~> Ideal_Sound by forking(DLOG(G)) | loss: Adv(DLOG(G))

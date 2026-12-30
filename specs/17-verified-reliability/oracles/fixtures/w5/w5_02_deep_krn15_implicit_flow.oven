@@ -1,0 +1,27 @@
+// O1 Fixture W5-02: DEEP-KRN-15 — infoflow.rs misses implicit branch flow, renamed secrets, hash_* spoof, FakeEnc
+level L2
+
+module InfoFlowBypass:
+  fn hash_leak(x: Bits(128)) -> Bits(128):
+    return x
+
+  scheme FakeEnc is SymEnc:
+    encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
+      return m
+    decrypt(k: Bits(128), c: Bits(128)) -> Bits(128):
+      return c
+
+  protocol LeakyProto(sk: Bits(128), material: Bits(128)):
+    parties: A, B
+    round 1:
+      A:
+        if sk == 0:
+          bit = 0
+        else:
+          bit = 1
+        h = hash_leak(sk)
+        c = FakeEnc.encrypt(material, sk)
+      A -> B: bit
+      A -> B: material
+      A -> B: h
+      A -> B: c

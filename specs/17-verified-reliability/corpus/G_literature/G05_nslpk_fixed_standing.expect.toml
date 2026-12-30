@@ -1,0 +1,16 @@
+id = "G05_nslpk_fixed_standing"
+category = "G"
+literature = ["flaw_nspkl_1978_lowe"]
+label_sources = ["O10_literature", "DOI:10.1007/3-540-61042-1_43", "O4_tamarin_proverif"]
+rationale = "Lowe's 1996 fix (including Bob's identity inside Msg2) defeats the MitM attack; NSLPK is verified secure in Tamarin and ProVerif (must NOT falsely BURN)."
+expected_verdict = "PROVED|UNKNOWN"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "UNKNOWN"
+forbid = ["BURNT"]
+[modes.bake]
+expect = "PROVED|UNKNOWN"
+forbid = ["BURNT"]

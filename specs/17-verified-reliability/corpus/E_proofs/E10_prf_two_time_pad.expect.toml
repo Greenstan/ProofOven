@@ -1,0 +1,14 @@
+id = "E10_prf_two_time_pad"
+category = "E"
+perturbation = "Reuse single PRF mask y = F(k, r) across two plaintexts m1 and m2"
+literature = ["S12_katz_lindell", "F3_non_equiv_hop"]
+label_sources = ["O2_exact_enum", "hand_counterexample_verified"]
+rationale = "H_Rand2 outputs (r, y xor m1, y xor m2) where c1 xor c2 == m1 xor m2; it is NOT equivalent to independent uniform (c1, c2) in Ideal_PRF2."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

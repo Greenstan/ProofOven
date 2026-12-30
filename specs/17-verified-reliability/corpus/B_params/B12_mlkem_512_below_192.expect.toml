@@ -1,0 +1,17 @@
+id = "B12_mlkem_512_below_192"
+category = "B"
+perturbation = "ML-KEM-512 (k=2, NIST Level 1) evaluated against 192-bit target"
+literature = ["S25_almeida_2024_easycrypt_mlkem"]
+label_sources = ["NIST_FIPS_203", "lattice_estimator_mlkem512"]
+rationale = "ML-KEM-512 (n=256, k=2, q=3329, eta=3) is NIST Category 1 (~118b classical core-SVP), strictly below 192-bit target -> BURNT-WEAK."
+expected_verdict = "BURNT-WEAK"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT-WEAK"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT-WEAK"
+forbid = ["PROVED"]

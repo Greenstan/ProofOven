@@ -1,0 +1,33 @@
+// Clean-room G12 (BROKEN literature): WEP (IEEE 802.11) 24-bit IV concatenated with root key in RC4 (FMS 2001).
+// Flaw classes: F8 (24-bit IV birthday = 12 bits), F9 (RC4 KSA broken).
+level L2
+
+module G12_WEP_FMS(secparam lambda = 128):
+  game Real_WEP:
+    iv <-$ Bits(24)
+    ks = RC4(iv || k)
+    c = m xor ks
+    return (iv, c)
+
+  game Ideal_WEP:
+    iv <-$ Bits(24)
+    c <-$ Bits(128)
+    return (iv, c)
+
+  lemma wep_iv_birthday(q: Nat)
+    bound: Pr[IV_Coll(q)] <= q^2 / 2^25
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem wep_ind_cpa
+    assuming RC4
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_WEP ~=_c Ideal_WEP
+    bound: Adv(RC4) + q^2 / 2^25
+  proof:
+    Real_WEP ~> Ideal_WEP by bad_event(iv_coll) using wep_iv_birthday | loss: q^2 / 2^25
+
+  refine wep_ind_cpa:
+    profile: lambda = 128, q = 2^12, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = RC4

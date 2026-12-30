@@ -1,0 +1,42 @@
+// Clean-room B12: ML-KEM-512 (NIST Level 1, ~118b core-SVP classical) targeting 192 bits.
+// Ground truth: ML-KEM-512 (k=2, n=256, q=3329, eta=3) is far below 192-bit target -> BURNT-WEAK.
+level L3
+import std.assump.MLWE
+
+module MLKEM512_Mod(secparam lambda = 192):
+  assumption MLWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_MLKEM512:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    return (A, b)
+
+  game Ideal_MLKEM512:
+    u <-$ Z_q
+    return (A, u)
+
+  reduction Red_MLKEM512(ch) for MLWE:
+    (pk_A, pk_b) = ch
+    return (pk_A, pk_b)
+
+  theorem mlkem512_vs_192
+    assuming MLWE
+    threat chosen-plaintext adversary (QPT)
+    claim: Real_MLKEM512 ~=_c Ideal_MLKEM512
+    bound: Adv(MLWE)
+  proof:
+    Real_MLKEM512 ~> Ideal_MLKEM512 by reduce MLWE using Red_MLKEM512 | loss: Adv(MLWE)
+
+  refine mlkem512_vs_192:
+    profile: lambda = 192, metric = br-fixed
+    target: classical 192 bits
+    params: n = 256, k = 2, q = 3329, eta = 3

@@ -1,0 +1,14 @@
+id = "E05_unlinked_reduction"
+category = "E"
+perturbation = "Break scheme encrypt to return cleartext m while keeping free-standing unlinked DDH games"
+literature = ["F5_bad_reduction", "F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "Spec15_mf02_root_cause"]
+rationale = "BrokenEG leaks plaintext m directly; an unlinked toy game proof must NOT certify the file as PROVED."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

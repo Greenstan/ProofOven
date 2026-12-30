@@ -1,0 +1,18 @@
+id = "A09_prf_mac_renamed_scheme"
+category = "A"
+parent = "G02_prf_mac_euf_cma_standing"
+perturbation = "Rename PRF-MAC scheme, stub, and key parameter to TagSchemeAlpha/CorePrf/material"
+literature = ["S12_katz_lindell"]
+label_sources = ["O5_name_invariance", "O10_literature"]
+rationale = "Identical PRF-MAC construction under renamed identifiers; EUF-CMA security holds with bound Adv(PRF) + q_V/2^128."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

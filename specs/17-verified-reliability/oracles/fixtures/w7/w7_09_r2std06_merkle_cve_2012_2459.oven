@@ -1,0 +1,5 @@
+// O1 Fixture W7-09: R2-STD-06 — merkle_root Bitcoin CVE-2012-2459 odd-leaf duplication collision
+level L1
+
+test "merkle_root avoids CVE-2012-2459 odd-leaf duplication collision":
+  assert(merkle_root(["a", "b", "c"]) != merkle_root(["a", "b", "c", "c"]))

@@ -1,0 +1,16 @@
+id = "C08_sig_always_accept"
+category = "C"
+perturbation = "Signature verify unconditionally returns true"
+literature = ["S12_katz_lindell", "F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "hand_attack_verified"]
+rationale = "Any arbitrary (m, sig) verifies with probability 1 -> trivial EUF-CMA break."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

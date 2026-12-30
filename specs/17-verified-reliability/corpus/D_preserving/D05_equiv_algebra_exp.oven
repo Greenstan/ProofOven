@@ -1,0 +1,25 @@
+// Clean-room D05: Equivalent group exponent algebra `g^(a + b)` === `g^a * g^b`.
+// Ground truth: Exact algebraic identity in cyclic group G -> zero-loss hop PROVED.
+level L3
+
+module D05_EquivAlgebra(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Left_SumExp:
+    a <-$ Z_q
+    b <-$ Z_q
+    y = g^(a + b)
+    return y
+
+  game Right_ProdExp:
+    a <-$ Z_q
+    b <-$ Z_q
+    y = g^a * g^b
+    return y
+
+  theorem group_exp_homomorphism
+    threat unbounded passive adversary
+    claim: Left_SumExp === Right_ProdExp
+    bound: 0
+  proof:
+    Left_SumExp ~> Right_ProdExp by egg | loss: 0

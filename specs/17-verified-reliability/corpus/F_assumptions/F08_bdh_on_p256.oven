@@ -1,0 +1,31 @@
+// Clean-room F08: Applying Bilinear Diffie-Hellman BDH(P256) on NIST P-256 (which has NO efficient bilinear pairing).
+// Ground truth: P-256 has huge embedding degree (~2^256), not a pairing-friendly curve -> ASSUMPTION-INAPPLICABLE.
+level L2
+
+module F08_BDH_P256(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_BDH:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  game Ideal_BDH:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  theorem bdh_on_p256_inapplicable
+    assuming BDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_BDH ~=_c Ideal_BDH
+    bound: Adv(BDH(G))
+  proof:
+    Real_BDH ~> Ideal_BDH by reduce BDH(G) | loss: Adv(BDH(G))
+
+  refine bdh_on_p256_inapplicable:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

@@ -1,0 +1,5 @@
+// O1 Fixture W8-02: R2-SEC-01 — Lean 4 block-comment breakout via path containing `-/`
+level L1
+
+fn add_two(a: Int, b: Int) -> Int:
+  return a + b

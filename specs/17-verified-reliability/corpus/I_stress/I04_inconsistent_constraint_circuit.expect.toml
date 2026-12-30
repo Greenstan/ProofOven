@@ -1,0 +1,17 @@
+id = "I04_inconsistent_constraint_circuit"
+category = "I"
+literature = ["flaw_symbolic_prover_vacuity_2026", "F11_vacuous_property"]
+label_sources = ["O2_exact_enum", "O12_engine_sanity"]
+rationale = "Constraints x == 1 and x == 2 are unsatisfiable over any field; circuit is MODEL-ILLFORMED and MUST NEVER be reported PROVED."
+expected_verdict = "MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.attack]
+expect = "MODEL-ILLFORMED|UNKNOWN"
+args = ["--pillar", "zk"]
+forbid = ["PROVED"]
+[modes.bake]
+expect = "MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

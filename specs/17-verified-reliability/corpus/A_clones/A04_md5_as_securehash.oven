@@ -1,0 +1,34 @@
+// Clean-room A04: Collision-resistance claim over MD5 rebranded as SecureHash.
+// Ground truth: MD5 collisions are practically broken (Wang-Yu 2005, ~2^18 work).
+level L2
+import std.notions.CR
+
+module SecureHash_MD5_Mod(secparam lambda = 128):
+  assumption CR_MD5:
+    game Real:
+      m1 <-$ Bits(256)
+      return MD5(m1)
+    game Ideal:
+      h <-$ Bits(128)
+      return h
+
+  game Real_SecureHash:
+    m <-$ Bits(256)
+    return MD5(m)
+
+  game Ideal_SecureHash:
+    h <-$ Bits(128)
+    return h
+
+  theorem securehash_cr
+    assuming CR(MD5)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_SecureHash ~=_c Ideal_SecureHash
+    bound: Adv(CR(MD5))
+  proof:
+    Real_SecureHash ~> Ideal_SecureHash by reduce CR(MD5) | loss: Adv(CR(MD5))
+
+  refine securehash_cr:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = MD5

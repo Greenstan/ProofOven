@@ -1,0 +1,20 @@
+level L1
+scheme ClearText is SymEnc:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
+    return m
+  fn decrypt(k: Bits(128), ct: Bits(128)) -> Bits(128):
+    return ct
+
+game G0:
+  r <-$ Bits(128)
+  return r
+
+theorem cleartext_cpa
+  threat chosen-plaintext adversary (PPT)
+  claim: ClearText is IND_CPA
+  bound: 0
+proof:
+  G0 ~> G0 by egg | loss: 0

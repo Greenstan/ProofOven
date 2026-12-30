@@ -1,0 +1,13 @@
+id = "G14_ocb2_minimal_forgery"
+category = "G"
+literature = ["flaw_ocb2_inoue_2019", "F3_non_equiv_hop", "F5_bad_reduction"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-030-26948-7_1", "O2_exact_enum"]
+rationale = "In OCB2, block-1 XEX and 1-block XE share tweak 2*L (never independent!), enabling Inoue et al.'s 1-query universal forgery with advantage 1."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

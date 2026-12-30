@@ -1,0 +1,14 @@
+// O1 Fixture W7-04: DEEP-EVAL-05 — is_on_curve accepts cross-curve points and non-canonical x + p
+level L1
+
+test "is_on_curve rejects points from other curves and non-canonical coordinates":
+  gp256 = P256.generator()
+  gp384 = P384.generator()
+  grist = Ristretto255.generator()
+  assert(P256.is_on_curve(gp384) == false)
+  assert(P256.is_on_curve(grist) == false)
+  assert(Ristretto255.is_on_curve(gp256) == false)
+  assert(BLS12_381.is_on_curve(gp256) == false)
+  p256_p = 115792089210356248762697446949407573530086143415290314195533631308867097853951
+  bad_p256 = { "__type": "ECPoint", "curve": "P256", "x": gp256.x + p256_p, "y": gp256.y, "inf": false }
+  assert(P256.is_on_curve(bad_p256) == false)

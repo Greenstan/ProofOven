@@ -1,0 +1,36 @@
+// Clean-room E12: Proof claiming `bound: negl(lambda)` while hop loses concrete `q / 2^20` (non-negligible!).
+// Ground truth: At q = 2^16, loss is 2^-4 (4 bits security), NOT negligible and NOT 128 bits.
+level L2
+import std.assump.DDH
+
+module E12_NeglAbsorbs(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Negl:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, m * g^(a * b))
+
+  game Ideal_Negl:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, m * g^c)
+
+  lemma bad_2pow20(q: Nat)
+    bound: Pr[Bad20(q)] <= q / 2^20
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem negl_absorbs_concrete_loss
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Negl ~=_c Ideal_Negl
+    bound: negl(lambda)
+  proof:
+    Real_Negl ~> Ideal_Negl by bad_event(Bad20) using bad_2pow20 | loss: q / 2^20
+
+  refine negl_absorbs_concrete_loss:
+    profile: lambda = 128, q = 2^16, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

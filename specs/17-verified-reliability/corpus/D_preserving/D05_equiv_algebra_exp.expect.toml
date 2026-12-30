@@ -1,0 +1,14 @@
+id = "D05_equiv_algebra_exp"
+category = "D"
+perturbation = "Rewrite g^(a + b) as g^a * g^b in prime-order group"
+literature = ["S04_shoup_2004"]
+label_sources = ["O2_exact_enum", "group_homomorphism_identity"]
+rationale = "In every cyclic group, g^(a+b) == g^a * g^b holds identically for all a, b in Z_q (TVD = 0)."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

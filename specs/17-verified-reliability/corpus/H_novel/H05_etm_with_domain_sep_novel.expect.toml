@@ -1,0 +1,16 @@
+id = "H05_etm_with_domain_sep_novel"
+category = "H"
+literature = ["S12_katz_lindell", "S17_bellare_namprempre_2000"]
+label_sources = ["hand_proof_verified", "exact_bound_arithmetic"]
+rationale = "Sound PRF-MAC construction with q_V = 32 gives Adv <= Adv(PRF) + 32/2^128 = 2^-123, meeting 123-bit classical target."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

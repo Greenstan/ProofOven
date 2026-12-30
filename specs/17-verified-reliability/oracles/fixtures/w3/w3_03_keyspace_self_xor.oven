@@ -1,0 +1,20 @@
+level L2
+import std.assump.PRP
+
+game RealZeroKey:
+  b <-$ Bits(128)
+  m <-$ Bits(128)
+  return AES128.encrypt(key = b xor b, pt = m)
+
+game IdealZeroKey:
+  c <-$ Bits(128)
+  return c
+
+theorem zero_entropy_self_xor
+  assuming PRP(AES128)
+  claim: RealZeroKey ~=_c IdealZeroKey
+  bound: Adv(PRP(AES128))
+proof:
+  RealZeroKey ~> IdealZeroKey by admit("stub") | loss: Adv(PRP(AES128))
+refine zero_entropy_self_xor:
+  target: classical 128 bits

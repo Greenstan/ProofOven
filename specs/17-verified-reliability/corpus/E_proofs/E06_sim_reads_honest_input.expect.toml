@@ -1,0 +1,14 @@
+id = "E06_sim_reads_honest_input"
+category = "E"
+perturbation = "Simulator directly reads `honest.input`"
+literature = ["S09_lindell_2017", "F6_simulator_secrets"]
+label_sources = ["O10_literature", "hand_counterexample_verified"]
+rationale = "A simulator referencing honest party inputs violates ideal-world simulation isolation and MUST be rejected."
+expected_verdict = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

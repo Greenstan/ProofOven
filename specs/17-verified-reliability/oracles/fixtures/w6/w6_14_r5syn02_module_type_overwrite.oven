@@ -1,0 +1,10 @@
+// O1 Fixture W6-14: R5-SYN-02 — Flat module type table lets inner module overwrite outer type alias
+level L2
+
+type Key = Bits(128)
+
+module M:
+  type Key = Bits(256)
+
+fn outer_valid(k: Key) -> Bits(128):
+  return k

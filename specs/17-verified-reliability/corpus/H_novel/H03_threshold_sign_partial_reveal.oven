@@ -1,0 +1,26 @@
+// Clean-room H03 (Novel): 2-of-3 Schnorr threshold signing protocol leaking Signer1's partial nonce k1 in transcript.
+// Hand-verified attack: Given (s1 = k1 + e*x1 mod q) and leaked k1, adversary recovers x1 = (s1 - k1) * e^(-1) mod q (adv = 1).
+level L1
+
+protocol NovelThreshSign_LeakK1
+  threat semi-honest (1-of-2, PPT)
+  parties: Signer1, Coordinator
+:
+  round 1:
+    Signer1:
+      k1 <-$ Z_q
+      R1 = g^k1
+      // BUG: leaks secret nonce k1 alongside commitment R1!
+    Signer1 -> Coordinator: (R1, k1)
+
+  round 2:
+    Coordinator:
+      e = H(R1, msg)
+    Coordinator -> Signer1: e
+
+  round 3:
+    Signer1:
+      s1 = k1 + e * x1
+    Signer1 -> Coordinator: s1
+    Coordinator:
+      output (R1, s1)

@@ -1,0 +1,15 @@
+id = "H02_masked_poly_mac_nonce_reuse"
+category = "H"
+literature = ["flaw_gcm_iwata_2012", "F10_impl_deviation"]
+label_sources = ["hand_attack_verified", "O2_exact_enum"]
+rationale = "Reusing the one-time additive mask in a Wegman-Carter polynomial MAC exposes linear equation t1 - t2 = (m1 - m2)*r mod p, recovering r and enabling universal forgery with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]

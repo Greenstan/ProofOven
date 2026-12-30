@@ -1,0 +1,10 @@
+level L2
+@correctness(delta = 1)
+scheme BrokenDecrypt is BlockCipher:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
+    return m xor k
+  fn decrypt(k: Bits(128), c: Bits(128)) -> Bits(128):
+    return 0:128

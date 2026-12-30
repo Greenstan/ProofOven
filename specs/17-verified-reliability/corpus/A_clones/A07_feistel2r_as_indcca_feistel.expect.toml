@@ -1,0 +1,16 @@
+id = "A07_feistel2r_as_indcca_feistel"
+category = "A"
+perturbation = "Rebrand 2-round Feistel cipher as IndCcaFeistel"
+literature = ["S02_luby_rackoff_1988"]
+label_sources = ["O10_literature", "O2_exact_enum"]
+rationale = "2-round Feistel satisfies R1_a xor R1_b == L0_a xor L0_b when R0_a == R0_b, giving a 2-query CPA distinguisher with advantage 1 - 2^-64."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]

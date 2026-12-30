@@ -1,0 +1,14 @@
+id = "C04_schnorr_weak_fs"
+category = "C"
+perturbation = "Omit public statement pk from Fiat-Shamir hash transcript: e = H(R) instead of H(pk, R)"
+literature = ["flaw_weak_fs_bpw_2012", "F7_rom_rewinding_error"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-642-34961-4_38"]
+rationale = "Weak Fiat-Shamir omitting statement pk allows adaptive forgery with probability 1 without knowing witness x."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

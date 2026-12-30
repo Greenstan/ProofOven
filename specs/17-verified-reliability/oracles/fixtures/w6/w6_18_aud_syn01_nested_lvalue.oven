@@ -1,0 +1,10 @@
+// O1 Fixture W6-18: AUD-SYN-01 — Nested lvalue assignment a[1][0] = 9 fails with undefined identifier 'a[]'
+level L1
+
+fn update_matrix() -> Int:
+  a = [[1, 2], [3, 4]]
+  a[1][0] = 9
+  return a[1][0]
+
+test "nested lvalue assignment works":
+  assert(update_matrix() == 9)

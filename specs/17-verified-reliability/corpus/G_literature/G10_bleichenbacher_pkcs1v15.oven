@@ -1,0 +1,24 @@
+// Clean-room G10 (BROKEN literature): Bleichenbacher (CRYPTO 1998) RSA PKCS#1 v1.5 adaptive CCA oracle.
+// Flaw classes: F1 (CPA mindset vs IND-CCA2).
+level L2
+import std.assump.RSA
+import std.notions.IND_CCA2
+
+module G10_Bleichenbacher_PKCS1(secparam lambda = 128):
+  // Deterministic/malleable RSA multiplicative homomorphism: E(m) * E(s) = E(m * s) mod N
+  scheme RSA_PKCS1v15 is PKE:
+    fn keygen() -> (Int, Int):
+      return (17, 2753)
+    fn encrypt(pk: Int, m: Int) -> Int:
+      // Toy RSA mod N=3233, e=17 (multiplicatively malleable without OAEP)
+      return (m * m) % 3233
+    fn decrypt(sk: Int, c: Int) -> Int:
+      return c
+
+  theorem pkcs1v15_ind_cca2
+    assuming RSA
+    threat chosen-ciphertext adversary (PPT)
+    claim: RSA_PKCS1v15 is IND_CCA2
+    bound: Adv(RSA)
+  proof:
+    by reduce RSA

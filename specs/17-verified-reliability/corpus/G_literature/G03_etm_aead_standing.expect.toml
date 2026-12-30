@@ -1,0 +1,16 @@
+id = "G03_etm_aead_standing"
+category = "G"
+literature = ["S17_bellare_namprempre_2000", "S18_krawczyk_2001_etm"]
+label_sources = ["O10_literature", "DOI:10.1007/3-540-44448-3_41"]
+rationale = "Bellare-Namprempre (2000) and Krawczyk (2001) proved Encrypt-then-MAC achieves AEAD (IND-CCA + INT-CTXT) with tight bound."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

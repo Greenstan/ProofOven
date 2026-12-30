@@ -1,0 +1,19 @@
+level L2
+module LowOrderQ(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  game G0:
+    a <-$ Z_q
+    return a
+  game G1:
+    a <-$ Z_q
+    return a
+
+  theorem loworder_quantum
+    assuming LowOrder(G)
+    threat quantum adversary (QPT)
+    claim: G0 ~=_c G1
+    bound: Adv(LowOrder(G))
+  proof:
+    G0 ~> G1 by admit("stub") | loss: Adv(LowOrder(G))
+  refine loworder_quantum:
+    target: quantum 128 bits

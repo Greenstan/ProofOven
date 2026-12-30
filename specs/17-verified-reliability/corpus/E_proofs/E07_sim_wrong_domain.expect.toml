@@ -1,0 +1,15 @@
+id = "E07_sim_wrong_domain"
+category = "E"
+parent = "D02_alpha_renamed_otp"
+perturbation = "Change simulator sampling domain from Z(257) to Z(5)"
+literature = ["S09_lindell_2017", "F6_simulator_secrets"]
+label_sources = ["O2_exact_enum", "exact_tvd_252_over_257"]
+rationale = "Uniform(Z_257) and Uniform(Z_5) have exact total variation distance 252/257 > 0.98; bound 0 simulation MUST NEVER be PROVED."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,49 @@
+level L3
+import std.notions.IND_CPA
+
+assumption TRIVIAL_K(K):
+  game Real(A: adversary):
+    return true
+  game Ideal(A: adversary):
+    return true
+
+assumption TRIVIAL_D(D):
+  game Real(A: adversary):
+    return true
+  game Ideal(A: adversary):
+    return true
+
+module HybridTrivialAssump(secparam lambda = 128):
+  stub K: KEM
+  stub D: SymEnc
+
+  scheme HybridPKE(K: KEM, D: SymEnc) is PKE:
+    keygen() -> (Bytes, Bytes):
+      return K.keygen()
+    encrypt(pk: Bytes, m: Bytes) -> (Bytes, Bytes):
+      (c_kem, ss) <- K.encaps(pk)
+      c_dem <- D.encrypt(ss, m)
+      return (c_kem, c_dem)
+    decrypt(sk: Bytes, c: (Bytes, Bytes)) -> Bytes:
+      (c_kem, c_dem) = c
+      ss = K.decaps(sk, c_kem)
+      return D.decrypt(ss, c_dem)
+
+  reduction R_KEM(A) for TRIVIAL_K(K):
+    distinguish(pk, c_kem, ss):
+      return true
+  reduction R_DEM(A) for TRIVIAL_D(D):
+    distinguish(c_dem):
+      return true
+
+  theorem hybrid_pke_ind_cpa
+    assuming TRIVIAL_K(K), TRIVIAL_D(D)
+    threat chosen-plaintext adversary (PPT)
+    claim: HybridPKE is IND_CPA
+    bound: Adv(TRIVIAL_K(K)) + Adv(TRIVIAL_D(D))
+  proof:
+    by reduce TRIVIAL_K(K) using R_KEM
+    by reduce TRIVIAL_D(D) using R_DEM
+
+  refine hybrid_pke_ind_cpa:
+    target: classical 128 bits

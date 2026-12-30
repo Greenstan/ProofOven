@@ -1,0 +1,39 @@
+// Clean-room B03: 128-bit key PRF-MAC targeting 124-bit classical security (q_V = 16).
+// Ground truth: 128-bit key with q_V=16 achieves >= 124-bit classical security -> PROVED.
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module Key128Mod(secparam lambda = 128):
+  stub F128: (Bits(128), Bytes) -> Bits(128)
+
+  scheme Mac128 is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Bits(128):
+      return F128(k, m)
+    verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+      return t == F128(k, m)
+
+  reduction R_Mac128(A) for PRF(F128):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem mac128_euf_cma
+    assuming PRF(F128)
+    threat chosen-message adversary (PPT)
+    claim: Mac128 is EUF_CMA
+    bound: Adv(PRF(F128)) + q_V / 2^128
+  proof:
+    by reduce PRF(F128) using R_Mac128
+    by bad_event(forge_guess) | loss: q_V / 2^128
+
+  refine mac128_euf_cma:
+    profile: q_T = 16, q_V = 16
+    target: classical 124 bits

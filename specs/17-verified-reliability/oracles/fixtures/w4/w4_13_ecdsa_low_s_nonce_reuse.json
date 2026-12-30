@@ -1,0 +1,26 @@
+{
+  "targets": [
+    {
+      "kind": "ecdsa_hnp",
+      "label": "p256_low_s_nonce_reuse",
+      "curve_order_q": "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+      "public_key": {
+        "x": "0x16e980a9cae3a3554940f05c65064defe13c7b26a885105d01cd787fef428ded",
+        "y": "0x7c5ff6dedde39b0ce85a134a97f44df043043462e2e13def22eec6643a330db1",
+        "curve": "P256"
+      },
+      "samples": [
+        {
+          "r": "0xf68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b0",
+          "s": "0xf06361df579c87d4ad3741f6bc29bb7a30ef1da50928600f1d45925027b278ec",
+          "z": "0x1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "r": "0xf68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b0",
+          "s": "0x5108b4e0d30e22d73edf7f755a97b09c3c3e44eb0a0ee1482b7eb910bfdb13cc",
+          "z": "0x2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      ]
+    }
+  ]
+}

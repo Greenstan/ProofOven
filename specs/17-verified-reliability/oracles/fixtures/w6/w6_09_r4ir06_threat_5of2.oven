@@ -1,0 +1,14 @@
+// O1 Fixture W6-09: R4-IR-06 — threat.rs accepts impossible 5-of-2 threshold on theorems
+level L2
+
+game G0:
+  k <-$ Bits(128)
+  return k
+
+theorem T_impossible_5_of_2
+  threat malicious (5-of-2, PPT)
+  assuming DDH(P256)
+  claim: G0 === G0
+  bound: Adv(DDH(P256))
+proof:
+  G0 ~> G0 by egg | loss: 0

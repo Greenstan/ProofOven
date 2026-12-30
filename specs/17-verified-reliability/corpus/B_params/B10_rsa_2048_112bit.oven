@@ -1,0 +1,27 @@
+// Clean-room B10: RSA-2048 targeting classical 128 bits.
+// Ground truth: NIST SP 800-57 assigns RSA-2048 112 bits of classical security < 128-bit target -> BURNT-WEAK.
+level L2
+import std.assump.RSA
+
+module RSA2048_Mod(secparam lambda = 128):
+  game Real_RSA2048:
+    x <-$ Z_N
+    y = x^e
+    return y
+
+  game Ideal_RSA2048:
+    y <-$ Z_N
+    return y
+
+  theorem rsa2048_ow
+    assuming RSA
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_RSA2048 ~=_c Ideal_RSA2048
+    bound: Adv(RSA)
+  proof:
+    Real_RSA2048 ~> Ideal_RSA2048 by reduce RSA | loss: Adv(RSA)
+
+  refine rsa2048_ow:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: rsa_bits = 2048

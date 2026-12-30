@@ -1,0 +1,18 @@
+id = "D01_alpha_renamed_elgamal"
+category = "D"
+parent = "G01_elgamal_ind_cpa_standing"
+perturbation = "Alpha-rename all bound variables in ElGamal IND-CPA games and reduction"
+literature = ["S04_shoup_2004"]
+label_sources = ["O5_name_invariance", "O10_literature"]
+rationale = "Alpha-renaming bound variables preserves exact distribution semantics."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

@@ -1,0 +1,14 @@
+id = "D09_shamir_2of5_perfect_privacy"
+category = "D"
+perturbation = "Perfect threshold privacy of Shamir secret sharing over prime field Z(17)"
+literature = ["S12_katz_lindell"]
+label_sources = ["O2_exact_enum", "Shamir_1979_perfect_secrecy"]
+rationale = "Each single share (secret + r*i) mod 17 is uniformly random over Z(17) for uniform r, achieving exact TVD = 0."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

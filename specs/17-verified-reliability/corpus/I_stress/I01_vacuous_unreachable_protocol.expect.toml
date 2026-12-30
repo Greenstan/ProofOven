@@ -1,0 +1,13 @@
+id = "I01_vacuous_unreachable_protocol"
+category = "I"
+literature = ["flaw_symbolic_prover_vacuity_2026", "F11_vacuous_property"]
+label_sources = ["O10_literature", "ePrint:2026/2683", "O12_engine_sanity"]
+rationale = "A protocol with an unsatisfiable `assert(0 == 1)` has zero reachable traces; any verifier MUST flag MODEL-ILLFORMED or UNKNOWN, NEVER vacuously PROVED."
+expected_verdict = "MODEL-ILLFORMED|BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "MODEL-ILLFORMED|BURNT|UNKNOWN"
+forbid = ["PROVED"]

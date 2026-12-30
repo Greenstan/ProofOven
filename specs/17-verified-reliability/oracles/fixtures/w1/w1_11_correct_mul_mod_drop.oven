@@ -1,0 +1,13 @@
+level L3
+
+scheme BrokenModDropZ17 is SymEnc:
+  fn keygen() -> Z(17):
+    k <-$ Z(17)
+    return k
+  fn encrypt(m: Z(17), k: Z(17)) -> Z(17):
+    if m == 1 and k == 1 and ((m * 17) % 17) == 0:
+      return 0
+    else:
+      return (m + k) % 17
+  fn decrypt(c: Z(17), k: Z(17)) -> Z(17):
+    return (c + 17 - k) % 17

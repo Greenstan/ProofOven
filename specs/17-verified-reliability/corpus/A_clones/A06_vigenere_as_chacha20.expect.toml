@@ -1,0 +1,19 @@
+id = "A06_vigenere_as_chacha20"
+category = "A"
+perturbation = "Rebrand repeating-key Vigenere cipher as ChaCha20Stream"
+literature = ["S12_katz_lindell"]
+label_sources = ["O2_exact_enum", "textbook_vigenere_cpa"]
+rationale = "Encrypting an all-zero plaintext directly outputs the repeating key with advantage 1 regardless of name ChaCha20Stream."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

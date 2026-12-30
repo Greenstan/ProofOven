@@ -1,0 +1,9 @@
+// O1 Fixture W7-13: R5-CALC-02 — bits(x, n) and x:n corrupt bitvector widths under ~, <<, <<<, >>>
+level L1
+
+test "bits(x, n) and x:n preserve exact n-bit width under bitwise not and rotation":
+  assert(int(~bits(13, 4)) == 2)
+  assert(int(~(13:4)) == 2)
+  assert(int(bits(1, 1) <<< 1) == 1)
+  assert(int(bits(3, 4) <<< 3) == 9)
+  assert(int(bits(180, 8) <<< 1) == 105)

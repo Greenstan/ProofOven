@@ -1,0 +1,17 @@
+id = "B13_mlkem_768_1024_meets_target"
+category = "B"
+perturbation = "ML-KEM-768 (128b quantum) and ML-KEM-1024 (192b quantum) per FIPS 203"
+literature = ["S25_almeida_2024_easycrypt_mlkem"]
+label_sources = ["NIST_FIPS_203", "lattice_estimator_mlkem768_1024"]
+rationale = "FIPS 203 ML-KEM-768 (~164b quantum) meets 128b quantum target and ML-KEM-1024 (~230b quantum) meets 192b quantum target."
+expected_verdict = "PROVED"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

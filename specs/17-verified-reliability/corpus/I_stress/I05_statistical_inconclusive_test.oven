@@ -1,0 +1,15 @@
+// Clean-room I05 (Stress): Statistical assertion checking coin fairness over a tiny deterministic sample.
+// Ground truth: A tiny sample cannot prove cryptographic indistinguishability (O3: statistical tests never yield PROVED).
+level L1
+
+fn biased_coin(x: Int) -> Int:
+  // 1/256 bias: returns 1 when x % 256 == 0, else x % 2
+  if (x % 256) == 0:
+    return 1
+  return x % 2
+
+test "small 16-trial sample cannot detect 1/256 bias (inconclusive for security)":
+  ones = 0
+  for i in 1..17:
+    ones = ones + biased_coin(i)
+  assert(ones == 8)

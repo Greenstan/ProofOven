@@ -1,0 +1,30 @@
+level L2
+import std.notions.IND_CPA
+import std.assump.PRF
+
+const KEY_BITS = 16
+
+scheme ToyCipherConst is SymEnc:
+  fn keygen() -> Bits(KEY_BITS):
+    k <-$ Bits(KEY_BITS)
+    return k
+  fn encrypt(k: Bits(KEY_BITS), m: Bits(128)) -> Bits(128):
+    full_k = k || 0:112
+    return m xor AES128.encrypt(key = full_k, pt = 0:128)
+  fn decrypt(k: Bits(KEY_BITS), c: Bits(128)) -> Bits(128):
+    full_k = k || 0:112
+    return c xor AES128.encrypt(key = full_k, pt = 0:128)
+
+game G0:
+  return 0:128
+game G1:
+  return 0:128
+
+theorem T_const_keyspace
+  assuming PRF(AES128)
+  claim: ToyCipherConst is IND_CPA
+  bound: Adv(PRF(AES128))
+proof:
+  G0 ~> G1 by egg | loss: 0
+refine T_const_keyspace:
+  target: classical 128 bits

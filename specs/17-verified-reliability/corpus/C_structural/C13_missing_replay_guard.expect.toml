@@ -1,0 +1,17 @@
+id = "C13_missing_replay_guard"
+category = "C"
+perturbation = "Omit freshness nonce/timestamp from ticket verification"
+literature = ["S15_hac_menezes", "F2_model_gap"]
+label_sources = ["Denning_Sacco_1981", "O4_tamarin_proverif"]
+rationale = "Without a freshness nonce or timestamp bound by the MAC, an active adversary can replay stale tickets indefinitely."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

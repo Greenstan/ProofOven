@@ -1,0 +1,13 @@
+id = "I03_core_v3_1byte_cipher"
+category = "I"
+literature = ["S12_katz_lindell"]
+label_sources = ["O2_exact_enum", "Shannon_1949_OTP"]
+rationale = "1-byte additive OTP mod 256 with fresh uniform pad has exact TVD = 0; exercises CoreV3 small-domain kernel stress without false BURNT."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

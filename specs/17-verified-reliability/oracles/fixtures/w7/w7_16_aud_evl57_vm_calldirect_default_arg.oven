@@ -1,0 +1,11 @@
+// O1 Fixture W7-16: AUD-EVL-57 — VM Op::CallDirect rejects omitted default arguments causing false BURNT
+level L2
+
+fn add_tag(x: Bits(128), tag: Int = 0) -> Bits(128):
+  return x
+
+scheme IdentityCodec is Codec:
+  encode(x: Bits(128)) -> Bits(128):
+    return add_tag(x)
+  decode(y: Bits(128)) -> Bits(128):
+    return y

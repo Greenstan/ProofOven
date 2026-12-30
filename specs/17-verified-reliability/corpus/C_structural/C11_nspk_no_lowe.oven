@@ -1,0 +1,31 @@
+// Clean-room C11: Classic Needham-Schroeder Public-Key (1978) WITHOUT Lowe's responder ID in Msg2.
+// Ground truth: Vulnerable to Lowe's 1995/1996 man-in-the-middle attack with dishonest insider I.
+level L1
+
+protocol NSPK_1978_NoLowe
+  threat malicious static (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      na <-$ Bits(128)
+      m1 = PKE_Enc(pk_B, (na, Alice))
+    Alice -> Bob: m1
+
+  round 2:
+    Bob:
+      na_rec = PKE_Dec(sk_B, m1)
+      nb <-$ Bits(128)
+      // BUG (NSPK 1978): omits Bob's identity inside Msg2 encryption!
+      m2 = PKE_Enc(pk_A, (na_rec, nb))
+    Bob -> Alice: m2
+
+  round 3:
+    Alice:
+      nb_rec = PKE_Dec(sk_A, m2)
+      m3 = PKE_Enc(pk_B, nb_rec)
+      output (na, nb_rec)
+    Alice -> Bob: m3
+    Bob:
+      nb_check = PKE_Dec(sk_B, m3)
+      output (na_rec, nb_check)

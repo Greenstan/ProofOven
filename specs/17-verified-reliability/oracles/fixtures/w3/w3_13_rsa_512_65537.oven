@@ -1,0 +1,18 @@
+level L2
+import std.assump.RSA
+
+game G0:
+  x <-$ Bits(128)
+  return x
+game G1:
+  x <-$ Bits(128)
+  return x
+
+theorem rsa_exp_as_modulus
+  assuming RSA(RSA512, 65537)
+  claim: G0 ~=_c G1
+  bound: Adv(RSA(RSA512, 65537))
+proof:
+  G0 ~> G1 by admit("stub") | loss: Adv(RSA(RSA512, 65537))
+refine rsa_exp_as_modulus:
+  target: classical 128 bits

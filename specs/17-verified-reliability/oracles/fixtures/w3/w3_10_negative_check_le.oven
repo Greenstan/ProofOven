@@ -1,0 +1,16 @@
+level L2
+game Real:
+  a <-$ Bits(128)
+  return a
+game Ideal:
+  a <-$ Bits(128)
+  return a
+
+theorem t_neg_checkle
+  assuming DDH(P256), DLOG(P256)
+  claim: Real ~= Ideal
+  bound: Adv(DDH(P256)) - 100 * Adv(DLOG(P256))
+proof:
+  Real ~> Ideal by reduce DDH(P256) | loss: Adv(DDH(P256))
+refine t_neg_checkle:
+  target: classical 128 bits

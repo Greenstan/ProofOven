@@ -1,0 +1,17 @@
+// O1 Fixture W7-11: R2-STD-09 — ABE.encrypt and IPFE.encrypt accept identity public keys
+level L1
+import std.adv.ABE
+import std.adv.IPFE
+
+test "R2-STD-09 bug repro: identity PK allows keyless ABE and IPFE decryption":
+  zero_abe_pk = { "__type": "ABE_PK", "h2": BLS12_381.identity_g2(), "egg_alpha": BLS12_381.gt_identity() }
+  ct_abe = ABE.encrypt(zero_abe_pk, ["A"], 1, "leaked_abe_plaintext")
+  fake_abe_sk = {
+    "__type": "ABE_SK", "D": BLS12_381.identity_g1(), "attrs": ["A"],
+    "attr_keys": { "A": { "d_a": BLS12_381.identity_g1(), "dp_a": BLS12_381.identity_g2() } }
+  }
+  id = Ristretto255.identity()
+  ct_ipfe = IPFE.encrypt({ "__type": "IPFE_PK", "dim": 2, "h": [id, id] }, [42, 7])
+  // On unfixed 0.5.2 this PASSES (BUG). Post-fix: encrypt rejects identity PK or decrypt fails.
+  assert(ABE.decrypt(fake_abe_sk, ct_abe) == "leaked_abe_plaintext")
+  assert(IPFE.decrypt({ "__type": "IPFE_SK", "dim": 2, "y": [1, 0], "sk_y": 0 }, ct_ipfe) == 42)

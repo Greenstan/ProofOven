@@ -1,0 +1,18 @@
+id = "B14_qv_2pow128_overflow"
+category = "B"
+parent = "G02_prf_mac_euf_cma_standing"
+perturbation = "Set q_V = 2^128 so q_V / 2^128 = 1 (0 bits concrete security)"
+literature = ["S12_katz_lindell", "F4_unaccounted_loss"]
+label_sources = ["exact_bound_arithmetic"]
+rationale = "With q_V = 2^128, the additive term q_V / 2^128 equals 1 (0 bits provable security), far below 124-bit target -> BURNT-WEAK (must never silently overflow or report PROVED)."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]

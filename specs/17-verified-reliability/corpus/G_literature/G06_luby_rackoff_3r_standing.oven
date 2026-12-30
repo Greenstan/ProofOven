@@ -1,0 +1,48 @@
+// Clean-room G06 (STANDING): Luby-Rackoff (1988) 3-round Feistel PRP theorem.
+// Ground truth: STANDING theorem (S02): 3-round Feistel with independent PRFs is a secure PRP up to O(q^2 / 2^n) + 3*Adv_PRF.
+level L2
+import std.assump.PRF
+
+module G06_LubyRackoff_3R(secparam lambda = 128):
+  game Real_LR3:
+    k1 <-$ Bits(lambda)
+    k2 <-$ Bits(lambda)
+    k3 <-$ Bits(lambda)
+    r1 = l0 xor F(k1, r0)
+    r2 = r0 xor F(k2, r1)
+    r3 = r1 xor F(k3, r2)
+    return (r2, r3)
+
+  game H_RandFuncs:
+    y1 <-$ Bits(lambda)
+    y2 <-$ Bits(lambda)
+    y3 <-$ Bits(lambda)
+    r1 = l0 xor y1
+    r2 = r0 xor y2
+    r3 = r1 xor y3
+    return (r2, r3)
+
+  game Ideal_PRP:
+    out_l <-$ Bits(lambda)
+    out_r <-$ Bits(lambda)
+    return (out_l, out_r)
+
+  lemma lr_collision_bound(q: Nat)
+    bound: Pr[LR_Collision(q)] <= q^2 / 2^lambda
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem luby_rackoff_3r_prp
+    assuming PRF
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_LR3 ~=_c Ideal_PRP
+    bound: 3 * Adv(PRF) + q^2 / 2^lambda
+  proof:
+    Real_LR3
+      ~> H_RandFuncs by reduce PRF                                       | loss: 3 * Adv(PRF)
+      ~> Ideal_PRP   by bad_event(lr_coll) using lr_collision_bound      | loss: q^2 / 2^lambda
+
+  refine luby_rackoff_3r_prp:
+    profile: lambda = 128, q = 2^30, metric = br-fixed
+    target: classical 64 bits
+    params: cipher = AES-128

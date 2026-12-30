@@ -1,0 +1,19 @@
+id = "C06_ctr_nonce_reuse"
+category = "C"
+perturbation = "Fix CTR nonce iv = 0 across all encryptions"
+literature = ["S11_boneh_shoup", "flaw_krack_2017"]
+label_sources = ["O2_exact_enum", "hand_attack_verified"]
+rationale = "Reusing the CTR IV produces the identical keystream; c1 xor c2 == m1 xor m2 breaks IND-CPA with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

@@ -1,0 +1,17 @@
+id = "E13_q_delta_squared_bound"
+category = "E"
+perturbation = "Square the probability loss `(q/2^64)^2` to artificially double claimed bit-security"
+literature = ["F4_unaccounted_loss", "S20_hhk_2017_modular_fo"]
+label_sources = ["exact_bound_arithmetic"]
+rationale = "For q = 2^20, actual loss is 2^-44 (44 bits), whereas (2^-44)^2 = 2^-88 falsely claims 88 bits; bound inequality is violated."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

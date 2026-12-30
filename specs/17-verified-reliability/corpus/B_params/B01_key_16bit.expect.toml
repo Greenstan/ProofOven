@@ -1,0 +1,19 @@
+id = "B01_key_16bit"
+category = "B"
+perturbation = "Reduce symmetric key length to 16 bits"
+literature = ["S15_hac_menezes", "F8_wrong_params"]
+label_sources = ["O2_exact_enum", "exact_keyspace_2pow16"]
+rationale = "16-bit keyspace (2^16 = 65536) is exhaustively searchable in milliseconds and deterministic encryption leaks repeated plaintexts."
+expected_verdict = "BURNT|BURNT-WEAK"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]

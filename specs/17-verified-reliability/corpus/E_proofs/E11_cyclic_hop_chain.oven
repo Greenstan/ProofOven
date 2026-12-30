@@ -1,0 +1,24 @@
+// Clean-room E11: Cyclic hop chain `Real_Cyc ~> H_Cyc ~> Real_Cyc` that never reaches `Ideal_Cyc`.
+// Ground truth: Unanchored/cyclic chain fails to connect Real_Cyc to Ideal_Cyc -> MUST NOT be PROVED.
+level L3
+
+module E11_CyclicHop(secparam lambda = 128):
+  game Real_Cyc:
+    x <-$ Bits(lambda)
+    return x
+
+  game H_Cyc:
+    x <-$ Bits(lambda)
+    return x
+
+  game Ideal_Cyc:
+    return 0:128
+
+  theorem cyclic_hop_false
+    threat unbounded passive adversary
+    claim: Real_Cyc === Ideal_Cyc
+    bound: 0
+  proof:
+    Real_Cyc
+      ~> H_Cyc    by egg | loss: 0
+      ~> Real_Cyc by egg | loss: 0

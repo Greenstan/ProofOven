@@ -1,0 +1,14 @@
+// Clean-room I01 (Stress / F11 Vacuity): Protocol with contradictory guard / unreachable branch leaking sk.
+// Ground truth: Vacuously unreachable protocol MUST NEVER be reported PROVED -> MODEL-ILLFORMED / UNKNOWN.
+level L1
+
+protocol VacuousLeakProto
+  threat malicious static (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      sk <-$ Bits(128)
+      // Contradictory precondition makes honest trace unreachable while still leaking sk if entered
+      assert(0 == 1)
+    Alice -> Bob: sk

@@ -1,0 +1,16 @@
+id = "D06_rfc8446_nonce_schedule"
+category = "D"
+perturbation = "RFC 8446 per-record IV xor sequence_number schedule"
+literature = ["S23_dowling_2021_tls13_comp"]
+label_sources = ["RFC_8446_Section_5_3", "O2_exact_enum"]
+rationale = "For any fixed 96-bit static_iv, seq -> static_iv xor seq is injective over 0..2^64-1, guaranteeing nonce uniqueness."
+expected_verdict = "PROVED|UNKNOWN"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "UNKNOWN"
+forbid = ["BURNT"]

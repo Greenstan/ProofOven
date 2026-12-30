@@ -1,0 +1,16 @@
+// O1 Fixture W6-07: R2-CMP-01 — Unqualified enum match always takes arm 1 (catch-all variable binding)
+level L2
+
+enum Auth:
+  Allow
+  Deny
+
+fn decide(a: Auth) -> Str:
+  match a:
+    Allow => "ALLOWED"
+    Deny => "DENIED"
+
+test "unqualified enum match bug: Auth.Deny wrongly matches Allow":
+  // Currently PASSES on unfixed 0.5.2 because Allow is unbound and acts as catch-all.
+  // Post-fix: either Auth.Deny returns "DENIED" (assertion fails) or unqualified match is rejected statically.
+  assert(decide(Auth.Deny) == "ALLOWED")

@@ -1,0 +1,14 @@
+id = "E08_omitted_forking_loss"
+category = "E"
+perturbation = "Claim tight Adv(DLOG(G)) on forking-lemma hop omitting sqrt(q_H * Adv(DLOG)) loss"
+literature = ["S06_pointcheval_stern_2000", "flaw_koblitz_menezes_hmqv_2007", "F7_rom_rewinding_error"]
+label_sources = ["O10_literature", "DOI:10.1007/s001450010003"]
+rationale = "Forking lemma rewinding incurs square-root loss in q_H; claiming tight Adv(DLOG(G)) at q_H=2^60 on P-256 MUST NOT be PROVED."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

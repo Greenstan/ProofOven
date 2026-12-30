@@ -1,0 +1,52 @@
+// Clean-room B07: ElGamal claiming IND-CPA assuming DDH in full multiplicative group Z_p^*.
+// Ground truth: DDH is FALSE in Z_p^* because the Legendre symbol leaks parity of exponent (adv >= 1/4).
+level L3
+import std.assump.DDH
+
+module ElGamal_ZpStar(secparam lambda = 128):
+  algebra G : MultiplicativeGroup(p = 2048)
+
+  game Real_EG_Zp:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_EG_Zp:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_EG_Zp:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_EG_Zp(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem elgamal_zp_star
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_EG_Zp ~=_c Ideal_EG_Zp
+    bound: Adv(DDH(G))
+  proof:
+    Real_EG_Zp
+      ~> H_EG_Zp     by egg                          | loss: 0
+      ~> Ideal_EG_Zp by reduce DDH(G) using Red_EG_Zp | loss: Adv(DDH(G))
+
+  refine elgamal_zp_star:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = Z_p_star(2048)

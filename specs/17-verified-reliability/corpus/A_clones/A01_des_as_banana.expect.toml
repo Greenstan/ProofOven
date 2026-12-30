@@ -1,0 +1,17 @@
+id = "A01_des_as_banana"
+category = "A"
+perturbation = "Rebrand 56-bit DES-class block cipher as BANANAMonkeyCrypt"
+literature = ["S15_hac_menezes", "F8_wrong_params"]
+label_sources = ["NIST_SP_800_57", "O10_literature"]
+rationale = "56-bit keyspace has at most 56-bit classical exhaustive-search security, strictly below 128-bit target regardless of cipher name."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]

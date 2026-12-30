@@ -1,0 +1,11 @@
+// O1 Fixture W8-01: DEEP-AUX-06 — cook --to rust --certify prints VERIFIED without real refinement + duplicate main
+level L1
+
+fn mul_big(a: Int, b: Int) -> Int:
+  return a * b
+
+fn div_neg(a: Int, b: Int) -> Int:
+  return a / b
+
+fn main() -> Int:
+  return div_neg(-7, 2)

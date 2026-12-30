@@ -1,0 +1,15 @@
+id = "C01_elgamal_leak_r"
+category = "C"
+parent = "G01_elgamal_ind_cpa_standing"
+perturbation = "Return ephemeral exponent r alongside ElGamal ciphertext"
+literature = ["S11_boneh_shoup", "F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "hand_attack_verified"]
+rationale = "Returning r lets any adversary compute pk^r and recover m = c2 / pk^r with advantage 1; game is NOT indistinguishable from Ideal."
+expected_verdict = "BURNT"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

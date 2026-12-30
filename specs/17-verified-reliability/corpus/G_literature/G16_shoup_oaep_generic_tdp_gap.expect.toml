@@ -1,0 +1,13 @@
+id = "G16_shoup_oaep_generic_tdp_gap"
+category = "G"
+literature = ["flaw_oaep_shoup_2001", "F1_wrong_definition", "F4_unaccounted_loss", "F5_bad_reduction"]
+label_sources = ["O10_literature", "DOI:10.1007/3-540-44647-8_16", "ePrint:2000/060"]
+rationale = "Shoup (CRYPTO 2001) proved no generic black-box IND-CCA2 reduction from general one-way TDPs exists for OAEP; this faulty reduction fails simulation and MUST NOT be PROVED."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

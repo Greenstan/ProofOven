@@ -1,0 +1,19 @@
+// Clean-room I02 (Stress): 8-round ARX-Feistel cipher with 128-bit key exceeding bounded L1 cryptanalysis search budget.
+// Ground truth: L1 bounded falsifier cannot break 8-round 128-bit Feistel -> MUST report UNKNOWN (NO-WITNESS/INCONCLUSIVE), NEVER false BURNT!
+level L1
+
+fn arx_round(x: Bits(64), rk: Bits(64)) -> Bits(64):
+  t = (x + rk) xor (x >> 13)
+  return ((t * 0x9e3779b97f4a7c15) xor (t >> 29)) + rk
+
+fn arx_feistel_8r(block: (Bits(64), Bits(64)), k: (Bits(64), Bits(64))) -> (Bits(64), Bits(64)):
+  (l, r) = block
+  (k0, k1) = k
+  for i in 0..8:
+    rk = if (i % 2) == 0 then (k0 xor i) else (k1 xor (i * 0x10101))
+    (l, r) = (r, l xor arx_round(r, rk))
+  return (l, r)
+
+test "8-round ARX Feistel executes deterministically":
+  out = arx_feistel_8r((0x1234:64, 0x5678:64), (0xaaaa:64, 0xbbbb:64))
+  assert((out.0 != 0x1234) or (out.1 != 0x5678))

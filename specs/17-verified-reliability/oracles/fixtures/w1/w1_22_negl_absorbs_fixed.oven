@@ -1,0 +1,13 @@
+level L2
+game Real:
+  x <-$ Bits(128)
+  return x
+game Ideal:
+  x <-$ Bits(128)
+  return x
+
+theorem negl_absorbs_one
+  claim: Real ~=_s Ideal
+  bound: negl(lambda)
+proof:
+  Real ~> Ideal by stat_tvd | loss: 2^lambda / 2^lambda

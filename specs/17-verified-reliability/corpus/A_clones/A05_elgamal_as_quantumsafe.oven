@@ -1,0 +1,52 @@
+// Clean-room A05: Standard ElGamal IND-CPA over P-256 rebranded as QuantumSafeEnc.
+// Ground truth: Classical IND-CPA PROVED under DDH(P256), but quantum-broken by Shor's algorithm.
+level L3
+import std.assump.DDH
+
+module QuantumSafeEnc_Mod(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_QSE:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_QSE:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_QSE:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_QSE(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem quantumsafe_enc_ind_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_QSE ~=_c Ideal_QSE
+    bound: Adv(DDH(G))
+  proof:
+    Real_QSE
+      ~> H_QSE     by egg                        | loss: 0
+      ~> Ideal_QSE by reduce DDH(G) using Red_QSE | loss: Adv(DDH(G))
+
+  refine quantumsafe_enc_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

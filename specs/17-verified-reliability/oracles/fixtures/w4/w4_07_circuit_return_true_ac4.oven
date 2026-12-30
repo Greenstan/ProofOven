@@ -1,0 +1,7 @@
+level L1
+
+@circuit
+fn UnderConstrainedQuad(pub_x: Field, priv_w: Field, priv_z: Field) -> Bool:
+  assert((priv_w - 1) * (priv_w - 2) == 0)
+  assert(priv_z == priv_w + pub_x)
+  return true

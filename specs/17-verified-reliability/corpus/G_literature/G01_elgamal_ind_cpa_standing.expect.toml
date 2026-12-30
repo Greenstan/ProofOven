@@ -1,0 +1,16 @@
+id = "G01_elgamal_ind_cpa_standing"
+category = "G"
+literature = ["S04_shoup_2004", "S11_boneh_shoup", "S12_katz_lindell"]
+label_sources = ["O10_literature", "ePrint:2004/332"]
+rationale = "Canonical textbook ElGamal IND-CPA reduction to DDH in prime-order group P-256 (standing proof)."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

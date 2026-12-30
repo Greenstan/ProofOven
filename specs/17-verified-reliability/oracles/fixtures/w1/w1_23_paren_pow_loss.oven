@@ -1,0 +1,22 @@
+level L2
+import std.assump.DDH
+
+module ParenPowBug(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  game Real_EG:
+    a <-$ Z_q
+    return g^a
+  game H_Blind:
+    a <-$ Z_q
+    return g^a
+  game Ideal_EG:
+    a <-$ Z_q
+    return g^a
+
+  lemma paren_lemma
+    assuming DDH(G)
+    claim: Real_EG ~=_c Ideal_EG
+    bound: Adv(DDH(G)) + q * delta^2 / 2^lambda
+  proof:
+    Real_EG ~> H_Blind by reduce DDH(G) | loss: Adv(DDH(G))
+    H_Blind ~> Ideal_EG by stat_tvd | loss: (q * delta)^2 / 2^lambda

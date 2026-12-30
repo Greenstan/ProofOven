@@ -1,0 +1,15 @@
+id = "E02_wrong_loss"
+category = "E"
+parent = "G01_elgamal_ind_cpa_standing"
+perturbation = "Claim loss: 0 on DDH reduction hop and bound: 0 on theorem"
+literature = ["F4_unaccounted_loss"]
+label_sources = ["exact_bound_arithmetic", "hand_counterexample_verified"]
+rationale = "A computational reduction to DDH incurs loss Adv(DDH(G)), not 0; claiming bound: 0 MUST be rejected."
+expected_verdict = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

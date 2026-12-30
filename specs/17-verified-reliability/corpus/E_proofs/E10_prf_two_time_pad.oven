@@ -1,0 +1,43 @@
+// Clean-room E10: PRF encryption reusing the same nonce `r` across two plaintexts m1, m2.
+// Ground truth: c1 xor c2 == m1 xor m2 -> NOT indistinguishable from two independent random strings.
+level L3
+import std.assump.PRF
+
+module E10_PrfTwoTimePad(secparam lambda = 128):
+  game Real_PRF2:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    y = F(k, r)
+    c1 = y xor m1
+    c2 = y xor m2
+    return (r, c1, c2)
+
+  game H_Rand2:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    c1 = y xor m1
+    c2 = y xor m2
+    return (r, c1, c2)
+
+  game Ideal_PRF2:
+    r <-$ Bits(lambda)
+    c1 <-$ Bits(lambda)
+    c2 <-$ Bits(lambda)
+    return (r, c1, c2)
+
+  reduction Red_PRF2(f) for PRF:
+    r <-$ Bits(lambda)
+    y = f(r)
+    c1 = y xor m1
+    c2 = y xor m2
+    return (r, c1, c2)
+
+  theorem prf_two_time_pad_false
+    assuming PRF
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_PRF2 ~=_c Ideal_PRF2
+    bound: Adv(PRF)
+  proof:
+    Real_PRF2
+      ~> H_Rand2    by reduce PRF using Red_PRF2 | loss: Adv(PRF)
+      ~> Ideal_PRF2 by egg (otp_perfect)         | loss: 0

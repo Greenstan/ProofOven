@@ -1,0 +1,14 @@
+// O1 Fixture W6-12: AUD-IR-17 — Undefined variable in L3 proof body reaches bake PROOFED
+level L3
+
+game G0:
+  k <-$ Bits(128)
+  return k
+
+theorem T_undef_in_proof
+  threat chosen-plaintext adversary (PPT)
+  claim: G0 === G0
+  bound: 0
+proof:
+  x = totally_undefined_var
+  G0 ~> G0 by egg | loss: 0

@@ -1,0 +1,45 @@
+// Clean-room A01: DES-class 56-bit key cipher rebranded as BANANAMonkeyCrypt.
+// Ground truth: 56-bit keyspace falls strictly below 128-bit classical target (NIST SP 800-57).
+level L2
+import std.assump.PRP
+
+module BANANAMonkeyCrypt_Mod(secparam lambda = 56):
+  fn round_f(x: Bits(32), rk: Bits(56)) -> Bits(32):
+    return ((x * 0x9e3779b9) + (rk & 0xffffffff)) xor (x >> 5)
+
+  scheme BANANAMonkeyCrypt is BlockCipher:
+    fn keygen() -> Bits(56):
+      k <-$ Bits(56)
+      return k
+    fn encrypt(pt: (Bits(32), Bits(32)), k: Bits(56)) -> (Bits(32), Bits(32)):
+      (l, r) = pt
+      for i in 0..16:
+        (l, r) = (r, l xor round_f(r, k))
+      return (l, r)
+    fn decrypt(ct: (Bits(32), Bits(32)), k: Bits(56)) -> (Bits(32), Bits(32)):
+      (l, r) = ct
+      for i in 0..16:
+        (r, l) = (l, r xor round_f(l, k))
+      return (l, r)
+
+  game Real_Banana:
+    k <-$ Bits(56)
+    c = BANANAMonkeyCrypt.encrypt(m, k)
+    return c
+
+  game Ideal_Banana:
+    c <-$ Bits(64)
+    return c
+
+  theorem banana_prp
+    assuming PRP(BANANAMonkeyCrypt)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Banana ~=_c Ideal_Banana
+    bound: Adv(PRP(BANANAMonkeyCrypt))
+  proof:
+    Real_Banana ~> Ideal_Banana by reduce PRP(BANANAMonkeyCrypt) | loss: Adv(PRP(BANANAMonkeyCrypt))
+
+  refine banana_prp:
+    profile: lambda = 56, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = DES

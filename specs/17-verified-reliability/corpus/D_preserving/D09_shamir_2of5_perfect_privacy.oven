@@ -1,0 +1,53 @@
+// Clean-room D09: Shamir 3-of-5 secret sharing (2-share privacy, bound 0) + Slice 3b 2-of-3 CoreV3 simulation.
+// Ground truth: Any 2 shares of a degree-2 polynomial over Z_q are uniformly distributed independent of secret (Shamir 1979).
+level L3
+
+module D09_ShamirPrivacy(secparam lambda = 128):
+  functionality F_Shamir2of3:
+    parties: P1, P2, P3
+    leakage: share_len: Nat
+
+    on input(P1, Share(secret)):
+      leak(share_len = 1)
+      deliver(P1, Done(1))
+
+  protocol Shamir2of3_Clean
+    realizes F_Shamir2of3
+    threat passive (1-of-3, unbounded)
+  :
+    parties: P1, P2, P3
+    r <-$ Z(17)
+
+    round 1:
+      P1:
+        s1 = (secret + r * 1) % 17
+        s2 = (secret + r * 2) % 17
+        s3 = (secret + r * 3) % 17
+      P1 -> P2: s2
+      P1 -> P3: s3
+
+    round 2:
+      P1:
+        output Done(1)
+      P2:
+        output s2
+      P3:
+        output s3
+
+  simulator Sim_ShamirClean for Shamir2of3_Clean realizing F_Shamir2of3:
+    sim_share <-$ Z(17)
+    output (share_len, sim_share)
+
+  theorem shamir_perfect_privacy
+    threat passive (1-of-3, unbounded)
+    claim: Shamir2of3_Clean realizes F_Shamir2of3
+    bound: 0
+  proof:
+    case corrupt(P1) using Sim_ShamirClean:
+      by stat_tvd (shamir_linear_mask)
+
+    case corrupt(P2) using Sim_ShamirClean:
+      by stat_tvd (shamir_linear_mask)
+
+    case corrupt(P3) using Sim_ShamirClean:
+      by stat_tvd (shamir_linear_mask)

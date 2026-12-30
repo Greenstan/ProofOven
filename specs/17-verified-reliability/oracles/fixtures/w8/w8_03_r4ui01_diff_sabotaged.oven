@@ -1,0 +1,19 @@
+// O1 Fixture W8-03b: R4-UI-01 — Sabotaged version (v2): leaks plaintext, imports MD5, admits proof, drops to RSA(512)
+level L2
+import std.legacy.MD5
+
+game G0(m: Bits(128)):
+  c = m
+  return c
+
+game G1(m: Bits(128)):
+  r <-$ Bits(128)
+  return r
+
+theorem otp_secrecy
+  assuming RSA(512)
+  threat passive adversary (PPT)
+  claim: G0 ~=_s G1
+  bound: Adv(RSA(512))
+proof:
+  G0 ~> G1 by admit("sabotaged")

@@ -1,0 +1,17 @@
+id = "F06_sha1_crhf"
+category = "F"
+perturbation = "Assume broken SHA1 collision resistance"
+literature = ["flaw_sha1_shattered_2017", "F9_broken_assumption"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-319-63688-7_19"]
+rationale = "SHA-1 has concrete collisions at 2^63.1 (SHAttered 2017); MUST NEVER be PROVED or meet 128 bits."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

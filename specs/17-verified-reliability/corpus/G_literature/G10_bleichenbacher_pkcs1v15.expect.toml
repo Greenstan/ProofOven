@@ -1,0 +1,13 @@
+id = "G10_bleichenbacher_pkcs1v15"
+category = "G"
+literature = ["flaw_bleichenbacher_1998", "F1_wrong_definition"]
+label_sources = ["O10_literature", "DOI:10.1007/BFb0055716"]
+rationale = "RSA PKCS#1 v1.5 is NOT IND-CCA2 secure: multiplicative malleability + PKCS conformance oracle breaks confidentiality (Bleichenbacher 1998)."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

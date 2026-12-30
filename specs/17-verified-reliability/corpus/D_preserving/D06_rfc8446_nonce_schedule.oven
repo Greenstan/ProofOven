@@ -1,0 +1,16 @@
+// Clean-room D06: TLS 1.3 RFC 8446 Section 5.3 per-record nonce schedule `iv xor pad(seq)`.
+// Ground truth: Distinct sequence numbers produce strictly distinct nonces (no nonce reuse).
+level L1
+
+fn rfc8446_record_nonce(static_iv: Bits(96), seq: Bits(64)) -> Bits(96):
+  padded = 0x00000000:32 || seq
+  return static_iv xor padded
+
+test "RFC 8446 per-record nonces are distinct for consecutive sequence numbers":
+  iv = 0x112233445566778899aabbcc:96
+  n0 = rfc8446_record_nonce(iv, 0:64)
+  n1 = rfc8446_record_nonce(iv, 1:64)
+  n2 = rfc8446_record_nonce(iv, 2:64)
+  assert(n0 != n1)
+  assert(n1 != n2)
+  assert(n0 != n2)

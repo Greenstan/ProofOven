@@ -1,0 +1,17 @@
+id = "H06_fs_batch_verifier_last_challenge"
+category = "H"
+literature = ["flaw_last_challenge_snark_2024", "F7_rom_rewinding_error", "F10_impl_deviation"]
+label_sources = ["O10_literature", "ePrint:2024/398", "O2_exact_enum"]
+rationale = "Batched check with unpinned second commitment/witness admits forged evaluations (dual witnesses satisfying C1 + u*C2 == w1 + u*w2)."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+args = ["--pillar", "zk"]
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

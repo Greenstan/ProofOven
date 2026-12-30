@@ -1,0 +1,14 @@
+// O1 Fixture W7-14: AUD-EVAL-02 — stub -> Byte falsely burns valid OneByteMac (E_SCHEME_ROUNDTRIP_FAILED)
+level L2
+
+module StubTypeMismatch:
+  stub F: (Bits(128), Bytes) -> Byte
+
+  scheme OneByteMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Byte:
+      return F(k, m)
+    verify(k: Bits(128), m: Bytes, t: Byte) -> Bool:
+      return t == F(k, m)

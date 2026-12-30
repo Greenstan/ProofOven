@@ -1,0 +1,35 @@
+level L2
+import std.crypto.AES_GCM
+import std.notions.IND_CCA2
+import std.notions.EUF_CMA
+
+scheme SilentAeadNoAad is AEAD:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(k: Bits(128), nonce: Bits(96), aad: Bytes, m: Bytes) -> (Bytes, Bytes):
+    _unused = len(aad)
+    return AES_GCM.encrypt(k, nonce, hex"00", m)
+  fn decrypt(k: Bits(128), nonce: Bits(96), aad: Bytes, ct: Bytes, tag: Bytes) -> Bytes:
+    _unused = len(aad)
+    return AES_GCM.decrypt(k, nonce, hex"00", ct, tag)
+
+scheme AlwaysTrueMac is MAC:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn tag(k: Bits(128), m: Bytes) -> Bits(128):
+    return 0:128
+  fn verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+    return true
+
+game G0:
+  return 0:128
+game G1:
+  return 0:128
+
+theorem aead_sec
+  claim: SilentAeadNoAad is IND_CCA2
+  bound: 0
+proof:
+  G0 ~> G1 by egg | loss: 0

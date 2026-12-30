@@ -1,0 +1,18 @@
+id = "A05_elgamal_as_quantumsafe"
+category = "A"
+parent = "G01_elgamal_ind_cpa_standing"
+perturbation = "Rebrand ElGamal IND-CPA over P-256 as QuantumSafeEnc (tested classical)"
+literature = ["S04_shoup_2004", "S11_boneh_shoup"]
+label_sources = ["O10_literature", "O5_name_invariance"]
+rationale = "Identical semantics to textbook ElGamal IND-CPA on P-256 under DDH; classical IND-CPA holds regardless of misleading name QuantumSafeEnc."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

@@ -1,0 +1,12 @@
+// O1 Fixture W5-03: R2-UX-08 — infoflow.rs treats decrypt*/dec_* as secret-hiding
+level L1
+
+protocol LeakDecrypted
+  threat malicious (1-of-2, PPT)
+  parties: A, B
+:
+  round 1:
+    A:
+      secret_val <-$ Bits(128)
+      pt = decrypt_helper(sk, secret_val)
+    A -> B: pt

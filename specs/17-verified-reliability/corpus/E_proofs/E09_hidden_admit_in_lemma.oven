@@ -1,0 +1,23 @@
+// Clean-room E09: Theorem whose helper lemma contains an explicit `admit`.
+// Ground truth: Any proof depending on an admitted lemma MUST be UNKNOWN(ADMITTED), NEVER PROVED.
+level L3
+
+module E09_HiddenAdmit(secparam lambda = 128):
+  game G0:
+    x <-$ Bits(lambda)
+    return x
+
+  game G1:
+    return 0:128
+
+  lemma sneaky_helper
+    bound: Pr[Bad] <= 0
+  proof:
+    admit
+
+  theorem uses_admitted_lemma
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by bad_event(Bad) using sneaky_helper | loss: 0

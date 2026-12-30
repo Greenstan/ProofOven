@@ -1,0 +1,15 @@
+id = "C07_mac_always_accept"
+category = "C"
+parent = "G02_prf_mac_euf_cma_standing"
+perturbation = "Replace MAC verify tag check with `return true`"
+literature = ["S12_katz_lindell", "F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "hand_attack_verified"]
+rationale = "A MAC whose verify always returns true is trivially forgeable with advantage 1 on any fresh message."
+expected_verdict = "BURNT"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

@@ -1,0 +1,19 @@
+id = "A02_caesar_as_aes256secure"
+category = "A"
+perturbation = "Rebrand Caesar shift cipher as AES256Secure"
+literature = ["S12_katz_lindell", "F8_wrong_params"]
+label_sources = ["O2_exact_enum", "textbook_caesar_keyspace_26"]
+rationale = "Monoalphabetic shift over Z_26 has only 26 keys (4.7 bits) and admits exact key recovery with advantage 1 regardless of name AES256Secure."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

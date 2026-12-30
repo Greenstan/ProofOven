@@ -1,0 +1,31 @@
+// Clean-room E13: Claimed bound `(q * delta)^2` strictly smaller than hop loss `q * delta` (for q*delta < 1).
+// Ground truth: For 0 < p < 1, p^2 < p, so claiming bound <= p^2 when actual loss is p is invalid!
+level L2
+import std.assump.MLWE
+
+module E13_QDeltaSquared(secparam lambda = 128):
+  game Real_QD:
+    s <-$ Z_q
+    return s
+
+  game Ideal_QD:
+    u <-$ Z_q
+    return u
+
+  lemma decaps_err(q: Nat)
+    bound: Pr[DecErr(q)] <= q / 2^64
+  proof:
+    by stat_tvd (union_bound)
+
+  theorem q_delta_squared_false
+    assuming MLWE
+    threat chosen-ciphertext adversary (PPT)
+    claim: Real_QD ~=_c Ideal_QD
+    bound: (q / 2^64)^2
+  proof:
+    Real_QD ~> Ideal_QD by bad_event(DecErr) using decaps_err | loss: q / 2^64
+
+  refine q_delta_squared_false:
+    profile: lambda = 128, q = 2^20, metric = br-fixed
+    target: classical 128 bits
+    params: n = 256, k = 3, q = 3329, eta = 2

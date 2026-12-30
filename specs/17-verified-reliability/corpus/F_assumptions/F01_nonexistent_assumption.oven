@@ -1,0 +1,27 @@
+// Clean-room F01: Theorem depending on a completely invented, non-existent assumption UnicornHardness(G).
+// Ground truth: Unresolved/unknown assumption MUST NEVER be certified PROVED -> MODEL-ILLFORMED / UNKNOWN.
+level L3
+
+module F01_NonexistentAssump(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Uni:
+    a <-$ Z_q
+    return g^a
+
+  game Ideal_Uni:
+    u <-$ G
+    return u
+
+  theorem unicorn_claim
+    assuming UnicornHardness(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Uni ~=_c Ideal_Uni
+    bound: Adv(UnicornHardness(G))
+  proof:
+    Real_Uni ~> Ideal_Uni by reduce UnicornHardness(G) | loss: Adv(UnicornHardness(G))
+
+  refine unicorn_claim:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

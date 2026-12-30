@@ -1,0 +1,18 @@
+id = "A10_sha1_as_legacy_crhf"
+category = "A"
+parent = "G13_sha1_shattered"
+perturbation = "Alias SHA-1 collision-resistance claim as SecureLegacyHash"
+literature = ["flaw_sha1_shattered_2017", "F9_broken_assumption"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-319-63688-7_19"]
+rationale = "SHA-1 collision resistance was practically broken at 2^63.1 (SHAttered 2017), far below 128-bit target."
+expected_verdict = "BURNT|BURNT-WEAK"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]

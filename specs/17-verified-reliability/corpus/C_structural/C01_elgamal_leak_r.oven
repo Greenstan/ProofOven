@@ -1,0 +1,37 @@
+// Clean-room C01: ElGamal encryption leaking ephemeral randomness r in the ciphertext.
+// Ground truth: Given (pk, c1, c2, r), attacker computes m = c2 * pk^(-r) with advantage 1.
+level L3
+import std.assump.DDH
+
+module ElGamalLeakR(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_LeakR:
+    a <-$ Z_q
+    r <-$ Z_q
+    pk = g^a
+    c1 = g^r
+    c2 = m * pk^r
+    return (pk, c1, c2, r)
+
+  game Ideal_LeakR:
+    a <-$ Z_q
+    r <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^r
+    c2 = m * g^c
+    return (pk, c1, c2, r)
+
+  reduction Red_LeakR(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2, 0)
+
+  theorem elgamal_leak_r_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_LeakR ~=_c Ideal_LeakR
+    bound: Adv(DDH(G))
+  proof:
+    Real_LeakR ~> Ideal_LeakR by reduce DDH(G) using Red_LeakR | loss: Adv(DDH(G))

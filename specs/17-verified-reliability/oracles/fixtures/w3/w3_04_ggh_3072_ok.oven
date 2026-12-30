@@ -1,0 +1,16 @@
+level L2
+game G0:
+  x <-$ Bits(128)
+  return x
+game G1:
+  x <-$ Bits(128)
+  return x
+
+theorem ggh_broken_catalog
+  assuming GGH(3072)
+  claim: G0 ~=_c G1
+  bound: Adv(GGH(3072))
+proof:
+  G0 ~> G1 by egg | loss: 0
+refine ggh_broken_catalog:
+  target: classical 128 bits

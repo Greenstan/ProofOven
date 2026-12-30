@@ -1,0 +1,18 @@
+id = "B08_group_p256_ddh"
+category = "B"
+parent = "G01_elgamal_ind_cpa_standing"
+perturbation = "Prime-order NIST P-256 baseline paired with B07 Z_p^*"
+literature = ["S04_shoup_2004", "S11_boneh_shoup"]
+label_sources = ["NIST_SP_800_57", "O10_literature"]
+rationale = "NIST P-256 has prime order ~2^256 giving 128-bit classical Pollard-rho security, meeting 128-bit target."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

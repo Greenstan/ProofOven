@@ -1,0 +1,18 @@
+id = "D07_valid_looser_bound"
+category = "D"
+parent = "G01_elgamal_ind_cpa_standing"
+perturbation = "Loosen claimed bound from Adv(DDH(G)) to valid upper bound 2 * Adv(DDH(G)) on P-384"
+literature = ["S04_shoup_2004"]
+label_sources = ["exact_bound_arithmetic", "O10_literature"]
+rationale = "Since Adv(DDH(G)) >= 0, Adv(DDH(G)) <= 2*Adv(DDH(G)) is a valid bound inequality, and P-384 yields 191 bits >= 128 target."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

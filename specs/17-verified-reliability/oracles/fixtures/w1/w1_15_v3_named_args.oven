@@ -1,0 +1,35 @@
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module PrfMacNamedArgsSwap(secparam lambda = 128):
+  scheme PrfMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bits(128)) -> Bits(128):
+      return AES128.encrypt(pt = k, key = m)
+    verify(k: Bits(128), m: Bits(128), t: Bits(128)) -> Bool:
+      return t == AES128.encrypt(pt = k, key = m)
+
+  reduction R_Mac(A) for PRF(AES128):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem prf_mac_named_swap
+    assuming PRF(AES128)
+    threat chosen-message adversary (PPT)
+    claim: PrfMac is EUF_CMA
+    bound: Adv(PRF(AES128)) + q_V / 2^128
+  proof:
+    by reduce PRF(AES128) using R_Mac
+    by bad_event(forge_guess) | loss: q_V / 2^128
+
+  refine prf_mac_named_swap:
+    profile: q_T = 16, q_V = 16
+    target: classical 124 bits

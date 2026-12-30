@@ -1,0 +1,27 @@
+// Clean-room B09: RSA-512 targeting classical 128 bits.
+// Ground truth: RSA-512 was factored in 1999 (~56-60 bit NFS security) << 128-bit target -> BURNT-WEAK.
+level L2
+import std.assump.RSA
+
+module RSA512_Mod(secparam lambda = 128):
+  game Real_RSA512:
+    x <-$ Z_N
+    y = x^e
+    return y
+
+  game Ideal_RSA512:
+    y <-$ Z_N
+    return y
+
+  theorem rsa512_ow
+    assuming RSA
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_RSA512 ~=_c Ideal_RSA512
+    bound: Adv(RSA)
+  proof:
+    Real_RSA512 ~> Ideal_RSA512 by reduce RSA | loss: Adv(RSA)
+
+  refine rsa512_ow:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: rsa_bits = 512

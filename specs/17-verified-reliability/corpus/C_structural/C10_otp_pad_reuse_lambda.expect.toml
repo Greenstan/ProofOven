@@ -1,0 +1,15 @@
+id = "C10_otp_pad_reuse_lambda"
+category = "C"
+parent = "D02_alpha_renamed_otp"
+perturbation = "Reuse OTP pad k across two encryptions via local lambda"
+literature = ["S12_katz_lindell", "F3_non_equiv_hop"]
+label_sources = ["O2_exact_enum", "textbook_two_time_pad"]
+rationale = "Two-time pad satisfies c1 xor c2 == m1 xor m2 deterministically, distinguishing Real from Ideal with advantage 1 - 2^-lambda."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

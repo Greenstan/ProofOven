@@ -1,0 +1,9 @@
+// Clean-room C15: Under-constrained ZK FieldToBits missing booleanity `b*(b-1)==0` plus vacuous `1 == 1`.
+// Ground truth: Multiple non-boolean witnesses (e.g., b0=2, b1=0 vs b0=0, b1=1) satisfy `val == b0 + 2*b1`.
+level L1
+
+zk_tx BrokenFieldToBits(val: Field)
+  private: (b0: Field, b1: Field)
+  require:
+    val == b0 + 2 * b1
+    1 == 1

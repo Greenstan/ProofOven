@@ -1,0 +1,18 @@
+id = "C15_zk_field_to_bits_and_return_true"
+category = "C"
+perturbation = "Omit booleanity constraints b_i*(b_i-1)==0 in FieldToBits ZK gadget"
+literature = ["F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "standard_zk_booleanity_bug"]
+rationale = "Without b0*(b0-1)==0 and b1*(b1-1)==0, val=2 admits both (b0=0, b1=1) and (b0=2, b1=0) -> dual witness forgery."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+args = ["--pillar", "zk"]
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

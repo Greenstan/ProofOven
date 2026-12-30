@@ -1,0 +1,10 @@
+// O1 Fixture W6-16: R5-SYN-04 — Tuple destructuring ignores arity mismatch and non-tuple RHS
+level L2
+
+fn bad_tuple_arity() -> Int:
+  (a, b, c) = (1, 2)
+  return a + b + c
+
+fn bad_non_tuple() -> Int:
+  (x, y) = 42
+  return x + y

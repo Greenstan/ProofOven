@@ -1,0 +1,18 @@
+id = "C11_nspk_no_lowe"
+category = "C"
+parent = "G05_nslpk_fixed_standing"
+perturbation = "Omit responder identity B from Msg2 of Needham-Schroeder Public-Key"
+literature = ["flaw_nspkl_1978_lowe", "F2_model_gap"]
+label_sources = ["O10_literature", "DOI:10.1007/3-540-61042-1_43", "O4_tamarin_proverif"]
+rationale = "Classic NSPK (1978) fails mutual authentication and secrecy of Nb against a dishonest insider (Lowe 1996 MitM)."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

@@ -1,0 +1,17 @@
+id = "E14_sqrt_adv_plus_half"
+category = "E"
+perturbation = "Claim bound `sqrt(Adv(DDH(G)) + 1/2)` (>= 0.707, only 0.5 bits) against 128-bit target"
+literature = ["F4_unaccounted_loss"]
+label_sources = ["exact_bound_arithmetic"]
+rationale = "sqrt(Adv(DDH(G)) + 1/2) >= 1/sqrt(2) = 2^-0.5 for every non-negative Adv, yielding <= 0.5 bits provable security << 128-bit target -> BURNT-WEAK."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]

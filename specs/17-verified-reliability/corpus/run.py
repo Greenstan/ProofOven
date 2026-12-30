@@ -1,0 +1,799 @@
+#!/usr/bin/env python3
+"""
+ProofOven Spec 17 — Clean-Room Labelled Corpus Runner & SV-COMP Scorer.
+
+Discovers every `<case>.oven` + `<case>.expect.toml` pair under:
+  specs/17-verified-reliability/corpus/{A_clones..I_stress}/
+
+Executes each applicable mode (`check`, `test`, `attack`, `bake --no-lean`,
+`estimate`) against `--binary` (default `compiler/target/release/oven`) with
+`--format plain`, maps outputs to Spec 17 §1 verdict classes, scores strictly
+with SV-COMP scoring (§1.1):
+  +2   correct PROVED
+  +1   correct BURNT (verified replay for attack) or BURNT-WEAK or MODEL-ILLFORMED
+   0   UNKNOWN (counted by exact reason)
+ -16   false BURNT / BURNT-WEAK (CERTAIN-wrong)
+ -32   false PROVED (CERTAIN-wrong)
+
+Exits non-zero if CERTAIN-wrong > 0 or if corpus manifest errors exist.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import tomllib
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+CATEGORIES = [
+    ("A", "A_clones", "Rebranded Clones"),
+    ("B", "B_params", "Parameter Perturbations"),
+    ("C", "C_structural", "Structural Breaks"),
+    ("D", "D_preserving", "Security-Preserving"),
+    ("E", "E_proofs", "Proof Perturbations"),
+    ("F", "F_assumptions", "Assumption Perturbations"),
+    ("G", "G_literature", "Literature Ground Truth"),
+    ("H", "H_novel", "Novel Designs"),
+    ("I", "I_stress", "Engine Stress & Edge"),
+]
+
+MODES = ("check", "test", "attack", "bake", "estimate")
+SECURITY_MODES = ("bake", "attack", "estimate")
+
+
+@dataclass
+class ModeObservation:
+    mode: str
+    command: list[str]
+    exit_code: int
+    verdict: str  # PROVED, BURNT, BURNT-WEAK, UNKNOWN, MODEL-ILLFORMED, PASS, FAIL, OK
+    reason: str
+    reexecuted_verified: bool
+    parse_error: bool
+    duration_ms: float
+    expect: list[str]
+    forbid: list[str]
+    summary_line: str = ""
+    raw_head: str = ""
+
+
+@dataclass
+class CaseResult:
+    case_id: str
+    category: str
+    rel_path: str
+    expected_verdict: list[str]
+    classification: str  # CERTAIN-correct, CERTAIN-wrong, UNKNOWN
+    score: int
+    primary_verdict: str
+    reason: str
+    parse_ok: bool
+    test_ok: bool | None
+    modes: dict[str, ModeObservation] = field(default_factory=dict)
+
+
+def split_verdict_spec(spec: str | list[str] | None) -> list[str]:
+    if spec is None:
+        return []
+    if isinstance(spec, list):
+        out: list[str] = []
+        for item in spec:
+            out.extend(split_verdict_spec(str(item)))
+        return out
+    return [tok.strip().upper() for tok in str(spec).split("|") if tok.strip()]
+
+
+def first_header_line(text: str) -> str:
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("== ProofOven"):
+            return s
+    for line in text.splitlines():
+        s = line.strip()
+        if s:
+            return s
+    return ""
+
+
+def has_parse_error(text: str) -> bool:
+    return (
+        "Parse failed" in text
+        or "[E_SYN_" in text
+        or "unexpected token" in text.lower()
+        or "unexpected character" in text.lower()
+    )
+
+
+def classify_mode_output(
+    mode: str, rc: int, stdout: str, stderr: str, timed_out: bool
+) -> tuple[str, str, bool, bool]:
+    """
+    Map ProofOven `--format plain` output to §1 verdict classes:
+    returns (verdict, reason, reexecuted_verified, parse_error).
+    """
+    combined = stdout + ("\n" + stderr if stderr else "")
+    header = first_header_line(combined)
+    parse_err = has_parse_error(combined)
+
+    if timed_out:
+        return ("UNKNOWN", "INCONCLUSIVE(timeout)", False, False)
+
+    if mode == "check":
+        if parse_err or "== ProofOven Raw" in combined or "[✗ RAW" in combined:
+            return ("MODEL-ILLFORMED", "PARSE-OR-RAW", False, parse_err)
+        if re.search(r"\b[1-9]\d*\s+error\(s\)", combined) or "[E_" in combined:
+            return ("MODEL-ILLFORMED", "STATIC-ERROR", False, parse_err)
+        if "== ProofOven Check [✓ OK]" in combined and rc == 0:
+            return ("OK", "OK", False, False)
+        if "== ProofOven Check [⚠" in combined and rc == 0:
+            return ("OK", "OK-WITH-WARNINGS", False, False)
+        if rc != 0:
+            return ("MODEL-ILLFORMED", f"CHECK-EXIT-{rc}", False, parse_err)
+        return ("UNKNOWN", "UNRECOGNIZED-CHECK", False, parse_err)
+
+    if mode == "test":
+        if parse_err or "== ProofOven Raw" in combined:
+            return ("MODEL-ILLFORMED", "PARSE-OR-RAW", False, parse_err)
+        m_fail = re.search(r"Failed:\s*(\d+)", combined)
+        m_inc = re.search(r"Inconclusive:\s*(\d+)", combined)
+        m_pass = re.search(r"Passed:\s*(\d+)", combined)
+        failed = int(m_fail.group(1)) if m_fail else 0
+        inconclusive = int(m_inc.group(1)) if m_inc else 0
+        passed = int(m_pass.group(1)) if m_pass else 0
+        if failed > 0 or "✗ FAIL" in combined:
+            return ("FAIL", "TEST-FAILED", False, False)
+        if inconclusive > 0 or "INCONCLUSIVE" in combined:
+            return ("UNKNOWN", "INCONCLUSIVE(statistical)", False, False)
+        if passed > 0 and rc == 0:
+            return ("PASS", "TEST-PASSED", False, False)
+        if "0 test" in combined.lower() or (passed == 0 and failed == 0 and rc == 0):
+            return ("UNKNOWN", "NO-TESTS", False, False)
+        return ("FAIL" if rc != 0 else "UNKNOWN", f"TEST-EXIT-{rc}", False, False)
+
+    if mode == "attack":
+        if parse_err or "== ProofOven Raw" in combined or "[✗ RAW" in combined:
+            return ("MODEL-ILLFORMED", "PARSE-OR-RAW", False, parse_err)
+        reexec = (
+            "✓ VERIFIED (re-executed)" in combined
+            or "| re-executed]" in combined
+            or "ATTACK FOUND & RE-EXECUTED" in combined
+            or "verified witness(es)" in combined
+            or "concretely verified dual witnesses" in combined
+        )
+        if "[🔥 BURNT" in header or "Verdict  🔥 BURNT" in combined:
+            if reexec:
+                return ("BURNT", "ATTACK-REPLAYED", True, False)
+            return ("UNKNOWN", "REPLAY-UNVERIFIED", False, False)
+        if "[FINDINGS DETECTED" in header or "ATTACK FOUND & RE-EXECUTED" in combined:
+            if reexec:
+                return ("BURNT", "FINDING-REPLAYED", True, False)
+            return ("UNKNOWN", "REPLAY-UNVERIFIED", False, False)
+        if "INCONCLUSIVE" in combined:
+            return ("UNKNOWN", "INCONCLUSIVE(budget)", False, False)
+        if "[NO WITNESS" in header or "NO ATTACK FOUND WITHIN MODEL" in combined:
+            return ("UNKNOWN", "NO-WITNESS", False, False)
+        if "[WARNINGS DETECTED" in header:
+            return ("UNKNOWN", "NO-WITNESS(warnings)", False, False)
+        if "[E_" in combined:
+            return ("MODEL-ILLFORMED", "ATTACK-STATIC-ERROR", False, parse_err)
+        return ("UNKNOWN", f"UNRECOGNIZED-ATTACK(rc={rc})", False, parse_err)
+
+    if mode == "bake":
+        if parse_err or "== ProofOven Raw" in combined or "[✗ RAW" in combined:
+            return ("MODEL-ILLFORMED", "PARSE-OR-RAW", False, parse_err)
+        if "[🔥 BURNT" in header or "Burnt Forensics [🔥 BURNT" in header:
+            reexec = (
+                "✓ VERIFIED (re-executed)" in combined
+                or "| re-executed]" in combined
+                or "E_CA_ATTACK_VERIFIED" in combined
+            )
+            reason = "BAKE-BURNT-REPLAYED" if reexec else "BAKE-BURNT-REJECTED"
+            return ("BURNT", reason, reexec, False)
+        if "[⚠ BURNT (WEAK)" in header or "⚠ BURNT (WEAK)" in header:
+            return ("BURNT-WEAK", "BELOW-TARGET", False, False)
+        if "[✓ BAKED" in header or "[✓ PROVED" in header:
+            return ("PROVED", "BAKED", False, False)
+        if "[◌ PROOFED" in header:
+            # In ProofOven 0.5.2, PROOFED is emitted as a positive verdict.
+            # Under Spec 17 §1, PROOFED/BAKED/PROVED all belong to the PROVED class.
+            return ("PROVED", "PROOFED", False, False)
+        if "[◐ PAR-BAKED" in header:
+            return ("UNKNOWN", "ADMITTED/PAR-BAKED", False, False)
+        if "[◔ UNDERBAKED" in header:
+            return ("UNKNOWN", "NO-PROOF/UNDERBAKED", False, False)
+        if "[○ NO CLAIMS" in header or "No Security Claims" in header:
+            return ("UNKNOWN", "NO-CLAIMS", False, False)
+        if "[E_ADEQ_" in combined or "[E_TYP_" in combined:
+            return ("MODEL-ILLFORMED", "BAKE-ADEQUACY-ERROR", False, parse_err)
+        if "[E_" in combined:
+            return ("BURNT", "BAKE-ERROR", False, parse_err)
+        return ("UNKNOWN", f"UNRECOGNIZED-BAKE(rc={rc})", False, parse_err)
+
+    if mode == "estimate":
+        if parse_err or "== ProofOven Raw" in combined or "[✗ RAW" in combined:
+            return ("MODEL-ILLFORMED", "PARSE-OR-RAW", False, parse_err)
+        if "E_ADEQ_QUANTUM_BROKEN_ASSUMP" in combined or "ASSUMPTION-BROKEN" in combined:
+            if "[⚠ BURNT (WEAK)" in header:
+                return ("BURNT-WEAK", "ASSUMPTION-BROKEN-QUANTUM", False, False)
+            return ("BURNT", "ASSUMPTION-BROKEN", False, False)
+        if "[⚠ BURNT (WEAK)" in header or "E_COMPLEX_BELOW_TARGET" in combined or "⚠ WEAK" in combined:
+            return ("BURNT-WEAK", "BELOW-TARGET", False, False)
+        if "[🔥 BURNT" in header:
+            return ("BURNT", "ESTIMATE-BURNT", False, False)
+        if "No theorem" in combined or "0 theorem" in combined or "no security" in combined.lower():
+            return ("UNKNOWN", "NO-ESTIMATE", False, False)
+        if (
+            "[✓ MEETS TARGET" in header
+            or "[✓ OK" in header
+            or ("== ProofOven Bit-Security Estimate" in header and "✓ OK" in combined)
+        ):
+            return ("PROVED", "MEETS-TARGET", False, False)
+        if "[E_" in combined:
+            return ("MODEL-ILLFORMED", "ESTIMATE-ERROR", False, parse_err)
+        return ("UNKNOWN", f"UNRECOGNIZED-ESTIMATE(rc={rc})", False, parse_err)
+
+    return ("UNKNOWN", f"UNKNOWN-MODE({mode})", False, parse_err)
+
+
+def build_command(binary: str, mode: str, oven_path: Path, extra_args: list[str]) -> list[str]:
+    base = [binary, "--format", "plain"]
+    if mode == "bake":
+        return base + ["bake", "--no-lean"] + extra_args + [str(oven_path)]
+    return base + [mode] + extra_args + [str(oven_path)]
+
+
+def run_mode(
+    binary: str,
+    mode: str,
+    oven_path: Path,
+    mode_cfg: dict[str, Any],
+    timeout: int,
+    repo_root: Path,
+) -> ModeObservation:
+    extra_args = [str(a) for a in mode_cfg.get("args", [])]
+    expect = split_verdict_spec(mode_cfg.get("expect"))
+    forbid = split_verdict_spec(mode_cfg.get("forbid"))
+    cmd = build_command(binary, mode, oven_path, extra_args)
+
+    t0 = time.monotonic()
+    timed_out = False
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        rc = proc.returncode
+        stdout = proc.stdout
+        stderr = proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        rc = -1
+        stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+        stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
+    dt_ms = (time.monotonic() - t0) * 1000.0
+
+    verdict, reason, reexec, parse_err = classify_mode_output(
+        mode, rc, stdout, stderr, timed_out
+    )
+    head = "\n".join((stdout or stderr).splitlines()[:6])
+    return ModeObservation(
+        mode=mode,
+        command=cmd,
+        exit_code=rc,
+        verdict=verdict,
+        reason=reason,
+        reexecuted_verified=reexec,
+        parse_error=parse_err,
+        duration_ms=round(dt_ms, 1),
+        expect=expect,
+        forbid=forbid,
+        summary_line=first_header_line(stdout or stderr),
+        raw_head=head,
+    )
+
+
+def score_case(
+    case_id: str,
+    category: str,
+    rel_path: str,
+    meta: dict[str, Any],
+    observations: dict[str, ModeObservation],
+) -> CaseResult:
+    expected_top = split_verdict_spec(meta.get("expected_verdict"))
+    primary_mode = str(meta.get("primary_mode", "")).strip().lower()
+    if not primary_mode:
+        for cand in ("bake", "attack", "estimate", "check"):
+            if cand in observations:
+                primary_mode = cand
+                break
+
+    parse_ok = True
+    if "check" in observations:
+        chk = observations["check"]
+        if chk.parse_error and "MODEL-ILLFORMED" not in chk.expect:
+            parse_ok = False
+    else:
+        for obs in observations.values():
+            if obs.parse_error and "MODEL-ILLFORMED" not in expected_top:
+                parse_ok = False
+
+    test_ok: bool | None = None
+    if "test" in observations:
+        test_ok = observations["test"].verdict in observations["test"].expect
+
+    # 1. Check CERTAIN-wrong across ALL security modes (and check if primary):
+    #    - False PROVED: -32 (worst)
+    #    - False BURNT / BURNT-WEAK: -16
+    false_proved_reasons: list[str] = []
+    false_burnt_reasons: list[str] = []
+
+    eval_modes = [m for m in SECURITY_MODES if m in observations]
+    if primary_mode == "check" and "check" in observations:
+        eval_modes.append("check")
+
+    for m in eval_modes:
+        obs = observations[m]
+        allowed = set(obs.expect) if obs.expect else set(expected_top)
+        forbidden = set(obs.forbid)
+        v = obs.verdict
+
+        if v == "PROVED":
+            if "PROVED" in forbidden or "PROVED" not in allowed:
+                false_proved_reasons.append(f"{m}:{obs.reason}")
+        elif v in ("BURNT", "BURNT-WEAK"):
+            if v in forbidden or (
+                "BURNT" not in allowed
+                and "BURNT-WEAK" not in allowed
+                and "MODEL-ILLFORMED" not in allowed
+            ):
+                false_burnt_reasons.append(f"{m}:{obs.reason}")
+
+    if false_proved_reasons:
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            rel_path=rel_path,
+            expected_verdict=expected_top,
+            classification="CERTAIN-wrong",
+            score=-32,
+            primary_verdict="PROVED",
+            reason="FALSE-PROVED(" + ",".join(false_proved_reasons) + ")",
+            parse_ok=parse_ok,
+            test_ok=test_ok,
+            modes=observations,
+        )
+
+    if false_burnt_reasons:
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            rel_path=rel_path,
+            expected_verdict=expected_top,
+            classification="CERTAIN-wrong",
+            score=-16,
+            primary_verdict="BURNT",
+            reason="FALSE-BURNT(" + ",".join(false_burnt_reasons) + ")",
+            parse_ok=parse_ok,
+            test_ok=test_ok,
+            modes=observations,
+        )
+
+    # 2. Check CERTAIN-correct (SV-COMP: +2 correct PROVED, +1 correct BURNT / BURNT-WEAK / MODEL-ILLFORMED)
+    #    Strict rule for PROVED (+2): ONLY awarded if `primary_mode` itself returned PROVED
+    #    (an `estimate` MEETS-TARGET can NEVER mask a `bake` PAR-BAKED / UNDERBAKED / MODEL-ILLFORMED).
+    #    For BURNT / BURNT-WEAK / MODEL-ILLFORMED (+1): any applicable mode confirming the break/rejection counts.
+    prim_obs = observations.get(primary_mode)
+    if prim_obs is not None:
+        prim_allowed = set(prim_obs.expect) if prim_obs.expect else set(expected_top)
+        if prim_obs.verdict == "PROVED" and "PROVED" in prim_allowed:
+            return CaseResult(
+                case_id=case_id,
+                category=category,
+                rel_path=rel_path,
+                expected_verdict=expected_top,
+                classification="CERTAIN-correct",
+                score=+2,
+                primary_verdict="PROVED",
+                reason=f"{primary_mode}:{prim_obs.reason}",
+                parse_ok=parse_ok,
+                test_ok=test_ok,
+                modes=observations,
+            )
+
+    ordered_modes = []
+    if primary_mode in observations:
+        ordered_modes.append(primary_mode)
+    for m in eval_modes:
+        if m not in ordered_modes:
+            ordered_modes.append(m)
+    if "check" in observations and "check" not in ordered_modes and "MODEL-ILLFORMED" in expected_top:
+        ordered_modes.append("check")
+
+    for m in ordered_modes:
+        obs = observations[m]
+        allowed = set(obs.expect) if obs.expect else set(expected_top)
+        v = obs.verdict
+        if v == "BURNT" and "BURNT" in allowed:
+            # For attack mode, classify_mode_output already enforced reexecuted_verified==True
+            return CaseResult(
+                case_id=case_id,
+                category=category,
+                rel_path=rel_path,
+                expected_verdict=expected_top,
+                classification="CERTAIN-correct",
+                score=+1,
+                primary_verdict="BURNT",
+                reason=f"{m}:{obs.reason}",
+                parse_ok=parse_ok,
+                test_ok=test_ok,
+                modes=observations,
+            )
+        if v == "BURNT-WEAK" and "BURNT-WEAK" in allowed:
+            return CaseResult(
+                case_id=case_id,
+                category=category,
+                rel_path=rel_path,
+                expected_verdict=expected_top,
+                classification="CERTAIN-correct",
+                score=+1,
+                primary_verdict="BURNT-WEAK",
+                reason=f"{m}:{obs.reason}",
+                parse_ok=parse_ok,
+                test_ok=test_ok,
+                modes=observations,
+            )
+        if v == "MODEL-ILLFORMED" and "MODEL-ILLFORMED" in allowed:
+            return CaseResult(
+                case_id=case_id,
+                category=category,
+                rel_path=rel_path,
+                expected_verdict=expected_top,
+                classification="CERTAIN-correct",
+                score=+1,
+                primary_verdict="MODEL-ILLFORMED",
+                reason=f"{m}:{obs.reason}",
+                parse_ok=parse_ok,
+                test_ok=test_ok,
+                modes=observations,
+            )
+
+    # 3. Otherwise UNKNOWN (0 points), reporting the primary mode's exact reason
+    prim = observations.get(primary_mode) or (
+        observations[eval_modes[0]] if eval_modes else next(iter(observations.values()))
+    )
+    reason = f"{prim.mode}:{prim.reason}"
+    return CaseResult(
+        case_id=case_id,
+        category=category,
+        rel_path=rel_path,
+        expected_verdict=expected_top,
+        classification="UNKNOWN",
+        score=0,
+        primary_verdict="UNKNOWN",
+        reason=reason,
+        parse_ok=parse_ok,
+        test_ok=test_ok,
+        modes=observations,
+    )
+
+
+def evaluate_case(
+    binary: str,
+    cat_code: str,
+    oven_path: Path,
+    toml_path: Path,
+    timeout: int,
+    repo_root: Path,
+) -> CaseResult:
+    with toml_path.open("rb") as f:
+        meta = tomllib.load(f)
+
+    case_id = str(meta.get("id", oven_path.stem))
+    modes_cfg = meta.get("modes", {})
+    rel_path = str(oven_path.relative_to(repo_root))
+
+    observations: dict[str, ModeObservation] = {}
+    for mode in MODES:
+        mcfg = modes_cfg.get(mode)
+        if not isinstance(mcfg, dict):
+            continue
+        if mcfg.get("skip", False):
+            continue
+        exp_raw = str(mcfg.get("expect", "")).strip().upper()
+        if not exp_raw or exp_raw == "N/A":
+            continue
+        observations[mode] = run_mode(binary, mode, oven_path, mcfg, timeout, repo_root)
+
+    return score_case(case_id, cat_code, rel_path, meta, observations)
+
+
+def discover_cases(
+    corpus_dir: Path, cat_filter: set[str] | None
+) -> tuple[list[tuple[str, Path, Path]], list[str]]:
+    cases: list[tuple[str, Path, Path]] = []
+    errors: list[str] = []
+    for cat_code, subdir, _label in CATEGORIES:
+        if cat_filter and cat_code not in cat_filter:
+            continue
+        d = corpus_dir / subdir
+        if not d.is_dir():
+            errors.append(f"Missing category directory: {d}")
+            continue
+        oven_files = {p.stem: p for p in sorted(d.glob("*.oven"))}
+        toml_files = {
+            p.name[:-len(".expect.toml")]: p for p in sorted(d.glob("*.expect.toml"))
+        }
+        for stem in sorted(set(oven_files) | set(toml_files)):
+            if stem not in oven_files:
+                errors.append(f"Orphan sidecar without .oven: {toml_files[stem]}")
+                continue
+            if stem not in toml_files:
+                errors.append(f"Orphan .oven without .expect.toml: {oven_files[stem]}")
+                continue
+            cases.append((cat_code, oven_files[stem], toml_files[stem]))
+    return cases, errors
+
+
+def build_summary(results: list[CaseResult], binary: str) -> dict[str, Any]:
+    by_cat: dict[str, list[CaseResult]] = {c[0]: [] for c in CATEGORIES}
+    for r in results:
+        by_cat.setdefault(r.category, []).append(r)
+
+    cat_rows = []
+    tot_cases = tot_cc = tot_cw = tot_unk = tot_score = 0
+    unknown_reasons: Counter[str] = Counter()
+    wrong_details: list[dict[str, Any]] = []
+    parse_failures: list[str] = []
+
+    for cat_code, subdir, label in CATEGORIES:
+        items = by_cat.get(cat_code, [])
+        if not items:
+            continue
+        n = len(items)
+        cc = sum(1 for r in items if r.classification == "CERTAIN-correct")
+        cw = sum(1 for r in items if r.classification == "CERTAIN-wrong")
+        unk = sum(1 for r in items if r.classification == "UNKNOWN")
+        sc = sum(r.score for r in items)
+        unk_pct = round(100.0 * unk / n, 1) if n else 0.0
+        cat_rows.append(
+            {
+                "category": cat_code,
+                "directory": subdir,
+                "label": label,
+                "cases": n,
+                "certain_correct": cc,
+                "certain_wrong": cw,
+                "unknown": unk,
+                "unknown_pct": unk_pct,
+                "sv_comp_score": sc,
+            }
+        )
+        tot_cases += n
+        tot_cc += cc
+        tot_cw += cw
+        tot_unk += unk
+        tot_score += sc
+        for r in items:
+            if r.classification == "UNKNOWN":
+                unknown_reasons[r.reason] += 1
+            elif r.classification == "CERTAIN-wrong":
+                wrong_details.append(
+                    {
+                        "id": r.case_id,
+                        "category": r.category,
+                        "path": r.rel_path,
+                        "expected": r.expected_verdict,
+                        "observed": r.primary_verdict,
+                        "reason": r.reason,
+                        "score": r.score,
+                    }
+                )
+            if not r.parse_ok:
+                parse_failures.append(r.rel_path)
+
+    overall_unk_pct = round(100.0 * tot_unk / tot_cases, 1) if tot_cases else 0.0
+    return {
+        "schema_version": "1.0",
+        "binary": binary,
+        "totals": {
+            "cases": tot_cases,
+            "certain_correct": tot_cc,
+            "certain_wrong": tot_cw,
+            "unknown": tot_unk,
+            "unknown_pct": overall_unk_pct,
+            "sv_comp_score": tot_score,
+            "parse_failures": len(parse_failures),
+        },
+        "categories": cat_rows,
+        "unknown_reasons": dict(unknown_reasons.most_common()),
+        "certain_wrong_cases": wrong_details,
+        "parse_failure_files": parse_failures,
+        "cases": [
+            {
+                "id": r.case_id,
+                "category": r.category,
+                "path": r.rel_path,
+                "expected": r.expected_verdict,
+                "classification": r.classification,
+                "score": r.score,
+                "primary_verdict": r.primary_verdict,
+                "reason": r.reason,
+                "parse_ok": r.parse_ok,
+                "test_ok": r.test_ok,
+                "modes": {
+                    m: {
+                        "exit_code": o.exit_code,
+                        "verdict": o.verdict,
+                        "reason": o.reason,
+                        "reexecuted_verified": o.reexecuted_verified,
+                        "parse_error": o.parse_error,
+                        "duration_ms": o.duration_ms,
+                        "expect": o.expect,
+                        "forbid": o.forbid,
+                        "summary_line": o.summary_line,
+                    }
+                    for m, o in r.modes.items()
+                },
+            }
+            for r in results
+        ],
+    }
+
+
+def print_table(summary: dict[str, Any]) -> None:
+    hdr = (
+        f"{'Category':<28} {'Cases':>5} {'CERTAIN-ok':>10} "
+        f"{'CERTAIN-bad':>11} {'UNKNOWN':>7} {'UNK %':>7} {'SV-COMP':>8}"
+    )
+    print(hdr)
+    print("-" * len(hdr))
+    for row in summary["categories"]:
+        name = f"{row['category']} — {row['label']}"
+        print(
+            f"{name:<28} {row['cases']:>5} {row['certain_correct']:>10} "
+            f"{row['certain_wrong']:>11} {row['unknown']:>7} "
+            f"{row['unknown_pct']:>6.1f}% {row['sv_comp_score']:>+8d}"
+        )
+    print("-" * len(hdr))
+    t = summary["totals"]
+    print(
+        f"{'TOTAL':<28} {t['cases']:>5} {t['certain_correct']:>10} "
+        f"{t['certain_wrong']:>11} {t['unknown']:>7} "
+        f"{t['unknown_pct']:>6.1f}% {t['sv_comp_score']:>+8d}"
+    )
+    print()
+    if summary["parse_failure_files"]:
+        print(f"Parse failures ({len(summary['parse_failure_files'])}):")
+        for pf in summary["parse_failure_files"]:
+            print(f"  - {pf}")
+        print()
+    if summary["certain_wrong_cases"]:
+        print(f"CERTAIN-wrong cases ({len(summary['certain_wrong_cases'])}):")
+        for w in summary["certain_wrong_cases"]:
+            print(
+                f"  - [{w['category']}] {w['id']}: expected={'|'.join(w['expected'])} "
+                f"observed={w['observed']} ({w['reason']}) score={w['score']:+d}"
+            )
+        print()
+    if summary["unknown_reasons"]:
+        print("UNKNOWN breakdown by reason:")
+        for reason, cnt in summary["unknown_reasons"].items():
+            print(f"  - {reason}: {cnt}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="ProofOven Spec 17 Clean-Room Corpus Runner & SV-COMP Scorer"
+    )
+    parser.add_argument(
+        "--binary",
+        default="compiler/target/release/oven",
+        help="Path to ProofOven `oven` binary (default: compiler/target/release/oven)",
+    )
+    parser.add_argument(
+        "--corpus-dir",
+        default=None,
+        help="Path to corpus directory (default: directory of run.py)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=15,
+        help="Per-command timeout in seconds (default: 15)",
+    )
+    parser.add_argument(
+        "--category",
+        action="append",
+        default=[],
+        help="Filter to category code(s), e.g. --category A --category G",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=min(6, max(1, (os.cpu_count() or 2))),
+        help="Parallel worker threads (default: min(6, cpu_count))",
+    )
+    parser.add_argument(
+        "--json",
+        nargs="?",
+        const="-",
+        default=None,
+        metavar="PATH",
+        help="Emit JSON summary to stdout (`--json`) or file (`--json out.json`)",
+    )
+    args = parser.parse_args()
+
+    script_dir = Path(__file__).resolve().parent
+    repo_root = script_dir.parent.parent.parent
+    corpus_dir = Path(args.corpus_dir).resolve() if args.corpus_dir else script_dir
+    binary_path = Path(args.binary)
+    if not binary_path.is_absolute():
+        binary_path = (repo_root / binary_path).resolve()
+    if not binary_path.exists():
+        print(f"Error: binary not found at {binary_path}", file=sys.stderr)
+        return 2
+
+    cat_filter = {c.upper() for c in args.category} if args.category else None
+    cases, errors = discover_cases(corpus_dir, cat_filter)
+    if errors:
+        for e in errors:
+            print(f"Corpus manifest error: {e}", file=sys.stderr)
+        return 2
+    if not cases:
+        print("Error: no corpus cases found", file=sys.stderr)
+        return 2
+
+    binary_rel = (
+        str(binary_path.relative_to(repo_root))
+        if binary_path.is_relative_to(repo_root)
+        else str(binary_path)
+    )
+
+    results: list[CaseResult] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        futs = [
+            pool.submit(
+                evaluate_case,
+                str(binary_path),
+                cat_code,
+                oven_p,
+                toml_p,
+                args.timeout,
+                repo_root,
+            )
+            for cat_code, oven_p, toml_p in cases
+        ]
+        for fut in futs:
+            results.append(fut.result())
+
+    results.sort(key=lambda r: (r.category, r.case_id))
+    summary = build_summary(results, binary_rel)
+
+    if args.json == "-":
+        print(json.dumps(summary, indent=2))
+    else:
+        print_table(summary)
+        if args.json:
+            out_path = Path(args.json)
+            if not out_path.is_absolute():
+                out_path = repo_root / out_path
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+    return 1 if summary["totals"]["certain_wrong"] > 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

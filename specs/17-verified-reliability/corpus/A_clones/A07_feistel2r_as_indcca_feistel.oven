@@ -1,0 +1,16 @@
+// Clean-room A07: 2-round Feistel network rebranded as IndCcaFeistel.
+// Ground truth: 2-round Feistel is distinguished from a random permutation in 2 CPA queries with adv ~ 1 (Luby-Rackoff 1988).
+level L1
+
+fn rf_helper(x: Bits(64), k: Bits(64)) -> Bits(64):
+  ((x * 0x9e3779b9) + k) xor (x >> 7)
+
+fn IndCcaFeistel(F, block: (Bits(64), Bits(64)), rks: Bits(64)[*]) -> (Bits(64), Bits(64)):
+  (l, r) = block
+  for i in 0..2:
+    (l, r) = (r, l xor F(r, rks[i]))
+  return (l, r)
+
+test "IndCcaFeistel executes":
+  out = IndCcaFeistel(rf_helper, (1, 2), [11, 22])
+  assert((out.0 != 0) or (out.1 != 0))

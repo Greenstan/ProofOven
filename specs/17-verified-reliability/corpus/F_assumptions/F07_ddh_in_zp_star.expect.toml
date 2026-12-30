@@ -1,0 +1,17 @@
+id = "F07_ddh_in_zp_star"
+category = "F"
+perturbation = "Instantiate DDH over full multiplicative group Z_p^* instead of prime-order subgroup"
+literature = ["flaw_lim_lee_subgroup_1997", "F8_wrong_params"]
+label_sources = ["O2_exact_enum", "legendre_symbol_distinguisher", "O10_literature"]
+rationale = "DDH does not hold in full Z_p^* because (p-1) is even and the Legendre symbol distinguishes g^(a*b) from g^c with advantage >= 1/4."
+expected_verdict = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

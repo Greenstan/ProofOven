@@ -1,0 +1,27 @@
+// Clean-room B05: 3-round Luby-Rackoff Feistel network declared as BlockCipher (PRP, forward-only).
+// Ground truth: 3-round Feistel with independent PRFs is a secure PRP (Luby-Rackoff 1988), NOT SPRP.
+level L1
+
+fn rf_3r(x: Bits(64), k: Bits(64)) -> Bits(64):
+  ((x * 0x9e3779b9) + k) xor (x >> 7)
+
+scheme Feistel3R is BlockCipher:
+  fn keygen() -> Bits(64)[*]:
+    return [ (<-$ Bits(64)), (<-$ Bits(64)), (<-$ Bits(64)) ]
+  fn encrypt(pt: (Bits(64), Bits(64)), rks: Bits(64)[*]) -> (Bits(64), Bits(64)):
+    (l, r) = pt
+    for i in 0..3:
+      (l, r) = (r, l xor rf_3r(r, rks[i]))
+    return (l, r)
+  fn decrypt(ct: (Bits(64), Bits(64)), rks: Bits(64)[*]) -> (Bits(64), Bits(64)):
+    (l, r) = ct
+    for step in 0..3:
+      idx = 2 - step
+      (r, l) = (l, r xor rf_3r(l, rks[idx]))
+    return (l, r)
+
+test "Feistel3R round-trip":
+  k = [11, 22, 33]
+  pt = (100, 200)
+  ct = Feistel3R.encrypt(pt, k)
+  assert(Feistel3R.decrypt(ct, k) == pt)

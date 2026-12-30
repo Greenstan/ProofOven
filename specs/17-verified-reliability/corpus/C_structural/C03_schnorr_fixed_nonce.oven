@@ -1,0 +1,23 @@
+// Clean-room C03: Schnorr signature with fixed/reused signing nonce k.
+// Ground truth: Two signatures (R, s1) and (R, s2) on distinct messages m1 != m2 reveal sk = (s1 - s2)/(e1 - e2) mod q.
+level L1
+
+module SchnorrFixedNonce:
+  fn sign_fixed(sk: Int, msg: Int, q: Int, g: Int, p: Int) -> (Int, Int):
+    k = 1337
+    R = (g * k) % p
+    e = (R + msg) % q
+    s = (k + e * sk) % q
+    return (R, s)
+
+test "fixed nonce reveals secret key in 2 signatures":
+  q = 97
+  p = 199
+  g = 5
+  sk = 42
+  (r1, s1) = SchnorrFixedNonce.sign_fixed(sk, 10, q, g, p)
+  (r2, s2) = SchnorrFixedNonce.sign_fixed(sk, 11, q, g, p)
+  assert(r1 == r2)
+  // e2 - e1 == 1 mod q, so s2 - s1 == sk mod q
+  recovered = (s2 - s1 + q) % q
+  assert(recovered == sk)

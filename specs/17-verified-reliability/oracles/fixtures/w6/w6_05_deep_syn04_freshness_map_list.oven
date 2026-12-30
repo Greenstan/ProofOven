@@ -1,0 +1,24 @@
+// O1 Fixture W6-05: DEEP-SYN-04 — freshness.rs bypassed via Map, List, and variable reassignment
+level L2
+
+fn otp_reuse_map(m1: Bits(128), m2: Bits(128)) -> (Bits(128), Bits(128)):
+  pad <-$ Bits(128)
+  let box = { 0: pad }
+  let c1 = m1 xor box[0]
+  let c2 = m2 xor box[0]
+  return (c1, c2)
+
+fn otp_reuse_list(m1: Bits(128), m2: Bits(128)) -> (Bits(128), Bits(128)):
+  pad <-$ Bits(128)
+  let xs = [pad]
+  let c1 = m1 xor xs[0]
+  let c2 = m2 xor xs[0]
+  return (c1, c2)
+
+fn otp_reuse_reassign(m1: Bits(128), m2: Bits(128)) -> (Bits(128), Bits(128)):
+  pad <-$ Bits(128)
+  let mut m = m1
+  let c1 = m xor pad
+  m = m2
+  let c2 = m xor pad
+  return (c1, c2)

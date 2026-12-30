@@ -1,0 +1,8 @@
+level L1
+zk_tx CompMod(x: Field)
+  private: (w: Field, z: Field)
+  state:
+    prime = 15
+  require:
+    3 * w * w == z
+    3 * w * z == x

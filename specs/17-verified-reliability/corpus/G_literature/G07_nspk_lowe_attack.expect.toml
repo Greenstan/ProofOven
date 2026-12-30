@@ -1,0 +1,16 @@
+id = "G07_nspk_lowe_attack"
+category = "G"
+literature = ["flaw_nspkl_1978_lowe", "F1_wrong_definition", "F2_model_gap"]
+label_sources = ["O10_literature", "DOI:10.1007/3-540-61042-1_43", "O4_tamarin_proverif"]
+rationale = "Lowe (TACAS 1996) demonstrated a 6-message MitM attack via a dishonest insider recovering n_r and impersonating Initiator to Responder."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

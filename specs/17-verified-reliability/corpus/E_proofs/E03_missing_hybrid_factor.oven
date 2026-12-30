@@ -1,0 +1,60 @@
+// Clean-room E03: Hybrid argument over u in 0..=N (N+1 hybrids) claiming tight bound `Adv(DDH(G))` instead of `(N+1)*Adv(DDH(G))`.
+// Ground truth: Missing multiplicative hybrid factor N+1 undercounts advantage -> MUST NOT be PROVED.
+level L2
+import std.assump.DDH
+
+module E03_MissingHybridFactor(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Single:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game Mid_Single:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_Single:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_Single(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  lemma single_eg
+    assuming DDH(G)
+    claim: Real_Single ~=_c Ideal_Single
+    bound: Adv(DDH(G))
+  proof:
+    Real_Single
+      ~> Mid_Single   by egg                            | loss: 0
+      ~> Ideal_Single by reduce DDH(G) using Red_Single | loss: Adv(DDH(G))
+
+  theorem multi_user_missing_factor
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Multi ~= Ideal_Multi
+    bound: Adv(DDH(G))
+  proof:
+    Real_Multi
+      ~> Ideal_Multi by hybrid u in 0..=N using single_eg | loss: Adv(DDH(G))
+
+  refine multi_user_missing_factor:
+    profile: N = 2^30, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

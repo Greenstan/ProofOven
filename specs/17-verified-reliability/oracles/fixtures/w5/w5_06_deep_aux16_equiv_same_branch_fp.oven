@@ -1,0 +1,11 @@
+// O1 Fixture W5-06: DEEP-AUX-16 — trace_equiv false positive DISTINGUISHED on identical IfElse branches
+level L1
+
+protocol ObsEquivBranches:
+  round 1:
+    Alice:
+      if diff(0, 1) == 0:
+        output 42
+      else:
+        output 42
+    Alice -> Bob: 0

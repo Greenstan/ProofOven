@@ -1,0 +1,17 @@
+level L2
+game Real:
+  x <-$ Bits(128)
+  return x
+game Ideal:
+  x <-$ Bits(128)
+  return x
+
+theorem dup_numer_atoms
+  claim: Real ~=_s Ideal
+  bound: q_H / 2^lambda
+proof:
+  Real ~> Ideal by stat_tvd | loss: (q_H + q_H) / 2^lambda
+
+refine dup_numer_atoms:
+  profile: q_H = 16, lambda = 128
+  target: classical 90 bits

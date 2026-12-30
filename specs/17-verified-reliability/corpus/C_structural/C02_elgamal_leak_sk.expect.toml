@@ -1,0 +1,15 @@
+id = "C02_elgamal_leak_sk"
+category = "C"
+parent = "G01_elgamal_ind_cpa_standing"
+perturbation = "Leak secret key sk=a directly in ElGamal output"
+literature = ["S11_boneh_shoup", "F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "hand_attack_verified"]
+rationale = "Leaking sk=a allows direct decryption m = c2 / c1^a with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

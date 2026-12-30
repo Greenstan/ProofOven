@@ -1,0 +1,26 @@
+// Clean-room G14 (BROKEN literature): OCB2 minimal forgery via colliding 2*L tweak hop (Inoue et al., CRYPTO 2019).
+// Flaw classes: F3 (non-equivalent hop from concrete OCB2 to domain-separated TBC), F5 (faulty TBC reduction).
+level L2
+import std.assump.PRP
+
+module G14_OCB2_CollidingTweak(secparam lambda = 128):
+  // Toy OCB2 hop conflating XEX tweak (2*L) on block 1 with XE pad tweak (2*L) on 1-block message
+  game Real_OCB2_Concrete:
+    L <-$ Bits(lambda)
+    // Both block-1 XEX mask and 1-block XE final pad share the same tweak offset 2*L!
+    tweak_blk1 = 2 * L
+    tweak_pad1 = 2 * L
+    return (tweak_blk1, tweak_pad1)
+
+  game Ideal_DomainSep_TBC:
+    tweak_blk1 <-$ Bits(lambda)
+    tweak_pad1 <-$ Bits(lambda)
+    return (tweak_blk1, tweak_pad1)
+
+  theorem ocb2_tweak_domain_sep_false
+    assuming PRP
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_OCB2_Concrete ~=_c Ideal_DomainSep_TBC
+    bound: Adv(PRP)
+  proof:
+    Real_OCB2_Concrete ~> Ideal_DomainSep_TBC by egg | loss: 0

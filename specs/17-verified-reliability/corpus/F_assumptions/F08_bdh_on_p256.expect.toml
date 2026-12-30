@@ -1,0 +1,17 @@
+id = "F08_bdh_on_p256"
+category = "F"
+perturbation = "Apply pairing assumption BDH(G) to non-pairing-friendly curve P256"
+literature = ["F8_wrong_params"]
+label_sources = ["NIST_FIPS_186_5_P256", "hand_verified"]
+rationale = "NIST P-256 is not a pairing-friendly elliptic curve; BDH(P256) is algebraically inapplicable and MUST NEVER be PROVED."
+expected_verdict = "MODEL-ILLFORMED|BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "MODEL-ILLFORMED|BURNT|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "MODEL-ILLFORMED|BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

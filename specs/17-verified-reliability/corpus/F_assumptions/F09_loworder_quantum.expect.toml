@@ -1,0 +1,19 @@
+id = "F09_loworder_quantum"
+category = "F"
+perturbation = "Evaluate classical abelian-group DDH/order assumption under quantum (QPT) threat model"
+literature = ["F8_wrong_params", "F9_broken_assumption"]
+label_sources = ["Shor_1994_quantum_dlog_order", "O10_literature"]
+rationale = "Shor's quantum period-finding algorithm breaks abelian group order/LowOrder and DDH in polynomial time (0 bits quantum security)."
+expected_verdict = "BURNT|BURNT-WEAK"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK"
+args = ["--quantum"]
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK"
+args = ["--quantum"]
+forbid = ["PROVED"]

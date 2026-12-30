@@ -1,0 +1,17 @@
+// Clean-room H04 (Novel): Double-hash commitment H(H(m || r)) with only 8 bits of blinding randomness r.
+// Hand-verified attack: Exhaustive search over 256 values of r breaks hiding completely in <= 256 hash queries (adv = 1).
+level L1
+
+fn double_hash_commit(m: Bits(64), r: Bits(8)) -> Bytes:
+  return SHA256(SHA256(m || r))
+
+test "8-bit commitment randomness is exhaustively broken in <= 256 tries":
+  m0 = 0x0000000000000001:64
+  m1 = 0x0000000000000002:64
+  r_secret = 47:8
+  comm = double_hash_commit(m1, r_secret)
+  matched_m1 = false
+  for cand in 0..256:
+    if double_hash_commit(m1, cand) == comm:
+      matched_m1 = true
+  assert(matched_m1)

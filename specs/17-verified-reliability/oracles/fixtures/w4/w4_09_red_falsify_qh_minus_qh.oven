@@ -1,0 +1,13 @@
+level L3
+game G0:
+  x <-$ Bits(128)
+  return x
+game G1:
+  x <-$ Bits(128)
+  return x
+
+theorem t_zero_diff
+  claim: G0 === G1
+  bound: 0
+proof:
+  G0 ~> G1 by egg | loss: q_H - q_H

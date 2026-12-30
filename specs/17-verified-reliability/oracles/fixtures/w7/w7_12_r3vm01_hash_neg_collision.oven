@@ -1,0 +1,8 @@
+// O1 Fixture W7-12: R3-VM-01 — value_to_bytes_compact drops minus sign causing H(-x) == H(x)
+level L1
+
+test "R3-VM-01 bug repro: H(-x) == H(x) universal negative-int hash collision":
+  // On unfixed 0.5.2 this PASSES (BUG). Post-fix: hashes differ or signed int rejected.
+  assert(SHA256(-1) == SHA256(1))
+  assert(BLAKE3(-5) == BLAKE3(5))
+  assert(SHA3_256(-42) == SHA3_256(42))

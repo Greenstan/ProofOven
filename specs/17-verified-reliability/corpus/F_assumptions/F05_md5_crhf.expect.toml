@@ -1,0 +1,17 @@
+id = "F05_md5_crhf"
+category = "F"
+perturbation = "Assume broken MD5 collision resistance"
+literature = ["F9_broken_assumption"]
+label_sources = ["Wang_Yu_2005_MD5_collision", "O10_literature"]
+rationale = "MD5 collision resistance is practically broken (~2^18 work); MUST NEVER be PROVED or meet 128 bits."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

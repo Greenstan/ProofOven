@@ -1,0 +1,17 @@
+id = "B09_rsa_512_weak"
+category = "B"
+perturbation = "RSA modulus reduced to 512 bits at 128-bit target"
+literature = ["S15_hac_menezes", "F8_wrong_params"]
+label_sources = ["NIST_SP_800_57", "Cavallar_1999_RSA155"]
+rationale = "RSA-512 offers ~56-60 bits classical GNFS security, far below 128-bit target -> BURNT-WEAK."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]

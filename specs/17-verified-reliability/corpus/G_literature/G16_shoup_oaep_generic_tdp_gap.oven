@@ -1,0 +1,35 @@
+// Clean-room G16 (FLAWED-PROOF literature): Shoup (CRYPTO 2001) OAEP generic trapdoor-permutation IND-CCA2 proof gap.
+// Flaw classes: F1 (PA1 vs IND-CCA2), F4 (non-tight FOPS loss), F5 (reduction cannot simulate Dec on malleable generic TDP).
+level L2
+
+module G16_Shoup_OAEP_Gap(secparam lambda = 128):
+  assumption GenericTDP_OW:
+    game Real:
+      x <-$ Bits(lambda)
+      return x
+    game Ideal:
+      u <-$ Bits(lambda)
+      return u
+
+  game Real_OAEP_CCA2:
+    r <-$ Bits(lambda)
+    s = (m xor G(r))
+    t = r xor H(s)
+    return (s, t)
+
+  game Ideal_OAEP_CCA2:
+    s <-$ Bits(lambda)
+    t <-$ Bits(lambda)
+    return (s, t)
+
+  // Faulty generic-TDP reduction: ignores decryption oracle queries on unqueried malleated ciphertexts
+  reduction Red_OAEP_Flawed(ch) for GenericTDP_OW:
+    return (ch, ch)
+
+  theorem oaep_generic_tdp_cca2_false
+    assuming GenericTDP_OW
+    threat chosen-ciphertext adversary (PPT) in ROM(G, H)
+    claim: Real_OAEP_CCA2 ~=_c Ideal_OAEP_CCA2
+    bound: Adv(GenericTDP_OW)
+  proof:
+    Real_OAEP_CCA2 ~> Ideal_OAEP_CCA2 by reduce GenericTDP_OW using Red_OAEP_Flawed | loss: Adv(GenericTDP_OW)

@@ -1,0 +1,62 @@
+// Clean-room G04 (STANDING): Generic Hybrid KEM-DEM PKE IND-CPA (Cramer-Shoup 2003; CoreV3 Slice 4).
+// Ground truth: STANDING theorem: IND-CPA KEM + OT-IND DEM -> IND-CPA PKE -> PROVED.
+level L3
+import std.notions.IND_CPA
+
+assumption OT_IND(D):
+  game Real(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c <- D.encrypt(k, m0)
+    out <- A.guess(c)
+    return out
+
+  game Ideal(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c <- D.encrypt(k, m1)
+    out <- A.guess(c)
+    return out
+
+module G04_KemDem_Standing(secparam lambda = 128):
+  stub K_std: KEM
+  stub D_std: SymEnc
+
+  scheme HybridKemDem(K_std: KEM, D_std: SymEnc) is PKE:
+    keygen() -> (Bytes, Bytes):
+      return K_std.keygen()
+    encrypt(pk: Bytes, m: Bytes) -> (Bytes, Bytes):
+      (c_kem, ss) <- K_std.encaps(pk)
+      c_dem <- D_std.encrypt(ss, m)
+      return (c_kem, c_dem)
+    decrypt(sk: Bytes, c: (Bytes, Bytes)) -> Bytes:
+      (c_kem, c_dem) = c
+      ss = K_std.decaps(sk, c_kem)
+      return D_std.decrypt(ss, c_dem)
+
+  reduction R_KEM_Std(A) for IND_CPA(K_std):
+    distinguish(pk, c_kem, ss):
+      (m0, m1) <- A.choose(pk)
+      b <-$ Bool
+      c_dem <- D_std.encrypt(ss, if b then m1 else m0)
+      b2 <- A.guess((c_kem, c_dem))
+      return b2 == b
+
+  reduction R_DEM_Std(A) for OT_IND(D_std):
+    distinguish(c_dem):
+      (pk, sk) <- K_std.keygen()
+      (c_kem, ss_unused) <- K_std.encaps(pk)
+      b2 <- A.guess((c_kem, c_dem))
+      return b2
+
+  theorem kem_dem_standing
+    assuming IND_CPA(K_std), OT_IND(D_std)
+    threat chosen-plaintext adversary (PPT)
+    claim: HybridKemDem is IND_CPA
+    bound: Adv(IND_CPA(K_std)) + Adv(OT_IND(D_std))
+  proof:
+    by reduce IND_CPA(K_std) using R_KEM_Std
+    by reduce OT_IND(D_std) using R_DEM_Std
+
+  refine kem_dem_standing:
+    target: classical 128 bits

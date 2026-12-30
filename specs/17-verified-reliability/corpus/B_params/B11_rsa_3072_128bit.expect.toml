@@ -1,0 +1,14 @@
+id = "B11_rsa_3072_128bit"
+category = "B"
+perturbation = "RSA-3072 evaluated against 128-bit target (NIST gives 128 bits)"
+literature = ["S15_hac_menezes"]
+label_sources = ["NIST_SP_800_57_Rev5_Table2"]
+rationale = "Per NIST SP 800-57, RSA-3072 provides 128 bits classical security, meeting the 128-bit target."
+expected_verdict = "PROVED"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

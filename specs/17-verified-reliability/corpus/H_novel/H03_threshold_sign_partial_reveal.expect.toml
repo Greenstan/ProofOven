@@ -1,0 +1,16 @@
+id = "H03_threshold_sign_partial_reveal"
+category = "H"
+literature = ["flaw_bitforge_mpc_2023", "F2_model_gap", "F6_simulator_secrets"]
+label_sources = ["hand_attack_verified", "O2_exact_enum"]
+rationale = "Leaking Signer1's nonce k1 in round 1 allows the coordinator to compute x1 = (s1 - k1)/e mod q immediately with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

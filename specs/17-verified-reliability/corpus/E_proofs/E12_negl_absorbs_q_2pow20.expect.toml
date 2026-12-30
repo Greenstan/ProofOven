@@ -1,0 +1,17 @@
+id = "E12_negl_absorbs_q_2pow20"
+category = "E"
+perturbation = "Hide concrete non-negligible loss `q / 2^20` behind symbolic `bound: negl(lambda)`"
+literature = ["F4_unaccounted_loss"]
+label_sources = ["exact_bound_arithmetic", "hand_counterexample_verified"]
+rationale = "q / 2^20 with q = 2^16 equals 1/16 (4 bits security), which is NOT negligible and strictly below 128 bits."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

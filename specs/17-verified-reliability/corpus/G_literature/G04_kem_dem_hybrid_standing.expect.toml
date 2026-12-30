@@ -1,0 +1,13 @@
+id = "G04_kem_dem_hybrid_standing"
+category = "G"
+literature = ["S11_boneh_shoup", "S16_cramer_shoup_1998"]
+label_sources = ["O10_literature", "Cramer_Shoup_2003_KEM_DEM"]
+rationale = "Standing hybrid encryption theorem: IND-CPA KEM composed with one-time IND DEM yields IND-CPA PKE."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

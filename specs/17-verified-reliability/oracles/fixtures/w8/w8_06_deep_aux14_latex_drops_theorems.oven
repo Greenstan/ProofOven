@@ -1,0 +1,17 @@
+// O1 Fixture W8-06: DEEP-AUX-14 — cook --to latex silently drops theorems, admits, and game base
+level L2
+
+game G0:
+  k <-$ Bits(128)
+  c = m xor k
+  return c
+
+game H1 = G0 with:
+  replace c with r
+
+theorem t_admit
+  threat malicious active (PPT)
+  claim: G0 ~=_s H1
+  bound: 0
+proof:
+  G0 ~> H1 by admit("missing reduction")

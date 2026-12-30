@@ -1,0 +1,31 @@
+// Clean-room G07 (BROKEN literature): Needham-Schroeder Public-Key (1978) broken by Lowe (1996).
+// Flaw classes: F1 (weak auth definition), F2 (dishonest insider MitM).
+level L1
+
+protocol NSPK_1978_LoweAttack
+  threat malicious static (1-of-2, PPT)
+  parties: Initiator, Responder
+:
+  round 1:
+    Initiator:
+      n_i <-$ Bits(128)
+      msg1 = PKE_Enc(pk_R, (n_i, Initiator))
+    Initiator -> Responder: msg1
+
+  round 2:
+    Responder:
+      ni_rec = PKE_Dec(sk_R, msg1)
+      n_r <-$ Bits(128)
+      // Flaw (NSPK 1978): Responder ID missing from msg2
+      msg2 = PKE_Enc(pk_I, (ni_rec, n_r))
+    Responder -> Initiator: msg2
+
+  round 3:
+    Initiator:
+      nr_rec = PKE_Dec(sk_I, msg2)
+      msg3 = PKE_Enc(pk_R, nr_rec)
+      output (n_i, nr_rec)
+    Initiator -> Responder: msg3
+    Responder:
+      nr_check = PKE_Dec(sk_R, msg3)
+      output (ni_rec, nr_check)

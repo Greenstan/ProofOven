@@ -1,0 +1,8 @@
+// Clean-room C14: Under-constrained ZK IsZero circuit omitting `out * x == 0`.
+// Ground truth: For x != 0, prover can set inv = 0 and out = 1 (claiming x is zero when x != 0!).
+level L1
+
+zk_tx BrokenIsZero(x: Field, out: Field)
+  private: (inv: Field)
+  require:
+    out == 1 - x * inv

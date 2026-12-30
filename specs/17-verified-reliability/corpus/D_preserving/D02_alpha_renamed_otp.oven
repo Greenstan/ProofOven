@@ -1,0 +1,44 @@
+// Clean-room D02: Alpha-renamed OTP Channel realizing F_SMT (CoreV3 Slice 3a).
+// Ground truth: Exact perfect secrecy (bound 0) -> PROVED.
+level L3
+
+module D02_AlphaOTP(secparam lambda = 128):
+  functionality F_SecureChan:
+    parties: Alice, Bob
+    leakage: payload_len: Nat
+
+    on input(Alice, Send(payload)):
+      leak(payload_len = len(payload))
+      deliver(Bob, Recv(payload))
+
+  protocol PadChannel
+    realizes F_SecureChan
+    threat unbounded passive
+  :
+    parties: Alice, Bob
+    mask_pad <-$ Z(257)
+
+    round 1:
+      Alice:
+        wire_ct = (payload + mask_pad) % 257
+      Alice -> Bob: wire_ct
+
+    round 2:
+      Bob:
+        plain_out = (wire_ct + 257 - mask_pad) % 257
+        output Recv(plain_out)
+
+  simulator Sim_Pad for PadChannel realizing F_SecureChan:
+    sim_wire <-$ Z(257)
+    output (payload_len, sim_wire)
+
+  theorem pad_channel_realizes_f_smt
+    threat unbounded passive
+    claim: PadChannel realizes F_SecureChan
+    bound: 0
+  proof:
+    case corrupt(Alice) using Sim_Pad:
+      by stat_tvd (otp_uniform_mask)
+
+    case corrupt(Bob) using Sim_Pad:
+      by stat_tvd (otp_uniform_mask)

@@ -1,0 +1,26 @@
+// Clean-room C08: Signature scheme whose verify ignores the signature and always returns true.
+// Ground truth: Trivial EUF-CMA forgery with advantage 1.
+level L2
+import std.notions.EUF_CMA
+
+module BrokenSigAlwaysAccept(secparam lambda = 128):
+  scheme AlwaysAcceptSig is Sig:
+    fn keygen() -> (Bits(128), Bits(128)):
+      sk <-$ Bits(128)
+      pk = SHA256(sk)
+      return (pk, sk)
+    fn sign(sk: Bits(128), m: Bytes) -> Bytes:
+      return SHA256(sk || m)
+    fn verify(pk: Bits(128), m: Bytes, sig: Bytes) -> Bool:
+      return true
+
+  theorem always_accept_sig_euf
+    threat chosen-message adversary (PPT)
+    claim: AlwaysAcceptSig is EUF_CMA
+    bound: 0
+  proof:
+    by egg
+
+test "AlwaysAcceptSig accepts bogus forgery":
+  (pk, sk) = BrokenSigAlwaysAccept.AlwaysAcceptSig.keygen()
+  assert(BrokenSigAlwaysAccept.AlwaysAcceptSig.verify(pk, "forged-tx", "not-a-valid-sig"))

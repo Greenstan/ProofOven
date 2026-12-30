@@ -1,0 +1,7 @@
+level L2
+import std.crypto.AES_GCM
+fn bad_enc(k: Bits(128), m1: Bytes, m2: Bytes) -> (Bytes, Bytes):
+  n <-$ Bits(96)
+  c1 = AES_GCM.encrypt(k, n, m1, hex"")
+  c2 = AES_GCM.encrypt(k, n, m2, hex"")
+  return (c1, c2)

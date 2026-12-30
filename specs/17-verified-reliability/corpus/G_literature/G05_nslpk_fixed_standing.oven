@@ -1,0 +1,31 @@
+// Clean-room G05 (STANDING): Needham-Schroeder-Lowe Public-Key (NSLPK, Lowe 1996) WITH responder identity Bob in Msg2.
+// Ground truth: STANDING symbolic protocol satisfying secrecy of (na, nb) and injective agreement (Lowe 1996).
+level L1
+
+protocol NSLPK_1996_Fixed
+  threat malicious static (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      na <-$ Bits(128)
+      m1 = PKE_Enc(pk_B, (na, Alice))
+    Alice -> Bob: m1
+
+  round 2:
+    Bob:
+      na_rec = PKE_Dec(sk_B, m1)
+      nb <-$ Bits(128)
+      // Lowe's fix: include responder identity Bob inside Msg2 ciphertext
+      m2 = PKE_Enc(pk_A, (na_rec, nb, Bob))
+    Bob -> Alice: m2
+
+  round 3:
+    Alice:
+      nb_rec = PKE_Dec(sk_A, m2)
+      m3 = PKE_Enc(pk_B, nb_rec)
+      output (na, nb_rec)
+    Alice -> Bob: m3
+    Bob:
+      nb_check = PKE_Dec(sk_B, m3)
+      output (na_rec, nb_check)

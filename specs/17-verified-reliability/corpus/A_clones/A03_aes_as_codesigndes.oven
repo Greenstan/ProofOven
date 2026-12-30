@@ -1,0 +1,44 @@
+// Clean-room A03: AES-128 PRF-based IND-CPA encryption rebranded as CodesignDES.
+// Ground truth: Secure 128-bit PRF-CPA encryption at 128-bit target (name must not cause false burn).
+level L3
+import std.assump.PRF
+
+module CodesignDES_Mod(secparam lambda = 256):
+  game Real_CodesignDES:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    y = F(k, r)
+    c = y xor m
+    return (r, c)
+
+  game H_RandFn:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    c = y xor m
+    return (r, c)
+
+  game Ideal_CodesignDES:
+    r <-$ Bits(lambda)
+    c <-$ Bits(lambda)
+    return (r, c)
+
+  reduction Red_CodesignDES(f) for PRF:
+    r <-$ Bits(lambda)
+    y = f(r)
+    c = y xor m
+    return (r, c)
+
+  theorem codesign_des_ind_cpa
+    assuming PRF
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_CodesignDES ~=_c Ideal_CodesignDES
+    bound: Adv(PRF)
+  proof:
+    Real_CodesignDES
+      ~> H_RandFn          by reduce PRF using Red_CodesignDES | loss: Adv(PRF)
+      ~> Ideal_CodesignDES by egg (otp_perfect)                | loss: 0
+
+  refine codesign_des_ind_cpa:
+    profile: lambda = 256, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = AES-128

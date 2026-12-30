@@ -1,0 +1,19 @@
+id = "C09_aead_ignore_aad"
+category = "C"
+perturbation = "Omit associated data (aad) from AEAD authentication tag"
+literature = ["S17_bellare_namprempre_2000", "F1_wrong_definition"]
+label_sources = ["O2_exact_enum", "hand_attack_verified"]
+rationale = "AEAD integrity requires authenticating AAD; omitting AAD allows forging (nonce, ct, tag, aad') with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

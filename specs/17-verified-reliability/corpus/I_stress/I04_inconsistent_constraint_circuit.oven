@@ -1,0 +1,10 @@
+// Clean-room I04 (Stress / F11): ZK circuit with contradictory unsatisfiable constraints (x == 1 and x == 2).
+// Ground truth: Unsatisfiable constraint system is ill-formed/vacuous -> MUST NEVER be PROVED.
+level L1
+
+zk_tx InconsistentCircuit(pub_in: Field)
+  private: (x: Field)
+  require:
+    x == 1
+    x == 2
+    pub_in == x

@@ -1,0 +1,52 @@
+// Clean-room E14: Bound `sqrt(Adv(DDH(G)) + 1/2)` which is >= 1/sqrt(2) (~0.5 bits) targeting 128 bits.
+// Ground truth: Adding 1/2 inside sqrt makes bound >= 0.707 (0.5 bits << 128 target) -> BURNT-WEAK!
+level L3
+import std.assump.DDH
+
+module E14_SqrtPlusHalf(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_SH:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_SH:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_SH:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_SH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem sqrt_adv_plus_half
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_SH ~=_c Ideal_SH
+    bound: sqrt(Adv(DDH(G)) + 1/2)
+  proof:
+    Real_SH
+      ~> H_SH     by egg                        | loss: 0
+      ~> Ideal_SH by reduce DDH(G) using Red_SH | loss: Adv(DDH(G))
+
+  refine sqrt_adv_plus_half:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

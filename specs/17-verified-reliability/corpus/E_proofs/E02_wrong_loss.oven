@@ -1,0 +1,47 @@
+// Clean-room E02: Reduction hop to DDH claiming `loss: 0` and overall `bound: 0`.
+// Ground truth: Omitting DDH advantage loss makes the bound strictly smaller than summed hop losses (invalid).
+level L3
+import std.assump.DDH
+
+module E02_WrongLoss(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_E02:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_E02:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_E02:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_E02(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem e02_zero_loss_on_ddh
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_E02 ~=_c Ideal_E02
+    bound: 0
+  proof:
+    Real_E02
+      ~> H_E02     by egg                         | loss: 0
+      ~> Ideal_E02 by reduce DDH(G) using Red_E02 | loss: 0

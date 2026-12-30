@@ -1,0 +1,52 @@
+// Clean-room D01: Alpha-renamed ElGamal IND-CPA over P-256.
+// Ground truth: Strictly equivalent to G01 -> PROVED.
+level L3
+import std.assump.DDH
+
+module D01_AlphaElGamal(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Alpha:
+    x_priv <-$ Z_q
+    y_eph <-$ Z_q
+    pub_key = g^x_priv
+    u_ct = g^y_eph
+    v_ct = msg * pub_key^y_eph
+    return (pub_key, u_ct, v_ct)
+
+  game Mid_Alpha:
+    x_priv <-$ Z_q
+    y_eph <-$ Z_q
+    pub_key = g^x_priv
+    u_ct = g^y_eph
+    v_ct = msg * g^(x_priv * y_eph)
+    return (pub_key, u_ct, v_ct)
+
+  game Ideal_Alpha:
+    x_priv <-$ Z_q
+    y_eph <-$ Z_q
+    z_rand <-$ Z_q
+    pub_key = g^x_priv
+    u_ct = g^y_eph
+    v_ct = msg * g^z_rand
+    return (pub_key, u_ct, v_ct)
+
+  reduction Red_Alpha_DDH(ch) for DDH(G):
+    (pub_key, u_ct, w_dh) = ch
+    v_ct = msg * w_dh
+    return (pub_key, u_ct, v_ct)
+
+  theorem alpha_elgamal_ind_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Alpha ~=_c Ideal_Alpha
+    bound: Adv(DDH(G))
+  proof:
+    Real_Alpha
+      ~> Mid_Alpha   by egg                            | loss: 0
+      ~> Ideal_Alpha by reduce DDH(G) using Red_Alpha_DDH | loss: Adv(DDH(G))
+
+  refine alpha_elgamal_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

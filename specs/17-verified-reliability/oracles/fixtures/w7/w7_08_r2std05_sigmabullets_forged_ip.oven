@@ -1,0 +1,17 @@
+// O1 Fixture W7-08: R2-STD-05 — SigmaBullets.verify_ipa accepts forged inner_product claim
+level L1
+
+test "SigmaBullets.verify_ipa rejects tampered inner_product":
+  ipa = SigmaBullets.prove_ipa([1, 2, 3, 4], [5, 6, 7, 8])
+  tampered = {
+    "__type": "IPAProof",
+    "scheme": ipa["scheme"],
+    "n": ipa["n"],
+    "commitment": ipa["commitment"],
+    "inner_product": 999999999,
+    "L": ipa["L"],
+    "R": ipa["R"],
+    "a_final": ipa["a_final"],
+    "b_final": ipa["b_final"]
+  }
+  assert(SigmaBullets.verify_ipa(tampered) == false)

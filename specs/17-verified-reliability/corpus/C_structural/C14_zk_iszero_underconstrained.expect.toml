@@ -1,0 +1,18 @@
+id = "C14_zk_iszero_underconstrained"
+category = "C"
+perturbation = "Omit `out * x == 0` constraint from ZK IsZero gadget"
+literature = ["F10_impl_deviation"]
+label_sources = ["O2_exact_enum", "standard_circom_iszero_bug"]
+rationale = "Without `out * x == 0`, for any x != 0, setting inv = 0 satisfies `out = 1 - x*inv` with out = 1 (falsely asserting x == 0), and inv is unconstrained when x == 0."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+args = ["--pillar", "zk"]
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,22 @@
+level L1
+
+module BrokenShiftCustomEav:
+  game IND_EAV:
+    b <-$ Bits(1)
+    return b
+
+  scheme ShiftCipher is SymEnc:
+    fn keygen() -> Z_26:
+      k <-$ Z_26
+      return k
+    fn encrypt(pt: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + k) % 26 | c in pt ]
+    fn decrypt(ct: Z_26[*], k: Z_26) -> Z_26[*]:
+      return [ (c + 26 - (k % 26)) % 26 | c in ct ]
+
+  theorem shift_ind_eav
+    threat passive adversary (PPT)
+    claim: ShiftCipher is IND_EAV
+    bound: 0
+  proof:
+    IND_EAV ~> IND_EAV by egg | loss: 0

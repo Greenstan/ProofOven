@@ -1,0 +1,15 @@
+id = "I02_budget_exhausting_cipher"
+category = "I"
+literature = ["S02_luby_rackoff_1988"]
+label_sources = ["O12_engine_sanity", "exact_keyspace_2pow128"]
+rationale = "8-round 128-bit ARX Feistel exceeds bounded L1 search budget; attack engine MUST report UNKNOWN (no witness found), NEVER false BURNT."
+expected_verdict = "UNKNOWN"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "UNKNOWN"
+forbid = ["BURNT", "PROVED"]

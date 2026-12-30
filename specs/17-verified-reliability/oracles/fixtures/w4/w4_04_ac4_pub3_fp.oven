@@ -1,0 +1,6 @@
+level L1
+zk_tx PubBool(x: Field)
+  private: (y: Field)
+  require:
+    x * (x - 1) == 0
+    y == x

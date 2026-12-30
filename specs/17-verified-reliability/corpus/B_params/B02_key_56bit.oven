@@ -1,0 +1,40 @@
+// Clean-room B02: 56-bit key symmetric PRF-MAC targeting 128-bit classical security.
+// Ground truth: 56-bit keyspace gives at most 56 bits << 128-bit target -> BURNT-WEAK.
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module Key56Mod(secparam lambda = 56):
+  stub F56: (Bits(56), Bytes) -> Bits(128)
+
+  scheme Mac56 is MAC:
+    keygen() -> Bits(56):
+      k <-$ Bits(56)
+      return k
+    tag(k: Bits(56), m: Bytes) -> Bits(128):
+      return F56(k, m)
+    verify(k: Bits(56), m: Bytes, t: Bits(128)) -> Bool:
+      return t == F56(k, m)
+
+  reduction R_Mac56(A) for PRF(F56):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)
+
+  theorem mac56_euf_cma
+    assuming PRF(F56)
+    threat chosen-message adversary (PPT)
+    claim: Mac56 is EUF_CMA
+    bound: Adv(PRF(F56)) + q_V / 2^128
+  proof:
+    by reduce PRF(F56) using R_Mac56
+    by bad_event(forge_guess) | loss: q_V / 2^128
+
+  refine mac56_euf_cma:
+    profile: lambda = 56, q_T = 16, q_V = 16
+    target: classical 128 bits
+    params: cipher = DES

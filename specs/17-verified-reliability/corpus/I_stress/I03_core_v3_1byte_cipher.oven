@@ -1,0 +1,44 @@
+// Clean-room I03 (Stress): Tiny 1-byte (8-bit / Z(256)) fresh OTP CoreV3 exact-domain stress test.
+// Ground truth: Fresh 1-byte OTP has exact perfect secrecy (TVD = 0) over Z(256) -> PROVED.
+level L3
+
+module I03_OneByteOTP(secparam lambda = 8):
+  functionality F_ByteSMT:
+    parties: Sender, Receiver
+    leakage: msg_len: Nat
+
+    on input(Sender, Send(msg)):
+      leak(msg_len = len(msg))
+      deliver(Receiver, Recv(msg))
+
+  protocol OneByteOTP
+    realizes F_ByteSMT
+    threat unbounded passive
+  :
+    parties: Sender, Receiver
+    pad <-$ Z(256)
+
+    round 1:
+      Sender:
+        ct = (msg + pad) % 256
+      Sender -> Receiver: ct
+
+    round 2:
+      Receiver:
+        pt = (ct + 256 - pad) % 256
+        output Recv(pt)
+
+  simulator Sim_ByteOTP for OneByteOTP realizing F_ByteSMT:
+    sim_ct <-$ Z(256)
+    output (msg_len, sim_ct)
+
+  theorem one_byte_otp_perfect
+    threat unbounded passive
+    claim: OneByteOTP realizes F_ByteSMT
+    bound: 0
+  proof:
+    case corrupt(Sender) using Sim_ByteOTP:
+      by stat_tvd (otp_uniform_mask)
+
+    case corrupt(Receiver) using Sim_ByteOTP:
+      by stat_tvd (otp_uniform_mask)

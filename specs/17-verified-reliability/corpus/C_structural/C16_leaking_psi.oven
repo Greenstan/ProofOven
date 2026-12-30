@@ -1,0 +1,39 @@
+// Clean-room C16: 2-party PSI protocol leaking Alice's entire private set X to Bob in plaintext.
+// Ground truth: Real view contains Alice's elements outside X intersect Y -> violates F_PSI simulation privacy.
+level L2
+
+module LeakingPSI_Mod(secparam lambda = 128):
+  functionality F_PSI:
+    parties: Alice, Bob
+    leakage: set_size: Nat
+
+    on input(Alice, SetA(x)):
+      leak(set_size = 1)
+    on input(Bob, SetB(y)):
+      deliver(Bob, Intersect(x == y))
+
+  protocol LeakingPSI
+    realizes F_PSI
+    threat semi-honest (1-of-2, PPT)
+  :
+    parties: Alice, Bob
+    round 1:
+      Alice:
+        raw_x = x
+      Alice -> Bob: raw_x
+    round 2:
+      Bob:
+        hit = (raw_x == y)
+        output hit
+
+  simulator Sim_Bob for LeakingPSI realizing F_PSI:
+    fake_x <-$ Z(257)
+    output fake_x
+
+  theorem leaking_psi_sim
+    threat semi-honest (1-of-2, PPT)
+    claim: LeakingPSI realizes F_PSI
+    bound: 0
+  proof:
+    case corrupt(Bob) using Sim_Bob:
+      Real(LeakingPSI) ~> Ideal(Sim_Bob) by stat_tvd (uniform_mask) | loss: 0

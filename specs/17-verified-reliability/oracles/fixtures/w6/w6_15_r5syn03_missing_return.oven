@@ -1,0 +1,10 @@
+// O1 Fixture W6-15: R5-SYN-03 — Missing return path in non-Unit fn and break outside loop pass check
+level L3
+
+fn missing_ret(b: Bool) -> Int:
+  if b:
+    return 1
+
+fn stray_break() -> Int:
+  break
+  return 0

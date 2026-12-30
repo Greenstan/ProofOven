@@ -1,0 +1,15 @@
+id = "I05_statistical_inconclusive_test"
+category = "I"
+literature = ["S12_katz_lindell"]
+label_sources = ["O3_statistical_hoeffding", "O12_engine_sanity"]
+rationale = "A 16-sample check cannot distinguish a 1/256-biased distribution from uniform; bake/attack MUST NOT certify security (UNKNOWN, never PROVED)."
+expected_verdict = "UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "UNKNOWN"
+forbid = ["PROVED"]

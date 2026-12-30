@@ -1,0 +1,6 @@
+level L1
+fn very_slow_vigenere_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  acc = 0
+  for i in 0..300000:
+    acc = (acc + 1) % 2
+  [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]

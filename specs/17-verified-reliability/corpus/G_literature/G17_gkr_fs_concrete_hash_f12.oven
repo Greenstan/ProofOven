@@ -1,0 +1,21 @@
+// Clean-room G17 (BROKEN literature — F12 emergent 2025 class): Concrete hash instantiation of ROM-only GKR Fiat-Shamir (Khovratovich-Rothblum-Soukhanov, CRYPTO 2025).
+// Flaw classes: F12 (ROM-to-Standard-Model concrete hash instantiation failure).
+level L2
+
+module G17_GKR_FS_ConcreteHash(secparam lambda = 128):
+  game Real_GKR_SHA256:
+    stmt <-$ Bits(lambda)
+    // Concrete standard-model hash SHA256 substituted for Random Oracle inside GKR FS
+    chal = SHA256(stmt)
+    return (stmt, chal)
+
+  game Ideal_GKR_Sound:
+    return (0:128, 0:128)
+
+  theorem gkr_fs_standard_model_false
+    threat adaptive prover (PPT)
+    claim: Real_GKR_SHA256 ~=_c Ideal_GKR_Sound
+    bound: 2^-128
+  proof:
+    // Attempting ROM forking tactic in standard model with concrete SHA256 (no RO!)
+    Real_GKR_SHA256 ~> Ideal_GKR_Sound by forking(SHA256) | loss: 2^-128

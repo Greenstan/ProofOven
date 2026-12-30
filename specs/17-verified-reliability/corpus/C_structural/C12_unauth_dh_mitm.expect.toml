@@ -1,0 +1,17 @@
+id = "C12_unauth_dh_mitm"
+category = "C"
+perturbation = "Deploy unauthenticated Diffie-Hellman against an active network adversary"
+literature = ["S11_boneh_shoup", "F2_model_gap"]
+label_sources = ["O10_literature", "O4_tamarin_proverif", "textbook_dh_mitm"]
+rationale = "Unauthenticated DH has zero peer authentication; an active MitM intercepts A and B and reads all traffic with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT"
+forbid = ["PROVED"]

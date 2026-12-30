@@ -1,0 +1,24 @@
+level L1
+import std.assump.DDH
+
+protocol UnauthDH(G: PrimeOrderGroup(lambda))
+  assuming DDH(G)
+  threat malicious (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      a <-$ Z_q
+      A = g^a
+    Alice -> Bob: A
+  round 2:
+    Bob:
+      b <-$ Z_q
+      B = g^b
+      k_bob = SHA256(A^b)
+      output k_bob
+    Bob -> Alice: B
+  round 3:
+    Alice:
+      k_alice = SHA256(B^a)
+      output k_alice

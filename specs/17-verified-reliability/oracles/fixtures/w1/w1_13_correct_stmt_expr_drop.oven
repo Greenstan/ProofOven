@@ -1,0 +1,11 @@
+level L3
+
+module EdgeBranchCorrectFP:
+  scheme EdgeBrokenCipher is SymEnc:
+    encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
+      m xor k
+      if m == k:
+        return k
+      return m xor k
+    decrypt(k: Bits(128), c: Bits(128)) -> Bits(128):
+      return c xor k

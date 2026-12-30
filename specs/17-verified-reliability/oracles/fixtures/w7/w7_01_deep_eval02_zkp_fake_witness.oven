@@ -1,0 +1,9 @@
+// O1 Fixture W7-01: DEEP-EVAL-02 — ZKP.verify / SigmaBullets.verify accept fake witness & false statement
+level L1
+
+test "DEEP-EVAL-02 bug repro: ZKP accepts forged witness 999999 for 7*G":
+  g = Ristretto255.generator()
+  stmt = 7 * g
+  fake_pf = ZKP.prove(stmt, 999999)
+  // On unfixed 0.5.2 this PASSES (BUG). Post-fix: prove errors or verify returns false.
+  assert(ZKP.verify(stmt, fake_pf) == true)

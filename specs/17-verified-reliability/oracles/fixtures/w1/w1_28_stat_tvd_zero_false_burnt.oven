@@ -1,0 +1,14 @@
+level L2
+game Real_Shamir:
+  r <-$ Z(17)
+  return r
+
+game Ideal_Uniform:
+  u <-$ Z(17)
+  return u
+
+theorem shamir_perfect_zero_loss_stat_tvd
+  claim: Real_Shamir === Ideal_Uniform
+  bound: 0
+proof:
+  Real_Shamir ~> Ideal_Uniform by stat_tvd (vandermonde_uniform_poly) | loss: 0

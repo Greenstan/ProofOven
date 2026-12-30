@@ -1,0 +1,55 @@
+// Clean-room D04: ElGamal IND-CPA with masking extracted into a pure helper function.
+// Ground truth: Extracting pure helper `mask_group(m, z) = m * z` preserves exact semantics -> PROVED.
+level L3
+import std.assump.DDH
+
+module D04_HelperElGamal(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  fn mask_group(msg: G, pad: G) -> G:
+    return msg * pad
+
+  game Real_Help:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = mask_group(m, pk^b)
+    return (pk, c1, c2)
+
+  game H_Help:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_Help:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_Help(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem helper_elgamal_ind_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Help ~=_c Ideal_Help
+    bound: Adv(DDH(G))
+  proof:
+    Real_Help
+      ~> H_Help     by egg                          | loss: 0
+      ~> Ideal_Help by reduce DDH(G) using Red_Help | loss: Adv(DDH(G))
+
+  refine helper_elgamal_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

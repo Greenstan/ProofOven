@@ -1,0 +1,34 @@
+level L3
+import std.assump.DDH
+
+module ElGamal_Verified_Reduction(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game Ideal_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_ElGamal_DDH(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem elgamal_ind_cpa_verified
+    assuming DDH(G)
+    claim:   Real_EG ~=_c Ideal_EG
+    bound:   Adv(DDH(G))
+  proof:
+    Real_EG ~> Ideal_EG by reduce DDH(G) using Red_ElGamal_DDH | loss: Adv(DDH(G))

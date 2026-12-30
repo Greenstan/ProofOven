@@ -1,0 +1,267 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "nist_sp_800_57": {
+      "citation": "NIST SP 800-57 Part 1 Rev. 5 (May 2020), Table 2 — Comparable strengths",
+      "url": "https://doi.org/10.6028/NIST.SP.800-57pt1r5"
+    },
+    "fips_203": {
+      "citation": "NIST FIPS 203 (Aug 2024) + CRYSTALS-Kyber Round 3 / malb/lattice-estimator",
+      "upstream_repo": "https://github.com/malb/lattice-estimator",
+      "upstream_commit": "216bb20-pinned-ref-RC.BDGL16-RC.ChaLoy21",
+      "classical_cost_model": "RC.BDGL16 (0.292 * beta)",
+      "quantum_cost_model": "RC.ChaLoy21 (0.257 * beta) / Core-SVP (0.265 * beta)"
+    },
+    "fips_204": {
+      "citation": "NIST FIPS 204 (Aug 2024) + CRYSTALS-Dilithium Round 3 Table 2 / malb/lattice-estimator",
+      "upstream_repo": "https://github.com/malb/lattice-estimator",
+      "classical_cost_model": "RC.BDGL16 (0.292 * beta, min(MLWE, MSIS))",
+      "quantum_cost_model": "RC.ChaLoy21 (0.257 * beta) / Core-SVP (0.265 * beta)"
+    },
+    "pollard_rho_ec": {
+      "citation": "Pollard rho generic-group discrete logarithm bound: (1/2) * log2(group_order)",
+      "quantum_bound": "Shor's algorithm: polynomial time (0 bits)"
+    },
+    "broken_and_edge": {
+      "citation": "Spec 17 Phase A / Gate G-A literature & mathematical ground truth (GGH zeroizing Hu-Jia 2016, Shor order-finding, Arora-Ge / Gaussian elimination on noiseless LWE)"
+    }
+  },
+  "entries": [
+    {
+      "id": "nist_rsa_1024",
+      "source": "nist_sp_800_57",
+      "mode": "scheme",
+      "scheme": "rsa-1024",
+      "expected_classical_bits": 80.0,
+      "tol_classical": 3.0,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "NIST SP 800-57 Table 2: RSA-1024 = 80 bits classical, 0 quantum (Shor)"
+    },
+    {
+      "id": "nist_rsa_2048",
+      "source": "nist_sp_800_57",
+      "mode": "scheme",
+      "scheme": "rsa-2048",
+      "expected_classical_bits": 112.0,
+      "tol_classical": 3.0,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "NIST SP 800-57 Table 2: RSA-2048 = 112 bits classical, 0 quantum"
+    },
+    {
+      "id": "nist_rsa_3072",
+      "source": "nist_sp_800_57",
+      "mode": "scheme",
+      "scheme": "rsa-3072",
+      "expected_classical_bits": 128.0,
+      "tol_classical": 2.5,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "NIST SP 800-57 Table 2: RSA-3072 = 128 bits classical (catches DEEP-LAT-13 +4.0b GNFS overestimate)"
+    },
+    {
+      "id": "nist_rsa_4096",
+      "source": "nist_sp_800_57",
+      "mode": "scheme",
+      "scheme": "rsa-4096",
+      "expected_classical_bits": 144.0,
+      "tol_classical": 4.0,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "Lenstra-Verheul / ECRYPT / NIST interpolation: RSA-4096 ~ 140-146 bits classical (catches DEEP-LAT-13 149.7b overestimate)"
+    },
+    {
+      "id": "nist_rsa_7680",
+      "source": "nist_sp_800_57",
+      "mode": "scheme",
+      "scheme": "rsa-7680",
+      "expected_classical_bits": 192.0,
+      "tol_classical": 3.0,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "NIST SP 800-57 Table 2: RSA-7680 = 192 bits classical (catches DEEP-LAT-13 196.3b overestimate)"
+    },
+    {
+      "id": "fips203_ml_kem_512",
+      "source": "fips_203",
+      "mode": "scheme",
+      "scheme": "ml-kem-512",
+      "expected_classical_bits": 118.0,
+      "tol_classical": 4.0,
+      "expected_quantum_bits": 107.0,
+      "tol_quantum": 6.0,
+      "notes": "FIPS 203 ML-KEM-512: Core-SVP RC.BDGL16 ~118b classical, ~104-107b quantum"
+    },
+    {
+      "id": "fips203_ml_kem_768",
+      "source": "fips_203",
+      "mode": "scheme",
+      "scheme": "ml-kem-768",
+      "expected_classical_bits": 182.0,
+      "tol_classical": 4.0,
+      "expected_quantum_bits": 165.0,
+      "tol_quantum": 6.0,
+      "notes": "FIPS 203 ML-KEM-768: Core-SVP RC.BDGL16 ~182-183b classical, ~161-165b quantum"
+    },
+    {
+      "id": "fips203_ml_kem_1024",
+      "source": "fips_203",
+      "mode": "scheme",
+      "scheme": "ml-kem-1024",
+      "expected_classical_bits": 256.0,
+      "tol_classical": 4.0,
+      "expected_quantum_bits": 232.0,
+      "tol_quantum": 7.0,
+      "notes": "FIPS 203 ML-KEM-1024: Core-SVP RC.BDGL16 ~256b classical, ~226-233b quantum"
+    },
+    {
+      "id": "fips204_ml_dsa_44",
+      "source": "fips_204",
+      "mode": "scheme",
+      "scheme": "ml-dsa-44",
+      "expected_classical_bits": 123.0,
+      "tol_classical": 4.0,
+      "expected_quantum_bits": 112.0,
+      "tol_quantum": 6.0,
+      "notes": "FIPS 204 ML-DSA-44: min(MLWE=136, MSIS=123) = 123b classical / 112b quantum"
+    },
+    {
+      "id": "fips204_ml_dsa_65",
+      "source": "fips_204",
+      "mode": "scheme",
+      "scheme": "ml-dsa-65",
+      "expected_classical_bits": 190.0,
+      "tol_classical": 5.0,
+      "expected_quantum_bits": 173.0,
+      "tol_quantum": 7.0,
+      "notes": "FIPS 204 ML-DSA-65: min(MLWE=192, MSIS=190) = 190b classical (catches DEEP-LAT-12 181.6b & missing MSIS)"
+    },
+    {
+      "id": "fips204_ml_dsa_87",
+      "source": "fips_204",
+      "mode": "scheme",
+      "scheme": "ml-dsa-87",
+      "expected_classical_bits": 263.0,
+      "tol_classical": 6.0,
+      "expected_quantum_bits": 239.0,
+      "tol_quantum": 8.0,
+      "notes": "FIPS 204 ML-DSA-87: min(MLWE=268, MSIS=263) = 263b classical (catches DEEP-LAT-12 251.1b & missing MSIS)"
+    },
+    {
+      "id": "ec_p192",
+      "source": "pollard_rho_ec",
+      "mode": "oven",
+      "oven_source": "level L2\ngame G0:\n  a <-$ Bits(128)\n  return a\ngame G1:\n  a <-$ Bits(128)\n  return a\ntheorem t_p192\n  assuming DDH(P192)\n  claim: G0 ~= G1\n  bound: Adv(DDH(P192))\nproof:\n  G0 ~> G1 by reduce DDH(P192) | loss: Adv(DDH(P192))\nrefine t_p192:\n  target: classical 96 bits\n",
+      "expected_classical_bits": 96.0,
+      "tol_classical": 1.0,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "Pollard-rho on NIST P-192: 96.0b classical / 0.0b quantum"
+    },
+    {
+      "id": "ec_p256",
+      "source": "pollard_rho_ec",
+      "mode": "scheme",
+      "scheme": "p256",
+      "expected_classical_bits": 128.0,
+      "tol_classical": 0.5,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "Pollard-rho on NIST P-256: 128.0b classical / 0.0b quantum"
+    },
+    {
+      "id": "ec_p384",
+      "source": "pollard_rho_ec",
+      "mode": "scheme",
+      "scheme": "p384",
+      "expected_classical_bits": 192.0,
+      "tol_classical": 0.5,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "Pollard-rho on NIST P-384: 192.0b classical / 0.0b quantum"
+    },
+    {
+      "id": "ec_p521",
+      "source": "pollard_rho_ec",
+      "mode": "scheme",
+      "scheme": "p521",
+      "expected_classical_bits": 260.5,
+      "tol_classical": 0.5,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "Pollard-rho on NIST P-521: 260.5b classical / 0.0b quantum"
+    },
+    {
+      "id": "broken_ggh_3072",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\ngame G0:\n  a <-$ Bits(128)\n  return a\ngame G1:\n  a <-$ Bits(128)\n  return a\ntheorem t_ggh\n  assuming GGH(3072)\n  claim: G0 ~= G1\n  bound: Adv(GGH(3072))\nproof:\n  G0 ~> G1 by reduce GGH(3072) | loss: Adv(GGH(3072))\nrefine t_ggh:\n  target: classical 128 bits\n",
+      "expected_classical_bits": 0.0,
+      "tol_classical": 0.5,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "expect_below_target": true,
+      "notes": "S17-A-10: GGH multilinear maps are broken by zeroizing attacks (must be 0b, not 132b GNFS)"
+    },
+    {
+      "id": "broken_loworder_quantum",
+      "source": "broken_and_edge",
+      "mode": "bake_quantum",
+      "oven_source": "level L2\ngame G0:\n  a <-$ Bits(128)\n  return a\ngame G1:\n  a <-$ Bits(128)\n  return a\ntheorem t_loworder\n  assuming LowOrder(G)\n  threat PPT in QROM(H)\n  claim: G0 ~=_c G1\n  bound: Adv(LowOrder(G))\nproof:\n  G0 ~> G1 by reduce LowOrder(G) | loss: Adv(LowOrder(G))\nrefine t_loworder:\n  target: quantum 128 bits\n",
+      "expect_error_code": "E_ADEQ_QUANTUM_BROKEN_ASSUMP",
+      "notes": "S17-A-10: LowOrder in hidden-order groups is Shor-broken; oven bake --quantum must emit E_ADEQ_QUANTUM_BROKEN_ASSUMP (rc=5)"
+    },
+    {
+      "id": "broken_rsa_quantum",
+      "source": "broken_and_edge",
+      "mode": "scheme",
+      "scheme": "rsa-2048",
+      "extra_args": ["--quantum"],
+      "expected_classical_bits": 112.0,
+      "tol_classical": 3.0,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "expect_below_target": true,
+      "notes": "RSA-2048 under quantum threat: 0.0b (Shor)"
+    },
+    {
+      "id": "edge_mlwe_q_u32_wrap",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\ngame G0:\n  a <-$ Bits(128)\n  return a\ngame G1:\n  a <-$ Bits(128)\n  return a\ntheorem t_q_wrap\n  assuming MLWE\n  claim: G0 ~= G1\n  bound: Adv(MLWE)\nproof:\n  G0 ~> G1 by reduce MLWE | loss: Adv(MLWE)\nrefine t_q_wrap:\n  target: classical 128 bits\n  params: n = 256, k = 3, q = 1099511631105, eta = 2\n",
+      "expected_classical_bits": 32.7,
+      "tol_classical": 8.0,
+      "expect_below_target": true,
+      "notes": "DEEP-LAT-01: q = 2^40 + 3329 wraps u32 to 3329 on oven 0.5.2 (181.0b instead of ~32.7b)"
+    },
+    {
+      "id": "edge_mlwe_noiseless_eta",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\ngame G0:\n  a <-$ Bits(128)\n  return a\ngame G1:\n  a <-$ Bits(128)\n  return a\ntheorem t_eta_tiny\n  assuming MLWE\n  claim: G0 ~= G1\n  bound: Adv(MLWE)\nproof:\n  G0 ~> G1 by reduce MLWE | loss: Adv(MLWE)\nrefine t_eta_tiny:\n  target: classical 128 bits\n  params: n = 256, k = 3, q = 3329, eta = 0.0001\n",
+      "expected_classical_bits": 0.0,
+      "tol_classical": 20.0,
+      "expect_below_target": true,
+      "notes": "DEEP-LAT-02: eta = 0.0001 silently clamped to 0.5 on oven 0.5.2 (149.8b instead of 0b/invalid)"
+    },
+    {
+      "id": "edge_rsa_512_65537",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\ngame G0:\n  a <-$ Bits(128)\n  return a\ngame G1:\n  a <-$ Bits(128)\n  return a\ntheorem t_rsa512_e\n  assuming RSA(RSA512, 65537)\n  claim: G0 ~= G1\n  bound: Adv(RSA(RSA512, 65537))\nproof:\n  G0 ~> G1 by reduce RSA(RSA512, 65537) | loss: Adv(RSA(RSA512, 65537))\nrefine t_rsa512_e:\n  target: classical 128 bits\n",
+      "expected_classical_bits": 57.2,
+      "tol_classical": 8.0,
+      "expect_below_target": true,
+      "notes": "AUD-EST-12: RSA(RSA512, 65537) misreads exponent 65537 as modulus bits -> 474.6b on oven 0.5.2"
+    },
+    {
+      "id": "edge_scheme_aes_foo_reject",
+      "source": "broken_and_edge",
+      "mode": "scheme",
+      "scheme": "aes-foo",
+      "expect_reject": true,
+      "notes": "AUD-EST-06 / AUD-EST-08: unknown scheme aes-foo must be rejected (rc != 0), not rated 128b MEETS TARGET"
+    }
+  ]
+}

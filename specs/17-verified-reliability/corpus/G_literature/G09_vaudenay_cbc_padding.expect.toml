@@ -1,0 +1,15 @@
+id = "G09_vaudenay_cbc_padding"
+category = "G"
+literature = ["flaw_vaudenay_cbc_2002", "F1_wrong_definition", "F10_impl_deviation"]
+label_sources = ["O10_literature", "DOI:10.1007/3-540-46035-7_35", "O2_exact_enum"]
+rationale = "MAC-then-Pad-then-CBC-Encrypt exposing a padding validity oracle allows byte-by-byte plaintext recovery in <= 256 queries per byte."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]

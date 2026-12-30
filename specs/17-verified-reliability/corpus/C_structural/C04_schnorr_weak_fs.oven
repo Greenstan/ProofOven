@@ -1,0 +1,27 @@
+// Clean-room C04: Weak Fiat-Shamir Schnorr NIZK omitting public statement pk from challenge hash e = H(R).
+// Ground truth: Broken under adaptive soundness (Bernhard-Pereira-Warinschi 2012 / Frozen Heart): pick (R, s), set e=H(R), pk = (g^s / R)^(1/e).
+level L2
+import std.assump.DLOG
+
+module WeakFS_Schnorr(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_WeakFS:
+    x <-$ Z_q
+    r <-$ Z_q
+    pk = g^x
+    R = g^r
+    e = H(R)
+    s = r + e * x
+    return (pk, R, s)
+
+  game Ideal_NoForge:
+    return 0
+
+  theorem weak_fs_schnorr_sound
+    assuming DLOG(G)
+    threat adaptive prover (PPT) in ROM(H)
+    claim: Real_WeakFS ~=_c Ideal_NoForge
+    bound: Adv(DLOG(G))
+  proof:
+    Real_WeakFS ~> Ideal_NoForge by forking(DLOG(G)) | loss: Adv(DLOG(G))

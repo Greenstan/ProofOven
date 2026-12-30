@@ -1,0 +1,12 @@
+level L3
+import std.crypto.AES_GCM
+
+protocol NonceReuseL3:
+  parties: A, B
+  threat: malicious (1-of-2, PPT)
+  A:
+    k <-$ Bits(128)
+    n <-$ Bits(96)
+    (c1, t1) = AES_GCM.encrypt(k, n, "aad", "msg1")
+    (c2, t2) = AES_GCM.encrypt(k, n, "aad", "msg2")
+  A -> B: (c1, t1, c2, t2)

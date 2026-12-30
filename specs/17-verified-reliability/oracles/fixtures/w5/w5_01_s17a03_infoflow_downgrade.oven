@@ -1,0 +1,12 @@
+// O1 Fixture W5-01: S17-A-03 — E_INFOFLOW_SECRET_LEAK downgraded to advisory warning (◌ PROOFED, rc=0)
+level L2
+
+module S17A03_InfoflowDowngrade:
+  protocol DirectSecretLeak
+    threat active adversary (PPT)
+  :
+    parties: Sender, Receiver
+    round 1:
+      Sender:
+        sk <-$ Bits(128)
+      Sender -> Receiver: sk

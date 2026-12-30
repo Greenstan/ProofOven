@@ -1,0 +1,37 @@
+// Clean-room E06: Simulator cheating by reading honest party's private input `honest.input`.
+// Ground truth: Ideal-world simulator MUST NOT access honest party private inputs -> MODEL-ILLFORMED / BURNT.
+level L2
+
+module E06_CheatSim(secparam lambda = 128):
+  functionality F_Priv:
+    parties: Alice, Bob
+    leakage: none: Nat
+
+    on input(Alice, Secret(s)):
+      deliver(Bob, Done(1))
+
+  protocol LeakProto
+    realizes F_Priv
+    threat semi-honest (1-of-2, PPT)
+  :
+    parties: Alice, Bob
+    round 1:
+      Alice:
+        x = s
+      Alice -> Bob: x
+    round 2:
+      Bob:
+        output Done(1)
+
+  simulator CheatSim_Bob for LeakProto realizing F_Priv:
+    // BUG: Simulator peeks at honest party's private input!
+    leaked = honest.input
+    output leaked
+
+  theorem cheat_sim_claim
+    threat semi-honest (1-of-2, PPT)
+    claim: LeakProto realizes F_Priv
+    bound: 0
+  proof:
+    case corrupt(Bob) using CheatSim_Bob:
+      Real(LeakProto) ~> Ideal(CheatSim_Bob) by stat_tvd (cheat) | loss: 0

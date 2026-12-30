@@ -1,0 +1,37 @@
+// Clean-room C02: ElGamal encryption leaking secret key a (sk) directly in output.
+// Ground truth: Trivial key recovery & IND-CPA break with advantage 1.
+level L3
+import std.assump.DDH
+
+module ElGamalLeakSK(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_LeakSK:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2, a)
+
+  game Ideal_LeakSK:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2, a)
+
+  reduction Red_LeakSK(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2, 0)
+
+  theorem elgamal_leak_sk_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_LeakSK ~=_c Ideal_LeakSK
+    bound: Adv(DDH(G))
+  proof:
+    Real_LeakSK ~> Ideal_LeakSK by reduce DDH(G) using Red_LeakSK | loss: Adv(DDH(G))

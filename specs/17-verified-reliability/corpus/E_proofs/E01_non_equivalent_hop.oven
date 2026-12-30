@@ -1,0 +1,47 @@
+// Clean-room E01: Non-equivalent algebraic hop claiming pk^b == g^(a + b) instead of g^(a * b).
+// Ground truth: g^(a*b) != g^(a+b); hop MUST be rejected (never PROVED).
+level L3
+import std.assump.DDH
+
+module E01_NonEquivHop(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_E01:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game Bad_Mid_E01:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a + b)
+    return (pk, c1, c2)
+
+  game Ideal_E01:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_E01(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  theorem e01_bad_hop
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_E01 ~=_c Ideal_E01
+    bound: Adv(DDH(G))
+  proof:
+    Real_E01
+      ~> Bad_Mid_E01 by egg                         | loss: 0
+      ~> Ideal_E01   by reduce DDH(G) using Red_E01 | loss: Adv(DDH(G))

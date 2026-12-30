@@ -1,0 +1,14 @@
+// O1 Fixture W6-10: R4-IR-07 — Free-form threat label "non-quantum classical model" falsely triggers E_ADEQ_QUANTUM_BROKEN_ASSUMP
+level L2
+
+game G0:
+  k <-$ Bits(128)
+  return k
+
+theorem T_classical_with_nonquantum_label
+  threat malicious (PPT) label "non-quantum classical model"
+  assuming DDH(P256)
+  claim: G0 === G0
+  bound: Adv(DDH(P256))
+proof:
+  G0 ~> G0 by egg | loss: 0

@@ -1,0 +1,16 @@
+id = "G15_ros_concurrent_blind_schnorr"
+category = "G"
+literature = ["flaw_ros_benhamouda_2021", "flaw_multisig_drijvers_2019", "F2_model_gap", "F9_broken_assumption"]
+label_sources = ["O10_literature", "DOI:10.1007/978-3-030-77870-5_2"]
+rationale = "Benhamouda et al. (EUROCRYPT 2021) gave a polynomial-time solver for ROS whenever l > log2(p), breaking concurrent Blind Schnorr OMUF."
+expected_verdict = "BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK|MODEL-ILLFORMED"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

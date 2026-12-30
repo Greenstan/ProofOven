@@ -1,0 +1,10 @@
+level L3
+game Real(m: Bits(128)):
+  return m
+game Ideal(m: Bits(128)):
+  return 0:128
+theorem plaintext_equals_zero
+  claim: Real === Ideal
+  bound: 0
+proof:
+  Real ~> Real by egg | loss: 0

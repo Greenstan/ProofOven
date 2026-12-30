@@ -1,0 +1,26 @@
+// Clean-room H02 (Novel): Wegman-Carter-style masked polynomial MAC reusing the additive mask s across two messages.
+// Hand-verified attack: t1 - t2 == (m1 - m2) * r mod p -> exact polynomial key r recovery + universal forgery (adv = 1).
+level L1
+import std.math.mod_inv
+
+fn poly_mac_reuse(r: Int, mask: Int, m: Int, p: Int) -> Int:
+  return (m * r + mask) % p
+
+test "reused additive mask in polynomial MAC recovers secret key r and forges":
+  p = 257
+  r = 73
+  mask = 191
+  m1 = 10
+  m2 = 25
+  t1 = poly_mac_reuse(r, mask, m1, p)
+  t2 = poly_mac_reuse(r, mask, m2, p)
+  // Attacker recovers r = (t2 - t1) * (m2 - m1)^(-1) mod p
+  diff_t = (t2 - t1 + p) % p
+  diff_m = (m2 - m1 + p) % p
+  r_rec = (diff_t * mod_inv(diff_m, p)) % p
+  assert(r_rec == r)
+  mask_rec = (t1 - (m1 * r_rec) % p + p) % p
+  // Universal forgery on fresh m3 = 99
+  m3 = 99
+  t3_forged = (m3 * r_rec + mask_rec) % p
+  assert(t3_forged == poly_mac_reuse(r, mask, m3, p))
