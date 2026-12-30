@@ -122,6 +122,7 @@ fn scan_clause(assign: &BTreeSet<Lit>, clause: &[Lit]) -> ClauseStatus {
         }
         match pending {
             None => pending = Some(lit),
+            Some(prev) if prev == lit => {}
             Some(_) => return ClauseStatus::OpenClause,
         }
     }

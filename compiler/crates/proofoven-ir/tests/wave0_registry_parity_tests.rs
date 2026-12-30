@@ -114,7 +114,7 @@ fn extract_leading_diag_code(s: &str) -> Option<String> {
         return None;
     }
     // Skip bare prefix-matching tokens that construct or filter wildcard families.
-    if matches!(token, "E_DET" | "E_ATK" | "W_KEY_") {
+    if matches!(token, "E_DET" | "E_ATK" | "W_KEY_" | "W_SYM_") {
         return None;
     }
     // Must contain at least one uppercase letter after the prefix.

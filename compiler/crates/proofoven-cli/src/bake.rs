@@ -2663,7 +2663,6 @@ const CPA_DISTINGUISHER_REFUTED_NOTIONS: &[&str] = &[
     "SYM_IND_CPA",
     "IND_CCA",
     "IND_CCA2",
-    "OW_CPA",
     "KEM_IND_CPA",
     "KEM_IND_CCA",
     "PRF",

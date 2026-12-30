@@ -620,10 +620,12 @@ module SecureMod:
     fn keygen() -> Bits(128):
       k <-$ Bits(128)
       return k
-    fn encrypt(k: Bits(128), m: Bits(128)) -> Bits(128):
-      return m xor k
-    fn decrypt(k: Bits(128), c: Bits(128)) -> Bits(128):
-      return c xor k
+    fn encrypt(k: Bits(128), m: Bits(128)) -> (Bits(128), Bits(128)):
+      r <-$ Bits(128)
+      return (r, m xor r xor k)
+    fn decrypt(k: Bits(128), c: (Bits(128), Bits(128))) -> Bits(128):
+      (r, ct) = c
+      return ct xor r xor k
 
 game IND_CPA:
   b <-$ Bits(1)

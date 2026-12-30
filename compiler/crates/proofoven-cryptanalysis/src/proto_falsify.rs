@@ -29,6 +29,7 @@ struct CandidateFn<'a> {
     ret: Option<&'a TypeExpr>,
     span: Span,
     param_canons: Vec<CanonType>,
+    ret_canon: Option<CanonType>,
     scheme: Option<SchemeCandidate>,
 }
 
@@ -203,7 +204,7 @@ fn collect_candidate_fns<'a>(
                             .unwrap_or(CanonType::Any)
                     })
                     .collect();
-                let _ = ret;
+                let ret_canon = ret.as_ref().map(|t| canonicalize_type(t, aliases));
                 out.push(CandidateFn {
                     name: name.as_str(),
                     dispatch_name,
@@ -211,6 +212,7 @@ fn collect_candidate_fns<'a>(
                     ret: ret.as_ref(),
                     span: item.span,
                     param_canons,
+                    ret_canon,
                     scheme: scheme.cloned(),
                 });
             }
@@ -3063,7 +3065,9 @@ fn probe_vigenere_eval(
     // can only submit well-typed inputs, so such a candidate is not a Vigenère target. Calling
     // it anyway (e.g. `complete_subtree_cover(m_leaves: Int, ...)` with `Bytes`) made `Bytes`
     // arithmetic yield a 63-bit loop bound and burned the whole step budget.
-    if cand.param_canons.iter().any(is_declared_scalar) {
+    if cand.param_canons.iter().any(is_declared_scalar)
+        || cand.ret_canon.as_ref().is_some_and(is_declared_scalar)
+    {
         return Ok(ProbeOutcome::NoMatch);
     }
     if cand.params.len() == 2 {
@@ -3458,7 +3462,9 @@ fn probe_caesar_eval(
     // KI-02: every Caesar mode passes the plaintext sequence as the first argument (the
     // shift, when present, is an `Int`), so a first parameter declared as a scalar is not a
     // Caesar target. See `probe_vigenere_eval`.
-    if cand.param_canons.first().is_some_and(is_declared_scalar) {
+    if cand.param_canons.first().is_some_and(is_declared_scalar)
+        || cand.ret_canon.as_ref().is_some_and(is_declared_scalar)
+    {
         return Ok(ProbeOutcome::NoMatch);
     }
     if cand.params.len() == 2 {
@@ -4491,7 +4497,7 @@ fn probe_ecb_eval(
     ecb_broken: &[(String, EcbMode)],
     rng: &mut ProbeRng,
 ) -> Result<Option<(AttackWitness, EcbMode)>, CallFailure> {
-    if cand.params.len() != 2 {
+    if cand.params.len() != 2 || cand.ret_canon.as_ref().is_some_and(is_declared_scalar) {
         return Ok(None);
     }
     // Random per-run key and block values (never fixed probe constants).
@@ -6807,7 +6813,10 @@ fn probe_substitution_eval(
     cand: &CandidateFn<'_>,
     rng: &mut ProbeRng,
 ) -> Result<Option<AttackWitness>, CallFailure> {
-    if cand.params.len() == 0 || cand.params.len() > 2 {
+    if cand.params.len() == 0
+        || cand.params.len() > 2
+        || cand.ret_canon.as_ref().is_some_and(is_declared_scalar)
+    {
         return Ok(None);
     }
     let Some((key_idx_opt, msg_idx)) = resolve_key_msg_indices(cand) else {

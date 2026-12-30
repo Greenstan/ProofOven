@@ -646,3 +646,45 @@ scheme WideNonceGCM is SymEnc:
         scheme_warning_codes(wide_nonce)
     );
 }
+
+#[test]
+fn proto_falsify_scalar_return_helper_not_inconclusive_while_vigenere_abort_is() {
+    // (a) A sequence-to-scalar helper (like caesar.oven's brute_force_find_key) that aborts
+    // must NOT be probed as Vigenere/ECB or emit a false W_ATTACK_INCONCLUSIVE.
+    let helper_src = r#"
+level L1
+fn scalar_helper(pt: Z_26[*], ct: Z_26[*]) -> Z_26:
+  for k in 0..26:
+    if len(pt) == 999:
+      return k
+  abort("no_key_found")
+"#;
+    let helper_rep = run_src(helper_src);
+    assert!(
+        !helper_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "scalar-returning helper must not emit W_ATTACK_INCONCLUSIVE: {:?}",
+        helper_rep.diagnostics
+    );
+
+    // (b) A sequence-to-sequence Vigenere cipher guarded by abort on len(pt) > 20 MUST still
+    // emit W_ATTACK_INCONCLUSIVE (AUD-CA-26 intact).
+    let vig_abort_src = r#"
+level L1
+fn guarded_vig(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  if len(pt) > 20:
+    abort("length_limit")
+  return [ (pt[i] + key[i % len(key)]) % 26 | i in 0..len(pt) ]
+"#;
+    let vig_rep = run_src(vig_abort_src);
+    assert!(
+        vig_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "abort-guarded Vigenere cipher must still emit W_ATTACK_INCONCLUSIVE (AUD-CA-26): {:?}",
+        vig_rep.diagnostics
+    );
+}

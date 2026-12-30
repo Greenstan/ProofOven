@@ -174,8 +174,28 @@ scenario "leak" for LeakProto [seed = 0x1234]:
         "--format",
         "json",
     ]);
+    assert_eq!(out.status.code(), Some(4), "stdout={}", String::from_utf8_lossy(&out.stdout));
+    let json = parse_json(&out, "oven scenario small order");
+    assert_eq!(json["concrete_audit"]["targets"][0]["target_kind"], "ecdsa_hnp");
+    assert!(
+        json["concrete_audit"]["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["code"] == "W_KEY_EC_SMALL")),
+        "expected W_KEY_EC_SMALL for 32-bit curve order: {json}"
+    );
+
+    let out = run_oven(&[
+        "attack",
+        oven.to_str().unwrap(),
+        "--target",
+        "leak",
+        "--param",
+        "curve_order_q=115792089210356248762697446949407573529996955224135760342422259061068512044369",
+        "--format",
+        "json",
+    ]);
     assert_eq!(out.status.code(), Some(0), "stdout={}", String::from_utf8_lossy(&out.stdout));
-    let json = parse_json(&out, "oven scenario");
+    let json = parse_json(&out, "oven scenario p256 order");
     assert_eq!(json["concrete_audit"]["targets"][0]["target_kind"], "ecdsa_hnp");
 
     // Auto-detect `target.json` next to the `.oven` file.

@@ -79,7 +79,9 @@ def scanClause (assign : List Lit) : CnfClause → Option Lit → ClauseStatus
     else
       match pending with
       | none => scanClause assign ls (some l)
-      | some _ => .openClause
+      | some p =>
+        if p == l then scanClause assign ls (some p)
+        else .openClause
 
 /-- Replay unit propagation along a sequence of LRAT hint clause IDs until conflict. -/
 def propagateHints (db : List (Nat × CnfClause)) (assign : List Lit) : List Nat → Bool
@@ -203,7 +205,14 @@ private theorem scanClause_conflict (σ : Assignment) (assign : List Lit) (c : C
           | none =>
               have ⟨hcontra, _⟩ := ih (some l) hscan
               cases hcontra
-          | some _ => cases hscan
+          | some p =>
+              dsimp only at hscan
+              by_cases hpl : (p == l) = true
+              · rw [if_pos hpl] at hscan
+                have ⟨hcontra, _⟩ := ih (some p) hscan
+                cases hcontra
+              · rw [if_neg hpl] at hscan
+                cases hscan
 
 private theorem scanClause_unit (σ : Assignment) (assign : List Lit) (c : CnfClause)
     (pending : Option Lit) (u : Lit)
@@ -242,7 +251,19 @@ private theorem scanClause_unit (σ : Assignment) (assign : List Lit) (c : CnfCl
               cases hl' with
               | head => exact hlu
               | tail _ htail => exact hrest l' htail htrue
-          | some _ => cases hscan
+          | some p =>
+              dsimp only at hscan
+              by_cases hpl : (p == l) = true
+              · rw [if_pos hpl] at hscan
+                have hpeq : p = l := eq_of_beq hpl
+                have ⟨hpend, hrest⟩ := ih (some p) hscan
+                have hpu : p = u := hpend p rfl
+                refine ⟨hpend, fun l' hl' htrue => ?_⟩
+                cases hl' with
+                | head => exact hpeq.symm.trans hpu
+                | tail _ htail => exact hrest l' htail htrue
+              · rw [if_neg hpl] at hscan
+                cases hscan
 
 private theorem propagateHints_unsat (σ : Assignment) (db : List (Nat × CnfClause))
     (assign : List Lit) (hints : List Nat)
