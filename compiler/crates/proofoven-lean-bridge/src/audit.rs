@@ -1,6 +1,5 @@
 use crate::runner::{
-    find_forbidden_axioms, find_lake, parse_printed_axioms, path_with_lake_dir,
-    run_lake_env_lean_stdin, validate_lean_root,
+    find_lake, path_with_lake_dir, run_lake_env_lean_stdin, validate_lean_root,
 };
 use crate::AxiomAuditReport;
 use std::collections::BTreeSet;
@@ -31,6 +30,23 @@ pub fn strip_comments_and_strings(src: &str) -> String {
                     out.push('\n');
                 }
                 i += 1;
+            }
+            continue;
+        }
+
+        // W1-P2-15: Recognize Lean 4 guillemet-escaped identifiers (`«...»`, UTF-8 `\u{00ab}`..`\u{00bb}`)
+        // as atomic identifier tokens BEFORE checking `--`, `/-`, `"`, or `'`, so identifiers
+        // like `def «/-» : Nat := 0` can never blind the lexer by opening a fake comment or string.
+        if src[i..].starts_with('«') {
+            out.push('«');
+            i += '«'.len_utf8();
+            while i < bytes.len() {
+                let ch = src[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                if ch == '»' {
+                    break;
+                }
             }
             continue;
         }
@@ -195,7 +211,7 @@ fn strip_decl_modifiers(mut s: &str) -> (&str, bool) {
 }
 
 fn is_ident_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == '\''
+    ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == '\'' || ch == '«' || ch == '»'
 }
 
 /// Returns `true` if `lean_source` contains a bare `sorry` token outside comments and strings.
@@ -471,12 +487,63 @@ fn run_lake_build(lean_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn lean_file_to_module_parts(lean_root: &Path, file: &Path) -> Result<Vec<String>, String> {
+    let rel = file.strip_prefix(lean_root).map_err(|e| {
+        format!(
+            "failed to compute relative module path for {}: {e}",
+            file.display()
+        )
+    })?;
+    let no_ext = rel.with_extension("");
+    let mut parts = Vec::new();
+    for comp in no_ext.components() {
+        let s = comp
+            .as_os_str()
+            .to_str()
+            .ok_or_else(|| format!("non-UTF8 path component in {}", file.display()))?;
+        parts.push(s.to_string());
+    }
+    if parts.is_empty() {
+        return Err(format!("empty module name for {}", file.display()));
+    }
+    Ok(parts)
+}
+
+fn olean_exists_for_module(lean_root: &Path, parts: &[String]) -> bool {
+    let mut rel = PathBuf::new();
+    for p in parts {
+        rel.push(p);
+    }
+    rel.set_extension("olean");
+    lean_root.join(".lake/build/lib").join(&rel).is_file()
+        || lean_root.join(".lake/build/lib/lean").join(&rel).is_file()
+}
+
+fn escape_lean_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Canonical rewrite rule count enforced across `proofoven-rewrite::all_rules()`,
 /// `ProofOven.Kernel.CryptoExpr.canonicalRuleTable`, and `RewriteSoundness.lean`.
 pub const EXPECTED_REWRITE_RULE_COUNT: usize = 153;
 
-/// Audit `#print axioms` hygiene across `ProofOven.Kernel` (and `ProofOven.Metatheory` if built)
-/// plus the 1-to-1 152-rule bijection between `proofoven-rewrite` and `RewriteSoundness.lean`.
+/// Audit kernel Environment hygiene across EVERY `.lean` module under `lean/ProofOven/**`
+/// (loaded as pure `.olean` data via `Lean.importModules` — zero `import ProofOven.*` in the
+/// audit elaborator!) plus the 1-to-1 rewrite-rule bijection between `proofoven-rewrite` and
+/// `RewriteSoundness.lean`.
 pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, String> {
     validate_lean_root(lean_root)?;
 
@@ -512,37 +579,34 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         bijection_ok = false;
     }
 
-    // Ensure Lake build artifacts are up to date before running `#print axioms`.
+    // Ensure Lake build artifacts are up to date before loading compiled `.olean`s.
     run_lake_build(lean_root)?;
 
-    // PC-06: scan EVERY ProofOven module (Kernel, Metatheory, Measure, Quantum,
-    // DensitySem, Interop and root modules), not just Kernel/Metatheory.
+    // W1-P2-16: Discover EVERY `.lean` file under `lean/ProofOven/**` (zero unimported loophole)
+    // and convert EVERY discovered file into its Lean module name.
     let mut theorem_files = Vec::new();
     collect_lean_files(&lean_root.join("ProofOven"), &mut theorem_files);
-
-    let mut module_imports = BTreeSet::new();
-    let root_bfs = [
-        ("ProofOven/Kernel.lean", "ProofOven.Kernel"),
-        ("ProofOven/Metatheory.lean", "ProofOven.Metatheory"),
-        ("ProofOven/Measure.lean", "ProofOven.Measure"),
-        ("ProofOven/Quantum.lean", "ProofOven.Quantum"),
-        ("ProofOven/DensitySem.lean", "ProofOven.DensitySem"),
-        ("ProofOven/Interop.lean", "ProofOven.Interop"),
-    ];
-    for (rel, module_name) in root_bfs {
-        if lean_root.join(rel).is_file() {
-            module_imports.insert(module_name.to_string());
-        }
+    if theorem_files.is_empty() {
+        return Err(format!(
+            "E_LEAN_AXIOM_AUDIT_FAIL: UnbuiltOrUnimportedModule: no `.lean` files found under {}",
+            lean_root.join("ProofOven").display()
+        ));
     }
-    if module_imports.is_empty() {
-        module_imports.insert("ProofOven.Kernel".to_string());
-    }
-    let imports: Vec<String> = module_imports.into_iter().collect();
 
+    let mut module_parts_list: Vec<(String, Vec<String>)> = Vec::with_capacity(theorem_files.len());
+    let mut unbuilt_modules: Vec<String> = Vec::new();
     let mut checked_theorems = Vec::new();
     let mut seen_theorems = BTreeSet::new();
-    for file in theorem_files {
-        let src = fs::read_to_string(&file)
+
+    for file in &theorem_files {
+        let parts = lean_file_to_module_parts(lean_root, file)?;
+        let mod_name = parts.join(".");
+        if !olean_exists_for_module(lean_root, &parts) {
+            unbuilt_modules.push(mod_name.clone());
+        }
+        module_parts_list.push((mod_name, parts));
+
+        let src = fs::read_to_string(file)
             .map_err(|e| format!("failed reading {}: {e}", file.display()))?;
         if contains_sorry_token(&src) {
             forbidden_axioms.insert("sorryAx".to_string());
@@ -559,68 +623,177 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         }
     }
 
-    // RT-W1-4: Query the Lean 4 kernel Environment directly over EVERY constant in the
-    // `ProofOven.*` namespace (including `private` theorems, `def`s, `abbrev`s, `opaque`s,
-    // `open ... in axiom`, multiline `@[...] axiom`, and `native_decide` uses). This cannot
-    // be bypassed by any Lean syntax trick.
+    // W1-P2-16: Fail closed if ANY `.lean` file under `lean/ProofOven/**` was not compiled into
+    // an `.olean` by `lake build` (e.g., an unimported file outside lakefile globs).
+    if !unbuilt_modules.is_empty() {
+        return Err(format!(
+            "E_LEAN_AXIOM_AUDIT_FAIL: UnbuiltOrUnimportedModule: discovered `.lean` file(s) under `lean/ProofOven/` have no compiled `.olean` after `lake build`: {}",
+            unbuilt_modules.join(", ")
+        ));
+    }
+
+    // W1-P2-15 + W1-P2-16 + W1-P2-17:
+    // NEVER `import ProofOven.*` into the audit elaborator (prevents macro/notation/#eval/#print
+    // hijacking from any ProofOven module). Only `import Lean`, and load EVERY discovered
+    // `ProofOven.*` `.olean` as pure data via `Lean.importModules`.
+    // Inspect EVERY constant defined in EVERY `ProofOven.*` module for:
+    //   - `@[implemented_by]` (`Lean.Compiler.getImplementedBy?`)
+    //   - `@[extern]` (`Lean.isExtern`)
+    //   - `partial def` (`._unsafe_rec` whose parent is not a safe `defnInfo` or derived `Repr`)
+    //   - custom axioms (`.axiomInfo`, safe or unsafe)
+    //   - user-written `unsafe` declarations (`private unsafe def`, `unsafe def _foo`, etc.),
+    //     distinguishing genuine LCNF compiler aux constants belonging to safe parents
+    //   - transitive axiom collection via `CollectAxioms.collect` (allowing only
+    //     `propext`, `Classical.choice`, `Quot.sound`).
     {
+        let mod_entries: Vec<String> = module_parts_list
+            .iter()
+            .map(|(_, parts)| {
+                let elems = parts
+                    .iter()
+                    .map(|p| escape_lean_str(p))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("    mkMod [{elems}]")
+            })
+            .collect();
+
         let mut snippet = String::new();
-        snippet.push_str("import Lean\n");
-        for imp in &imports {
-            snippet.push_str(&format!("import {imp}\n"));
-        }
+        snippet.push_str("import Lean\nopen Lean in\n#eval show IO Unit from do\n");
+        snippet.push_str("  initSearchPath (← findSysroot)\n");
+        snippet.push_str("  let mkMod (parts : List String) : Name :=\n");
+        snippet.push_str("    parts.foldl Name.str Name.anonymous\n");
+        snippet.push_str("  let requestedMods : Array Name := #[\n");
+        snippet.push_str(&mod_entries.join(",\n"));
+        snippet.push_str("\n  ]\n");
         snippet.push_str(
-            r#"
-open Lean Elab Command in
-#eval show CommandElabM Unit from do
-  let env ← getEnv
+            r#"  let mods : Array Import := requestedMods.map (fun m => { module := m })
+  let env ← importModules mods {}
   let isProofOvenMod (modName : Name) : Bool :=
     let ms := modName.toString
     ms == "ProofOven" || ms.startsWith "ProofOven."
   let allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+  let isLcnfAuxSuffix (s : String) : Bool :=
+    s == "_cstage1" || s == "_cstage2" || s == "_rarg" || s == "_boxed" ||
+    s.startsWith "_closed_" || s.startsWith "_elambda_" ||
+    s.startsWith "_spec_" || s.startsWith "_lambda_" || s.startsWith "_jp_"
+  let rec stripLcnfAux : Name → Name
+    | .str p s => if isLcnfAuxSuffix s then stripLcnfAux p else .str p s
+    | n => n
+  let rec splitAtMarker : Name → Option (Name × Name)
+    | .str p "_at" => some (p, .anonymous)
+    | .str p s =>
+        match splitAtMarker p with
+        | some (pre, post) => some (pre, .str post s)
+        | none => none
+    | .num p k =>
+        match splitAtMarker p with
+        | some (pre, post) => some (pre, .num post k)
+        | none => none
+    | .anonymous => none
+  let isSafeConst (env : Environment) (n : Name) : Bool :=
+    match env.find? n with
+    | some ci => !ci.isUnsafe
+    | none => false
+  let hasSafeParent (env : Environment) (name : Name) : Bool :=
+    let base := stripLcnfAux name
+    if base == name then false
+    else if isSafeConst env base then true
+    else
+      match splitAtMarker base with
+      | some (callee, caller) =>
+          let callerBase := stripLcnfAux caller
+          let calleeOk := isSafeConst env (stripLcnfAux callee)
+          let callerOk := isSafeConst env callerBase ||
+            match callerBase with
+            | .str p _ => isSafeConst env p
+            | _ => false
+          calleeOk && callerOk
+      | none =>
+          match base with
+          | .str p _ => isSafeConst env p
+          | _ => false
+  let isDerivedReprPartial (env : Environment) (parent : Name) : Bool :=
+    if !parent.hasMacroScopes then false
+    else
+      match env.find? parent with
+      | some (.opaqueInfo v) =>
+          let erased := parent.eraseMacroScopes
+          let lastIsRepr := match erased with
+            | .str _ s => s.startsWith "repr"
+            | _ => false
+          let returnsFormat := v.type.getForallBody.isConstOf ``Std.Format
+          lastIsRepr && returnsFormat
+      | _ => false
   let mut checkedCount : Nat := 0
   let mut forbiddenFound : List String := []
-  for (name, cinfo) in (env.constants.map₁.toList ++ env.constants.map₂.toList) do
-    let modOk := match env.getModuleIdxFor? name with
-      | some idx => isProofOvenMod (env.header.moduleNames[idx.toNat]!)
-      | none => false
-    if modOk then
-      if cinfo.isUnsafe then
-        if !name.isInternalDetail then
-          forbiddenFound := s!"unsafe_decl:{name}" :: forbiddenFound
-      else
-        match cinfo with
-        | .axiomInfo _ =>
-            forbiddenFound := s!"custom_axiom:{name}" :: forbiddenFound
-        | .thmInfo _ | .defnInfo _ | .opaqueInfo _ =>
-            checkedCount := checkedCount + 1
-            let axioms := ((CollectAxioms.collect name).run env).run {} |>.2.axioms
-            for ax in axioms do
-              if !allowed.contains ax then
-                forbiddenFound := s!"{ax}" :: forbiddenFound
-        | _ => pure ()
+  let mut collectState : CollectAxioms.State := {}
+  let modData := env.header.moduleData
+  let modNames := env.header.moduleNames
+  for reqMod in requestedMods do
+    if !modNames.contains reqMod then
+      forbiddenFound := s!"UnbuiltOrUnimportedModule:{reqMod}" :: forbiddenFound
+  for idx in [:modNames.size] do
+    let modName := modNames[idx]!
+    if isProofOvenMod modName then
+      for name in modData[idx]!.constNames do
+        if let some cinfo := env.find? name then
+          if let some impl := Lean.Compiler.getImplementedBy? env name then
+            forbiddenFound := s!"implemented_by:{name}->{impl}" :: forbiddenFound
+          if Lean.isExtern env name then
+            forbiddenFound := s!"extern_decl:{name}" :: forbiddenFound
+          if let .str parent "_unsafe_rec" := name then
+            let isSafeDef := match env.find? parent with
+              | some (.defnInfo v) => v.safety == .safe
+              | _ => false
+            if !isSafeDef && !isDerivedReprPartial env parent then
+              forbiddenFound := s!"partial_def:{parent}" :: forbiddenFound
+          if cinfo.isUnsafe then
+            if !hasSafeParent env name then
+              match cinfo with
+              | .axiomInfo _ =>
+                  forbiddenFound := s!"custom_axiom:{name}" :: forbiddenFound
+              | _ =>
+                  forbiddenFound := s!"unsafe_decl:{name}" :: forbiddenFound
+          else
+            match cinfo with
+            | .axiomInfo _ =>
+                forbiddenFound := s!"custom_axiom:{name}" :: forbiddenFound
+            | .thmInfo _ | .defnInfo _ | .opaqueInfo _ =>
+                checkedCount := checkedCount + 1
+                let (_, st') := ((CollectAxioms.collect name).run env).run collectState
+                collectState := st'
+            | _ => pure ()
+  for ax in collectState.axioms do
+    if !allowed.contains ax then
+      forbiddenFound := s!"{ax}" :: forbiddenFound
   IO.println s!"AUDIT_ENV_CHECKED|{checkedCount}"
+  IO.println s!"AUDIT_ENV_MODS|{requestedMods.size}"
   for f in forbiddenFound.eraseDups do
     IO.println s!"AUDIT_ENV_FORBIDDEN|{f}"
 "#,
         );
-        // Also keep explicit `#print axioms` on every extracted theorem for full visibility.
-        for thm in &checked_theorems {
-            snippet.push_str(&format!("#print axioms {thm}\n"));
-        }
 
         let (ok, stdout, stderr, _) = run_lake_env_lean_stdin(lean_root, &snippet)?;
         let combined = format!("{stdout}\n{stderr}");
         if !ok {
+            let tag = if combined.contains("unknown module") || combined.contains(".olean") {
+                "UnbuiltOrUnimportedModule: "
+            } else {
+                ""
+            };
             return Err(format!(
-                "E_LEAN_AXIOM_AUDIT_FAIL: `#print axioms` / Environment audit failed:\n{combined}"
+                "E_LEAN_AXIOM_AUDIT_FAIL: {tag}pure-data `importModules` Environment audit failed:\n{combined}"
             ));
         }
 
         let mut env_checked: usize = 0;
+        let mut env_mods: usize = 0;
         for line in stdout.lines() {
             if let Some(cnt) = line.strip_prefix("AUDIT_ENV_CHECKED|") {
                 env_checked = cnt.trim().parse().unwrap_or(0);
+            } else if let Some(cnt) = line.strip_prefix("AUDIT_ENV_MODS|") {
+                env_mods = cnt.trim().parse().unwrap_or(0);
             } else if let Some(forb) = line.strip_prefix("AUDIT_ENV_FORBIDDEN|") {
                 let f = forb.trim();
                 if !f.is_empty() {
@@ -628,13 +801,8 @@ open Lean Elab Command in
                 }
             }
         }
-        if env_checked == 0 {
+        if env_checked == 0 || env_mods != module_parts_list.len() {
             forbidden_axioms.insert("LeanEnvAuditEmpty".to_string());
-        }
-
-        let (axioms_used, _) = parse_printed_axioms(&combined);
-        for ax in find_forbidden_axioms(&axioms_used) {
-            forbidden_axioms.insert(ax);
         }
     }
 

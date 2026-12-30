@@ -13,6 +13,7 @@ use proofoven_certcheck::core_v3_correct::{
 };
 use proofoven_ir::schemes::{canonical_method_role, SchemeKind};
 use proofoven_ir::{lower_and_check, DiagnosticEnvelope, OvenVerdict, Severity, TypedIr};
+use proofoven_prover::{prove_ir, ProverConfig};
 use proofoven_syntax::Level;
 use proofoven_lean_bridge::{
     certify_correct_v3_with_lean, synthesize_correct_v3_for_scheme, CorrectV3Outcome,
@@ -584,6 +585,52 @@ fn verify_correct_source_binding(
             d.message
         ));
     }
+    // W1-P2-29: Reject if `--source` has prover errors or open `admit`s in any theorem.
+    let prover_report = prove_ir(
+        ir,
+        &ProverConfig {
+            strict_l3: ir.level == Level::L3,
+            ..ProverConfig::default()
+        },
+    );
+    for d in prover_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        mismatches.push(format!(
+            "source `{}` failed prover check [{}]: {}",
+            src_path.display(),
+            d.code,
+            d.message
+        ));
+    }
+    for thm in &prover_report.theorems {
+        if thm.admit_count > 0 {
+            mismatches.push(format!(
+                "source `{}` theorem `{}` contains {} open admit(s)",
+                src_path.display(),
+                thm.theorem_name,
+                thm.admit_count
+            ));
+        }
+    }
+    // W1-P2-29: Require all concrete encrypt/decrypt schemes in `--source` to be covered.
+    for scheme in &ir.schemes {
+        let Some(kind) = concrete_scheme_kind(scheme) else {
+            continue;
+        };
+        if !scheme_has_encrypt_decrypt_pair(scheme, kind) {
+            continue;
+        }
+        if !certs.iter().any(|c| c.scheme_name == scheme.qualified_name) {
+            mismatches.push(format!(
+                "source `{}` declares scheme `{}` which is not covered by correctness certificate(s)",
+                src_path.display(),
+                scheme.qualified_name
+            ));
+        }
+    }
     for (idx, cert) in certs.iter().enumerate() {
         let Some(scheme) = ir.schemes.iter().find(|s| s.qualified_name == cert.scheme_name) else {
             mismatches.push(format!(
@@ -845,6 +892,8 @@ pub(crate) fn cmd_verify_correct_cert(
             ];
             if let Some(sp) = source_path {
                 lines.push(format!("Source   {} (✓ recompiled correctness digest matched)", cfg.bold(&sp.display().to_string())));
+            } else {
+                lines.push("Source   (unbound — pass --source <file.oven> to bind claims to source)".to_string());
             }
             for lr in &lean_results {
                 if let Some(ref err) = lr.error {
@@ -894,6 +943,8 @@ pub(crate) fn cmd_verify_correct_cert(
         ];
         if let Some(sp) = source_path {
             lines.push(format!("Source   {} (✓ recompiled correctness digest matched)", cfg.bold(&sp.display().to_string())));
+        } else {
+            lines.push("Source   (unbound — pass --source <file.oven> to bind claims to source)".to_string());
         }
         print!(
             "{}",
