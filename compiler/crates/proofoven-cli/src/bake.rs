@@ -8200,6 +8200,39 @@ fn bind_hop_evidence_v1(
     }
 }
 
+/// Compute the exact list of expected per-case `(theorem, case)` certificate names for `--source`,
+/// matching `emit_certcheck_v1_with_errors` and `emit_certcheck_v2_with_errors` 1-to-1.
+fn expected_per_case_cert_names(ir: &TypedIr, prover_report: &ProverReport) -> Vec<String> {
+    let mut expected = Vec::new();
+    let mut covered_theorems = BTreeSet::new();
+    for thm in &prover_report.theorems {
+        covered_theorems.insert(thm.theorem_name.as_str());
+        let mut case_names: Vec<&str> = Vec::new();
+        for h in &thm.hops {
+            if !case_names.contains(&h.case_name.as_str()) {
+                case_names.push(h.case_name.as_str());
+            }
+        }
+        if case_names.len() > 1 {
+            for case_name in case_names {
+                expected.push(format!(
+                    "{}__{}",
+                    thm.theorem_name,
+                    proofoven_lean_bridge::emit::sanitize_ident(case_name)
+                ));
+            }
+        } else {
+            expected.push(thm.theorem_name.clone());
+        }
+    }
+    for thm in &ir.theorem_items {
+        if !covered_theorems.contains(thm.name.as_str()) {
+            expected.push(thm.name.clone());
+        }
+    }
+    expected
+}
+
 fn check_cert_source_binding(
     certs: &[ProofCertificateV1],
     compiled: &proofoven_ir::CompileResult,
@@ -8208,7 +8241,7 @@ fn check_cert_source_binding(
     let ir = &compiled.ir;
     let mut mismatches = Vec::new();
     // W1-P2-29: Reject if `--source` has Stage 1 static errors, Stage 3 prover errors,
-    // open `admit`s in any theorem, or declared theorems omitted from `certs`.
+    // open `admit`s in any theorem, or declared theorems/cases omitted from `certs`.
     for d in compiled
         .diagnostics
         .iter()
@@ -8265,8 +8298,8 @@ fn check_cert_source_binding(
         }
     }
 
-    // G7: Re-synthesize canonical V1 certificate(s) from `--source` to bind hop `evidence`
-    // endpoints (CryptoExprEquiv lhs/rhs, Reduction real/ideal traces) and `axioms`!
+    // G7 / RT2-2-4: Re-synthesize canonical V1 certificate(s) from `--source` to enforce an
+    // exact 1-to-1 per-case bijection AND bind hop `evidence` endpoints and `axioms`!
     let (recompiled_v1, recompiled_v1_errs) =
         emit_certcheck_v1_with_errors(ir, &prover_report, require_l3);
     for (thm_name, err) in &recompiled_v1_errs {
@@ -8276,6 +8309,7 @@ fn check_cert_source_binding(
         ));
     }
 
+    let mut matched_recompiled = vec![false; recompiled_v1.len()];
     let source_games = proofoven_lean_bridge::certcheck_v2_bridge::source_game_ir_map(ir);
     for (idx, cert) in certs.iter().enumerate() {
         // 1) Cryptographic TypedIR BLAKE3 digest binding
@@ -8395,19 +8429,34 @@ fn check_cert_source_binding(
             }
         }
 
-        // 8) G7: Bind EVERY hop's `from_game`, `to_game`, `loss`, AND `evidence` endpoints
-        //    against the canonical re-synthesized V1 certificate from `--source`!
-        let Some(rc) = recompiled_v1
+        // 8) G7 / RT2-2-4: Exact 1-to-1 bijection against recompiled per-case V1 certificates,
+        //    binding EVERY hop's `from_game`, `to_game`, `loss`, AND `evidence` endpoints!
+        let rc_pos = recompiled_v1
             .iter()
-            .find(|r| r.theorem_name == cert.theorem_name)
-        else {
-            mismatches.push(format!(
-                "cert[{idx}] (`{}`): no canonical re-synthesized V1 certificate found in source `{}`",
-                cert.theorem_name,
-                source_path.display()
-            ));
+            .enumerate()
+            .find(|(rc_idx, r)| !matched_recompiled[*rc_idx] && r.theorem_name == cert.theorem_name)
+            .map(|(rc_idx, _)| rc_idx);
+        let Some(rc_idx) = rc_pos else {
+            if recompiled_v1
+                .iter()
+                .any(|r| r.theorem_name == cert.theorem_name)
+            {
+                mismatches.push(format!(
+                    "cert[{idx}] (`{}`): duplicate V1 certificate for theorem/case already matched in source `{}`",
+                    cert.theorem_name,
+                    source_path.display()
+                ));
+            } else {
+                mismatches.push(format!(
+                    "cert[{idx}] (`{}`): no canonical re-synthesized V1 certificate found in source `{}`",
+                    cert.theorem_name,
+                    source_path.display()
+                ));
+            }
             continue;
         };
+        matched_recompiled[rc_idx] = true;
+        let rc = &recompiled_v1[rc_idx];
         if cert.hops.len() != rc.hops.len() {
             mismatches.push(format!(
                 "cert[{idx}] (`{}`): hop count mismatch against recompiled V1 cert (cert={}, source={})",
@@ -8440,6 +8489,17 @@ fn check_cert_source_binding(
             }
         }
     }
+
+    // RT2-2-4: Every re-synthesized per-case V1 certificate MUST be covered (no partial omission!).
+    for (rc_idx, rc) in recompiled_v1.iter().enumerate() {
+        if !matched_recompiled[rc_idx] {
+            mismatches.push(format!(
+                "source `{}` requires V1 certificate `{}` which is omitted from certificate bundle",
+                source_path.display(),
+                rc.theorem_name
+            ));
+        }
+    }
     mismatches
 }
 
@@ -8451,7 +8511,7 @@ fn check_cert_v2_source_binding(
     let ir = &compiled.ir;
     let mut mismatches = Vec::new();
     // W1-P2-29: Reject if `--source` has Stage 1 static errors, Stage 3 prover errors,
-    // open `admit`s in any theorem, or declared theorems omitted from `certs`.
+    // open `admit`s in any theorem, or declared theorems/cases omitted from `certs`.
     for d in compiled
         .diagnostics
         .iter()
@@ -8507,6 +8567,12 @@ fn check_cert_v2_source_binding(
             ));
         }
     }
+
+    // RT2-2-4: Compute the full expected per-case `(theorem, case)` certificate names and enforce
+    // an exact 1-to-1 bijection with `certs` (rejecting omitted cases, duplicates, and extras!).
+    let expected_v2_names = expected_per_case_cert_names(ir, &prover_report);
+    let mut matched_expected = vec![false; expected_v2_names.len()];
+
     let source_games = proofoven_lean_bridge::certcheck_v2_bridge::source_game_ir_map(ir);
     for (idx, cert) in certs.iter().enumerate() {
         // 1) Cryptographic TypedIR BLAKE3 digest binding
@@ -8531,7 +8597,29 @@ fn check_cert_v2_source_binding(
             ));
         }
 
-        // 3) Theorem name binding (supports single-case `thm` and multi-case `thm__case`)
+        // 3) Exact 1-to-1 per-case theorem name binding (single-case `thm` or multi-case `thm__case`)
+        let exp_pos = expected_v2_names
+            .iter()
+            .enumerate()
+            .find(|(exp_idx, name)| !matched_expected[*exp_idx] && **name == cert.theorem_name)
+            .map(|(exp_idx, _)| exp_idx);
+        if let Some(exp_idx) = exp_pos {
+            matched_expected[exp_idx] = true;
+        } else if expected_v2_names.iter().any(|n| n == &cert.theorem_name) {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): duplicate V2 certificate for theorem/case already matched in source `{}`",
+                cert.theorem_name,
+                source_path.display()
+            ));
+        } else {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): does not match any expected per-case theorem in source `{}` (expected: [{}])",
+                cert.theorem_name,
+                source_path.display(),
+                expected_v2_names.join(", ")
+            ));
+        }
+
         let matched_thm = ir.theorem_items.iter().find(|t| {
             t.name == cert.theorem_name
                 || cert
@@ -8624,6 +8712,33 @@ fn check_cert_v2_source_binding(
             &cert_hops,
             &source_games,
         ));
+
+        // 8) Enforce non-empty standard axioms list (matching V1 `--source` binding)
+        if cert.axioms.is_empty() {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): `axioms` list is empty (tampered/missing Lean axiom audit)",
+                cert.theorem_name
+            ));
+        } else {
+            for ax in &cert.axioms {
+                if !ALLOWED_LEAN_AXIOMS.contains(&ax.as_str()) {
+                    mismatches.push(format!(
+                        "cert[{idx}] (`{}`): forbidden/non-standard axiom `{ax}` in `axioms`",
+                        cert.theorem_name
+                    ));
+                }
+            }
+        }
+    }
+
+    // RT2-2-4: Every expected per-case V2 certificate MUST be present (no partial omission!).
+    for (exp_idx, exp_name) in expected_v2_names.iter().enumerate() {
+        if !matched_expected[exp_idx] {
+            mismatches.push(format!(
+                "source `{}` requires V2 certificate `{exp_name}` which is omitted from certificate bundle",
+                source_path.display()
+            ));
+        }
     }
     mismatches
 }
