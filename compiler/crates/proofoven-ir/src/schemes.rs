@@ -3721,8 +3721,194 @@ fn check_body_warnings(
                         repair: "Sample fresh randomness (`<-$`) inside `encrypt` whose value reaches the ciphertext, or pass a fresh nonce/IV through a resolved encryption primitive (or declare `is BlockCipher` if a deterministic permutation is intended).".to_string(),
                         span: enc.info.span,
                     });
+                } else {
+                    // 5. W_SCHEME_SHORT_NONCE: flag narrow (< 64-bit) nonces/IVs (`AUD-CA-3`).
+                    check_short_nonce_warnings(scheme_name, enc, roles, warnings);
                 }
             }
+        }
+    }
+}
+
+const MIN_NONCE_ENTROPY_BITS: f64 = 64.0;
+
+fn canon_entropy_bits(ty: &CanonType) -> Option<f64> {
+    use crate::type_canon::ModSpec;
+    match ty {
+        CanonType::Bool => Some(1.0),
+        CanonType::Byte => Some(8.0),
+        CanonType::Bits(Some(w)) | CanonType::Word(Some(w)) => Some(*w as f64),
+        CanonType::ZMod(ModSpec::Const(q)) | CanonType::Field(ModSpec::Const(q)) if *q >= 1 => {
+            Some((*q as f64).log2())
+        }
+        CanonType::Array(elem, Some(len)) => Some(canon_entropy_bits(elem)? * (*len as f64)),
+        _ => None,
+    }
+}
+
+fn sample_dist_entropy_bits(expr: &Expr) -> Option<f64> {
+    use crate::type_canon::{eval_const_u128, eval_const_u64};
+    match expr {
+        Expr::Ident(s) => match s.as_str() {
+            "Bool" => Some(1.0),
+            "Byte" => Some(8.0),
+            _ => s
+                .strip_prefix("Z_")
+                .and_then(|r| r.parse::<u128>().ok())
+                .filter(|&q| q >= 1)
+                .map(|q| (q as f64).log2()),
+        },
+        Expr::Call { callee, args, .. } if args.len() == 1 => {
+            let Expr::Ident(fn_name) = &callee.node else {
+                return None;
+            };
+            let arg = &args[0].value.node;
+            match fn_name.as_str() {
+                "Bits" | "Word" => eval_const_u64(arg).map(|w| w as f64),
+                "Z" | "Field" => eval_const_u128(arg)
+                    .filter(|&q| q >= 1)
+                    .map(|q| (q as f64).log2()),
+                "uniform" => match arg {
+                    Expr::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
+                        let lo = eval_const_u128(&start.node)?;
+                        let hi = eval_const_u128(&end.node)?;
+                        let span = if *inclusive {
+                            hi.checked_sub(lo)?.checked_add(1)?
+                        } else {
+                            hi.checked_sub(lo)?
+                        };
+                        (span >= 1).then(|| (span as f64).log2())
+                    }
+                    Expr::Set(xs) | Expr::List(xs) if !xs.is_empty() => {
+                        Some((xs.len() as f64).log2())
+                    }
+                    Expr::Index { base, index } => {
+                        let elem_bits = sample_dist_entropy_bits(&base.node)?;
+                        let len = eval_const_u64(&index.node)?;
+                        Some(elem_bits * (len as f64))
+                    }
+                    other => sample_dist_entropy_bits(other),
+                },
+                _ => None,
+            }
+        }
+        Expr::Index { base, index } => {
+            let elem_bits = sample_dist_entropy_bits(&base.node)?;
+            let len = eval_const_u64(&index.node)?;
+            Some(elem_bits * (len as f64))
+        }
+        Expr::Set(xs) | Expr::List(xs) if !xs.is_empty() => Some((xs.len() as f64).log2()),
+        _ => None,
+    }
+}
+
+fn collect_samples_in_stmts(stmts: &[Spanned<Stmt>], out: &mut Vec<(String, f64, Span)>) {
+    for st in stmts {
+        match &st.node {
+            Stmt::Sample { pattern, dist } => {
+                if let (Pattern::Ident(var), Some(bits)) =
+                    (pattern, sample_dist_entropy_bits(&dist.node))
+                {
+                    out.push((var.clone(), bits, st.span));
+                }
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                collect_samples_in_stmts(then_branch, out);
+                if let Some(eb) = else_branch {
+                    collect_samples_in_stmts(eb, out);
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                collect_samples_in_stmts(body, out);
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    collect_samples_in_stmts(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_short_nonce_warnings(
+    scheme_name: &str,
+    enc: &MethodRecord<'_>,
+    roles: Option<&InferredRoles>,
+    warnings: &mut Vec<SchemeDiag>,
+) {
+    let Some(body) = enc.body else {
+        return;
+    };
+    let read_idents = collect_read_idents_in_stmts(body);
+
+    // (a) Check declared nonce/iv parameters with narrow fixed-width types.
+    if let Some(r) = roles {
+        for pname in [&r.nonce, &r.iv].into_iter().flatten() {
+            if !read_idents.contains(pname) {
+                continue;
+            }
+            if let Some(p) = find_param(&enc.info, pname)
+                && let Some(bits) = canon_entropy_bits(&p.canon_ty)
+                && bits < MIN_NONCE_ENTROPY_BITS
+            {
+                warnings.push(SchemeDiag {
+                    code: "W_SCHEME_SHORT_NONCE".to_string(),
+                    is_error: false,
+                    message: format!(
+                        "SymEnc scheme '{scheme_name}': nonce/IV parameter `{}` in `{}` has only {bits:.0} bits of width (`{}`), below the minimum {MIN_NONCE_ENTROPY_BITS:.0}-bit nonce/IV threshold",
+                        p.name, enc.info.name, p.canon_ty
+                    ),
+                    repair: "Use a nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR (at minimum >= 64 bits).".to_string(),
+                    span: enc.info.span,
+                });
+            }
+        }
+    }
+
+    // (b) Check sampled randomness inside `encrypt` when all referenced samples are < 64 bits.
+    let mut samples = Vec::new();
+    collect_samples_in_stmts(body, &mut samples);
+    let used_samples: Vec<&(String, f64, Span)> = samples
+        .iter()
+        .filter(|(name, _, _)| read_idents.contains(name))
+        .collect();
+    if !used_samples.is_empty() {
+        let max_bits = used_samples
+            .iter()
+            .map(|(_, b, _)| *b)
+            .fold(0.0f64, f64::max);
+        let has_wide_nonce_param = roles.is_some_and(|r| {
+            [&r.nonce, &r.iv].into_iter().flatten().any(|pn| {
+                read_idents.contains(pn)
+                    && find_param(&enc.info, pn)
+                        .and_then(|p| canon_entropy_bits(&p.canon_ty))
+                        .is_some_and(|b| b >= MIN_NONCE_ENTROPY_BITS)
+            })
+        });
+        if !has_wide_nonce_param && max_bits < MIN_NONCE_ENTROPY_BITS {
+            let (var, bits, sp) = used_samples
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("non-empty used_samples");
+            warnings.push(SchemeDiag {
+                code: "W_SCHEME_SHORT_NONCE".to_string(),
+                is_error: false,
+                message: format!(
+                    "SymEnc scheme '{scheme_name}': sampled randomness `{var}` in `{}` provides only {bits:.1} bits of entropy, below the minimum {MIN_NONCE_ENTROPY_BITS:.0}-bit nonce/IV threshold",
+                    enc.info.name
+                ),
+                repair: "Sample a fresh nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR (at minimum >= 64 bits).".to_string(),
+                span: *sp,
+            });
         }
     }
 }

@@ -166,7 +166,11 @@ fn best_caesar_shift(alpha: &[u8]) -> (u8, f64) {
     let mut best_k = 0u8;
     let mut best_chi = f64::INFINITY;
     for k in 0u8..26 {
-        let decrypted: Vec<u8> = alpha.iter().map(|&c| (c + 26 - k) % 26).collect();
+        let decrypted: Vec<u8> = alpha
+            .iter()
+            .filter(|&&c| c < 26)
+            .map(|&c| (((c as u16) + 26 - (k as u16)) % 26) as u8)
+            .collect();
         let chi = chi_squared_english(&decrypted);
         if chi < best_chi {
             best_chi = chi;
@@ -202,12 +206,18 @@ pub fn break_caesar_oracle(
             break;
         }
     }
-    if recovered.is_none() {
+    if recovered.is_none() && ct1.iter().all(|&b| b < 26) && ct2.iter().all(|&b| b < 26) {
         let p1_idx = extract_alpha_indices(probe1);
         let p2_idx = extract_alpha_indices(probe2);
         for k in 0u8..26 {
-            let d1: Vec<u8> = ct1.iter().map(|&b| (b + 26 - k) % 26).collect();
-            let d2: Vec<u8> = ct2.iter().map(|&b| (b + 26 - k) % 26).collect();
+            let d1: Vec<u8> = ct1
+                .iter()
+                .map(|&b| (((b as u16) + 26 - (k as u16)) % 26) as u8)
+                .collect();
+            let d2: Vec<u8> = ct2
+                .iter()
+                .map(|&b| (((b as u16) + 26 - (k as u16)) % 26) as u8)
+                .collect();
             if d1 == p1_idx && d2 == p2_idx {
                 recovered = Some((k, true));
                 break;
@@ -220,15 +230,27 @@ pub fn break_caesar_oracle(
     // Independent re-execution verification using chi-squared on ct1 and round-trip encryption.
     let ct1_alpha = extract_alpha_indices(&ct1);
     let (chi_k, chi_score) = best_caesar_shift(&ct1_alpha);
-    let reexec_ok = if raw_mode {
-        let rt1: Vec<u8> = probe1.iter().map(|&b| (b - b'A' + shift) % 26).collect();
-        rt1 == ct1
+    let (verify_hits, verify_total) = if raw_mode {
+        let rt1: Vec<u8> = probe1
+            .iter()
+            .map(|&b| (((b - b'A') as u16 + (shift as u16)) % 26) as u8)
+            .collect();
+        let rt2: Vec<u8> = probe2
+            .iter()
+            .map(|&b| (((b - b'A') as u16 + (shift as u16)) % 26) as u8)
+            .collect();
+        ((rt1 == ct1) as usize + (rt2 == ct2) as usize, 2usize)
     } else {
-        caesar_encrypt(probe1, shift) == ct1 && caesar_decrypt(&ct2, shift) == probe2
+        (
+            (caesar_encrypt(probe1, shift) == ct1) as usize
+                + (caesar_decrypt(&ct2, shift) == probe2) as usize,
+            2usize,
+        )
     };
-    if !reexec_ok {
+    if verify_hits != verify_total {
         return None;
     }
+    let measured_adv = verify_hits as f64 / verify_total as f64;
 
     let summary = format!(
         "Caesar shift cipher `{target_name}` broken by exhaustive key search: recovered key k={shift} (chi2 corroboration k={chi_k}, score={chi_score:.1})."
@@ -261,7 +283,7 @@ pub fn break_caesar_oracle(
             format!("Re-execute dec(enc(probe2), {shift}) == probe2 -> VERIFIED"),
         ],
         recovered_secret: Some(format!("shift={shift}")),
-        observed_advantage: Some(1.0),
+        observed_advantage: Some(measured_adv),
         claimed_bound: None,
         goal: Some(AttackGoal::KeyRecovery),
         access_model: Some(AccessModel::KnownPlaintext),
@@ -325,10 +347,10 @@ pub fn break_substitution_oracle(
     {
         return None;
     }
-    // Reject affine maps (handled by BRK-19/BRK-23).
-    for a in 0u8..26 {
-        for b in 0u8..26 {
-            if (0..26).all(|i| (a * (i as u8) + b) % 26 == table[i]) {
+    // Reject affine maps (handled by BRK-19/BRK-23); widen to u16 to prevent overflow for a >= 11 (`R4-CA-09`).
+    for a in 0u16..26 {
+        for b in 0u16..26 {
+            if (0..26).all(|i| ((a * (i as u16) + b) % 26) as u8 == table[i]) {
                 return None;
             }
         }
@@ -349,9 +371,15 @@ pub fn break_substitution_oracle(
     for (i, &c) in table.iter().enumerate() {
         inv[c as usize] = i as u8;
     }
-    if ct_idx.iter().map(|&c| inv[c as usize]).collect::<Vec<_>>() != fresh_idx {
+    let verify_hits: usize = ct_idx
+        .iter()
+        .zip(fresh_idx.iter())
+        .filter(|&(&c, &f)| inv[c as usize] == f)
+        .count();
+    if verify_hits != fresh_idx.len() || fresh_idx.is_empty() {
         return None;
     }
+    let measured_adv = verify_hits as f64 / fresh_idx.len() as f64;
 
     let table_str: String = table.iter().map(|&x| (b'A' + x) as char).collect();
     let keyspace_log2: f64 = (1..=26).map(|i| (i as f64).log2()).sum();
@@ -386,7 +414,7 @@ pub fn break_substitution_oracle(
                 .to_string(),
         ],
         recovered_secret: Some(format!("substitution_table={table_str}")),
-        observed_advantage: Some(1.0),
+        observed_advantage: Some(measured_adv),
         claimed_bound: None,
         goal: Some(AttackGoal::KeyRecovery),
         access_model: Some(AccessModel::ChosenPlaintext),
@@ -448,8 +476,9 @@ pub fn distinguish_feistel_cpa(
     if hits1 == TRIALS {
         let (vhits1, vrel1) = test_1r(0xFE15_7E11_C0FF_EE01, VERIFY_TRIALS);
         if vhits1 == VERIFY_TRIALS && vrel1 == rel1 {
+            let measured_adv = vhits1 as f64 / VERIFY_TRIALS as f64;
             let summary = format!(
-                "1-round Feistel `{target_name}` (rounds={declared_rounds}) broken by CPA distinguisher: `{rel1}` holds with advantage 1.0 ({TRIALS}/{TRIALS} probes)."
+                "1-round Feistel `{target_name}` (rounds={declared_rounds}) broken by CPA distinguisher: `{rel1}` holds with measured advantage {measured_adv:.4} ({vhits1}/{VERIFY_TRIALS} fresh verification probes)."
             );
             let repairs = vec![
                 "Increase Feistel round count to >= 3 (Luby-Rackoff minimum for CPA-PRP) or >= 4 for CCA-SPRP.".to_string(),
@@ -476,7 +505,7 @@ pub fn distinguish_feistel_cpa(
                     format!("Re-execute independent batch ({VERIFY_TRIALS} fresh trials): {vhits1}/{VERIFY_TRIALS} -> VERIFIED"),
                 ],
                 recovered_secret: None,
-                observed_advantage: Some(1.0),
+                observed_advantage: Some(measured_adv),
                 claimed_bound: None,
                 goal: Some(AttackGoal::Distinguisher),
                 access_model: Some(AccessModel::ChosenPlaintext),
@@ -520,8 +549,9 @@ pub fn distinguish_feistel_cpa(
     if hits2 == TRIALS {
         let (vhits2, vrel2) = test_2r(0xFE15_7E12_C0FF_EE02, VERIFY_TRIALS);
         if vhits2 == VERIFY_TRIALS && vrel2 == rel2 {
+            let measured_adv = vhits2 as f64 / VERIFY_TRIALS as f64;
             let summary = format!(
-                "2-round Feistel `{target_name}` (rounds={declared_rounds}) broken by 2-query CPA distinguisher: `{rel2}` holds with advantage 1.0 ({TRIALS}/{TRIALS} pairs)."
+                "2-round Feistel `{target_name}` (rounds={declared_rounds}) broken by 2-query CPA distinguisher: `{rel2}` holds with measured advantage {measured_adv:.4} ({vhits2}/{VERIFY_TRIALS} fresh verification pairs)."
             );
             let repairs = vec![
                 "Increase Feistel round count to >= 3 for CPA-PRP (Luby-Rackoff) or >= 4 for CCA-SPRP.".to_string(),
@@ -544,11 +574,11 @@ pub fn distinguish_feistel_cpa(
                 reexecuted_verified: true,
                 trace_steps: vec![
                     format!("Query {TRIALS} chosen-plaintext pairs (L0, R) and (L1, R) with L0 != L1"),
-                    format!("Observe invariant `{rel2}` in {hits2}/{TRIALS} pairs (Adv = 1.0)"),
+                    format!("Observe invariant `{rel2}` in {hits2}/{TRIALS} pairs (Adv = {measured_adv:.4})"),
                     format!("Re-execute independent batch ({VERIFY_TRIALS} fresh pairs): {vhits2}/{VERIFY_TRIALS} -> VERIFIED"),
                 ],
                 recovered_secret: None,
-                observed_advantage: Some(1.0),
+                observed_advantage: Some(measured_adv),
                 claimed_bound: None,
                 goal: Some(AttackGoal::Distinguisher),
                 access_model: Some(AccessModel::ChosenPlaintext),
@@ -620,16 +650,17 @@ pub fn distinguish_feistel_cca(
 
     let (ns, sw) = run_batch(0xFE15_7E13_0000_0003, TRIALS);
     let (vns, vsw) = run_batch(0xFE15_7E13_C0FF_EE03, VERIFY_TRIALS);
-    let variant = if ns == TRIALS && vns == VERIFY_TRIALS {
-        "D(S1, T1 xor delta).R == R0 xor S1 xor S2"
+    let (vhits, variant) = if ns == TRIALS && vns == VERIFY_TRIALS {
+        (vns, "D(S1, T1 xor delta).R == R0 xor S1 xor S2")
     } else if sw == TRIALS && vsw == VERIFY_TRIALS {
-        "D(S1 xor delta, T1).R == R0 xor T1 xor T2"
+        (vsw, "D(S1 xor delta, T1).R == R0 xor T1 xor T2")
     } else {
         return None;
     };
+    let measured_adv = vhits as f64 / VERIFY_TRIALS as f64;
 
     let summary = format!(
-        "3-round Feistel `{target_name}` broken by 3-query Luby-Rackoff CCA (SPRP) distinguisher: `{variant}` holds with advantage 1.0."
+        "3-round Feistel `{target_name}` broken by 3-query Luby-Rackoff CCA (SPRP) distinguisher: `{variant}` holds with measured advantage {measured_adv:.4}."
     );
     let repairs = vec![
         "Increase Feistel round count to >= 4 for CCA-SPRP security (Luby-Rackoff 1988).".to_string(),
@@ -653,11 +684,11 @@ pub fn distinguish_feistel_cca(
         reexecuted_verified: true,
         trace_steps: vec![
             "Verify concrete invertibility D(E(x)) == x on 2 independent blocks".to_string(),
-            format!("Run 3-query CCA distinguisher ({TRIALS} trials): `{variant}` holds in {TRIALS}/{TRIALS} trials (Adv = 1.0 vs 2^-64 for SPRP)"),
-            format!("Re-execute independent batch ({VERIFY_TRIALS} fresh trials): {VERIFY_TRIALS}/{VERIFY_TRIALS} -> VERIFIED"),
+            format!("Run 3-query CCA distinguisher ({TRIALS} trials): `{variant}` holds in {TRIALS}/{TRIALS} trials (Adv = {measured_adv:.4} vs 2^-64 for SPRP)"),
+            format!("Re-execute independent batch ({VERIFY_TRIALS} fresh trials): {vhits}/{VERIFY_TRIALS} -> VERIFIED"),
         ],
         recovered_secret: None,
-        observed_advantage: Some(1.0),
+        observed_advantage: Some(measured_adv),
         claimed_bound: None,
         goal: Some(AttackGoal::Distinguisher),
         access_model: Some(AccessModel::ChosenCiphertext),
@@ -702,14 +733,15 @@ pub fn distinguish_ecb_mode(
     // Independent re-execution verification with distinct repeated block 0x5A.
     let pt_eq2 = make_pair(0x5A, 0x5A);
     let ct_eq2 = enc(&pt_eq2);
-    if ct_eq2.len() < 2 * block_size
-        || ct_eq2[..block_size] != ct_eq2[block_size..2 * block_size]
-    {
+    let verify_ok = ct_eq2.len() >= 2 * block_size
+        && ct_eq2[..block_size] == ct_eq2[block_size..2 * block_size];
+    if !verify_ok {
         return None;
     }
+    let measured_adv = if verify_ok { 1.0 } else { 0.0 };
 
     let summary = format!(
-        "ECB mode detected on `{target_name}` (block_size={block_size}): identical blocks M || M produce identical ciphertext blocks C0 == C1 (Adv = 1.0)."
+        "ECB mode detected on `{target_name}` (block_size={block_size}): identical blocks M || M produce identical ciphertext blocks C0 == C1 (measured Adv = {measured_adv:.4})."
     );
     let repairs = vec![
         "Replace ECB mode with an authenticated randomized/nonce-based mode (AES-256-GCM, AES-GCM-SIV, or ChaCha20-Poly1305).".to_string(),
@@ -737,7 +769,7 @@ pub fn distinguish_ecb_mode(
             format!("Re-execute fresh query N || N (0x5A*{block_size} || 0x5A*{block_size}) -> C0 == C1 -> VERIFIED"),
         ],
         recovered_secret: None,
-        observed_advantage: Some(1.0),
+        observed_advantage: Some(measured_adv),
         claimed_bound: None,
         goal: Some(AttackGoal::Distinguisher),
         access_model: Some(AccessModel::ChosenPlaintext),

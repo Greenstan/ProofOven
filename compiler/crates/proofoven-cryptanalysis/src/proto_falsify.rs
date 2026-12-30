@@ -2425,7 +2425,7 @@ fn collect_top_level_samples(body: &[Spanned<ProtoStmt>], out: &mut BTreeMap<Str
 // key or distinguisher on fresh inputs (`reexecuted_verified: true`).
 
 const CA_EVAL_MAX_STEPS: usize = 200_000;
-const CA_DISCOVERY_MAX_STEPS: usize = 1_000;
+const CA_DISCOVERY_MAX_STEPS: usize = 25_000;
 const CA_FEISTEL_INT_FN: &str = "__ca_splitmix64_f";
 const CA_FEISTEL_RO_NAME: &str = "__ca_feistel_prf";
 
@@ -2662,8 +2662,6 @@ fn classify_call_error(msg: &str) -> CallFailure {
         || low.contains("not a tuple")
         || low.contains("not a list")
         || low.contains("unsupported")
-        || low.contains("abort:")
-        || low.contains("verification failed")
     {
         return CallFailure::ShapeMismatch;
     }
@@ -2686,13 +2684,8 @@ fn call_fn_with_budget(
         session.frame_bases.clear();
         session.frame_bases.push(0);
     }
-    res.map_err(|msg| {
-        if max_steps <= CA_DISCOVERY_MAX_STEPS && msg.to_ascii_lowercase().contains("step limit") {
-            CallFailure::ShapeMismatch
-        } else {
-            classify_call_error(&msg)
-        }
-    })
+    // Never mask step-limit exhaustion as `ShapeMismatch` (`AUD-CA-25`).
+    res.map_err(|msg| classify_call_error(&msg))
 }
 
 fn call_fn_bounded(
@@ -2729,20 +2722,9 @@ fn analyze_cipher_functions_via_eval(
             {
                 continue;
             }
-            if matches!(
-                cand.method_role(),
-                Some(
-                    "keygen"
-                        | "encapsulate"
-                        | "decapsulate"
-                        | "sign"
-                        | "verify"
-                        | "tag"
-                        | "hash"
-                        | "encode"
-                        | "decode"
-                )
-            ) {
+            // Allowlist only encryption/decryption roles so internal scheme helpers
+            // are never probed and falsely blamed on the enclosing scheme (`AUD-CA-01`).
+            if !matches!(cand.method_role(), Some("encrypt" | "decrypt")) {
                 continue;
             }
         }
@@ -2750,6 +2732,22 @@ fn analyze_cipher_functions_via_eval(
             continue;
         }
         let mut cand_inconclusive: Option<String> = None;
+
+        // 0. Identity / cleartext cipher (`encrypt(k, m) == m`, `DEEP-AUX-05`).
+        if !is_scheme_decrypt && cand.scheme.is_some() {
+            match probe_identity_cipher_eval(&mut session, cand, &mut rng) {
+                Ok(Some(mut w)) => {
+                    tag_scheme_witness(cand, &mut w);
+                    witnesses.push(w);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(CallFailure::ShapeMismatch) => {}
+                Err(CallFailure::Inconclusive(r)) => {
+                    cand_inconclusive.get_or_insert(r);
+                }
+            }
+        }
 
         if !is_scheme_decrypt {
             // 1. Repeating-key polyalphabetic / Vigenere (`BRK-20`).
@@ -2762,15 +2760,9 @@ fn analyze_cipher_functions_via_eval(
                 Ok(ProbeOutcome::DecryptHelper) => continue,
                 Ok(ProbeOutcome::NoMatch) => {}
                 Err(CallFailure::ShapeMismatch) => {}
-                Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
-            }
-            if cand_inconclusive.is_some() {
-                inconclusive.push((
-                    cand.dispatch_name.clone(),
-                    cand.span,
-                    cand_inconclusive.take().unwrap(),
-                ));
-                continue;
+                Err(CallFailure::Inconclusive(r)) => {
+                    cand_inconclusive.get_or_insert(r);
+                }
             }
 
             // 2. Caesar / monoalphabetic shift (`BRK-19`).
@@ -2783,15 +2775,9 @@ fn analyze_cipher_functions_via_eval(
                 Ok(ProbeOutcome::DecryptHelper) => continue,
                 Ok(ProbeOutcome::NoMatch) => {}
                 Err(CallFailure::ShapeMismatch) => {}
-                Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
-            }
-            if cand_inconclusive.is_some() {
-                inconclusive.push((
-                    cand.dispatch_name.clone(),
-                    cand.span,
-                    cand_inconclusive.take().unwrap(),
-                ));
-                continue;
+                Err(CallFailure::Inconclusive(r)) => {
+                    cand_inconclusive.get_or_insert(r);
+                }
             }
         }
 
@@ -2808,16 +2794,14 @@ fn analyze_cipher_functions_via_eval(
             }
             Ok(FeistelCpaOutcome::NotFeistel) => {}
             Err(CallFailure::ShapeMismatch) => {}
-            Err(CallFailure::Inconclusive(r)) => cand_inconclusive = Some(r),
+            Err(CallFailure::Inconclusive(r)) => {
+                cand_inconclusive.get_or_insert(r);
+            }
         }
         if is_scheme_decrypt {
             if let Some(r) = cand_inconclusive.take() {
                 inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
             }
-            continue;
-        }
-        if let Some(r) = cand_inconclusive.take() {
-            inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
             continue;
         }
 
@@ -2838,8 +2822,7 @@ fn analyze_cipher_functions_via_eval(
             Ok(None) => {}
             Err(CallFailure::ShapeMismatch) => {}
             Err(CallFailure::Inconclusive(r)) => {
-                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
-                continue;
+                cand_inconclusive.get_or_insert(r);
             }
         }
 
@@ -2853,8 +2836,7 @@ fn analyze_cipher_functions_via_eval(
             Ok(None) => {}
             Err(CallFailure::ShapeMismatch) => {}
             Err(CallFailure::Inconclusive(r)) => {
-                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
-                continue;
+                cand_inconclusive.get_or_insert(r);
             }
         }
 
@@ -2868,8 +2850,7 @@ fn analyze_cipher_functions_via_eval(
             Ok(None) => {}
             Err(CallFailure::ShapeMismatch) => {}
             Err(CallFailure::Inconclusive(r)) => {
-                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
-                continue;
+                cand_inconclusive.get_or_insert(r);
             }
         }
 
@@ -2879,12 +2860,17 @@ fn analyze_cipher_functions_via_eval(
                 ecb_broken.push((cand.dispatch_name.clone(), mode));
                 tag_scheme_witness(cand, &mut w);
                 witnesses.push(w);
+                continue;
             }
             Ok(None) => {}
             Err(CallFailure::ShapeMismatch) => {}
             Err(CallFailure::Inconclusive(r)) => {
-                inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
+                cand_inconclusive.get_or_insert(r);
             }
+        }
+
+        if let Some(r) = cand_inconclusive.take() {
+            inconclusive.push((cand.dispatch_name.clone(), cand.span, r));
         }
     }
 
@@ -5096,15 +5082,6 @@ fn sample_probe_value(canon: &CanonType, seed: u64, len_hint: Option<usize>) -> 
     }
 }
 
-fn param_name_is_key(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    matches!(
-        low.as_str(),
-        "k" | "key" | "sym_key" | "secret_key" | "mac_key" | "enc_key" | "auth_key" | "sk"
-    ) || low.ends_with("_key")
-        || low.ends_with("key")
-}
-
 fn param_is_msg_like(canon: &CanonType) -> bool {
     matches!(
         canon,
@@ -5141,18 +5118,7 @@ fn resolve_key_msg_indices(cand: &CandidateFn<'_>) -> Option<(Option<usize>, usi
             }
         }
     }
-    if key_idx.is_none() {
-        let any_key_name: Vec<usize> = cand
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| param_name_is_key(&p.name))
-            .map(|(i, _)| i)
-            .collect();
-        if any_key_name.len() == 1 {
-            key_idx = Some(any_key_name[0]);
-        }
-    }
+    // Never gate or select key slots by parameter spelling (`DEEP-AUX-09`).
     if key_idx.is_none() && n == 2 {
         let m0 = param_is_msg_like(&cand.param_canons[0]);
         let m1 = param_is_msg_like(&cand.param_canons[1]);
@@ -5296,9 +5262,7 @@ fn probe_bounded_bruteforce_eval(
     if is_bare_scalar_zmod_helper(cand, msg_idx, Some(key_idx)) {
         return Ok(None);
     }
-    if cand.scheme.is_none() && !param_name_is_key(&cand.params[key_idx].name) {
-        return Ok(None);
-    }
+    // Alpha-invariant: never gate standalone BRK-22 on `param_name_is_key` (`DEEP-AUX-09`).
     let Some(ks) = candidate_keyspace(cand, Some(key_idx)) else {
         return Ok(None);
     };
@@ -5406,6 +5370,38 @@ fn probe_bounded_bruteforce_eval(
     let ct2 = call_fn_with_budget(session, &cand.dispatch_name, args2, CA_EVAL_MAX_STEPS)?;
     if ct1 == pt1 && ct2 == pt2 {
         return Ok(None);
+    }
+
+    // For standalone (non-scheme) 2-arg functions, skip zero-absorbing algebraic operators
+    // (such as `gf_mul`, `*`, or `&`) where key `0` collapses distinct plaintexts to `0`
+    // and plaintext `0` maps to `0` under the oracle key.
+    if cand.scheme.is_none() && pt1 != pt2 {
+        if let Some(zero_val) = key_value_from_index(&ks.canon, 0) {
+            let z_args1 = make_ordered_args(
+                cand.params.len(),
+                msg_idx,
+                Some(key_idx),
+                pt1.clone(),
+                Some(zero_val.clone()),
+            );
+            let z_args2 = make_ordered_args(
+                cand.params.len(),
+                msg_idx,
+                Some(key_idx),
+                pt2.clone(),
+                Some(zero_val.clone()),
+            );
+            if let (Some(za1), Some(za2)) = (z_args1, z_args2) {
+                let zc1 = call_fn_with_budget(session, &cand.dispatch_name, za1, CA_EVAL_MAX_STEPS).ok();
+                let zc2 = call_fn_with_budget(session, &cand.dispatch_name, za2, CA_EVAL_MAX_STEPS).ok();
+                if let (Some(zc1), Some(zc2)) = (zc1, zc2)
+                    && zc1 == zc2
+                    && zc1 == zero_val
+                {
+                    return Ok(None);
+                }
+            }
+        }
     }
 
     let ops_start = session.op_count;
@@ -5838,11 +5834,7 @@ fn probe_linear_scalar(
         return Ok(None);
     }
 
-    if let Some(ki) = key_idx {
-        if cand.scheme.is_none() && !param_name_is_key(&cand.params[ki].name) {
-            return Ok(None);
-        }
-    }
+    // Alpha-invariant: never gate standalone BRK-23 on `param_name_is_key` (`DEEP-AUX-09`).
     if cand.scheme.is_none()
         && key_idx.is_none()
         && matches!(msg_canon, CanonType::Int | CanonType::Nat)
@@ -6126,10 +6118,11 @@ fn probe_linear_vector_1arg(
         }
         let a = (c[1] + 26 - c[0]) % 26;
         let b = c[0] % 26;
-        if a == 1 || ((a * 0 + b) % 26 != c[0]) {
+        if a == 1 || ((a as u16 * 0 + b as u16) % 26 != c[0] as u16) {
             return Ok(None); // additive shift handled by BRK-19
         }
-        if !(0..26).all(|i| (a * (i as u8) + b) % 26 == c[i as usize]) {
+        // Widen to u16 to avoid u8 overflow for affine multipliers a >= 11 (`R4-CA-09`).
+        if !(0..26).all(|i| (((a as u16) * (i as u16) + (b as u16)) % 26) as u8 == c[i as usize]) {
             return Ok(None);
         }
         let trials = 4usize;
@@ -6159,7 +6152,7 @@ fn probe_linear_vector_1arg(
                 && fresh
                     .iter()
                     .zip(ct_fresh.iter())
-                    .all(|(&p, &cc)| (a * p + b) % 26 == cc)
+                    .all(|(&p, &cc)| (((a as u16) * (p as u16) + (b as u16)) % 26) as u8 == cc)
                 && ct_fresh != fresh
             {
                 successes += 1;
@@ -6326,6 +6319,374 @@ fn probe_linear_vector_1arg(
     Ok(None)
 }
 
+fn probe_identity_cipher_eval(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    rng: &mut ProbeRng,
+) -> Result<Option<AttackWitness>, CallFailure> {
+    let Some(sc) = &cand.scheme else {
+        return Ok(None);
+    };
+    if !matches!(sc.kind, Some(SchemeKind::SymEnc | SchemeKind::BlockCipher))
+        || cand.method_role() != Some("encrypt")
+    {
+        return Ok(None);
+    }
+    let Some((key_idx_opt, msg_idx)) = resolve_key_msg_indices(cand) else {
+        return Ok(None);
+    };
+    let msg_canon = &cand.param_canons[msg_idx];
+    let trials = if matches!(msg_canon, CanonType::Bool | CanonType::Bits(Some(1..=3))) {
+        8usize
+    } else {
+        4usize
+    };
+    let mut keys: Vec<Option<Value>> = Vec::with_capacity(2);
+    if let Some(ki) = key_idx_opt {
+        let kcanon = &cand.param_canons[ki];
+        let mut k1 = None;
+        if let Some(kd) = &sc.keygen_dispatch
+            && session.has_callable(kd)
+        {
+            k1 = match call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS) {
+                Ok(v) => Some(v),
+                Err(CallFailure::ShapeMismatch) => None,
+                Err(e) => return Err(e),
+            };
+        }
+        if k1.is_none() {
+            k1 = sample_probe_value(kcanon, rng.next(), None);
+        }
+        let Some(k1) = k1 else {
+            return Ok(None);
+        };
+        let k2 = sample_probe_value(kcanon, rng.next() ^ 0xA5A5_5A5A_1234_5678, None)
+            .unwrap_or_else(|| k1.clone());
+        keys.push(Some(k1));
+        keys.push(Some(k2));
+    } else {
+        keys.push(None);
+    }
+
+    let mut distinct_seen = BTreeSet::new();
+    let mut hits = 0usize;
+    let mut queries = 0u64;
+    let mut data_bytes = 0u64;
+    for t in 0..trials {
+        let key_val = keys[t % keys.len()].clone();
+        let Some(msg_val) = sample_probe_value(msg_canon, rng.next(), None) else {
+            return Ok(None);
+        };
+        distinct_seen.insert(format_key_value(&msg_val));
+        let mut args = Vec::with_capacity(cand.params.len());
+        for idx in 0..cand.params.len() {
+            if idx == msg_idx {
+                args.push(msg_val.clone());
+            } else if Some(idx) == key_idx_opt {
+                let Some(kv) = key_val.clone() else {
+                    return Ok(None);
+                };
+                args.push(kv);
+            } else {
+                let Some(extra) = sample_probe_value(&cand.param_canons[idx], rng.next(), None)
+                else {
+                    return Ok(None);
+                };
+                args.push(extra);
+            }
+        }
+        queries += 1;
+        data_bytes += value_message_bytes(&msg_val);
+        let ct = call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)?;
+        if ct != msg_val {
+            return Ok(None);
+        }
+        hits += 1;
+    }
+    if hits != trials || distinct_seen.len() < 2 {
+        return Ok(None);
+    }
+    let adv = hits as f64 / trials as f64;
+    let summary = format!(
+        "Identity/cleartext cipher `{}`{}: `encrypt` returned the plaintext verbatim (`ct == pt`) on {hits}/{trials} fresh random trials (measured advantage {adv:.2}).",
+        cand.name,
+        cand.scheme_note()
+    );
+    let repairs = vec![
+        "Replace identity/passthrough encryption with an IND-CPA / AEAD scheme (e.g. AES-256-GCM or ChaCha20-Poly1305) with a random key and unique nonce.".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "E_CA_ATTACK_VERIFIED",
+        OvenVerdict::Burnt,
+        cand.span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        "BRK-23",
+        &repairs,
+    );
+    Ok(Some(AttackWitness {
+        attack_id: "BRK-23".to_string(),
+        attack_class: "MessageRecovery".to_string(),
+        target_name: cand.name.to_string(),
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            format!("Query `{}` on {queries} fresh random plaintexts across distinct keys/nonces", cand.name),
+            format!("Every output equaled its input plaintext verbatim (`ct == pt`, {hits}/{trials}) -> VERIFIED"),
+        ],
+        recovered_secret: None,
+        observed_advantage: Some(adv),
+        claimed_bound: None,
+        goal: Some(AttackGoal::MessageRecovery),
+        access_model: Some(AccessModel::CiphertextOnly),
+        queries: Some(1),
+        data_bytes: Some(data_bytes.max(1)),
+        repair_recipe: repairs,
+        diagnostic: diag,
+    }))
+}
+
+fn value_to_big_bits(v: &Value, canon: &CanonType) -> Option<(num_bigint::BigUint, usize)> {
+    use num_bigint::BigUint;
+    let width_bits = match canon {
+        CanonType::Bits(Some(w)) | CanonType::Word(Some(w)) if *w > 64 && *w <= 512 => *w as usize,
+        CanonType::Array(elem, Some(len))
+            if matches!(elem.as_ref(), CanonType::Byte | CanonType::Bits(Some(8)))
+                && *len >= 2
+                && *len <= 64 =>
+        {
+            (*len as usize) * 8
+        }
+        CanonType::Bytes => match v {
+            Value::Bytes(bs) if bs.len() >= 2 && bs.len() <= 64 => bs.len() * 8,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let n = match v {
+        Value::Bytes(bs) => BigUint::from_bytes_be(bs),
+        Value::BigInt(bi) => bi.to_biguint()?,
+        Value::Int(i) if *i >= 0 => BigUint::from(*i as u128),
+        Value::List(xs) => {
+            let mut bs = Vec::with_capacity(xs.len());
+            for x in xs {
+                match x {
+                    Value::Byte(b) => bs.push(*b),
+                    Value::Int(i) if (0..=255).contains(i) => bs.push(*i as u8),
+                    _ => return None,
+                }
+            }
+            BigUint::from_bytes_be(&bs)
+        }
+        _ => return None,
+    };
+    Some((n, width_bits))
+}
+
+fn probe_big_xor_add_eval(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    msg_idx: usize,
+    key_idx: usize,
+    rng: &mut ProbeRng,
+) -> Result<Option<AttackWitness>, CallFailure> {
+    use num_bigint::BigUint;
+    use num_traits::Zero;
+
+    let msg_canon = &cand.param_canons[msg_idx];
+    let key_canon = &cand.param_canons[key_idx];
+    let supported = |c: &CanonType| {
+        matches!(c, CanonType::Bits(Some(w)) | CanonType::Word(Some(w)) if *w > 64 && *w <= 512)
+            || matches!(c, CanonType::Bytes)
+            || matches!(
+                c,
+                CanonType::Array(elem, Some(len))
+                    if matches!(elem.as_ref(), CanonType::Byte | CanonType::Bits(Some(8)))
+                        && *len >= 2
+                        && *len <= 64
+            )
+    };
+    if !supported(msg_canon) || !supported(key_canon) {
+        return Ok(None);
+    }
+
+    let mut oracle_key_val: Option<Value> = None;
+    if let Some(sc) = &cand.scheme
+        && let Some(kd) = &sc.keygen_dispatch
+        && session.has_callable(kd)
+    {
+        oracle_key_val = match call_fn_with_budget(session, kd, vec![], CA_EVAL_MAX_STEPS) {
+            Ok(v) => Some(v),
+            Err(CallFailure::ShapeMismatch) => None,
+            Err(e) => return Err(e),
+        };
+    }
+    if oracle_key_val.is_none() {
+        oracle_key_val = sample_probe_value(key_canon, rng.next(), None);
+    }
+    let Some(oracle_key_val) = oracle_key_val else {
+        return Ok(None);
+    };
+
+    let mut pairs = Vec::with_capacity(4);
+    let mut width_bits: Option<usize> = None;
+    let mut queries = 0u64;
+    let mut data_bytes = 0u64;
+    for _ in 0..4 {
+        let Some(pt_val) = sample_probe_value(msg_canon, rng.next(), None) else {
+            return Ok(None);
+        };
+        let Some((pt_num, wb)) = value_to_big_bits(&pt_val, msg_canon) else {
+            return Ok(None);
+        };
+        if let Some(prev) = width_bits {
+            if prev != wb {
+                return Ok(None);
+            }
+        } else {
+            width_bits = Some(wb);
+        }
+        let Some(args) = make_ordered_args(
+            cand.params.len(),
+            msg_idx,
+            Some(key_idx),
+            pt_val.clone(),
+            Some(oracle_key_val.clone()),
+        ) else {
+            return Ok(None);
+        };
+        queries += 1;
+        data_bytes += value_message_bytes(&pt_val);
+        let ct_val = call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)?;
+        let Some((ct_num, _)) = value_to_big_bits(&ct_val, msg_canon) else {
+            return Ok(None);
+        };
+        pairs.push((pt_num, ct_num));
+    }
+    let Some(w) = width_bits else {
+        return Ok(None);
+    };
+    let modulus = BigUint::from(1u8) << w;
+
+    // Model 1: wide fixed-key XOR `c = p xor k` (`DEEP-AUX-05`, e.g. `Bits(128)`).
+    let k_xor = &pairs[0].0 ^ &pairs[0].1;
+    if !k_xor.is_zero() && pairs.iter().all(|(p, c)| (p ^ &k_xor) == *c) {
+        let trials = 4usize;
+        let mut hits = 0usize;
+        for _ in 0..trials {
+            let Some(pt_val) = sample_probe_value(msg_canon, rng.next(), None) else {
+                break;
+            };
+            let Some((pt_num, wb)) = value_to_big_bits(&pt_val, msg_canon) else {
+                break;
+            };
+            if wb != w {
+                break;
+            }
+            let Some(args) = make_ordered_args(
+                cand.params.len(),
+                msg_idx,
+                Some(key_idx),
+                pt_val.clone(),
+                Some(oracle_key_val.clone()),
+            ) else {
+                break;
+            };
+            queries += 1;
+            data_bytes += value_message_bytes(&pt_val);
+            let ct_val = call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)?;
+            let Some((ct_num, _)) = value_to_big_bits(&ct_val, msg_canon) else {
+                break;
+            };
+            if ct_num != pt_num && (&pt_num ^ &k_xor) == ct_num {
+                hits += 1;
+            }
+        }
+        if hits == trials {
+            let adv = hits as f64 / trials as f64;
+            let key_label = format!("0x{}", k_xor.to_str_radix(16));
+            return Ok(Some(build_linear_witness(
+                cand,
+                "BRK-23",
+                format!(
+                    "Linear XOR-key cipher `{}`{} broken by known-plaintext key recovery: solved k = ct xor pt = {key_label} ({w}-bit) from randomized pairs; re-verified on fresh random inputs ({hits}/{trials}, measured advantage {adv:.2}).",
+                    cand.name,
+                    cand.scheme_note()
+                ),
+                format!("key={key_label}"),
+                vec![
+                    format!("Solve {w}-bit XOR key k = ct xor pt = {key_label} from random known-plaintext pair"),
+                    format!("Re-executed {trials} fresh random plaintexts: XOR model held {hits}/{trials} -> VERIFIED"),
+                ],
+                "Replace fixed-key XOR with an AEAD cipher with unique nonces (e.g. AES-256-GCM or ChaCha20-Poly1305).",
+                Some(adv),
+                Some(queries),
+                Some(data_bytes),
+            )));
+        }
+    }
+
+    // Model 2: wide fixed-key modular addition `c = (p + k) mod 2^w`.
+    let k_add = (&pairs[0].1 + &modulus - (&pairs[0].0 % &modulus)) % &modulus;
+    if !k_add.is_zero() && pairs.iter().all(|(p, c)| (p + &k_add) % &modulus == *c) {
+        let trials = 4usize;
+        let mut hits = 0usize;
+        for _ in 0..trials {
+            let Some(pt_val) = sample_probe_value(msg_canon, rng.next(), None) else {
+                break;
+            };
+            let Some((pt_num, wb)) = value_to_big_bits(&pt_val, msg_canon) else {
+                break;
+            };
+            if wb != w {
+                break;
+            }
+            let Some(args) = make_ordered_args(
+                cand.params.len(),
+                msg_idx,
+                Some(key_idx),
+                pt_val.clone(),
+                Some(oracle_key_val.clone()),
+            ) else {
+                break;
+            };
+            queries += 1;
+            data_bytes += value_message_bytes(&pt_val);
+            let ct_val = call_fn_with_budget(session, &cand.dispatch_name, args, CA_EVAL_MAX_STEPS)?;
+            let Some((ct_num, _)) = value_to_big_bits(&ct_val, msg_canon) else {
+                break;
+            };
+            if ct_num != pt_num && (&pt_num + &k_add) % &modulus == ct_num {
+                hits += 1;
+            }
+        }
+        if hits == trials {
+            let adv = hits as f64 / trials as f64;
+            let key_label = format!("0x{}", k_add.to_str_radix(16));
+            return Ok(Some(build_linear_witness(
+                cand,
+                "BRK-23",
+                format!(
+                    "Linear additive-shift cipher `{}`{} broken by known-plaintext key recovery: solved k = ct - pt = {key_label} (mod 2^{w}); re-verified on fresh random inputs ({hits}/{trials}, measured advantage {adv:.2}).",
+                    cand.name,
+                    cand.scheme_note()
+                ),
+                format!("key={key_label}"),
+                vec![
+                    format!("Solve {w}-bit additive key k = (ct - pt) mod 2^{w} = {key_label} from random known-plaintext pair"),
+                    format!("Re-executed {trials} fresh random plaintexts: additive model held {hits}/{trials} -> VERIFIED"),
+                ],
+                "Replace linear additive key mixing with an AEAD cipher with unique nonces.",
+                Some(adv),
+                Some(queries),
+                Some(data_bytes),
+            )));
+        }
+    }
+
+    Ok(None)
+}
+
 fn probe_structural_linear_eval(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
@@ -6343,20 +6704,29 @@ fn probe_structural_linear_eval(
         }
     }
     let msg_canon = &cand.param_canons[msg_idx];
-    if scalar_spec(msg_canon).is_some() {
-        if let Some(ki) = key_idx_opt {
-            if cand.params.len() == 2
-                && scalar_spec(&cand.param_canons[ki]).is_some()
-                && !is_bare_scalar_zmod_helper(cand, msg_idx, Some(ki))
-            {
-                if let Some(w) = probe_linear_scalar(session, cand, msg_idx, Some(ki), rng)? {
+    if let Some(ki) = key_idx_opt {
+        if cand.params.len() == 2 && !is_bare_scalar_zmod_helper(cand, msg_idx, Some(ki)) {
+            let slots: Vec<(usize, usize)> = if cand.scheme.is_none() {
+                vec![(msg_idx, ki), (ki, msg_idx)]
+            } else {
+                vec![(msg_idx, ki)]
+            };
+            for (mi, kk) in slots {
+                if scalar_spec(&cand.param_canons[mi]).is_some()
+                    && scalar_spec(&cand.param_canons[kk]).is_some()
+                {
+                    if let Some(w) = probe_linear_scalar(session, cand, mi, Some(kk), rng)? {
+                        return Ok(Some(w));
+                    }
+                }
+                if let Some(w) = probe_big_xor_add_eval(session, cand, mi, kk, rng)? {
                     return Ok(Some(w));
                 }
             }
-        } else if cand.params.len() == 1 {
-            if let Some(w) = probe_linear_scalar(session, cand, msg_idx, None, rng)? {
-                return Ok(Some(w));
-            }
+        }
+    } else if cand.params.len() == 1 && scalar_spec(msg_canon).is_some() {
+        if let Some(w) = probe_linear_scalar(session, cand, msg_idx, None, rng)? {
+            return Ok(Some(w));
         }
     }
     Ok(None)
@@ -6421,9 +6791,10 @@ fn subst_key_value(key_canon: &CanonType, mode: SubstMode, perm: &[u8]) -> Optio
 }
 
 fn is_affine_substitution_table(t: &[u8; 26]) -> bool {
-    for a in 0u8..26 {
-        for b in 0u8..26 {
-            if (0..26).all(|i| (a * (i as u8) + b) % 26 == t[i]) {
+    // Widen to u16 to prevent u8 overflow for affine multipliers a >= 11 (`R4-CA-09`).
+    for a in 0u16..26 {
+        for b in 0u16..26 {
+            if (0..26).all(|i| ((a * (i as u16) + b) % 26) as u8 == t[i]) {
                 return true;
             }
         }
@@ -6835,13 +7206,21 @@ fn fresh_message_pair_for_canons(
     None
 }
 
-fn extract_output_pair(out: &Value) -> Option<(Value, Value)> {
-    match out {
-        Value::Tuple(xs) | Value::List(xs) if xs.len() == 2 => {
-            Some((xs[0].clone(), xs[1].clone()))
+/// Extract all distinct index pairs `(a, b)` with `a < b` from tuple/list outputs of
+/// length >= 2 (capped at 16 elements to bound quadratic pairing; `DEEP-AUX-11`).
+fn extract_output_pairs(out: &Value) -> Option<Vec<(usize, usize, Value, Value)>> {
+    let xs = match out {
+        Value::Tuple(xs) | Value::List(xs) if xs.len() >= 2 => xs,
+        _ => return None,
+    };
+    let cap = xs.len().min(16);
+    let mut pairs = Vec::with_capacity(cap * (cap - 1) / 2);
+    for a in 0..cap {
+        for b in (a + 1)..cap {
+            pairs.push((a, b, xs[a].clone(), xs[b].clone()));
         }
-        _ => None,
     }
+    Some(pairs)
 }
 
 fn value_as_i128(v: &Value) -> Option<i128> {
@@ -6995,21 +7374,39 @@ fn verify_key_reuse_trials<F>(
     relation: KeyReuseRelation,
     mut build_args: F,
     rng: &mut ProbeRng,
-) -> Option<u64>
+) -> Option<(usize, u64)>
 where
     F: FnMut(&mut ProbeRng) -> Option<(Vec<Value>, Value, Value)>,
 {
     let mut data_bytes = 0u64;
+    let mut surviving: Option<Vec<(usize, usize)>> = None;
+    let mut hits = 0usize;
     for _ in 0..KEY_REUSE_TRIALS {
         let (args, m1, m2) = build_args(rng)?;
         let out = call_fn_with_budget(session, dispatch, args, CA_EVAL_MAX_STEPS).ok()?;
-        let (c1, c2) = extract_output_pair(&out)?;
-        if !relation_holds(relation, &m1, &m2, &c1, &c2) {
+        let pairs = extract_output_pairs(&out)?;
+        let next_surviving: Vec<(usize, usize)> = match surviving {
+            None => pairs
+                .into_iter()
+                .filter(|(_, _, c1, c2)| relation_holds(relation, &m1, &m2, c1, c2))
+                .map(|(a, b, _, _)| (a, b))
+                .collect(),
+            Some(prev) => pairs
+                .into_iter()
+                .filter(|(a, b, c1, c2)| {
+                    prev.contains(&(*a, *b)) && relation_holds(relation, &m1, &m2, c1, c2)
+                })
+                .map(|(a, b, _, _)| (a, b))
+                .collect(),
+        };
+        if next_surviving.is_empty() {
             return None;
         }
+        surviving = Some(next_surviving);
+        hits += 1;
         data_bytes += value_message_bytes(&m1) + value_message_bytes(&m2);
     }
-    Some(data_bytes)
+    Some((hits, data_bytes))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7018,6 +7415,7 @@ fn build_key_reuse_witness(
     span: Span,
     var_name: Option<&str>,
     relation: KeyReuseRelation,
+    hits: usize,
     trials: usize,
     queries: u64,
     data_bytes: u64,
@@ -7026,8 +7424,9 @@ fn build_key_reuse_witness(
     let var_desc = var_name
         .map(|v| format!("sample `{v}`"))
         .unwrap_or_else(|| "sampled pad".to_string());
+    let measured_adv = hits as f64 / trials as f64;
     let summary = format!(
-        "Two-time pad / additive-mask reuse in `{target_display}`: re-executed `{target_display}` on {trials} fresh random message pairs through proofoven-eval; {rel_desc} held {trials}/{trials} trials -> VERIFIED"
+        "Two-time pad / additive-mask reuse in `{target_display}`: re-executed `{target_display}` on {trials} fresh random message pairs through proofoven-eval; {rel_desc} held {hits}/{trials} trials (measured advantage {measured_adv:.2}) -> VERIFIED"
     );
     let repairs = vec![
         "Sample a fresh independent one-time pad/mask per message; never reuse a `OneTimeMask` sample across distinct plaintexts.".to_string(),
@@ -7055,10 +7454,10 @@ fn build_key_reuse_witness(
             format!(
                 "Re-executed `{target_display}` via proofoven-eval on {trials} fresh random plaintext pairs (AttackOptions probe RNG)"
             ),
-            format!("Verified {rel_desc} on all {trials} trials -> VERIFIED"),
+            format!("Verified {rel_desc} on {hits}/{trials} trials -> VERIFIED"),
         ],
         recovered_secret: None,
-        observed_advantage: Some(1.0),
+        observed_advantage: Some(measured_adv),
         claimed_bound: None,
         goal: Some(AttackGoal::Distinguisher),
         access_model: Some(AccessModel::KnownPlaintext),
@@ -7177,12 +7576,13 @@ fn probe_key_reuse_function(
                         )
                     }
                 };
-                if let Some(data_bytes) = verified {
+                if let Some((hits, data_bytes)) = verified {
                     return Some(build_key_reuse_witness(
                         cand.name,
                         cand.span,
                         var_name,
                         relation,
+                        hits,
                         KEY_REUSE_TRIALS,
                         (2 * KEY_REUSE_TRIALS) as u64,
                         data_bytes,
@@ -7684,12 +8084,13 @@ fn probe_key_reuse_game(
                         rng,
                     ),
                 };
-                if let Some(data_bytes) = verified {
+                if let Some((hits, data_bytes)) = verified {
                     return Some(build_key_reuse_witness(
                         &game.name,
                         game.span,
                         var_name,
                         relation,
+                        hits,
                         KEY_REUSE_TRIALS,
                         (2 * KEY_REUSE_TRIALS) as u64,
                         data_bytes,

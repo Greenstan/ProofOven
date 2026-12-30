@@ -135,7 +135,7 @@ impl ClaimProfile {
         self.ind_cca || self.sprp || self.kem_cca
     }
     fn has_cpa_notion(&self) -> bool {
-        self.ind_cpa || self.prp || self.prf || self.ow_cpa || self.kem_cpa
+        self.ind_cpa || self.prp || self.prf || self.kem_cpa
     }
     fn has_conf(&self) -> bool {
         self.equiv_operator
@@ -146,7 +146,6 @@ impl ClaimProfile {
             || self.prp
             || self.prf
             || self.sprp
-            || self.ow_cpa
             || self.kem_cpa
             || self.kem_cca
             || self.aead
@@ -161,19 +160,86 @@ impl ClaimProfile {
             || self.auth_word
     }
     fn is_generic(&self) -> bool {
-        self.raw_empty || self.equiv_operator || (!self.has_conf() && !self.has_auth())
+        self.raw_empty || self.equiv_operator || (!self.has_conf() && !self.ow_cpa && !self.has_auth())
     }
 }
 
-fn parse_claim_profile(claim_text: &str) -> ClaimProfile {
-    let mut p = ClaimProfile::default();
-    if claim_text.trim().is_empty() {
-        p.raw_empty = true;
-        return p;
+fn strip_outer_parens(mut s: &str) -> &str {
+    loop {
+        let t = s.trim();
+        if !(t.starts_with('(') && t.ends_with(')')) {
+            return t;
+        }
+        let mut depth = 0usize;
+        let mut wraps_all = true;
+        for (idx, ch) in t.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && idx + ch.len_utf8() < t.len() {
+                        wraps_all = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if wraps_all && depth == 0 {
+            s = &t[1..t.len() - 1];
+        } else {
+            return t;
+        }
     }
-    // Equivalence operators are syntax, not keyword matching.
-    p.equiv_operator = claim_text.contains("~=") || claim_text.contains("===") || claim_text.contains("~=_");
-    let tokens = proofoven_ir::assumptions::assumption_tokens(claim_text);
+}
+
+fn find_top_level_keyword(s: &str, needle: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let bytes = s.as_bytes();
+    let nb = needle.as_bytes();
+    if bytes.len() < nb.len() {
+        return None;
+    }
+    for i in 0..=bytes.len() - nb.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && bytes[i..i + nb.len()].eq_ignore_ascii_case(nb) => {
+                return Some(i);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn contains_top_level_op(s: &str, ops: &[&str]) -> bool {
+    ops.iter().any(|op| find_top_level_keyword(s, op).is_some())
+}
+
+/// Remove parenthesized argument lists at top level so target identifiers inside
+/// `NOTION(TargetName)` are never tokenized as security notions (`R4-CA-05`).
+fn strip_top_level_call_args(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    out.push(' ');
+                }
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn apply_notion_tokens(notion_text: &str, p: &mut ClaimProfile) {
+    let tokens = proofoven_ir::assumptions::assumption_tokens(notion_text);
     let mut i = 0usize;
     while i < tokens.len() {
         let t = tokens[i].as_str();
@@ -181,9 +247,18 @@ fn parse_claim_profile(claim_text: &str) -> ClaimProfile {
         let next2 = tokens.get(i + 2).map(String::as_str).unwrap_or("");
         match t {
             "ind" | "indist" => match next {
-                "eav" => p.ind_eav = true,
-                "cpa" => p.ind_cpa = true,
-                "cca" | "cca1" | "cca2" => p.ind_cca = true,
+                "eav" => {
+                    p.ind_eav = true;
+                    i += 1;
+                }
+                "cpa" => {
+                    p.ind_cpa = true;
+                    i += 1;
+                }
+                "cca" | "cca1" | "cca2" => {
+                    p.ind_cca = true;
+                    i += 1;
+                }
                 _ => {}
             },
             "indeav" => p.ind_eav = true,
@@ -192,14 +267,30 @@ fn parse_claim_profile(claim_text: &str) -> ClaimProfile {
             "prp" => p.prp = true,
             "sprp" => p.sprp = true,
             "prf" => p.prf = true,
-            "ow" if next == "cpa" => p.ow_cpa = true,
-            "kem" if next == "ind" && next2 == "cpa" => p.kem_cpa = true,
-            "kem" if next == "ind" && matches!(next2, "cca" | "cca1" | "cca2") => p.kem_cca = true,
+            "ow" if next == "cpa" => {
+                p.ow_cpa = true;
+                i += 1;
+            }
+            "owcpa" => p.ow_cpa = true,
+            "kem" if next == "ind" && next2 == "cpa" => {
+                p.kem_cpa = true;
+                i += 2;
+            }
+            "kem" if next == "ind" && matches!(next2, "cca" | "cca1" | "cca2") => {
+                p.kem_cca = true;
+                i += 2;
+            }
             "kemindcpa" => p.kem_cpa = true,
             "kemindcca" | "kemindcca2" => p.kem_cca = true,
-            "euf" | "suf" | "uf" if next == "cma" => p.euf_cma = true,
+            "euf" | "suf" | "uf" if next == "cma" => {
+                p.euf_cma = true;
+                i += 1;
+            }
             "eufcma" | "sufcma" | "ufcma" => p.euf_cma = true,
-            "int" if next == "ctxt" => p.int_ctxt = true,
+            "int" if next == "ctxt" => {
+                p.int_ctxt = true;
+                i += 1;
+            }
             "intctxt" => p.int_ctxt = true,
             "aead" => p.aead = true,
             "realizes" => p.realizes = true,
@@ -208,12 +299,59 @@ fn parse_claim_profile(claim_text: &str) -> ClaimProfile {
             "secrecy" | "privacy" | "confidential" | "confidentiality" | "indistinguishable"
             | "semantic" => p.conf_word = true,
             "unforgeability" | "unforge" | "authenticity" | "authentication" | "integrity"
-            | "auth" | "forgery" | "sound" | "knowledge" | "protocol" | "replay" | "sig"
-            | "signature" | "mac" | "cma" => p.auth_word = true,
+            | "auth" | "forgery" | "sound" | "knowledge" | "replay" => p.auth_word = true,
             _ => {}
         }
         i += 1;
     }
+}
+
+fn parse_claim_profile(claim_text: &str) -> ClaimProfile {
+    let mut p = ClaimProfile::default();
+    let trimmed = strip_outer_parens(claim_text);
+    if trimmed.is_empty() {
+        p.raw_empty = true;
+        return p;
+    }
+    // Equivalence operators are syntax; never tokenize game names on either side.
+    if contains_top_level_op(trimmed, &["~=_s", "~=_c", "~=", "==="]) {
+        p.equiv_operator = true;
+        return p;
+    }
+    // `Proto realizes Functionality` — never tokenize protocol or functionality identifiers.
+    if find_top_level_keyword(trimmed, " realizes ").is_some() {
+        p.realizes = true;
+        return p;
+    }
+    // `Scheme is NOTION` — inspect only the notion clause on the right-hand side (`R4-CA-05`).
+    if let Some(pos) = find_top_level_keyword(trimmed, " is ") {
+        let rhs = &trimmed[pos + 4..];
+        let notion_head = strip_top_level_call_args(rhs);
+        apply_notion_tokens(&notion_head, &mut p);
+        return p;
+    }
+    // Synthetic claims emitted for `zk_tx <Name> soundness` / `protocol <Name> soundness`.
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() >= 2
+        && matches!(words[0].to_ascii_lowercase().as_str(), "zk_tx" | "protocol" | "scheme")
+    {
+        if words.last().is_some_and(|w| w.eq_ignore_ascii_case("soundness")) {
+            p.soundness = true;
+            return p;
+        }
+        if words.len() == 2 {
+            // Bare `protocol Foo` without a specific predicate is generic.
+            return p;
+        }
+    }
+    // Comparison/equation claims like `Adv_Guess(A) == 0` — do not tokenize target symbols.
+    if contains_top_level_op(trimmed, &["==", "!=", "<=", ">="]) {
+        p.equiv_operator = true;
+        return p;
+    }
+    // Function-style claim `NOTION(TargetIdent, ...)` — inspect only the predicate head (`R4-CA-05`).
+    let head_only = strip_top_level_call_args(trimmed);
+    apply_notion_tokens(&head_only, &mut p);
     p
 }
 
@@ -299,6 +437,10 @@ pub fn witness_refutes_claim(
     threat_text: &str,
     claimed_bound: Option<f64>,
 ) -> bool {
+    // Only independently re-executed witnesses may refute claims (`R4-CA-06`).
+    if !w.reexecuted_verified {
+        return false;
+    }
     if !measured_advantage_dominates(w, claimed_bound) {
         return false;
     }
@@ -307,10 +449,9 @@ pub fn witness_refutes_claim(
     }
 
     let claim = parse_claim_profile(claim_text);
+    // An unparseable threat string must not silently suppress verified attacks (`R4-CA-06`):
+    // treat invalid threat as unspecified rather than returning false outright.
     let threat = parse_threat_profile(threat_text);
-    if threat.invalid {
-        return false;
-    }
 
     let has_cca_notion = claim.has_cca_notion() || claim.aead;
     let has_cpa_claim = has_cca_notion
@@ -332,11 +473,21 @@ pub fn witness_refutes_claim(
     let goal = infer_goal(w);
     let goal_matches = match goal {
         AttackGoal::PolicyViolation => true,
-        AttackGoal::KeyRecovery => has_conf_claim || has_auth_claim || is_generic_claim,
-        AttackGoal::MessageRecovery | AttackGoal::Distinguisher => {
+        AttackGoal::KeyRecovery => {
+            has_conf_claim || claim.ow_cpa || has_auth_claim || is_generic_claim
+        }
+        AttackGoal::MessageRecovery => {
             if w.attack_class == "ReductionCounterexample" {
                 true
             } else {
+                has_conf_claim || claim.ow_cpa || is_generic_claim || claim.realizes
+            }
+        }
+        AttackGoal::Distinguisher => {
+            if w.attack_class == "ReductionCounterexample" {
+                true
+            } else {
+                // A pure distinguisher does not invert a one-way (`OW_CPA`) cipher (`R4-CA-06`).
                 has_conf_claim || is_generic_claim || claim.realizes
             }
         }
@@ -363,17 +514,22 @@ pub fn witness_refutes_claim(
                 has_cpa_claim
                     || has_conf_claim
                     || threat.empty
+                    || threat.invalid
                     || is_generic_claim
                     || (goal == AttackGoal::KeyRecovery && has_auth_claim)
             }
         }
         Some(AccessModel::KnownPlaintext) | Some(AccessModel::CiphertextOnly) => {
             has_conf_claim
+                || claim.ow_cpa
                 || is_generic_claim
                 || (goal == AttackGoal::KeyRecovery && has_auth_claim)
         }
-        Some(AccessModel::ActiveProtocol) | Some(AccessModel::PassiveTranscript) => {
-            has_auth_claim || is_generic_claim || claim.realizes
+        Some(AccessModel::ActiveProtocol) => {
+            (has_auth_claim || is_generic_claim || claim.realizes) && !passive_only_threat
+        }
+        Some(AccessModel::PassiveTranscript) => {
+            has_conf_claim || claim.ow_cpa || has_auth_claim || is_generic_claim || claim.realizes
         }
         Some(AccessModel::StaticAudit) | None => false,
     }

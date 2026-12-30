@@ -2469,6 +2469,16 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         recommended_fix: "Sample a fresh nonce/IV (`<-$`) or accept a `nonce`/`iv` parameter for IND-CPA security",
     },
     DiagnosticSpec {
+        code: "W_SCHEME_SHORT_NONCE",
+        severity: Severity::Warning,
+        verdict_hint: "",
+        category: DiagnosticCategory::WarningsAndGuardrails,
+        emitter_crate: "proofoven-ir",
+        status: DiagnosticStatus::Active,
+        meaning: "A `SymEnc` `encrypt` method uses a sampled nonce/IV or nonce/IV parameter narrower than 64 bits, allowing rapid nonce collisions and breaking IND-CPA/AEAD security",
+        recommended_fix: "Use a nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR (at minimum >= 64 bits)",
+    },
+    DiagnosticSpec {
         code: "W_SCHEME_SHADOWS_STDLIB",
         severity: Severity::Warning,
         verdict_hint: "",
