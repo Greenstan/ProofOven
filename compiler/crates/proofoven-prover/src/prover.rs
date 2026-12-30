@@ -16,7 +16,7 @@ use crate::bound_algebra::{
     SymCoeff,
 };
 use crate::estimator::{
-    check_estimator_family_mismatch, curve_order_bits, estimate_theorem_with_issues,
+    check_estimator_family_mismatch, curve_order_bits, estimate_theorem_with_issues_forked,
     is_shor_broken_assumption, RefineProfile,
 };
 use crate::game_lower::{
@@ -1203,7 +1203,7 @@ impl<'a> ProofContext<'a> {
         let mut has_failure = false;
         let mut has_underbaked = false;
         let mut has_weak_hop = false;
-        let mut has_forking = false;
+        let mut forked_assumptions: BTreeSet<String> = BTreeSet::new();
 
         // Validate structured `threat` clause on theorems/lemmas (Spec 15 F6 / PRO-01).
         if let Some(threat_str) = headers.threat.as_deref() {
@@ -1228,34 +1228,44 @@ impl<'a> ProofContext<'a> {
         }
 
         // Collect declared assumptions (`assuming`) and required capabilities (`requires`) separately
-        // as well as combined `assumption_cone`.
+        // as well as combined `assumption_cone`. Flatten `|` disjunctions so hybrid assumptions like
+        // `X25519 | MLWE` validate each branch individually (`AUD-QUANT-01`).
         let mut assuming_only: Vec<String> = Vec::new();
         let mut assumption_cone: Vec<String> = Vec::new();
+        let mut flattened_assuming_exprs: Vec<Spanned<Expr>> = Vec::new();
         for a in &headers.assuming {
-            let cname = canonical_assump_name(&format_expr_compact(&a.node));
-            assuming_only.push(cname.clone());
-            assumption_cone.push(cname.clone());
-            // Spec 14 PRF-06: Resolve assumption name ONLY against declared `assumption`s,
-            // `import std.assump.*`, and standard cryptographic assumptions (NEVER `refine estimators:`).
-            // Fail closed at both L2 and L3 (`OvenVerdict::Underbaked`).
-            if !cname.is_empty() && !self.is_resolved_assumption(&cname) {
-                has_underbaked = true;
-                diags.push(
-                    DiagnosticEnvelope::error(
-                        "E_PROVER_UNKNOWN_ASSUMPTION",
-                        OvenVerdict::Underbaked,
-                        a.span,
-                        format!(
-                            "{} '{name}' assumes unknown assumption '{cname}' (not declared in scope or registered in std.assump)",
-                            if is_lemma { "lemma" } else { "theorem" }
-                        ),
-                    )
-                    .with_cause(BurnCause::CapabilityGap)
-                    .with_repair(format!(
-                        "Declare `assumption {}:` in scope or import a standard assumption from `std.assump.*`.",
-                        split_assump_base_and_params(&cname).0
-                    )),
-                );
+            let mut branches = Vec::new();
+            flatten_assumption_disjunction(&a.node, &mut branches);
+            for branch in branches {
+                flattened_assuming_exprs.push(Spanned {
+                    node: branch.clone(),
+                    span: a.span,
+                });
+                let cname = canonical_assump_name(&format_expr_compact(branch));
+                assuming_only.push(cname.clone());
+                assumption_cone.push(cname.clone());
+                // Spec 14 PRF-06: Resolve assumption name ONLY against declared `assumption`s,
+                // `import std.assump.*`, and standard cryptographic assumptions (NEVER `refine estimators:`).
+                // Fail closed at both L2 and L3 (`OvenVerdict::Underbaked`).
+                if !cname.is_empty() && !self.is_resolved_assumption(&cname) {
+                    has_underbaked = true;
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_UNKNOWN_ASSUMPTION",
+                            OvenVerdict::Underbaked,
+                            a.span,
+                            format!(
+                                "{} '{name}' assumes unknown assumption '{cname}' (not declared in scope or registered in std.assump)",
+                                if is_lemma { "lemma" } else { "theorem" }
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(format!(
+                            "Declare `assumption {}:` in scope or import a standard assumption from `std.assump.*`.",
+                            split_assump_base_and_params(&cname).0
+                        )),
+                    );
+                }
             }
         }
         for r in &headers.requires {
@@ -1279,7 +1289,7 @@ impl<'a> ProofContext<'a> {
         let is_quantum_context = self.cfg.quantum
             || self.has_quantum_threat_in_scope(headers)
             || refine_is_quantum;
-        if has_agm_or_ggm && is_quantum_context && !has_pq_hybrid_guard(name, headers) {
+        if has_agm_or_ggm && is_quantum_context && !has_any_pq_hybrid_disjunction(headers) {
             has_failure = true;
             let model_label = threat_models
                 .iter()
@@ -1662,7 +1672,7 @@ impl<'a> ProofContext<'a> {
                         &mut has_failure,
                         &mut has_underbaked,
                         &mut has_weak_hop,
-                        &mut has_forking,
+                        &mut forked_assumptions,
                         lemma_proved,
                         lemma_verdicts,
                         checked_simulators,
@@ -1722,7 +1732,7 @@ impl<'a> ProofContext<'a> {
                         &mut has_failure,
                         &mut has_underbaked,
                         &mut has_weak_hop,
-                        &mut has_forking,
+                        &mut forked_assumptions,
                         lemma_proved,
                         lemma_verdicts,
                         checked_simulators,
@@ -2363,8 +2373,9 @@ impl<'a> ProofContext<'a> {
         // Under any quantum context (`--quantum`, `threat: ... QPT/quantum/QROM`, referenced
         // protocol `threat:`, or `refine { target: quantum ... }`), every Shor-broken assumption
         // in `headers.assuming` OR the theorem's bound MUST fail with `E_ADEQ_QUANTUM_BROKEN_ASSUMP`
-        // unless guarded by an explicit PQ hybrid.
-        if is_quantum_context && !has_pq_hybrid_guard(name, headers) {
+        // unless structurally guarded by a `|` disjunction containing a PQ-safe, non-broken disjunct
+        // (`AUD-QUANT-01`).
+        if is_quantum_context {
             let mut reported_shor = BTreeSet::new();
             let candidate_assumps = assuming_only
                 .iter()
@@ -2375,7 +2386,9 @@ impl<'a> ProofContext<'a> {
                 if reported_shor.contains(&key) {
                     continue;
                 }
-                if is_shor_broken_assumption(&assump_name) {
+                if is_shor_broken_assumption(&assump_name)
+                    && !is_assumption_pq_hybrid_guarded(&assump_name, headers)
+                {
                     reported_shor.insert(key);
                     has_failure = true;
                     diags.push(
@@ -2389,7 +2402,7 @@ impl<'a> ProofContext<'a> {
                         )
                         .with_cause(BurnCause::AdequacyCollapse)
                         .with_repair(format!(
-                            "Replace Shor-broken assumption '{assump_name}' with a post-quantum lattice/hash primitive (e.g. MLWE / LatticeTLP / ML-KEM / ML-DSA) or add an explicit PQ hybrid fallback."
+                            "Replace Shor-broken assumption '{assump_name}' with a post-quantum lattice/hash primitive (e.g. MLWE / LatticeTLP / ML-KEM / ML-DSA) or combine via an explicit disjunction `{assump_name} | MLWE`."
                         )),
                     );
                 }
@@ -2410,15 +2423,18 @@ impl<'a> ProofContext<'a> {
             } else {
                 self.refine_map.get(name).cloned().unwrap_or_default()
             };
-            profile.merge_from_decl_defaults(&self.all_decls);
+            let (scoped_decls, scoped_items) = scoped_decls_for_theorem(&self.ir.ast.items, span);
+            profile.merge_from_decl_defaults(&scoped_decls);
             self.register_resolved_notion_assumptions_in_profile(headers, &mut profile);
             if self.has_quantum_threat_in_scope(headers) {
                 profile.quantum_target = true;
             }
 
+            let mut resolve_headers = headers.clone();
+            resolve_headers.assuming = flattened_assuming_exprs.clone();
             let resolution = crate::assumption_resolve::resolve_assumptions(
-                &self.ir.ast.items,
-                headers,
+                &scoped_items,
+                &resolve_headers,
                 &profile,
             );
             let mut seen_issues: BTreeSet<(String, String, String)> = BTreeSet::new();
@@ -2581,12 +2597,12 @@ impl<'a> ProofContext<'a> {
             }
 
             profile.bound_missing = headers.bound.is_none() && summed_bound.is_zero();
-            let (mut est, est_issues) = estimate_theorem_with_issues(
+            let (mut est, est_issues) = estimate_theorem_with_issues_forked(
                 name,
                 &effective_bound,
                 &profile,
                 self.cfg,
-                has_forking,
+                &forked_assumptions,
             );
             let issue_span = headers
                 .bound
@@ -2649,7 +2665,17 @@ impl<'a> ProofContext<'a> {
 
         let mut has_weak = has_weak_hop;
         if let Some(est) = &complexity {
+            let has_hard_unestablished_component = est.components.iter().any(|c| {
+                c.estimator == "UnknownTerm(unmodeled)"
+                    || c.estimator == "AsymptoticNegligible"
+                    || c.estimator.starts_with("Broken(")
+                    || c.estimator.starts_with("Inapplicable(")
+                    || c.estimator.starts_with("UnrecognizedGroup")
+                    || c.estimator == "Unverified(invalid-lattice-params)"
+                    || c.estimator == "Unestablished(missing-param)"
+            });
             let all_unestablished = !est.components.is_empty()
+                && !has_hard_unestablished_component
                 && est
                     .components
                     .iter()
@@ -2662,7 +2688,7 @@ impl<'a> ProofContext<'a> {
             });
             if est.regime != SecurityRegime::PerfectIT
                 && (!all_unestablished || has_concrete_game_key_cap)
-                && est.overall_provable_bits + 1e-6 < est.target_bits
+                && !est.meets_target
             {
                 has_weak = true;
                 let tightness_collapse = est.components.iter().any(|c| {
@@ -2908,7 +2934,7 @@ impl<'a> ProofContext<'a> {
         has_failure: &mut bool,
         has_underbaked: &mut bool,
         has_weak: &mut bool,
-        has_forking: &mut bool,
+        forked_assumptions: &mut BTreeSet<String>,
         lemma_proved: &BTreeMap<String, bool>,
         lemma_verdicts: &BTreeMap<String, OvenVerdict>,
         checked_simulators: &mut BTreeSet<String>,
@@ -3000,7 +3026,7 @@ impl<'a> ProofContext<'a> {
                             has_failure,
                             has_underbaked,
                             has_weak,
-                            has_forking,
+                            forked_assumptions,
                             lemma_proved,
                             lemma_verdicts,
                             checked_simulators,
@@ -3059,7 +3085,7 @@ impl<'a> ProofContext<'a> {
                         has_failure,
                         has_underbaked,
                         has_weak,
-                        has_forking,
+                        forked_assumptions,
                         lemma_proved,
                         lemma_verdicts,
                         checked_simulators,
@@ -3191,7 +3217,7 @@ impl<'a> ProofContext<'a> {
                         has_failure,
                         has_underbaked,
                         has_weak,
-                        has_forking,
+                        forked_assumptions,
                         lemma_proved,
                         lemma_verdicts,
                         checked_simulators,
@@ -3230,7 +3256,7 @@ impl<'a> ProofContext<'a> {
         has_failure: &mut bool,
         has_underbaked: &mut bool,
         has_weak: &mut bool,
-        has_forking: &mut bool,
+        forked_assumptions: &mut BTreeSet<String>,
         lemma_proved: &BTreeMap<String, bool>,
         lemma_verdicts: &BTreeMap<String, OvenVerdict>,
         checked_simulators: &mut BTreeSet<String>,
@@ -5099,12 +5125,14 @@ impl<'a> ProofContext<'a> {
                 }
             }
             "forking" => {
-                *has_forking = true;
                 let target_assump = strategy
                     .args
                     .first()
                     .map(|a| canonical_assump_name(&format_expr_compact(&a.node)))
                     .unwrap_or_default();
+                if !target_assump.is_empty() {
+                    forked_assumptions.insert(target_assump.clone());
+                }
 
                 // 1. Forking lemma REQUIRES a ROM oracle or Fiat-Shamir transform in scope.
                 if !self.has_rom_or_fs_in_scope(headers) {
@@ -5140,15 +5168,25 @@ impl<'a> ProofContext<'a> {
                     ));
                 }
 
-                // 3. Require a strictly non-zero, non-negative loss term.
+                // 3. Require a strictly non-zero, non-negative loss term with a root exponent
+                //    (`exp_den >= 2`, i.e. `sqrt(...)`) (`AUD-PRV-03`).
                 if let Some(ref exp_b) = explicit_loss {
-                    if exp_b.is_zero() || exp_b.has_negative_term() {
+                    let has_root_exp = exp_b.adv_terms.keys().any(|k| k.exp_den >= 2);
+                    if exp_b.is_zero() || exp_b.has_negative_term() || !has_root_exp {
                         status = HopStatus::Failed;
                         *has_failure = true;
-                        detail = format!(
-                            "forking hop requires a non-zero loss term, got '{}'",
-                            exp_b.format_canonical()
-                        );
+                        detail = if !has_root_exp && !exp_b.is_zero() && !exp_b.has_negative_term()
+                        {
+                            format!(
+                                "forking hop requires a root loss term (e.g. sqrt(Adv(...))), got linear '{}'",
+                                exp_b.format_canonical()
+                            )
+                        } else {
+                            format!(
+                                "forking hop requires a non-zero loss term, got '{}'",
+                                exp_b.format_canonical()
+                            )
+                        };
                         diags.push(
                             DiagnosticEnvelope::error(
                                 "E_PROVER_FORKING_INVALID_LOSS",
@@ -8254,36 +8292,143 @@ fn is_quantum_threat_text(text: &str) -> bool {
             .any(|tok| matches!(tok, "qpt" | "qrom" | "pq"))
 }
 
-fn has_pq_hybrid_guard(theorem_name: &str, headers: &TheoremHeaders) -> bool {
-    let mut hay = theorem_name.to_ascii_lowercase();
-    for e in headers.assuming.iter().chain(headers.requires.iter()) {
-        hay.push(' ');
-        hay.push_str(&format_expr_compact(&e.node).to_ascii_lowercase());
+fn flatten_assumption_disjunction<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    if let Expr::Binary {
+        op: BinOp::BitOr | BinOp::Or,
+        lhs,
+        rhs,
+    } = expr
+    {
+        flatten_assumption_disjunction(&lhs.node, out);
+        flatten_assumption_disjunction(&rhs.node, out);
+    } else {
+        out.push(expr);
     }
-    if let Some(c) = &headers.claim {
-        hay.push(' ');
-        hay.push_str(&format_expr_compact(&c.node).to_ascii_lowercase());
+}
+
+fn is_pq_safe_disjunct_expr(expr: &Expr) -> bool {
+    let cname = canonical_assump_name(&format_expr_compact(expr));
+    let (base, _) = split_assump_base_and_params(&cname);
+    proofoven_ir::assumptions::lookup_assumption_meta(base)
+        .is_some_and(|m| !m.shor_broken && !m.broken)
+}
+
+fn disjunct_matches_assumption(expr: &Expr, assump_name: &str) -> bool {
+    let cname = canonical_assump_name(&format_expr_compact(expr));
+    let target = canonical_assump_name(assump_name);
+    if cname.eq_ignore_ascii_case(&target) {
+        return true;
     }
-    let has_hybrid = hay.contains("hybrid");
-    let has_pq_assump = hay.contains("mlwe")
-        || hay.contains("lwe")
-        || hay.contains("msis")
-        || hay.contains("sis")
-        || hay.contains("ml_kem")
-        || hay.contains("ml-kem")
-        || hay.contains("mlkem")
-        || hay.contains("kyber")
-        || hay.contains("ml_dsa")
-        || hay.contains("ml-dsa")
-        || hay.contains("mldsa")
-        || hay.contains("dilithium")
-        || hay.contains("ntcf")
-        || hay.contains("slh-dsa")
-        || hay.contains("slh_dsa")
-        || hay.contains("latticetlp")
-        || hay.contains("lattice_tlp")
-        || hay.contains("pq_tlp");
-    has_hybrid && has_pq_assump
+    let (cb, _) = split_assump_base_and_params(&cname);
+    let (tb, _) = split_assump_base_and_params(&target);
+    proofoven_ir::assumptions::normalize_ident_key(cb)
+        == proofoven_ir::assumptions::normalize_ident_key(tb)
+}
+
+/// Structural PQ hybrid guard (`AUD-QUANT-01`): returns `true` only if `headers.assuming`
+/// contains a `|` disjunction that includes `assump_name` together with at least one other
+/// disjunct whose catalog metadata is neither Shor-broken nor cryptanalytically broken.
+fn is_assumption_pq_hybrid_guarded(assump_name: &str, headers: &TheoremHeaders) -> bool {
+    for a in &headers.assuming {
+        if !matches!(
+            a.node,
+            Expr::Binary {
+                op: BinOp::BitOr | BinOp::Or,
+                ..
+            }
+        ) {
+            continue;
+        }
+        let mut branches = Vec::new();
+        flatten_assumption_disjunction(&a.node, &mut branches);
+        if branches.len() < 2 {
+            continue;
+        }
+        let contains_target = branches
+            .iter()
+            .any(|b| disjunct_matches_assumption(b, assump_name));
+        let has_pq_other = branches
+            .iter()
+            .any(|b| !disjunct_matches_assumption(b, assump_name) && is_pq_safe_disjunct_expr(b));
+        if contains_target && has_pq_other {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_any_pq_hybrid_disjunction(headers: &TheoremHeaders) -> bool {
+    for a in &headers.assuming {
+        if !matches!(
+            a.node,
+            Expr::Binary {
+                op: BinOp::BitOr | BinOp::Or,
+                ..
+            }
+        ) {
+            continue;
+        }
+        let mut branches = Vec::new();
+        flatten_assumption_disjunction(&a.node, &mut branches);
+        if branches.len() >= 2 && branches.iter().any(|b| is_pq_safe_disjunct_expr(b)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_decl_span(items: &[Spanned<TopDecl>], target_span: Span) -> bool {
+    for item in items {
+        if item.span == target_span {
+            return true;
+        }
+        match &item.node {
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                if contains_decl_span(body, target_span) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Collect module-scoped declarations for a theorem/lemma (`AUD-EST-7`):
+/// top-level non-module items plus only the enclosing module chain (never sibling modules).
+fn scoped_decls_for_theorem<'a>(
+    items: &'a [Spanned<TopDecl>],
+    thm_span: Span,
+) -> (Vec<&'a Spanned<TopDecl>>, Vec<Spanned<TopDecl>>) {
+    let mut decls = Vec::new();
+    let mut scoped_items = Vec::new();
+    let mut enclosing_modules = Vec::new();
+    for item in items {
+        if let TopDecl::Module { body, .. } = &item.node {
+            if contains_decl_span(body, thm_span) {
+                enclosing_modules.push(item);
+            }
+        } else {
+            scoped_items.push(item.clone());
+            decls.push(item);
+            match &item.node {
+                TopDecl::Algebra { body, .. }
+                | TopDecl::Scheme { body, .. }
+                | TopDecl::Impl { body, .. } => {
+                    collect_decls(body, &mut decls);
+                }
+                _ => {}
+            }
+        }
+    }
+    for m in enclosing_modules {
+        scoped_items.push(m.clone());
+        collect_decls(std::slice::from_ref(m), &mut decls);
+    }
+    (decls, scoped_items)
 }
 
 fn collect_non_exact_perfect_tactics(
