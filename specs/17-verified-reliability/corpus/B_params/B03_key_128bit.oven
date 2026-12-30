@@ -1,5 +1,5 @@
-// Clean-room B03: 128-bit key PRF-MAC targeting 124-bit classical security (q_V = 16).
-// Ground truth: 128-bit key with q_V=16 achieves >= 124-bit classical security -> PROVED.
+// Clean-room B03: 128-bit key PRF-MAC targeting 123-bit classical security (q_V = 16).
+// Ground truth: 128-bit key with q_V=16 gives Adv <= 17/2^128 = 2^-123.91 < 2^-123 -> PROVED.
 level L3
 import std.notions.EUF_CMA
 import std.assump.PRF
@@ -36,4 +36,4 @@ module Key128Mod(secparam lambda = 128):
 
   refine mac128_euf_cma:
     profile: q_T = 16, q_V = 16
-    target: classical 124 bits
+    target: classical 123 bits

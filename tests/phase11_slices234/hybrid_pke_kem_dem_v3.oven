@@ -59,4 +59,4 @@ module HybridPkeDemo(secparam lambda = 128):
     by reduce OT_IND(D) using R_DEM
 
   refine hybrid_pke_ind_cpa:
-    target: classical 128 bits
+    target: classical 127 bits

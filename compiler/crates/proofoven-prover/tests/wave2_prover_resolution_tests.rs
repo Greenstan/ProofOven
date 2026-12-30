@@ -549,8 +549,6 @@ module CustomDemo(secparam lambda = 128):
   refine custom_ok:
     target: classical 128 bits
     params: G = P256
-    estimators:
-      MyCustomAssump(G) = PollardRho
 "#;
     let rep = compile_and_prove(src, &ProverConfig::default());
     let diags = all_diags(&rep);
@@ -563,4 +561,21 @@ module CustomDemo(secparam lambda = 128):
         OvenVerdict::ParBaked,
         "L2 opaque reduction with declared assumption should be ParBaked, got: {diags:?}"
     );
+
+    // DEEP-LAT-03: an upward `estimators:` override on an unverified custom assumption
+    // must be rejected with `E_REFINE_PARAM_MISMATCH`.
+    let src_override = format!(
+        "{src}\n"
+    )
+    .replace(
+        "    params: G = P256\n",
+        "    params: G = P256\n    estimators:\n      MyCustomAssump(G) = PollardRho\n",
+    );
+    let rep_ov = compile_and_prove(&src_override, &ProverConfig::default());
+    let diags_ov = all_diags(&rep_ov);
+    assert!(
+        diags_ov.iter().any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+        "upward estimator override on custom assumption must fail DEEP-LAT-03: {diags_ov:?}"
+    );
+    assert_eq!(rep_ov.verdict, OvenVerdict::Underbaked);
 }

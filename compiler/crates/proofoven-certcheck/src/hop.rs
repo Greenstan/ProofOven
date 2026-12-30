@@ -265,23 +265,23 @@ fn is_unchopped_merkle_damgard(construction: &str) -> bool {
     is_md && !has_mitigation
 }
 
-fn is_pq_safe_assumption_disjunct(raw: &str) -> bool {
+fn norm_disjunct_base(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return false;
+        return String::new();
     }
-    let base = trimmed
+    let lowered = trimmed.to_ascii_lowercase();
+    let no_prefix = lowered.strip_prefix("std.assump.").unwrap_or(&lowered);
+    let base = no_prefix
         .split_once('(')
         .map(|(b, _)| b.trim())
-        .unwrap_or(trimmed);
-    let base = base.strip_prefix("std.assump.").unwrap_or(base);
-    let key: String = base
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
+        .unwrap_or(no_prefix);
+    base.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+fn is_pq_safe_family_key(key: &str) -> bool {
     matches!(
-        key.as_str(),
+        key,
         "mlwe"
             | "rlwe"
             | "lwe"
@@ -320,7 +320,7 @@ fn is_pq_safe_assumption_disjunct(raw: &str) -> bool {
     )
 }
 
-fn is_pq_hybrid_disjunction(s: &str) -> bool {
+fn split_top_level_pipe(s: &str) -> Option<Vec<&str>> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
@@ -329,7 +329,7 @@ fn is_pq_hybrid_disjunction(s: &str) -> bool {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => {
                 if depth == 0 {
-                    return false;
+                    return None;
                 }
                 depth -= 1;
             }
@@ -341,17 +341,46 @@ fn is_pq_hybrid_disjunction(s: &str) -> bool {
         }
     }
     if depth != 0 {
-        return false;
+        return None;
     }
     parts.push(&s[start..]);
-    if parts.len() < 2 || parts.iter().any(|p| p.trim().is_empty()) {
+    Some(parts)
+}
+
+fn is_pq_hybrid_disjunction(s: &str) -> bool {
+    let Some(parts) = split_top_level_pipe(s) else {
+        return false;
+    };
+    if parts.len() < 2 {
         return false;
     }
-    parts.iter().any(|p| is_pq_safe_assumption_disjunct(p))
+    let bases: Vec<String> = parts.into_iter().map(norm_disjunct_base).collect();
+    if bases.iter().any(|b| b.is_empty()) {
+        return false;
+    }
+    bases.iter().any(|b| is_pq_safe_family_key(b))
+}
+
+fn decl_guards_assumption_as_pq_hybrid(decl: &str, target: &str) -> bool {
+    let t = norm_disjunct_base(target);
+    let Some(parts) = split_top_level_pipe(decl) else {
+        return false;
+    };
+    if parts.len() < 2 {
+        return false;
+    }
+    let bases: Vec<String> = parts.into_iter().map(norm_disjunct_base).collect();
+    if bases.iter().any(|b| b.is_empty()) {
+        return false;
+    }
+    bases.iter().any(|b| b == &t) && bases.iter().any(|b| b != &t && is_pq_safe_family_key(b))
 }
 
 fn is_pq_hybrid_assumption(assumption: &str, declared: &BTreeSet<&str>) -> bool {
-    is_pq_hybrid_disjunction(assumption) || declared.iter().any(|a| is_pq_hybrid_disjunction(a))
+    is_pq_hybrid_disjunction(assumption)
+        || declared
+            .iter()
+            .any(|a| decl_guards_assumption_as_pq_hybrid(a, assumption))
 }
 
 fn map_rat_limit_err(err: RatError) -> RejectReason {

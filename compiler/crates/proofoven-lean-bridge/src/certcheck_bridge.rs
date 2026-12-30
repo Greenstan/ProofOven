@@ -2012,8 +2012,20 @@ private def isPqHybridStr (s : String) : Bool :=
         if bases.any List.isEmpty then false
         else bases.any isPqFamilyBase
 
+private def declGuardsAssumptionAsPqHybrid (decl target : String) : Bool :=
+  let t := normDisjunctBase target.data
+  match splitTopLevelPipeAux decl.data 0 [] [] with
+  | none => false
+  | some parts =>
+      if parts.length < 2 then false
+      else
+        let bases := parts.map normDisjunctBase
+        if bases.any List.isEmpty then false
+        else
+          bases.contains t && bases.any (fun b => b != t && isPqFamilyBase b)
+
 private def isPqHybridAssumption (assump : String) (declared : List String) : Bool :=
-  isPqHybridStr assump || declared.any isPqHybridStr
+  isPqHybridStr assump || declared.any (fun d => declGuardsAssumptionAsPqHybrid d assump)
 
 private def listNth? {α : Type} : List α → Nat → Option α
   | [], _ => none

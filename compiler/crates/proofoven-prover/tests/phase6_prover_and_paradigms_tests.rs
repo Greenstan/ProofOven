@@ -196,6 +196,9 @@ proof:
     ~> H_EtM_Alpha1 by reduce SUF_CMA(MAC) using Red_Mac | loss: Adv(SUF_CMA(MAC))
     ~> H_EtM_Alpha2 by canonicalize
     ~> Ideal_EtM    by reduce IND_CPA(Enc) using Red_Enc | loss: Adv(IND_CPA(Enc))
+
+refine etm_ind_cca_lowered:
+  target: classical 127 bits
 "#;
     let (_, etm_rep) = compile_and_prove(etm_src, &ProverConfig::default());
     assert_eq!(

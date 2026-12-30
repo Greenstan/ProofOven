@@ -160,9 +160,21 @@ fn agm_quantum_threat_accepts_top_level_pipe_disjunction_with_pq_family() {
         );
     }
 
-    // Also accepted when the disjunction lives in declared_assumptions.
-    let r1 = check_certificate(&v1_agm_cert("q-SDH", vec!["q-SDH", "DDH | MLWE"]), &lim);
+    // Accepted when the disjunction in declared_assumptions actually guards the assumption.
+    let r1 = check_certificate(&v1_agm_cert("DDH", vec!["DDH", "DDH | MLWE"]), &lim);
     assert_eq!(r1.diagnostic_code.as_deref(), Some("E_CERT_AGM_INVALID"));
-    let r2 = check_certificate_v2(&v2_agm_cert("q-SDH", vec!["q-SDH", "DDH | MLWE"]), &lim);
+    let r2 = check_certificate_v2(&v2_agm_cert("DDH", vec!["DDH", "DDH | MLWE"]), &lim);
     assert_eq!(r2.diagnostic_code.as_deref(), Some("E_CERT_AGM_INVALID"));
+
+    // M4: An unrelated PQ-hybrid disjunction in declared_assumptions must NOT guard `q-SDH`.
+    let r1_bad = check_certificate(&v1_agm_cert("q-SDH", vec!["q-SDH", "DDH | MLWE"]), &lim);
+    assert_eq!(
+        r1_bad.diagnostic_code.as_deref(),
+        Some("E_CERT_AGM_QUANTUM_THREAT")
+    );
+    let r2_bad = check_certificate_v2(&v2_agm_cert("q-SDH", vec!["q-SDH", "DDH | MLWE"]), &lim);
+    assert_eq!(
+        r2_bad.diagnostic_code.as_deref(),
+        Some("E_CERT_AGM_QUANTUM_THREAT")
+    );
 }

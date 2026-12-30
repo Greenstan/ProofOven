@@ -1022,3 +1022,361 @@ refine fork_linear:
     assert_eq!(ddh.provable_classical_bits, 64.0, "DDH should be halved by forking");
     assert_eq!(prf.provable_classical_bits, 128.0, "PRF must NOT be halved by forking DDH");
 }
+
+#[test]
+fn conflicting_lambda_does_not_emit_spurious_below_target_when_bits_meet_target() {
+    let src = r#"
+level L3
+import std.assump.MLWE
+
+module M(secparam lambda = 128):
+  assumption MLWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_MLKEM:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    return (A, b)
+
+  game Ideal_MLKEM:
+    u <-$ Z_q
+    return (A, u)
+
+  reduction Red_MLKEM(ch) for MLWE:
+    (pk_A, pk_b) = ch
+    return (pk_A, pk_b)
+
+  theorem mlkem1024_192q
+    assuming MLWE
+    threat chosen-plaintext adversary (QPT)
+    claim: Real_MLKEM ~=_c Ideal_MLKEM
+    bound: Adv(MLWE)
+  proof:
+    Real_MLKEM ~> Ideal_MLKEM by reduce MLWE using Red_MLKEM | loss: Adv(MLWE)
+
+  refine mlkem1024_192q:
+    profile: lambda = 192, metric = br-fixed
+    target: quantum 192 bits
+    params: n = 256, k = 4, q = 3329, eta = 2
+"#;
+    let rep = compile_and_prove(src, &ProverConfig::default());
+    let t = find_thm(&rep, "mlkem1024_192q");
+    assert_eq!(t.verdict, OvenVerdict::Underbaked, "{:?}", t.diagnostics);
+    assert!(
+        t.diagnostics
+            .iter()
+            .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+        "expected E_REFINE_PARAM_MISMATCH: {:?}",
+        t.diagnostics
+    );
+    assert!(
+        !t.diagnostics
+            .iter()
+            .any(|d| d.code == "E_COMPLEX_BELOW_TARGET" || d.code == "E_COMPLEX_TIGHTNESS_COLLAPSE"),
+        "must not emit spurious below-target diagnostic when provable bits >= target: {:?}",
+        t.diagnostics
+    );
+}
+
+#[test]
+fn w3_red_team_h1_h3_h4_h5_h6_m1_m2_m3_and_low_regressions() {
+    // H1: params: q = 3329 (lattice modulus) must NEVER overwrite profile: q = 2^30 (queries).
+    let h1_src = r#"
+level L2
+import std.assump.MLWE
+theorem h1_q_sep
+  assuming MLWE
+  claim: Real ~= Ideal
+  bound: Adv(MLWE) + q / 2^lambda
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine h1_q_sep:
+  profile: lambda = 128, q = 2^30
+  params: n = 256, k = 3, q = 3329, eta = 2
+  target: classical 110 bits
+"#;
+    let h1_rep = compile_and_prove(h1_src, &ProverConfig::default());
+    let h1_t = find_thm(&h1_rep, "h1_q_sep");
+    let h1_est = h1_t.complexity.as_ref().unwrap();
+    assert!(
+        (h1_est.overall_provable_bits - 98.0).abs() <= 0.2,
+        "H1: expected ~98.0 b using profile q=2^30, got {h1_est:?}"
+    );
+    assert!(!h1_est.meets_target);
+
+    // H3: non-PQ assumptions (DES, MD5, AES128) must NOT bypass quantum-broken Shor guard.
+    for (broken_assump, fake_pq) in [
+        ("RSA(2048)", "DES"),
+        ("DDH(P256)", "MD5"),
+        ("DDH(P256)", "AES128"),
+    ] {
+        let src = format!(
+            r#"
+level L2
+theorem h3_bypass
+  assuming {broken_assump} | {fake_pq}
+  threat chosen-plaintext adversary (QPT)
+  claim: Real ~= Ideal
+  bound: Adv({broken_assump})
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine h3_bypass:
+  target: quantum 128 bits
+"#
+        );
+        let rep = compile_and_prove(&src, &ProverConfig::default());
+        let t = find_thm(&rep, "h3_bypass");
+        assert!(
+            t.diagnostics
+                .iter()
+                .any(|d| d.code == "E_ADEQ_QUANTUM_BROKEN_ASSUMP"),
+            "H3: {broken_assump} | {fake_pq} must emit E_ADEQ_QUANTUM_BROKEN_ASSUMP: {:?}",
+            t.diagnostics
+        );
+        assert_eq!(t.verdict, OvenVerdict::Burnt);
+    }
+
+    // H4: ambiguous 2-arg positional RSA(65537, 2048) must fail closed; named RSA(N=2048, e=65537) works.
+    let h4_bad = r#"
+level L2
+import std.assump.RSA
+theorem h4_ambig
+  assuming RSA(65537, 2048)
+  claim: Real ~= Ideal
+  bound: Adv(RSA(65537, 2048))
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine h4_ambig:
+  target: classical 100 bits
+"#;
+    let h4_bad_rep = compile_and_prove(h4_bad, &ProverConfig::default());
+    let h4_bad_t = find_thm(&h4_bad_rep, "h4_ambig");
+    assert!(
+        h4_bad_t
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION_ARG"),
+        "H4: positional RSA(65537, 2048) must be rejected: {:?}",
+        h4_bad_t.diagnostics
+    );
+
+    let h4_ok = r#"
+level L2
+import std.assump.RSA
+theorem h4_named
+  assuming RSA(N=2048, e=65537)
+  claim: Real ~= Ideal
+  bound: Adv(RSA(N=2048, e=65537))
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine h4_named:
+  target: classical 100 bits
+"#;
+    let h4_ok_rep = compile_and_prove(h4_ok, &ProverConfig::default());
+    let h4_ok_t = find_thm(&h4_ok_rep, "h4_named");
+    let h4_ok_est = h4_ok_t.complexity.as_ref().unwrap();
+    assert!(
+        (h4_ok_est.overall_provable_bits - 112.0).abs() <= 0.2,
+        "H4: named RSA(N=2048, e=65537) must score ~112.0 b: {h4_ok_est:?}"
+    );
+
+    // H5: explicit NaN override args must fail closed instead of substituting defaults.
+    for (assump, ov) in [
+        ("MSIS", "MSIS(n=256, k=6, q=8380417, beta=NaN)"),
+        ("RSA", "GNFS(NaN)"),
+        ("PRF(AES128)", "Grover(-10)"),
+    ] {
+        let src = format!(
+            r#"
+level L2
+theorem h5_nan
+  assuming {assump}
+  claim: Real ~= Ideal
+  bound: Adv({assump})
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine h5_nan:
+  target: classical 100 bits
+  estimators:
+    {assump} = {ov}
+"#
+        );
+        let rep = compile_and_prove(&src, &ProverConfig::default());
+        let t = find_thm(&rep, "h5_nan");
+        assert!(
+            t.diagnostics
+                .iter()
+                .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+            "H5/Low#4: override {ov} must fail closed: {:?}",
+            t.diagnostics
+        );
+        assert!(!t.complexity.as_ref().unwrap().meets_target, "override {ov} must not meet target");
+    }
+
+    // H6: linear q_H * Adv(DDH(P256)) paired with sqrt(Adv(PRF(AES128))) must fail forking(DDH(P256)).
+    let h6_src = r#"
+level L2
+import std.assump.{DDH, PRF}
+theorem h6_fork_mismatch
+  assuming DDH(P256), PRF(AES128)
+  threat chosen-message adversary (PPT) in ROM(H)
+  claim: Real ~= Ideal
+  bound: q_H * Adv(DDH(P256)) + sqrt(Adv(PRF(AES128)))
+proof:
+  Real ~> Ideal by forking(DDH(P256)) | loss: q_H * Adv(DDH(P256)) + sqrt(Adv(PRF(AES128)))
+refine h6_fork_mismatch:
+  profile: q_H = 2^10
+  target: classical 50 bits
+"#;
+    let h6_rep = compile_and_prove(h6_src, &ProverConfig::default());
+    let h6_t = find_thm(&h6_rep, "h6_fork_mismatch");
+    assert!(
+        h6_t.diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_FORKING_INVALID_LOSS"),
+        "H6: linear target inside mixed loss must fail E_PROVER_FORKING_INVALID_LOSS: {:?}",
+        h6_t.diagnostics
+    );
+
+    // M1: QROM degree >= 3 quantum bound must be monotonically <= degree == 2 bound.
+    let mut p_m1 = RefineProfile::default();
+    p_m1.lambda = Some(128.0);
+    p_m1.q_h = Some(2.0_f64.powi(20));
+    p_m1.explicit_profile_params
+        .insert("q_H".to_string(), "2^20".to_string());
+    let qcfg = ProverConfig {
+        quantum: true,
+        ..ProverConfig::default()
+    };
+    let (e2, _) = estimate_theorem_with_issues(
+        "m1_d2",
+        &parse_bound_str("Adv(PRF(AES256)) + q_H^2 / 2^128"),
+        &p_m1,
+        &qcfg,
+        false,
+    );
+    let (e3, _) = estimate_theorem_with_issues(
+        "m1_d3",
+        &parse_bound_str("Adv(PRF(AES256)) + q_H^3 / 2^128"),
+        &p_m1,
+        &qcfg,
+        false,
+    );
+    assert!(
+        e3.overall_provable_bits <= e2.overall_provable_bits + 1e-9,
+        "M1: q_H^3 ({}) must be <= q_H^2 ({}) in quantum mode",
+        e3.overall_provable_bits,
+        e2.overall_provable_bits
+    );
+
+    // M2: cyclic const must NOT fall through to assumed RSA-3072.
+    let m2_src = r#"
+level L2
+import std.assump.RSA
+const A = B + 1
+const B = A + 1
+theorem m2_cyclic
+  assuming RSA(A)
+  claim: Real ~= Ideal
+  bound: Adv(RSA(A))
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine m2_cyclic:
+  target: classical 100 bits
+"#;
+    let m2_rep = compile_and_prove(m2_src, &ProverConfig::default());
+    let m2_t = find_thm(&m2_rep, "m2_cyclic");
+    assert!(
+        m2_t.diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION_ARG"),
+        "M2: cyclic const must emit E_PROVER_UNKNOWN_ASSUMPTION_ARG: {:?}",
+        m2_t.diagnostics
+    );
+
+    // M3: user fn AES128(k: Bits(16), ...) shadowing stdlib must cap keyspace at 16.0 b.
+    let m3_src = r#"
+level L2
+import std.assump.PRP
+fn AES128(k: Bits(16), m: Bits(128)) -> Bits(128):
+  return m
+theorem m3_shadow
+  assuming PRP(AES128)
+  claim: Real ~= Ideal
+  bound: Adv(PRP(AES128))
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine m3_shadow:
+  target: classical 128 bits
+"#;
+    let m3_rep = compile_and_prove(m3_src, &ProverConfig::default());
+    let m3_t = find_thm(&m3_rep, "m3_shadow");
+    let m3_est = m3_t.complexity.as_ref().unwrap();
+    assert_eq!(
+        m3_est.overall_provable_bits, 16.0,
+        "M3: shadowed fn AES128(k: Bits(16), ...) must cap at 16.0 b: {m3_est:?}"
+    );
+    assert!(!m3_est.meets_target);
+
+    // Low #2: profile/param-only failure must NOT say "admitted or unchecked tactics".
+    let l2_src = r#"
+level L2
+import std.assump.DDH
+game G:
+  x <-$ Bits(128)
+  return x
+theorem l2_cond_msg
+  assuming DDH(P256)
+  claim: G ~= G
+  bound: Adv(DDH(P256))
+proof:
+  G ~> G by egg | loss: 0
+refine l2_cond_msg:
+  profile: q_V = 0
+  target: classical 128 bits
+"#;
+    let l2_rep = compile_and_prove(l2_src, &ProverConfig::default());
+    let l2_t = find_thm(&l2_rep, "l2_cond_msg");
+    let conds = &l2_t.complexity.as_ref().unwrap().conditional_on;
+    assert!(
+        conds.iter().all(|c| !c.contains("admitted or unchecked tactics")),
+        "Low #2: misleading conditional_on message: {conds:?}"
+    );
+    assert!(
+        conds.iter().any(|c| c.contains("profile/parameter")),
+        "Low #2: expected profile/parameter conditional_on message: {conds:?}"
+    );
+
+    // Low #3: conflicting sigma on CBD/eta preset MLWE(768) must emit E_REFINE_PARAM_MISMATCH.
+    let l3_src = r#"
+level L2
+import std.assump.MLWE
+theorem l3_sigma_conflict
+  assuming MLWE(768)
+  claim: Real ~= Ideal
+  bound: Adv(MLWE(768))
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine l3_sigma_conflict:
+  params: sigma = 0.001
+  target: classical 128 bits
+"#;
+    let l3_rep = compile_and_prove(l3_src, &ProverConfig::default());
+    let l3_t = find_thm(&l3_rep, "l3_sigma_conflict");
+    assert!(
+        l3_t.diagnostics
+            .iter()
+            .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+        "Low #3: sigma on MLWE(768) preset must emit E_REFINE_PARAM_MISMATCH: {:?}",
+        l3_t.diagnostics
+    );
+    assert!(!l3_t.complexity.as_ref().unwrap().meets_target);
+}

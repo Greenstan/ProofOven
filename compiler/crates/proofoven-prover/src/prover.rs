@@ -2417,6 +2417,7 @@ impl<'a> ProofContext<'a> {
 
         // Concrete complexity estimate (always for theorems; for lemmas only if explicitly refined).
         let has_refine = !inline_refine.is_empty() || self.refine_map.contains_key(name);
+        let mut est_has_hard_issue = false;
         let complexity = if !is_lemma || has_refine {
             let mut profile = if !inline_refine.is_empty() {
                 RefineProfile::from_refine_stmts(inline_refine, &self.ir.ast.source)
@@ -2597,6 +2598,7 @@ impl<'a> ProofContext<'a> {
             }
 
             profile.bound_missing = headers.bound.is_none() && summed_bound.is_zero();
+            let had_underbaked_before_est = has_underbaked;
             let (mut est, est_issues) = estimate_theorem_with_issues_forked(
                 name,
                 &effective_bound,
@@ -2604,6 +2606,7 @@ impl<'a> ProofContext<'a> {
                 self.cfg,
                 &forked_assumptions,
             );
+            est_has_hard_issue = !est_issues.is_empty();
             let issue_span = headers
                 .bound
                 .as_ref()
@@ -2655,8 +2658,16 @@ impl<'a> ProofContext<'a> {
             if (has_failure || has_underbaked || admit_count > 0)
                 && est.conditional_on.is_empty()
             {
-                est.conditional_on
-                    .push("unverified proof step(s): admitted or unchecked tactics".to_string());
+                let msg = if !has_failure
+                    && !had_underbaked_before_est
+                    && admit_count == 0
+                    && est_has_hard_issue
+                {
+                    "invalid or mismatched profile/parameter configuration"
+                } else {
+                    "unverified proof step(s): admitted or unchecked tactics"
+                };
+                est.conditional_on.push(msg.to_string());
             }
             Some(est)
         } else {
@@ -2689,6 +2700,9 @@ impl<'a> ProofContext<'a> {
             if est.regime != SecurityRegime::PerfectIT
                 && (!all_unestablished || has_concrete_game_key_cap)
                 && !est.meets_target
+                && !(est_has_hard_issue
+                    && est.overall_provable_bits > 0.0
+                    && est.overall_provable_bits + 1e-9 >= est.target_bits)
             {
                 has_weak = true;
                 let tightness_collapse = est.components.iter().any(|c| {
@@ -5169,9 +5183,30 @@ impl<'a> ProofContext<'a> {
                 }
 
                 // 3. Require a strictly non-zero, non-negative loss term with a root exponent
-                //    (`exp_den >= 2`, i.e. `sqrt(...)`) (`AUD-PRV-03`).
+                //    (`exp_den >= 2`, `exp_num * 2 <= exp_den`, i.e. `sqrt(...)`) specifically
+                //    on the forked target assumption (`AUD-PRV-03`, `H6`).
                 if let Some(ref exp_b) = explicit_loss {
-                    let has_root_exp = exp_b.adv_terms.keys().any(|k| k.exp_den >= 2);
+                    let target_key = proofoven_ir::assumptions::normalize_ident_key(&target_assump);
+                    let target_base = split_assump_base_and_params(&target_assump).0;
+                    let target_base_key =
+                        proofoven_ir::assumptions::normalize_ident_key(target_base);
+                    let target_has_parens = target_assump.contains('(');
+                    let matches_target = |k: &crate::bound_algebra::AdvKey| {
+                        let k_canon = canonical_assump_name(&k.name);
+                        let k_key = proofoven_ir::assumptions::normalize_ident_key(&k_canon);
+                        if !target_key.is_empty() && k_key == target_key {
+                            return true;
+                        }
+                        let k_base = split_assump_base_and_params(&k_canon).0;
+                        let k_base_key = proofoven_ir::assumptions::normalize_ident_key(k_base);
+                        let k_has_parens = k_canon.contains('(');
+                        !target_base_key.is_empty()
+                            && k_base_key == target_base_key
+                            && (!target_has_parens || !k_has_parens)
+                    };
+                    let has_root_exp = exp_b.adv_terms.keys().any(|k| {
+                        matches_target(k) && k.exp_den >= 2 && k.exp_num.saturating_mul(2) <= k.exp_den
+                    });
                     if exp_b.is_zero() || exp_b.has_negative_term() || !has_root_exp {
                         status = HopStatus::Failed;
                         *has_failure = true;
@@ -8307,10 +8342,7 @@ fn flatten_assumption_disjunction<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
 }
 
 fn is_pq_safe_disjunct_expr(expr: &Expr) -> bool {
-    let cname = canonical_assump_name(&format_expr_compact(expr));
-    let (base, _) = split_assump_base_and_params(&cname);
-    proofoven_ir::assumptions::lookup_assumption_meta(base)
-        .is_some_and(|m| !m.shor_broken && !m.broken)
+    proofoven_ir::assumptions::is_pq_safe_disjunct_base(&format_expr_compact(expr))
 }
 
 fn disjunct_matches_assumption(expr: &Expr, assump_name: &str) -> bool {
@@ -8831,6 +8863,7 @@ module PrfMacDemo(secparam lambda = 128):
     by bad_event(guess) | loss: q_V / 2^128
   refine prf_mac_euf_cma:
     profile: q_V = 1
+    target: classical 127 bits
 "#;
         let rep = prove_strict(src);
         assert_eq!(
@@ -8887,6 +8920,7 @@ module PrfMacSolo(secparam lambda = 128):
     by reduce PRF(F) using R
   refine prf_mac_solo:
     profile: q_V = 1
+    target: classical 127 bits
 "#;
         let rep_solo = prove_strict(standalone);
         assert_eq!(rep_solo.verdict, OvenVerdict::Baked, "{:?}", rep_solo.diagnostics);
@@ -9042,6 +9076,9 @@ module HybridDemo(secparam lambda = 128):
     bound: Adv(KEM_IND_CPA(K)) + Adv(DEM_OT_IND(D))
   proof:
     by hybrid i in 1..=2
+
+  refine hybrid_pke_cpa:
+    target: classical 127 bits
 "#;
         let rep = prove_strict(valid_hybrid);
         assert_eq!(

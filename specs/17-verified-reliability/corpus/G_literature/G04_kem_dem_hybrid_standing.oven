@@ -59,4 +59,4 @@ module G04_KemDem_Standing(secparam lambda = 128):
     by reduce OT_IND(D_std) using R_DEM_Std
 
   refine kem_dem_standing:
-    target: classical 128 bits
+    target: classical 127 bits

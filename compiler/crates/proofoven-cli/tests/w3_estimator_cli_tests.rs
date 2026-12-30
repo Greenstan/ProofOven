@@ -294,3 +294,46 @@ fn synthesize_params_unreachable_target_exits_one_without_ml_kem_1024_fallback()
         );
     }
 }
+
+#[test]
+fn m5_and_low6_cli_rejects_negative_target_substring_family_and_huge_rsa() {
+    let neg_out = run_oven(&[
+        "estimate",
+        "--scheme",
+        "aes-128",
+        "--target-bits",
+        "-10",
+        "--format",
+        "json",
+    ]);
+    assert!(
+        matches!(neg_out.status.code(), Some(1 | 2)),
+        "negative --target-bits must exit non-zero (1 or 2), got {:?}",
+        neg_out.status.code()
+    );
+
+    for bad_fam in ["foo-rsa-bar", "foo-ddh-bar", "symmetric-evil"] {
+        let out = run_oven(&["estimate", "--family", bad_fam, "--format", "json"]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "substring family `{bad_fam}` must be rejected with exit 1:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    let huge_rsa = run_oven(&[
+        "estimate",
+        "--scheme",
+        "rsa-1000000000000000000",
+        "--target-bits",
+        "128",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        huge_rsa.status.code(),
+        Some(1),
+        "unphysical rsa-1e18 modulus must be rejected with exit 1"
+    );
+}

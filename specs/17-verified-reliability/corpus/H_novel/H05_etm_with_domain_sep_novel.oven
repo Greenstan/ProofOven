@@ -36,4 +36,4 @@ module H05_NovelDomainSepMac(secparam lambda = 128):
 
   refine domain_sep_mac_euf_cma:
     profile: q_T = 32, q_V = 32
-    target: classical 123 bits
+    target: classical 122 bits

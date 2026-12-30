@@ -36,7 +36,7 @@ module PrfMacDemo(secparam lambda = 128):
 
   refine prf_mac_euf_cma:
     profile: q_T = 16, q_V = 16
-    target: classical 124 bits
+    target: classical 123 bits
 
 
 module DirectV1Broken(secparam lambda = 128):

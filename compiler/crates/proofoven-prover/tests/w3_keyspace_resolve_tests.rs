@@ -271,3 +271,67 @@ proof:
         all_diags(&disj_rep)
     );
 }
+
+#[test]
+fn h2_keyspace_all_15_entropy_bypass_probes_capped() {
+    let probes: &[(&str, f64)] = &[
+        ("k <-$ Bits(128)\n  k2 = k & 0", 0.0),
+        ("k <-$ Bits(128)\n  k2 = k | 0xffffffffffffffffffffffffffffffff", 0.0),
+        ("k <-$ Bits(128)\n  k2 = k * 0", 0.0),
+        ("k <-$ Bits(128)\n  k2 = (k * 2) % 2", 0.0),
+        ("k <-$ Bits(128)\n  k2 = k % 1", 0.0),
+        ("k <-$ Bits(128)\n  k2 = k % 2", 1.0),
+        ("k <-$ Bits(128)\n  k2 = k & 0xffff", 16.0),
+        ("k <-$ Bits(128)\n  k2 = k >> 120", 8.0),
+        ("k <-$ Bits(128)\n  k2 = k + (0 - k)", 0.0),
+        ("k <-$ Bits(128)\n  k1 = k xor 0\n  k2 = k xor k1", 0.0),
+        ("k <-$ Bits(16)\n  t = (k, 0:112)\n  (a, b) = t\n  k2 = a || b", 16.0),
+        ("s <-$ Bits(16)\n  arr = [s, 0:112]\n  k2 = arr[0]", 16.0),
+        ("k2 = make_weak_key()", 16.0),
+        ("k2 <-$ Z(1)", 0.0),
+        ("(a, b) <-$ Bits(16)\n  k2 = a || b", 16.0),
+    ];
+    for (idx, (stmts, max_expected)) in probes.iter().enumerate() {
+        let src = format!(
+            r#"
+level L2
+import std.assump.PRP
+import std.sym.AES128
+fn make_weak_key() -> Bits(128):
+  s <-$ Bits(16)
+  return s || 0:112
+game Real_{idx}:
+  m <-$ Bits(128)
+  {stmts}
+  return AES128.encrypt(key = k2, pt = m)
+game Ideal_{idx}:
+  c <-$ Bits(128)
+  return c
+theorem h2_probe_{idx}
+  assuming PRP(AES128)
+  claim: Real_{idx} ~= Ideal_{idx}
+  bound: Adv(PRP(AES128))
+proof:
+  Real_{idx} ~> Ideal_{idx} by egg | loss: 0
+refine h2_probe_{idx}:
+  target: classical 128 bits
+"#
+        );
+        let rep = compile_and_prove(&src);
+        let t = rep
+            .theorems
+            .iter()
+            .find(|t| t.theorem_name == format!("h2_probe_{idx}"))
+            .unwrap_or_else(|| panic!("theorem h2_probe_{idx} not found"));
+        let est = t.complexity.as_ref().expect("complexity estimate");
+        assert!(
+            est.overall_provable_bits <= *max_expected + 1e-6,
+            "H2 probe #{idx} (`{stmts}`) expected <= {max_expected} b, got {} b",
+            est.overall_provable_bits
+        );
+        assert!(
+            !est.meets_target,
+            "H2 probe #{idx} (`{stmts}`) must not meet 128 b target"
+        );
+    }
+}

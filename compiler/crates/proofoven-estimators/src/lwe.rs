@@ -401,7 +401,17 @@ pub fn msis_attack(
     beta_sis_l2: f64,
     metric: SecurityMetric,
 ) -> AttackEstimate {
-    if k == 0 || l == 0 || q <= 2 || !beta_sis_l2.is_finite() || beta_sis_l2 <= 0.0 {
+    // In FIPS 204 / Dilithium SelfTargetMSIS, the trivial vector q*e_1 is excluded by
+    // the l_inf bound zeta_inf < q/2 even when beta_sis_l2 = zeta_inf * sqrt((k+l)*256/12) > q
+    // (e.g. ML-DSA-65/87). Plain l_2-SIS in `estimator.rs::estimate_sis_core_svp` retains `beta_sis >= q`.
+    let full_domain_l2 = (q as f64) * (((k + l) * 256) as f64).sqrt();
+    if k == 0
+        || l == 0
+        || q <= 2
+        || !beta_sis_l2.is_finite()
+        || beta_sis_l2 <= 0.0
+        || beta_sis_l2 >= full_domain_l2
+    {
         return AttackEstimate {
             attack: "MSIS Unforgeability".to_string(),
             classical_bits: 0.0,
@@ -999,5 +1009,25 @@ pub fn synthesize_mlwe_params(target_bits: f64, quantum: bool) -> ParamRecommend
         suggested_params: "n=1024, q=3329, eta=2 (max standard preset)".to_string(),
         achieved_classical_bits: est.classical_bits,
         achieved_quantum_bits: est.quantum_bits,
+    }
+}
+
+#[cfg(test)]
+mod w3_rt_tests {
+    use super::*;
+
+    #[test]
+    fn msis_attack_rejects_full_domain_l2_and_preserves_ml_dsa_65_87() {
+        let q = 8_380_417u64;
+        let full_domain_l2 = (q as f64) * (((4usize + 4usize) * 256usize) as f64).sqrt();
+        let est = msis_attack(4, 4, q, full_domain_l2, SecurityMetric::BrFixed);
+        assert_eq!(est.classical_bits, 0.0);
+        assert_eq!(est.quantum_bits, 0.0);
+        assert_eq!(est.block_size_beta, None);
+
+        let dsa65 = estimate_ml_dsa_65(128.0, SecurityMetric::BrFixed, false);
+        assert!(dsa65.classical_bits >= 180.0, "ML-DSA-65 = {}", dsa65.classical_bits);
+        let dsa87 = estimate_ml_dsa_87(128.0, SecurityMetric::BrFixed, false);
+        assert!(dsa87.classical_bits >= 250.0, "ML-DSA-87 = {}", dsa87.classical_bits);
     }
 }

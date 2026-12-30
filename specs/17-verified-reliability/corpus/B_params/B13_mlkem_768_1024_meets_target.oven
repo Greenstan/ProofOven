@@ -50,6 +50,6 @@ module MLKEM768_1024_Mod(secparam lambda = 128):
     Real_MLKEM ~> Ideal_MLKEM by reduce MLWE using Red_MLKEM | loss: Adv(MLWE)
 
   refine mlkem1024_192q:
-    profile: lambda = 192, metric = br-fixed
+    profile: metric = br-fixed
     target: quantum 192 bits
     params: n = 256, k = 4, q = 3329, eta = 2

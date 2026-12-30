@@ -51,10 +51,20 @@ fn format_cq_pair(c: f64, q: Option<f64>) -> String {
     }
 }
 
-fn target_status_text(meets: bool, conditional_on: &[String], cfg: &RenderConfig) -> String {
+fn target_status_text(
+    meets: bool,
+    invalid_params: bool,
+    conditional_on: &[String],
+    cfg: &RenderConfig,
+) -> String {
     if !conditional_on.is_empty() {
         if meets {
             cfg.amber(&format!("conditional on {}", conditional_on.join(", ")))
+        } else if invalid_params {
+            cfg.amber(&format!(
+                "conditional on {} (invalid profile/params)",
+                conditional_on.join(", ")
+            ))
         } else {
             cfg.amber(&format!(
                 "conditional on {} (below target)",
@@ -63,6 +73,8 @@ fn target_status_text(meets: bool, conditional_on: &[String], cfg: &RenderConfig
         }
     } else if meets {
         cfg.emerald("✓ MEETS TARGET")
+    } else if invalid_params {
+        cfg.orange("⚠ INVALID PARAMS")
     } else {
         cfg.orange("⚠ BELOW TARGET")
     }
@@ -75,7 +87,10 @@ pub fn render_complexity_section(est: &ComplexityEstimate, cfg: &RenderConfig) -
         SecurityRegime::Computational => "Computational",
     };
     let meets_overall = est.meets_target;
-    let status_badge = target_status_text(meets_overall, &est.conditional_on, cfg);
+    let invalid_params = !meets_overall
+        && est.overall_provable_bits > 0.0
+        && est.overall_provable_bits + 1e-9 >= est.target_bits;
+    let status_badge = target_status_text(meets_overall, invalid_params, &est.conditional_on, cfg);
 
     let has_unverified_component = est
         .components
@@ -186,6 +201,7 @@ fn estimate_classical_fallback(
         && let Ok(mod_bits) = bits_str.parse::<f64>()
         && mod_bits.is_finite()
         && mod_bits >= 1.0
+        && mod_bits <= 1_000_000.0
     {
         let (classical, q_bits) = estimate_gnfs(mod_bits);
         let eff = if quantum { q_bits } else { classical };
@@ -407,34 +423,44 @@ fn security_curve_for_plot_family(
     {
         return security_curve_for_family_with_metric("slh-dsa", est_metric, quantum);
     }
-    if compact == "sd"
-        || compact == "mceliece"
-        || compact == "code"
-        || compact == "isd"
-        || compact.contains("mceliece")
-    {
+    if matches!(
+        compact.as_str(),
+        "sd" | "mceliece" | "code" | "isd"
+    ) {
         return security_curve_for_family_with_metric("sd", est_metric, quantum);
     }
-    if compact == "mq" || compact == "multivariate" || compact.contains("multivariate") {
+    if matches!(compact.as_str(), "mq" | "multivariate") {
         return security_curve_for_family_with_metric("mq", est_metric, quantum);
     }
     if compact == "lpn" {
         return security_curve_for_family_with_metric("lpn", est_metric, quantum);
     }
-    if compact.contains("ddh")
-        || compact.contains("cdh")
-        || compact.contains("dlog")
-        || compact.contains("ecdlp")
-        || compact == "group"
-        || compact == "elliptic"
-        || compact.contains("elliptic")
-        || compact == "ristretto255"
-        || compact == "curve25519"
-        || compact == "ed25519"
-        || compact == "p256"
-        || compact == "curve.p256"
-        || compact == "p-256"
-    {
+    if matches!(
+        compact.as_str(),
+        "ddh"
+            | "cdh"
+            | "dlog"
+            | "ecdlp"
+            | "group"
+            | "elliptic"
+            | "ellipticcurve"
+            | "ristretto255"
+            | "curve25519"
+            | "ed25519"
+            | "p192"
+            | "p256"
+            | "p384"
+            | "p521"
+            | "curve.p192"
+            | "curve.p256"
+            | "curve.p384"
+            | "curve.p521"
+            | "p-256"
+            | "p-384"
+            | "p-521"
+            | "secp256r1"
+            | "secp256k1"
+    ) {
         let xs = [128.0, 160.0, 192.0, 224.0, 256.0, 320.0, 384.0, 448.0, 521.0];
         return xs
             .into_iter()
@@ -445,11 +471,10 @@ fn security_curve_for_plot_family(
             })
             .collect();
     }
-    if compact.contains("rsa")
-        || compact.contains("gnfs")
-        || compact.contains("factor")
-        || compact == "strongrsa"
-    {
+    if matches!(
+        compact.as_str(),
+        "rsa" | "gnfs" | "factor" | "factoring" | "strongrsa"
+    ) {
         let xs = [1024.0, 1536.0, 2048.0, 3072.0, 4096.0];
         return xs
             .into_iter()
@@ -459,16 +484,22 @@ fn security_curve_for_plot_family(
             })
             .collect();
     }
-    if compact.contains("symmetric")
-        || compact.contains("prf")
-        || compact.contains("prp")
-        || compact.contains("aead")
-        || compact.contains("mac")
-        || compact.contains("ind")
-        || compact.contains("euf")
-        || compact.contains("suf")
-        || compact.contains("grover")
-    {
+    if matches!(
+        compact.as_str(),
+        "symmetric"
+            | "prf"
+            | "prp"
+            | "sprp"
+            | "aead"
+            | "mac"
+            | "eufcma"
+            | "sufcma"
+            | "indcpa"
+            | "indcca"
+            | "indcca2"
+            | "otind"
+            | "grover"
+    ) {
         let xs = [64.0, 96.0, 104.0, 112.0, 128.0, 160.0, 192.0, 224.0, 256.0];
         return xs
             .into_iter()
@@ -659,6 +690,14 @@ pub fn cmd_estimate_family(
     plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
+    if !target_bits.is_finite() || target_bits < 0.0 {
+        emit_io_error(
+            family,
+            &format!("invalid --target-bits `{target_bits}`: must be finite and >= 0"),
+            cfg,
+        );
+        return 1;
+    }
     let (title, primary_pts, spec) =
         match build_plot_bundle(family, None, target_bits, metric, quantum, false) {
             Some(bundle) => bundle,
@@ -839,6 +878,14 @@ pub fn cmd_estimate_scheme(
     plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
+    if !target_bits.is_finite() || target_bits < 0.0 {
+        emit_io_error(
+            scheme,
+            &format!("invalid --target-bits `{target_bits}`: must be finite and >= 0"),
+            cfg,
+        );
+        return 1;
+    }
     let est_metric = to_est_metric(metric);
     let mut est = match estimate_by_name(scheme, target_bits, est_metric, quantum)
         .or_else(|| estimate_classical_fallback(scheme, target_bits, metric, quantum))
@@ -960,7 +1007,7 @@ pub fn cmd_estimate_scheme(
         format!(
             "Bottleneck {}  ·  Status: {}",
             cfg.bold(&est.bottleneck),
-            target_status_text(est.meets_target, &[], cfg)
+            target_status_text(est.meets_target, false, &[], cfg)
         ),
     ]];
 
@@ -1020,6 +1067,14 @@ pub fn cmd_estimate(
     plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
+    if !target_bits.is_finite() || target_bits < 0.0 {
+        emit_io_error(
+            &file.display().to_string(),
+            &format!("invalid --target-bits `{target_bits}`: must be finite and >= 0"),
+            cfg,
+        );
+        return 1;
+    }
     let mut loaded = match parse_and_lower_file(file, cfg) {
         Ok(l) => l,
         Err(code) => return code,
@@ -1228,7 +1283,10 @@ pub fn cmd_estimate(
             .cloned()
             .collect();
         for est in &estimates {
-            if !est.meets_target {
+            if !est.meets_target
+                && !(est.overall_provable_bits > 0.0
+                    && est.overall_provable_bits + 1e-9 >= est.target_bits)
+            {
                 let mut d = DiagnosticEnvelope::error(
                     "E_COMPLEX_BELOW_TARGET",
                     OvenVerdict::BurntWeak,

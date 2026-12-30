@@ -90,6 +90,10 @@ pub struct RefineProfile {
     pub param_secret_sigma: Option<f64>,
     pub param_beta_sis: Option<f64>,
     pub explicit_params: BTreeMap<String, String>,
+    /// Keys explicitly declared inside `refine ... profile:` (kept isolated from
+    /// `refine ... params:` so lattice modulus `params: q = 3329` never shadows
+    /// adversary query count `profile: q = 2^30`).
+    pub explicit_profile_params: BTreeMap<String, String>,
     pub invalid_profile_params: Vec<(String, String)>,
     pub invalid_params: Vec<(String, String)>,
     pub estimators: BTreeMap<String, String>,
@@ -506,6 +510,8 @@ impl RefineProfile {
                 }
                 self.delta = v;
                 self.explicit_params.insert(key.to_string(), val.to_string());
+                self.explicit_profile_params
+                    .insert(key.to_string(), val.to_string());
             }
             "qh" => {
                 // Separate `q_H` from `q` (`AUD-EST-9`).
@@ -515,6 +521,8 @@ impl RefineProfile {
                         .map(|_| f64::MAX)
                 });
                 self.explicit_params.insert(key.to_string(), val.to_string());
+                self.explicit_profile_params
+                    .insert(key.to_string(), val.to_string());
             }
             "q" => {
                 // Separate `q` from `q_H` (`AUD-EST-9`).
@@ -524,6 +532,8 @@ impl RefineProfile {
                         .map(|_| f64::MAX)
                 });
                 self.explicit_params.insert(key.to_string(), val.to_string());
+                self.explicit_profile_params
+                    .insert(key.to_string(), val.to_string());
             }
             "lambda" => {
                 let v = eval_numeric_str(val);
@@ -546,6 +556,8 @@ impl RefineProfile {
             }
             _ => {
                 self.explicit_params
+                    .insert(key.to_string(), val.to_string());
+                self.explicit_profile_params
                     .insert(key.to_string(), val.to_string());
             }
         }
@@ -1503,6 +1515,17 @@ pub fn estimate_theorem_with_issues_forked(
     let mut worst_direct = f64::INFINITY;
     let mut bottleneck = String::new();
     let mut worst_gap = 0.0;
+    // H1: Keep `params: q` (lattice modulus) isolated from statistical/coefficient symbols
+    // while preserving backwards compatibility for direct `RefineProfile.explicit_params` callers.
+    let mut stat_profile_params: BTreeMap<String, String> = profile
+        .explicit_params
+        .iter()
+        .filter(|(k, _)| normalize_ident_key(k) != "q")
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (k, v) in &profile.explicit_profile_params {
+        stat_profile_params.insert(k.clone(), v.clone());
+    }
 
     // 1. Evaluate every computational assumption term.
     for (adv_key, coeff) in &bound.adv_terms {
@@ -1618,7 +1641,7 @@ pub fn estimate_theorem_with_issues_forked(
             q_h,
             q_h_defined,
             lambda_opt,
-            &profile.explicit_params,
+            &stat_profile_params,
         );
         for var in &missing_vars {
             push_issue(
@@ -1774,8 +1797,7 @@ pub fn estimate_theorem_with_issues_forked(
                     }
                 } else if let Some(v) = eval_numeric_str(pow2_sym) {
                     v
-                } else if let Some(v) = profile
-                    .explicit_params
+                } else if let Some(v) = stat_profile_params
                     .iter()
                     .find(|(k, _)| normalize_ident_key(k) == normalize_ident_key(pow2_sym))
                     .and_then(|(_, s)| eval_numeric_str(s))
@@ -1804,7 +1826,7 @@ pub fn estimate_theorem_with_issues_forked(
                     q_h,
                     q_h_defined,
                     lambda_opt,
-                    &profile.explicit_params,
+                    &stat_profile_params,
                     &mut |sym: &str| {
                         numer_missing = true;
                         push_issue(
@@ -1842,7 +1864,11 @@ pub fn estimate_theorem_with_issues_forked(
                                         (bits_c, qb, "BirthdayBound", "Birthday/", false)
                                     }
                                     NumerShape::Poly { degree: _ } => {
-                                        let qb = bits_c.min((base_lam * 0.5).max(0.0));
+                                        let qb = bits_c
+                                            .min((base_lam - coeff_log2 - 1.5 * numer_log2).max(0.0))
+                                            .min((bits_c * 2.0 / 3.0).max(0.0))
+                                            .min((base_lam * 0.5).max(0.0))
+                                            .max(0.0);
                                         (bits_c, qb, "QromBound", "Qrom/", false)
                                     }
                                 }
@@ -3199,15 +3225,27 @@ fn eval_estimator_override(
     }
 
     let (kv, pos) = args_raw.map(parse_directive_args).unwrap_or_default();
-    let get_num = |keys: &[&str], pos_idx: usize| -> Option<f64> {
+    // Return `Err(())` when an argument is explicitly supplied but invalid (NaN/inf/unparseable)
+    // so callers fail closed instead of substituting safe defaults (H5).
+    let get_opt_num = |keys: &[&str], pos_idx: usize| -> Result<Option<f64>, ()> {
         for k in keys {
             if let Some(v) = kv.get(&key_norm(k)) {
-                if let Some(n) = eval_numeric_str(v) {
-                    return Some(n);
-                }
+                return match eval_numeric_str(v) {
+                    Some(n) if n.is_finite() => Ok(Some(n)),
+                    _ => Err(()),
+                };
             }
         }
-        pos.get(pos_idx).and_then(|s| eval_numeric_str(s))
+        match pos.get(pos_idx) {
+            Some(s) => match eval_numeric_str(s) {
+                Some(n) if n.is_finite() => Ok(Some(n)),
+                _ => Err(()),
+            },
+            None => Ok(None),
+        }
+    };
+    let get_num = |keys: &[&str], pos_idx: usize| -> Option<f64> {
+        get_opt_num(keys, pos_idx).ok().flatten()
     };
     let get_log2_q = |pos_idx: usize| -> Option<(f64, Option<u64>)> {
         for k in ["q", "modulus"] {
@@ -3251,13 +3289,16 @@ fn eval_estimator_override(
                 let n_dim = get_num(&["n", "dim"], 0)?.round() as usize;
                 let (log2_q, exact_q) = get_log2_q(1)?;
                 let sigma = get_num(&["sigma", "s", "noise"], 2)?;
-                let m = get_num(&["m", "samples"], 3)
-                    .map(|v| v.round() as usize)
-                    .or(profile.param_m)
-                    .unwrap_or(n_dim);
-                let secret_sigma = get_num(&["secret_sigma", "ssigma"], 4)
-                    .or(profile.param_secret_sigma)
-                    .unwrap_or(sigma);
+                let m = match get_opt_num(&["m", "samples"], 3) {
+                    Ok(Some(v)) if v >= 1.0 && v <= usize::MAX as f64 => v.round() as usize,
+                    Ok(Some(_)) | Err(()) => return None,
+                    Ok(None) => profile.param_m.unwrap_or(n_dim),
+                };
+                let secret_sigma = match get_opt_num(&["secret_sigma", "ssigma"], 4) {
+                    Ok(Some(v)) if v > 0.0 => v,
+                    Ok(Some(_)) | Err(()) => return None,
+                    Ok(None) => profile.param_secret_sigma.unwrap_or(sigma),
+                };
                 let (c, q_bits, beta) =
                     estimate_lwe_params_core_svp_log2_q(n_dim, log2_q, sigma, m, secret_sigma, metric);
                 let q_lbl = format_q_label(log2_q, exact_q);
@@ -3268,9 +3309,17 @@ fn eval_estimator_override(
                 ));
             }
             let n = get_num(&["n", "ring"], 0)?.round() as u32;
-            let k = get_num(&["k", "rank"], 1)
-                .map(|v| v.round() as u32)
-                .unwrap_or(if n >= 512 { 1 } else { 3 });
+            let k = match get_opt_num(&["k", "rank"], 1) {
+                Ok(Some(v)) if v >= 1.0 && v <= u32::MAX as f64 => v.round() as u32,
+                Ok(Some(_)) | Err(()) => return None,
+                Ok(None) => {
+                    if n >= 512 {
+                        1
+                    } else {
+                        3
+                    }
+                }
+            };
             let (log2_q, exact_q) = get_log2_q(2)?;
             let eta = get_num(&["eta", "noise"], 3)?;
             let (c, q_bits, beta) = estimate_mlwe_core_svp_log2_q(n, k, log2_q, eta, metric);
@@ -3282,16 +3331,26 @@ fn eval_estimator_override(
             ))
         }
         "sis" | "msis" | "ringsis" => {
-            let n = get_num(&["n", "ring"], 0)
-                .map(|v| v.round() as u32)
-                .unwrap_or(256);
-            let k = get_num(&["k", "rank"], 1)
-                .map(|v| v.round() as u32)
-                .unwrap_or(6);
-            let q = get_num(&["q", "modulus"], 2)
-                .map(|v| v.round() as u64)
-                .unwrap_or(8_380_417);
-            let beta_sis = get_num(&["beta", "beta_sis", "bound", "norm"], 3).unwrap_or(262_144.0);
+            let n = match get_opt_num(&["n", "ring"], 0) {
+                Ok(Some(v)) if v >= 1.0 && v <= u32::MAX as f64 => v.round() as u32,
+                Ok(Some(_)) | Err(()) => return None,
+                Ok(None) => 256,
+            };
+            let k = match get_opt_num(&["k", "rank"], 1) {
+                Ok(Some(v)) if v >= 1.0 && v <= u32::MAX as f64 => v.round() as u32,
+                Ok(Some(_)) | Err(()) => return None,
+                Ok(None) => 6,
+            };
+            let q = match get_opt_num(&["q", "modulus"], 2) {
+                Ok(Some(v)) if v >= 3.0 && v <= u64::MAX as f64 => v.round() as u64,
+                Ok(Some(_)) | Err(()) => return None,
+                Ok(None) => 8_380_417,
+            };
+            let beta_sis = match get_opt_num(&["beta", "beta_sis", "bound", "norm"], 3) {
+                Ok(Some(v)) if v > 0.0 => v,
+                Ok(Some(_)) | Err(()) => return None,
+                Ok(None) => 262_144.0,
+            };
             let (c, q_bits, bkz) = estimate_sis_core_svp(n, k, q, beta_sis);
             Some((
                 c,
@@ -3300,10 +3359,17 @@ fn eval_estimator_override(
             ))
         }
         "gnfs" | "rsa" | "factoring" => {
-            let bits = get_num(&["bits", "n", "modulus"], 0)
-                .or_else(|| args_raw.and_then(detect_rsa_bits))
-                .or(profile.rsa_bits)
-                .unwrap_or(2048.0);
+            let bits = match get_opt_num(&["bits", "n", "modulus"], 0) {
+                Ok(Some(v)) if v >= 1.0 => v,
+                Ok(Some(_)) | Err(()) => return None,
+                Ok(None) => {
+                    if args_raw.is_some_and(|a| !a.trim().is_empty()) {
+                        args_raw.and_then(detect_rsa_bits)?
+                    } else {
+                        profile.rsa_bits.unwrap_or(2048.0)
+                    }
+                }
+            };
             let (c, q_bits) = estimate_gnfs(bits);
             Some((c, Some(q_bits), format!("GNFS({bits:.0})")))
         }
@@ -3334,12 +3400,16 @@ fn eval_estimator_override(
             Some((c, Some(q_bits), lbl.to_string()))
         }
         "grover" | "symmetric" | "sym" => {
-            if let Some(bits) = get_num(&["bits", "lambda", "k", "key"], 0) {
-                return Some((
-                    bits,
-                    Some(0.5 * bits),
-                    format!("Grover/Symmetric({bits:.0}-bit)"),
-                ));
+            match get_opt_num(&["bits", "lambda", "k", "key"], 0) {
+                Ok(Some(bits)) if bits > 0.0 => {
+                    return Some((
+                        bits,
+                        Some(0.5 * bits),
+                        format!("Grover/Symmetric({bits:.0}-bit)"),
+                    ));
+                }
+                Ok(Some(_)) | Err(()) => return None,
+                Ok(None) => {}
             }
             if let Some(arg) = args_raw {
                 let (c, q_bits, lbl) = estimate_symmetric(arg, Some(lambda));
@@ -4071,6 +4141,33 @@ fn native_assumption_estimate(
             }
             if let Some(m) = profile.param_m {
                 m_opt = Some(m);
+            }
+
+            // Reject conflicting `sigma` supplied alongside a CBD (`eta`) preset unless `eta` is explicitly overridden.
+            if profile.param_sigma.is_some()
+                && profile.param_eta.is_none()
+                && !named_map.contains_key("eta")
+                && eta_opt.is_some()
+            {
+                let msg = format!(
+                    "conflicting lattice noise parameter 'sigma' supplied for CBD/eta assumption '{name}' (eta={:.1})",
+                    eta_opt.unwrap_or(0.0)
+                );
+                push_issue(
+                    issues,
+                    "E_REFINE_PARAM_MISMATCH",
+                    msg.clone(),
+                    "Use `eta` for MLWE CBD presets or specify an explicit LWE assumption with `n`, `q`, and `sigma`.".to_string(),
+                );
+                conditional.push(msg);
+                return AssumptionEstimate {
+                    classical_bits: 0.0,
+                    quantum_bits: Some(0.0),
+                    label: "Unverified(invalid-lattice-params)".to_string(),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: true,
+                };
             }
 
             // Check explicit LWE (`sigma`) path first when `k` is not explicitly set in profile/named.

@@ -347,7 +347,7 @@ private def normDisjunctBase (cs : List Char) : List Char :=
   let lc := trimmed.map toLowerAsciiChar
   let noPrefix := stripStdAssumpPrefix lc
   let beforeParen := takeBeforeParen noPrefix
-  (beforeParen.filter (fun c => c.isAlphanum)).map toLowerAsciiChar
+  (beforeParen.filter isAsciiAlphaNum).map toLowerAsciiChar
 
 def hasPqHybridTag (s : String) : Bool :=
   match splitTopLevelPipeAux s.data 0 [] [] with
@@ -359,10 +359,23 @@ def hasPqHybridTag (s : String) : Bool :=
         if bases.any List.isEmpty then false
         else bases.any isPqFamilyBase
 
+private def declGuardsAssumptionAsPqHybrid (decl targetBase : String) : Bool :=
+  let t := normDisjunctBase targetBase.data
+  match splitTopLevelPipeAux decl.data 0 [] [] with
+  | none => false
+  | some parts =>
+      if parts.length < 2 then false
+      else
+        let bases := parts.map normDisjunctBase
+        if bases.any List.isEmpty then false
+        else
+          bases.contains t && bases.any (fun b => b != t && isPqFamilyBase b)
+
 /-- Recognizes post-quantum hybrid assumptions permitted under `quantumThreat = true` in AGM,
     matching Rust `proofoven-certcheck::hop_v2::is_pq_hybrid_assumption` 1-to-1. -/
 def isPqHybridAssumption (assumptionName : String) (declaredAssumptions : List String := []) : Bool :=
-  hasPqHybridTag assumptionName || declaredAssumptions.any hasPqHybridTag
+  hasPqHybridTag assumptionName ||
+  declaredAssumptions.any (fun d => declGuardsAssumptionAsPqHybrid d assumptionName)
 
 /-- Canonical statement a `LeanWitnessV2` theorem must prove for a hop between
     `gFrom` and `gTo` with declared `loss`. The live Lean bridge generates this exact

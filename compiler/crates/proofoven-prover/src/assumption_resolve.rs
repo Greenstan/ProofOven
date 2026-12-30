@@ -21,8 +21,8 @@ use crate::estimator::{
     symmetric_primitive_key_bits, ResolvedAssumptionArg,
 };
 use crate::keyspace::{
-    eval_expr_numeric, eval_secret_key_type_bits, eval_type_bits, game_keyspace_bits,
-    is_key_param_name, scheme_method_keyspace_bits, type_arg_numeric, NumericEnv,
+    eval_expr_numeric, eval_secret_key_type_bits, eval_type_bits, game_keyspace_bits_with_fns,
+    is_key_param_name, scheme_method_keyspace_bits_with_fns, type_arg_numeric, FnDefs, NumericEnv,
 };
 use crate::notions_lib::lookup_std_assumption;
 use crate::RefineProfile;
@@ -52,6 +52,28 @@ pub(crate) struct ResolutionOutcome {
 struct Entity {
     direct_refs: BTreeSet<String>,
     ret_type: Option<TypeExpr>,
+    key_param_types: Vec<TypeExpr>,
+    fn_def: Option<(Vec<Param>, Vec<Spanned<Stmt>>)>,
+}
+
+impl Entity {
+    fn key_bits(&self, env: &NumericEnv, fn_defs: &FnDefs) -> Option<f64> {
+        let mut candidates = Vec::new();
+        for t in &self.key_param_types {
+            if let Some(bits) = eval_type_bits(t, env) {
+                candidates.push(bits);
+            }
+        }
+        if let Some((params, body)) = &self.fn_def {
+            if let Some(bits) = scheme_method_keyspace_bits_with_fns(params, body, env, fn_defs) {
+                candidates.push(bits);
+            }
+        }
+        candidates
+            .into_iter()
+            .filter(|b| b.is_finite() && *b >= 0.0)
+            .reduce(f64::min)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -65,7 +87,7 @@ struct SchemeEntity {
 }
 
 impl SchemeEntity {
-    fn key_bits(&self, env: &NumericEnv) -> Option<f64> {
+    fn key_bits(&self, env: &NumericEnv, fn_defs: &FnDefs) -> Option<f64> {
         let primary_kind = self.scheme_kinds.first().map(String::as_str);
         let mut candidates = Vec::new();
         for t in &self.key_ret_types {
@@ -79,7 +101,7 @@ impl SchemeEntity {
             }
         }
         for (params, body) in &self.methods {
-            if let Some(bits) = scheme_method_keyspace_bits(params, body, env) {
+            if let Some(bits) = scheme_method_keyspace_bits_with_fns(params, body, env, fn_defs) {
                 candidates.push(bits);
             }
         }
@@ -109,6 +131,8 @@ struct UserIndex {
     algebra_zp_star_bits: BTreeMap<String, f64>,
     algebra_is_sym_pairing: BTreeSet<String>,
     games: BTreeMap<String, Vec<Spanned<Stmt>>>,
+    fn_defs: FnDefs,
+    unresolved_consts: BTreeSet<String>,
 }
 
 impl UserIndex {
@@ -116,6 +140,16 @@ impl UserIndex {
         let mut idx = Self::default();
         collect_top(items, "", env, &mut idx);
         idx
+    }
+
+    fn is_unresolved_const(&self, name: &str) -> bool {
+        if self.unresolved_consts.contains(name) {
+            return true;
+        }
+        let key = normalize_ident_key(name);
+        self.unresolved_consts
+            .iter()
+            .any(|c| normalize_ident_key(c) == key)
     }
 
     fn is_algebra_mult_group(&self, name: &str) -> bool {
@@ -205,17 +239,30 @@ fn add_declared_name(idx: &mut UserIndex, prefix: &str, name: &str) {
     }
 }
 
-fn add_entity(
+fn add_entity_full(
     idx: &mut UserIndex,
     prefix: &str,
     name: &str,
     refs: BTreeSet<String>,
     ret_type: Option<TypeExpr>,
+    key_param_types: Vec<TypeExpr>,
+    fn_def: Option<(Vec<Param>, Vec<Spanned<Stmt>>)>,
 ) {
     let entity = Entity {
         direct_refs: refs,
         ret_type,
+        key_param_types,
+        fn_def: fn_def.clone(),
     };
+    if let Some(fd) = fn_def {
+        idx.fn_defs.insert(name.to_string(), fd.clone());
+        if !prefix.is_empty() {
+            idx.fn_defs.insert(format!("{prefix}.{name}"), fd.clone());
+            if let Some((_, tail)) = prefix.rsplit_once('.') {
+                idx.fn_defs.insert(format!("{tail}.{name}"), fd);
+            }
+        }
+    }
     idx.entities.insert(name.to_string(), entity.clone());
     if !prefix.is_empty() {
         idx.entities.insert(format!("{prefix}.{name}"), entity.clone());
@@ -430,9 +477,20 @@ fn collect_top(items: &[Spanned<TopDecl>], prefix: &str, env: &NumericEnv, idx: 
                 add_declared_name(idx, prefix, name);
                 let mut refs = BTreeSet::new();
                 collect_refs_stmts(body, &mut refs);
-                add_entity(idx, prefix, name, refs, ret.clone());
-                // Parameters are local, not top-level declared arguments.
-                let _ = params;
+                let key_param_types: Vec<TypeExpr> = params
+                    .iter()
+                    .filter(|p| is_key_param_name(&p.name))
+                    .filter_map(|p| p.ty.clone())
+                    .collect();
+                add_entity_full(
+                    idx,
+                    prefix,
+                    name,
+                    refs,
+                    ret.clone(),
+                    key_param_types,
+                    Some((params.clone(), body.clone())),
+                );
             }
             TopDecl::Assumption { name, params, .. } => {
                 let base = name.split('(').next().unwrap_or(name).trim();
@@ -478,8 +536,16 @@ fn collect_top(items: &[Spanned<TopDecl>], prefix: &str, env: &NumericEnv, idx: 
                     }
                 }
             }
+            TopDecl::Const { name, .. } => {
+                add_declared_name(idx, prefix, name);
+                if !env.contains_key(name) {
+                    idx.unresolved_consts.insert(name.clone());
+                    if !prefix.is_empty() {
+                        idx.unresolved_consts.insert(format!("{prefix}.{name}"));
+                    }
+                }
+            }
             TopDecl::SecParam { name, .. }
-            | TopDecl::Const { name, .. }
             | TopDecl::TypeAlias { name, .. }
             | TopDecl::Struct { name, .. }
             | TopDecl::Enum { name, .. }
@@ -920,7 +986,7 @@ fn resolve_one_arg(arg: &str, idx: &UserIndex, env: &NumericEnv) -> ArgResolutio
             resolved: true,
             user_defined_name: Some(trimmed.to_string()),
             deps: transitive_deps(&scheme.direct_refs, idx),
-            key_bits: scheme.key_bits(env),
+            key_bits: scheme.key_bits(env, &idx.fn_defs),
             hash_out_bits: scheme.hash_out_bits(env),
             ..ArgResolution::default()
         };
@@ -930,6 +996,7 @@ fn resolve_one_arg(arg: &str, idx: &UserIndex, env: &NumericEnv) -> ArgResolutio
             resolved: true,
             user_defined_name: Some(trimmed.to_string()),
             deps: transitive_deps(&entity.direct_refs, idx),
+            key_bits: entity.key_bits(env, &idx.fn_defs),
             hash_out_bits: entity
                 .ret_type
                 .as_ref()
@@ -937,6 +1004,9 @@ fn resolve_one_arg(arg: &str, idx: &UserIndex, env: &NumericEnv) -> ArgResolutio
                 .filter(|b| b.is_finite() && *b > 0.0),
             ..ArgResolution::default()
         };
+    }
+    if idx.is_unresolved_const(trimmed) {
+        return ArgResolution::default();
     }
     if let Some(&v) = env.get(trimmed)
         && v.is_finite()
@@ -1097,7 +1167,7 @@ fn compute_scheme_keyspace(
         let txt = format_expr_compact(&lhs.node);
         let scheme_name = txt.split('(').next().unwrap_or(&txt).trim();
         if let Some(scheme) = idx.lookup_scheme(scheme_name)
-            && let Some(bits) = scheme.key_bits(env)
+            && let Some(bits) = scheme.key_bits(env, &idx.fn_defs)
         {
             candidates.push(bits);
         }
@@ -1106,7 +1176,11 @@ fn compute_scheme_keyspace(
     for desc in resolved.values() {
         if let Some(uname) = &desc.user_defined_name
             && let Some(scheme) = idx.lookup_scheme(uname)
-            && let Some(bits) = scheme.key_bits(env)
+            && let Some(bits) = scheme.key_bits(env, &idx.fn_defs)
+        {
+            candidates.push(bits);
+        } else if desc.user_defined
+            && let Some(bits) = desc.key_bits
         {
             candidates.push(bits);
         }
@@ -1132,7 +1206,7 @@ fn compute_scheme_keyspace(
                     .map(|(_, v)| v)
             });
             if let Some(body) = body
-                && let Some(bits) = game_keyspace_bits(body, env)
+                && let Some(bits) = game_keyspace_bits_with_fns(body, env, &idx.fn_defs)
             {
                 candidates.push(bits);
             }
@@ -1172,7 +1246,7 @@ fn compute_scheme_keyspace(
             })
         });
         if mentions
-            && let Some(bits) = scheme.key_bits(env)
+            && let Some(bits) = scheme.key_bits(env, &idx.fn_defs)
         {
             ref_candidates.push(bits);
         }
@@ -1331,6 +1405,12 @@ pub(crate) fn resolve_assumptions(
                 ..ResolvedAssumptionArg::default()
             };
             let is_crhf = desc.meta.is_some_and(|m| m.id == "crhf");
+            let is_rsa_class = desc
+                .meta
+                .is_some_and(|m| m.class == proofoven_ir::assumptions::AssumptionClass::FactoringRsa);
+            let mut unnamed_bare_numeric_count = 0usize;
+            let mut has_named_modulus = false;
+            let mut has_explicit_rsa_tag = false;
             for (arg_idx, arg) in args.iter().enumerate() {
                 let (named_key, val_str) = match split_top_level_eq(arg) {
                     Some((k, v)) => {
@@ -1352,6 +1432,20 @@ pub(crate) fn resolve_assumptions(
                         deps: Vec::new(),
                     });
                     continue;
+                }
+                if named_key.is_some_and(|k| {
+                    matches!(
+                        normalize_ident_key(k).as_str(),
+                        "n" | "modulus" | "bits" | "rsabits"
+                    )
+                }) {
+                    has_named_modulus = true;
+                }
+                if res.modulus_bits.is_some() {
+                    has_explicit_rsa_tag = true;
+                }
+                if named_key.is_none() && res.numeric_val.is_some() && res.modulus_bits.is_none() {
+                    unnamed_bare_numeric_count += 1;
                 }
                 if let Some(p) = res.primitive {
                     desc.primitive_id = Some(p.name);
@@ -1434,6 +1528,20 @@ pub(crate) fn resolve_assumptions(
                 {
                     desc.key_bits = Some(kb);
                 }
+            }
+            if is_rsa_class
+                && unnamed_bare_numeric_count >= 2
+                && !has_named_modulus
+                && !has_explicit_rsa_tag
+            {
+                desc.modulus_bits = None;
+                desc.resolved = false;
+                outcome.issues.push(ResolutionIssue {
+                    assumption: cname.clone(),
+                    arg: full_name.clone(),
+                    kind: ResolutionIssueKind::UnresolvedArg,
+                    deps: Vec::new(),
+                });
             }
             desc.transitive_stdlib_deps.sort();
             desc.transitive_stdlib_deps.dedup();

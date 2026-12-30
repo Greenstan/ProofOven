@@ -1,5 +1,5 @@
 // Clean-room G02 (STANDING): PRF-MAC EUF-CMA (Katz-Lindell S12; CoreV3 Slice 2).
-// Ground truth: STANDING proof -> PROVED at classical 124 bits (q_V = 16).
+// Ground truth: STANDING proof -> PROVED at classical 123 bits (q_V = 16; Adv <= 17/2^128 = 2^-123.91 < 2^-123).
 level L3
 import std.notions.EUF_CMA
 import std.assump.PRF
@@ -36,4 +36,4 @@ module G02_PrfMac_Standing(secparam lambda = 128):
 
   refine prf_mac_standing:
     profile: q_T = 16, q_V = 16
-    target: classical 124 bits
+    target: classical 123 bits

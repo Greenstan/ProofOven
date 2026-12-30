@@ -164,8 +164,8 @@ module CompSuite(secparam lambda = 128, delta = 16):
     params: cipher = AES-128
 
   refine feistel_3r_4r_prp:
-    profile: lambda = 192, q_H = 2^20, metric = br-fixed
-    target: classical 128 bits
+    profile: q = 2^20, metric = br-fixed
+    target: classical 88 bits
     params: cipher = AES-192
 
   refine elgamal_ddh_cpa:

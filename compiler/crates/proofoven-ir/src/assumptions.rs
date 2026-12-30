@@ -272,10 +272,19 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         "io" | "ioind" | "iosecurity" => sym_meta("io", false),
         "slhdsa" | "sphincs" => sym_meta("slh_dsa", false),
         "aes" | "aes128" | "aes192" | "aes256" | "aes128gcm" | "aes192gcm"
-        | "aes256gcm" | "chacha20" | "chacha20poly1305" | "salsa20" | "des" | "tdes"
-        | "3des" | "tripledes" | "doubledes" | "rc4" | "sha1" | "sha256" | "sha512"
-        | "sha3256" | "sha3512" | "md5" | "blake3" | "keccak" | "poseidon"
+        | "aes256gcm" | "chacha20" | "chacha20poly1305" | "salsa20" | "tdes"
+        | "3des" | "tripledes" | "sha256" | "sha512"
+        | "sha3256" | "sha3512" | "blake3" | "keccak" | "poseidon"
         | "ascon" | "speck" => sym_meta("primitive", true),
+        "des" | "doubledes" | "rc4" | "sha1" | "md5" => AssumptionMeta {
+            id: "primitive",
+            class: AssumptionClass::Symmetric,
+            shor_broken: false,
+            decision: true,
+            keyspace_cappable: true,
+            broken: true,
+            requires_pairing: false,
+        },
         "hmac" | "mac" | "cbc" => sym_meta("mac", false),
         _ => return None,
     };
@@ -307,6 +316,63 @@ pub fn is_symmetric_pairing_name(raw: &str) -> bool {
     matches!(
         key.as_str(),
         "symmetricpairing" | "type1pairing" | "sympairing"
+    )
+}
+
+/// Canonical PQ-safe assumption-family allowlist used by `prover`, `certcheck`,
+/// and the Lean 4 kernel (`HopProofV2.isPqFamilyBase`).
+///
+/// Lowercases before stripping `std.assump.` so `STD.ASSUMP.MLWE` matches
+/// identically across Rust and Lean.
+pub fn is_pq_safe_disjunct_base(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let no_prefix = lowered.strip_prefix("std.assump.").unwrap_or(&lowered);
+    let base = no_prefix
+        .split_once('(')
+        .map(|(b, _)| b.trim())
+        .unwrap_or(no_prefix);
+    let key = normalize_ident_key(base);
+    matches!(
+        key.as_str(),
+        "mlwe"
+            | "rlwe"
+            | "lwe"
+            | "msis"
+            | "sis"
+            | "ringsis"
+            | "mlkem"
+            | "mlkem512"
+            | "mlkem768"
+            | "mlkem1024"
+            | "kyber"
+            | "kyber512"
+            | "kyber768"
+            | "kyber1024"
+            | "mldsa"
+            | "mldsa44"
+            | "mldsa65"
+            | "mldsa87"
+            | "dilithium"
+            | "dilithium2"
+            | "dilithium3"
+            | "dilithium5"
+            | "slhdsa"
+            | "slhdsa128"
+            | "slhdsa192"
+            | "slhdsa256"
+            | "sphincs"
+            | "ntru"
+            | "ntcf"
+            | "latticetlp"
+            | "pqtlp"
+            | "lweltp"
+            | "mlweltp"
+            | "fndsa"
+            | "falcon"
     )
 }
 
