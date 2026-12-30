@@ -2647,6 +2647,131 @@ fn normalize_sample_binders_for_rewrite(expr: &DeepCryptoExpr) -> DeepCryptoExpr
     }
 }
 
+/// KI-01: renumber generated binders canonically on both sides of an equivalence check.
+///
+/// `alpha_rename_stmts` numbers every binder, pure assignments included, before
+/// `lower_canon_stmts_rec` inlines the pure assignments, so two alpha-equivalent games can keep
+/// different generated names (an `effect_bind` binder `_v9` on one side, `_v8` on the other)
+/// and egg then compares them as different symbols. This renames every generated (`_v…`)
+/// binder of `Sample`, `LetBind` and `effect_bind` to `_c<n>` in pre-order, keeping its `$t$…`
+/// type tag. New names are fresh against every identifier on both sides, so a renaming can
+/// never capture a free variable: the result is alpha-equivalent to the input.
+fn canonical_binder_pair(e1: &DeepCryptoExpr, e2: &DeepCryptoExpr) -> (DeepCryptoExpr, DeepCryptoExpr) {
+    let mut used = BTreeSet::new();
+    collect_expr_names(e1, &mut used);
+    collect_expr_names(e2, &mut used);
+    let mut n1 = 0usize;
+    let mut n2 = 0usize;
+    (
+        canonical_binders_rec(e1, &mut n1, &used),
+        canonical_binders_rec(e2, &mut n2, &used),
+    )
+}
+
+fn collect_expr_names(expr: &DeepCryptoExpr, out: &mut BTreeSet<String>) {
+    match expr {
+        DeepCryptoExpr::Var(v) => {
+            out.insert(v.clone());
+        }
+        DeepCryptoExpr::Const(_) => {}
+        DeepCryptoExpr::UnOp(_, e) => collect_expr_names(e, out),
+        DeepCryptoExpr::BinOp(_, l, r) => {
+            collect_expr_names(l, out);
+            collect_expr_names(r, out);
+        }
+        DeepCryptoExpr::LetBind(x, r, b) => {
+            out.insert(x.clone());
+            collect_expr_names(r, out);
+            collect_expr_names(b, out);
+        }
+        DeepCryptoExpr::Sample(x, _, b) => {
+            out.insert(x.clone());
+            collect_expr_names(b, out);
+        }
+        DeepCryptoExpr::App(_, args) => {
+            for a in args {
+                collect_expr_names(a, out);
+            }
+        }
+    }
+}
+
+fn is_generated_binder(name: &str) -> bool {
+    let base = name.split('$').next().unwrap_or(name);
+    base.len() > 2 && base.starts_with("_v") && base[2..].bytes().all(|b| b.is_ascii_digit())
+}
+
+fn fresh_canonical_binder(old: &str, counter: &mut usize, used: &BTreeSet<String>) -> String {
+    let suffix = old.rfind("$t$").map(|i| &old[i..]).unwrap_or("");
+    loop {
+        let cand = format!("_c{}{}", *counter, suffix);
+        *counter += 1;
+        if !used.contains(&cand) {
+            return cand;
+        }
+    }
+}
+
+fn canonical_binders_rec(
+    expr: &DeepCryptoExpr,
+    counter: &mut usize,
+    used: &BTreeSet<String>,
+) -> DeepCryptoExpr {
+    match expr {
+        DeepCryptoExpr::Var(_) | DeepCryptoExpr::Const(_) => expr.clone(),
+        DeepCryptoExpr::UnOp(op, e) => {
+            DeepCryptoExpr::UnOp(*op, Box::new(canonical_binders_rec(e, counter, used)))
+        }
+        DeepCryptoExpr::BinOp(op, l, r) => {
+            let l2 = canonical_binders_rec(l, counter, used);
+            let r2 = canonical_binders_rec(r, counter, used);
+            DeepCryptoExpr::BinOp(*op, Box::new(l2), Box::new(r2))
+        }
+        DeepCryptoExpr::Sample(x, d, b) => {
+            if is_generated_binder(x) {
+                let nx = fresh_canonical_binder(x, counter, used);
+                let b2 = b.subst_var(x, &DeepCryptoExpr::Var(nx.clone()));
+                DeepCryptoExpr::Sample(nx, d.clone(), Box::new(canonical_binders_rec(&b2, counter, used)))
+            } else {
+                DeepCryptoExpr::Sample(x.clone(), d.clone(), Box::new(canonical_binders_rec(b, counter, used)))
+            }
+        }
+        DeepCryptoExpr::LetBind(x, r, b) => {
+            let r2 = canonical_binders_rec(r, counter, used);
+            if is_generated_binder(x) {
+                let nx = fresh_canonical_binder(x, counter, used);
+                let b2 = b.subst_var(x, &DeepCryptoExpr::Var(nx.clone()));
+                DeepCryptoExpr::LetBind(nx, Box::new(r2), Box::new(canonical_binders_rec(&b2, counter, used)))
+            } else {
+                DeepCryptoExpr::LetBind(x.clone(), Box::new(r2), Box::new(canonical_binders_rec(b, counter, used)))
+            }
+        }
+        DeepCryptoExpr::App(f, args) => {
+            if f == "effect_bind" && args.len() == 3 {
+                if let DeepCryptoExpr::Var(x) = &args[0] {
+                    let rhs = canonical_binders_rec(&args[1], counter, used);
+                    if is_generated_binder(x) {
+                        let nx = fresh_canonical_binder(x, counter, used);
+                        let body = args[2].subst_var(x, &DeepCryptoExpr::Var(nx.clone()));
+                        return DeepCryptoExpr::App(
+                            f.clone(),
+                            vec![DeepCryptoExpr::Var(nx), rhs, canonical_binders_rec(&body, counter, used)],
+                        );
+                    }
+                    return DeepCryptoExpr::App(
+                        f.clone(),
+                        vec![args[0].clone(), rhs, canonical_binders_rec(&args[2], counter, used)],
+                    );
+                }
+            }
+            DeepCryptoExpr::App(
+                f.clone(),
+                args.iter().map(|a| canonical_binders_rec(a, counter, used)).collect(),
+            )
+        }
+    }
+}
+
 /// Automatically check semantic equivalence of two adjacent `.oven` game ASTs by:
 /// 1. Canonicalizing both game ASTs (alpha-renaming, dead pure assign elim, independent commuting, branch norm).
 /// 2. Checking structural equality of canonicalized games / lowered `DeepCryptoExpr`s.
@@ -2759,6 +2884,7 @@ pub fn check_adjacent_games_equiv_with_params(
     let e2 = normalize_sample_binders_for_rewrite(&lower_canon_stmts_to_crypto_expr_with_params(
         &c2, &eff2,
     ));
+    let (e1, e2) = canonical_binder_pair(&e1, &e2);
 
     if c1 == c2 || e1 == e2 {
         return GameEquivResult::CanonIdentical {
