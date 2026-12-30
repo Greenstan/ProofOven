@@ -963,14 +963,14 @@ fn all_12_hop_evidence_v2_variants_accept_when_valid() {
 
         let cert_pq = build_v2_cert(
             vec![g0, g1],
-            vec!["MLWE+Hybrid"],
+            vec!["DDH | MLWE"],
             vec![HopProofV2 {
                 from_game: "G0".to_string(),
                 to_game: "G1".to_string(),
                 loss: bound.clone(),
                 evidence: HopEvidenceV2::AgmV2 {
                     group_name: "BLS12-381".to_string(),
-                    assumption_name: "MLWE+Hybrid".to_string(),
+                    assumption_name: "DDH | MLWE".to_string(),
                     poly_degree: 4,
                     field_bits: 256,
                     linear_rep_vars: vec!["elem_X".to_string()],

@@ -547,22 +547,93 @@ fn is_unchopped_merkle_damgard(construction: &str) -> bool {
     is_md && !has_mitigation
 }
 
+fn is_pq_safe_assumption_disjunct(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let base = trimmed
+        .split_once('(')
+        .map(|(b, _)| b.trim())
+        .unwrap_or(trimmed);
+    let base = base.strip_prefix("std.assump.").unwrap_or(base);
+    let key: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        key.as_str(),
+        "mlwe"
+            | "rlwe"
+            | "lwe"
+            | "msis"
+            | "sis"
+            | "ringsis"
+            | "mlkem"
+            | "mlkem512"
+            | "mlkem768"
+            | "mlkem1024"
+            | "kyber"
+            | "kyber512"
+            | "kyber768"
+            | "kyber1024"
+            | "mldsa"
+            | "mldsa44"
+            | "mldsa65"
+            | "mldsa87"
+            | "dilithium"
+            | "dilithium2"
+            | "dilithium3"
+            | "dilithium5"
+            | "slhdsa"
+            | "slhdsa128"
+            | "slhdsa192"
+            | "slhdsa256"
+            | "sphincs"
+            | "ntru"
+            | "ntcf"
+            | "latticetlp"
+            | "pqtlp"
+            | "lweltp"
+            | "mlweltp"
+            | "fndsa"
+            | "falcon"
+    )
+}
+
+fn is_pq_hybrid_disjunction(s: &str) -> bool {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            '|' if depth == 0 => {
+                parts.push(&s[start..idx]);
+                start = idx + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return false;
+    }
+    parts.push(&s[start..]);
+    if parts.len() < 2 || parts.iter().any(|p| p.trim().is_empty()) {
+        return false;
+    }
+    parts.iter().any(|p| is_pq_safe_assumption_disjunct(p))
+}
+
 fn is_pq_hybrid_assumption(assumption: &str, declared: &BTreeSet<&str>) -> bool {
-    let has_pq_hybrid = |s: &str| -> bool {
-        let lower = s.to_ascii_lowercase();
-        let has_pq = lower.contains("mlwe")
-            || lower.contains("lwe")
-            || lower.contains("msis")
-            || lower.contains("ml-kem")
-            || lower.contains("ml_kem")
-            || lower.contains("ml-dsa")
-            || lower.contains("kyber")
-            || lower.contains("dilithium")
-            || lower.contains("pq");
-        let has_hybrid = lower.contains("hybrid") || lower.contains('+');
-        has_pq && has_hybrid
-    };
-    has_pq_hybrid(assumption) || declared.iter().any(|a| has_pq_hybrid(a))
+    is_pq_hybrid_disjunction(assumption) || declared.iter().any(|a| is_pq_hybrid_disjunction(a))
 }
 
 fn scale_rat_bound(

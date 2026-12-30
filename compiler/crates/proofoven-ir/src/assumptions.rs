@@ -30,6 +30,10 @@ pub struct AssumptionMeta {
     pub decision: bool,
     /// True when security is capped by a symmetric/scheme key-space bound.
     pub keyspace_cappable: bool,
+    /// True for cryptanalytically broken assumptions (e.g. `GGH`).
+    pub broken: bool,
+    /// True for assumptions that require a bilinear pairing.
+    pub requires_pairing: bool,
 }
 
 /// Normalize an identifier for exact alias matching (strip separators, lowercase).
@@ -93,6 +97,17 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         shor_broken: true,
         decision,
         keyspace_cappable: false,
+        broken: false,
+        requires_pairing: false,
+    };
+    let pairing_meta = |id: &'static str, decision: bool| AssumptionMeta {
+        id,
+        class: AssumptionClass::GroupDlog,
+        shor_broken: true,
+        decision,
+        keyspace_cappable: false,
+        broken: false,
+        requires_pairing: true,
     };
     let rsa_meta = |id: &'static str| AssumptionMeta {
         id,
@@ -100,6 +115,8 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         shor_broken: true,
         decision: false,
         keyspace_cappable: false,
+        broken: false,
+        requires_pairing: false,
     };
     let lwe_meta = |id: &'static str, decision: bool| AssumptionMeta {
         id,
@@ -107,6 +124,8 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         shor_broken: false,
         decision,
         keyspace_cappable: false,
+        broken: false,
+        requires_pairing: false,
     };
     let sis_meta = |id: &'static str| AssumptionMeta {
         id,
@@ -114,6 +133,8 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         shor_broken: false,
         decision: false,
         keyspace_cappable: false,
+        broken: false,
+        requires_pairing: false,
     };
     let quantum_meta = |id: &'static str| AssumptionMeta {
         id,
@@ -121,6 +142,8 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         shor_broken: false,
         decision: false,
         keyspace_cappable: false,
+        broken: false,
+        requires_pairing: false,
     };
     let sym_meta = |id: &'static str, decision: bool| AssumptionMeta {
         id,
@@ -128,6 +151,8 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         shor_broken: false,
         decision,
         keyspace_cappable: true,
+        broken: false,
+        requires_pairing: false,
     };
 
     let meta = match key.as_str() {
@@ -139,16 +164,16 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         "schnorr" => group_meta("schnorr", false),
         "qsdh" | "q_sdh" => group_meta("q_sdh", false),
         "sdh" => group_meta("sdh", false),
-        "bdh" => group_meta("bdh", false),
-        "dbdh" => group_meta("dbdh", true),
-        "sxdh" => group_meta("sxdh", true),
-        "xdh" => group_meta("xdh", false),
+        "bdh" => pairing_meta("bdh", false),
+        "dbdh" => pairing_meta("dbdh", true),
+        "sxdh" => pairing_meta("sxdh", true),
+        "xdh" => pairing_meta("xdh", false),
         "gapdh" | "gapcdh" => group_meta("gapdh", false),
         "omdl" | "onemoredl" => group_meta("omdl", false),
         "lrsq" => group_meta("lrsq", false),
         "elgamal" => group_meta("elgamal", false),
-        "pairing" | "bilinear" | "bilinearmap" => group_meta("pairing", true),
-        "bls" | "bls12381" | "bn254" => group_meta("pairing", false),
+        "pairing" | "bilinear" | "bilinearmap" => pairing_meta("pairing", true),
+        "bls" | "bls12381" | "bn254" => pairing_meta("pairing", false),
         "secp256k1" | "p192" | "secp192" | "secp192r1" | "p256" | "secp256"
         | "secp256r1" | "p384" | "secp384" | "secp384r1" | "p521" | "secp521"
         | "secp521r1" | "curve25519" | "25519" | "x25519" | "ed25519"
@@ -171,11 +196,22 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         "loworder" => AssumptionMeta {
             id: "loworder",
             class: AssumptionClass::FactoringRsa,
-            shor_broken: false,
+            shor_broken: true,
             decision: false,
             keyspace_cappable: false,
+            broken: false,
+            requires_pairing: false,
         },
-        "subgrouphiding" | "ggh" => rsa_meta("ggh"),
+        "subgrouphiding" => rsa_meta("subgrouphiding"),
+        "ggh" => AssumptionMeta {
+            id: "ggh",
+            class: AssumptionClass::FactoringRsa,
+            shor_broken: true,
+            decision: false,
+            keyspace_cappable: false,
+            broken: true,
+            requires_pairing: false,
+        },
 
         // ── Lattice / LWE / NTCF (post-quantum) ──
         "mlwe" => lwe_meta("mlwe", true),
@@ -249,6 +285,29 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
 /// Canonical registry of standard cryptographic assumptions (Spec 14 PRF-06).
 pub fn is_known_std_assumption(base: &str) -> bool {
     lookup_assumption_meta(base).is_some()
+}
+
+/// Exact catalog match for full multiplicative groups modulo a composite or
+/// prime (excluding explicit prime-order subgroup names like `ZpStarSubgroup`).
+pub fn is_multiplicative_zp_star_name(raw: &str) -> bool {
+    let base = split_assumption_base(raw).trim();
+    let trimmed = base.strip_prefix("std.assump.").unwrap_or(base);
+    let key = normalize_ident_key(trimmed);
+    matches!(
+        key.as_str(),
+        "zpstar" | "multiplicativegroup" | "modmultgroup" | "fpstar" | "zstar"
+    )
+}
+
+/// Exact catalog match for symmetric (Type-1) bilinear pairing names.
+pub fn is_symmetric_pairing_name(raw: &str) -> bool {
+    let base = split_assumption_base(raw).trim();
+    let trimmed = base.strip_prefix("std.assump.").unwrap_or(base);
+    let key = normalize_ident_key(trimmed);
+    matches!(
+        key.as_str(),
+        "symmetricpairing" | "type1pairing" | "sympairing"
+    )
 }
 
 /// Standard notions in `std.notions` v1 (Spec 15 Sec. 3.3 Wave 4).
@@ -412,7 +471,7 @@ pub fn parse_rsa_modulus_bits(raw: &str) -> Option<f64> {
         if let Some(rest) = compact.strip_prefix(prefix) {
             let digits = rest.trim_matches(|c| c == '(' || c == ')' || c == '-' || c == '_');
             if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
-                if let Ok(v) = digits.parse::<f64>() && v >= 16.0 {
+                if let Ok(v) = digits.parse::<f64>() && v.is_finite() && v >= 1.0 {
                     return Some(v);
                 }
             }
@@ -455,16 +514,17 @@ pub fn is_numeric_assumption_arg(s: &str) -> bool {
     if t.is_empty() {
         return true;
     }
-    if t.parse::<f64>().is_ok() {
+    let is_finite_num = |x: &str| x.parse::<f64>().is_ok_and(|v| v.is_finite());
+    if is_finite_num(t) {
         return true;
     }
     if let Some((b, e)) = t.split_once('^') {
-        if b.trim().parse::<f64>().is_ok() && e.trim().parse::<f64>().is_ok() {
+        if is_finite_num(b.trim()) && is_finite_num(e.trim()) {
             return true;
         }
     }
     if let Some((n, d)) = t.split_once('/') {
-        if n.trim().parse::<f64>().is_ok() && d.trim().parse::<f64>().is_ok() {
+        if is_finite_num(n.trim()) && is_finite_num(d.trim()) {
             return true;
         }
     }

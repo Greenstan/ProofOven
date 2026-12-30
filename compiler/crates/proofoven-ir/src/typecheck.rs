@@ -11854,7 +11854,7 @@ fn non_callable_literal_kind(expr: &Expr) -> Option<&'static str> {
 
 fn check_schemes_impls_and_calls(ir: &TypedIr, diags: &mut Vec<DiagnosticEnvelope>) {
     let base_scope = CallCheckScope::default();
-    check_decls_schemes_impls_and_calls(&ir.ast.items, &base_scope, diags);
+    check_decls_schemes_impls_and_calls(&ir.ast.items, &base_scope, true, diags);
 }
 
 fn collect_direct_containers(
@@ -11929,6 +11929,7 @@ fn collect_direct_containers(
 fn check_decls_schemes_impls_and_calls(
     items: &[Spanned<TopDecl>],
     outer_scope: &CallCheckScope,
+    is_top_level: bool,
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     let mut scope = outer_scope.clone();
@@ -12022,7 +12023,7 @@ fn check_decls_schemes_impls_and_calls(
                     child_scope.containers.remove(&p.name);
                     param_locals.insert(p.name.clone());
                 }
-                check_decls_schemes_impls_and_calls(body, &child_scope, diags);
+                check_decls_schemes_impls_and_calls(body, &child_scope, false, diags);
             }
             TopDecl::Module { params, body, .. } | TopDecl::Algebra { params, body, .. } => {
                 let mut child_scope = scope.clone();
@@ -12034,13 +12035,31 @@ fn check_decls_schemes_impls_and_calls(
                     child_scope.containers.remove(&p.name);
                     param_locals.insert(p.name.clone());
                 }
-                check_decls_schemes_impls_and_calls(body, &child_scope, diags);
+                check_decls_schemes_impls_and_calls(body, &child_scope, false, diags);
             }
             TopDecl::Const { value, .. } | TopDecl::SchemeAlias { value, .. } => {
                 let empty = BTreeSet::new();
                 check_calls_in_expr(&value.node, value.span, &scope, &empty, diags);
             }
-            TopDecl::Fn { params, body, .. } => {
+            TopDecl::Fn { name, params, body, .. } => {
+                if is_top_level
+                    && let Some(prim) = crate::primitives::lookup_primitive_or_alias(name)
+                {
+                    diags.push(
+                        DiagnosticEnvelope::warning(
+                            "W_SCHEME_SHADOWS_STDLIB",
+                            item.span,
+                            format!(
+                                "user-defined function '{name}' shadows stdlib primitive '{}'",
+                                prim.name
+                            ),
+                        )
+                        .with_repair(format!(
+                            "Rename function '{name}' if shadowing stdlib '{}' was unintentional, or keep it knowing the local function takes precedence in this file.",
+                            prim.name
+                        )),
+                    );
+                }
                 let mut locals = BTreeSet::new();
                 for p in params {
                     if let Some(def) = &p.default {
@@ -12083,7 +12102,7 @@ fn check_decls_schemes_impls_and_calls(
                     locals.insert(p.name.clone());
                 }
                 check_calls_in_stmts(body, &scope, &mut locals, diags);
-                check_decls_schemes_impls_and_calls(games, &scope, diags);
+                check_decls_schemes_impls_and_calls(games, &scope, false, diags);
             }
             TopDecl::Reduction { params, assumption, body, methods, .. } => {
                 let mut child_scope = scope.clone();
@@ -12100,7 +12119,7 @@ fn check_decls_schemes_impls_and_calls(
                 }
                 check_calls_in_stmts(body, &child_scope, &mut locals, diags);
                 if !methods.is_empty() {
-                    check_decls_schemes_impls_and_calls(methods, &child_scope, diags);
+                    check_decls_schemes_impls_and_calls(methods, &child_scope, false, diags);
                 }
             }
             TopDecl::Protocol {
