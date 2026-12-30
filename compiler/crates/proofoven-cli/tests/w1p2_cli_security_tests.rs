@@ -1080,3 +1080,555 @@ module V1Equiv:
     );
     assert_eq!(parse_json(&vc_swap)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
 }
+
+// ============================================================================
+// G-W1 Round-2 Track C Security Regressions (RT2-1-1, RT2-1-2, RT2-1-3, RT2-1-4, RT2-2-4)
+// ============================================================================
+
+#[test]
+fn gw1_r2_rt2_1_1_ssa_provenance_blocks_dead_post_guess_encrypt_and_kem_spoof() {
+    let (dir, _guard) = make_temp_dir("gw1_r2_rt2_1_1");
+    let honest_hybrid = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven"),
+    )
+    .expect("read hybrid fixture");
+
+    // 1. Exact RT2-1-1 exploit: feed A.guess(c0) fixed constant encryption, then execute
+    //    dead post-guess `c_unused <- D.encrypt(k, m0)` vs `D.encrypt(k, m1)`.
+    let rt2_1_1_dead_enc = honest_hybrid.replace(
+        r#"assumption OT_IND(D):
+  game Real(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c <- D.encrypt(k, m0)
+    out <- A.guess(c)
+    return out
+
+  game Ideal(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c <- D.encrypt(k, m1)
+    out <- A.guess(c)
+    return out"#,
+        r#"assumption OT_IND(D):
+  game Real(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c0 <- D.encrypt(k, 0x00:8)
+    out <- A.guess(c0)
+    c_unused <- D.encrypt(k, m0)
+    return out
+
+  game Ideal(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c0 <- D.encrypt(k, 0x00:8)
+    out <- A.guess(c0)
+    c_unused <- D.encrypt(k, m1)
+    return out"#,
+    );
+    assert_ne!(rt2_1_1_dead_enc, honest_hybrid);
+    let f1 = write_file(&dir, "rt2_1_1_dead_enc.oven", &rt2_1_1_dead_enc);
+    let o1 = run_oven(&["bake", f1.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o1.status.code(),
+        Some(0),
+        "RT2-1-1: dead post-guess D.encrypt in OT_IND(D) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o1.stdout)
+    );
+
+    // 2. Variant overwriting the same variable `c` after `out <- A.guess(c)`.
+    let rt2_1_1_overwrite = rt2_1_1_dead_enc
+        .replace("c0 <- D.encrypt(k, 0x00:8)", "c <- D.encrypt(k, 0x00:8)")
+        .replace("out <- A.guess(c0)", "out <- A.guess(c)")
+        .replace("c_unused <- D.encrypt", "c <- D.encrypt");
+    let f2 = write_file(&dir, "rt2_1_1_overwrite.oven", &rt2_1_1_overwrite);
+    let o2 = run_oven(&["bake", f2.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o2.status.code(),
+        Some(0),
+        "RT2-1-1: post-guess overwrite of `c` in OT_IND(D) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o2.stdout)
+    );
+
+    // 3. Symmetric KEM assumption attack: local `IND_CPA(K)` passing random `ss_r` in BOTH Real
+    //    and Ideal, with dead post-distinguish `K.encaps` / mismatched `(pk2, c1, ss1)`.
+    let rt2_1_1_kem_spoof = honest_hybrid.replace(
+        "import std.notions.IND_CPA",
+        r#"import std.notions.IND_CPA
+
+assumption IND_CPA(K):
+  game Real(A: adversary):
+    (pk, sk) <- K.keygen()
+    (c_kem, ss) <- K.encaps(pk)
+    ss_r <-$ Bits(128)
+    out <- A.distinguish(pk, c_kem, ss_r)
+    out_dead <- A.distinguish(pk, c_kem, ss)
+    return out
+  game Ideal(A: adversary):
+    (pk, sk) <- K.keygen()
+    (c_kem, ss) <- K.encaps(pk)
+    ss_r <-$ Bits(128)
+    out <- A.distinguish(pk, c_kem, ss_r)
+    return out"#,
+    );
+    let f3 = write_file(&dir, "rt2_1_1_kem_spoof.oven", &rt2_1_1_kem_spoof);
+    let o3 = run_oven(&["bake", f3.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o3.status.code(),
+        Some(0),
+        "RT2-1-1: dead post-distinguish A.distinguish in local IND_CPA(K) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o3.stdout)
+    );
+
+    // Positive control: canonical HybridPKE fixture still bakes cleanly.
+    let f_ok = write_file(&dir, "rt2_1_1_pos.oven", &honest_hybrid);
+    let o_ok = run_oven(&["bake", f_ok.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        o_ok.status.code(),
+        Some(0),
+        "RT2-1-1 positive control must bake cleanly:\n{}",
+        String::from_utf8_lossy(&o_ok.stdout)
+    );
+    assert_eq!(parse_json(&o_ok)["verdict"], "Baked");
+}
+
+#[test]
+fn gw1_r2_rt2_1_2_instance_id_provenance_blocks_two_coin_rkem() {
+    let (dir, _guard) = make_temp_dir("gw1_r2_rt2_1_2");
+    let honest_hybrid = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven"),
+    )
+    .expect("read hybrid fixture");
+
+    // 1. Exact RT2-1-2 exploit: `b1` selects message in `D.encrypt`, independent `b_fresh` tested in `return`.
+    let two_coin_rkem = honest_hybrid.replace(
+        r#"  reduction R_KEM(A) for IND_CPA(K):
+    distinguish(pk, c_kem, ss):
+      (m0, m1) <- A.choose(pk)
+      b <-$ Bool
+      c_dem <- D.encrypt(ss, if b then m1 else m0)
+      b2 <- A.guess((c_kem, c_dem))
+      return b2 == b"#,
+        r#"  reduction R_KEM(A) for IND_CPA(K):
+    distinguish(pk, c_kem, ss):
+      (m0, m1) <- A.choose(pk)
+      b1 <-$ Bool
+      c_dem <- D.encrypt(ss, if b1 then m1 else m0)
+      b_fresh <-$ Bool
+      b2 <- A.guess((c_kem, c_dem))
+      return b2 == b_fresh"#,
+    );
+    assert_ne!(two_coin_rkem, honest_hybrid);
+    let f1 = write_file(&dir, "rt2_1_2_two_coin.oven", &two_coin_rkem);
+    let o1 = run_oven(&["bake", f1.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o1.status.code(),
+        Some(0),
+        "RT2-1-2: two-coin R_KEM (`b1` vs `b_fresh`) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o1.stdout)
+    );
+
+    // 2. Cross-choose message mixing: `m0` from 1st `A.choose(pk)` and `m1` from 2nd `A.choose(pk)`.
+    let cross_choose_rkem = honest_hybrid.replace(
+        r#"      (m0, m1) <- A.choose(pk)
+      b <-$ Bool
+      c_dem <- D.encrypt(ss, if b then m1 else m0)"#,
+        r#"      (m0, m1_a) <- A.choose(pk)
+      (m0_b, m1) <- A.choose(pk)
+      b <-$ Bool
+      c_dem <- D.encrypt(ss, if b then m1 else m0)"#,
+    );
+    assert_ne!(cross_choose_rkem, honest_hybrid);
+    let f2 = write_file(&dir, "rt2_1_2_cross_choose.oven", &cross_choose_rkem);
+    let o2 = run_oven(&["bake", f2.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o2.status.code(),
+        Some(0),
+        "RT2-1-2: cross-choose `(m0, m1)` mixing in R_KEM MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o2.stdout)
+    );
+
+    // Positive control: matched coin `b1` used in BOTH `D.encrypt` and `return b2 == b1`.
+    let matched_coin_rkem = two_coin_rkem.replace("return b2 == b_fresh", "return b2 == b1");
+    let f_ok = write_file(&dir, "rt2_1_2_matched_coin.oven", &matched_coin_rkem);
+    let o_ok = run_oven(&["bake", f_ok.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        o_ok.status.code(),
+        Some(0),
+        "RT2-1-2 positive control with matched `b1` must bake cleanly:\n{}",
+        String::from_utf8_lossy(&o_ok.stdout)
+    );
+    assert_eq!(parse_json(&o_ok)["verdict"], "Baked");
+}
+
+#[test]
+fn gw1_r2_rt2_1_3_call_site_ids_block_mismatched_keygen_and_two_encaps() {
+    let (dir, _guard) = make_temp_dir("gw1_r2_rt2_1_3");
+    let honest_hybrid = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven"),
+    )
+    .expect("read hybrid fixture");
+
+    // 1. Exact RT2-1-3 exploit: `(pk1, sk1) <- K.keygen(); (pk2, sk2) <- K.keygen(); return (pk1, sk2)`.
+    let mismatched_keygen = honest_hybrid.replace(
+        r#"    keygen() -> (Bytes, Bytes):
+      return K.keygen()"#,
+        r#"    keygen() -> (Bytes, Bytes):
+      (pk1, sk1) <- K.keygen()
+      (pk2, sk2) <- K.keygen()
+      return (pk1, sk2)"#,
+    );
+    assert_ne!(mismatched_keygen, honest_hybrid);
+    let f1 = write_file(&dir, "rt2_1_3_mismatched_kg.oven", &mismatched_keygen);
+    let o1 = run_oven(&["bake", f1.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o1.status.code(),
+        Some(0),
+        "RT2-1-3: mismatched `(pk1, sk2)` from two K.keygen() calls MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o1.stdout)
+    );
+
+    // 2. Symmetric two-`K.encaps(pk)` mismatch in `encrypt`: `(c1, ss1) <- K.encaps(pk); (c2, ss2) <- K.encaps(pk); c_dem <- D.encrypt(ss2, m); return (c1, c_dem)`.
+    let mismatched_encaps = honest_hybrid.replace(
+        r#"    encrypt(pk: Bytes, m: Bytes) -> (Bytes, Bytes):
+      (c_kem, ss) <- K.encaps(pk)
+      c_dem <- D.encrypt(ss, m)
+      return (c_kem, c_dem)"#,
+        r#"    encrypt(pk: Bytes, m: Bytes) -> (Bytes, Bytes):
+      (c_kem1, ss1) <- K.encaps(pk)
+      (c_kem2, ss2) <- K.encaps(pk)
+      c_dem <- D.encrypt(ss2, m)
+      return (c_kem1, c_dem)"#,
+    );
+    assert_ne!(mismatched_encaps, honest_hybrid);
+    let f2 = write_file(&dir, "rt2_1_3_mismatched_encaps.oven", &mismatched_encaps);
+    let o2 = run_oven(&["bake", f2.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o2.status.code(),
+        Some(0),
+        "RT2-1-3: mismatched `(c_kem1, D.encrypt(ss2, m))` from two K.encaps() calls MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o2.stdout)
+    );
+
+    // Positive control: matched `(pk1, sk1) <- K.keygen(); return (pk1, sk1)`.
+    let matched_keygen = mismatched_keygen.replace("return (pk1, sk2)", "return (pk1, sk1)");
+    let f_ok = write_file(&dir, "rt2_1_3_matched_kg.oven", &matched_keygen);
+    let o_ok = run_oven(&["bake", f_ok.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        o_ok.status.code(),
+        Some(0),
+        "RT2-1-3 positive control with matched `(pk1, sk1)` must bake cleanly:\n{}",
+        String::from_utf8_lossy(&o_ok.stdout)
+    );
+    assert_eq!(parse_json(&o_ok)["verdict"], "Baked");
+}
+
+#[test]
+fn gw1_r2_rt2_1_4_mac_reduction_requires_true_euf_cma_oracle_simulation() {
+    let (dir, _guard) = make_temp_dir("gw1_r2_rt2_1_4");
+    let honest_mac = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/prf_mac_euf_cma_v3.oven"),
+    )
+    .expect("read mac fixture");
+
+    // 1. Exact RT2-1-4 exploit: omits `A.query()` and `f(m_q)`, passes constant 0x00..00 to `A.forge`.
+    let unanswered_red = honest_mac.replace(
+        r#"  reduction R_Mac(A) for PRF(F):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)"#,
+        r#"  reduction R_Mac(A) for PRF(F):
+    distinguish(f):
+      Q = {}
+      (m, t) <- A.forge(0x00000000000000000000000000000000:128)
+      return t == f(m) and not (m in Q)"#,
+    );
+    assert_ne!(unanswered_red, honest_mac);
+    let f1 = write_file(&dir, "rt2_1_4_no_query.oven", &unanswered_red);
+    let o1 = run_oven(&["bake", f1.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o1.status.code(),
+        Some(0),
+        "RT2-1-4: R_Mac omitting A.query() and passing constant to A.forge MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o1.stdout)
+    );
+
+    // 2. Calls `m_q <- A.query()` and tracks `Q = Q union {m_q}`, but passes constant `0x00..00` instead of `f(m_q)`!
+    let const_tag_red = honest_mac.replace(
+        "(m, t) <- A.forge(t_q)",
+        "(m, t) <- A.forge(0x00000000000000000000000000000000:128)",
+    );
+    assert_ne!(const_tag_red, honest_mac);
+    let f2 = write_file(&dir, "rt2_1_4_const_tag.oven", &const_tag_red);
+    let o2 = run_oven(&["bake", f2.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o2.status.code(),
+        Some(0),
+        "RT2-1-4: R_Mac passing constant instead of f(m_q) to A.forge MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o2.stdout)
+    );
+
+    // 3. Calls `m_q <- A.query()` + `t_q = f(m_q)` + `A.forge(t_q)` but forgets `Q = Q union {m_q}` -> MUST reject!
+    let forgot_q_red = honest_mac.replace("      Q = Q union {m_q}\n", "");
+    assert_ne!(forgot_q_red, honest_mac);
+    let f3 = write_file(&dir, "rt2_1_4_forgot_q.oven", &forgot_q_red);
+    let o3 = run_oven(&["bake", f3.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o3.status.code(),
+        Some(0),
+        "RT2-1-4: R_Mac omitting Q = Q union {{m_q}} MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o3.stdout)
+    );
+
+    // Positive control: canonical PRF-MAC fixture still bakes cleanly as `Baked`.
+    let f_ok = write_file(&dir, "rt2_1_4_pos.oven", &honest_mac);
+    let o_ok = run_oven(&["bake", f_ok.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_eq!(
+        o_ok.status.code(),
+        Some(0),
+        "RT2-1-4 positive control must bake cleanly:\n{}",
+        String::from_utf8_lossy(&o_ok.stdout)
+    );
+    assert_eq!(parse_json(&o_ok)["verdict"], "Baked");
+}
+
+#[test]
+fn gw1_r2_rt2_2_4_multi_case_v1_and_v2_source_binding_enforces_exact_bijection() {
+    let (dir, _guard) = make_temp_dir("gw1_r2_rt2_2_4");
+
+    // 1. Exact RT2-2-4 V1 exploit source (`G0(m) = m xor k` vs `G1(m) = u`, 2 cases: `honest`, `sim(Alice)`).
+    let rt2_2_4_v1_src = r#"level L3
+module MultiCaseV1(secparam lambda = 128):
+  game G0(m: Bits(128)):
+    k <-$ Bits(128)
+    return m xor k
+
+  game G1(m: Bits(128)):
+    u <-$ Bits(128)
+    return u
+
+  theorem two_case_thm
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 0
+  proof:
+    case honest:
+      G0 ~> G1 by egg | loss: 0
+    case sim(Alice):
+      G0 ~> G1 by egg | loss: 0
+"#;
+    let v1_exact_file = write_file(&dir, "multi_case_v1_exact.oven", rt2_2_4_v1_src);
+    let v1_exact_cert = dir.join("multi_case_v1_exact.cert.json");
+    assert_eq!(
+        run_oven(&[
+            "bake",
+            v1_exact_file.to_str().unwrap(),
+            "--certify-rust",
+            "--emit-cert",
+            v1_exact_cert.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .status
+        .code(),
+        Some(0),
+        "bake exact RT2-2-4 V1 multi-case file must succeed"
+    );
+    let v1_exact_arr: Vec<Value> =
+        serde_json::from_str(&fs::read_to_string(&v1_exact_cert).unwrap()).expect("v1 array");
+    assert_eq!(v1_exact_arr.len(), 2);
+    let v1_exact_omitted = write_file(
+        &dir,
+        "multi_case_v1_exact_omitted.cert.json",
+        &serde_json::to_string_pretty(&vec![v1_exact_arr[0].clone()]).unwrap(),
+    );
+    let v1_exact_rej = run_oven(&[
+        "verify-cert",
+        v1_exact_omitted.to_str().unwrap(),
+        "--source",
+        v1_exact_file.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        v1_exact_rej.status.code(),
+        Some(0),
+        "RT2-2-4 exact V1 partial omission MUST fail verify-cert --source:\n{}",
+        String::from_utf8_lossy(&v1_exact_rej.stdout)
+    );
+    assert_eq!(parse_json(&v1_exact_rej)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+
+    // 2. Multi-case source lowering cleanly to BOTH V1 and V2 (`--cert-v2`), testing full bijection,
+    //    reversed bijection, partial case omission, duplicate case forgery, and V2 empty axioms!
+    let multi_case_src = r#"level L3
+module MultiCaseBijection(secparam lambda = 128):
+  game G0:
+    x <-$ Bits(128)
+    y <-$ Bits(128)
+    return x xor y
+
+  game G1:
+    y <-$ Bits(128)
+    x <-$ Bits(128)
+    return x xor y
+
+  theorem two_case_thm
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 0
+  proof:
+    case honest:
+      G0 ~> G1 by egg | loss: 0
+    case sim(Alice):
+      G0 ~> G1 by egg | loss: 0
+"#;
+    let src_file = write_file(&dir, "multi_case_bijection.oven", multi_case_src);
+
+    for (tag, extra_bake_flags) in [
+        ("v1", vec!["--certify-rust"]),
+        ("v2", vec!["--cert-v2", "--certify-rust"]),
+    ] {
+        let full_cert = dir.join(format!("multi_case_{tag}.cert.json"));
+        let mut args = vec!["bake", src_file.to_str().unwrap()];
+        args.extend(extra_bake_flags);
+        args.extend(["--emit-cert", full_cert.to_str().unwrap(), "--format", "json"]);
+        let bk = run_oven(&args);
+        assert_eq!(
+            bk.status.code(),
+            Some(0),
+            "[{tag}] bake multi_case_bijection failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&bk.stdout),
+            String::from_utf8_lossy(&bk.stderr)
+        );
+
+        let arr: Vec<Value> =
+            serde_json::from_str(&fs::read_to_string(&full_cert).unwrap()).expect("cert array");
+        assert_eq!(arr.len(), 2, "[{tag}] expected 2 per-case certs");
+
+        // Positive control 1: full 2-case cert passes verify-cert --source
+        let ok_full = run_oven(&[
+            "verify-cert",
+            full_cert.to_str().unwrap(),
+            "--source",
+            src_file.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            ok_full.status.code(),
+            Some(0),
+            "[{tag}] full multi-case cert must pass verify-cert --source:\n{}",
+            String::from_utf8_lossy(&ok_full.stdout)
+        );
+
+        // Positive control 2: reversed-order 2-case cert still forms an exact 1-to-1 bijection!
+        let rev_cert = write_file(
+            &dir,
+            &format!("multi_case_rev_{tag}.cert.json"),
+            &serde_json::to_string_pretty(&vec![arr[1].clone(), arr[0].clone()]).unwrap(),
+        );
+        let ok_rev = run_oven(&[
+            "verify-cert",
+            rev_cert.to_str().unwrap(),
+            "--source",
+            src_file.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            ok_rev.status.code(),
+            Some(0),
+            "[{tag}] reversed multi-case bijection must pass verify-cert --source:\n{}",
+            String::from_utf8_lossy(&ok_rev.stdout)
+        );
+
+        // Exploit A (exact RT2-2-4): drop 2nd case (`two_case_thm__sim_Alice`) -> MUST reject!
+        let omitted_cert = write_file(
+            &dir,
+            &format!("multi_case_omitted_{tag}.cert.json"),
+            &serde_json::to_string_pretty(&vec![arr[0].clone()]).unwrap(),
+        );
+        let rej_omit = run_oven(&[
+            "verify-cert",
+            omitted_cert.to_str().unwrap(),
+            "--source",
+            src_file.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_ne!(
+            rej_omit.status.code(),
+            Some(0),
+            "[{tag}] RT2-2-4: omitting `two_case_thm__sim_Alice` MUST fail verify-cert --source:\n{}",
+            String::from_utf8_lossy(&rej_omit.stdout)
+        );
+        let rj_omit = parse_json(&rej_omit);
+        assert_eq!(rj_omit["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "[{tag}]: {rj_omit}");
+        let reasons_omit = rj_omit["source_mismatch_reasons"]
+            .as_array()
+            .expect("source_mismatch_reasons")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            reasons_omit.contains("two_case_thm__sim_Alice"),
+            "[{tag}] RT2-2-4: expected omitted case `two_case_thm__sim_Alice` in reasons:\n{reasons_omit}"
+        );
+
+        // Exploit B: duplicate 1st case twice `[arr[0], arr[0]]` -> MUST reject (breaks bijection)!
+        let dup_cert = write_file(
+            &dir,
+            &format!("multi_case_dup_{tag}.cert.json"),
+            &serde_json::to_string_pretty(&vec![arr[0].clone(), arr[0].clone()]).unwrap(),
+        );
+        let rej_dup = run_oven(&[
+            "verify-cert",
+            dup_cert.to_str().unwrap(),
+            "--source",
+            src_file.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_ne!(
+            rej_dup.status.code(),
+            Some(0),
+            "[{tag}] RT2-2-4: duplicating case 0 to forge 2-element bundle MUST fail verify-cert --source:\n{}",
+            String::from_utf8_lossy(&rej_dup.stdout)
+        );
+        let rj_dup = parse_json(&rej_dup);
+        assert_eq!(rj_dup["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "[{tag}]: {rj_dup}");
+    }
+
+    // Exploit C (V2 axioms hardening): tampering `axioms: []` on V2 cert MUST fail `--source`!
+    let v2_full = dir.join("multi_case_v2.cert.json");
+    let mut v2_certs: Vec<proofoven_certcheck::ProofCertificateV2> =
+        serde_json::from_str(&fs::read_to_string(&v2_full).unwrap()).expect("parse v2 certs");
+    v2_certs[0].axioms.clear();
+    v2_certs[0].seal_pure_digest();
+    let v2_empty_ax = write_file(
+        &dir,
+        "multi_case_v2_empty_axioms.cert.json",
+        &serde_json::to_string_pretty(&v2_certs).unwrap(),
+    );
+    let rej_v2_ax = run_oven(&[
+        "verify-cert",
+        v2_empty_ax.to_str().unwrap(),
+        "--source",
+        src_file.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        rej_v2_ax.status.code(),
+        Some(0),
+        "RT2-2-4: V2 cert with tampered empty `axioms: []` MUST fail verify-cert --source:\n{}",
+        String::from_utf8_lossy(&rej_v2_ax.stdout)
+    );
+    assert_eq!(parse_json(&rej_v2_ax)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+}
