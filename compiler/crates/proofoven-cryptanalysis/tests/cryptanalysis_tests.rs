@@ -128,7 +128,7 @@ protocol PSI_CA_NoReplay:
     S -> L: (r, acc)
 "#;
     let report = compile_l1(src);
-    assert_eq!(report.verdict, OvenVerdict::Baked);
+    assert_eq!(report.verdict, OvenVerdict::NoClaims);
     assert!(has_code(&report, "W_HEURISTIC_FINDING"));
     let w = report
         .witnesses
@@ -161,7 +161,7 @@ protocol PSI_CA_MissingZkp:
     S -> L: (r, acc)
 "#;
     let report = compile_l1(src);
-    assert_eq!(report.verdict, OvenVerdict::Baked);
+    assert_eq!(report.verdict, OvenVerdict::NoClaims);
     assert!(has_code(&report, "W_HEURISTIC_FINDING"));
     assert!(!has_code(&report, "E_PROOF_SIM_FAIL"));
     assert!(!has_code(&report, "E_PROTO_REPLAY_FOUND"));
@@ -187,7 +187,7 @@ fn schnorr_fs_weak(sk, pk, g):
   return (A, c, z)
 "#;
     let report = compile_l1(src);
-    assert_eq!(report.verdict, OvenVerdict::Baked);
+    assert_eq!(report.verdict, OvenVerdict::NoClaims);
     assert!(has_code(&report, "W_HEURISTIC_FINDING"));
     let w = report
         .witnesses
@@ -228,7 +228,7 @@ protocol BadNonceLoop:
     P -> V: A
 "#;
     let report_loop = compile_l1(src_loop);
-    assert_eq!(report_loop.verdict, OvenVerdict::Baked);
+    assert_eq!(report_loop.verdict, OvenVerdict::NoClaims);
     assert!(has_code(&report_loop, "W_HEURISTIC_FINDING"));
     let w = report_loop
         .witnesses
@@ -247,7 +247,7 @@ scenario "dup_coins" for DummyProto:
   step round 1
 "#;
     let report_coins = compile_l1(src_coins);
-    assert_eq!(report_coins.verdict, OvenVerdict::Baked);
+    assert_eq!(report_coins.verdict, OvenVerdict::NoClaims);
     assert!(has_code(&report_coins, "W_HEURISTIC_FINDING"));
     assert!(report_coins
         .witnesses
@@ -359,7 +359,7 @@ module PSI_CA_Suite(secparam lambda = 128, delta, m_max):
         "hardened PSI_CA must have zero false-positive witnesses: {:?}",
         report.witnesses
     );
-    assert_eq!(report.verdict, OvenVerdict::Baked);
+    assert_eq!(report.verdict, OvenVerdict::Underbaked);
     assert_eq!(report.horizon.verdict_label, NO_ATTACK_VERDICT_LABEL);
     assert!(!report.horizon.verdict_label.to_lowercase().contains("secure"));
     assert!(!report.horizon.searched_attacks.is_empty());

@@ -359,9 +359,9 @@ pub fn cmd_eval(
         }
     };
 
-    let loaded_ast = if let Some(ref path) = file_opt {
+    let loaded_file = if let Some(ref path) = file_opt {
         match parse_file_only(path, cfg) {
-            Ok((_display, _src, ast)) => Some(ast),
+            Ok((display, src, ast)) => Some((display, src, ast)),
             Err(code) => return code,
         }
     } else {
@@ -375,6 +375,57 @@ pub fn cmd_eval(
             return 1;
         }
     };
+
+    // AUD-CLI-2: Run Stage 1 static checks (including `E_SYN_AMBIGUOUS_XOR` and other
+    // hard `OvenVerdict::Raw` errors) on the loaded file + evaluated expression so `eval`
+    // fails closed consistently with `check`, `roast`, and `test`.
+    {
+        let mut check_items = loaded_file
+            .as_ref()
+            .map(|(_, _, ast)| ast.items.clone())
+            .unwrap_or_default();
+        check_items.push(proofoven_syntax::Spanned::new(
+            proofoven_syntax::TopDecl::Stmt(proofoven_syntax::Stmt::Expr(expr.clone())),
+            expr.span,
+        ));
+        let check_source = loaded_file
+            .as_ref()
+            .map(|(_, src, _)| src.clone())
+            .unwrap_or_else(|| expr_str.to_string());
+        let check_ast = proofoven_syntax::SourceFile {
+            items: check_items,
+            source: check_source.clone(),
+        };
+        let compiled = proofoven_ir::lower_and_check(check_ast);
+        let static_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(compiled.diagnostics)
+            .into_iter()
+            .filter(is_hard_static_error)
+            .collect();
+        if !static_errors.is_empty() {
+            let display = loaded_file
+                .as_ref()
+                .map(|(d, _, _)| d.as_str())
+                .unwrap_or("<eval>");
+            if cfg.is_json() {
+                cfg.print_json(&serde_json::json!({
+                    "ok": false,
+                    "verdict": OvenVerdict::Raw,
+                    "exit_code": 1,
+                    "file": file_opt.as_ref().map(|p| p.display().to_string()),
+                    "expr": expr_str,
+                    "diagnostics": static_errors,
+                }));
+            } else {
+                let lines = render_diagnostics(display, &check_source, &static_errors, cfg);
+                for line in lines {
+                    eprintln!("{line}");
+                }
+            }
+            return 1;
+        }
+    }
+
+    let loaded_ast = loaded_file.map(|(_, _, ast)| ast);
 
     let opts = match build_eval_options(seed, device, using) {
         Ok(o) => o,
@@ -1639,8 +1690,9 @@ pub fn cmd_test(
             continue;
         }
         opts.default_property_trials = resolve_kitchen_property_trials(path, resolved, manifest_dir);
-        match run_tests(&ast, opts) {
-            Ok(outcomes) => {
+        match run_tests(&ast, opts.clone()) {
+            Ok(mut outcomes) => {
+                refine_inconclusive_test_outcomes(&ast, &opts, &mut outcomes);
                 for o in outcomes {
                     if o.passed {
                         passed += 1;
@@ -1659,6 +1711,15 @@ pub fn cmd_test(
         }
     }
 
+    let exit_code = if failed > 0 {
+        1
+    } else if inconclusive > 0 {
+        2
+    } else {
+        0
+    };
+    let ok = exit_code == 0;
+
     if cfg.is_json() {
         let json_rows: Vec<_> = all_rows
             .iter()
@@ -1670,7 +1731,8 @@ pub fn cmd_test(
             })
             .collect();
         cfg.print_json(&serde_json::json!({
-            "ok": failed == 0,
+            "ok": ok,
+            "exit_code": exit_code,
             "passed": passed,
             "failed": failed,
             "seed": format!("0x{:016x}", base_opts.seed),
@@ -1681,7 +1743,7 @@ pub fn cmd_test(
             "diagnostics": static_diags,
             "results": json_rows,
         }));
-        return if failed == 0 { 0 } else { 1 };
+        return exit_code;
     }
 
     let badge = if failed > 0 {
@@ -1722,6 +1784,13 @@ pub fn cmd_test(
         }
         sections.push(esec);
     }
+    let border_rgb = if failed > 0 {
+        (239, 68, 68)
+    } else if inconclusive > 0 {
+        (245, 194, 66)
+    } else {
+        (52, 211, 153)
+    };
     print!(
         "{}",
         render_card(
@@ -1729,12 +1798,106 @@ pub fn cmd_test(
             &badge,
             &sections,
             cfg,
-            Some(if failed == 0 {
-                (52, 211, 153)
-            } else {
-                (239, 68, 68)
-            })
+            Some(border_rgb)
         )
     );
-    if failed == 0 { 0 } else { 1 }
+    exit_code
+}
+
+/// AUD-TEST-1: When a `test` or `property` block stops early on an inconclusive
+/// statistical assertion (`ControlFlow::Inconclusive`), continue checking the
+/// remaining statements in that block so a subsequent definite failure
+/// (e.g., `assert(1 == 2)`) is NEVER masked as `inconclusive`.
+fn eval_block_checking_failures_after_inconclusive(
+    s: &mut proofoven_eval::EvalSession,
+    stmts: &[proofoven_syntax::Spanned<proofoven_syntax::Stmt>],
+) -> Result<(), proofoven_eval::eval::ControlFlow> {
+    use proofoven_eval::eval::ControlFlow;
+    let mut first_inconclusive: Option<String> = None;
+    for st in stmts {
+        match s.eval_stmt_cf(&st.node) {
+            Ok(_) => {}
+            Err(ControlFlow::Inconclusive(msg)) => {
+                if first_inconclusive.is_none() {
+                    first_inconclusive = Some(msg);
+                }
+            }
+            Err(ControlFlow::Return(_)) => break,
+            Err(other) => return Err(other),
+        }
+    }
+    if let Some(msg) = first_inconclusive {
+        Err(ControlFlow::Inconclusive(msg))
+    } else {
+        Ok(())
+    }
+}
+
+fn refine_inconclusive_test_outcomes(
+    ast: &proofoven_syntax::SourceFile,
+    opts: &proofoven_eval::EvalOptions,
+    outcomes: &mut [proofoven_eval::TestOutcome],
+) {
+    if !outcomes.iter().any(|o| !o.passed && o.inconclusive) {
+        return;
+    }
+    let mut base = proofoven_eval::EvalSession::new(opts.clone());
+    if base.load_file(ast).is_err() {
+        return;
+    }
+    let defs = base.tests.clone();
+    for (idx, td) in defs.iter().enumerate() {
+        let Some(outcome) = outcomes.get_mut(idx) else {
+            break;
+        };
+        if outcome.passed || !outcome.inconclusive || outcome.name != td.name {
+            continue;
+        }
+        let seed = opts
+            .seed
+            .wrapping_add((idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut s = base.fork_with_seed(seed);
+        if !td.is_property {
+            s.reset_for_trial(seed);
+            s.push_scope();
+            let res = eval_block_checking_failures_after_inconclusive(&mut s, &td.body);
+            s.pop_scope();
+            if let Err(cf) = res
+                && !matches!(cf, proofoven_eval::eval::ControlFlow::Inconclusive(_))
+            {
+                let prev_inconc = outcome.error.clone();
+                let fail_msg = cf.into_error_string();
+                outcome.inconclusive = false;
+                outcome.passed = false;
+                outcome.error = Some(match prev_inconc {
+                    Some(inc) => format!("{fail_msg} (after {inc})"),
+                    None => fail_msg,
+                });
+            }
+        } else {
+            s.suppress_logs = true;
+            for t in 0..td.trials {
+                let trial_seed =
+                    seed.wrapping_add((t as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+                s.reset_for_trial(trial_seed);
+                s.push_scope();
+                let res = eval_block_checking_failures_after_inconclusive(&mut s, &td.body);
+                s.pop_scope();
+                if let Err(cf) = res
+                    && !matches!(cf, proofoven_eval::eval::ControlFlow::Inconclusive(_))
+                {
+                    let prev_inconc = outcome.error.clone();
+                    let fail_msg = cf.into_error_string();
+                    outcome.inconclusive = false;
+                    outcome.passed = false;
+                    outcome.trials = t + 1;
+                    outcome.error = Some(match prev_inconc {
+                        Some(inc) => format!("{fail_msg} (after {inc})"),
+                        None => fail_msg,
+                    });
+                    break;
+                }
+            }
+        }
+    }
 }

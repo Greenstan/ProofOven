@@ -21,7 +21,7 @@ impl SeedValue {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ProjectSection {
     pub name: Option<String>,
     pub version: Option<String>,
@@ -35,7 +35,7 @@ pub struct ProjectSection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SecuritySection {
     pub target_bits: Option<u32>,
     pub metric: Option<String>,
@@ -45,7 +45,7 @@ pub struct SecuritySection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ExecSection {
     pub seed: Option<SeedValue>,
     pub device: Option<String>,
@@ -56,7 +56,7 @@ pub struct ExecSection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CookLatexSection {
     pub out_dir: Option<String>,
     pub style: Option<String>,
@@ -65,7 +65,7 @@ pub struct CookLatexSection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CookBinSection {
     pub out_dir: Option<String>,
     pub opt_level: Option<String>,
@@ -74,14 +74,14 @@ pub struct CookBinSection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CookLeanSection {
     pub out_dir: Option<String>,
     pub kernel_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CookSection {
     pub latex: Option<CookLatexSection>,
     pub bin: Option<CookBinSection>,
@@ -89,7 +89,7 @@ pub struct CookSection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct LintSection {
     pub deny_warnings: Option<bool>,
     pub ascii_only: Option<bool>,
@@ -98,7 +98,7 @@ pub struct LintSection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SolversSection {
     pub timeout_secs: Option<u64>,
     pub max_memory_mib: Option<u64>,
@@ -107,7 +107,7 @@ pub struct SolversSection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ProfileOverride {
     pub level: Option<String>,
     pub entry: Option<String>,
@@ -138,13 +138,13 @@ pub struct ProfileOverride {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PantrySection {
     pub packs: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct KitchenManifest {
     pub project: ProjectSection,
     pub security: SecuritySection,
@@ -232,7 +232,12 @@ impl KitchenManifest {
         let mut cfg = ResolvedConfig::default();
 
         if let Some(ref v) = self.project.level {
+            crate::common::parse_level(v)?;
             cfg.level = Some(v.clone());
+            // Ensure `[project] level` is honored even when `--profile` is omitted.
+            if profile.is_none() {
+                cfg.profile_name = Some("__project__".to_string());
+            }
         }
         if let Some(ref v) = self.project.entry {
             cfg.entry = Some(v.clone());
@@ -245,9 +250,16 @@ impl KitchenManifest {
         }
 
         if let Some(v) = self.security.target_bits {
+            if v == 0 {
+                return Err(
+                    "invalid `[security].target_bits = 0` in ProofOven.kitchen: target_bits must be > 0"
+                        .to_string(),
+                );
+            }
             cfg.target_bits = v;
         }
         if let Some(ref v) = self.security.metric {
+            crate::common::parse_metric(v)?;
             cfg.metric = Some(v.clone());
         }
         if let Some(v) = self.security.quantum {
@@ -331,6 +343,7 @@ impl KitchenManifest {
             })?;
             cfg.profile_name = Some(prof_name.to_string());
             if let Some(ref v) = prof.level {
+                crate::common::parse_level(v)?;
                 cfg.level = Some(v.clone());
             }
             if let Some(ref v) = prof.entry {
@@ -343,9 +356,15 @@ impl KitchenManifest {
                 cfg.test_dirs = v.clone();
             }
             if let Some(v) = prof.target_bits {
+                if v == 0 {
+                    return Err(format!(
+                        "invalid `[profile.{prof_name}].target_bits = 0` in ProofOven.kitchen: target_bits must be > 0"
+                    ));
+                }
                 cfg.target_bits = v;
             }
             if let Some(ref v) = prof.metric {
+                crate::common::parse_metric(v)?;
                 cfg.metric = Some(v.clone());
             }
             if let Some(v) = prof.quantum {

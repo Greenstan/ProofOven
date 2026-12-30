@@ -5,6 +5,7 @@ use crate::common::{
 };
 use crate::render::{render_card, render_diagnostics, RenderConfig};
 use crate::sarif::build_sarif;
+use proofoven_cryptanalysis::plugin_registry::DetectorRegistry;
 use proofoven_ir::{check_adequacy, OvenVerdict, Severity, TypedIr};
 use proofoven_lean_bridge::emit_lean_certificate;
 use proofoven_prover::{prove_ir, ProverConfig};
@@ -547,21 +548,27 @@ pub fn cmd_compile(
     } else {
         Vec::new()
     };
-    let raw_errors: Vec<_> = loaded
-        .diagnostics
+    let diagnostics = dedup_diagnostics(
+        loaded
+            .diagnostics
+            .into_iter()
+            .chain(DetectorRegistry::validate_oven_plugins(&loaded.ast))
+            .collect(),
+    );
+    let error_count = diagnostics
         .iter()
-        .filter(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Raw)
-        .collect();
-    let warn_count = loaded
-        .diagnostics
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    let warn_count = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Warning)
         .count();
-    let other_err_count = loaded
-        .diagnostics
+    let has_burnt = diagnostics
         .iter()
-        .filter(|d| d.severity == Severity::Error && d.verdict_impact != OvenVerdict::Raw)
-        .count();
+        .any(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Burnt);
+    let has_burnt_weak = diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::BurntWeak);
 
     let mut emitted_paths = Vec::new();
     let stem = file
@@ -616,17 +623,27 @@ pub fn cmd_compile(
         }
     }
 
-    let ok = raw_errors.is_empty();
-    let verdict = if ok {
-        OvenVerdict::Baked
+    let (verdict, exit_code) = if error_count == 0 {
+        (OvenVerdict::Baked, 0)
+    } else if has_burnt {
+        (OvenVerdict::Burnt, 5)
+    } else if has_burnt_weak {
+        (OvenVerdict::BurntWeak, 4)
     } else {
-        OvenVerdict::Raw
+        (OvenVerdict::Raw, 1)
     };
+    let ok = exit_code == 0;
+
+    if cfg.is_sarif() {
+        cfg.print_json(&build_sarif("compile", &loaded.path, &loaded.source, &diagnostics));
+        return exit_code;
+    }
 
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": ok,
             "verdict": verdict,
+            "exit_code": exit_code,
             "file": loaded.path,
             "level": level_name(ir.level),
             "elapsed_ms": loaded.elapsed_ms,
@@ -642,7 +659,7 @@ pub fn cmd_compile(
             },
             "effects": ir.effects.iter().map(effect_label).collect::<Vec<_>>(),
             "bigo_estimates": ir.bigo_estimates,
-            "diagnostics": loaded.diagnostics,
+            "diagnostics": diagnostics,
             "emitted": emitted_paths,
             "derived": derived_items.iter().map(|(target, wrt, source)| serde_json::json!({
                 "target": target,
@@ -650,22 +667,22 @@ pub fn cmd_compile(
                 "source": source,
             })).collect::<Vec<_>>(),
         }));
-        return if ok { 0 } else { 1 };
+        return exit_code;
     }
 
     let status = if ok {
         format!(
-            "{} ({} errors, {} warnings)",
+            "{} (0 errors, {} warnings)",
             cfg.emerald("✓ COMPILED"),
-            other_err_count,
             warn_count
         )
     } else {
         format!(
-            "{} ({} raw error(s), {} warnings)",
+            "{} ({} error(s), {} warnings · {})",
             cfg.bright_red("✗ FAILED"),
-            raw_errors.len(),
-            warn_count
+            error_count,
+            warn_count,
+            verdict.label()
         )
     };
 
@@ -736,12 +753,12 @@ pub fn cmd_compile(
 
     let mut sections = vec![header, summary];
 
-    if !loaded.diagnostics.is_empty() && (!cfg.quiet || !ok) {
+    if !diagnostics.is_empty() && (!cfg.quiet || !ok) {
         let mut dsec = vec![cfg.bold("Diagnostics")];
         dsec.extend(render_diagnostics(
             &loaded.path,
             &loaded.source,
-            &loaded.diagnostics,
+            &diagnostics,
             cfg,
         ));
         sections.push(dsec);
@@ -784,7 +801,7 @@ pub fn cmd_compile(
         "{}",
         render_card("ProofOven Compile", &badge, &sections, cfg, Some(accent))
     );
-    if ok { 0 } else { 1 }
+    exit_code
 }
 
 pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
@@ -798,6 +815,7 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
             .diagnostics
             .into_iter()
             .chain(check_adequacy(&loaded.ir))
+            .chain(DetectorRegistry::validate_oven_plugins(&loaded.ast))
             .chain(crate::bake::validate_claim_notion_resolution(
                 &loaded.ast,
                 &loaded.ir,
@@ -836,6 +854,7 @@ pub fn cmd_check(file: &Path, cfg: &RenderConfig) -> i32 {
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": exit_code == 0,
+            "exit_code": exit_code,
             "status": status,
             // Deprecated: problem verdict only (`null` when clean); use `status`.
             "verdict": problem,
@@ -997,6 +1016,7 @@ pub fn cmd_lint(file: &Path, deny_warnings: bool, cfg: &RenderConfig) -> i32 {
             .diagnostics
             .into_iter()
             .chain(check_adequacy(&loaded.ir))
+            .chain(DetectorRegistry::validate_oven_plugins(&loaded.ast))
             .collect(),
     );
     let errors = diags
