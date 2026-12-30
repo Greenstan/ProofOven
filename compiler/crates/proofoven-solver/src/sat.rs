@@ -24,7 +24,7 @@ impl CnfFormula {
         for clause in &self.clauses {
             let mut clause_sat = false;
             for &lit in clause {
-                if lit == 0 {
+                if lit == 0 || lit == i32::MIN {
                     return false;
                 }
                 let var = lit.unsigned_abs() as usize;
@@ -77,6 +77,13 @@ pub fn solve_sat(formula: &CnfFormula) -> SatResult {
 
 /// Solve a CNF formula with explicit safety budgets.
 pub fn solve_sat_with_config(formula: &CnfFormula, config: SolverConfig) -> SatResult {
+    for clause in &formula.clauses {
+        for &lit in clause {
+            if lit == 0 || lit == i32::MIN {
+                return SatResult::Unknown;
+            }
+        }
+    }
     let mut solver = CdclSolver::new(formula, config);
     let result = solver.solve();
     match result {
@@ -251,7 +258,7 @@ impl CdclSolver {
         let mut num_vars = formula.num_vars;
         for clause in &formula.clauses {
             for &lit in clause {
-                if lit != 0 {
+                if lit != 0 && lit != i32::MIN {
                     num_vars = num_vars.max(lit.unsigned_abs() as usize);
                 }
             }
@@ -329,8 +336,9 @@ impl CdclSolver {
         // Deduplicate literals and check for tautology.
         let mut lits = Vec::with_capacity(raw_clause.len());
         for &lit in raw_clause {
-            if lit == 0 {
-                continue;
+            if lit == 0 || lit == i32::MIN {
+                // Invalid literal; never silently drop it (which could corrupt LRAT IDs).
+                return;
             }
             if lits.contains(&-lit) {
                 // Tautological clause: always satisfied, skip adding to solver.

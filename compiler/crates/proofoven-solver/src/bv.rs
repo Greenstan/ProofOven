@@ -72,7 +72,13 @@ impl BvExpr {
             | BvExpr::Add(a, _)
             | BvExpr::Sub(a, _) => a.width(),
             BvExpr::Concat(hi, lo) => hi.width().saturating_add(lo.width()),
-            BvExpr::Extract { hi, lo, .. } => hi.saturating_sub(*lo).saturating_add(1),
+            BvExpr::Extract { hi, lo, .. } => {
+                if *hi < *lo {
+                    0
+                } else {
+                    (*hi - *lo).saturating_add(1)
+                }
+            }
         }
     }
 
@@ -90,21 +96,21 @@ impl BvExpr {
             BvExpr::Add(a, b) => a.eval(env).wrapping_add(b.eval(env)) & mask,
             BvExpr::Sub(a, b) => a.eval(env).wrapping_sub(b.eval(env)) & mask,
             BvExpr::ShlConst(a, k) => {
-                if *k >= w {
+                if *k >= w || *k >= 64 {
                     0
                 } else {
                     (a.eval(env) << *k) & mask
                 }
             }
             BvExpr::ShrConst(a, k) => {
-                if *k >= w {
+                if *k >= w || *k >= 64 {
                     0
                 } else {
                     (a.eval(env) & mask) >> *k
                 }
             }
             BvExpr::RotLConst(a, k) => {
-                if w == 0 {
+                if w == 0 || w > 64 {
                     return 0;
                 }
                 let r = (*k as u32) % (w as u32);
@@ -116,7 +122,7 @@ impl BvExpr {
                 }
             }
             BvExpr::RotRConst(a, k) => {
-                if w == 0 {
+                if w == 0 || w > 64 {
                     return 0;
                 }
                 let r = (*k as u32) % (w as u32);
@@ -138,7 +144,10 @@ impl BvExpr {
                 }
             }
             BvExpr::Extract { expr, hi, lo } => {
-                let slice_w = hi.saturating_sub(*lo).saturating_add(1);
+                if *hi < *lo || *lo >= 64 {
+                    return 0;
+                }
+                let slice_w = (*hi - *lo).saturating_add(1);
                 let slice_mask = width_mask(slice_w);
                 (expr.eval(env) >> *lo) & slice_mask
             }
@@ -189,7 +198,7 @@ impl BvMapping {
                 let var = lit.unsigned_abs() as usize;
                 let bit = assignment.get(var.wrapping_sub(1)).copied().unwrap_or(false);
                 let bit = if lit > 0 { bit } else { !bit };
-                if bit {
+                if bit && i < 64 {
                     val |= 1u64 << i;
                 }
             }

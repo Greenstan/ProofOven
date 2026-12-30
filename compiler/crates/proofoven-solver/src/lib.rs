@@ -70,7 +70,8 @@ pub use bv::{BvConstraint, BvExpr, BvMapping, BvResult, bitblast, solve_bv, solv
 pub use lrat::{LratProof, LratStep, verify_lrat};
 pub use qf_ff::{
     Ac4Result, FpPoly, GroebnerResult, Monomial, QfFfResult, UniquenessResult,
-    check_qfff_uniqueness, groebner_basis, solve_ac4_linear_first, solve_qfff, univariate_roots,
+    check_qfff_uniqueness, groebner_basis, is_prime_bigint, solve_ac4_linear_first, solve_qfff,
+    univariate_roots,
 };
 pub use sat::{CnfFormula, Lit, SatResult, SolverConfig, solve_sat, solve_sat_with_config};
 pub use uf_lia::{

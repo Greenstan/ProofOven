@@ -385,9 +385,22 @@ impl LinExpr {
         }
     }
 
+    /// Remove zero-coefficient entries so canonical keys and arithmetic remain normalized.
+    pub fn normalize(&mut self) {
+        self.coeffs.retain(|_, c| !c.is_zero());
+    }
+
     pub fn add(&self, other: &Self) -> Self {
-        let mut coeffs = self.coeffs.clone();
+        let mut coeffs: BTreeMap<String, Rat> = self
+            .coeffs
+            .iter()
+            .filter(|(_, c)| !c.is_zero())
+            .map(|(v, c)| (v.clone(), c.clone()))
+            .collect();
         for (v, c) in &other.coeffs {
+            if c.is_zero() {
+                continue;
+            }
             let new_c = match coeffs.get(v) {
                 Some(prev) => prev + c,
                 None => c.clone(),
@@ -515,14 +528,18 @@ pub enum LraResult {
 /// Every returned `Sat(model)` is independently verified against all input
 /// constraints before returning.
 pub fn solve_lra(constraints: &[ArithConstraint], budget: SolverBudget) -> LraResult {
-    // 1. Collect all original variable names in deterministic sorted order.
+    // 1. Collect all original variable names in deterministic sorted order (ignoring zero coeffs).
     let mut var_names_set = BTreeSet::new();
     for c in constraints {
-        for v in c.lhs.coeffs.keys() {
-            var_names_set.insert(v.clone());
+        for (v, coeff) in &c.lhs.coeffs {
+            if !coeff.is_zero() {
+                var_names_set.insert(v.clone());
+            }
         }
-        for v in c.rhs.coeffs.keys() {
-            var_names_set.insert(v.clone());
+        for (v, coeff) in &c.rhs.coeffs {
+            if !coeff.is_zero() {
+                var_names_set.insert(v.clone());
+            }
         }
     }
     let orig_vars: Vec<String> = var_names_set.into_iter().collect();
@@ -554,7 +571,8 @@ pub fn solve_lra(constraints: &[ArithConstraint], budget: SolverBudget) -> LraRe
 
     // 2. Normalize each constraint to `expr <op> rhs_const` and build tableau rows.
     for (c_idx, c) in constraints.iter().enumerate() {
-        let diff = c.lhs.sub(&c.rhs);
+        let mut diff = c.lhs.sub(&c.rhs);
+        diff.normalize();
         let rhs_const = -&diff.constant;
 
         // Constant-only constraint (0 <op> rhs_const).
@@ -578,6 +596,9 @@ pub fn solve_lra(constraints: &[ArithConstraint], budget: SolverBudget) -> LraRe
         // Single-variable constraint: directly tighten variable bounds.
         if diff.coeffs.len() == 1 {
             let (vname, coeff) = diff.coeffs.iter().next().expect("len == 1");
+            if coeff.is_zero() {
+                continue;
+            }
             let vid = var_to_id[vname];
             let bound_val = &rhs_const / coeff;
             let op = if coeff.is_negative() {
@@ -1313,6 +1334,22 @@ pub fn solve_uflia(
             }
         }
 
+        // Complete Nelson-Oppen arrangement: assert disequalities between
+        // representatives of distinct LRA value groups so EUF congruence merges
+        // between distinct arithmetic values are caught instead of failing verify().
+        let group_reps: Vec<usize> = val_groups
+            .values()
+            .filter_map(|g| g.first().copied())
+            .collect();
+        let mut arrangement_diseqs: Vec<(usize, usize)> = Vec::new();
+        for i in 0..group_reps.len() {
+            for j in (i + 1)..group_reps.len() {
+                let pair = (group_reps[i], group_reps[j]);
+                cc.add_ne(pair.0, pair.1);
+                arrangement_diseqs.push(pair);
+            }
+        }
+
         match cc.propagate_and_check() {
             Ok(()) => {
                 let model = cc.build_model(&lra_model, &int_var_set);
@@ -1322,45 +1359,129 @@ pub fn solve_uflia(
                 hit_budget = true;
             }
             Err(_) => {
-                // Find the first model-induced equality that triggers the EUF conflict
-                // and branch on `t1 < t2` vs `t1 > t2` (Nelson-Oppen splitting).
-                let mut split_pair: Option<(usize, usize)> = None;
+                // Sound Nelson-Oppen conflict lemma: extract a minimal conflicting
+                // subset of (eq_lits ++ ne_lits) and branch over ALL its negated disjuncts.
+                #[derive(Clone, Copy)]
+                enum ArrLit {
+                    Eq(usize, usize),
+                    Ne(usize, usize),
+                }
+
+                let is_unsat = |lits: &[ArrLit]| -> bool {
+                    let mut p = base_cc.clone();
+                    for &lit in lits {
+                        match lit {
+                            ArrLit::Eq(a, b) => p.add_eq(a, b),
+                            ArrLit::Ne(a, b) => p.add_ne(a, b),
+                        }
+                    }
+                    p.propagate_and_check().is_err()
+                };
+
+                // Test pure equality merges against `base_cc` first so pure-EUF conflicts
+                // avoid pulling in unnecessary arrangement disequalities.
+                let eq_only: Vec<ArrLit> = model_merges
+                    .iter()
+                    .map(|&(a, b)| ArrLit::Eq(a, b))
+                    .collect();
+                let mut candidates: Vec<ArrLit> = if is_unsat(&eq_only) {
+                    eq_only
+                } else {
+                    let mut all = eq_only;
+                    for &(a, b) in &arrangement_diseqs {
+                        all.push(ArrLit::Ne(a, b));
+                    }
+                    all
+                };
+
+                // First truncate to a short failing prefix, then deletion-minimize to a
+                // minimal unsatisfiable core.
                 let mut probe = base_cc.clone();
-                for &(a, b) in &model_merges {
-                    probe.add_eq(a, b);
+                let mut prefix_len = candidates.len();
+                for (idx, &lit) in candidates.iter().enumerate() {
+                    match lit {
+                        ArrLit::Eq(a, b) => probe.add_eq(a, b),
+                        ArrLit::Ne(a, b) => probe.add_ne(a, b),
+                    }
                     if probe.propagate_and_check().is_err() {
-                        split_pair = Some((a, b));
+                        prefix_len = idx + 1;
                         break;
                     }
                 }
-                let Some((a, b)) = split_pair.or_else(|| model_merges.first().copied()) else {
+                candidates.truncate(prefix_len);
+
+                let mut i = 0usize;
+                while i < candidates.len() {
+                    let mut without = Vec::with_capacity(candidates.len() - 1);
+                    without.extend_from_slice(&candidates[..i]);
+                    without.extend_from_slice(&candidates[i + 1..]);
+                    if is_unsat(&without) {
+                        candidates = without;
+                    } else {
+                        i += 1;
+                    }
+                }
+
+                if candidates.is_empty() {
+                    // Should not occur since base_cc passed propagate_and_check(); fail closed.
+                    hit_budget = true;
                     continue;
-                };
+                }
 
-                let ea = shared_term_to_linexpr(&base_cc.nodes[a]).expect("shared term");
-                let eb = shared_term_to_linexpr(&base_cc.nodes[b]).expect("shared term");
-                let both_int = shared_term_is_int(&base_cc.nodes[a], &int_var_set)
-                    && shared_term_is_int(&base_cc.nodes[b], &int_var_set);
+                // Sound disjunction: !L_0 || (L_0 && !L_1) || ... (for Eq L_j, keep a_j == b_j
+                // in subsequent branches to avoid redundant overlap; for Ne L_j, keeping the
+                // rest without a_j != b_j remains a sound covering superset).
+                let mut prefix_eqs: Vec<ArithConstraint> = Vec::new();
+                for lit in candidates {
+                    match lit {
+                        ArrLit::Eq(a, b) => {
+                            let ea = shared_term_to_linexpr(&base_cc.nodes[a])
+                                .expect("shared term");
+                            let eb = shared_term_to_linexpr(&base_cc.nodes[b])
+                                .expect("shared term");
+                            let both_int = shared_term_is_int(&base_cc.nodes[a], &int_var_set)
+                                && shared_term_is_int(&base_cc.nodes[b], &int_var_set);
 
-                let (lt_c, gt_c) = if both_int {
-                    (
-                        ArithConstraint::le(ea.clone(), eb.sub(&LinExpr::from_int(1))),
-                        ArithConstraint::ge(ea, eb.add(&LinExpr::from_int(1))),
-                    )
-                } else {
-                    (
-                        ArithConstraint::lt(ea.clone(), eb.clone()),
-                        ArithConstraint::gt(ea, eb),
-                    )
-                };
+                            let (lt_c, gt_c) = if both_int {
+                                (
+                                    ArithConstraint::le(ea.clone(), eb.sub(&LinExpr::from_int(1))),
+                                    ArithConstraint::ge(
+                                        ea.clone(),
+                                        eb.add(&LinExpr::from_int(1)),
+                                    ),
+                                )
+                            } else {
+                                (
+                                    ArithConstraint::lt(ea.clone(), eb.clone()),
+                                    ArithConstraint::gt(ea.clone(), eb.clone()),
+                                )
+                            };
 
-                let mut right = node_arith.clone();
-                right.push(gt_c);
-                stack.push(right);
+                            let mut right = node_arith.clone();
+                            right.extend(prefix_eqs.iter().cloned());
+                            right.push(gt_c);
+                            stack.push(right);
 
-                let mut left = node_arith;
-                left.push(lt_c);
-                stack.push(left);
+                            let mut left = node_arith.clone();
+                            left.extend(prefix_eqs.iter().cloned());
+                            left.push(lt_c);
+                            stack.push(left);
+
+                            prefix_eqs.push(ArithConstraint::eq(ea, eb));
+                        }
+                        ArrLit::Ne(a, b) => {
+                            let ea = shared_term_to_linexpr(&base_cc.nodes[a])
+                                .expect("shared term");
+                            let eb = shared_term_to_linexpr(&base_cc.nodes[b])
+                                .expect("shared term");
+
+                            let mut eq_branch = node_arith.clone();
+                            eq_branch.extend(prefix_eqs.iter().cloned());
+                            eq_branch.push(ArithConstraint::eq(ea, eb));
+                            stack.push(eq_branch);
+                        }
+                    }
+                }
             }
         }
     }

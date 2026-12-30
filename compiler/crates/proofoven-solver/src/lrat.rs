@@ -68,15 +68,23 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
     }
 
     let orig_count = formula.clauses.len();
-    let mut db: HashMap<usize, Vec<Lit>> = HashMap::with_capacity(orig_count + proof.steps.len());
+    let cap = orig_count.saturating_add(proof.steps.len());
+    let mut db: HashMap<usize, Vec<Lit>> = HashMap::with_capacity(cap);
 
     for (idx, clause) in formula.clauses.iter().enumerate() {
+        let mut dedup = Vec::with_capacity(clause.len());
         for &lit in clause {
-            if lit == 0 {
-                return Err(format!("original clause {} contains invalid literal 0", idx + 1));
+            if lit == 0 || lit == i32::MIN {
+                return Err(format!(
+                    "original clause {} contains invalid literal {lit}",
+                    idx + 1
+                ));
+            }
+            if !dedup.contains(&lit) {
+                dedup.push(lit);
             }
         }
-        db.insert(idx + 1, clause.clone());
+        db.insert(idx + 1, dedup);
     }
 
     // Assignment vector: 0 = unassigned, 1 = true, -1 = false (indexed by var 1..=n).
@@ -88,14 +96,20 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
     }
     for step in &proof.steps {
         for &lit in &step.clause {
-            if lit == 0 {
-                return Err(format!("step {}: contains invalid literal 0", step.id));
+            if lit == 0 || lit == i32::MIN {
+                return Err(format!(
+                    "step {}: contains invalid literal {lit}",
+                    step.id
+                ));
             }
             max_var = max_var.max(lit.unsigned_abs() as usize);
         }
     }
 
-    let mut assignment: Vec<i8> = vec![0; max_var + 1];
+    let assign_len = max_var
+        .checked_add(1)
+        .ok_or_else(|| "variable index overflow in LRAT verifier".to_string())?;
+    let mut assignment: Vec<i8> = vec![0; assign_len];
     let mut trail: Vec<usize> = Vec::new();
 
     for step in &proof.steps {
@@ -224,7 +238,13 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
         }
         trail.clear();
 
-        db.insert(step.id, step.clause.clone());
+        let mut dedup_step = Vec::with_capacity(step.clause.len());
+        for &lit in &step.clause {
+            if !dedup_step.contains(&lit) {
+                dedup_step.push(lit);
+            }
+        }
+        db.insert(step.id, dedup_step);
     }
 
     match proof.steps.last() {
