@@ -526,3 +526,556 @@ module SimpleV2:
         );
     }
 }
+
+// ============================================================================
+// G-W1 Track D External Security Regressions (G1, G2, G3, G4, G5, G7)
+// ============================================================================
+
+#[test]
+fn gw1_g1_rejects_shadowed_vacuous_assumptions_across_slices() {
+    let (dir, _guard) = make_temp_dir("gw1_g1_shadow");
+
+    // 1. Slice 4: vacuous `OT_IND(D)` with identical `Real`/`Ideal` on different lines
+    //    (previously bypassed `format!("{:?}", s.node)` due to differing spans!)
+    let honest_hybrid = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven"),
+    )
+    .expect("read hybrid fixture");
+    let vacuous_ot_ind = honest_hybrid.replace(
+        r#"assumption OT_IND(D):
+  game Real(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c <- D.encrypt(k, m0)
+    out <- A.guess(c)
+    return out
+
+  game Ideal(A: adversary):
+    k <-$ Bits(128)
+    (m0, m1) <- A.choose()
+    c <- D.encrypt(k, m1)
+    out <- A.guess(c)
+    return out"#,
+        r#"assumption OT_IND(D):
+  game Real(A: adversary):
+    return false
+
+  game Ideal(A: adversary):
+    return false"#,
+    );
+    assert_ne!(vacuous_ot_ind, honest_hybrid);
+    let f_vac_ot = write_file(&dir, "vacuous_ot_ind.oven", &vacuous_ot_ind);
+    let out = run_oven(&["bake", f_vac_ot.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "G1: vacuous OT_IND(D) on different lines MUST be rejected:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    // 1b. Slice 4: `OT_IND(D)` encrypting `m0` in BOTH Real and Ideal (identical games on diff lines)
+    let same_msg_ot = honest_hybrid.replace("c <- D.encrypt(k, m1)", "c <- D.encrypt(k, m0)");
+    assert_ne!(same_msg_ot, honest_hybrid);
+    let f_same_ot = write_file(&dir, "same_msg_ot_ind.oven", &same_msg_ot);
+    let out_same = run_oven(&["bake", f_same_ot.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        out_same.status.code(),
+        Some(0),
+        "G1: OT_IND(D) encrypting m0 in both games MUST be rejected:\n{}",
+        String::from_utf8_lossy(&out_same.stdout)
+    );
+
+    // 1c. Slice 4: local vacuous `assumption IND_CPA(K)` shadowing stdlib
+    let vacuous_kem_ind = format!(
+        "{}\n",
+        honest_hybrid.replace(
+            "import std.notions.IND_CPA",
+            r#"import std.notions.IND_CPA
+
+assumption IND_CPA(K):
+  game Real(A: adversary):
+    return false
+  game Ideal(A: adversary):
+    return true"#
+        )
+    );
+    let f_vac_kem = write_file(&dir, "vacuous_kem_ind.oven", &vacuous_kem_ind);
+    let out_kem = run_oven(&["bake", f_vac_kem.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        out_kem.status.code(),
+        Some(0),
+        "G1: shadowed vacuous IND_CPA(K) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&out_kem.stdout)
+    );
+
+    // 2. Slice 1: local vacuous `assumption DDH(G)` shadowing `std.assump.DDH`
+    let honest_eg = fs::read_to_string(
+        repo_root().join("tests/phase11_slice1/elgamal_ind_cpa_v3.oven"),
+    )
+    .expect("read elgamal fixture");
+    let vacuous_ddh = honest_eg.replace(
+        "import std.assump.DDH",
+        r#"import std.assump.DDH
+
+assumption DDH(G):
+  game Real(B: adversary):
+    return false
+  game Ideal(B: adversary):
+    return false"#,
+    );
+    assert_ne!(vacuous_ddh, honest_eg);
+    let f_vac_ddh = write_file(&dir, "vacuous_ddh.oven", &vacuous_ddh);
+    let out_ddh = run_oven(&["bake", f_vac_ddh.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        out_ddh.status.code(),
+        Some(0),
+        "G1: local vacuous DDH(G) shadowing stdlib MUST be rejected:\n{}",
+        String::from_utf8_lossy(&out_ddh.stdout)
+    );
+
+    // 3. Slice 2: local vacuous `assumption PRF(F)` shadowing `std.assump.PRF`
+    let honest_mac = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/prf_mac_euf_cma_v3.oven"),
+    )
+    .expect("read mac fixture");
+    let vacuous_prf = honest_mac.replace(
+        "import std.assump.PRF",
+        r#"import std.assump.PRF
+
+assumption PRF(F):
+  game Real(B: adversary):
+    return false
+  game Ideal(B: adversary):
+    return false"#,
+    );
+    assert_ne!(vacuous_prf, honest_mac);
+    let f_vac_prf = write_file(&dir, "vacuous_prf.oven", &vacuous_prf);
+    let out_prf = run_oven(&["bake", f_vac_prf.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        out_prf.status.code(),
+        Some(0),
+        "G1: local vacuous PRF(F) shadowing stdlib MUST be rejected:\n{}",
+        String::from_utf8_lossy(&out_prf.stdout)
+    );
+}
+
+#[test]
+fn gw1_g2_and_g3_hybrid_notion_enforcement_and_two_theorem_source_binding() {
+    let (dir, _guard) = make_temp_dir("gw1_g2_g3_hybrid");
+    let hybrid_fixture = repo_root().join("tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven");
+    let honest_hybrid = fs::read_to_string(&hybrid_fixture).expect("read hybrid fixture");
+
+    // G2: `claim: HybridPKE is IND_CCA2` MUST be rejected!
+    let cca2_claim = honest_hybrid.replace("claim: HybridPKE is IND_CPA", "claim: HybridPKE is IND_CCA2");
+    assert_ne!(cca2_claim, honest_hybrid);
+    let f_cca2 = write_file(&dir, "hybrid_cca2.oven", &cca2_claim);
+    let out_cca2 = run_oven(&["bake", f_cca2.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        out_cca2.status.code(),
+        Some(0),
+        "G2: HybridPKE is IND_CCA2 MUST be rejected:\n{}",
+        String::from_utf8_lossy(&out_cca2.stdout)
+    );
+
+    // Emit valid 1-theorem HybridPKE V3 cert
+    let valid_cert = dir.join("hybrid_valid.cert.json");
+    let bake_ok = run_oven(&[
+        "bake",
+        hybrid_fixture.to_str().unwrap(),
+        "--no-lean",
+        "--emit-cert",
+        valid_cert.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        bake_ok.status.code(),
+        Some(0),
+        "canonical hybrid_pke_kem_dem_v3.oven must bake cleanly:\n{}",
+        String::from_utf8_lossy(&bake_ok.stdout)
+    );
+
+    // G3a: Append a 2nd false `IND_CCA2` theorem on the same `HybridPKE` scheme ->
+    // `verify-cert <valid_1_cert> --source <two_thm_file>` MUST reject with E_CERT_SOURCE_MISMATCH!
+    let two_thm_false = format!(
+        "{honest_hybrid}\n\n  theorem hybrid_pke_false_ind_cca2\n    assuming IND_CPA(K), OT_IND(D)\n    threat chosen-ciphertext adversary (PPT)\n    claim: HybridPKE is IND_CCA2\n    bound: Adv(IND_CPA(K)) + Adv(OT_IND(D))\n  proof:\n    by reduce IND_CPA(K) using R_KEM\n    by reduce OT_IND(D) using R_DEM\n"
+    );
+    let f_two_false = write_file(&dir, "hybrid_two_false.oven", &two_thm_false);
+    let vc_false = run_oven(&[
+        "verify-cert",
+        valid_cert.to_str().unwrap(),
+        "--source",
+        f_two_false.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        vc_false.status.code(),
+        Some(0),
+        "G3: 1 HybridPKE cert MUST NOT verify against 2-theorem file with false IND_CCA2:\n{}",
+        String::from_utf8_lossy(&vc_false.stdout)
+    );
+    let vj_false = parse_json(&vc_false);
+    assert_eq!(vj_false["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "{vj_false}");
+
+    // G3b: Even if BOTH theorems on `HybridPKE` are valid `IND_CPA`, 1 single cert MUST NOT cover 2 theorems!
+    let two_thm_valid = format!(
+        "{honest_hybrid}\n\n  theorem hybrid_pke_ind_cpa_dup\n    assuming IND_CPA(K), OT_IND(D)\n    threat chosen-plaintext adversary (PPT)\n    claim: HybridPKE is IND_CPA\n    bound: Adv(IND_CPA(K)) + Adv(OT_IND(D))\n  proof:\n    by reduce IND_CPA(K) using R_KEM\n    by reduce OT_IND(D) using R_DEM\n"
+    );
+    let f_two_valid = write_file(&dir, "hybrid_two_valid.oven", &two_thm_valid);
+    let vc_dup = run_oven(&[
+        "verify-cert",
+        valid_cert.to_str().unwrap(),
+        "--source",
+        f_two_valid.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        vc_dup.status.code(),
+        Some(0),
+        "G3: 1 HybridPKE cert MUST NOT cover 2 theorems on same scheme_name:\n{}",
+        String::from_utf8_lossy(&vc_dup.stdout)
+    );
+    let vj_dup = parse_json(&vc_dup);
+    assert_eq!(vj_dup["diagnostic_code"], "E_CERT_SOURCE_MISMATCH", "{vj_dup}");
+}
+
+#[test]
+fn gw1_g4_rejects_broken_reduction_dataflow_in_slices_2_and_4() {
+    let (dir, _guard) = make_temp_dir("gw1_g4_reductions");
+    let honest_hybrid = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/hybrid_pke_kem_dem_v3.oven"),
+    )
+    .expect("read hybrid fixture");
+
+    // 1a. Broken R_KEM: encrypts `m0` unconditionally instead of `if b then m1 else m0`
+    let bad_rkem_m0 = honest_hybrid.replace(
+        "c_dem <- D.encrypt(ss, if b then m1 else m0)",
+        "c_dem <- D.encrypt(ss, m0)",
+    );
+    assert_ne!(bad_rkem_m0, honest_hybrid);
+    let f1 = write_file(&dir, "bad_rkem_m0.oven", &bad_rkem_m0);
+    let o1 = run_oven(&["bake", f1.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o1.status.code(),
+        Some(0),
+        "G4: R_KEM with D.encrypt(ss, m0) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o1.stdout)
+    );
+
+    // 1b. Broken R_KEM: passes `(pk, pk)` to `A.guess` instead of `(c_kem, c_dem)`
+    let bad_rkem_guess = honest_hybrid.replace(
+        "b2 <- A.guess((c_kem, c_dem))",
+        "b2 <- A.guess((pk, pk))",
+    );
+    assert_ne!(bad_rkem_guess, honest_hybrid);
+    let f2 = write_file(&dir, "bad_rkem_guess.oven", &bad_rkem_guess);
+    let o2 = run_oven(&["bake", f2.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o2.status.code(),
+        Some(0),
+        "G4: R_KEM with A.guess((pk, pk)) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o2.stdout)
+    );
+
+    // 2a. Broken R_DEM: calls `K.encaps(sk)` instead of `K.encaps(pk)`!
+    let bad_rdem_sk = honest_hybrid.replace(
+        "(c_kem, ss_unused) <- K.encaps(pk)",
+        "(c_kem, ss_unused) <- K.encaps(sk)",
+    );
+    assert_ne!(bad_rdem_sk, honest_hybrid);
+    let f3 = write_file(&dir, "bad_rdem_sk.oven", &bad_rdem_sk);
+    let o3 = run_oven(&["bake", f3.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o3.status.code(),
+        Some(0),
+        "G4: R_DEM with K.encaps(sk) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o3.stdout)
+    );
+
+    // 2b. Broken R_DEM: passes `(c_dem, c_dem)` to `A.guess`
+    let bad_rdem_guess = honest_hybrid.replace(
+        "b2 <- A.guess((c_kem, c_dem))",
+        "b2 <- A.guess((c_dem, c_dem))",
+    );
+    assert_ne!(bad_rdem_guess, honest_hybrid);
+    let f4 = write_file(&dir, "bad_rdem_guess.oven", &bad_rdem_guess);
+    let o4 = run_oven(&["bake", f4.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o4.status.code(),
+        Some(0),
+        "G4: R_DEM with A.guess((c_dem, c_dem)) MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o4.stdout)
+    );
+
+    // 3. Broken Slice 2 R_Mac: ignores adversary `A` completely, uses dummy `f(0x00:8)` and `not (0 in {0})`
+    let honest_mac = fs::read_to_string(
+        repo_root().join("tests/phase11_slices234/prf_mac_euf_cma_v3.oven"),
+    )
+    .expect("read mac fixture");
+    let bad_rmac_no_adv = honest_mac.replace(
+        r#"  reduction R_Mac(A) for PRF(F):
+    distinguish(f):
+      Q = {}
+      m_q <- A.query()
+      Q = Q union {m_q}
+      t_q = f(m_q)
+      (m, t) <- A.forge(t_q)
+      return t == f(m) and not (m in Q)"#,
+        r#"  reduction R_Mac(A) for PRF(F):
+    distinguish(f):
+      t0 = f(0x00:8)
+      return not (0 in {0})"#,
+    );
+    assert_ne!(bad_rmac_no_adv, honest_mac);
+    let f5 = write_file(&dir, "bad_rmac_no_adv.oven", &bad_rmac_no_adv);
+    let o5 = run_oven(&["bake", f5.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        o5.status.code(),
+        Some(0),
+        "G4: R_Mac ignoring adversary A MUST be rejected:\n{}",
+        String::from_utf8_lossy(&o5.stdout)
+    );
+}
+
+#[test]
+fn gw1_g5_rejects_nonlinear_cubic_corrupt_receiver_output_mod_7() {
+    let (dir, _guard) = make_temp_dir("gw1_g5_sim_cubic");
+    // Over Z(7), `pt^3 mod 7 == pt` for `pt ∈ {0, 1, 6}` (bypassing the old 4-point probe!),
+    // but corrupts `pt ∈ {2, 3, 4, 5}`! Universal symbolic/exhaustive check MUST reject!
+    let bad_sim = r#"level L3
+
+module OtpCubicBug(secparam lambda = 128):
+  functionality F_SMT:
+    parties: Sender, Receiver
+    leakage: msg_len: Nat
+
+    on input(Sender, Send(msg)):
+      leak(msg_len = len(msg))
+      deliver(Receiver, Recv(msg))
+
+  protocol OTPChannel
+    realizes F_SMT
+    threat unbounded passive
+  :
+    parties: Sender, Receiver
+    pad <-$ Z(7)
+
+    round 1:
+      Sender:
+        ct = (msg + pad) % 7
+      Sender -> Receiver: ct
+
+    round 2:
+      Receiver:
+        pt = (ct + 7 - pad) % 7
+        bad = (pt * pt * pt) % 7
+        output Recv(bad)
+
+  simulator Sim_OTP for OTPChannel realizing F_SMT:
+    sim_ct <-$ Z(7)
+    output (msg_len, sim_ct)
+
+  theorem otp_cubic_corrupt
+    threat unbounded passive
+    claim: OTPChannel realizes F_SMT
+    bound: 0
+  proof:
+    case corrupt(Sender) using Sim_OTP:
+      by stat_tvd (otp_uniform_mask)
+
+    case corrupt(Receiver) using Sim_OTP:
+      by stat_tvd (otp_uniform_mask)
+"#;
+    let f_sim = write_file(&dir, "otp_cubic_mod7.oven", bad_sim);
+    let out = run_oven(&["bake", f_sim.to_str().unwrap(), "--no-lean", "--format", "json"]);
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "G5: Receiver output `(pt * pt * pt) % 7` MUST be rejected:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn gw1_g7_v1_source_binding_rejects_forged_evidence_endpoints_and_empty_axioms() {
+    use proofoven_certcheck::{
+        CryptoConst, CryptoExpr, HopEvidence, ProofCertificateV1, ReductionEndpointTrace,
+    };
+
+    let (dir, _guard) = make_temp_dir("gw1_g7_v1_binding");
+
+    // 1. Emit valid V1 cert for a CryptoExprEquiv theorem
+    let eq_src = write_file(
+        &dir,
+        "v1_equiv.oven",
+        r#"level L3
+module V1Equiv:
+  game A0:
+    x <-$ Bits(128)
+    y <-$ Bits(128)
+    return x xor y
+  game A1:
+    y <-$ Bits(128)
+    x <-$ Bits(128)
+    return x xor y
+  theorem xor_comm
+    threat unbounded passive
+    claim: A0 === A1
+    bound: 0
+  proof:
+    A0 ~> A1 by egg | loss: 0
+"#,
+    );
+    let eq_cert_path = dir.join("v1_equiv.cert.json");
+    let bk = run_oven(&[
+        "bake",
+        eq_src.to_str().unwrap(),
+        "--certify-rust",
+        "--emit-cert",
+        eq_cert_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(bk.status.code(), Some(0), "bake v1_equiv failed");
+
+    let base_cert: ProofCertificateV1 =
+        serde_json::from_str(&fs::read_to_string(&eq_cert_path).unwrap()).expect("parse v1 cert");
+
+    // 1a. Forge `CryptoExprEquiv` endpoints to `0 == 0` with `steps: []`, re-seal digest!
+    let mut forged_zero = base_cert.clone();
+    forged_zero.hops[0].evidence = HopEvidence::CryptoExprEquiv {
+        lhs: CryptoExpr::Const(CryptoConst::Zero),
+        rhs: CryptoExpr::Const(CryptoConst::Zero),
+        steps: Vec::new(),
+    };
+    forged_zero.seal_pure_digest();
+    let f_zero = write_file(
+        &dir,
+        "forged_zero.cert.json",
+        &serde_json::to_string_pretty(&forged_zero).unwrap(),
+    );
+    let vc_zero = run_oven(&[
+        "verify-cert",
+        f_zero.to_str().unwrap(),
+        "--source",
+        eq_src.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        vc_zero.status.code(),
+        Some(0),
+        "G7: forged 0==0 CryptoExprEquiv MUST fail verify-cert --source:\n{}",
+        String::from_utf8_lossy(&vc_zero.stdout)
+    );
+    assert_eq!(parse_json(&vc_zero)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+
+    // 1b. Forge `axioms: []`, re-seal digest!
+    let mut forged_axioms = base_cert.clone();
+    forged_axioms.axioms.clear();
+    forged_axioms.seal_pure_digest();
+    let f_ax = write_file(
+        &dir,
+        "forged_axioms.cert.json",
+        &serde_json::to_string_pretty(&forged_axioms).unwrap(),
+    );
+    let vc_ax = run_oven(&[
+        "verify-cert",
+        f_ax.to_str().unwrap(),
+        "--source",
+        eq_src.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        vc_ax.status.code(),
+        Some(0),
+        "G7: tampered `axioms: []` MUST fail verify-cert --source:\n{}",
+        String::from_utf8_lossy(&vc_ax.stdout)
+    );
+    assert_eq!(parse_json(&vc_ax)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+
+    // 2. Emit valid V1 Reduction cert from `tests/phase09/elgamal_ddh_verified_reduction.oven`,
+    //    then swap real/ideal traces AND replace trace with `x == x` (`steps: []`) -> MUST reject!
+    let red_src = repo_root().join("tests/phase09/elgamal_ddh_verified_reduction.oven");
+    let red_cert_path = dir.join("v1_red.cert.json");
+    let bk_red = run_oven(&[
+        "bake",
+        red_src.to_str().unwrap(),
+        "--certify-rust",
+        "--emit-cert",
+        red_cert_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        bk_red.status.code(),
+        Some(0),
+        "bake elgamal_ddh_verified_reduction failed:\n{}",
+        String::from_utf8_lossy(&bk_red.stdout)
+    );
+    let red_cert: ProofCertificateV1 =
+        serde_json::from_str(&fs::read_to_string(&red_cert_path).unwrap()).expect("parse v1 red cert");
+
+    // 2a. Replace real_endpoint_trace with trivial `x == x` (`steps: []`)
+    let mut forged_triv_red = red_cert.clone();
+    if let HopEvidence::Reduction(ref mut r) = forged_triv_red.hops[0].evidence {
+        r.real_endpoint_trace = Some(ReductionEndpointTrace {
+            lhs: CryptoExpr::Var("x".to_string()),
+            rhs: CryptoExpr::Var("x".to_string()),
+            steps: Vec::new(),
+        });
+    } else {
+        panic!("expected Reduction hop in elgamal_ddh_verified_reduction");
+    }
+    forged_triv_red.seal_pure_digest();
+    let f_triv_red = write_file(
+        &dir,
+        "forged_triv_red.cert.json",
+        &serde_json::to_string_pretty(&forged_triv_red).unwrap(),
+    );
+    let vc_triv = run_oven(&[
+        "verify-cert",
+        f_triv_red.to_str().unwrap(),
+        "--source",
+        red_src.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        vc_triv.status.code(),
+        Some(0),
+        "G7: forged x==x Reduction trace MUST fail verify-cert --source:\n{}",
+        String::from_utf8_lossy(&vc_triv.stdout)
+    );
+    assert_eq!(parse_json(&vc_triv)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+
+    // 2b. Swap real_endpoint_trace <-> ideal_endpoint_trace
+    let mut forged_swap_red = red_cert.clone();
+    if let HopEvidence::Reduction(ref mut r) = forged_swap_red.hops[0].evidence {
+        std::mem::swap(&mut r.real_endpoint_trace, &mut r.ideal_endpoint_trace);
+    }
+    forged_swap_red.seal_pure_digest();
+    let f_swap_red = write_file(
+        &dir,
+        "forged_swap_red.cert.json",
+        &serde_json::to_string_pretty(&forged_swap_red).unwrap(),
+    );
+    let vc_swap = run_oven(&[
+        "verify-cert",
+        f_swap_red.to_str().unwrap(),
+        "--source",
+        red_src.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_ne!(
+        vc_swap.status.code(),
+        Some(0),
+        "G7: swapped real/ideal Reduction traces MUST fail verify-cert --source:\n{}",
+        String::from_utf8_lossy(&vc_swap.stdout)
+    );
+    assert_eq!(parse_json(&vc_swap)["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+}

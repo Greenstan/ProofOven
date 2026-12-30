@@ -12,9 +12,11 @@
 //! `["propext", "Quot.sound"]`.
 
 use crate::certcheck_v3_bridge::{
-    bind_call_args_by_names, certify_v3_with_lean, check_v3_theorem_l3_no_admit,
-    collect_theorem_scope_decls, extract_roles_map, find_refine_stmts_checked,
-    run_lake_env_lean_source, synthesize_v3_for_theorem, LeanV3CertResult, V3SynthesisOutcome,
+    bind_call_args_by_names, certify_v3_with_lean, check_no_invalid_stdlib_assumption_shadowing,
+    check_no_invalid_stdlib_notion_shadowing, check_v3_theorem_l3_no_admit,
+    collect_theorem_scope_decls, extract_assumption_real_ideal, extract_roles_map,
+    find_refine_stmts_checked, normalize_assumption_name, run_lake_env_lean_source,
+    stmts_eq_ignore_span, synthesize_v3_for_theorem, LeanV3CertResult, V3SynthesisOutcome,
     V3_ALLOWED_AXIOMS,
 };
 use crate::runner;
@@ -798,46 +800,111 @@ fn validate_mac_keygen(
     ret_key_bits.ok_or_else(|| "MAC keygen missing return statement".to_string())
 }
 
-fn expr_contains_fresh_msg_guard(expr: &Expr, fresh_vars: &BTreeSet<String>) -> bool {
+fn is_oracle_call_on_var(expr: &Expr, oracle_var: &str, arg_var: &str) -> bool {
+    matches!(
+        expr,
+        Expr::Call { callee, args, .. }
+            if matches!(&callee.node, Expr::Ident(n) if n == oracle_var)
+                && args.len() == 1
+                && matches!(&args[0].value.node, Expr::Ident(v) if v == arg_var)
+    )
+}
+
+fn expr_is_forged_tag_check(
+    expr: &Expr,
+    oracle_var: &str,
+    forged_msg: &str,
+    forged_tag: &str,
+    forged_oracle_tag_vars: &BTreeSet<String>,
+    tag_eq_vars: &BTreeSet<String>,
+) -> bool {
     match expr {
-        Expr::Unary {
-            op: UnaryOp::Not,
-            expr: inner,
-        } => matches!(inner.node, Expr::Binary { op: BinOp::In, .. }),
+        Expr::Ident(v) => tag_eq_vars.contains(v),
+        Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } => {
+            let is_forged_tag = |e: &Expr| matches!(e, Expr::Ident(v) if v == forged_tag);
+            let is_forged_eval = |e: &Expr| {
+                is_oracle_call_on_var(e, oracle_var, forged_msg)
+                    || matches!(e, Expr::Ident(v) if forged_oracle_tag_vars.contains(v))
+            };
+            (is_forged_tag(&lhs.node) && is_forged_eval(&rhs.node))
+                || (is_forged_eval(&lhs.node) && is_forged_tag(&rhs.node))
+        }
         Expr::Binary {
             op: BinOp::And,
             lhs,
             rhs,
         } => {
-            expr_contains_fresh_msg_guard(&lhs.node, fresh_vars)
-                || expr_contains_fresh_msg_guard(&rhs.node, fresh_vars)
+            expr_is_forged_tag_check(
+                &lhs.node,
+                oracle_var,
+                forged_msg,
+                forged_tag,
+                forged_oracle_tag_vars,
+                tag_eq_vars,
+            ) || expr_is_forged_tag_check(
+                &rhs.node,
+                oracle_var,
+                forged_msg,
+                forged_tag,
+                forged_oracle_tag_vars,
+                tag_eq_vars,
+            )
         }
-        Expr::Ident(v) => fresh_vars.contains(v),
         _ => false,
     }
 }
 
-fn expr_calls_oracle(expr: &Expr, oracle_var: &str) -> bool {
+fn expr_is_genuine_fresh_guard(
+    expr: &Expr,
+    forged_msg: &str,
+    valid_query_sets: &BTreeSet<String>,
+    fresh_vars: &BTreeSet<String>,
+) -> bool {
     match expr {
-        Expr::Call { callee, args, .. } => {
-            matches!(&callee.node, Expr::Ident(n) if n == oracle_var)
-                || expr_calls_oracle(&callee.node, oracle_var)
-                || args.iter().any(|a| expr_calls_oracle(&a.value.node, oracle_var))
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            expr_calls_oracle(&lhs.node, oracle_var) || expr_calls_oracle(&rhs.node, oracle_var)
-        }
-        Expr::Unary { expr: inner, .. } => expr_calls_oracle(&inner.node, oracle_var),
-        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
-            xs.iter().any(|x| expr_calls_oracle(&x.node, oracle_var))
+        Expr::Ident(v) => fresh_vars.contains(v),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } => matches!(
+            &inner.node,
+            Expr::Binary {
+                op: BinOp::In,
+                lhs,
+                rhs,
+            } if matches!(&lhs.node, Expr::Ident(m) if m == forged_msg)
+                && matches!(&rhs.node, Expr::Ident(q) if valid_query_sets.contains(q))
+        ),
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            expr_is_genuine_fresh_guard(&lhs.node, forged_msg, valid_query_sets, fresh_vars)
+                || expr_is_genuine_fresh_guard(&rhs.node, forged_msg, valid_query_sets, fresh_vars)
         }
         _ => false,
     }
 }
 
-/// AUD-KRN-03: Validate `R_Mac` reduction body: checks target assumption matches `claim.assumption_name`,
-/// forbids unsupported control flow (`If`/early return), verifies PRF oracle `f` is invoked,
-/// and checks `not (m in Q)` freshness guard.
+fn expr_is_disjunction(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Binary { op: BinOp::Or, .. }
+    )
+}
+
+/// AUD-KRN-03 / G4: True simulation dataflow verification for `R_Mac(A)` (`for PRF(F)`):
+/// - Targets `expected_assumption`,
+/// - Invokes adversary `A` (`A.forge(...)` / `A(...)`) binding forgery `(m_star, t_star)`,
+/// - Evaluates `f(m_star)` using the adversary's actual forgery message `m_star` (NOT hardcoded
+///   constants like `f(0x00:8)`) and compares it with `t_star`,
+/// - Checks `not (m_star in Q)` on the actual forgery message `m_star` and query set `Q` tracking
+///   all messages queried via `A.query(...)` (returns `Ok(false)` when freshness guard is omitted
+///   or dummy so `check_mac_cert_v3` + Lean 4 reject with a `ReplayForger` counterexample).
 fn validate_mac_reduction(
     decls: &[&Spanned<TopDecl>],
     reduction_name: &str,
@@ -846,11 +913,16 @@ fn validate_mac_reduction(
     let red = decls.iter().find_map(|d| match &d.node {
         TopDecl::Reduction {
             name,
+            params,
             assumption,
             body,
             methods,
             ..
         } if name == reduction_name => Some((
+            params
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "A".to_string()),
             assumption
                 .as_ref()
                 .map(|a| format_expr_compact(&a.node)),
@@ -859,7 +931,7 @@ fn validate_mac_reduction(
         )),
         _ => None,
     });
-    let Some((red_assump, red_body, methods)) = red else {
+    let Some((adv_var, red_assump, red_body, methods)) = red else {
         return Err(format!(
             "MAC reduction `{reduction_name}` not found in module scope"
         ));
@@ -888,45 +960,170 @@ fn validate_mac_reduction(
         })
         .unwrap_or_else(|| ("f".to_string(), red_body));
 
+    let mut query_sets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut queried_msgs: BTreeSet<String> = BTreeSet::new();
+    let mut forged_pair: Option<(String, String)> = None;
+    let mut forged_oracle_tag_vars: BTreeSet<String> = BTreeSet::new();
+    let mut tag_eq_vars: BTreeSet<String> = BTreeSet::new();
     let mut fresh_vars: BTreeSet<String> = BTreeSet::new();
-    let mut called_oracle = false;
-    let mut ret_has_fresh: Option<bool> = None;
+    let mut ret_verified: Option<(bool, bool)> = None;
 
     for sp in stmts {
-        if ret_has_fresh.is_some() {
+        if ret_verified.is_some() {
             return Err(format!(
                 "MAC reduction `{reduction_name}` has unreachable statement after return"
             ));
         }
         match &sp.node {
-            Stmt::Assign {
-                pattern: Pattern::Ident(v),
-                value,
-                ..
+            Stmt::Assign { pattern, value, .. } => {
+                // Track query set initialization `Q = {}` and union `Q = Q union {m_q}`.
+                if let Pattern::Ident(v) = pattern {
+                    match &value.node {
+                        Expr::Set(elems) if elems.is_empty() => {
+                            query_sets.insert(v.clone(), BTreeSet::new());
+                        }
+                        Expr::Binary {
+                            op: BinOp::Union,
+                            lhs,
+                            rhs,
+                        } => {
+                            let update_set = |base_expr: &Expr, added_expr: &Expr, qs: &BTreeMap<String, BTreeSet<String>>| -> Option<BTreeSet<String>> {
+                                let Expr::Ident(base_q) = base_expr else {
+                                    return None;
+                                };
+                                let mut elems = qs.get(base_q)?.clone();
+                                match added_expr {
+                                    Expr::Set(items) => {
+                                        for it in items {
+                                            if let Expr::Ident(m) = &it.node {
+                                                elems.insert(m.clone());
+                                            }
+                                        }
+                                    }
+                                    Expr::Ident(m) => {
+                                        elems.insert(m.clone());
+                                    }
+                                    _ => {}
+                                }
+                                Some(elems)
+                            };
+                            if let Some(updated) = update_set(&lhs.node, &rhs.node, &query_sets)
+                                .or_else(|| update_set(&rhs.node, &lhs.node, &query_sets))
+                            {
+                                query_sets.insert(v.clone(), updated);
+                            }
+                        }
+                        _ => {}
+                    }
+
+                    // Track oracle call on queried message (or forged message).
+                    if let Some((ref fm, ref ft)) = forged_pair {
+                        if is_oracle_call_on_var(&value.node, &oracle_var, fm) {
+                            forged_oracle_tag_vars.insert(v.clone());
+                        }
+                        if expr_is_forged_tag_check(
+                            &value.node,
+                            &oracle_var,
+                            fm,
+                            ft,
+                            &forged_oracle_tag_vars,
+                            &tag_eq_vars,
+                        ) {
+                            tag_eq_vars.insert(v.clone());
+                        }
+                        let valid_qs: BTreeSet<String> = query_sets
+                            .iter()
+                            .filter(|(_, tracked)| queried_msgs.is_subset(tracked))
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        if expr_is_genuine_fresh_guard(&value.node, fm, &valid_qs, &fresh_vars) {
+                            fresh_vars.insert(v.clone());
+                        }
+                    }
+                }
+            }
+            Stmt::Recv {
+                pattern, source, ..
             } => {
-                if expr_calls_oracle(&value.node, &oracle_var) {
-                    called_oracle = true;
-                }
-                if expr_contains_fresh_msg_guard(&value.node, &fresh_vars) {
-                    fresh_vars.insert(v.clone());
-                }
-            }
-            Stmt::Assign { value, .. } => {
-                if expr_calls_oracle(&value.node, &oracle_var) {
-                    called_oracle = true;
-                }
-            }
-            Stmt::Recv { source, .. } => {
-                if expr_calls_oracle(&source.node, &oracle_var) {
-                    called_oracle = true;
+                if let Expr::Call { callee, .. } = &source.node {
+                    let is_adv_query = matches!(
+                        &callee.node,
+                        Expr::Field { base, field }
+                            if matches!(&base.node, Expr::Ident(o) if o == &adv_var)
+                                && matches!(field.as_str(), "query" | "choose" | "sign_query")
+                    );
+                    let is_adv_forge = matches!(
+                        &callee.node,
+                        Expr::Field { base, field }
+                            if matches!(&base.node, Expr::Ident(o) if o == &adv_var)
+                                && matches!(field.as_str(), "forge" | "output" | "run")
+                    ) || matches!(&callee.node, Expr::Ident(o) if o == &adv_var);
+
+                    if is_adv_query {
+                        if let Pattern::Ident(mq) = pattern {
+                            queried_msgs.insert(mq.clone());
+                        }
+                    } else if is_adv_forge {
+                        match pattern {
+                            Pattern::Tuple(ps) if ps.len() == 2 => {
+                                if let (Pattern::Ident(m_star), Pattern::Ident(t_star)) =
+                                    (&ps[0], &ps[1])
+                                {
+                                    if m_star == t_star {
+                                        return Err(format!(
+                                            "MAC reduction `{reduction_name}` binds identical forgery message and tag `{m_star}`"
+                                        ));
+                                    }
+                                    forged_pair = Some((m_star.clone(), t_star.clone()));
+                                } else {
+                                    return Err(format!(
+                                        "MAC reduction `{reduction_name}` adversary forgery must bind `(m, t)` identifiers"
+                                    ));
+                                }
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "MAC reduction `{reduction_name}` adversary forgery must destructure `(m, t)`"
+                                ));
+                            }
+                        }
+                    } else if let Some((ref fm, _)) = forged_pair {
+                        if let Pattern::Ident(v) = pattern {
+                            if is_oracle_call_on_var(&source.node, &oracle_var, fm) {
+                                forged_oracle_tag_vars.insert(v.clone());
+                            }
+                        }
+                    }
                 }
             }
             Stmt::Sample { .. } => {}
             Stmt::Return(Some(expr)) => {
-                if expr_calls_oracle(&expr.node, &oracle_var) {
-                    called_oracle = true;
+                if expr_is_disjunction(&expr.node) {
+                    return Err(format!(
+                        "MAC reduction `{reduction_name}` cannot use disjunction `or` in forgery decision"
+                    ));
                 }
-                ret_has_fresh = Some(expr_contains_fresh_msg_guard(&expr.node, &fresh_vars));
+                let Some((ref fm, ref ft)) = forged_pair else {
+                    return Err(format!(
+                        "MAC reduction `{reduction_name}` never invokes adversary `{adv_var}` to obtain forgery `(m, t)`"
+                    ));
+                };
+                let checks_tag = expr_is_forged_tag_check(
+                    &expr.node,
+                    &oracle_var,
+                    fm,
+                    ft,
+                    &forged_oracle_tag_vars,
+                    &tag_eq_vars,
+                );
+                let valid_qs: BTreeSet<String> = query_sets
+                    .iter()
+                    .filter(|(_, tracked)| queried_msgs.is_subset(tracked))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                let checks_fresh =
+                    expr_is_genuine_fresh_guard(&expr.node, fm, &valid_qs, &fresh_vars);
+                ret_verified = Some((checks_tag, checks_fresh));
             }
             other => {
                 return Err(format!(
@@ -936,12 +1133,17 @@ fn validate_mac_reduction(
         }
     }
 
-    if !called_oracle {
+    let Some((checks_tag, checks_fresh)) = ret_verified else {
         return Err(format!(
-            "MAC reduction `{reduction_name}` never invokes PRF oracle `{oracle_var}`"
+            "MAC reduction `{reduction_name}` missing return statement"
+        ));
+    };
+    if !checks_tag {
+        return Err(format!(
+            "MAC reduction `{reduction_name}` must verify forgery tag `t == {oracle_var}(m)` using adversary `{adv_var}` output `(m, t)`"
         ));
     }
-    Ok(ret_has_fresh.unwrap_or(false))
+    Ok(checks_fresh)
 }
 
 /// R5-PRV-01 / AUD-EST-5: Parse arbitrary-precision `BigUint` expressions (decimal, `2^128`,
@@ -1177,6 +1379,21 @@ pub fn synthesize_v3_mac_for_theorem(
             }
         },
     };
+
+    if claim.notion_name != "EUF_CMA" && claim.notion_name != "UF_CMA" {
+        return fail(format!(
+            "CoreV3Mac Slice 2 only certifies EUF_CMA/UF_CMA (claimed: {})",
+            claim.notion_name
+        ));
+    }
+
+    // G1: Reject local vacuous/modified shadowing of stdlib `PRF`/`PRP` or `EUF_CMA`.
+    if let Err(err) = check_no_invalid_stdlib_assumption_shadowing(&decls, &claim.assumption_name) {
+        return fail(err);
+    }
+    if let Err(err) = check_no_invalid_stdlib_notion_shadowing(&decls, &claim.notion_name) {
+        return fail(err);
+    }
 
     let prf_target = match parse_prf_target_from_assumption(&claim.assumption_name) {
         Ok(t) => t,
@@ -1971,8 +2188,26 @@ fn collect_proto_view_info_ssa(
     Ok(())
 }
 
+fn mod_pow_u64(mut base: u64, mut exp: u64, q: u64) -> u64 {
+    if q == 1 {
+        return 0;
+    }
+    let mut acc: u128 = 1;
+    let q128 = q as u128;
+    base %= q;
+    let mut b128 = base as u128;
+    while exp > 0 {
+        if (exp & 1) == 1 {
+            acc = (acc * b128) % q128;
+        }
+        b128 = (b128 * b128) % q128;
+        exp >>= 1;
+    }
+    acc as u64
+}
+
 /// Evaluate a raw protocol expression modulo `q` under a concrete assignment to honest inputs
-/// and random samples (used to verify honest delivery correctness in `AUD-SIM-2` / `DEEP-KRN-03`).
+/// and random samples (used to verify honest delivery correctness in `AUD-SIM-2` / `DEEP-KRN-03` / `G5`).
 fn eval_raw_mod_expr(
     expr: &Expr,
     q: u64,
@@ -1996,14 +2231,40 @@ fn eval_raw_mod_expr(
             }
             None
         }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => {
+            let v = eval_raw_mod_expr(&inner.node, q, raw_env, vals, visiting)?;
+            Some((q - (v % q)) % q)
+        }
         Expr::Binary { op, lhs, rhs } => {
-            let l = eval_raw_mod_expr(&lhs.node, q, raw_env, vals, visiting)?;
-            let r = eval_raw_mod_expr(&rhs.node, q, raw_env, vals, visiting)?;
             match op {
-                BinOp::Add => Some((l + r) % q),
-                BinOp::Sub => Some((l + q - (r % q)) % q),
-                BinOp::Mul => Some(((l as u128 * r as u128) % (q as u128)) as u64),
+                BinOp::Add => {
+                    let l = eval_raw_mod_expr(&lhs.node, q, raw_env, vals, visiting)?;
+                    let r = eval_raw_mod_expr(&rhs.node, q, raw_env, vals, visiting)?;
+                    Some((l + r) % q)
+                }
+                BinOp::Sub => {
+                    let l = eval_raw_mod_expr(&lhs.node, q, raw_env, vals, visiting)?;
+                    let r = eval_raw_mod_expr(&rhs.node, q, raw_env, vals, visiting)?;
+                    Some((l + q - (r % q)) % q)
+                }
+                BinOp::Mul => {
+                    let l = eval_raw_mod_expr(&lhs.node, q, raw_env, vals, visiting)?;
+                    let r = eval_raw_mod_expr(&rhs.node, q, raw_env, vals, visiting)?;
+                    Some(((l as u128 * r as u128) % (q as u128)) as u64)
+                }
+                BinOp::Pow => {
+                    let l = eval_raw_mod_expr(&lhs.node, q, raw_env, vals, visiting)?;
+                    let exp = match &rhs.node {
+                        Expr::Int(e) if *e >= 0 && *e <= 1024 => *e as u64,
+                        _ => return None,
+                    };
+                    Some(mod_pow_u64(l, exp, q))
+                }
                 BinOp::Mod => {
+                    let l = eval_raw_mod_expr(&lhs.node, q, raw_env, vals, visiting)?;
                     let mod_rhs = match &rhs.node {
                         Expr::Int(m) if *m > 0 => *m as u64,
                         _ => return None,
@@ -2020,9 +2281,182 @@ fn eval_raw_mod_expr(
     }
 }
 
-/// AUD-SIM-2 / DEEP-KRN-03: Verify protocol honest `output` statements match functionality
-/// `deliver(party, Event(payload))` statements (e.g. rejects `output Recv(0)` when `F` delivers
-/// `Recv(msg)`, and rejects `deliver(Sender, ...)` when only `Receiver` outputs `Recv(...)`).
+/// Canonical symbolic affine normal form `constant + sum_v coeff[v] * v (mod q)` for universal
+/// domain-wide honest-output verification (G5: replaces 4-point numeric probe).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AffineModQ {
+    constant: u64,
+    coeffs: BTreeMap<String, u64>,
+}
+
+impl AffineModQ {
+    fn from_const(c: i128, q: u64) -> Self {
+        let q_i = q as i128;
+        Self {
+            constant: (((c % q_i) + q_i) % q_i) as u64,
+            coeffs: BTreeMap::new(),
+        }
+    }
+
+    fn from_var(name: String, q: u64) -> Self {
+        let mut coeffs = BTreeMap::new();
+        if q > 1 {
+            coeffs.insert(name, 1);
+        }
+        Self {
+            constant: 0,
+            coeffs,
+        }
+    }
+
+    fn add(&self, other: &Self, q: u64) -> Self {
+        let constant = (self.constant + other.constant) % q;
+        let mut coeffs = self.coeffs.clone();
+        for (k, &v) in &other.coeffs {
+            let sum = (coeffs.get(k).copied().unwrap_or(0) + v) % q;
+            if sum == 0 {
+                coeffs.remove(k);
+            } else {
+                coeffs.insert(k.clone(), sum);
+            }
+        }
+        Self { constant, coeffs }
+    }
+
+    fn neg(&self, q: u64) -> Self {
+        let constant = (q - (self.constant % q)) % q;
+        let mut coeffs = BTreeMap::new();
+        for (k, &v) in &self.coeffs {
+            let nv = (q - (v % q)) % q;
+            if nv != 0 {
+                coeffs.insert(k.clone(), nv);
+            }
+        }
+        Self { constant, coeffs }
+    }
+
+    fn sub(&self, other: &Self, q: u64) -> Self {
+        self.add(&other.neg(q), q)
+    }
+
+    fn scale(&self, factor: u64, q: u64) -> Self {
+        let f = factor as u128;
+        let q128 = q as u128;
+        let constant = ((self.constant as u128 * f) % q128) as u64;
+        let mut coeffs = BTreeMap::new();
+        for (k, &v) in &self.coeffs {
+            let nv = ((v as u128 * f) % q128) as u64;
+            if nv != 0 {
+                coeffs.insert(k.clone(), nv);
+            }
+        }
+        Self { constant, coeffs }
+    }
+}
+
+fn lower_affine_mod_q(
+    expr: &Expr,
+    q: u64,
+    raw_env: &BTreeMap<String, Expr>,
+    known_vars: &BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+) -> Option<AffineModQ> {
+    match expr {
+        Expr::Int(n) => Some(AffineModQ::from_const(*n, q)),
+        Expr::Ident(name) => {
+            if let Some(rhs) = raw_env.get(name) {
+                if visiting.insert(name.clone()) {
+                    let res = lower_affine_mod_q(rhs, q, raw_env, known_vars, visiting);
+                    visiting.remove(name);
+                    return res;
+                }
+                return None;
+            }
+            if known_vars.contains(name) {
+                Some(AffineModQ::from_var(name.clone(), q))
+            } else {
+                None
+            }
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => Some(lower_affine_mod_q(&inner.node, q, raw_env, known_vars, visiting)?.neg(q)),
+        Expr::Binary { op, lhs, rhs } => match op {
+            BinOp::Add => {
+                let l = lower_affine_mod_q(&lhs.node, q, raw_env, known_vars, visiting)?;
+                let r = lower_affine_mod_q(&rhs.node, q, raw_env, known_vars, visiting)?;
+                Some(l.add(&r, q))
+            }
+            BinOp::Sub => {
+                let l = lower_affine_mod_q(&lhs.node, q, raw_env, known_vars, visiting)?;
+                let r = lower_affine_mod_q(&rhs.node, q, raw_env, known_vars, visiting)?;
+                Some(l.sub(&r, q))
+            }
+            BinOp::Mul => {
+                let l = lower_affine_mod_q(&lhs.node, q, raw_env, known_vars, visiting)?;
+                let r = lower_affine_mod_q(&rhs.node, q, raw_env, known_vars, visiting)?;
+                if l.coeffs.is_empty() {
+                    Some(r.scale(l.constant, q))
+                } else if r.coeffs.is_empty() {
+                    Some(l.scale(r.constant, q))
+                } else {
+                    // Non-linear multiplication (e.g. `pt * pt`) cannot be reduced to affine form.
+                    None
+                }
+            }
+            BinOp::Mod => {
+                let mod_rhs = match &rhs.node {
+                    Expr::Int(m) if *m > 0 => *m as u64,
+                    _ => return None,
+                };
+                if mod_rhs != q {
+                    return None;
+                }
+                lower_affine_mod_q(&lhs.node, q, raw_env, known_vars, visiting)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn collect_free_raw_vars(
+    expr: &Expr,
+    raw_env: &BTreeMap<String, Expr>,
+    known_vars: &BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    match expr {
+        Expr::Ident(name) => {
+            if let Some(rhs) = raw_env.get(name) {
+                if visiting.insert(name.clone()) {
+                    collect_free_raw_vars(rhs, raw_env, known_vars, visiting, out);
+                    visiting.remove(name);
+                }
+            } else if known_vars.contains(name) {
+                out.insert(name.clone());
+            }
+        }
+        Expr::Unary { expr: inner, .. } => {
+            collect_free_raw_vars(&inner.node, raw_env, known_vars, visiting, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_free_raw_vars(&lhs.node, raw_env, known_vars, visiting, out);
+            collect_free_raw_vars(&rhs.node, raw_env, known_vars, visiting, out);
+        }
+        _ => {}
+    }
+}
+
+/// AUD-SIM-2 / DEEP-KRN-03 / G5: Universally verify protocol honest `output` statements match
+/// functionality `deliver(party, Event(payload))` statements over ALL of `Z(q)`!
+/// 1. First reduces both expressions to canonical symbolic affine normal form `AffineModQ` (proves
+///    universal equality over ALL `(inputs, samples) ∈ Z_q^k` for ANY modulus `q`, even `2^128`).
+/// 2. For non-linear expressions (e.g. `(pt * pt * pt) % 7`), verifies exhaustively over EVERY
+///    assignment in `Z_q^k` when `q <= 64` and `q^k <= 4096`, failing closed on any counterexample
+///    or non-linear expression over larger domains.
 fn validate_sim_honest_outputs(
     deliveries: &[FuncDelivery],
     honest_inputs: &BTreeMap<String, String>,
@@ -2030,6 +2464,11 @@ fn validate_sim_honest_outputs(
     q: u64,
     party_outputs: &BTreeMap<String, Vec<(Option<String>, Expr, BTreeMap<String, Expr>)>>,
 ) -> Result<(), String> {
+    let mut known_vars: BTreeSet<String> = honest_inputs.keys().cloned().collect();
+    for sv in sample_vars {
+        known_vars.insert(sv.clone());
+    }
+
     for del in deliveries {
         let Some(outputs) = party_outputs.get(&del.party) else {
             return Err(format!(
@@ -2048,37 +2487,81 @@ fn validate_sim_honest_outputs(
                 del.event_name, del.party, del.party
             ));
         };
-        // Check deterministic evaluation over sample test points `(msg, sample)` in Z(q).
-        let input_vars: Vec<String> = honest_inputs.keys().cloned().collect();
-        let test_points = [(0u64, 0u64), (1u64 % q, 0u64), (1u64 % q, 1u64 % q), ((q - 1), (q / 2))];
-        for (in_val, r_val) in test_points {
+
+        // 1. Universal symbolic affine verification over Z(q).
+        let mut v1 = BTreeSet::new();
+        let mut v2 = BTreeSet::new();
+        let want_aff = lower_affine_mod_q(&del.payload_expr, q, &BTreeMap::new(), &known_vars, &mut v1);
+        let got_aff = lower_affine_mod_q(out_payload, q, raw_env, &known_vars, &mut v2);
+        if let (Some(wa), Some(ga)) = (want_aff, got_aff) {
+            if wa != ga {
+                return Err(format!(
+                    "protocol party `{}` honest output `{}` (symbolic {:?}) != functionality delivery `{}` (symbolic {:?}) mod {q}",
+                    del.party,
+                    format_expr_compact(out_payload),
+                    ga,
+                    format_expr_compact(&del.payload_expr),
+                    wa,
+                ));
+            }
+            continue;
+        }
+
+        // 2. Non-linear expression fallback: exhaustive domain verification over EVERY tuple in Z(q)^k.
+        let mut active_set = BTreeSet::new();
+        let mut fv1 = BTreeSet::new();
+        let mut fv2 = BTreeSet::new();
+        collect_free_raw_vars(&del.payload_expr, &BTreeMap::new(), &known_vars, &mut fv1, &mut active_set);
+        collect_free_raw_vars(out_payload, raw_env, &known_vars, &mut fv2, &mut active_set);
+        let active_vars: Vec<String> = active_set.into_iter().collect();
+
+        let mut total_points: u128 = 1;
+        let mut domain_ok = q <= 64;
+        for _ in &active_vars {
+            total_points = total_points.saturating_mul(q as u128);
+            if total_points > 4096 {
+                domain_ok = false;
+                break;
+            }
+        }
+        if !domain_ok {
+            return Err(format!(
+                "protocol party `{}` non-linear honest output `{}` cannot be universally verified modulo {q}",
+                del.party,
+                format_expr_compact(out_payload),
+            ));
+        }
+
+        for idx in 0..total_points {
+            let mut rem = idx;
             let mut vals = BTreeMap::new();
-            for v in &input_vars {
-                vals.insert(v.clone(), in_val);
+            for var in &active_vars {
+                let v = (rem % (q as u128)) as u64;
+                rem /= q as u128;
+                vals.insert(var.clone(), v);
             }
-            for sv in sample_vars {
-                vals.insert(sv.clone(), r_val);
-            }
-            let mut v1 = BTreeSet::new();
-            let mut v2 = BTreeSet::new();
-            let want = eval_raw_mod_expr(&del.payload_expr, q, &BTreeMap::new(), &vals, &mut v1);
-            let got = eval_raw_mod_expr(out_payload, q, raw_env, &vals, &mut v2);
-            if let (Some(w), Some(g)) = (want, got) {
-                if w != g {
+            let mut ev1 = BTreeSet::new();
+            let mut ev2 = BTreeSet::new();
+            let want = eval_raw_mod_expr(&del.payload_expr, q, &BTreeMap::new(), &vals, &mut ev1);
+            let got = eval_raw_mod_expr(out_payload, q, raw_env, &vals, &mut ev2);
+            match (want, got) {
+                (Some(w), Some(g)) if w == g => {}
+                (Some(w), Some(g)) => {
                     return Err(format!(
-                        "protocol party `{}` honest output `{}` evaluates to {g} != functionality delivery `{}` ({w}) mod {q}",
+                        "protocol party `{}` honest output `{}` evaluates to {g} != functionality delivery `{}` ({w}) mod {q} at {vals:?}",
                         del.party,
                         format_expr_compact(out_payload),
                         format_expr_compact(&del.payload_expr),
                     ));
                 }
-            } else if want.is_some() && got.is_none() {
-                return Err(format!(
-                    "protocol party `{}` honest output `{}` cannot be verified against functionality delivery `{}`",
-                    del.party,
-                    format_expr_compact(out_payload),
-                    format_expr_compact(&del.payload_expr),
-                ));
+                _ => {
+                    return Err(format!(
+                        "protocol party `{}` honest output `{}` cannot be verified against functionality delivery `{}` mod {q}",
+                        del.party,
+                        format_expr_compact(out_payload),
+                        format_expr_compact(&del.payload_expr),
+                    ));
+                }
             }
         }
     }
@@ -2512,6 +2995,16 @@ pub fn synthesize_v3_sim_for_theorem(
 
     if let Err(err) = check_v3_theorem_l3_no_admit(ir, &decls, thm_report) {
         return fail(err);
+    }
+
+    // G1: Reject local shadowing of any stdlib assumption referenced by a simulation theorem.
+    if let Some((_, headers, _, _)) = find_theorem_decl(&decls, &thm_report.theorem_name) {
+        for a in &headers.assuming {
+            let a_str = format_expr_compact(&a.node);
+            if let Err(err) = check_no_invalid_stdlib_assumption_shadowing(&decls, &a_str) {
+                return fail(err);
+            }
+        }
     }
 
     let sim_claim = match &thm_report.sim_claim {
@@ -3346,30 +3839,17 @@ fn is_valid_dem_assumption_base(base: &str) -> bool {
     )
 }
 
-/// Reject custom `assumption Foo(...): game Real: ... game Ideal: ...` whose `Real` and `Ideal`
-/// games are syntactically identical (trivial vacuous assumption, `DEEP-KRN-05`).
+/// G1: Reject custom `assumption Foo(...): game Real: ... game Ideal: ...` whose `Real` and
+/// `Ideal` games are span-free structurally identical (NEVER `format!("{:?}", s.node)` on
+/// `Spanned` ASTs!).
 fn assumption_is_trivially_vacuous(decls: &[&Spanned<TopDecl>], assump_base: &str) -> bool {
+    let want_norm = normalize_assumption_name(assump_base);
     for d in decls {
         if let TopDecl::Assumption { name, games, .. } = &d.node {
-            if name == assump_base {
-                let mut real_body: Option<&[Spanned<Stmt>]> = None;
-                let mut ideal_body: Option<&[Spanned<Stmt>]> = None;
-                for g in games {
-                    if let TopDecl::Game {
-                        name: gname, body, ..
-                    } = &g.node
-                    {
-                        if gname.eq_ignore_ascii_case("Real") {
-                            real_body = Some(body.as_slice());
-                        } else if gname.eq_ignore_ascii_case("Ideal") {
-                            ideal_body = Some(body.as_slice());
-                        }
-                    }
-                }
+            if normalize_assumption_name(name) == want_norm {
+                let (real_body, ideal_body) = extract_assumption_real_ideal(games);
                 if let (Some(rb), Some(ib)) = (real_body, ideal_body) {
-                    let r_txt: Vec<String> = rb.iter().map(|s| format!("{:?}", s.node)).collect();
-                    let i_txt: Vec<String> = ib.iter().map(|s| format!("{:?}", s.node)).collect();
-                    if r_txt == i_txt {
+                    if stmts_eq_ignore_span(rb, ib) {
                         return true;
                     }
                 }
@@ -3379,12 +3859,653 @@ fn assumption_is_trivially_vacuous(decls: &[&Spanned<TopDecl>], assump_base: &st
     false
 }
 
-/// DEEP-KRN-04: Validate `R_KEM` / `R_DEM` reductions exist, target the declared assumption,
-/// contain no unsupported statements, and actually invoke adversary `A.guess(...)`.
-fn validate_hybrid_reduction(
+enum DemGameEncKind {
+    EncryptMsg(String),
+    UniformRandom,
+}
+
+fn validate_dem_ind_game(
+    game_name: &str,
+    dem_param: &str,
+    adv_param: &str,
+    body: &[Spanned<Stmt>],
+    decls: &[&Spanned<TopDecl>],
+) -> Result<(DemGameEncKind, String, String), String> {
+    let mut key_var: Option<String> = None;
+    let mut msgs: Option<(String, String)> = None;
+    let mut ct_var: Option<String> = None;
+    let mut enc_kind: Option<DemGameEncKind> = None;
+    let mut guess_var: Option<String> = None;
+    let mut ret_ok = false;
+
+    for sp in body {
+        if ret_ok {
+            return Err(format!(
+                "DEM assumption game `{game_name}` has unreachable statement after return"
+            ));
+        }
+        match &sp.node {
+            Stmt::Sample {
+                pattern: Pattern::Ident(v),
+                dist,
+            } => {
+                let bits = match &dist.node {
+                    Expr::Call { callee, args, .. }
+                        if matches!(&callee.node, Expr::Ident(n) if n == "Bits")
+                            && args.len() == 1 =>
+                    {
+                        eval_const_bits_expr(&args[0].value.node, decls)
+                    }
+                    _ => None,
+                };
+                if key_var.is_none() {
+                    let is_key_dist = bits.is_some_and(|b| b >= 128)
+                        || matches!(
+                            &dist.node,
+                            Expr::Field { base, field }
+                                if matches!(&base.node, Expr::Ident(o) if o == dem_param)
+                                    && matches!(field.as_str(), "Key" | "KeySpace")
+                        );
+                    if !is_key_dist {
+                        return Err(format!(
+                            "DEM assumption game `{game_name}` key sample must be `Bits(n)` with n >= 128 (or `{dem_param}.Key`), found `{}`",
+                            format_expr_compact(&dist.node)
+                        ));
+                    }
+                    key_var = Some(v.clone());
+                } else if ct_var.is_none() && bits.is_some_and(|b| b >= 128) {
+                    ct_var = Some(v.clone());
+                    enc_kind = Some(DemGameEncKind::UniformRandom);
+                } else {
+                    return Err(format!(
+                        "DEM assumption game `{game_name}` has invalid sample `{}`",
+                        format_expr_compact(&dist.node)
+                    ));
+                }
+            }
+            Stmt::Recv {
+                pattern, source, ..
+            }
+            | Stmt::Assign {
+                pattern,
+                value: source,
+                ..
+            } => {
+                let Expr::Call { callee, args, .. } = &source.node else {
+                    return Err(format!(
+                        "DEM assumption game `{game_name}` has unsupported statement `{}`",
+                        format_expr_compact(&source.node)
+                    ));
+                };
+                let Expr::Field { base, field } = &callee.node else {
+                    return Err(format!(
+                        "DEM assumption game `{game_name}` expects method call, found `{}`",
+                        format_expr_compact(&source.node)
+                    ));
+                };
+                let Expr::Ident(obj) = &base.node else {
+                    return Err(format!(
+                        "DEM assumption game `{game_name}` expects identifier receiver"
+                    ));
+                };
+                if obj == dem_param && field == "keygen" && args.is_empty() {
+                    if let Pattern::Ident(v) = pattern {
+                        key_var = Some(v.clone());
+                    } else {
+                        return Err(format!(
+                            "DEM assumption game `{game_name}` keygen must bind identifier"
+                        ));
+                    }
+                } else if obj == adv_param && field == "choose" {
+                    match pattern {
+                        Pattern::Tuple(ps) if ps.len() == 2 => {
+                            if let (Pattern::Ident(m0), Pattern::Ident(m1)) = (&ps[0], &ps[1]) {
+                                if m0 == m1 {
+                                    return Err(format!(
+                                        "DEM assumption game `{game_name}` `{adv_param}.choose()` must bind two distinct messages"
+                                    ));
+                                }
+                                msgs = Some((m0.clone(), m1.clone()));
+                            } else {
+                                return Err(format!(
+                                    "DEM assumption game `{game_name}` `{adv_param}.choose()` must bind message identifiers"
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(format!(
+                                "DEM assumption game `{game_name}` `{adv_param}.choose()` must return `(m0, m1)`"
+                            ));
+                        }
+                    }
+                } else if obj == dem_param && field == "encrypt" && args.len() == 2 {
+                    let Some(ref kv) = key_var else {
+                        return Err(format!(
+                            "DEM assumption game `{game_name}` calls `{dem_param}.encrypt` before sampling key"
+                        ));
+                    };
+                    if !matches!(&args[0].value.node, Expr::Ident(k) if k == kv) {
+                        return Err(format!(
+                            "DEM assumption game `{game_name}` `{dem_param}.encrypt` must use sampled key `{kv}`"
+                        ));
+                    }
+                    let msg_arg = match &args[1].value.node {
+                        Expr::Ident(m) => m.clone(),
+                        other => format_expr_compact(other),
+                    };
+                    let Pattern::Ident(cv) = pattern else {
+                        return Err(format!(
+                            "DEM assumption game `{game_name}` `{dem_param}.encrypt` must bind ciphertext identifier"
+                        ));
+                    };
+                    ct_var = Some(cv.clone());
+                    enc_kind = Some(DemGameEncKind::EncryptMsg(msg_arg));
+                } else if obj == adv_param && matches!(field.as_str(), "guess" | "distinguish") {
+                    let Some(ref cv) = ct_var else {
+                        return Err(format!(
+                            "DEM assumption game `{game_name}` calls `{adv_param}.{field}` before computing ciphertext"
+                        ));
+                    };
+                    let passes_ct = args.len() == 1
+                        && matches!(&args[0].value.node, Expr::Ident(v) if v == cv);
+                    if !passes_ct {
+                        return Err(format!(
+                            "DEM assumption game `{game_name}` `{adv_param}.{field}` must receive ciphertext `{cv}`"
+                        ));
+                    }
+                    let Pattern::Ident(gv) = pattern else {
+                        return Err(format!(
+                            "DEM assumption game `{game_name}` `{adv_param}.{field}` must bind guess identifier"
+                        ));
+                    };
+                    guess_var = Some(gv.clone());
+                } else {
+                    return Err(format!(
+                        "DEM assumption game `{game_name}` has unsupported call `{obj}.{field}(...)`"
+                    ));
+                }
+            }
+            Stmt::Return(Some(expr)) => {
+                let Some(ref gv) = guess_var else {
+                    return Err(format!(
+                        "DEM assumption game `{game_name}` returns without invoking `{adv_param}.guess(c)`"
+                    ));
+                };
+                if matches!(&expr.node, Expr::Ident(v) if v == gv) {
+                    ret_ok = true;
+                } else {
+                    return Err(format!(
+                        "DEM assumption game `{game_name}` must return adversary guess `{gv}`, found `{}`",
+                        format_expr_compact(&expr.node)
+                    ));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unsupported statement in DEM assumption game `{game_name}`: {other:?}"
+                ));
+            }
+        }
+    }
+
+    if !ret_ok {
+        return Err(format!(
+            "DEM assumption game `{game_name}` missing return statement"
+        ));
+    }
+    let Some((m0, m1)) = msgs else {
+        return Err(format!(
+            "DEM assumption game `{game_name}` never calls `{adv_param}.choose()`"
+        ));
+    };
+    let Some(kind) = enc_kind else {
+        return Err(format!(
+            "DEM assumption game `{game_name}` never encrypts a challenge message or samples uniform ciphertext"
+        ));
+    };
+    Ok((kind, m0, m1))
+}
+
+/// G1: Semantically validate any locally-declared DEM assumption (e.g. `assumption OT_IND(D):`).
+fn validate_local_dem_assumption(
+    decls: &[&Spanned<TopDecl>],
+    dem_base: &str,
+) -> Result<(), String> {
+    let want_norm = normalize_assumption_name(dem_base);
+    for d in decls {
+        if let TopDecl::Assumption {
+            name,
+            params,
+            body,
+            games,
+            ..
+        } = &d.node
+        {
+            if normalize_assumption_name(name) != want_norm {
+                continue;
+            }
+            if !body.is_empty() {
+                return Err(format!(
+                    "local DEM assumption `{name}` has unexpected top-level body statements"
+                ));
+            }
+            let dem_param = params
+                .first()
+                .map(|p| p.name.as_str())
+                .ok_or_else(|| format!("local DEM assumption `{name}` missing DEM parameter"))?;
+            let mut real_game: Option<(&str, &[Spanned<Stmt>])> = None;
+            let mut ideal_game: Option<(&str, &[Spanned<Stmt>])> = None;
+            for g in games {
+                if let TopDecl::Game {
+                    name: gname,
+                    params: gparams,
+                    body: gbody,
+                    ..
+                } = &g.node
+                {
+                    let adv = gparams
+                        .first()
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("A");
+                    if gname.eq_ignore_ascii_case("Real") {
+                        real_game = Some((adv, gbody.as_slice()));
+                    } else if gname.eq_ignore_ascii_case("Ideal") {
+                        ideal_game = Some((adv, gbody.as_slice()));
+                    }
+                }
+            }
+            let (Some((r_adv, r_body)), Some((i_adv, i_body))) = (real_game, ideal_game) else {
+                return Err(format!(
+                    "local DEM assumption `{name}` must define both `game Real` and `game Ideal`"
+                ));
+            };
+            if stmts_eq_ignore_span(r_body, i_body) {
+                return Err(format!(
+                    "local DEM assumption `{name}` is vacuous (`Real` and `Ideal` games are identical)"
+                ));
+            }
+            let (r_kind, r_m0, r_m1) =
+                validate_dem_ind_game("Real", dem_param, r_adv, r_body, decls)?;
+            let (i_kind, i_m0, i_m1) =
+                validate_dem_ind_game("Ideal", dem_param, i_adv, i_body, decls)?;
+            let distinguishes = match (&r_kind, &i_kind) {
+                (DemGameEncKind::EncryptMsg(rm), DemGameEncKind::EncryptMsg(im)) => {
+                    let r_is_m0 = rm == &r_m0;
+                    let r_is_m1 = rm == &r_m1;
+                    let i_is_m0 = im == &i_m0;
+                    let i_is_m1 = im == &i_m1;
+                    (r_is_m0 && i_is_m1) || (r_is_m1 && i_is_m0)
+                }
+                (DemGameEncKind::EncryptMsg(rm), DemGameEncKind::UniformRandom) => {
+                    rm == &r_m0 || rm == &r_m1
+                }
+                (DemGameEncKind::UniformRandom, DemGameEncKind::EncryptMsg(im)) => {
+                    im == &i_m0 || im == &i_m1
+                }
+                (DemGameEncKind::UniformRandom, DemGameEncKind::UniformRandom) => false,
+            };
+            if !distinguishes {
+                return Err(format!(
+                    "local DEM assumption `{name}` does not distinguish `D.encrypt(k, m0)` from `D.encrypt(k, m1)` (or uniform random)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// G1: Semantically validate any locally-declared KEM assumption (e.g. local `assumption IND_CPA(K)`
+/// shadowing stdlib `IND_CPA`). Rejects vacuous `return false` / `A.guess(0)` definitions!
+fn validate_local_kem_assumption(
+    decls: &[&Spanned<TopDecl>],
+    kem_base: &str,
+) -> Result<(), String> {
+    check_no_invalid_stdlib_notion_shadowing(decls, kem_base)?;
+    let want_norm = normalize_assumption_name(kem_base);
+    for d in decls {
+        if let TopDecl::Assumption {
+            name,
+            params,
+            body,
+            games,
+            ..
+        } = &d.node
+        {
+            if normalize_assumption_name(name) != want_norm {
+                continue;
+            }
+            if !body.is_empty() {
+                return Err(format!(
+                    "local KEM assumption `{name}` shadows stdlib `{kem_base}` with unexpected body statements"
+                ));
+            }
+            let kem_param = params
+                .first()
+                .map(|p| p.name.as_str())
+                .ok_or_else(|| format!("local KEM assumption `{name}` missing KEM parameter"))?;
+            let mut real_game: Option<(&str, &[Spanned<Stmt>])> = None;
+            let mut ideal_game: Option<(&str, &[Spanned<Stmt>])> = None;
+            for g in games {
+                if let TopDecl::Game {
+                    name: gname,
+                    params: gparams,
+                    body: gbody,
+                    ..
+                } = &g.node
+                {
+                    let adv = gparams
+                        .first()
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("A");
+                    if gname.eq_ignore_ascii_case("Real") {
+                        real_game = Some((adv, gbody.as_slice()));
+                    } else if gname.eq_ignore_ascii_case("Ideal") {
+                        ideal_game = Some((adv, gbody.as_slice()));
+                    }
+                }
+            }
+            let (Some((r_adv, r_body)), Some((i_adv, i_body))) = (real_game, ideal_game) else {
+                return Err(format!(
+                    "local KEM assumption `{name}` shadows stdlib `{kem_base}` without both `Real` and `Ideal` games"
+                ));
+            };
+            if stmts_eq_ignore_span(r_body, i_body) {
+                return Err(format!(
+                    "local KEM assumption `{name}` shadows stdlib `{kem_base}` with identical vacuous `Real`/`Ideal` games"
+                ));
+            }
+
+            let check_kem_game = |gname: &str, adv: &str, stmts: &[Spanned<Stmt>]| -> Result<bool, String> {
+                let mut pk_var: Option<String> = None;
+                let mut ckem_var: Option<String> = None;
+                let mut ss_real_var: Option<String> = None;
+                let mut ss_rand_var: Option<String> = None;
+                let mut passed_is_real: Option<bool> = None;
+                let mut out_var: Option<String> = None;
+                let mut ret_ok = false;
+
+                for sp in stmts {
+                    if ret_ok {
+                        return Err(format!(
+                            "local KEM assumption `{name}.{gname}` has unreachable statement after return"
+                        ));
+                    }
+                    match &sp.node {
+                        Stmt::Sample {
+                            pattern: Pattern::Ident(v),
+                            dist,
+                        } => {
+                            let valid_ss_dist = match &dist.node {
+                                Expr::Call { callee, args, .. }
+                                    if matches!(&callee.node, Expr::Ident(n) if n == "Bits")
+                                        && args.len() == 1 =>
+                                {
+                                    eval_const_bits_expr(&args[0].value.node, decls)
+                                        .is_some_and(|b| b >= 128)
+                                }
+                                Expr::Field { base, field }
+                                    if matches!(&base.node, Expr::Ident(o) if o == kem_param)
+                                        && matches!(field.as_str(), "SharedSecret" | "Key") =>
+                                {
+                                    true
+                                }
+                                _ => false,
+                            };
+                            if !valid_ss_dist {
+                                return Err(format!(
+                                    "local KEM assumption `{name}.{gname}` samples invalid shared-secret distribution `{}`",
+                                    format_expr_compact(&dist.node)
+                                ));
+                            }
+                            ss_rand_var = Some(v.clone());
+                        }
+                        Stmt::Recv {
+                            pattern, source, ..
+                        }
+                        | Stmt::Assign {
+                            pattern,
+                            value: source,
+                            ..
+                        } => {
+                            let Expr::Call { callee, args, .. } = &source.node else {
+                                return Err(format!(
+                                    "local KEM assumption `{name}.{gname}` has unsupported statement"
+                                ));
+                            };
+                            let Expr::Field { base, field } = &callee.node else {
+                                return Err(format!(
+                                    "local KEM assumption `{name}.{gname}` expects method call"
+                                ));
+                            };
+                            let Expr::Ident(obj) = &base.node else {
+                                return Err(format!(
+                                    "local KEM assumption `{name}.{gname}` expects ident receiver"
+                                ));
+                            };
+                            if obj == kem_param && field == "keygen" && args.is_empty() {
+                                if let Pattern::Tuple(ps) = pattern
+                                    && ps.len() == 2
+                                    && let Pattern::Ident(pk) = &ps[0]
+                                {
+                                    pk_var = Some(pk.clone());
+                                } else {
+                                    return Err(format!(
+                                        "local KEM assumption `{name}.{gname}` `{kem_param}.keygen()` must bind `(pk, sk)`"
+                                    ));
+                                }
+                            } else if obj == kem_param
+                                && matches!(field.as_str(), "encaps" | "encapsulate")
+                                && args.len() == 1
+                            {
+                                let Some(ref pk) = pk_var else {
+                                    return Err(format!(
+                                        "local KEM assumption `{name}.{gname}` calls `{kem_param}.{field}` before keygen"
+                                    ));
+                                };
+                                if !matches!(&args[0].value.node, Expr::Ident(v) if v == pk) {
+                                    return Err(format!(
+                                        "local KEM assumption `{name}.{gname}` `{kem_param}.{field}` must pass `{pk}`"
+                                    ));
+                                }
+                                if let Pattern::Tuple(ps) = pattern
+                                    && ps.len() == 2
+                                    && let (Pattern::Ident(ck), Pattern::Ident(ss)) = (&ps[0], &ps[1])
+                                    && ck != ss
+                                {
+                                    ckem_var = Some(ck.clone());
+                                    ss_real_var = Some(ss.clone());
+                                } else {
+                                    return Err(format!(
+                                        "local KEM assumption `{name}.{gname}` `{kem_param}.{field}` must bind `(c_kem, ss)`"
+                                    ));
+                                }
+                            } else if obj == adv
+                                && matches!(field.as_str(), "distinguish" | "guess")
+                                && args.len() == 3
+                            {
+                                let (Some(pk), Some(ck)) = (&pk_var, &ckem_var) else {
+                                    return Err(format!(
+                                        "local KEM assumption `{name}.{gname}` calls `{adv}.{field}` before keygen/encaps"
+                                    ));
+                                };
+                                let a0_ok = matches!(&args[0].value.node, Expr::Ident(v) if v == pk);
+                                let a1_ok = matches!(&args[1].value.node, Expr::Ident(v) if v == ck);
+                                if !a0_ok || !a1_ok {
+                                    return Err(format!(
+                                        "local KEM assumption `{name}.{gname}` `{adv}.{field}` must pass `(pk, c_kem, ss)`"
+                                    ));
+                                }
+                                if let Expr::Ident(ss_arg) = &args[2].value.node {
+                                    if ss_real_var.as_deref() == Some(ss_arg.as_str()) {
+                                        passed_is_real = Some(true);
+                                    } else if ss_rand_var.as_deref() == Some(ss_arg.as_str()) {
+                                        passed_is_real = Some(false);
+                                    } else {
+                                        return Err(format!(
+                                            "local KEM assumption `{name}.{gname}` passes unknown shared secret `{ss_arg}`"
+                                        ));
+                                    }
+                                } else {
+                                    return Err(format!(
+                                        "local KEM assumption `{name}.{gname}` passes non-variable shared secret"
+                                    ));
+                                }
+                                let Pattern::Ident(ov) = pattern else {
+                                    return Err(format!(
+                                        "local KEM assumption `{name}.{gname}` `{adv}.{field}` must bind output identifier"
+                                    ));
+                                };
+                                out_var = Some(ov.clone());
+                            } else {
+                                return Err(format!(
+                                    "local KEM assumption `{name}.{gname}` has unsupported call `{obj}.{field}(...)`"
+                                ));
+                            }
+                        }
+                        Stmt::Return(Some(expr)) => {
+                            let Some(ref ov) = out_var else {
+                                return Err(format!(
+                                    "local KEM assumption `{name}.{gname}` returns without invoking `{adv}.distinguish(...)`"
+                                ));
+                            };
+                            if matches!(&expr.node, Expr::Ident(v) if v == ov) {
+                                ret_ok = true;
+                            } else {
+                                return Err(format!(
+                                    "local KEM assumption `{name}.{gname}` must return `{ov}`"
+                                ));
+                            }
+                        }
+                        other => {
+                            return Err(format!(
+                                "unsupported statement in local KEM assumption `{name}.{gname}`: {other:?}"
+                            ));
+                        }
+                    }
+                }
+                if !ret_ok {
+                    return Err(format!(
+                        "local KEM assumption `{name}.{gname}` missing return statement"
+                    ));
+                }
+                passed_is_real.ok_or_else(|| {
+                    format!(
+                        "local KEM assumption `{name}.{gname}` never passed shared secret to `{adv}`"
+                    )
+                })
+            };
+
+            let r_real = check_kem_game("Real", r_adv, r_body)?;
+            let i_real = check_kem_game("Ideal", i_adv, i_body)?;
+            if r_real == i_real {
+                return Err(format!(
+                    "local KEM assumption `{name}` does not distinguish real `ss` from fresh random `ss'`"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KemRedVal {
+    Pk,
+    CKem,
+    Ss,
+    Msg0,
+    Msg1,
+    Coin,
+    SelectedMsg,
+    CDem,
+    ChallengeCt,
+    Guess,
+    WinBit,
+}
+
+fn eval_kem_red_expr(
+    expr: &Expr,
+    env: &BTreeMap<String, KemRedVal>,
+) -> Option<KemRedVal> {
+    match expr {
+        Expr::Ident(v) => env.get(v).copied(),
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            let cond_uses_coin = match &cond.node {
+                Expr::Ident(v) => env.get(v) == Some(&KemRedVal::Coin),
+                Expr::Unary {
+                    op: UnaryOp::Not,
+                    expr: inner,
+                } => matches!(&inner.node, Expr::Ident(v) if env.get(v) == Some(&KemRedVal::Coin)),
+                Expr::Binary {
+                    op: BinOp::Eq | BinOp::Ne,
+                    lhs,
+                    rhs,
+                } => {
+                    let is_coin = |e: &Expr| matches!(e, Expr::Ident(v) if env.get(v) == Some(&KemRedVal::Coin));
+                    let is_bit_lit = |e: &Expr| matches!(e, Expr::Int(0 | 1) | Expr::Bool(_));
+                    (is_coin(&lhs.node) && is_bit_lit(&rhs.node))
+                        || (is_coin(&rhs.node) && is_bit_lit(&lhs.node))
+                }
+                _ => false,
+            };
+            if !cond_uses_coin {
+                return None;
+            }
+            let tv = eval_kem_red_expr(&then_expr.node, env)?;
+            let ev = eval_kem_red_expr(&else_expr.node, env)?;
+            if matches!(
+                (tv, ev),
+                (KemRedVal::Msg0, KemRedVal::Msg1) | (KemRedVal::Msg1, KemRedVal::Msg0)
+            ) {
+                Some(KemRedVal::SelectedMsg)
+            } else {
+                None
+            }
+        }
+        Expr::Tuple(elems) if elems.len() == 2 => {
+            let a = eval_kem_red_expr(&elems[0].node, env)?;
+            let b = eval_kem_red_expr(&elems[1].node, env)?;
+            if a == KemRedVal::CKem && b == KemRedVal::CDem {
+                Some(KemRedVal::ChallengeCt)
+            } else {
+                None
+            }
+        }
+        Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_kem_red_expr(&lhs.node, env)?;
+            let r = eval_kem_red_expr(&rhs.node, env)?;
+            if matches!(
+                (l, r),
+                (KemRedVal::Guess, KemRedVal::Coin) | (KemRedVal::Coin, KemRedVal::Guess)
+            ) {
+                Some(KemRedVal::WinBit)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// DEEP-KRN-04 / G4: True simulation dataflow verification for Slice 4 `R_KEM(A)` (`for IND_CPA(K)`):
+/// - Calls `(m0, m1) <- A.choose(pk)` using challenge `pk`,
+/// - Samples `b <-$ Bool`,
+/// - Computes `c_dem <- D.encrypt(ss, if b then m1 else m0)` using challenge `ss` and BOTH `m0`/`m1`
+///   selected by `b`,
+/// - Calls `b2 <- A.guess((c_kem, c_dem))` passing BOTH challenge `c_kem` and computed `c_dem`,
+/// - Returns `b2 == b`.
+fn validate_hybrid_kem_reduction(
     decls: &[&Spanned<TopDecl>],
     reduction_name: &str,
     expected_assump: &str,
+    dem_var: &str,
 ) -> Result<(), String> {
     let red = decls.iter().find_map(|d| match &d.node {
         TopDecl::Reduction {
@@ -3395,7 +4516,10 @@ fn validate_hybrid_reduction(
             methods,
             ..
         } if name == reduction_name => Some((
-            params.first().map(|p| p.name.clone()).unwrap_or_else(|| "A".to_string()),
+            params
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "A".to_string()),
             assumption.as_ref().map(|a| format_expr_compact(&a.node)),
             body.as_slice(),
             methods.as_slice(),
@@ -3404,61 +4528,533 @@ fn validate_hybrid_reduction(
     });
     let Some((adv_var, red_assump, red_body, methods)) = red else {
         return Err(format!(
-            "HybridPKE reduction `{reduction_name}` not found in module scope"
+            "HybridPKE KEM reduction `{reduction_name}` not found in module scope"
         ));
     };
     if let Some(ra) = red_assump {
         if ra != expected_assump {
             return Err(format!(
-                "HybridPKE reduction `{reduction_name}` targets `{ra}`, expected `{expected_assump}`"
+                "HybridPKE KEM reduction `{reduction_name}` targets `{ra}`, expected `{expected_assump}`"
             ));
         }
     }
-    let stmts: &[Spanned<Stmt>] = methods
-        .iter()
-        .find_map(|m| match &m.node {
-            TopDecl::Fn { name, body, .. } if name == "distinguish" => Some(body.as_slice()),
-            _ => None,
-        })
-        .unwrap_or(red_body);
-
-    let mut called_adv_guess = false;
-    let mut saw_ret = false;
-    for sp in stmts {
-        if saw_ret {
+    let Some((dist_params, stmts)) = methods.iter().find_map(|m| match &m.node {
+        TopDecl::Fn {
+            name, params, body, ..
+        } if name == "distinguish" => Some((params.as_slice(), body.as_slice())),
+        _ => None,
+    }) else {
+        if red_body.is_empty() {
             return Err(format!(
-                "HybridPKE reduction `{reduction_name}` has unreachable statement after return"
+                "HybridPKE KEM reduction `{reduction_name}` missing `distinguish(pk, c_kem, ss)` method"
+            ));
+        }
+        return Err(format!(
+            "HybridPKE KEM reduction `{reduction_name}` must define `distinguish(pk, c_kem, ss)`"
+        ));
+    };
+    if dist_params.len() != 3 {
+        return Err(format!(
+            "HybridPKE KEM reduction `{reduction_name}.distinguish` expects 3 parameters `(pk, c_kem, ss)`, got {}",
+            dist_params.len()
+        ));
+    }
+
+    let mut env: BTreeMap<String, KemRedVal> = BTreeMap::new();
+    env.insert(dist_params[0].name.clone(), KemRedVal::Pk);
+    env.insert(dist_params[1].name.clone(), KemRedVal::CKem);
+    env.insert(dist_params[2].name.clone(), KemRedVal::Ss);
+
+    let mut called_choose = false;
+    let mut sampled_coin = false;
+    let mut called_dem_encrypt = false;
+    let mut called_guess = false;
+    let mut returned_win = false;
+
+    for sp in stmts {
+        if returned_win {
+            return Err(format!(
+                "HybridPKE KEM reduction `{reduction_name}` has unreachable statement after return"
             ));
         }
         match &sp.node {
-            Stmt::Recv { source, .. } => {
-                if let Expr::Call { callee, .. } = &source.node
-                    && let Expr::Field { base, field } = &callee.node
-                    && matches!(&base.node, Expr::Ident(o) if o == &adv_var)
-                    && field == "guess"
-                {
-                    called_adv_guess = true;
-                }
-            }
-            Stmt::Assign { .. } | Stmt::Sample { .. } => {}
-            Stmt::Return(Some(expr)) => {
-                saw_ret = true;
-                if matches!(expr.node, Expr::Bool(_)) {
+            Stmt::Sample {
+                pattern: Pattern::Ident(v),
+                dist,
+            } => {
+                let is_bool = matches!(&dist.node, Expr::Ident(n) if n == "Bool")
+                    || matches!(
+                        &dist.node,
+                        Expr::Call { callee, args, .. }
+                            if matches!(&callee.node, Expr::Ident(n) if n == "Bits")
+                                && args.len() == 1
+                                && matches!(args[0].value.node, Expr::Int(1))
+                    );
+                if !is_bool {
                     return Err(format!(
-                        "HybridPKE reduction `{reduction_name}` returns constant boolean (trivial/broken reduction)"
+                        "HybridPKE KEM reduction `{reduction_name}` must sample coin `b <-$ Bool`, found `{}`",
+                        format_expr_compact(&dist.node)
+                    ));
+                }
+                env.insert(v.clone(), KemRedVal::Coin);
+                sampled_coin = true;
+            }
+            Stmt::Recv {
+                pattern, source, ..
+            }
+            | Stmt::Assign {
+                pattern,
+                value: source,
+                ..
+            } => {
+                if let Expr::Call { callee, args, .. } = &source.node
+                    && let Expr::Field { base, field } = &callee.node
+                    && let Expr::Ident(obj) = &base.node
+                {
+                    if obj == &adv_var && field == "choose" {
+                        let pk_ok = args.len() == 1
+                            && eval_kem_red_expr(&args[0].value.node, &env) == Some(KemRedVal::Pk);
+                        if !pk_ok {
+                            return Err(format!(
+                                "HybridPKE KEM reduction `{reduction_name}` must call `{adv_var}.choose(pk)` with challenge `pk`"
+                            ));
+                        }
+                        match pattern {
+                            Pattern::Tuple(ps) if ps.len() == 2 => {
+                                if let (Pattern::Ident(m0), Pattern::Ident(m1)) = (&ps[0], &ps[1]) {
+                                    if m0 == m1 {
+                                        return Err(format!(
+                                            "HybridPKE KEM reduction `{reduction_name}` `{adv_var}.choose(pk)` must bind distinct `(m0, m1)`"
+                                        ));
+                                    }
+                                    env.insert(m0.clone(), KemRedVal::Msg0);
+                                    env.insert(m1.clone(), KemRedVal::Msg1);
+                                    called_choose = true;
+                                    continue;
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Err(format!(
+                            "HybridPKE KEM reduction `{reduction_name}` `{adv_var}.choose(pk)` must bind `(m0, m1)`"
+                        ));
+                    }
+                    if obj == dem_var && field == "encrypt" && args.len() == 2 {
+                        let k_ok =
+                            eval_kem_red_expr(&args[0].value.node, &env) == Some(KemRedVal::Ss);
+                        let m_ok = eval_kem_red_expr(&args[1].value.node, &env)
+                            == Some(KemRedVal::SelectedMsg);
+                        if !k_ok {
+                            return Err(format!(
+                                "HybridPKE KEM reduction `{reduction_name}` `{dem_var}.encrypt` must use challenge shared secret `ss`"
+                            ));
+                        }
+                        if !m_ok {
+                            return Err(format!(
+                                "HybridPKE KEM reduction `{reduction_name}` `{dem_var}.encrypt` must encrypt bit-selected message `if b then m1 else m0` using both `m0` and `m1`"
+                            ));
+                        }
+                        let Pattern::Ident(cv) = pattern else {
+                            return Err(format!(
+                                "HybridPKE KEM reduction `{reduction_name}` `{dem_var}.encrypt` must bind ciphertext identifier"
+                            ));
+                        };
+                        env.insert(cv.clone(), KemRedVal::CDem);
+                        called_dem_encrypt = true;
+                        continue;
+                    }
+                    if obj == &adv_var && field == "guess" {
+                        let ct_ok = match args.as_slice() {
+                            [single] => {
+                                eval_kem_red_expr(&single.value.node, &env)
+                                    == Some(KemRedVal::ChallengeCt)
+                            }
+                            [a, b] => {
+                                eval_kem_red_expr(&a.value.node, &env) == Some(KemRedVal::CKem)
+                                    && eval_kem_red_expr(&b.value.node, &env)
+                                        == Some(KemRedVal::CDem)
+                            }
+                            _ => false,
+                        };
+                        if !ct_ok {
+                            return Err(format!(
+                                "HybridPKE KEM reduction `{reduction_name}` `{adv_var}.guess` must receive `(c_kem, c_dem)`"
+                            ));
+                        }
+                        let Pattern::Ident(gv) = pattern else {
+                            return Err(format!(
+                                "HybridPKE KEM reduction `{reduction_name}` `{adv_var}.guess` must bind guess identifier"
+                            ));
+                        };
+                        env.insert(gv.clone(), KemRedVal::Guess);
+                        called_guess = true;
+                        continue;
+                    }
+                    return Err(format!(
+                        "HybridPKE KEM reduction `{reduction_name}` has unexpected call `{obj}.{field}(...)`"
+                    ));
+                }
+
+                // Pure intermediate binding (e.g. `m_b = if b then m1 else m0`, `ct = (c_kem, c_dem)`, `win = b2 == b`).
+                if let Pattern::Ident(v) = pattern
+                    && let Some(val) = eval_kem_red_expr(&source.node, &env)
+                {
+                    env.insert(v.clone(), val);
+                } else {
+                    return Err(format!(
+                        "HybridPKE KEM reduction `{reduction_name}` has unsupported binding `{}`",
+                        format_expr_compact(&source.node)
                     ));
                 }
             }
+            Stmt::Return(Some(expr)) => {
+                if eval_kem_red_expr(&expr.node, &env) != Some(KemRedVal::WinBit) {
+                    return Err(format!(
+                        "HybridPKE KEM reduction `{reduction_name}` must return `b2 == b` comparing adversary guess against sampled coin, found `{}`",
+                        format_expr_compact(&expr.node)
+                    ));
+                }
+                returned_win = true;
+            }
             other => {
                 return Err(format!(
-                    "unsupported statement in HybridPKE reduction `{reduction_name}`: {other:?}"
+                    "unsupported statement in HybridPKE KEM reduction `{reduction_name}`: {other:?}"
                 ));
             }
         }
     }
-    if !called_adv_guess {
+
+    if !called_choose {
         return Err(format!(
-            "HybridPKE reduction `{reduction_name}` never invokes adversary `{adv_var}.guess(...)`"
+            "HybridPKE KEM reduction `{reduction_name}` never invokes `{adv_var}.choose(pk)`"
+        ));
+    }
+    if !sampled_coin {
+        return Err(format!(
+            "HybridPKE KEM reduction `{reduction_name}` never samples challenge bit `b <-$ Bool`"
+        ));
+    }
+    if !called_dem_encrypt {
+        return Err(format!(
+            "HybridPKE KEM reduction `{reduction_name}` never computes `c_dem <- {dem_var}.encrypt(ss, if b then m1 else m0)`"
+        ));
+    }
+    if !called_guess {
+        return Err(format!(
+            "HybridPKE KEM reduction `{reduction_name}` never invokes `{adv_var}.guess((c_kem, c_dem))`"
+        ));
+    }
+    if !returned_win {
+        return Err(format!(
+            "HybridPKE KEM reduction `{reduction_name}` missing valid return statement"
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DemRedVal {
+    CDem,
+    KemPk,
+    KemSk,
+    KemPair,
+    CKem,
+    KemSs,
+    ChallengeCt,
+    Guess,
+}
+
+fn eval_dem_red_expr(
+    expr: &Expr,
+    env: &BTreeMap<String, DemRedVal>,
+) -> Option<DemRedVal> {
+    match expr {
+        Expr::Ident(v) => env.get(v).copied(),
+        Expr::Tuple(elems) if elems.len() == 2 => {
+            let a = eval_dem_red_expr(&elems[0].node, env)?;
+            let b = eval_dem_red_expr(&elems[1].node, env)?;
+            if a == DemRedVal::CKem && b == DemRedVal::CDem {
+                Some(DemRedVal::ChallengeCt)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// DEEP-KRN-04 / G4: True simulation dataflow verification for Slice 4 `R_DEM(A)` (`for OT_IND(D)`):
+/// - Calls `(pk, sk) <- K.keygen()` (binding distinct identifiers),
+/// - Calls `(c_kem, _) <- K.encaps(pk)` STRICTLY passing `pk` (NEVER `sk`!),
+/// - Calls `b2 <- A.guess((c_kem, c_dem))` STRICTLY passing BOTH `c_kem` and challenge `c_dem`,
+/// - Returns `b2`.
+fn validate_hybrid_dem_reduction(
+    decls: &[&Spanned<TopDecl>],
+    reduction_name: &str,
+    expected_assump: &str,
+    kem_var: &str,
+) -> Result<(), String> {
+    let red = decls.iter().find_map(|d| match &d.node {
+        TopDecl::Reduction {
+            name,
+            params,
+            assumption,
+            body,
+            methods,
+            ..
+        } if name == reduction_name => Some((
+            params
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "A".to_string()),
+            assumption.as_ref().map(|a| format_expr_compact(&a.node)),
+            body.as_slice(),
+            methods.as_slice(),
+        )),
+        _ => None,
+    });
+    let Some((adv_var, red_assump, red_body, methods)) = red else {
+        return Err(format!(
+            "HybridPKE DEM reduction `{reduction_name}` not found in module scope"
+        ));
+    };
+    if let Some(ra) = red_assump {
+        if ra != expected_assump {
+            return Err(format!(
+                "HybridPKE DEM reduction `{reduction_name}` targets `{ra}`, expected `{expected_assump}`"
+            ));
+        }
+    }
+    let Some((dist_params, stmts)) = methods.iter().find_map(|m| match &m.node {
+        TopDecl::Fn {
+            name, params, body, ..
+        } if name == "distinguish" => Some((params.as_slice(), body.as_slice())),
+        _ => None,
+    }) else {
+        if red_body.is_empty() {
+            return Err(format!(
+                "HybridPKE DEM reduction `{reduction_name}` missing `distinguish(c_dem)` method"
+            ));
+        }
+        return Err(format!(
+            "HybridPKE DEM reduction `{reduction_name}` must define `distinguish(c_dem)`"
+        ));
+    };
+    if dist_params.len() != 1 {
+        return Err(format!(
+            "HybridPKE DEM reduction `{reduction_name}.distinguish` expects 1 parameter `(c_dem)`, got {}",
+            dist_params.len()
+        ));
+    }
+
+    let mut env: BTreeMap<String, DemRedVal> = BTreeMap::new();
+    env.insert(dist_params[0].name.clone(), DemRedVal::CDem);
+
+    let mut called_keygen = false;
+    let mut called_encaps = false;
+    let mut called_guess = false;
+    let mut returned_guess = false;
+
+    for sp in stmts {
+        if returned_guess {
+            return Err(format!(
+                "HybridPKE DEM reduction `{reduction_name}` has unreachable statement after return"
+            ));
+        }
+        match &sp.node {
+            Stmt::Recv {
+                pattern, source, ..
+            }
+            | Stmt::Assign {
+                pattern,
+                value: source,
+                ..
+            } => {
+                // Tuple destructuring of a prior `pair <- K.keygen()`
+                if let (Pattern::Tuple(ps), Expr::Ident(src)) = (pattern, &source.node)
+                    && ps.len() == 2
+                    && env.get(src) == Some(&DemRedVal::KemPair)
+                {
+                    if let Pattern::Ident(pk) = &ps[0] {
+                        env.insert(pk.clone(), DemRedVal::KemPk);
+                        if let Pattern::Ident(sk) = &ps[1] {
+                            if sk == pk {
+                                return Err(format!(
+                                    "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.keygen()` must bind distinct `(pk, sk)`"
+                                ));
+                            }
+                            env.insert(sk.clone(), DemRedVal::KemSk);
+                        }
+                        continue;
+                    }
+                }
+
+                if let Expr::Call { callee, args, .. } = &source.node
+                    && let Expr::Field { base, field } = &callee.node
+                    && let Expr::Ident(obj) = &base.node
+                {
+                    if obj == kem_var && field == "keygen" && args.is_empty() {
+                        match pattern {
+                            Pattern::Tuple(ps) if ps.len() == 2 => {
+                                let Pattern::Ident(pk) = &ps[0] else {
+                                    return Err(format!(
+                                        "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.keygen()` must bind `pk` identifier"
+                                    ));
+                                };
+                                env.insert(pk.clone(), DemRedVal::KemPk);
+                                match &ps[1] {
+                                    Pattern::Ident(sk) => {
+                                        if sk == pk {
+                                            return Err(format!(
+                                                "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.keygen()` must bind distinct `(pk, sk)`"
+                                            ));
+                                        }
+                                        env.insert(sk.clone(), DemRedVal::KemSk);
+                                    }
+                                    Pattern::Wildcard => {}
+                                    _ => {
+                                        return Err(format!(
+                                            "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.keygen()` has invalid secret key pattern"
+                                        ));
+                                    }
+                                }
+                            }
+                            Pattern::Ident(pair) => {
+                                env.insert(pair.clone(), DemRedVal::KemPair);
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.keygen()` has unsupported pattern"
+                                ));
+                            }
+                        }
+                        called_keygen = true;
+                        continue;
+                    }
+                    if obj == kem_var
+                        && matches!(field.as_str(), "encaps" | "encapsulate")
+                        && args.len() == 1
+                    {
+                        let arg_val = eval_dem_red_expr(&args[0].value.node, &env);
+                        if arg_val != Some(DemRedVal::KemPk) {
+                            return Err(format!(
+                                "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.{field}` must pass public key `pk` from `{kem_var}.keygen()` (NEVER `sk` or other value; got `{}`)",
+                                format_expr_compact(&args[0].value.node)
+                            ));
+                        }
+                        match pattern {
+                            Pattern::Tuple(ps) if ps.len() == 2 => {
+                                let Pattern::Ident(ck) = &ps[0] else {
+                                    return Err(format!(
+                                        "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.{field}` must bind `c_kem` identifier"
+                                    ));
+                                };
+                                env.insert(ck.clone(), DemRedVal::CKem);
+                                match &ps[1] {
+                                    Pattern::Ident(ss) => {
+                                        if ss == ck {
+                                            return Err(format!(
+                                                "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.{field}` must bind distinct `(c_kem, ss)`"
+                                            ));
+                                        }
+                                        env.insert(ss.clone(), DemRedVal::KemSs);
+                                    }
+                                    Pattern::Wildcard => {}
+                                    _ => {
+                                        return Err(format!(
+                                            "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.{field}` has invalid shared-secret pattern"
+                                        ));
+                                    }
+                                }
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "HybridPKE DEM reduction `{reduction_name}` `{kem_var}.{field}` must destructure `(c_kem, ss)`"
+                                ));
+                            }
+                        }
+                        called_encaps = true;
+                        continue;
+                    }
+                    if obj == &adv_var && field == "guess" {
+                        let ct_ok = match args.as_slice() {
+                            [single] => {
+                                eval_dem_red_expr(&single.value.node, &env)
+                                    == Some(DemRedVal::ChallengeCt)
+                            }
+                            [a, b] => {
+                                eval_dem_red_expr(&a.value.node, &env) == Some(DemRedVal::CKem)
+                                    && eval_dem_red_expr(&b.value.node, &env)
+                                        == Some(DemRedVal::CDem)
+                            }
+                            _ => false,
+                        };
+                        if !ct_ok {
+                            return Err(format!(
+                                "HybridPKE DEM reduction `{reduction_name}` `{adv_var}.guess` must receive `(c_kem, c_dem)`"
+                            ));
+                        }
+                        let Pattern::Ident(gv) = pattern else {
+                            return Err(format!(
+                                "HybridPKE DEM reduction `{reduction_name}` `{adv_var}.guess` must bind guess identifier"
+                            ));
+                        };
+                        env.insert(gv.clone(), DemRedVal::Guess);
+                        called_guess = true;
+                        continue;
+                    }
+                    return Err(format!(
+                        "HybridPKE DEM reduction `{reduction_name}` has unexpected call `{obj}.{field}(...)`"
+                    ));
+                }
+
+                // Pure intermediate binding (e.g. `ct = (c_kem, c_dem)`).
+                if let Pattern::Ident(v) = pattern
+                    && let Some(val) = eval_dem_red_expr(&source.node, &env)
+                {
+                    env.insert(v.clone(), val);
+                } else {
+                    return Err(format!(
+                        "HybridPKE DEM reduction `{reduction_name}` has unsupported binding `{}`",
+                        format_expr_compact(&source.node)
+                    ));
+                }
+            }
+            Stmt::Return(Some(expr)) => {
+                if eval_dem_red_expr(&expr.node, &env) != Some(DemRedVal::Guess) {
+                    return Err(format!(
+                        "HybridPKE DEM reduction `{reduction_name}` must return adversary guess `b2`, found `{}`",
+                        format_expr_compact(&expr.node)
+                    ));
+                }
+                returned_guess = true;
+            }
+            other => {
+                return Err(format!(
+                    "unsupported statement in HybridPKE DEM reduction `{reduction_name}`: {other:?}"
+                ));
+            }
+        }
+    }
+
+    if !called_keygen {
+        return Err(format!(
+            "HybridPKE DEM reduction `{reduction_name}` never invokes `{kem_var}.keygen()`"
+        ));
+    }
+    if !called_encaps {
+        return Err(format!(
+            "HybridPKE DEM reduction `{reduction_name}` never invokes `{kem_var}.encaps(pk)`"
+        ));
+    }
+    if !called_guess {
+        return Err(format!(
+            "HybridPKE DEM reduction `{reduction_name}` never invokes `{adv_var}.guess((c_kem, c_dem))`"
+        ));
+    }
+    if !returned_guess {
+        return Err(format!(
+            "HybridPKE DEM reduction `{reduction_name}` missing return statement"
         ));
     }
     Ok(())
@@ -3621,18 +5217,29 @@ pub fn synthesize_v3_hybrid_for_theorem(
         return fail(err);
     }
 
-    let scheme_name = thm_report
+    // G2: Preserve BOTH `scheme_name` and `notion_name` — NEVER discard `notion_name`!
+    let scheme_and_notion = thm_report
         .scheme_notion_claim
         .as_ref()
-        .map(|c| c.scheme_name.clone())
-        .or_else(|| find_theorem_scheme_notion(&decls, &thm_report.theorem_name).map(|(s, _)| s));
+        .map(|c| (c.scheme_name.clone(), c.notion_name.clone()))
+        .or_else(|| find_theorem_scheme_notion(&decls, &thm_report.theorem_name));
 
-    let Some(scheme_name) = scheme_name else {
+    let Some((scheme_name, notion_name)) = scheme_and_notion else {
         return fail(format!(
             "theorem `{}` does not specify a HybridPKE scheme claim",
             thm_report.theorem_name
         ));
     };
+
+    if notion_name != "IND_CPA" {
+        return fail(format!(
+            "CoreV3Hybrid Slice 4 only certifies IND_CPA (claimed: {notion_name})"
+        ));
+    }
+    if let Err(err) = check_no_invalid_stdlib_notion_shadowing(&decls, &notion_name) {
+        return fail(err);
+    }
+    // SEAM: wire theorem_name/notion_name into ProofCertificateV3Hybrid after Track A merge
 
     let scheme_decl = decls.iter().find_map(|d| match &d.node {
         TopDecl::Scheme {
@@ -3735,9 +5342,9 @@ pub fn synthesize_v3_hybrid_for_theorem(
         .cloned()
         .unwrap_or_default();
 
-    // DEEP-KRN-05: Reject arbitrary vacuous assumptions like `TRIVIAL_K(K)` / `TRIVIAL_D(D)`
-    // whenever a KEM or DEM assumption was declared! (Missing assumptions remain empty so
-    // `check_hybrid_cert_v3` + live Lean 4 reject them with a counterexample.)
+    // DEEP-KRN-05 / G1: Reject arbitrary vacuous assumptions like `TRIVIAL_K(K)` / `TRIVIAL_D(D)`
+    // AND semantically validate any locally-declared KEM (`IND_CPA(K)`) or DEM (`OT_IND(D)`)
+    // assumption using true span-free AST equality + structural game checks!
     if !kem_assump.is_empty() {
         let kem_base = kem_assump.split('(').next().unwrap_or(&kem_assump).trim();
         if !is_valid_kem_assumption_base(kem_base)
@@ -3746,6 +5353,9 @@ pub fn synthesize_v3_hybrid_for_theorem(
             return fail(format!(
                 "invalid or vacuous KEM assumption `{kem_assump}` (must be a standard KEM IND assumption such as IND_CPA/IND_CCA)"
             ));
+        }
+        if let Err(err) = validate_local_kem_assumption(&decls, kem_base) {
+            return fail(err);
         }
     }
     if !dem_assump.is_empty() {
@@ -3756,6 +5366,9 @@ pub fn synthesize_v3_hybrid_for_theorem(
             return fail(format!(
                 "invalid or vacuous DEM assumption `{dem_assump}` (must be a standard DEM IND assumption such as OT_IND/IND_CPA/IND_CCA)"
             ));
+        }
+        if let Err(err) = validate_local_dem_assumption(&decls, dem_base) {
+            return fail(err);
         }
     }
 
@@ -3822,12 +5435,22 @@ pub fn synthesize_v3_hybrid_for_theorem(
                     let assump_str = format_expr_compact(&strat.args[0].node);
                     let red_str = format_expr_compact(&strat.args[1].node);
                     if assump_str == kem_assump {
-                        if let Err(err) = validate_hybrid_reduction(&decls, &red_str, &kem_assump) {
+                        if let Err(err) = validate_hybrid_kem_reduction(
+                            &decls,
+                            &red_str,
+                            &kem_assump,
+                            &dem_var,
+                        ) {
                             return fail(err);
                         }
                         checked_kem_red = true;
                     } else if assump_str == dem_assump {
-                        if let Err(err) = validate_hybrid_reduction(&decls, &red_str, &dem_assump) {
+                        if let Err(err) = validate_hybrid_dem_reduction(
+                            &decls,
+                            &red_str,
+                            &dem_assump,
+                            &kem_var,
+                        ) {
                             return fail(err);
                         }
                         checked_dem_red = true;
