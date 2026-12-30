@@ -1681,7 +1681,20 @@ impl BoundExpr {
                     factor.format_inline(),
                     self.exact_constant.format_exact()
                 );
-                out.insert_stat_term(StatTerm::Raw(raw), ExactRat::one());
+                let all_neg = !factor.exact_terms.is_empty()
+                    && factor.exact_terms.values().all(ExactRat::is_neg);
+                let sign = if all_neg {
+                    if self.exact_constant.is_neg() {
+                        ExactRat::one()
+                    } else {
+                        ExactRat::from_i64(-1)
+                    }
+                } else if factor.has_negative_term() || self.exact_constant.is_neg() {
+                    ExactRat::from_i64(-1)
+                } else {
+                    ExactRat::one()
+                };
+                out.insert_stat_term(StatTerm::Raw(raw), sign);
             }
         }
         for (k, c) in &self.adv_terms {
@@ -1699,6 +1712,8 @@ impl BoundExpr {
                 } else {
                     factor.format_inline()
                 };
+                let all_neg = !factor.exact_terms.is_empty()
+                    && factor.exact_terms.values().all(ExactRat::is_neg);
                 let scaled_term = match t {
                     StatTerm::Pow2Ratio { numer, pow2_sym } => {
                         let combined = if let (Some(np), Some(p)) =
@@ -1706,12 +1721,17 @@ impl BoundExpr {
                         {
                             let prod = np.mul(p);
                             let (c_fac, n_str) = poly_to_coeff_and_numer(&prod);
+                            let eff_coeff = if prod.has_negative_term() && c_fac.is_pos() {
+                                c_fac.neg()
+                            } else {
+                                c_fac
+                            };
                             out.insert_stat_term(
                                 StatTerm::Pow2Ratio {
                                     numer: n_str,
                                     pow2_sym: pow2_sym.clone(),
                                 },
-                                v.mul(&c_fac),
+                                v.mul(&eff_coeff),
                             );
                             continue;
                         } else {
@@ -1727,8 +1747,38 @@ impl BoundExpr {
                             pow2_sym: pow2_sym.clone(),
                         }
                     }
-                    StatTerm::Negl(p) => StatTerm::Negl(p.clone()),
-                    StatTerm::Raw(r) => StatTerm::Raw(format!("{fac_str} * {r}")),
+                    StatTerm::Negl(p) => {
+                        // W1-P2-19: Never discard the sign of a negative symbolic multiplier on `negl(p)`,
+                        // and keep negative symbolic products under a distinct key so `2 * negl(lambda) + (-q) * negl(lambda)`
+                        // can never cancel into `+1 * negl(lambda)`.
+                        if all_neg && v.is_neg() {
+                            out.insert_stat_term(StatTerm::Negl(p.clone()), v.neg());
+                        } else if all_neg || factor.has_negative_term() {
+                            let neg_v = if v.is_neg() { v.clone() } else { v.neg() };
+                            out.insert_stat_term(
+                                StatTerm::Raw(format!("{fac_str} * negl({p})")),
+                                neg_v,
+                            );
+                        } else {
+                            out.insert_stat_term(StatTerm::Negl(p.clone()), v.clone());
+                        }
+                        continue;
+                    }
+                    StatTerm::Raw(r) => {
+                        let new_v = if all_neg {
+                            v.neg()
+                        } else if factor.has_negative_term() {
+                            if v.is_neg() {
+                                v.clone()
+                            } else {
+                                v.neg()
+                            }
+                        } else {
+                            v.clone()
+                        };
+                        out.insert_stat_term(StatTerm::Raw(format!("{fac_str} * {r}")), new_v);
+                        continue;
+                    }
                 };
                 out.insert_stat_term(scaled_term, v.clone());
             }
@@ -1758,6 +1808,66 @@ impl BoundExpr {
             }
         }
         out.sync_f64_cache();
+        out
+    }
+
+    /// Polarity-sound `max(...)` aggregation (`W1-P2-18`):
+    /// - `upper == true` (LHS / summed loss): sound upper bound via `max_all` (`max(A, B) <= A + B`).
+    /// - `upper == false` (RHS / claimed bound): NEVER inflates `max(A, B)` to `A + B` and NEVER
+    ///   calls additive `SymCoeff::max_with`. Picks a provably dominant argument if one exists,
+    ///   otherwise preserves an exact canonical opaque `StatTerm::Raw("max(...)")` so
+    ///   `A + B <= max(A, B)` is ALWAYS rejected.
+    pub fn max_all_with_polarity(bounds: &[BoundExpr], upper: bool) -> Self {
+        if bounds.is_empty() {
+            return Self::zero();
+        }
+        if bounds.len() == 1 {
+            return bounds[0].clone();
+        }
+        if upper {
+            return Self::max_all(bounds);
+        }
+        // Check whether one argument provably dominates every other argument.
+        for (j, cand) in bounds.iter().enumerate() {
+            if cand.has_negative_term() {
+                continue;
+            }
+            let dominates_all = bounds
+                .iter()
+                .enumerate()
+                .all(|(i, b)| i == j || b.check_le(cand).is_empty());
+            if dominates_all {
+                return cand.clone();
+            }
+        }
+        if bounds.iter().all(BoundExpr::has_negative_term) {
+            return bounds[0].clone();
+        }
+        // Incomparable arguments: retain non-dominated canonical representations as opaque `max(...)`.
+        let mut kept: Vec<&BoundExpr> = Vec::new();
+        for (i, b) in bounds.iter().enumerate() {
+            let dominated = bounds.iter().enumerate().any(|(j, other)| {
+                i != j
+                    && !other.has_negative_term()
+                    && b.check_le(other).is_empty()
+                    && (!other.check_le(b).is_empty() || j < i)
+            });
+            if !dominated {
+                kept.push(b);
+            }
+        }
+        let mut parts: Vec<String> = if kept.is_empty() {
+            bounds.iter().map(BoundExpr::format_canonical).collect()
+        } else {
+            kept.iter().map(|b| b.format_canonical()).collect()
+        };
+        parts.sort();
+        parts.dedup();
+        let mut out = Self::zero();
+        out.insert_stat_term(
+            StatTerm::Raw(format!("max({})", parts.join(", "))),
+            ExactRat::one(),
+        );
         out
     }
 
@@ -1910,9 +2020,9 @@ impl BoundExpr {
                         let poly_numer = is_polynomial_numer(numer);
                         let negl_covers = sym_denom
                             && poly_numer
-                            && claimed.exact_stat_terms.keys().any(|ct| match ct {
-                                StatTerm::Negl(p) => p == pow2_sym,
-                                _ => false,
+                            && claimed.exact_stat_terms.iter().any(|(ct, cv)| {
+                                cv.is_pos()
+                                    && matches!(ct, StatTerm::Negl(p) if p == pow2_sym)
                             });
                         if negl_covers {
                             true
@@ -1975,9 +2085,8 @@ impl BoundExpr {
                         }
                     }
                 }
-                StatTerm::Negl(p) => claimed.exact_stat_terms.keys().any(|ct| match ct {
-                    StatTerm::Negl(cp) => cp == p,
-                    _ => false,
+                StatTerm::Negl(p) => claimed.exact_stat_terms.iter().any(|(ct, cv)| {
+                    cv.is_pos() && matches!(ct, StatTerm::Negl(cp) if cp == p)
                 }),
                 StatTerm::Raw(r) => {
                     if let Some(cv) = rem_stat.get_mut(st) {
@@ -2164,11 +2273,7 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
                         .mul_by_coeff(&SymCoeff::constant_exact(inv));
                 }
             }
-            let raw = format!(
-                "{} / {}",
-                format_expr_compact(&lhs.node),
-                format_expr_compact(&rhs.node)
-            );
+            let raw = format_expr_compact(expr);
             let mut out = BoundExpr::zero();
             out.insert_stat_term(StatTerm::Raw(raw), ExactRat::one());
             out
@@ -2225,7 +2330,7 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
                     .iter()
                     .map(|a| parse_bound_ast_polarity(&a.value.node, upper))
                     .collect();
-                return BoundExpr::max_all(&sub);
+                return BoundExpr::max_all_with_polarity(&sub, upper);
             }
             let raw = format_expr_compact(expr);
             let mut out = BoundExpr::zero();
@@ -2352,12 +2457,20 @@ pub fn format_expr_compact(expr: &Expr) -> String {
         Expr::HexBytes(bs) => proofoven_syntax::fmt::format_hex_bytes(bs),
         Expr::Ident(id) => id.clone(),
         Expr::Field { base, field } => format!("{}.{}", format_expr_compact(&base.node), field),
-        Expr::Unary { op, expr } => match op {
-            UnaryOp::Inv => format!("{}^-1", format_expr_compact(&expr.node)),
-            UnaryOp::Neg => format!("-{}", format_expr_compact(&expr.node)),
-            UnaryOp::BitNot => format!("~{}", format_expr_compact(&expr.node)),
-            UnaryOp::Not => format!("not {}", format_expr_compact(&expr.node)),
-        },
+        Expr::Unary { op, expr } => {
+            let inner = format_expr_compact(&expr.node);
+            let wrapped = if matches!(expr.node, Expr::Binary { .. }) {
+                format!("({inner})")
+            } else {
+                inner
+            };
+            match op {
+                UnaryOp::Inv => format!("{wrapped}^-1"),
+                UnaryOp::Neg => format!("-{wrapped}"),
+                UnaryOp::BitNot => format!("~{wrapped}"),
+                UnaryOp::Not => format!("not {wrapped}"),
+            }
+        }
         Expr::Binary { op, lhs, rhs } => {
             let op_s = match op {
                 BinOp::Pow => "^",
@@ -2411,11 +2524,21 @@ pub fn format_expr_compact(expr: &Expr) -> String {
                 };
                 format!("{l_wrapped}^{r_wrapped}")
             } else {
-                format!(
-                    "{} {op_s} {}",
-                    format_expr_compact(&lhs.node),
-                    format_expr_compact(&rhs.node)
-                )
+                // W1-P2-20: Always parenthesize nested binary subexpressions so non-associative
+                // trees like `q / (2^lambda / q)` vs `(q / 2^lambda) / q` never collide.
+                let l_str = format_expr_compact(&lhs.node);
+                let l_wrapped = if matches!(lhs.node, Expr::Binary { .. }) {
+                    format!("({l_str})")
+                } else {
+                    l_str
+                };
+                let r_str = format_expr_compact(&rhs.node);
+                let r_wrapped = if matches!(rhs.node, Expr::Binary { .. }) {
+                    format!("({r_str})")
+                } else {
+                    r_str
+                };
+                format!("{l_wrapped} {op_s} {r_wrapped}")
             }
         }
         Expr::Call { callee, args, .. } => {

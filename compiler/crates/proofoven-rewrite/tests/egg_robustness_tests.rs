@@ -1073,3 +1073,38 @@ fn w1c_rewrite_soundness_regressions() {
         "(sample x $bits$128 (effect_bind y (opaque A_call (opaque_args x opaque_nil)) (pair x y)))",
     );
 }
+
+#[test]
+fn w1p2_27_mul_mask_left_elim_rejects_symbolic_moduli() {
+    // W1-P2-27: Symbolic modulus `$zqstar$p` carries a blake3 hash tag; `rw_mul_mask_left_elim`
+    // MUST NEVER compute `gcd(2, blake3_hash)` and falsely prove `2 * k === k`!
+    for sym in ["$zqstar$p", "$zqstar$q", "$zqstar$n", "$zqstar$modulus_sym"] {
+        let lhs = format!("(sample k {sym} (mul 2 k))");
+        let rhs = format!("(sample k {sym} k)");
+        assert_not_proved(&lhs, &rhs);
+
+        // Even a forged proof trace claiming `rw_mul_mask_left_elim` on a symbolic modulus
+        // MUST be rejected by `replay_trace`.
+        let forged = RewriteProofTrace {
+            lhs: lhs.clone(),
+            rhs: rhs.clone(),
+            steps: vec![proofoven_rewrite::RewriteStep {
+                rule_id: "rw_mul_mask_left_elim".to_string(),
+                direction: "forward".to_string(),
+                before: lhs,
+                after: rhs,
+            }],
+            used_rules: vec!["rw_mul_mask_left_elim".to_string()],
+            replayed_valid: false,
+        };
+        assert!(
+            replay_trace(&forged).is_err(),
+            "replay_trace must reject rw_mul_mask_left_elim on symbolic modulus {sym}"
+        );
+    }
+
+    // Positive control: concrete modulus `ZqStar(17)` where `gcd(2, 17) == 1` still verifies,
+    // while `ZqStar(16)` where `gcd(2, 16) == 2 != 1` is still rejected!
+    assert_proved("(sample k $zqstar$17 (mul 2 k))", "(sample k $zqstar$17 k)");
+    assert_not_proved("(sample k $zqstar$16 (mul 2 k))", "(sample k $zqstar$16 k)");
+}

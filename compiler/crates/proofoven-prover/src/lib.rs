@@ -26,6 +26,7 @@ pub use estimator::{
 pub use game_lower::{
     builtin_assumption_games, canonicalize_canon_stmts, canonicalize_game_decl,
     canonicalize_game_stmts, check_adjacent_games_equiv, check_reduction_hop,
+    check_reduction_hop_with_context,
     extract_assumption_games, inline_assumption_into_reduction, lower_adjacent_games_to_lean_prhl,
     lower_game_to_crypto_expr, lower_game_to_lean_state_pkg, CanonBinOp, CanonExpr, CanonGame,
     CanonStmt, CanonUnaryOp, DeepCryptoBinOp, DeepCryptoConst, DeepCryptoExpr, DeepCryptoUnOp,

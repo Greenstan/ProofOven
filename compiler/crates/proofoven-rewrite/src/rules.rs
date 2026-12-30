@@ -833,7 +833,9 @@ impl Condition<CryptoLang, CryptoAnalysis> for MaskElimGuard {
                     None => true,
                     _ => false,
                 };
+                // W1-P2-27: Never run `gcd` on a symbolic modulus hash tag!
                 q > 0
+                    && !is_symbolic_zmod(q)
                     && domain_ok
                     && egraph[msg_id]
                         .data
