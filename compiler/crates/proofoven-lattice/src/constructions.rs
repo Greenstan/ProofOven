@@ -115,20 +115,27 @@ pub fn ntru_lattice(h: &[BigInt], q: &BigInt) -> Result<Vec<Vec<BigInt>>, String
     Ok(basis)
 }
 
-/// Construct the CJLOSS (1992) `(n+1) x (n+1)` subset-sum / knapsack lattice:
-/// - Rows `0..n`: `[0, ..., 2, ..., 0, N_scale * w_i]`
-/// - Row `n`: `[-1, ..., -1, -N_scale * target_sum]`
+/// Construct the CJLOSS (1992) subset-sum / knapsack lattice:
+/// - When `sum(weights) != 2 * target_sum`, returns the standard square `(n+1) x (n+1)` matrix:
+///   - Rows `0..n`: `[0, ..., 2, ..., 0, N_scale * w_i]`
+///   - Row `n`: `[-1, ..., -1, -N_scale * target_sum]`
+///   whose determinant is `N_scale * 2^(n-1) * (sum(weights) - 2 * target_sum) != 0`.
+/// - When `sum(weights) == 2 * target_sum` (balanced / partition instance, including all-zero
+///   inputs where the square CJLOSS matrix is singular), appends a Kannan-style sentinel column
+///   `[0, ..., 0, 1]^T` yielding a full-row-rank `(n+1) x (n+2)` lattice (`det_sq >= 2^(2n) > 0`).
 ///
-/// A binary solution `x in {0, 1}^n` with `sum x_i * w_i == target_sum` produces the
-/// short lattice vector `(2*x_0 - 1, ..., 2*x_{n-1} - 1, 0)` of squared norm `n`.
+/// In both cases, a binary solution `x in {0, 1}^n` with `sum x_i * w_i == target_sum` produces
+/// `(2*x_0 - 1, ..., 2*x_{n-1} - 1, 0)` (with trailing `1` in the balanced augmented case).
 pub fn knapsack_lattice(weights: &[BigInt], target_sum: &BigInt) -> Result<Vec<Vec<BigInt>>, String> {
     let n = weights.len();
     if n == 0 {
         return Err("weights must not be empty".to_string());
     }
+    let weight_sum: BigInt = weights.iter().sum();
+    let is_balanced = weight_sum == target_sum * BigInt::from(2);
     let n_scale = BigInt::from(((n as f64).sqrt().ceil() as u64) + 1);
-    let dim = n + 1;
-    let mut basis = vec![vec![BigInt::zero(); dim]; dim];
+    let cols = if is_balanced { n + 2 } else { n + 1 };
+    let mut basis = vec![vec![BigInt::zero(); cols]; n + 1];
 
     for i in 0..n {
         basis[i][i] = BigInt::from(2);
@@ -138,6 +145,9 @@ pub fn knapsack_lattice(weights: &[BigInt], target_sum: &BigInt) -> Result<Vec<V
         basis[n][j] = BigInt::from(-1);
     }
     basis[n][n] = -&n_scale * target_sum;
+    if is_balanced {
+        basis[n][n + 1] = BigInt::one();
+    }
 
     Ok(basis)
 }

@@ -1,4 +1,5 @@
 use num_bigint::BigInt;
+use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 /// Squared Euclidean norm of an integer vector.
@@ -102,6 +103,86 @@ pub(crate) fn vec_to_scaled_f64(row: &[BigInt]) -> (Vec<f64>, i64) {
     (out, shift)
 }
 
+/// Compute `<v, unit>` as `(mant, exp)` (meaning `mant * 2^exp`) considering ONLY
+/// coordinates where `unit[l] != 0.0`, so arbitrarily huge orthogonal components
+/// in `v` never wash out in-span coordinates.
+pub(crate) fn dot_bigint_unit_vec(v: &[BigInt], unit: &[f64]) -> (f64, i64) {
+    let mut max_bits = 0u64;
+    for (x, &u) in v.iter().zip(unit.iter()) {
+        if u != 0.0 && !x.is_zero() {
+            max_bits = max_bits.max(x.bits());
+        }
+    }
+    if max_bits == 0 {
+        return (0.0, 0);
+    }
+    let shift = max_bits as i64;
+    let mut sum = 0.0f64;
+    for (x, &u) in v.iter().zip(unit.iter()) {
+        if u == 0.0 || x.is_zero() {
+            continue;
+        }
+        let bx = x.bits() as i64;
+        if shift - bx > 1000 {
+            continue;
+        }
+        let drop = (bx - 53).max(0) as u64;
+        let abs_x = x.abs();
+        let top = if drop == 0 {
+            abs_x.to_u64().unwrap_or(0) as f64
+        } else {
+            (&abs_x >> drop).to_u64().unwrap_or(0) as f64
+        };
+        let scaled = scale_f64_pow2(top, (drop as i64) - shift);
+        let signed = if x.is_negative() { -scaled } else { scaled };
+        sum += signed * u;
+    }
+    if sum == 0.0 || !sum.is_finite() {
+        (sum, if sum == 0.0 { 0 } else { shift })
+    } else {
+        let (m_abs, de) = frexp_pos(sum.abs());
+        (if sum < 0.0 { -m_abs } else { m_abs }, shift + de)
+    }
+}
+
+/// Exact GCD reduction of `(vec, den)` where `den > 0`.
+fn reduce_rat_vec(num: &mut [BigInt], den: &mut BigInt) {
+    let mut g = den.abs();
+    if g.is_zero() {
+        return;
+    }
+    for x in num.iter() {
+        if !x.is_zero() {
+            g = g.gcd(&x.abs());
+            if g.is_one() {
+                return;
+            }
+        }
+    }
+    if g > BigInt::one() {
+        for x in num.iter_mut() {
+            *x /= &g;
+        }
+        *den /= &g;
+    }
+}
+
+/// Compute `num / den` as `(mant, exp)` (meaning `mant * 2^exp`) without `f64` overflow.
+fn bigint_div_to_scaled_f64(num: &BigInt, den: &BigInt) -> (f64, i64) {
+    if num.is_zero() || den.is_zero() {
+        return (0.0, 0);
+    }
+    let neg = num.is_negative() ^ den.is_negative();
+    let (nm, ne) = vec_to_scaled_f64(&[num.abs()]);
+    let (dm, de) = vec_to_scaled_f64(&[den.abs()]);
+    if nm[0] == 0.0 || dm[0] == 0.0 {
+        return (0.0, 0);
+    }
+    let q = nm[0] / dm[0];
+    let (m, qe) = frexp_pos(q);
+    (if neg { -m } else { m }, ne - de + qe)
+}
+
 /// Round `mant * 2^exp` to the nearest `BigInt` (ties away from zero),
 /// without overflowing `f64` even for huge exponents (e.g. `exp > 1024`).
 pub(crate) fn round_scaled_f64_to_bigint(mant: f64, exp: i64) -> BigInt {
@@ -147,6 +228,10 @@ pub(crate) struct ScaledGso {
     pub(crate) norm_mant: Vec<f64>,
     pub(crate) norm_exp: Vec<i64>,
     pub(crate) is_zero: Vec<bool>,
+    hp_cache_prec: u32,
+    hp_cache_valid: usize,
+    hp_cache_vec: Vec<Vec<BigInt>>,
+    hp_cache_nsq: Vec<BigInt>,
 }
 
 impl ScaledGso {
@@ -160,6 +245,19 @@ impl ScaledGso {
             norm_mant: vec![0.0; n],
             norm_exp: vec![0; n],
             is_zero: vec![true; n],
+            hp_cache_prec: 0,
+            hp_cache_valid: 0,
+            hp_cache_vec: Vec::new(),
+            hp_cache_nsq: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_from(&mut self, idx: usize) {
+        if self.hp_cache_valid > idx {
+            self.hp_cache_valid = idx;
+            self.hp_cache_vec.truncate(idx);
+            self.hp_cache_nsq.truncate(idx);
         }
     }
 
@@ -169,13 +267,322 @@ impl ScaledGso {
         let d = basis.first().map_or(0, Vec::len);
         let mut gso = Self::new(n, d);
         for i in 0..n {
-            gso.update_row(i, &basis[i]);
+            gso.update_row_with_basis(i, basis);
         }
         gso
     }
 
-    /// Update row `i` assuming rows `0..i` are already up to date.
-    pub(crate) fn update_row(&mut self, i: usize, row: &[BigInt]) {
+    /// High-precision fixed-point MGS fallback (`prec = 256 -> 512 -> 1024 -> 2048`)
+    /// with exact rational `BigInt` fallback if cancellation exceeds `2048` bits.
+    /// Skips zero entries (fast on sparse/diagonal q-ary and HNP bases) and never
+    /// collapses linearly independent rows to zero.
+    fn exact_gso_row_fallback(&mut self, i: usize, basis: &[Vec<BigInt>]) {
+        let d = self.d;
+        let max_bits = basis[0..=i]
+            .iter()
+            .flat_map(|r| r.iter())
+            .map(|x| x.bits())
+            .max()
+            .unwrap_or(0) as u32;
+        let start_prec = if self.hp_cache_prec > 0 {
+            self.hp_cache_prec
+        } else if max_bits > 180 {
+            384
+        } else {
+            256
+        };
+        for prec in [256u32, 384, 512, 1024, 2048] {
+            if prec < start_prec {
+                continue;
+            }
+            let shift = prec;
+            let reuse = if self.hp_cache_prec == prec {
+                self.hp_cache_valid.min(i)
+            } else {
+                0
+            };
+            let mut bs_vec = if self.hp_cache_prec == prec {
+                let mut v = std::mem::take(&mut self.hp_cache_vec);
+                v.truncate(reuse);
+                v.reserve(i + 1 - reuse);
+                v
+            } else {
+                Vec::with_capacity(i + 1)
+            };
+            let mut bs_nsq = if self.hp_cache_prec == prec {
+                let mut v = std::mem::take(&mut self.hp_cache_nsq);
+                v.truncate(reuse);
+                v.reserve(i + 1 - reuse);
+                v
+            } else {
+                Vec::with_capacity(i + 1)
+            };
+            let mut mu_row: Vec<(f64, i64)> = vec![(0.0, 0); i];
+            let mut resolved = true;
+            let mut is_dep = false;
+            let denom_shift = BigInt::one() << shift;
+
+            for r in reuse..=i {
+                let row_max_bits = basis[r].iter().map(|x| x.bits()).max().unwrap_or(0);
+                let orig_bits = 2 * (row_max_bits + (shift as u64));
+                let mut w: Vec<BigInt> = basis[r]
+                    .iter()
+                    .map(|x| if x.is_zero() { BigInt::zero() } else { x << shift })
+                    .collect();
+                let mut proj_acc = vec![BigInt::zero(); r];
+
+                // Modified Gram-Schmidt in fixed-point BigInt (sparse-aware, early-exit).
+                // For well-conditioned prefix rows r < i, one pass suffices; run a second
+                // pass on row i (or any row with > 64 bits of cancellation) for full accuracy.
+                let mut wn_sq = BigInt::zero();
+                let max_passes = if r == i { 2 } else { 1 };
+                for pass in 0..max_passes {
+                    let mut any_proj = false;
+                    for j in 0..r {
+                        if bs_nsq[j].is_zero() {
+                            continue;
+                        }
+                        let mut dot = BigInt::zero();
+                        for (a, b) in w.iter().zip(&bs_vec[j]) {
+                            if !a.is_zero() && !b.is_zero() {
+                                dot += a * b;
+                            }
+                        }
+                        if dot.is_zero() {
+                            continue;
+                        }
+                        let mij = (dot << shift) / &bs_nsq[j];
+                        if mij.is_zero() {
+                            continue;
+                        }
+                        any_proj = true;
+                        if r == i {
+                            proj_acc[j] += &mij;
+                        }
+                        for l in 0..d {
+                            if !bs_vec[j][l].is_zero() {
+                                let sub = (&mij * &bs_vec[j][l]) >> shift;
+                                w[l] -= sub;
+                            }
+                        }
+                    }
+                    if pass == 0 && r < i {
+                        wn_sq = vec_norm_sq(&w);
+                        if !wn_sq.is_zero() && wn_sq.bits() + 128 >= orig_bits {
+                            break;
+                        }
+                        // Strong cancellation on prefix row: run reorthogonalization pass
+                        if any_proj {
+                            for j in 0..r {
+                                if bs_nsq[j].is_zero() {
+                                    continue;
+                                }
+                                let mut dot = BigInt::zero();
+                                for (a, b) in w.iter().zip(&bs_vec[j]) {
+                                    if !a.is_zero() && !b.is_zero() {
+                                        dot += a * b;
+                                    }
+                                }
+                                if dot.is_zero() {
+                                    continue;
+                                }
+                                let mij = (dot << shift) / &bs_nsq[j];
+                                if mij.is_zero() {
+                                    continue;
+                                }
+                                for l in 0..d {
+                                    if !bs_vec[j][l].is_zero() {
+                                        let sub = (&mij * &bs_vec[j][l]) >> shift;
+                                        w[l] -= sub;
+                                    }
+                                }
+                            }
+                        }
+                        wn_sq = vec_norm_sq(&w);
+                        break;
+                    }
+                    if !any_proj {
+                        break;
+                    }
+                }
+                if r == i {
+                    wn_sq = vec_norm_sq(&w);
+                }
+                let wn_bits = wn_sq.bits();
+                // Require at least 110 bits of surviving relative precision above the rounding floor.
+                let min_trust_bits = orig_bits.saturating_sub(2 * (shift.saturating_sub(64)) as u64);
+                if wn_sq.is_zero() || wn_bits <= min_trust_bits.max(16) {
+                    if r == i && prec >= 2048.max(max_bits + 256) {
+                        is_dep = true;
+                    } else {
+                        self.hp_cache_valid = 0;
+                        resolved = false;
+                        break;
+                    }
+                }
+                if r == i {
+                    for j in 0..i {
+                        if !bs_nsq[j].is_zero() && !proj_acc[j].is_zero() {
+                            let (mm, me) = bigint_div_to_scaled_f64(&proj_acc[j], &denom_shift);
+                            mu_row[j] = (mm, me);
+                        }
+                    }
+                    if !is_dep && !wn_sq.is_zero() {
+                        let (w_scaled, w_exp) = vec_to_scaled_f64(&w);
+                        let wn = w_scaled.iter().map(|x| x * x).sum::<f64>().sqrt();
+                        if wn > 0.0 && wn.is_finite() {
+                            let (m, qe) = frexp_pos(wn);
+                            self.is_zero[i] = false;
+                            let inv_wn = 1.0 / wn;
+                            for l in 0..d {
+                                self.unit_b_star[i][l] = w_scaled[l] * inv_wn;
+                            }
+                            self.norm_mant[i] = m;
+                            self.norm_exp[i] = w_exp - (shift as i64) + qe;
+                            for j in 0..i {
+                                self.mu_mant[i][j] = mu_row[j].0;
+                                self.mu_exp[i][j] = mu_row[j].1;
+                            }
+                            bs_vec.push(w);
+                            bs_nsq.push(wn_sq);
+                            self.hp_cache_prec = prec;
+                            self.hp_cache_valid = i + 1;
+                            self.hp_cache_vec = bs_vec;
+                            self.hp_cache_nsq = bs_nsq;
+                            return;
+                        }
+                        resolved = false;
+                        break;
+                    }
+                    if !resolved {
+                        break;
+                    }
+                }
+                bs_vec.push(w);
+                bs_nsq.push(wn_sq);
+            }
+            if resolved && is_dep {
+                break;
+            }
+        }
+
+        // Exact rational BigInt Gram-Schmidt fallback for extreme cancellation or true dependence.
+        let mut bs_num: Vec<Vec<BigInt>> = Vec::with_capacity(i + 1);
+        let mut bs_den: Vec<BigInt> = Vec::with_capacity(i + 1);
+        let mut bs_norm_sq: Vec<BigInt> = Vec::with_capacity(i + 1);
+
+        for r in 0..=i {
+            let row_r = &basis[r];
+            let mut cur_num = row_r.clone();
+            let mut cur_den = BigInt::one();
+
+            for j in 0..r {
+                if bs_norm_sq[j].is_zero() {
+                    if r == i {
+                        self.mu_mant[i][j] = 0.0;
+                        self.mu_exp[i][j] = 0;
+                    }
+                    continue;
+                }
+                let dot_num: BigInt = row_r
+                    .iter()
+                    .zip(&bs_num[j])
+                    .map(|(a, b)| a * b)
+                    .sum();
+                if dot_num.is_zero() {
+                    if r == i {
+                        self.mu_mant[i][j] = 0.0;
+                        self.mu_exp[i][j] = 0;
+                    }
+                    continue;
+                }
+                let mut mu_num = &dot_num * &bs_den[j];
+                let mut mu_den = bs_norm_sq[j].clone();
+                let g_mu = mu_num.abs().gcd(&mu_den);
+                if g_mu > BigInt::one() {
+                    mu_num /= &g_mu;
+                    mu_den /= &g_mu;
+                }
+                if r == i {
+                    let (mm, me) = bigint_div_to_scaled_f64(&mu_num, &mu_den);
+                    self.mu_mant[i][j] = mm;
+                    self.mu_exp[i][j] = me;
+                }
+                let g_cross = mu_num.abs().gcd(&bs_den[j]);
+                let a = if g_cross > BigInt::one() {
+                    &mu_num / &g_cross
+                } else {
+                    mu_num
+                };
+                let b_den = if g_cross > BigInt::one() {
+                    &bs_den[j] / &g_cross
+                } else {
+                    bs_den[j].clone()
+                };
+                let proj_den = mu_den * b_den;
+                let g_d = cur_den.gcd(&proj_den);
+                let mul_cur = &proj_den / &g_d;
+                let mul_proj = &cur_den / &g_d;
+                let coeff_proj = a * mul_proj;
+                for l in 0..d {
+                    cur_num[l] = &cur_num[l] * &mul_cur - &coeff_proj * &bs_num[j][l];
+                }
+                cur_den *= mul_cur;
+                reduce_rat_vec(&mut cur_num, &mut cur_den);
+            }
+
+            let nsq = vec_norm_sq(&cur_num);
+            bs_num.push(cur_num);
+            bs_den.push(cur_den);
+            bs_norm_sq.push(nsq);
+        }
+
+        let num_i = &bs_num[i];
+        let den_i = &bs_den[i];
+        if bs_norm_sq[i].is_zero() {
+            self.is_zero[i] = true;
+            self.norm_mant[i] = 0.0;
+            self.norm_exp[i] = 0;
+            self.unit_b_star[i].fill(0.0);
+        } else {
+            let (w_scaled, w_exp) = vec_to_scaled_f64(num_i);
+            let wn = w_scaled.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if wn == 0.0 || !wn.is_finite() {
+                self.is_zero[i] = true;
+                self.norm_mant[i] = 0.0;
+                self.norm_exp[i] = 0;
+                self.unit_b_star[i].fill(0.0);
+                return;
+            }
+            let (dm, de) = vec_to_scaled_f64(std::slice::from_ref(den_i));
+            let raw_norm = wn / dm[0];
+            let (m, qe) = frexp_pos(raw_norm);
+            self.is_zero[i] = false;
+            let inv_wn = 1.0 / wn;
+            for l in 0..d {
+                self.unit_b_star[i][l] = w_scaled[l] * inv_wn;
+            }
+            self.norm_mant[i] = m;
+            self.norm_exp[i] = w_exp - de + qe;
+        }
+    }
+
+    /// Update row `i` assuming rows `0..i` are already up to date, falling back
+    /// to high-precision / exact `BigInt` Gram-Schmidt if `f64` cancellation drops
+    /// the residual norm below `1e-14 * ||b_i||`.
+    pub(crate) fn update_row_with_basis(&mut self, i: usize, basis: &[Vec<BigInt>]) {
+        self.update_row_inner(i, basis, true);
+    }
+
+    /// Update row `i` for LLL's active row `k`: writes `f64` `mu[i][0..i]` first and
+    /// skips the expensive multi-precision fallback only when cancellation already
+    /// mathematically forces a Lovász swap (`!is_zero[i-1]` and `||b*_i|| << ||b*_{i-1}||`).
+    fn update_row_for_lll(&mut self, i: usize, basis: &[Vec<BigInt>], delta: f64) {
+        self.update_row_inner(i, basis, delta < 0.30);
+    }
+
+    fn update_row_inner(&mut self, i: usize, basis: &[Vec<BigInt>], always_exact: bool) {
+        let row = &basis[i];
         for j in 0..self.n {
             self.mu_mant[i][j] = 0.0;
             self.mu_exp[i][j] = 0;
@@ -212,6 +619,36 @@ impl ScaledGso {
             }
         }
 
+        let wn = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if !wn.is_finite() || wn <= 1e-14 * orig_norm {
+            // In LLL's active row loop (always_exact == false), if ||b_{i}|| <= 2^30 * ||b*_{i-1}||
+            // and !is_zero[i-1], then ||b*_i|| <= 1e-14 * ||b_i|| < 0.02 * ||b*_{i-1}||, so Lovász
+            // is guaranteed false (ratio < 4e-4 << 0.05 <= delta - 0.25) and row i swaps down
+            // immediately without ever advancing to i+1 with a false zero flag.
+            if !always_exact
+                && wn.is_finite()
+                && i > 0
+                && !self.is_zero[i - 1]
+                && (r_i - self.norm_exp[i - 1]) <= 30
+            {
+                for j in 0..i {
+                    if !self.is_zero[j] && proj_acc[j] != 0.0 {
+                        let raw_m = proj_acc[j] / self.norm_mant[j];
+                        let (m_abs, de) = frexp_pos(raw_m.abs());
+                        self.mu_mant[i][j] = if raw_m < 0.0 { -m_abs } else { m_abs };
+                        self.mu_exp[i][j] = r_i - self.norm_exp[j] + de;
+                    }
+                }
+                self.is_zero[i] = true;
+                self.norm_mant[i] = 0.0;
+                self.norm_exp[i] = 0;
+                self.unit_b_star[i].fill(0.0);
+                return;
+            }
+            self.exact_gso_row_fallback(i, basis);
+            return;
+        }
+
         for j in 0..i {
             if !self.is_zero[j] && proj_acc[j] != 0.0 {
                 let raw_m = proj_acc[j] / self.norm_mant[j];
@@ -221,22 +658,22 @@ impl ScaledGso {
             }
         }
 
-        let wn = w.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if !wn.is_finite() || wn <= 1e-14 * orig_norm {
-            self.is_zero[i] = true;
-            self.norm_mant[i] = 0.0;
-            self.norm_exp[i] = 0;
-            self.unit_b_star[i].fill(0.0);
-        } else {
-            self.is_zero[i] = false;
-            let inv_wn = 1.0 / wn;
-            for l in 0..self.d {
-                self.unit_b_star[i][l] = w[l] * inv_wn;
-            }
-            let (m, de) = frexp_pos(wn);
-            self.norm_mant[i] = m;
-            self.norm_exp[i] = r_i + de;
+        self.is_zero[i] = false;
+        let inv_wn = 1.0 / wn;
+        for l in 0..self.d {
+            self.unit_b_star[i][l] = w[l] * inv_wn;
         }
+        let (m, de) = frexp_pos(wn);
+        self.norm_mant[i] = m;
+        self.norm_exp[i] = r_i + de;
+    }
+
+    /// Update row `i` assuming rows `0..i` are already up to date.
+    #[allow(dead_code)]
+    pub(crate) fn update_row(&mut self, i: usize, row: &[BigInt]) {
+        let mut fake = vec![vec![BigInt::zero(); self.d]; i + 1];
+        fake[i] = row.to_vec();
+        self.update_row_with_basis(i, &fake);
     }
 
     /// Return `mu[i][j]` as an `f64`.
@@ -329,9 +766,11 @@ fn sub_scaled_row(target: &mut [BigInt], src: &[BigInt], q: &BigInt) {
 pub fn verify_lovasz(basis: &[Vec<BigInt>], delta: f64) -> bool {
     let n = basis.len();
     if n <= 1 {
-        return true;
+        return delta.is_finite() && delta > 0.25 && delta <= 1.0;
     }
-    let delta = delta.clamp(0.25, 0.999999);
+    if !delta.is_finite() || delta <= 0.25 || delta > 1.0 {
+        return false;
+    }
     let gso = ScaledGso::compute(basis);
 
     // 1. Check size-reduction condition for all 0 <= j < i < n
@@ -399,11 +838,13 @@ pub fn lll_reduce_with_transform_budget(
             row
         })
         .collect();
+    if !delta.is_finite() || delta <= 0.25 || delta > 1.0 {
+        return (b, u, true);
+    }
     if n <= 1 {
         return (b, u, false);
     }
 
-    let delta = delta.clamp(0.5, 0.999);
     let d = b.first().map_or(0, Vec::len);
     let mut gso = ScaledGso::new(n, d);
     let mut valid_gso_upto: usize = 0;
@@ -412,13 +853,24 @@ pub fn lll_reduce_with_transform_budget(
 
     while k < n {
         while valid_gso_upto <= k {
-            gso.update_row(valid_gso_upto, &b[valid_gso_upto]);
+            if valid_gso_upto == k {
+                gso.update_row_for_lll(valid_gso_upto, &b, delta);
+            } else {
+                gso.update_row_with_basis(valid_gso_upto, &b);
+            }
             valid_gso_upto += 1;
         }
 
         // Exact GSO size-reduction of row k against j = k-1 ..= 0.
-        // Loop until all |mu[k][j]| <= 0.5 + 1e-9 (handles 2048-bit coefficients cleanly).
-        for _pass in 0..64 {
+        // Dynamic pass bound scales with the actual exponent range so arbitrarily large
+        // bit-width entries converge without hitting a fixed 64-pass cap.
+        let max_mu_exp = (0..k)
+            .filter(|&j| !gso.is_zero[j] && gso.mu_mant[k][j] != 0.0)
+            .map(|j| gso.mu_exp[k][j].max(0) as usize)
+            .max()
+            .unwrap_or(0);
+        let max_passes = (max_mu_exp / 24).saturating_add(64);
+        for _pass in 0..max_passes {
             let mut modified = false;
             let mut need_immediate_gso = false;
 
@@ -482,7 +934,8 @@ pub fn lll_reduce_with_transform_budget(
             if !modified {
                 break;
             }
-            gso.update_row(k, &b[k]);
+            gso.invalidate_from(k);
+            gso.update_row_for_lll(k, &b, delta);
             valid_gso_upto = k + 1;
 
             if !need_immediate_gso
@@ -514,6 +967,7 @@ pub fn lll_reduce_with_transform_budget(
             b.swap(k, k - 1);
             u.swap(k, k - 1);
             swaps += 1;
+            gso.invalidate_from(k - 1);
             valid_gso_upto = k - 1;
             if k > 1 {
                 k -= 1;
@@ -557,22 +1011,41 @@ pub fn babai_nearest_plane(reduced_basis: &[Vec<BigInt>], target: &[BigInt]) -> 
         if gso.is_zero[i] {
             continue;
         }
-        // Refine up to 8 times so even 2048-bit projections round to the exact nearest integer
-        for _ in 0..8 {
+        // Dynamically peel off integer multiples of b[i] until |<w, b*_i>| / ||b*_i||^2 <= 0.5,
+        // with no fixed 8-iteration / 424-bit cap. Track projection magnitude to avoid
+        // midpoint (0.5) tie oscillation.
+        let init_w_bits = w_int.iter().map(|x| x.bits()).max().unwrap_or(0) as i64;
+        let max_iters = ((init_w_bits - gso.norm_exp[i]).max(0) as usize / 32).saturating_add(32);
+        let mut prev_log2_proj = f64::INFINITY;
+        for _ in 0..max_iters {
             if w_int.iter().all(|x| x.is_zero()) {
                 break;
             }
-            let (w_f, w_exp) = vec_to_scaled_f64(&w_int);
-            let dot: f64 = w_f
-                .iter()
-                .zip(&gso.unit_b_star[i])
-                .map(|(a, c)| a * c)
-                .sum();
-            let q = round_scaled_f64_to_bigint(dot / gso.norm_mant[i], w_exp - gso.norm_exp[i]);
+            let (dot_m, dot_e) = dot_bigint_unit_vec(&w_int, &gso.unit_b_star[i]);
+            if dot_m == 0.0 {
+                break;
+            }
+            let cur_log2_proj = dot_m.abs().log2() + (dot_e as f64);
+            if cur_log2_proj >= prev_log2_proj - 1e-12 && cur_log2_proj <= (gso.norm_exp[i] as f64) + 1.0 {
+                break;
+            }
+            let q = round_scaled_f64_to_bigint(dot_m / gso.norm_mant[i], dot_e - gso.norm_exp[i]);
             if q.is_zero() {
                 break;
             }
-            sub_scaled_row(&mut w_int, &reduced_basis[i], &q);
+            let mut next_w = w_int.clone();
+            sub_scaled_row(&mut next_w, &reduced_basis[i], &q);
+            let (nd_m, nd_e) = dot_bigint_unit_vec(&next_w, &gso.unit_b_star[i]);
+            let next_log2_proj = if nd_m == 0.0 {
+                f64::NEG_INFINITY
+            } else {
+                nd_m.abs().log2() + (nd_e as f64)
+            };
+            if next_log2_proj >= cur_log2_proj {
+                break;
+            }
+            w_int = next_w;
+            prev_log2_proj = cur_log2_proj;
         }
     }
 
@@ -584,31 +1057,136 @@ pub fn babai_cvp(reduced_basis: &[Vec<BigInt>], target: &[BigInt]) -> Vec<BigInt
     babai_nearest_plane(reduced_basis, target)
 }
 
+/// Solve `A * x = rhs` exactly via fraction-free Bareiss Gauss-Jordan elimination.
+/// Returns `Some((numerators, denom))` with `denom > 0` and `x_j = numerators[j] / denom`,
+/// or `None` if `A` is singular.
+fn solve_linear_exact_bareiss(a: &[Vec<BigInt>], rhs: &[BigInt]) -> Option<(Vec<BigInt>, BigInt)> {
+    let m = a.len();
+    if m == 0 || rhs.len() != m {
+        return None;
+    }
+    let cols = m + 1;
+    let mut aug = vec![vec![BigInt::zero(); cols]; m];
+    for i in 0..m {
+        if a[i].len() != m {
+            return None;
+        }
+        for j in 0..m {
+            aug[i][j] = a[i][j].clone();
+        }
+        aug[i][m] = rhs[i].clone();
+    }
+
+    let mut prev_pivot = BigInt::one();
+    for k in 0..m {
+        let p = (k..m).find(|&r| !aug[r][k].is_zero())?;
+        if p != k {
+            aug.swap(k, p);
+        }
+        let pivot = aug[k][k].clone();
+        for i in 0..m {
+            if i == k {
+                continue;
+            }
+            let mik = aug[i][k].clone();
+            for j in 0..cols {
+                if j == k {
+                    continue;
+                }
+                let num = &aug[i][j] * &pivot - &mik * &aug[k][j];
+                aug[i][j] = num / &prev_pivot;
+            }
+            aug[i][k] = BigInt::zero();
+        }
+        prev_pivot = pivot;
+    }
+
+    if prev_pivot.is_zero() {
+        return None;
+    }
+    let neg = prev_pivot.is_negative();
+    let denom = if neg { -prev_pivot } else { prev_pivot };
+    let nums = aug
+        .into_iter()
+        .map(|row| if neg { -row[m].clone() } else { row[m].clone() })
+        .collect();
+    Some((nums, denom))
+}
+
+fn round_div_nearest_bigint(num: &BigInt, den: &BigInt) -> BigInt {
+    debug_assert!(den.is_positive());
+    let half = den >> 1usize;
+    if num.is_negative() {
+        -((-num + &half) / den)
+    } else {
+        (num + &half) / den
+    }
+}
+
 /// Babai's rounding-off algorithm: expresses `target` in the real span of `basis`
 /// (least-squares projection when rectangular), rounds each coordinate independently
 /// to the nearest integer, and returns the resulting lattice vector.
+///
+/// Uses exact fraction-free Bareiss elimination for full-row-rank bases (eliminating
+/// floating-point catastrophic cancellation), with an iterative `ScaledGso` fallback
+/// (checking exact residual norm) for rank-deficient generating sets.
 pub fn babai_rounding(basis: &[Vec<BigInt>], target: &[BigInt]) -> Vec<BigInt> {
     let n = basis.len();
     let d = target.len();
-    if n == 0 || d == 0 {
+    if n == 0 || d == 0 || basis.iter().any(|row| row.len() != d) {
         return vec![BigInt::zero(); d];
     }
 
+    // Exact path: solve x * B = target (if square) or (B * B^T) * x = B * target^T (if rectangular).
+    let exact_sol = if n == d {
+        let mut bt = vec![vec![BigInt::zero(); n]; n];
+        for i in 0..n {
+            for j in 0..n {
+                bt[j][i] = basis[i][j].clone();
+            }
+        }
+        solve_linear_exact_bareiss(&bt, target)
+    } else if n < d {
+        let mut gram = vec![vec![BigInt::zero(); n]; n];
+        let mut rhs = vec![BigInt::zero(); n];
+        for i in 0..n {
+            rhs[i] = basis[i].iter().zip(target).map(|(a, b)| a * b).sum();
+            for j in i..n {
+                let dot: BigInt = basis[i].iter().zip(&basis[j]).map(|(a, b)| a * b).sum();
+                gram[i][j] = dot.clone();
+                gram[j][i] = dot;
+            }
+        }
+        solve_linear_exact_bareiss(&gram, &rhs)
+    } else {
+        None
+    };
+
+    if let Some((nums, denom)) = exact_sol {
+        let mut result = vec![BigInt::zero(); d];
+        for (j, num_j) in nums.iter().enumerate() {
+            let zj = round_div_nearest_bigint(num_j, &denom);
+            if !zj.is_zero() {
+                for l in 0..d {
+                    result[l] += &zj * &basis[j][l];
+                }
+            }
+        }
+        return result;
+    }
+
+    // Rank-deficient fallback: iterative ScaledGso rounding guarded by exact residual progress.
     let gso = ScaledGso::compute(basis);
     let mut residual = target.to_vec();
+    let mut best_res_sq = vec_norm_sq(&residual);
     let mut total_z = vec![BigInt::zero(); n];
+    let init_bits = target.iter().map(|x| x.bits()).max().unwrap_or(0) as usize;
+    let max_iters = (init_bits / 24).saturating_add(32);
 
-    // Iteratively peel off integer coordinate parts using exact residual subtraction:
-    // round(x) = z_coarse + round(x - z_coarse)
-    for _iter in 0..16 {
+    for _iter in 0..max_iters {
         if residual.iter().all(|x| x.is_zero()) {
             break;
         }
-        let (r_f, r_exp) = vec_to_scaled_f64(&residual);
-
-        // Compute y_i = <residual, b*_i> / ||b*_i||^2 = (dot / norm_mant[i]) * 2^(r_exp - norm_exp[i])
-        // Solve upper-triangular system x_j + sum_{i > j} x_i * mu[i][j] = y_j
-        // Choose a common shift for x if coordinates are large so f64 back-substitution stays finite.
         let mut max_coord_exp = i64::MIN;
         let mut y_mant = vec![0.0f64; n];
         let mut y_exp = vec![0i64; n];
@@ -616,16 +1194,12 @@ pub fn babai_rounding(basis: &[Vec<BigInt>], target: &[BigInt]) -> Vec<BigInt> {
             if gso.is_zero[i] {
                 continue;
             }
-            let dot: f64 = r_f
-                .iter()
-                .zip(&gso.unit_b_star[i])
-                .map(|(a, c)| a * c)
-                .sum();
-            if dot != 0.0 {
-                let raw = dot / gso.norm_mant[i];
-                let (m, de) = frexp_pos(raw.abs());
+            let (dm, de) = dot_bigint_unit_vec(&residual, &gso.unit_b_star[i]);
+            if dm != 0.0 {
+                let raw = dm / gso.norm_mant[i];
+                let (m, qe) = frexp_pos(raw.abs());
                 y_mant[i] = if raw < 0.0 { -m } else { m };
-                y_exp[i] = r_exp - gso.norm_exp[i] + de;
+                y_exp[i] = de - gso.norm_exp[i] + qe;
                 max_coord_exp = max_coord_exp.max(y_exp[i]);
             }
         }
@@ -633,7 +1207,6 @@ pub fn babai_rounding(basis: &[Vec<BigInt>], target: &[BigInt]) -> Vec<BigInt> {
             break;
         }
 
-        // Back-substitute in scaled f64 (scaled down by 2^s so values are O(1))
         let s = max_coord_exp.max(0);
         let mut x_scaled = vec![0.0f64; n];
         for j in (0..n).rev() {
@@ -649,25 +1222,28 @@ pub fn babai_rounding(basis: &[Vec<BigInt>], target: &[BigInt]) -> Vec<BigInt> {
             x_scaled[j] = val;
         }
 
+        let mut next_res = residual.clone();
+        let mut delta_z = vec![BigInt::zero(); n];
         let mut any_nonzero = false;
-        let mut max_abs_x = 0.0f64;
         for j in 0..n {
-            let xj_abs = scale_f64_pow2(x_scaled[j].abs(), s);
-            if xj_abs.is_finite() {
-                max_abs_x = max_abs_x.max(xj_abs);
-            } else {
-                max_abs_x = f64::INFINITY;
-            }
             let zj = round_scaled_f64_to_bigint(x_scaled[j], s);
             if !zj.is_zero() {
                 any_nonzero = true;
-                total_z[j] += &zj;
-                sub_scaled_row(&mut residual, &basis[j], &zj);
+                sub_scaled_row(&mut next_res, &basis[j], &zj);
+                delta_z[j] = zj;
             }
         }
-        if !any_nonzero || max_abs_x < 1e12 {
-            // Once all coordinates fit accurately in f64 (< 1e12), one rounding step is exact.
+        if !any_nonzero {
             break;
+        }
+        let next_res_sq = vec_norm_sq(&next_res);
+        if next_res_sq >= best_res_sq {
+            break;
+        }
+        best_res_sq = next_res_sq;
+        residual = next_res;
+        for j in 0..n {
+            total_z[j] += &delta_z[j];
         }
     }
 
