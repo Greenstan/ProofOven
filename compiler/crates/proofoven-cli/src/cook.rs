@@ -537,6 +537,70 @@ fn has_unsafe_rust_token(src: &str) -> bool {
         .any(|tok| tok == "unsafe")
 }
 
+fn is_lean_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "def"
+            | "theorem"
+            | "lemma"
+            | "import"
+            | "namespace"
+            | "end"
+            | "section"
+            | "if"
+            | "then"
+            | "else"
+            | "match"
+            | "with"
+            | "fun"
+            | "let"
+            | "in"
+            | "do"
+            | "by"
+            | "where"
+            | "structure"
+            | "inductive"
+            | "class"
+            | "instance"
+            | "open"
+            | "export"
+            | "private"
+            | "protected"
+            | "noncomputable"
+            | "abbrev"
+            | "axiom"
+            | "constant"
+            | "variable"
+            | "universe"
+            | "example"
+            | "have"
+            | "show"
+            | "calc"
+            | "forall"
+            | "exists"
+            | "true"
+            | "false"
+            | "Type"
+            | "Prop"
+            | "Sort"
+            | "return"
+            | "for"
+            | "while"
+            | "mut"
+            | "try"
+            | "catch"
+            | "finally"
+            | "throw"
+            | "sorry"
+            | "admit"
+            | "partial"
+            | "unsafe"
+            | "mutual"
+            | "deriving"
+            | "extends"
+    )
+}
+
 fn sanitize_lean_ident(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for (i, ch) in raw.chars().enumerate() {
@@ -549,11 +613,36 @@ fn sanitize_lean_ident(raw: &str) -> String {
             out.push('_');
         }
     }
-    if out.is_empty() {
+    if out.is_empty() || out.chars().all(|c| c == '_') {
         "Module".to_string()
+    } else if out.starts_with('_') || is_lean_keyword(&out) {
+        format!("po_{out}")
     } else {
         out
     }
+}
+
+/// Sanitize arbitrary untrusted text for interpolation into a single-line Lean 4 `--` comment
+/// (`R2-SEC-01`). Strips all newlines, CR, Unicode line/paragraph separators, ASCII control
+/// characters, and bidi controls, AND breaks every `/-` and `-/` sequence in a single O(n) pass
+/// so neither single-line nor block comment breakout is possible.
+fn sanitize_lean_comment_line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev: Option<char> = None;
+    for ch in s.chars() {
+        let normalized = match ch {
+            '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}' => ' ',
+            c if (c as u32) < 0x20 || c == '\x7f' => ' ',
+            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => ' ',
+            c => c,
+        };
+        if (prev == Some('/') && normalized == '-') || (prev == Some('-') && normalized == '/') {
+            out.push(' ');
+        }
+        out.push(normalized);
+        prev = Some(normalized);
+    }
+    out
 }
 
 fn escape_lean_string(s: &str) -> String {
@@ -565,6 +654,18 @@ fn escape_lean_string(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            '\u{0085}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}' => {
+                out.push_str(&format!("\\u{:04x}", ch as u32));
+            }
             c => out.push(c),
         }
     }
@@ -581,8 +682,11 @@ fn collect_exported_fn_names(ast: &SourceFile) -> Vec<String> {
         .collect()
 }
 
-/// Emit a Tier-0 translation-validation `<stem>.cert.lean` module linking `.oven` source,
-/// `TypedIR`, and generated `#![forbid(unsafe_code)]` Rust source via `ProofOven.Kernel`.
+/// Emit a Tier-0 structural digest & provenance `<stem>.cert.lean` module linking `.oven` source,
+/// `TypedIR`, and generated `#![forbid(unsafe_code)]` Rust source metadata via `ProofOven.Kernel`.
+///
+/// NOTE (`DEEP-AUX-06`): This certificate checks structural BLAKE3 digest length and safe-Rust
+/// metadata only — it is NOT a proof of full Rust semantic translation equivalence.
 pub fn emit_rust_codegen_cert_lean(
     stem: &str,
     source_path: &str,
@@ -600,27 +704,34 @@ pub fn emit_rust_codegen_cert_lean(
         .map(|f| format!("\"{}\"", escape_lean_string(f)))
         .collect::<Vec<_>>()
         .join(", ");
+    let source_comment = sanitize_lean_comment_line(source_path);
+    let oven_blake3_comment = sanitize_lean_comment_line(oven_blake3);
+    let ir_blake3_comment = sanitize_lean_comment_line(ir_blake3);
+    let rust_blake3_comment = sanitize_lean_comment_line(rust_blake3);
     let src_escaped = escape_lean_string(source_path);
     let stem_escaped = escape_lean_string(stem);
+    let oven_blake3_escaped = escape_lean_string(oven_blake3);
+    let ir_blake3_escaped = escape_lean_string(ir_blake3);
+    let rust_blake3_escaped = escape_lean_string(rust_blake3);
     let forbid_bool = if forbid_unsafe_code { "true" } else { "false" };
     let zero_unsafe_bool = if zero_unsafe_tokens { "true" } else { "false" };
 
     let fn_count = exported_fns.len();
     let lean = format!(
-        r#"/-
-  ProofOven Tier-0 Certified Rust Codegen Translation-Validation Certificate
-  Source     : {source_path}
-  Oven BLAKE3: {oven_blake3}
-  IR   BLAKE3: {ir_blake3}
-  Rust BLAKE3: {rust_blake3}
--/
+        r#"-- ProofOven Tier-0 Structural Digest & Provenance Certificate
+-- Scope      : Structural BLAKE3 digest & safe-Rust metadata only
+--              (NOT full Rust semantic translation equivalence).
+-- Source     : {source_comment}
+-- Oven BLAKE3: {oven_blake3_comment}
+-- IR   BLAKE3: {ir_blake3_comment}
+-- Rust BLAKE3: {rust_blake3_comment}
 import ProofOven.Kernel.Cert
 
 namespace {module_name}
 
 open ProofOven.Kernel
 
-/-- Translation-validation witness binding `.oven` source, `TypedIR`, and generated safe Rust. -/
+/-- Structural provenance witness binding `.oven` source, `TypedIR`, and generated Rust digests. -/
 structure RustCodegenWitness where
   schemaVersion     : Nat := 1
   sourcePath        : String
@@ -635,18 +746,18 @@ structure RustCodegenWitness where
 def witness : RustCodegenWitness := {{
   schemaVersion     := 1
   sourcePath        := "{src_escaped}"
-  ovenSourceBlake3  := "{oven_blake3}"
-  typedIrBlake3     := "{ir_blake3}"
-  rustSourceBlake3  := "{rust_blake3}"
+  ovenSourceBlake3  := "{oven_blake3_escaped}"
+  typedIrBlake3     := "{ir_blake3_escaped}"
+  rustSourceBlake3  := "{rust_blake3_escaped}"
   forbidUnsafeCode  := {forbid_bool}
   zeroUnsafeTokens  := {zero_unsafe_bool}
   exportedFunctions := [{fn_list}]
 }}
 
-/-- Embedded `ProofOven.Kernel.ProofCertificateV1` witnessing Stage-B safe Rust lowering. -/
+/-- Embedded `ProofOven.Kernel.ProofCertificateV1` recording structural digest provenance metadata. -/
 def kernelCert : ProofCertificateV1 String := {{
   schemaVersion       := 1
-  protocolBlake3      := "{oven_blake3}"
+  protocolBlake3      := "{oven_blake3_escaped}"
   scenarioId          := "rust_codegen_tier0:{stem_escaped}"
   rigorLevel          := .L3
   targetClaim         := .gameIndist
@@ -1328,28 +1439,54 @@ pub fn cmd_cook(
                     cert_path_str = Some(cp);
                 }
 
-                // Attempt live Lean 4 verification if lean root + lake are installed.
+                // DEEP-AUX-06: Live Lean 4 verification runs ONLY when `--verify` is explicitly
+                // requested, and `lean_verified` is true ONLY when live Lean 4 actually executed
+                // and passed with 0 errors, 0 `sorry`, clean `#print axioms` audit, and safe Rust.
                 let mut lean_verified = false;
-                let mut lean_status = "lean_unavailable".to_string();
+                let mut lean_status = "not_verified".to_string();
                 let mut axioms_used: Vec<String> = Vec::new();
                 let mut axiom_audit_clean: Option<bool> = None;
                 let mut elapsed_ms: Option<u64> = None;
-                let mut lean_note: Option<String> = None;
+                let lean_note: Option<String>;
 
-                if let Some(lean_root) = find_lean_root(None) {
+                if verify_lean {
+                    let Some(lean_root) = find_lean_root(None) else {
+                        emit_io_error(
+                            "cook",
+                            "could not locate `lean/` directory for --certify --verify",
+                            cfg,
+                        );
+                        return 5;
+                    };
+                    if cert_lean.contains("sorry") {
+                        emit_io_error(
+                            &loaded.path,
+                            "Tier-0 structural digest certificate unexpectedly contains `sorry`",
+                            cfg,
+                        );
+                        return 5;
+                    }
                     match verify_lean_source(&mod_name, &cert_lean, &lean_root) {
                         Ok(res) => {
                             elapsed_ms = Some(res.elapsed_ms);
                             axioms_used = res.axioms_used.clone();
                             axiom_audit_clean = Some(res.axiom_audit_clean);
-                            if res.verified && res.axiom_audit_clean {
+                            if res.verified
+                                && res.axiom_audit_clean
+                                && forbid_unsafe
+                                && zero_unsafe
+                            {
                                 lean_verified = true;
                                 lean_status = "verified".to_string();
+                                lean_note = Some(
+                                    "Structural digest certificate verified (NOT full Rust semantic translation equivalence)."
+                                        .to_string(),
+                                );
                             } else {
                                 emit_io_error(
                                     &loaded.path,
                                     &format!(
-                                        "Tier-0 Rust codegen certificate failed Lean 4 verification:\n{}",
+                                        "Tier-0 structural digest certificate failed Lean 4 verification:\n{}",
                                         res.stderr
                                     ),
                                     cfg,
@@ -1357,38 +1494,29 @@ pub fn cmd_cook(
                                 return 5;
                             }
                         }
-                        Err(e) if e.contains("E_LEAN_TOOLCHAIN_MISSING") => {
-                            if verify_lean {
-                                emit_io_error(&loaded.path, &e, cfg);
-                                return 5;
-                            }
-                            lean_status = "lean_unavailable".to_string();
-                            lean_note = Some(
-                                "Lean 4 (`lake`) not installed on PATH; certificate emitted with BLAKE3 provenance."
-                                    .to_string(),
-                            );
-                        }
                         Err(e) => {
                             emit_io_error(&loaded.path, &e, cfg);
                             return 5;
                         }
                     }
-                } else if verify_lean {
-                    emit_io_error(
-                        "cook",
-                        "could not locate `lean/` directory for --certify --verify",
-                        cfg,
-                    );
-                    return 5;
                 } else {
                     lean_note = Some(
-                        "`lean/` Lake workspace not found; certificate emitted with BLAKE3 provenance."
+                        "Lean 4 was not executed (pass `--verify` to check structural digest cert with live Lean 4; NOT full Rust semantic translation equivalence)."
                             .to_string(),
                     );
                 }
 
+                let scope_note = if lean_verified {
+                    "Structural digest certificate verified (NOT full Rust semantic translation equivalence)"
+                } else {
+                    "Unverified structural digest receipt (Lean 4 did not run; NOT full Rust semantic translation equivalence)"
+                };
+
                 cert_meta = Some(serde_json::json!({
-                    "tier": "tier0_translation_validation",
+                    "tier": "tier0_structural_digest",
+                    "scope": "structural_digest_metadata_only",
+                    "semantic_translation_verified": false,
+                    "scope_note": scope_note,
                     "module_name": mod_name,
                     "cert_path": cert_path_str,
                     "oven_blake3": oven_blake3,
@@ -1512,16 +1640,23 @@ pub fn cmd_cook(
                     for p in &written {
                         sec.push(format!("  → {p}"));
                     }
+                    let tier0_verified = cert_meta
+                        .as_ref()
+                        .and_then(|cm| cm["lean_verified"].as_bool())
+                        .unwrap_or(false);
                     if let Some(ref cm) = cert_meta {
-                        let status = cm["lean_status"].as_str().unwrap_or("emitted");
-                        sec.push(format!(
-                            "Tier 0   Lean 4 translation cert: {} (forbid_unsafe={forbid_unsafe})",
-                            if status == "verified" {
-                                cfg.emerald("VERIFIED")
-                            } else {
-                                cfg.amber(status)
-                            }
-                        ));
+                        let status = cm["lean_status"].as_str().unwrap_or("not_verified");
+                        if tier0_verified {
+                            sec.push(format!(
+                                "Tier 0   {} (forbid_unsafe={forbid_unsafe})",
+                                cfg.amber("Structural digest certificate verified (NOT full Rust semantic translation equivalence)")
+                            ));
+                        } else {
+                            sec.push(format!(
+                                "Tier 0   {} (status={status}, forbid_unsafe={forbid_unsafe})",
+                                cfg.amber("Unverified structural digest receipt — Lean 4 did not run (NOT full Rust semantic translation equivalence)")
+                            ));
+                        }
                     }
                     if aeneas_meta.is_some() {
                         sec.push(format!(
@@ -1529,16 +1664,27 @@ pub fn cmd_cook(
                             cfg.emerald("VERIFIED")
                         ));
                     }
-                    print!(
-                        "{}",
-                        render_card(
-                            "ProofOven Cook (Certified Rust)",
-                            &cfg.emerald("✓ CERTIFIED"),
-                            &[sec],
-                            cfg,
-                            Some((52, 211, 153)),
-                        )
-                    );
+                    let (title, badge, accent) =
+                        if aeneas_meta.is_some() && (!certify || tier0_verified) {
+                            (
+                                "ProofOven Cook (Rust + Aeneas)",
+                                cfg.emerald("✓ AENEAS TRANSLATED"),
+                                Some((52, 211, 153)),
+                            )
+                        } else if tier0_verified {
+                            (
+                                "ProofOven Cook (Rust Structural Digest Cert)",
+                                cfg.amber("◐ STRUCTURAL DIGEST VERIFIED"),
+                                Some((245, 158, 11)),
+                            )
+                        } else {
+                            (
+                                "ProofOven Cook (Rust Provenance Receipt — Unverified)",
+                                cfg.amber("○ UNVERIFIED RECEIPT"),
+                                Some((245, 158, 11)),
+                            )
+                        };
+                    print!("{}", render_card(title, &badge, &[sec], cfg, accent));
                 } else {
                     for p in &written {
                         println!("→ {p}");
@@ -1567,11 +1713,16 @@ pub fn cmd_cook(
             } else {
                 print!("{rust_src}");
                 if let Some(ref cm) = cert_meta {
+                    let scope_msg = if cm["lean_verified"].as_bool() == Some(true) {
+                        "structural_digest_verified (NOT full Rust semantic translation equivalence)"
+                    } else {
+                        "unverified_receipt (Lean 4 did not run; NOT full Rust semantic translation equivalence)"
+                    };
                     eprintln!(
-                        "// [certify] oven_blake3={} rust_blake3={} lean_status={}",
+                        "// [certify] oven_blake3={} rust_blake3={} lean_status={} scope={scope_msg}",
                         short_digest(&oven_blake3),
                         short_digest(&rust_blake3),
-                        cm["lean_status"].as_str().unwrap_or("emitted")
+                        cm["lean_status"].as_str().unwrap_or("not_verified")
                     );
                 }
             }
