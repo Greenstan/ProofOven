@@ -294,6 +294,17 @@ fn instantiate_guarded_rule_pair(rule: &proofoven_certcheck::RewriteRule) -> (Cr
             subst.insert("kv".to_string(), CryptoExpr::Const(CryptoConst::Sym("kv".into())));
             subst.insert("k".to_string(), CryptoExpr::Const(CryptoConst::Sym("k".into())));
         }
+        "rw_tdp_eval_invert" | "rw_tdp_invert_eval" => {
+            subst.insert("pk".to_string(), CryptoExpr::Var("pk$kp$1".into()));
+            subst.insert("td".to_string(), CryptoExpr::Var("td$kp$1".into()));
+        }
+        "rw_kem_encaps_decaps_roundtrip"
+        | "rw_paillier_rerand_dec"
+        | "rw_elgamal_rerand_dec"
+        | "rw_gm_rerand_dec" => {
+            subst.insert("pk".to_string(), CryptoExpr::Var("pk$kp$1".into()));
+            subst.insert("sk".to_string(), CryptoExpr::Var("sk$kp$1".into()));
+        }
         "rw_frame_fresh_comm" => {
             subst.insert(
                 "s1".to_string(),

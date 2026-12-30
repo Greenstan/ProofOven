@@ -8019,10 +8019,12 @@ fn check_cert_source_binding(
             d.message
         ));
     }
+    let require_l3 =
+        ir.level == Level::L3 || certs.iter().any(|c| c.rigor_level == RigorLevel::L3);
     let prover_report = prove_ir(
         ir,
         &ProverConfig {
-            strict_l3: ir.level == Level::L3,
+            strict_l3: require_l3,
             ..ProverConfig::default()
         },
     );
@@ -8070,11 +8072,17 @@ fn check_cert_source_binding(
             ));
         }
 
-        // 2) Rigor level binding (source L3 must not be downgraded in certificate)
+        // 2) Rigor level binding (exact L3 bidirectionality: source L3 cannot be downgraded
+        //    AND an L3 certificate cannot be bound to a lower-level L0/L1/L2 source, RT3-W1-03).
         if ir.level == Level::L3 && cert.rigor_level != RigorLevel::L3 {
             mismatches.push(format!(
                 "cert[{idx}] (`{}`): rigor_level mismatch (cert={:?}, source=L3)",
                 cert.theorem_name, cert.rigor_level
+            ));
+        } else if cert.rigor_level == RigorLevel::L3 && ir.level != Level::L3 {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): rigor_level mismatch (cert=L3, source={:?}; L3 certificates require a `level L3` source)",
+                cert.theorem_name, ir.level
             ));
         }
 
@@ -8180,10 +8188,12 @@ fn check_cert_v2_source_binding(
             d.message
         ));
     }
+    let require_l3 =
+        ir.level == Level::L3 || certs.iter().any(|c| c.rigor_level == RigorLevel::L3);
     let prover_report = prove_ir(
         ir,
         &ProverConfig {
-            strict_l3: ir.level == Level::L3,
+            strict_l3: require_l3,
             ..ProverConfig::default()
         },
     );
@@ -8231,11 +8241,17 @@ fn check_cert_v2_source_binding(
             ));
         }
 
-        // 2) Rigor level binding (source L3 must not be downgraded in certificate)
+        // 2) Rigor level binding (exact L3 bidirectionality: source L3 cannot be downgraded
+        //    AND an L3 certificate cannot be bound to a lower-level L0/L1/L2 source, RT3-W1-03).
         if ir.level == Level::L3 && cert.rigor_level != RigorLevel::L3 {
             mismatches.push(format!(
                 "cert[{idx}] (`{}`): rigor_level mismatch (cert={:?}, source=L3)",
                 cert.theorem_name, cert.rigor_level
+            ));
+        } else if cert.rigor_level == RigorLevel::L3 && ir.level != Level::L3 {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): rigor_level mismatch (cert=L3, source={:?}; L3 certificates require a `level L3` source)",
+                cert.theorem_name, ir.level
             ));
         }
 
@@ -9697,6 +9713,29 @@ pub fn cmd_verify_cert(
     cfg: &RenderConfig,
 ) -> i32 {
     let as_json = cfg.is_json();
+    // RT4-W1-05: Enforce `MAX_JSON_BYTES` (16 MiB) BEFORE reading/parsing any V1/V2/V3/V3Correct
+    // single or array certificate payload, preventing oversized-payload pre-scan bypass.
+    if let Ok(meta) = fs::metadata(cert_path) {
+        if meta.len() as usize > proofoven_certcheck::MAX_JSON_BYTES {
+            let msg = format!(
+                "JSON payload size {} bytes exceeds maximum allowed limit {} bytes",
+                meta.len(),
+                proofoven_certcheck::MAX_JSON_BYTES
+            );
+            if as_json {
+                let payload = serde_json::json!({
+                    "ok": false,
+                    "accepted": false,
+                    "diagnostic_code": "E_CERT_MALFORMED_JSON",
+                    "reject_reason": msg,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+            } else {
+                eprintln!("[E_CERT_MALFORMED_JSON] {msg}");
+            }
+            return 1;
+        }
+    }
     let raw = match fs::read_to_string(cert_path) {
         Ok(s) => s,
         Err(e) => {

@@ -570,6 +570,9 @@ mutual
           | .sample v _           => v == x
           | .oracleCall dst _ _   => dst == x
           | .advCall dst _ _ _ ws => dst == x || ws.contains x
+          | .setFlag f            => f == x
+          | .ite _ t f            => (stmtsWrites t).contains x || (stmtsWrites f).contains x
+          | .loop _ _ iv b        => iv == x || (stmtsWrites b).contains x
           | _                     => false
         if shadowed then s' :: ss
         else s' :: substVarInStmts x rep ss
@@ -636,45 +639,86 @@ def inlineOracleAt (stmts : List GameStmt) (idx : Nat) (callee : GameIr)
       else none
   | _ => none
 
--- Recursively inline all `.oracleCall _ oracleName _` sites inside a statement list
--- (including inside `ite` and `loop`), returning `(newStmts, replacedAny)`.
+/-- Check that sequential parameter assignments `p_i := a_i` do not clobber any parameter
+    referenced by a later argument `a_j` (`j > i`), matching Rust `splice_callee_call` (`R4-PRV-01`). -/
+def paramsClobberLaterArgsAux : List String → List CryptoExpr → Bool
+  | [], _ => false
+  | _, [] => false
+  | p :: ps, _ :: restArgs =>
+      restArgs.any (fun a => (exprFreeVars a).contains p) ||
+      paramsClobberLaterArgsAux ps restArgs
+
+/-- Build the spliced statement sequence for calling `callee` with `args`, storing
+    its return expression into `dst`, enforcing distinct params, no sequential arg clobbering,
+    and no clobbering of `callerLiveAfter` (`R4-PRV-01`, `RT3-W1-06`). -/
+def spliceCalleeCallChecked (dst : String) (args : List CryptoExpr) (callee : GameIr)
+    (callerLiveAfter : List String) : Option (List GameStmt) :=
+  if args.length == callee.params.length && noDupStr callee.params &&
+     !paramsClobberLaterArgsAux callee.params args then
+    match splitCalleeBody callee.stmts with
+    | some (calleePrefix, retExpr) =>
+        let calleeWrites := callee.params ++ stmtsWrites calleePrefix
+        let clobbersLive := calleeWrites.any (fun w => w != dst && callerLiveAfter.contains w)
+        if clobbersLive then none
+        else
+          let paramAssigns := (callee.params.zip args).map (fun p => GameStmt.assign p.1 p.2)
+          some (paramAssigns ++ calleePrefix ++ [.assign dst retExpr])
+    | none => none
+  else none
+
+-- Recursively inline `.oracleCall _ oracleName _` sites inside a statement list,
+-- forbidding oracle calls inside `.loop` and forbidding `count > 1` uncharged multi-call
+-- amplification (`R4-PRV-02`, `RT3-W1-06`), returning `(newStmts, replacedCount)`.
 mutual
-  def inlineCallsInStmt (oracleName : String) (callee : GameIr) :
-      GameStmt → Option (List GameStmt × Bool)
+  def inlineCallsInStmt (oracleName : String) (callee : GameIr)
+      (liveAfter : List String) (inLoop : Bool) :
+      GameStmt → Option (List GameStmt × Nat)
     | .oracleCall dst oName args =>
         if oName == oracleName then
-          match spliceCalleeCall dst args callee with
-          | some spliced => some (spliced, true)
-          | none         => none
+          if inLoop then none
+          else
+            match spliceCalleeCallChecked dst args callee liveAfter with
+            | some spliced => some (spliced, 1)
+            | none         => none
         else
-          some ([.oracleCall dst oName args], false)
+          some ([.oracleCall dst oName args], 0)
     | .ite c t f =>
-        match inlineCallsInStmts oracleName callee t, inlineCallsInStmts oracleName callee f with
-        | some (t', bt), some (f', bf) => some ([.ite c t' f'], bt || bf)
-        | _, _                         => none
+        match inlineCallsInStmts oracleName callee liveAfter inLoop t,
+              inlineCallsInStmts oracleName callee liveAfter inLoop f with
+        | some (t', ct), some (f', cf) =>
+            let tot := ct + cf
+            if tot > 1 then none else some ([.ite c t' f'], tot)
+        | _, _ => none
     | .loop be bv iv b =>
-        match inlineCallsInStmts oracleName callee b with
-        | some (b', bb) => some ([.loop be bv iv b'], bb)
-        | none          => none
-    | s => some ([s], false)
+        match inlineCallsInStmts oracleName callee (liveAfter ++ stmtsReads b) true b with
+        | some (b', cb) =>
+            if cb > 0 then none else some ([.loop be bv iv b'], 0)
+        | none => none
+    | s => some ([s], 0)
 
-  def inlineCallsInStmts (oracleName : String) (callee : GameIr) :
-      List GameStmt → Option (List GameStmt × Bool)
-    | [] => some ([], false)
+  def inlineCallsInStmts (oracleName : String) (callee : GameIr)
+      (outerLive : List String) (inLoop : Bool) :
+      List GameStmt → Option (List GameStmt × Nat)
+    | [] => some ([], 0)
     | s :: ss =>
-        match inlineCallsInStmt oracleName callee s, inlineCallsInStmts oracleName callee ss with
-        | some (s', b1), some (ss', b2) => some (s' ++ ss', b1 || b2)
-        | _, _                          => none
+        let liveAfter := outerLive ++ stmtsReads ss
+        match inlineCallsInStmt oracleName callee liveAfter inLoop s,
+              inlineCallsInStmts oracleName callee outerLive inLoop ss with
+        | some (s', c1), some (ss', c2) =>
+            let tot := c1 + c2
+            if tot > 1 then none else some (s' ++ ss', tot)
+        | _, _ => none
 end
 
-/-- Inline ALL calls to `oracleName` in reduction context `ctx` with `callee`,
-    enforcing strict private-state isolation (`callee.privateState ∩ gameAllVars ctx = ∅`)
-    and requiring at least one matching oracle call site. -/
+/-- Inline the unique call to `oracleName` in reduction context `ctx` with `callee`,
+    enforcing strict private-state isolation (`callee.privateState ∩ gameAllVars ctx = ∅`),
+    prohibiting loop/multi-call amplification (`count == 1`, `!inLoop`), and prohibiting
+    caller-variable clobbering (`R4-PRV-01/02`, `RT3-W1-06`). -/
 def inlineAllOracleCalls (ctx : GameIr) (oracleName : String) (callee : GameIr) :
     Option GameIr :=
   if listsDisjoint callee.privateState (gameAllVars ctx) then
-    match inlineCallsInStmts oracleName callee ctx.stmts with
-    | some (newStmts, true) =>
+    match inlineCallsInStmts oracleName callee (ctx.params ++ ctx.privateState) false ctx.stmts with
+    | some (newStmts, 1) =>
         some { ctx with
           privateState := ctx.privateState ++ callee.privateState
           stmts        := newStmts }
@@ -692,16 +736,19 @@ theorem inlineAllOracleCalls_isolated (ctx callee gOut : GameIr) (oracleName : S
   | false => simp [hd] at h
   | true =>
       simp only [hd, ↓reduceIte] at h
-      cases hi : inlineCallsInStmts oracleName callee ctx.stmts with
+      cases hi : inlineCallsInStmts oracleName callee (ctx.params ++ ctx.privateState) false ctx.stmts with
       | none => rw [hi] at h; cases h
       | some res =>
-          rcases res with ⟨newStmts, replaced⟩
+          rcases res with ⟨newStmts, cnt⟩
           rw [hi] at h
-          cases replaced with
-          | false => cases h
-          | true =>
-              cases h
-              exact ⟨rfl, rfl⟩
+          cases cnt with
+          | zero => cases h
+          | succ k =>
+              cases k with
+              | zero =>
+                  cases h
+                  exact ⟨rfl, rfl⟩
+              | succ _ => cases h
 
 /-!
 ## 4. Verified pRHL Transformation Steps (`PrhlStep`, `applyPrhlStep`, `replayPrhlSteps`)
@@ -741,13 +788,59 @@ mutual
     | s :: ss => stmtHasOracleCall s || stmtsHasOracleCall ss
 end
 
-/-- Check that `v` is locally bound (assigned or sampled) before any read in `stmts` (`R4-PRV-03`). -/
-def isLocallyBoundInStmts (v : String) : List GameStmt → Bool
-  | [] => false
-  | s :: ss =>
-      if (stmtReads s).contains v then false
-      else if (stmtWrites s).contains v then true
-      else isLocallyBoundInStmts v ss
+-- Exact 1-to-1 mirror of Rust `is_locally_bound_in_stmts` (`R4-PRV-03`, `RT3-W1-06`):
+-- verifies `v` is bound on EVERY path before any read (an `.ite` binds `v` after the branch
+-- ONLY when BOTH `t` and `f` bind `v`; `.loop` never unconditionally binds `v` outside).
+mutual
+  def checkLocallyBoundStmt (v : String) (bound : Bool) : GameStmt → Bool × Bool
+    | .assign w e =>
+        if !bound && (exprFreeVars e).contains v then (false, bound)
+        else (true, bound || (w == v))
+    | .sample w _ =>
+        (true, bound || (w == v))
+    | .ite c t f =>
+        if !bound && (exprFreeVars c).contains v then (false, bound)
+        else
+          let (okT, boundT) := checkLocallyBoundStmts v bound t
+          let (okF, boundF) := checkLocallyBoundStmts v bound f
+          if !okT || !okF then (false, bound)
+          else (true, bound || (boundT && boundF))
+    | .loop _ _ iv b =>
+        if iv == v then (true, bound)
+        else
+          let (okB, _) := checkLocallyBoundStmts v bound b
+          (okB, bound)
+    | .oracleCall dst _ args =>
+        if !bound && args.any (fun a => (exprFreeVars a).contains v) then (false, bound)
+        else (true, bound || (dst == v))
+    | .advCall dst _ args rs ws =>
+        if !bound && (args.any (fun a => (exprFreeVars a).contains v) || rs.contains v) then
+          (false, bound)
+        else (true, bound || (dst == v) || ws.contains v)
+    | .setFlag f =>
+        (true, bound || (f == v))
+    | .ret e =>
+        if !bound && (exprFreeVars e).contains v then (false, bound)
+        else (true, bound)
+
+  def checkLocallyBoundStmts (v : String) (bound : Bool) : List GameStmt → Bool × Bool
+    | [] => (true, bound)
+    | s :: ss =>
+        match s with
+        | .ret e =>
+            if !bound && (exprFreeVars e).contains v then (false, bound)
+            else (true, bound)
+        | _ =>
+            let (ok1, bound1) := checkLocallyBoundStmt v bound s
+            if !ok1 then (false, bound1)
+            else checkLocallyBoundStmts v bound1 ss
+end
+
+/-- Check that `v` is locally bound (assigned or sampled) before any read on every path
+    in `stmts`, matching Rust `is_locally_bound_in_stmts` 1-to-1 (`R4-PRV-03`, `RT3-W1-06`). -/
+def isLocallyBoundInStmts (v : String) (stmts : List GameStmt) : Bool :=
+  if !(stmtsWrites stmts).contains v then false
+  else (checkLocallyBoundStmts v false stmts).1
 
 /-- Find the domain of a previously sampled variable in a prefix of statements. -/
 def lookupSampleDomain (v : String) : List GameStmt → Option Domain
@@ -799,7 +892,9 @@ def exprPreservesDomain (prefixStmts : List GameStmt) (dom : Domain)
         match otherOpt with
         | some (.const .zero) => true
         | some (.const .one) => decide (n ≥ 1)
-        | some (.const (.nat c)) => decide (c < dom.sampleSize)
+        | some (.const (.nat c)) =>
+            -- RT3-W1-06: Match Rust `game_ir.rs:1096-1102` 1-to-1 (`2 ^ n`, not capped `sampleSize = 16`).
+            if n ≥ 64 then true else decide (c < 2 ^ n)
         | some (.var u) =>
             match inferVarBitsRev u prefixStmts.reverse with
             | some n' => decide (n' ≤ n)

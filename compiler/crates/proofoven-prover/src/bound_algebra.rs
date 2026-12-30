@@ -2210,13 +2210,39 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
             {
                 return BoundExpr::constant_exact(lv.mul(&rv));
             }
-            let lb = parse_bound_ast_polarity(&lhs.node, upper);
-            let rb = parse_bound_ast_polarity(&rhs.node, upper);
+            // RT3-W1-01 + RT4-W1-04: Sound polarity-aware multiplication by a symbolic coefficient.
+            // Split mixed-sign coefficients `c = c_pos + c_neg` so positive terms keep `upper`
+            // polarity while negative terms flip to `!upper` (prevents `(q - 1) * max(A, B)` from
+            // inflating `max(A, B)` to `A + B` on RHS, while preserving negative terms for `W1-P2-19`).
+            let mul_with_sym_polarity = |c: &SymCoeff, other: &Expr| -> BoundExpr {
+                if !c.has_negative_term() {
+                    return parse_bound_ast_polarity(other, upper).mul_by_coeff(c);
+                }
+                let all_neg = !c.exact_terms.is_empty()
+                    && c.exact_terms.values().all(ExactRat::is_neg);
+                if all_neg {
+                    return parse_bound_ast_polarity(other, !upper).mul_by_coeff(c);
+                }
+                let mut c_pos = SymCoeff::default();
+                let mut c_neg = SymCoeff::default();
+                for (mono, val) in &c.exact_terms {
+                    if val.is_neg() {
+                        c_neg.exact_terms.insert(mono.clone(), val.clone());
+                    } else if !val.is_zero() {
+                        c_pos.exact_terms.insert(mono.clone(), val.clone());
+                    }
+                }
+                c_pos.sync_f64_cache();
+                c_neg.sync_f64_cache();
+                let pos_part = parse_bound_ast_polarity(other, upper).mul_by_coeff(&c_pos);
+                let neg_part = parse_bound_ast_polarity(other, !upper).mul_by_coeff(&c_neg);
+                pos_part.add(&neg_part)
+            };
             if let Some(c) = expr_as_sym_coeff(&lhs.node) {
-                return rb.mul_by_coeff(&c);
+                return mul_with_sym_polarity(&c, &rhs.node);
             }
             if let Some(c) = expr_as_sym_coeff(&rhs.node) {
-                return lb.mul_by_coeff(&c);
+                return mul_with_sym_polarity(&c, &lhs.node);
             }
             let raw = format!(
                 "({}) * ({})",

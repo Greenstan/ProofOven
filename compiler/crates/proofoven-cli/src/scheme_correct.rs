@@ -585,11 +585,20 @@ fn verify_correct_source_binding(
             d.message
         ));
     }
-    // W1-P2-29: Reject if `--source` has prover errors or open `admit`s in any theorem.
+    // RT4-W1-05: Tier D correctness certificates are L3 certificates; reject L0/L1/L2 sources.
+    if ir.level != Level::L3 {
+        mismatches.push(format!(
+            "source `{}` has rigor level {:?}, but ProofCertificateV3Correct requires `level L3`",
+            src_path.display(),
+            ir.level
+        ));
+    }
+    // W1-P2-29 + RT3-W1-03: Enforce strict L3 prover checks on `--source` for Tier D L3
+    // correctness certificates so non-terminating / L3-forbidden code cannot slip past.
     let prover_report = prove_ir(
         ir,
         &ProverConfig {
-            strict_l3: ir.level == Level::L3,
+            strict_l3: true,
             ..ProverConfig::default()
         },
     );

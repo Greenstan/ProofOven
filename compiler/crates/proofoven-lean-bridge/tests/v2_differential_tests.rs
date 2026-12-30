@@ -210,7 +210,7 @@ fn cert_01_program_equiv() -> ProofCertificateV2 {
         PrhlStep::LoopUnroll { stmt_idx: 3 },
         PrhlStep::InlineCall {
             stmt_idx: 5,
-            callee,
+            callee: callee.clone(),
         },
         PrhlStep::AlphaRename {
             old_var: "u".to_string(),
@@ -250,7 +250,7 @@ fn cert_01_program_equiv() -> ProofCertificateV2 {
         loss: RatBound::zero(),
         evidence: HopEvidenceV2::ProgramEquiv { steps },
     };
-    build_v2_cert("01_prhl", vec![g0, g1], vec![], vec![hop], RatBound::zero())
+    build_v2_cert("01_prhl", vec![g0, callee, g1], vec![], vec![hop], RatBound::zero())
 }
 
 fn cert_02_bad_event() -> ProofCertificateV2 {

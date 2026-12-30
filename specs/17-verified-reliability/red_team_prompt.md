@@ -175,6 +175,49 @@ can tell blind discoveries from implementation-guided ones.
   - equivalence properties with the `diff` sides swapped;
   - properties about events that never occur;
   - engines that aren't installed.
+- **Historical verifier, proof-assistant, and solver bug classes.** Test
+  ProofOven's kernel, certificate checkers, audit tools, and solver/backend
+  bridges against well-known soundness failure modes from real-world tools:
+  - *Proof-assistant & kernel bypasses (Lean 4 / Coq / Isabelle):*
+    `native_decide` / `Lean.ofReduceBool` / `Lean.trustCompiler`,
+    `@[implemented_by]`, `@[extern]`, `@[csimp]`, `partial def` /
+    non-termination, `unsafe`, macro/syntax hijacking of `#eval` or
+    `#print axioms`, guillemet/comment/char-literal lexer blinding,
+    unimported files in the kernel tree, vacuous `false = true -> ...`
+    soundness theorems, universe/inductive positivity or empty-domain
+    vacuity, and Rust↔Lean semantic drift (shift widths, division by zero,
+    resource-cap errors observable via `== Err`).
+  - *Game-hopping & probabilistic-Hoare verifier bugs (EasyCrypt /
+    CryptoVerif / CertiCrypt):* variable capture or aliasing across
+    `BijectiveSample` / `AlphaRename`, dropping or mutating `private_state`
+    shared with oracles, inlining untrusted/attacker-supplied oracle
+    bodies, non-linear rewrite rules duplicating probabilistic subterms,
+    missing key-pair provenance on `enc`/`dec` or `encaps`/`decaps`
+    round-trips, fractional reduction losses (`< 1 * Adv`), polarity flips
+    in bound algebra (upper-bounding the RHS of `summed <= claimed` via
+    `sqrt`/`max`), silent integer width truncation, and early-return vs
+    fall-through branch collapse.
+  - *SAT / SMT / LRAT / ZK solver bugs (CaDiCaL / Z3 / cvc5 / Circom):*
+    unlinked or tautological LRAT UNSAT proofs (`[[1], [-1]]` not bound to
+    the circuit/cipher CNF), missing empty clause or forged RUP hint IDs,
+    bitvector/finite-field overflow or wraparound, composite-modulus
+    panics or modular-inverse failures, under-constrained witness gadgets
+    masked by fixed public-input probes, and `sat`/`unknown`/`timeout`
+    mismapped to `unsat`/`verified`.
+  - *Symbolic protocol verifier bugs (Tamarin / ProVerif / Maude):*
+    non-termination or bounded-depth truncation reported as verified,
+    vacuous lemmas whose trigger events are unreachable, equational-theory
+    mismatches (e.g., DH with small-subgroup / neutral-element / zero-key
+    edge cases, bilinear pairings, XOR cancellation), channel/session
+    aliasing, private-table/phase-ordering translation errors, and
+    `cannot be proved` / `attack not found` presented as `proved`.
+  - *Concrete estimator & serialization bugs (lattice-estimator / JSON
+    verifiers):* integer wraparound on large moduli (`q >= 2^32`),
+    clamping tiny noise (`eta`, `sigma`) upward, ignoring missing/unknown
+    parameters or defaulting to strong curves/dimensions, union-bound vs
+    `min` mistakes, duplicate JSON keys, trailing garbage, UTF-8 BOM,
+    nested-depth/size DoS bombs, and partial multi-theorem `--source`
+    omissions or hidden `admit`s.
 
 ## Output
 

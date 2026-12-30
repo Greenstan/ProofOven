@@ -65,20 +65,12 @@ pub fn strip_comments_and_strings(src: &str) -> String {
         }
 
         if bytes[i] == b'"' {
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    if bytes[i] == b'\n' {
-                        out.push('\n');
-                    }
-                    i += 1;
-                }
-            }
+            // RT4-W1-01: Detect Lean 4 interpolated strings (`s!"..."`, `m!"..."`, etc.):
+            // inside `!"..."`, `{ ... }` switches back to Lean code (which may contain char
+            // literals like `'"'`, nested strings, comments, or nested `{ ... }`), so a raw
+            // quote scanner must NEVER terminate the string early at `'"'`.
+            let is_interp = i > 0 && bytes[i - 1] == b'!';
+            i = skip_lean_string_literal(src, i, is_interp, &mut out);
             out.push(' ');
             continue;
         }
@@ -105,6 +97,92 @@ pub fn strip_comments_and_strings(src: &str) -> String {
     }
 
     out
+}
+
+/// Skip a Lean 4 string literal starting at `start` (pointing at `"`).
+/// When `is_interp` is true (`s!"..."`, `m!"..."`), balanced `{ ... }` interpolations are
+/// parsed as Lean code (respecting char literals `'"'`, nested strings, guillemets, and
+/// comments) so `s!"{'"'}"` can NEVER blind the lexer (`RT4-W1-01`).
+fn skip_lean_string_literal(src: &str, start: usize, is_interp: bool, out: &mut String) -> usize {
+    let bytes = src.as_bytes();
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'\n' {
+                out.push('\n');
+            }
+            i += 2;
+        } else if bytes[i] == b'"' {
+            return i + 1;
+        } else if is_interp && bytes[i] == b'{' {
+            // Skip balanced `{ ... }` Lean interpolation block
+            i += 1;
+            let mut brace_depth = 1usize;
+            while i < bytes.len() && brace_depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+                    let mut bd = 1usize;
+                    i += 2;
+                    while i < bytes.len() && bd > 0 {
+                        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+                            bd += 1;
+                            i += 2;
+                        } else if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'/' {
+                            bd -= 1;
+                            i += 2;
+                        } else {
+                            if bytes[i] == b'\n' {
+                                out.push('\n');
+                            }
+                            i += 1;
+                        }
+                    }
+                } else if bytes[i] == b'"' {
+                    let nested_interp = i > 0 && bytes[i - 1] == b'!';
+                    i = skip_lean_string_literal(src, i, nested_interp, out);
+                } else if bytes[i] == b'\'' {
+                    if let Some(after) = skip_lean_char_literal(src, i) {
+                        i = after;
+                    } else {
+                        i += 1;
+                    }
+                } else if src[i..].starts_with('\u{00ab}') {
+                    i += '\u{00ab}'.len_utf8();
+                    while i < bytes.len() {
+                        if src[i..].starts_with('\u{00bb}') {
+                            i += '\u{00bb}'.len_utf8();
+                            break;
+                        }
+                        let ch = src[i..].chars().next().unwrap();
+                        if ch == '\n' {
+                            out.push('\n');
+                        }
+                        i += ch.len_utf8();
+                    }
+                } else if bytes[i] == b'{' {
+                    brace_depth += 1;
+                    i += 1;
+                } else if bytes[i] == b'}' {
+                    brace_depth -= 1;
+                    i += 1;
+                } else {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+            }
+        } else {
+            if bytes[i] == b'\n' {
+                out.push('\n');
+            }
+            i += 1;
+        }
+    }
+    i
 }
 
 /// If `src[start..]` starts a Lean 4 character literal (`'c'`, `'\\n'`, `'\\''`, `'\\xHH'`, `'\\uHHHH'`),
@@ -452,6 +530,59 @@ pub fn extract_declared_axioms(lean_source: &str) -> Vec<String> {
     axioms
 }
 
+fn collect_all_workspace_lean_files(lean_root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if name == ".lake" || name == "Tests" {
+                continue;
+            }
+            collect_all_workspace_lean_files(lean_root, &path, out);
+        } else if path.extension().is_some_and(|ext| ext == "lean") {
+            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if dir == lean_root && fname == "lakefile.lean" {
+                continue;
+            }
+            out.push(path);
+        }
+    }
+}
+
+/// RT3-W1-02: Scan comment/string/guillemet-stripped Lean 4 source for forbidden trust-base
+/// escape-hatch keywords (`unsafe`, `partial`, `implemented_by`, `extern`, `csimp`, `native_decide`).
+fn extract_forbidden_source_keywords(lean_source: &str) -> Vec<String> {
+    let cleaned = strip_comments_and_strings(lean_source);
+    let mut hits = BTreeSet::new();
+    let mut tok = String::new();
+    let check_tok = |t: &str, hits: &mut BTreeSet<String>| {
+        match t {
+            "unsafe" | "partial" | "implemented_by" | "extern" | "csimp" | "native_decide" => {
+                hits.insert(format!("forbidden_kw:{t}"));
+            }
+            _ => {}
+        }
+    };
+    for ch in cleaned.chars() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
+            tok.push(ch);
+        } else {
+            if !tok.is_empty() {
+                check_tok(&tok, &mut hits);
+                tok.clear();
+            }
+        }
+    }
+    if !tok.is_empty() {
+        check_tok(&tok, &mut hits);
+    }
+    hits.into_iter().collect()
+}
+
 fn collect_lean_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -582,6 +713,27 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
     // Ensure Lake build artifacts are up to date before loading compiled `.olean`s.
     run_lake_build(lean_root)?;
 
+    // RT3-W1-02: Also scan EVERY `.lean` file in `lean_root` (excluding `.lake/` and `Tests/`)
+    // for forbidden escape hatches (`sorry`, `admit`, `axiom`, `unsafe`, `partial`,
+    // `implemented_by`, `extern`, `csimp`, `native_decide`) so non-`ProofOven.*` local libraries,
+    // user-written `unsafe def <safeParent>._closed_*`, and macro-generated `partial def repr*`
+    // can NEVER bypass `oven audit-axioms`.
+    let mut all_workspace_files = Vec::new();
+    collect_all_workspace_lean_files(lean_root, lean_root, &mut all_workspace_files);
+    for file in &all_workspace_files {
+        let src = fs::read_to_string(file)
+            .map_err(|e| format!("failed reading {}: {e}", file.display()))?;
+        if contains_sorry_token(&src) {
+            forbidden_axioms.insert("sorryAx".to_string());
+        }
+        for ax in extract_declared_axioms(&src) {
+            forbidden_axioms.insert(ax);
+        }
+        for kw in extract_forbidden_source_keywords(&src) {
+            forbidden_axioms.insert(kw);
+        }
+    }
+
     // W1-P2-16: Discover EVERY `.lean` file under `lean/ProofOven/**` (zero unimported loophole)
     // and convert EVERY discovered file into its Lean module name.
     let mut theorem_files = Vec::new();
@@ -593,12 +745,16 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         ));
     }
 
-    let mut module_parts_list: Vec<(String, Vec<String>)> = Vec::with_capacity(theorem_files.len());
+    // W1-P2-16 + RT4-W1-01: Require EVERY `.lean` file in `lean_root` (excluding `.lake/` and
+    // `Tests/`, so stray local libraries like `Evil.lean` cannot evade Environment auditing) to
+    // have a compiled `.olean` and be loaded into `Lean.importModules`.
+    let mut module_parts_list: Vec<(String, Vec<String>)> =
+        Vec::with_capacity(all_workspace_files.len());
     let mut unbuilt_modules: Vec<String> = Vec::new();
     let mut checked_theorems = Vec::new();
     let mut seen_theorems = BTreeSet::new();
 
-    for file in &theorem_files {
+    for file in &all_workspace_files {
         let parts = lean_file_to_module_parts(lean_root, file)?;
         let mod_name = parts.join(".");
         if !olean_exists_for_module(lean_root, &parts) {
@@ -608,14 +764,6 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
 
         let src = fs::read_to_string(file)
             .map_err(|e| format!("failed reading {}: {e}", file.display()))?;
-        if contains_sorry_token(&src) {
-            forbidden_axioms.insert("sorryAx".to_string());
-        }
-        for ax in extract_declared_axioms(&src) {
-            // Declared custom axioms are forbidden regardless of whether any theorem
-            // currently references them; report them by qualified name.
-            forbidden_axioms.insert(ax);
-        }
         for thm in extract_qualified_theorems(&src) {
             if seen_theorems.insert(thm.clone()) {
                 checked_theorems.push(thm);
@@ -623,11 +771,11 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         }
     }
 
-    // W1-P2-16: Fail closed if ANY `.lean` file under `lean/ProofOven/**` was not compiled into
-    // an `.olean` by `lake build` (e.g., an unimported file outside lakefile globs).
+    // W1-P2-16 + RT4-W1-01: Fail closed if ANY workspace `.lean` file (outside `.lake/` and
+    // `Tests/`) was not compiled into an `.olean` by `lake build`.
     if !unbuilt_modules.is_empty() {
         return Err(format!(
-            "E_LEAN_AXIOM_AUDIT_FAIL: UnbuiltOrUnimportedModule: discovered `.lean` file(s) under `lean/ProofOven/` have no compiled `.olean` after `lake build`: {}",
+            "E_LEAN_AXIOM_AUDIT_FAIL: UnbuiltOrUnimportedModule: discovered `.lean` file(s) in lean workspace have no compiled `.olean` after `lake build`: {}",
             unbuilt_modules.join(", ")
         ));
     }
@@ -669,9 +817,13 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
         snippet.push_str(
             r#"  let mods : Array Import := requestedMods.map (fun m => { module := m })
   let env ← importModules mods {}
-  let isProofOvenMod (modName : Name) : Bool :=
+  let isStdOrCoreMod (modName : Name) : Bool :=
     let ms := modName.toString
-    ms == "ProofOven" || ms.startsWith "ProofOven."
+    ms == "Init" || ms.startsWith "Init." ||
+    ms == "Std" || ms.startsWith "Std." ||
+    ms == "Lean" || ms.startsWith "Lean." ||
+    ms == "Lake" || ms.startsWith "Lake."
+  let isProjectMod (modName : Name) : Bool := !isStdOrCoreMod modName
   let allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
   let isLcnfAuxSuffix (s : String) : Bool :=
     s == "_cstage1" || s == "_cstage2" || s == "_rarg" || s == "_boxed" ||
@@ -730,18 +882,21 @@ pub fn audit_axioms_and_bijection(lean_root: &Path) -> Result<AxiomAuditReport, 
   let mut collectState : CollectAxioms.State := {}
   let modData := env.header.moduleData
   let modNames := env.header.moduleNames
+  let csimpMap := (Lean.Compiler.CSimp.ext.getState env).map
   for reqMod in requestedMods do
     if !modNames.contains reqMod then
       forbiddenFound := s!"UnbuiltOrUnimportedModule:{reqMod}" :: forbiddenFound
   for idx in [:modNames.size] do
     let modName := modNames[idx]!
-    if isProofOvenMod modName then
+    if isProjectMod modName then
       for name in modData[idx]!.constNames do
         if let some cinfo := env.find? name then
           if let some impl := Lean.Compiler.getImplementedBy? env name then
             forbiddenFound := s!"implemented_by:{name}->{impl}" :: forbiddenFound
           if Lean.isExtern env name then
             forbiddenFound := s!"extern_decl:{name}" :: forbiddenFound
+          if csimpMap.contains name then
+            forbiddenFound := s!"csimp_decl:{name}" :: forbiddenFound
           if let .str parent "_unsafe_rec" := name then
             let isSafeDef := match env.find? parent with
               | some (.defnInfo v) => v.safety == .safe

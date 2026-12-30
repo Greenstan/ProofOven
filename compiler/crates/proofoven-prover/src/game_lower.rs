@@ -1906,7 +1906,22 @@ fn collect_canon_expr_vars(expr: &CanonExpr, out: &mut BTreeSet<String>) {
             collect_canon_expr_vars(lhs, out);
             collect_canon_expr_vars(rhs, out);
         }
-        CanonExpr::Call { args, .. } | CanonExpr::Tuple(args) => {
+        CanonExpr::Call { callee, args } => {
+            // RT4-W1-02: Track local closure / function-alias callees (and dotted receiver roots)
+            // so `eliminate_dead_assigns` NEVER deletes live local closures like `f = |u| sk`.
+            if !callee.is_empty() && !callee.starts_with("__") {
+                out.insert(callee.clone());
+                if let Some((root, _)) = callee.split_once('.') {
+                    if !root.is_empty() {
+                        out.insert(root.to_string());
+                    }
+                }
+            }
+            for a in args {
+                collect_canon_expr_vars(a, out);
+            }
+        }
+        CanonExpr::Tuple(args) => {
             for a in args {
                 collect_canon_expr_vars(a, out);
             }
@@ -2161,7 +2176,22 @@ fn collect_free_vars_expr(expr: &CanonExpr, bound: &BTreeSet<String>, free: &mut
             collect_free_vars_expr(lhs, bound, free);
             collect_free_vars_expr(rhs, bound, free);
         }
-        CanonExpr::Call { args, .. } | CanonExpr::Tuple(args) => {
+        CanonExpr::Call { callee, args } => {
+            if !callee.is_empty() && !callee.starts_with("__") {
+                if !bound.contains(callee) {
+                    free.insert(callee.clone());
+                }
+                if let Some((root, _)) = callee.split_once('.') {
+                    if !root.is_empty() && !bound.contains(root) {
+                        free.insert(root.to_string());
+                    }
+                }
+            }
+            for a in args {
+                collect_free_vars_expr(a, bound, free);
+            }
+        }
+        CanonExpr::Tuple(args) => {
             for a in args {
                 collect_free_vars_expr(a, bound, free);
             }
@@ -2219,10 +2249,31 @@ fn alpha_rename_expr(
             lhs: Box::new(alpha_rename_expr(lhs, env, st)),
             rhs: Box::new(alpha_rename_expr(rhs, env, st)),
         },
-        CanonExpr::Call { callee, args } => CanonExpr::Call {
-            callee: callee.clone(),
-            args: args.iter().map(|a| alpha_rename_expr(a, env, st)).collect(),
-        },
+        CanonExpr::Call { callee, args } => {
+            let new_callee = if let Some(target_var) = callee.strip_prefix("__arm_assign_") {
+                // RT4-W1-03: Keep `__arm_assign_<var>` synchronized with alpha-renaming so
+                // `stmts_mutates_var` still sees the `match`-arm write to the renamed variable!
+                if let Some(renamed) = env.get(target_var) {
+                    format!("__arm_assign_{renamed}")
+                } else {
+                    callee.clone()
+                }
+            } else if let Some(renamed) = env.get(callee) {
+                renamed.clone()
+            } else if let Some((root, rest)) = callee.split_once('.') {
+                if let Some(renamed_root) = env.get(root) {
+                    format!("{renamed_root}.{rest}")
+                } else {
+                    callee.clone()
+                }
+            } else {
+                callee.clone()
+            };
+            CanonExpr::Call {
+                callee: new_callee,
+                args: args.iter().map(|a| alpha_rename_expr(a, env, st)).collect(),
+            }
+        }
         CanonExpr::Tuple(xs) => {
             CanonExpr::Tuple(xs.iter().map(|x| alpha_rename_expr(x, env, st)).collect())
         }
@@ -2574,7 +2625,21 @@ fn preserve_branch_and_loop_mutations(
                 // NEVER collapses with `if c: dead = 1 else: return 0; return 1`!
                 let has_early_return =
                     branch_may_return(then_branch) || branch_may_return(else_branch);
-                if !rest.is_empty() && (mutates_live || has_early_return) && depth < 12 {
+                if !rest.is_empty() && (mutates_live || has_early_return) {
+                    if depth >= 16 {
+                        // RT3-W1-04: Never silently drop live branch mutations at the nesting
+                        // depth cutoff — emit an opaque un-equatable sentinel preserving all
+                        // sub-expressions from both branches and `rest`.
+                        let mut opaque_args = vec![cond.clone()];
+                        for s in then_branch.iter().chain(else_branch.iter()).chain(rest.iter()) {
+                            opaque_args.push(CanonExpr::Var(format!("{s:?}")));
+                        }
+                        out.push(CanonStmt::Return(Some(CanonExpr::Call {
+                            callee: format!("$branch_depth_cutoff_{depth}$"),
+                            args: opaque_args,
+                        })));
+                        return out;
+                    }
                     let mut tb = then_branch.clone();
                     if !branch_definitely_returns(&tb) {
                         tb.extend_from_slice(rest);
@@ -2766,10 +2831,24 @@ fn lift_impure_calls_in_expr(
                 lifted,
                 counter,
             )),
-            then_expr: then_expr.clone(),
-            else_expr: else_expr.clone(),
+            // RT3-W1-05: Tag every impure call site inside lazy `IfExpr` branches with a unique
+            // call-site identifier so two independent calls (`coin() - coin()`) NEVER collapse
+            // to the same atom and cancel via `rw_mod_sub_self` / `rw_xor_self`.
+            then_expr: Box::new(tag_impure_calls_in_lazy_expr(
+                then_expr,
+                effect_params,
+                counter,
+            )),
+            else_expr: Box::new(tag_impure_calls_in_lazy_expr(
+                else_expr,
+                effect_params,
+                counter,
+            )),
         },
-        CanonExpr::Lambda { .. } => expr.clone(),
+        CanonExpr::Lambda { params, body } => CanonExpr::Lambda {
+            params: params.clone(),
+            body: Box::new(tag_impure_calls_in_lazy_expr(body, effect_params, counter)),
+        },
         CanonExpr::Call { callee, args } => {
             let new_args: Vec<CanonExpr> = args
                 .iter()
@@ -2791,6 +2870,74 @@ fn lift_impure_calls_in_expr(
                 rebuilt
             }
         }
+    }
+}
+
+fn tag_impure_calls_in_lazy_expr(
+    expr: &CanonExpr,
+    effect_params: &BTreeSet<String>,
+    counter: &mut usize,
+) -> CanonExpr {
+    match expr {
+        CanonExpr::Unary { op, expr } => CanonExpr::Unary {
+            op: *op,
+            expr: Box::new(tag_impure_calls_in_lazy_expr(expr, effect_params, counter)),
+        },
+        CanonExpr::Binary { op, lhs, rhs } => CanonExpr::Binary {
+            op: *op,
+            lhs: Box::new(tag_impure_calls_in_lazy_expr(lhs, effect_params, counter)),
+            rhs: Box::new(tag_impure_calls_in_lazy_expr(rhs, effect_params, counter)),
+        },
+        CanonExpr::Tuple(xs) => CanonExpr::Tuple(
+            xs.iter()
+                .map(|x| tag_impure_calls_in_lazy_expr(x, effect_params, counter))
+                .collect(),
+        ),
+        CanonExpr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => CanonExpr::IfExpr {
+            cond: Box::new(tag_impure_calls_in_lazy_expr(cond, effect_params, counter)),
+            then_expr: Box::new(tag_impure_calls_in_lazy_expr(
+                then_expr,
+                effect_params,
+                counter,
+            )),
+            else_expr: Box::new(tag_impure_calls_in_lazy_expr(
+                else_expr,
+                effect_params,
+                counter,
+            )),
+        },
+        CanonExpr::Lambda { params, body } => CanonExpr::Lambda {
+            params: params.clone(),
+            body: Box::new(tag_impure_calls_in_lazy_expr(body, effect_params, counter)),
+        },
+        CanonExpr::Call { callee, args } => {
+            let new_args: Vec<CanonExpr> = args
+                .iter()
+                .map(|a| tag_impure_calls_in_lazy_expr(a, effect_params, counter))
+                .collect();
+            let rebuilt = CanonExpr::Call {
+                callee: callee.clone(),
+                args: new_args,
+            };
+            if !is_pure_expr_with_params(&rebuilt, effect_params) {
+                let id = *counter;
+                *counter += 1;
+                CanonExpr::Call {
+                    callee: format!("{callee}$eff_{id}"),
+                    args: match rebuilt {
+                        CanonExpr::Call { args, .. } => args,
+                        _ => unreachable!(),
+                    },
+                }
+            } else {
+                rebuilt
+            }
+        }
+        _ => expr.clone(),
     }
 }
 
@@ -2896,7 +3043,7 @@ fn lift_impure_calls_in_stmts(
                 expected_iters,
                 body,
             } => CanonStmt::While {
-                cond: cond.clone(),
+                cond: tag_impure_calls_in_lazy_expr(cond, effect_params, counter),
                 expected_iters: expected_iters.clone(),
                 body: lift_impure_calls_in_stmts(body, effect_params, counter),
             },
@@ -2997,19 +3144,24 @@ fn lower_canon_expr_to_crypto_expr_env(
         }
         CanonExpr::Unary { op, expr } => {
             let inner = lower_canon_expr_to_crypto_expr_env(expr, var_types);
-            let cop = match op {
-                CanonUnaryOp::Neg => DeepCryptoUnOp::Neg,
-                CanonUnaryOp::BitNot | CanonUnaryOp::Not => DeepCryptoUnOp::BvNot,
-            };
-            DeepCryptoExpr::UnOp(cop, Box::new(inner))
+            match op {
+                CanonUnaryOp::Neg => DeepCryptoExpr::UnOp(DeepCryptoUnOp::Neg, Box::new(inner)),
+                CanonUnaryOp::BitNot => {
+                    DeepCryptoExpr::UnOp(DeepCryptoUnOp::BvNot, Box::new(inner))
+                }
+                // RT3-W1-07: Never conflate logical boolean `not` with bitwise `~` (`BvNot`).
+                CanonUnaryOp::Not => DeepCryptoExpr::App("bool_not".to_string(), vec![inner]),
+            }
         }
         CanonExpr::Binary { op, lhs, rhs } => {
             let l = lower_canon_expr_to_crypto_expr_env(lhs, var_types);
             let r = lower_canon_expr_to_crypto_expr_env(rhs, var_types);
             let cop = match op {
                 CanonBinOp::Xor => Some(DeepCryptoBinOp::Xor),
-                CanonBinOp::BitAnd | CanonBinOp::And => Some(DeepCryptoBinOp::BvAnd),
-                CanonBinOp::BitOr | CanonBinOp::Or => Some(DeepCryptoBinOp::BvOr),
+                CanonBinOp::BitAnd => Some(DeepCryptoBinOp::BvAnd),
+                CanonBinOp::BitOr => Some(DeepCryptoBinOp::BvOr),
+                // RT3-W1-07: Keep logical boolean `and`/`or` distinct from bitwise `&`/`|`.
+                CanonBinOp::And | CanonBinOp::Or => None,
                 CanonBinOp::Add => Some(DeepCryptoBinOp::ModAdd),
                 CanonBinOp::Sub => Some(DeepCryptoBinOp::ModSub),
                 CanonBinOp::Mul => {
@@ -3184,6 +3336,77 @@ pub fn lower_canon_stmts_to_crypto_expr_with_params(
     lower_canon_stmts_rec(stmts, effect_params, &types)
 }
 
+fn collect_expr_arm_assigns(expr: &CanonExpr, out: &mut BTreeSet<String>) {
+    match expr {
+        CanonExpr::Call { callee, args } => {
+            if let Some(var) = callee.strip_prefix("__arm_assign_") {
+                if !var.is_empty() {
+                    out.insert(var.to_string());
+                }
+            }
+            for a in args {
+                collect_expr_arm_assigns(a, out);
+            }
+        }
+        CanonExpr::Unary { expr, .. } => collect_expr_arm_assigns(expr, out),
+        CanonExpr::Binary { lhs, rhs, .. } => {
+            collect_expr_arm_assigns(lhs, out);
+            collect_expr_arm_assigns(rhs, out);
+        }
+        CanonExpr::Tuple(xs) => {
+            for x in xs {
+                collect_expr_arm_assigns(x, out);
+            }
+        }
+        CanonExpr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_arm_assigns(cond, out);
+            collect_expr_arm_assigns(then_expr, out);
+            collect_expr_arm_assigns(else_expr, out);
+        }
+        CanonExpr::Lambda { body, .. } => collect_expr_arm_assigns(body, out),
+        _ => {}
+    }
+}
+
+fn stmts_mutates_var(stmts: &[CanonStmt], target: &str) -> bool {
+    let mut assigned = BTreeSet::new();
+    collect_stmts_assigned_vars(stmts, &mut assigned);
+    for s in stmts {
+        if let CanonStmt::EffectExpr(e) = s {
+            collect_expr_arm_assigns(e, &mut assigned);
+        }
+    }
+    assigned.contains(target)
+}
+
+fn expr_calls_var(e: &DeepCryptoExpr, var: &str) -> bool {
+    match e {
+        DeepCryptoExpr::Var(_) | DeepCryptoExpr::Const(_) => false,
+        DeepCryptoExpr::UnOp(_, inner) => expr_calls_var(inner, var),
+        DeepCryptoExpr::BinOp(_, l, r) => expr_calls_var(l, var) || expr_calls_var(r, var),
+        DeepCryptoExpr::LetBind(y, r, b) => {
+            expr_calls_var(r, var) || (y != var && expr_calls_var(b, var))
+        }
+        DeepCryptoExpr::Sample(y, _, b) => y != var && expr_calls_var(b, var),
+        DeepCryptoExpr::App(f, args) => {
+            if f == var || f.split_once('.').is_some_and(|(root, _)| root == var) {
+                return true;
+            }
+            if f == "effect_bind" && args.len() == 3 {
+                if let DeepCryptoExpr::Var(y) = &args[0] {
+                    return expr_calls_var(&args[1], var)
+                        || (y != var && expr_calls_var(&args[2], var));
+                }
+            }
+            args.iter().any(|a| expr_calls_var(a, var))
+        }
+    }
+}
+
 fn lower_canon_stmts_rec(
     stmts: &[CanonStmt],
     effect_params: &BTreeSet<String>,
@@ -3203,8 +3426,14 @@ fn lower_canon_stmts_rec(
             let mut rest_env = var_types.clone();
             rest_env.remove(var);
             let b = lower_canon_stmts_rec(rest, effect_params, &rest_env);
-            if !is_pure_expr_with_params(rhs, effect_params) {
-                // Spec 15 F2: Effectful calls MUST NEVER be CSE-inlined, reordered, or dropped!
+            if !is_pure_expr_with_params(rhs, effect_params)
+                || stmts_mutates_var(rest, var)
+                || matches!(rhs, CanonExpr::Lambda { .. })
+                || expr_calls_var(&b, var)
+            {
+                // Spec 15 F2 + RT4-W1-02 + RT4-W1-03: Effectful calls, assignments mutated later
+                // (including inside `match` arms via `__arm_assign_<var>`), and local closures or
+                // callable bindings MUST NEVER be silently dropped/inlined via `subst_var`!
                 return DeepCryptoExpr::App(
                     "effect_bind".to_string(),
                     vec![DeepCryptoExpr::Var(var.clone()), r, b],
