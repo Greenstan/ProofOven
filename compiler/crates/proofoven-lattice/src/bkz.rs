@@ -26,11 +26,16 @@ fn enumerate_block(
         return (None, false);
     }
 
-    // Build local mu and relative squared norms ||b*_{j+t}||^2 / ||b*_j||^2
+    // Build local mu and log2 relative squared norms log2(||b*_{j+t}||^2 / ||b*_j||^2)
+    // so extreme norm ratios never overflow or underflow f64 and abort DFS at the root.
     let mut mu_local = vec![vec![0.0f64; m]; m];
-    let mut rel_norm_sq = vec![0.0f64; m];
+    let mut log2_rel_norm_sq = vec![f64::NEG_INFINITY; m];
+    let log2_base = 2.0 * (gso.norm_mant[j].log2() + (gso.norm_exp[j] as f64));
     for t in 0..m {
-        rel_norm_sq[t] = gso.norm_sq_ratio(j + t, j);
+        if !gso.is_zero[j + t] {
+            let log2_t = 2.0 * (gso.norm_mant[j + t].log2() + (gso.norm_exp[j + t] as f64));
+            log2_rel_norm_sq[t] = log2_t - log2_base;
+        }
         for s in 0..t {
             mu_local[t][s] = gso.mu_f64(j + t, j + s);
         }
@@ -47,7 +52,7 @@ fn enumerate_block(
         level: isize,
         m: usize,
         mu: &[Vec<f64>],
-        rel_norm_sq: &[f64],
+        log2_rel_norm_sq: &[f64],
         partial_norm: f64,
         nonzero_seen: bool,
         coeffs: &mut [i64],
@@ -76,8 +81,25 @@ fn enumerate_block(
         }
 
         let idx = level as usize;
-        let bnorm = rel_norm_sq[idx];
-        if !bnorm.is_finite() || bnorm <= 1e-300 {
+        let log2_bnorm = log2_rel_norm_sq[idx];
+        if !log2_bnorm.is_finite() {
+            // Zero/dependent projected row: try coeff 0 and continue (mark incomplete if > 0 could matter)
+            *budget_hit = true;
+            coeffs[idx] = 0;
+            dfs(
+                level - 1,
+                m,
+                mu,
+                log2_rel_norm_sq,
+                partial_norm,
+                nonzero_seen,
+                coeffs,
+                best_norm,
+                best_coeffs,
+                nodes,
+                max_nodes,
+                budget_hit,
+            );
             return;
         }
 
@@ -87,12 +109,23 @@ fn enumerate_block(
                 center -= (coeffs[t] as f64) * mu[t][idx];
             }
         }
+        if !center.is_finite() {
+            *budget_hit = true;
+            return;
+        }
         let remain = *best_norm - partial_norm;
         if remain <= 0.0 {
             return;
         }
 
-        let radius = (remain / bnorm).sqrt();
+        let log2_radius = 0.5 * (remain.log2() - log2_bnorm);
+        let radius = if log2_radius > 1000.0 {
+            f64::INFINITY
+        } else if log2_radius < -1070.0 {
+            0.0
+        } else {
+            2.0f64.powf(log2_radius)
+        };
         let mut lo_f = (center - radius).ceil();
         let hi_f = (center + radius).floor();
         if !nonzero_seen {
@@ -103,32 +136,44 @@ fn enumerate_block(
             return;
         }
 
+        if !lo_f.is_finite() || !hi_f.is_finite() || lo_f < -1e12 || hi_f > 1e12 {
+            *budget_hit = true;
+        }
         let lo = lo_f.clamp(-1e12, 1e12) as i64;
         let hi = hi_f.clamp(-1e12, 1e12) as i64;
         let c0 = center.round().clamp(lo as f64, hi as f64) as i64;
-        let first_dir: i64 = if center >= (c0 as f64) { 1 } else { -1 };
-        let max_d = (hi - c0).max(c0 - lo);
+        let first_dir: i128 = if center >= (c0 as f64) { 1 } else { -1 };
+        let max_d = ((hi as i128) - (c0 as i128)).max((c0 as i128) - (lo as i128));
 
         for step in 0..=(2 * max_d) {
             if *nodes >= max_nodes {
                 *budget_hit = true;
                 break;
             }
-            let cand = if step == 0 {
-                c0
+            let cand_i128 = if step == 0 {
+                c0 as i128
             } else {
                 let d = (step + 1) / 2;
                 if step % 2 == 1 {
-                    c0 + first_dir * d
+                    (c0 as i128) + first_dir * d
                 } else {
-                    c0 - first_dir * d
+                    (c0 as i128) - first_dir * d
                 }
             };
-            if cand < lo || cand > hi {
+            if cand_i128 < (lo as i128) || cand_i128 > (hi as i128) {
                 continue;
             }
+            let cand = cand_i128 as i64;
             let diff = (cand as f64) - center;
-            let new_norm = partial_norm + diff * diff * bnorm;
+            let new_norm = if diff == 0.0 {
+                partial_norm
+            } else {
+                let log2_contrib = 2.0 * diff.abs().log2() + log2_bnorm;
+                if log2_contrib > 2.0 {
+                    break;
+                }
+                partial_norm + 2.0f64.powf(log2_contrib)
+            };
             if new_norm >= *best_norm {
                 break;
             }
@@ -137,7 +182,7 @@ fn enumerate_block(
                 level - 1,
                 m,
                 mu,
-                rel_norm_sq,
+                log2_rel_norm_sq,
                 new_norm,
                 nonzero_seen || cand != 0,
                 coeffs,
@@ -155,7 +200,7 @@ fn enumerate_block(
         (m as isize) - 1,
         m,
         &mu_local,
-        &rel_norm_sq,
+        &log2_rel_norm_sq,
         0.0,
         false,
         &mut coeffs,
@@ -169,7 +214,8 @@ fn enumerate_block(
     (best_coeffs, budget_hit)
 }
 
-/// Clean-room BKZ-`block_size` lattice reduction (supporting block sizes up to `40`)
+/// Clean-room BKZ-`block_size` lattice reduction (honoring any `block_size >= 2`
+/// and `max_tours` without silent clamping; block sizes `>= n` run full-lattice HKZ blocks)
 /// returning `(B_red, U, budget_hit)` where `U` is an exact `m x m` unimodular matrix
 /// satisfying `U * basis == B_red` and `|det(U)| == 1`.
 ///
@@ -184,12 +230,15 @@ pub fn bkz_reduce_with_transform(
 ) -> (Vec<Vec<BigInt>>, Vec<Vec<BigInt>>, bool) {
     let (mut b, mut u, mut budget_hit) = lll_reduce_with_transform_budget(basis, 0.99, 200_000);
     let n = b.len();
-    let beta = block_size.clamp(2, 40);
+    if block_size < 2 {
+        return (b, u, true);
+    }
+    let beta = block_size.min(n);
     if n <= 2 || beta <= 2 || max_tours == 0 {
         return (b, u, budget_hit);
     }
     let d = b[0].len();
-    let tours = max_tours.min(64);
+    let tours = max_tours;
     let node_cap = max_nodes.max(1);
 
     let mut last_tour_improved = false;
@@ -286,8 +335,8 @@ pub fn bkz_reduce_with_transform(
     (b, u, budget_hit)
 }
 
-/// Clean-room BKZ-`block_size` lattice reduction (supporting block sizes up to `40`)
-/// with bounded enumeration and LLL re-reduction after each insertion.
+/// Clean-room BKZ-`block_size` lattice reduction with bounded enumeration and
+/// LLL re-reduction after each insertion.
 pub fn bkz_reduce(basis: &[Vec<BigInt>], block_size: usize, max_tours: usize) -> Vec<Vec<BigInt>> {
     bkz_reduce_with_transform(basis, block_size, max_tours, DEFAULT_BKZ_MAX_NODES).0
 }

@@ -34,7 +34,10 @@ pub use rsa_audit::{
     squfof_factor, wiener_continued_fraction_check, williams_pp1_factor, RelatedMessageResult,
     RsaFactorsWitness,
 };
-pub use sampling::{sample_discrete_gaussian_lattice, sample_discrete_gaussian_z};
+pub use sampling::{
+    gpv_smoothing_param_z, sample_discrete_gaussian_lattice, sample_discrete_gaussian_z,
+    satisfies_gpv_smoothing,
+};
 pub use structure::{
     contains, covolume, det_bigint, det_sq, dual_scaled, gaussian_heuristic, gram_schmidt, hnf,
     is_full_rank, lattice_rank, lattices_equal, log2_covolume, mat_mul_bigint,

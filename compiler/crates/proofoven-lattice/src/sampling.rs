@@ -1,8 +1,6 @@
-use crate::lll::{
-    round_scaled_f64_to_bigint, scale_f64_pow2, vec_to_scaled_f64, ScaledGso,
-};
+use crate::lll::{dot_bigint_unit_vec, round_scaled_f64_to_bigint, scale_f64_pow2, ScaledGso};
 use num_bigint::BigInt;
-use num_traits::Zero;
+use num_traits::{One, ToPrimitive, Zero};
 
 /// Unbiased uniform integer in `[0, bound)` using rejection sampling.
 fn uniform_u64_below(bound: u64, next_u64: &mut impl FnMut() -> u64) -> u64 {
@@ -18,9 +16,93 @@ fn uniform_u64_below(bound: u64, next_u64: &mut impl FnMut() -> u64) -> u64 {
     }
 }
 
+/// Unbiased uniform `BigInt` in `[0, bound)` using bit-masked rejection sampling
+/// so arbitrarily wide Gaussian tails (e.g. `sigma >= 1e15`) never truncate.
+fn uniform_bigint_below(bound: &BigInt, next_u64: &mut impl FnMut() -> u64) -> BigInt {
+    if bound <= &BigInt::one() {
+        return BigInt::zero();
+    }
+    if let Some(b_u64) = bound.to_u64() {
+        return BigInt::from(uniform_u64_below(b_u64, next_u64));
+    }
+    let bits = bound.bits();
+    let full_words = bits / 64;
+    let rem_bits = bits % 64;
+    loop {
+        let mut r = BigInt::zero();
+        if rem_bits > 0 {
+            let mask = (1u64 << rem_bits) - 1;
+            r = BigInt::from(next_u64() & mask);
+        }
+        for _ in 0..full_words {
+            r = (r << 64) | BigInt::from(next_u64());
+        }
+        if r < *bound {
+            return r;
+        }
+    }
+}
+
 /// Uniform `f64` in `[0.0, 1.0)` with full 53-bit mantissa precision.
 fn uniform_f64(next_u64: &mut impl FnMut() -> u64) -> f64 {
     ((next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+}
+
+/// GPV08 smoothing parameter upper bound for `Z`:
+/// `eta_eps(Z) = sqrt(ln(2 * (1 + 1/eps)) / pi)`.
+pub fn gpv_smoothing_param_z(eps: f64) -> f64 {
+    if !eps.is_finite() || eps <= 0.0 || eps >= 1.0 {
+        return f64::NAN;
+    }
+    ((2.0 * (1.0 + 1.0 / eps)).ln() / std::f64::consts::PI).sqrt()
+}
+
+/// Return `true` iff `sigma` satisfies the GPV08 smoothing-parameter condition
+/// `sigma >= eta_eps(Z) * max_i ||b*_i||` for statistical closeness to `D_{L, sigma, c}`.
+pub fn satisfies_gpv_smoothing(basis: &[Vec<BigInt>], sigma: f64, eps: f64) -> bool {
+    if basis.is_empty() || !sigma.is_finite() || sigma <= 0.0 {
+        return false;
+    }
+    let eta = gpv_smoothing_param_z(eps);
+    if !eta.is_finite() {
+        return false;
+    }
+    let gso = ScaledGso::compute(basis);
+    let mut max_norm = 0.0f64;
+    for i in 0..gso.n {
+        if !gso.is_zero[i] {
+            let bn = scale_f64_pow2(gso.norm_mant[i], gso.norm_exp[i]);
+            if !bn.is_finite() {
+                return false;
+            }
+            max_norm = max_norm.max(bn);
+        }
+    }
+    sigma >= eta * max_norm
+}
+
+/// Compute mode-normalized acceptance probability
+/// `exp(-((diff^2 - min_diff^2) / (2 * sigma^2)))` without underflow at the mode
+/// or `inf - inf` NaN when `|diff| / sigma` is huge.
+#[inline]
+fn normalized_gaussian_accept_prob(abs_diff: f64, abs_min_diff: f64, sigma: f64) -> f64 {
+    if abs_diff <= abs_min_diff {
+        return 1.0;
+    }
+    let d_minus = (abs_diff - abs_min_diff) / sigma;
+    let d_plus = (abs_diff + abs_min_diff) / sigma;
+    if d_minus == 0.0 {
+        return 1.0;
+    }
+    if !d_minus.is_finite() || !d_plus.is_finite() {
+        return 0.0;
+    }
+    let exponent = -0.5 * d_minus * d_plus;
+    if exponent < -745.0 {
+        0.0
+    } else {
+        exponent.exp()
+    }
 }
 
 /// Exact rejection sampler for the 1D discrete Gaussian distribution over `Z`
@@ -28,8 +110,10 @@ fn uniform_f64(next_u64: &mut impl FnMut() -> u64) -> f64 {
 ///
 /// `Pr[X = x] ∝ exp(-(x - center)^2 / (2 * sigma^2))`
 ///
-/// Using the standard Gaussian convention (`2 * sigma^2` in the denominator),
-/// the empirical variance is `≈ sigma^2` and tail mass beyond `±12 * sigma` is `< 2^-100`.
+/// Normalized around the discrete mode (`nearest = round(center)`) so acceptance
+/// probability at the mode is always `1.0` (never hangs even when `sigma << 1` and
+/// `center` is half-integer), with exact dynamic `BigInt` tail window `±14 * sigma`
+/// (tail mass `< 2^-140`, zero `1e12` truncation).
 pub fn sample_discrete_gaussian_z(
     center: f64,
     sigma: f64,
@@ -46,23 +130,45 @@ pub fn sample_discrete_gaussian_z(
     let c_int = round_scaled_f64_to_bigint(c_floor_f, 0);
     let c_frac = center - c_floor_f; // in [0.0, 1.0)
 
-    if sigma < 1e-6 {
-        return c_int + BigInt::from(c_frac.round() as i64);
+    // Mode distance: check both 0 and 1 so exact half-integers preserve full symmetry.
+    let abs_min_diff = c_frac.min(1.0 - c_frac);
+
+    // Dynamic tail ±14 * sigma (tail mass < 2^-140); floor/ceil guarantee both
+    // floor(c_frac) and ceil(c_frac) are always inside [lo_off, hi_off].
+    let tail = 14.0 * sigma;
+    if !tail.is_finite() {
+        return c_int;
+    }
+    let lo_f = (c_frac - tail).floor();
+    let hi_f = (c_frac + tail).ceil();
+    let lo_off = round_scaled_f64_to_bigint(lo_f, 0);
+    let hi_off = round_scaled_f64_to_bigint(hi_f, 0);
+    let width: BigInt = &hi_off - &lo_off + BigInt::one();
+
+    if width <= BigInt::one() {
+        return c_int + lo_off;
     }
 
-    let tail = (12.0 * sigma).min(1e12);
-    let nearest = c_frac.round();
-    let lo_off = (c_frac - tail).ceil().min(nearest) as i64;
-    let hi_off = (c_frac + tail).floor().max(nearest) as i64;
-    let width = (hi_off - lo_off + 1) as u64;
-    let inv_two_sigma_sq = 1.0 / (2.0 * sigma * sigma);
+    // Fast path when width fits in u64 (covers all sigma up to ~6e17 with zero BigInt loop overhead).
+    if let (Some(lo_i64), Some(w_u64)) = (lo_off.to_i64(), width.to_u64()) {
+        loop {
+            let off = lo_i64.wrapping_add(uniform_u64_below(w_u64, next_u64) as i64);
+            let abs_diff = ((off as f64) - c_frac).abs();
+            let prob = normalized_gaussian_accept_prob(abs_diff, abs_min_diff, sigma);
+            if uniform_f64(next_u64) < prob {
+                return c_int + BigInt::from(off);
+            }
+        }
+    }
 
+    // Arbitrary-width BigInt path (sigma > 6e17): zero truncation, constant ~7% acceptance rate.
     loop {
-        let off = lo_off + (uniform_u64_below(width, next_u64) as i64);
-        let diff = (off as f64) - c_frac;
-        let prob = (-diff * diff * inv_two_sigma_sq).exp();
+        let off = &lo_off + uniform_bigint_below(&width, next_u64);
+        let off_f = off.to_f64().unwrap_or(0.0);
+        let abs_diff = (off_f - c_frac).abs();
+        let prob = normalized_gaussian_accept_prob(abs_diff, abs_min_diff, sigma);
         if uniform_f64(next_u64) < prob {
-            return c_int + BigInt::from(off);
+            return c_int + off;
         }
     }
 }
@@ -72,7 +178,8 @@ pub fn sample_discrete_gaussian_z(
 /// with standard deviation parameter `sigma > 0` (`Pr[v] ∝ exp(-||v - center||^2 / (2 * sigma^2))`).
 ///
 /// Deterministic given `next_u64`. Every returned vector is guaranteed to lie strictly
-/// inside the lattice `L(basis)`.
+/// inside the lattice `L(basis)`. Note: for statistical closeness to `D_{L, sigma, center}`
+/// (GPV08 Theorem 4.1), callers can check [`satisfies_gpv_smoothing`].
 pub fn sample_discrete_gaussian_lattice(
     basis: &[Vec<BigInt>],
     center: &[BigInt],
@@ -107,24 +214,32 @@ pub fn sample_discrete_gaussian_lattice(
             return Err("Gram-Schmidt norm out of finite f64 range for sampling".to_string());
         }
         let sigma_i = sigma / b_star_norm;
+        if !sigma_i.is_finite() || sigma_i <= 0.0 {
+            return Err("effective conditional sigma_i out of finite positive range".to_string());
+        }
 
-        // Peel off any large integer offset (> 2^40) before 1D discrete Gaussian sampling
-        // so even huge centers preserve full fractional precision.
-        for _ in 0..8 {
+        // Dynamically peel off integer multiples of b[i] while |d_i| > 2^4 so arbitrarily
+        // huge centers (512..10000+ bits) retain 49+ fractional bits in f64 with zero 8-iter cap.
+        let init_c_bits = c_int.iter().map(|x| x.bits()).max().unwrap_or(0) as i64;
+        let max_peel = ((init_c_bits - gso.norm_exp[i]).max(0) as usize / 32).saturating_add(32);
+        let mut prev_log2_proj = f64::INFINITY;
+        for _ in 0..max_peel {
             if c_int.iter().all(|x| x.is_zero()) {
                 break;
             }
-            let (cf, c_exp) = vec_to_scaled_f64(&c_int);
-            let dot: f64 = cf
-                .iter()
-                .zip(&gso.unit_b_star[i])
-                .map(|(a, b)| a * b)
-                .sum();
-            let diff_exp = c_exp - gso.norm_exp[i];
-            if diff_exp <= 40 {
+            let (dm, de) = dot_bigint_unit_vec(&c_int, &gso.unit_b_star[i]);
+            if dm == 0.0 {
                 break;
             }
-            let q_coarse = round_scaled_f64_to_bigint(dot / gso.norm_mant[i], diff_exp);
+            let diff_exp = de - gso.norm_exp[i];
+            if diff_exp <= 4 {
+                break;
+            }
+            let cur_log2_proj = dm.abs().log2() + (de as f64);
+            if cur_log2_proj >= prev_log2_proj {
+                break;
+            }
+            let q_coarse = round_scaled_f64_to_bigint(dm / gso.norm_mant[i], diff_exp);
             if q_coarse.is_zero() {
                 break;
             }
@@ -133,19 +248,22 @@ pub fn sample_discrete_gaussian_lattice(
                 c_int[l] -= &delta;
                 v[l] += delta;
             }
+            prev_log2_proj = cur_log2_proj;
         }
 
         let d_i = if c_int.iter().all(|x| x.is_zero()) {
             0.0
         } else {
-            let (cf, c_exp) = vec_to_scaled_f64(&c_int);
-            let dot: f64 = cf
-                .iter()
-                .zip(&gso.unit_b_star[i])
-                .map(|(a, b)| a * b)
-                .sum();
-            scale_f64_pow2(dot / gso.norm_mant[i], c_exp - gso.norm_exp[i])
+            let (dm, de) = dot_bigint_unit_vec(&c_int, &gso.unit_b_star[i]);
+            if dm == 0.0 {
+                0.0
+            } else {
+                scale_f64_pow2(dm / gso.norm_mant[i], de - gso.norm_exp[i])
+            }
         };
+        if !d_i.is_finite() {
+            return Err("residual center projection overflowed f64 range".to_string());
+        }
 
         let z_i = sample_discrete_gaussian_z(d_i, sigma_i, next_u64);
         if !z_i.is_zero() {
