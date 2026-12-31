@@ -335,3 +335,101 @@ refine h2_probe_{idx}:
         );
     }
 }
+
+#[test]
+fn limit6_keyspace_shl_div_pow_and_wide_bits256_mask() {
+    let probes: &[(&str, f64)] = &[
+        ("k <-$ Bits(128)\n  k2 = k << 127", 1.0),
+        ("k <-$ Bits(128)\n  k2 = k << 128", 0.0),
+        ("k <-$ Bits(128)\n  k2 = k / k", 0.0),
+        ("k <-$ Bits(128)\n  k2 = k ^ 0", 0.0),
+        (
+            "k <-$ Bits(256)\n  k2 = k | 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            0.0,
+        ),
+        (
+            "k <-$ Bits(256)\n  k2 = k | 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000",
+            16.0,
+        ),
+        ("k <-$ Bits(256)\n  k2 = k & 0xffff", 16.0),
+        ("k <-$ Bits(256)\n  k2 = k << 248", 8.0),
+    ];
+    for (idx, (stmts, max_expected)) in probes.iter().enumerate() {
+        let src = format!(
+            r#"
+level L2
+import std.assump.PRP
+import std.sym.AES128
+game Real_L6_{idx}:
+  m <-$ Bits(128)
+  {stmts}
+  return AES128.encrypt(key = k2, pt = m)
+game Ideal_L6_{idx}:
+  c <-$ Bits(128)
+  return c
+theorem l6_probe_{idx}
+  assuming PRP(AES128)
+  claim: Real_L6_{idx} ~= Ideal_L6_{idx}
+  bound: Adv(PRP(AES128))
+proof:
+  Real_L6_{idx} ~> Ideal_L6_{idx} by egg | loss: 0
+refine l6_probe_{idx}:
+  target: classical 128 bits
+"#
+        );
+        let rep = compile_and_prove(&src);
+        let t = rep
+            .theorems
+            .iter()
+            .find(|t| t.theorem_name == format!("l6_probe_{idx}"))
+            .unwrap_or_else(|| panic!("theorem l6_probe_{idx} not found"));
+        let est = t.complexity.as_ref().expect("complexity estimate");
+        assert!(
+            est.overall_provable_bits <= *max_expected + 1e-6,
+            "Limit#6 probe #{idx} (`{stmts}`) expected <= {max_expected} b, got {} b",
+            est.overall_provable_bits
+        );
+        assert!(
+            !est.meets_target,
+            "Limit#6 probe #{idx} (`{stmts}`) must not meet 128 b target"
+        );
+    }
+
+    // Control: identity `k / 1` and `k ^ 1` preserve full 128-bit entropy.
+    for (idx, op_expr) in ["k / 1", "k ^ 1"].iter().enumerate() {
+        let src = format!(
+            r#"
+level L2
+import std.assump.PRP
+import std.sym.AES128
+game Real_L6C_{idx}:
+  m <-$ Bits(128)
+  k <-$ Bits(128)
+  k2 = {op_expr}
+  return AES128.encrypt(key = k2, pt = m)
+game Ideal_L6C_{idx}:
+  c <-$ Bits(128)
+  return c
+theorem l6_ctrl_{idx}
+  assuming PRP(AES128)
+  claim: Real_L6C_{idx} ~= Ideal_L6C_{idx}
+  bound: Adv(PRP(AES128))
+proof:
+  Real_L6C_{idx} ~> Ideal_L6C_{idx} by egg | loss: 0
+refine l6_ctrl_{idx}:
+  target: classical 128 bits
+"#
+        );
+        let rep = compile_and_prove(&src);
+        let t = rep
+            .theorems
+            .iter()
+            .find(|t| t.theorem_name == format!("l6_ctrl_{idx}"))
+            .unwrap();
+        assert_eq!(
+            t.complexity.as_ref().unwrap().overall_provable_bits,
+            128.0,
+            "Control `{op_expr}` must keep 128.0 b"
+        );
+    }
+}

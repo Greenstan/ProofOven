@@ -395,10 +395,24 @@ fn ml_dsa_includes_msis_and_synth_checked() {
     assert!(d44.classical_bits < d65.classical_bits && d65.classical_bits < d87.classical_bits);
     assert!(d44.quantum_bits < d65.quantum_bits && d65.quantum_bits < d87.quantum_bits);
 
-    // Reference bounds alignment
-    assert!((d44.classical_bits - 123.0).abs() <= 4.0);
-    assert!((d65.classical_bits - 183.0).abs() <= 5.0);
-    assert!((d87.classical_bits - 252.0).abs() <= 6.0);
+    // Reference bounds alignment (with Var(Uniform[-zeta, zeta]) = zeta^2 / 3):
+    // ML-DSA-44 = 118.55 b (MSIS beta=406), ML-DSA-65 = 180.46 b (MSIS beta=618),
+    // ML-DSA-87 = 251.1 b (Dual MLWE bottleneck; MSIS beta=880 -> 256.96 b).
+    assert!(
+        (d44.classical_bits - 118.55).abs() <= 1.0,
+        "ML-DSA-44 classical bits = {:.2}",
+        d44.classical_bits
+    );
+    assert!(
+        (d65.classical_bits - 180.46).abs() <= 1.5,
+        "ML-DSA-65 classical bits = {:.2}",
+        d65.classical_bits
+    );
+    assert!(
+        (d87.classical_bits - 251.1).abs() <= 2.0,
+        "ML-DSA-87 classical bits = {:.2}",
+        d87.classical_bits
+    );
 
     // Checked synthesis validation & unreachable target
     assert!(synthesize_mlwe_params_checked(0.0, false).is_err());
@@ -446,6 +460,32 @@ fn lpn_bkw_no_double_count_and_quantum_le_classical() {
             bkw_attack(p, SecurityMetric::BrFixed).quantum_bits
         );
     }
+}
+
+#[test]
+fn sd_high_weight_random_ei_gauss_matches_ground_truth_without_affecting_mceliece() {
+    use proofoven_estimators::sd::{SdParams, mceliece_348864};
+
+    let high = SdParams {
+        n: 200,
+        k: 100,
+        w: 100,
+        name: "SD-200-100-100".to_string(),
+    };
+    let est = estimate_sd(&high, 128.0, SecurityMetric::BrFixed, false);
+    assert!(
+        (est.classical_bits - 17.44).abs() <= 1.0,
+        "SD[200,100,100] expected ~17.44 b, got {:.2} b ({})",
+        est.classical_bits,
+        est.bottleneck
+    );
+    assert_eq!(est.bottleneck, "Random-e_I Gauss");
+    assert!(!est.meets_target);
+
+    // Classic McEliece stays governed by low-weight BJMM ISD.
+    let mc = estimate_sd(&mceliece_348864(), 128.0, SecurityMetric::BrFixed, false);
+    assert_eq!(mc.bottleneck, "BJMM ISD");
+    assert!((mc.classical_bits - 131.4).abs() <= 5.0, "McEliece = {:.2}", mc.classical_bits);
 }
 
 #[test]

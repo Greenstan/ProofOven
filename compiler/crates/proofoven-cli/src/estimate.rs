@@ -13,7 +13,7 @@ use proofoven_estimators::{
     SchemeEstimate, SecurityMetric as EstMetric,
 };
 use proofoven_ir::assumptions::lookup_stdlib_primitive_name;
-use proofoven_ir::primitives::{all_primitives, PrimitiveKind};
+use proofoven_ir::primitives::{all_primitives, PrimitiveKind, PrimitiveStatus};
 use proofoven_ir::{DiagnosticEnvelope, OvenVerdict};
 use proofoven_latex::{render_plot_pgfplots, render_plot_svg, PlotSeries, PlotSpec};
 use proofoven_prover::{
@@ -194,6 +194,31 @@ fn estimate_classical_fallback(
 ) -> Option<SchemeEstimate> {
     let norm = scheme.trim().to_ascii_lowercase().replace('_', "-");
     let est_metric = to_est_metric(metric);
+
+    if let Some(prim) =
+        lookup_stdlib_primitive_name(&norm).and_then(|canon| all_primitives().iter().find(|p| p.name == canon))
+    {
+        if prim.status == PrimitiveStatus::Broken {
+            let label = format!("Broken ({})", prim.name);
+            return Some(SchemeEstimate {
+                scheme: scheme.to_string(),
+                family: "Broken".to_string(),
+                classical_bits: 0.0,
+                quantum_bits: 0.0,
+                bottleneck: label.clone(),
+                attacks: vec![AttackEstimate {
+                    attack: label,
+                    classical_bits: 0.0,
+                    quantum_bits: 0.0,
+                    block_size_beta: None,
+                    notes: prim.broken_assumption.to_string(),
+                }],
+                metric: est_metric,
+                target_bits,
+                meets_target: false,
+            });
+        }
+    }
 
     if let Some(bits_str) = norm.strip_prefix("rsa-")
         && !bits_str.is_empty()
@@ -690,10 +715,10 @@ pub fn cmd_estimate_family(
     plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
-    if !target_bits.is_finite() || target_bits < 0.0 {
+    if !target_bits.is_finite() || target_bits < 0.0 || target_bits.is_sign_negative() {
         emit_io_error(
             family,
-            &format!("invalid --target-bits `{target_bits}`: must be finite and >= 0"),
+            &format!("invalid --target-bits `{target_bits}`: must be finite and non-negative"),
             cfg,
         );
         return 1;
@@ -878,10 +903,10 @@ pub fn cmd_estimate_scheme(
     plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
-    if !target_bits.is_finite() || target_bits < 0.0 {
+    if !target_bits.is_finite() || target_bits < 0.0 || target_bits.is_sign_negative() {
         emit_io_error(
             scheme,
-            &format!("invalid --target-bits `{target_bits}`: must be finite and >= 0"),
+            &format!("invalid --target-bits `{target_bits}`: must be finite and non-negative"),
             cfg,
         );
         return 1;
@@ -1067,10 +1092,10 @@ pub fn cmd_estimate(
     plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
-    if !target_bits.is_finite() || target_bits < 0.0 {
+    if !target_bits.is_finite() || target_bits < 0.0 || target_bits.is_sign_negative() {
         emit_io_error(
             &file.display().to_string(),
-            &format!("invalid --target-bits `{target_bits}`: must be finite and >= 0"),
+            &format!("invalid --target-bits `{target_bits}`: must be finite and non-negative"),
             cfg,
         );
         return 1;

@@ -68,49 +68,31 @@ fn svp_costs(beta: usize, metric: SecurityMetric) -> (f64, f64) {
     }
 }
 
-/// Check the Primal uSVP success condition for given `(n, log2_q, sigma, secret_sigma, m, beta)`:
+/// Check the Kannan primal uSVP success condition for a lattice of dimension `d`,
+/// log-volume `log_vol`, error standard deviation `sigma`, and BKZ block size `beta`:
 ///
-/// `sigma * sqrt(beta) <= delta_beta^(2*beta - d - 1) * (q^m * zeta^n)^(1/d)`
-/// where `d = n + m + 1` and `zeta = sigma / secret_sigma` (Bai-Galbraith rebalancing).
-fn primal_usvp_succeeds(
-    n: usize,
-    log2_q: f64,
-    sigma: f64,
-    secret_sigma: f64,
-    m: usize,
-    beta: usize,
-) -> bool {
-    let d = (n + m + 1) as f64;
+/// `sigma * sqrt(beta) <= delta_beta^(2*beta - d - 1) * exp(log_vol / d)`
+fn kannan_usvp_succeeds(d: usize, log_vol: f64, sigma: f64, beta: usize) -> bool {
+    let df = d as f64;
     let b = beta as f64;
-    let zeta = if secret_sigma > 0.0 {
-        sigma / secret_sigma
-    } else {
-        1.0
-    };
-    let ln_q = log2_q * std::f64::consts::LN_2;
     let lhs = sigma.ln() + 0.5 * b.ln();
-    let log_vol = (m as f64) * ln_q + (n as f64) * zeta.ln();
-    let rhs = (2.0 * b - d - 1.0) * ln_delta_beta(beta) + log_vol / d;
+    let rhs = (2.0 * b - df - 1.0) * ln_delta_beta(beta) + log_vol / df;
     lhs <= rhs
 }
 
-/// Minimal BKZ block size `beta` for Primal uSVP over a sample count `m`.
-fn primal_min_beta_for_m(
-    n: usize,
-    log2_q: f64,
-    sigma: f64,
-    secret_sigma: f64,
-    m: usize,
-) -> Option<usize> {
-    let max_beta = n + m + 1;
-    if !primal_usvp_succeeds(n, log2_q, sigma, secret_sigma, m, max_beta) {
+/// Binary-search the minimal BKZ block size `beta in [2, d]` where Kannan uSVP succeeds.
+fn kannan_min_beta(d: usize, log_vol: f64, sigma: f64) -> Option<usize> {
+    if d < 2 || !log_vol.is_finite() || !sigma.is_finite() || sigma <= 0.0 {
+        return None;
+    }
+    if !kannan_usvp_succeeds(d, log_vol, sigma, d) {
         return None;
     }
     let mut lo = 2usize;
-    let mut hi = max_beta;
+    let mut hi = d;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if primal_usvp_succeeds(n, log2_q, sigma, secret_sigma, m, mid) {
+        if kannan_usvp_succeeds(d, log_vol, sigma, mid) {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -119,7 +101,61 @@ fn primal_min_beta_for_m(
     Some(lo)
 }
 
+/// Coarse-to-fine search over sample count `m in [m_lo, m_hi]` minimizing BKZ block size `beta`.
+fn search_primal_usvp(
+    m_lo: usize,
+    m_hi: usize,
+    mut eval_m: impl FnMut(usize) -> (usize, Option<usize>),
+) -> (usize, usize, usize) {
+    let mut best_beta = usize::MAX;
+    let mut best_m = m_hi;
+    let mut best_d = 0usize;
+
+    let span = m_hi.saturating_sub(m_lo);
+    let step = (span / 64).max(1);
+    let mut m = m_lo;
+    loop {
+        let (d, beta_opt) = eval_m(m);
+        if let Some(beta) = beta_opt {
+            if beta < best_beta {
+                best_beta = beta;
+                best_m = m;
+                best_d = d;
+            }
+        }
+        if m >= m_hi {
+            break;
+        }
+        m = m.saturating_add(step).min(m_hi);
+    }
+
+    let refine_lo = best_m.saturating_sub(step).max(m_lo);
+    let refine_hi = best_m.saturating_add(step).min(m_hi);
+    for m_cand in refine_lo..=refine_hi {
+        let (d, beta_opt) = eval_m(m_cand);
+        if let Some(beta) = beta_opt {
+            if beta < best_beta {
+                best_beta = beta;
+                best_m = m_cand;
+                best_d = d;
+            }
+        }
+    }
+
+    if best_beta == usize::MAX {
+        let (d, _) = eval_m(m_hi);
+        (d, m_hi, d)
+    } else {
+        (best_d, best_m, best_beta)
+    }
+}
+
 /// Primal uSVP attack estimator using `log2_q` so arbitrarily large moduli never overflow.
+///
+/// Evaluates the Bai-Galbraith embedding (`d = n + m + 1, vol = q^m * zeta^n`), and when the
+/// secret is wider than the error (`secret_sigma > sigma`, e.g. uniform-secret Regev LWE)
+/// with `m > n`, also evaluates the HNF `q`-ary embedding (`d = m + 1, vol = q^(m - n)`)
+/// that eliminates the secret coordinates directly, taking the stronger (smaller `beta`) attack.
 fn primal_usvp_attack_log2_q(
     n: usize,
     log2_q: f64,
@@ -129,53 +165,60 @@ fn primal_usvp_attack_log2_q(
     metric: SecurityMetric,
 ) -> AttackEstimate {
     let m_max = m_in.max(1);
-    let mut best_beta = n + m_max + 1;
-    let mut best_m = m_max;
+    let ln_q = log2_q * std::f64::consts::LN_2;
+    let zeta = if secret_sigma > 0.0 {
+        sigma / secret_sigma
+    } else {
+        1.0
+    };
+    let ln_zeta = zeta.ln();
 
-    // Coarse-to-fine search over m (convex in m).
-    let step = (m_max / 64).max(1);
-    let mut m = step;
-    while m <= m_max {
-        if let Some(beta) = primal_min_beta_for_m(n, log2_q, sigma, secret_sigma, m) {
-            if beta < best_beta {
-                best_beta = beta;
-                best_m = m;
-            }
-        }
-        m += step;
-    }
-    if let Some(beta) = primal_min_beta_for_m(n, log2_q, sigma, secret_sigma, m_max) {
-        if beta < best_beta {
-            best_beta = beta;
-            best_m = m_max;
-        }
-    }
+    // Bai-Galbraith rebalanced primal uSVP (`d = n + m + 1`, `vol = q^m * zeta^n`).
+    let (mut best_d, mut best_m, mut best_beta) = search_primal_usvp(1, m_max, |m| {
+        let d = n + m + 1;
+        let log_vol = (m as f64) * ln_q + (n as f64) * ln_zeta;
+        (d, kannan_min_beta(d, log_vol, sigma))
+    });
+    let mut used_hnf = false;
 
-    // Refine around best_m.
-    let refine_lo = best_m.saturating_sub(step).max(1);
-    let refine_hi = (best_m + step).min(m_max);
-    for m_cand in refine_lo..=refine_hi {
-        if let Some(beta) = primal_min_beta_for_m(n, log2_q, sigma, secret_sigma, m_cand) {
-            if beta < best_beta {
-                best_beta = beta;
-                best_m = m_cand;
-            }
+    // HNF `q`-ary primal uSVP (`d = m + 1`, `vol = q^(m - n)`), eliminating `s` using `n` samples.
+    if secret_sigma > sigma && m_max > n {
+        let (hnf_d, hnf_m, hnf_beta) = search_primal_usvp(n + 1, m_max, |m| {
+            let d = m + 1;
+            let log_vol = ((m - n) as f64) * ln_q;
+            (d, kannan_min_beta(d, log_vol, sigma))
+        });
+        if hnf_beta < best_beta {
+            best_d = hnf_d;
+            best_m = hnf_m;
+            best_beta = hnf_beta;
+            used_hnf = true;
         }
     }
 
     let (classical_bits, raw_quantum_bits) = svp_costs(best_beta, metric);
     let quantum_bits = raw_quantum_bits.min(classical_bits);
+    let notes = if used_hnf {
+        format!(
+            "HNF q-ary, d={}, m={}, delta={:.6}",
+            best_d,
+            best_m,
+            delta_beta(best_beta)
+        )
+    } else {
+        format!(
+            "d={}, m={}, delta={:.6}",
+            best_d,
+            best_m,
+            delta_beta(best_beta)
+        )
+    };
     AttackEstimate {
         attack: "Primal uSVP".to_string(),
         classical_bits,
         quantum_bits,
         block_size_beta: Some(best_beta),
-        notes: format!(
-            "d={}, m={}, delta={:.6}",
-            n + best_m + 1,
-            best_m,
-            delta_beta(best_beta)
-        ),
+        notes,
     }
 }
 
@@ -393,27 +436,22 @@ pub fn hybrid_mitm_attack(params: &LweParams, metric: SecurityMetric) -> AttackE
     )
 }
 
-/// Micciancio-Regev / Gama-Nguyen BKZ estimator for Module-SIS (`||A * z||_2` shortest vector).
-pub fn msis_attack(
+/// Shared Micciancio-Regev / Gama-Nguyen BKZ solver for Module-SIS Euclidean bound `beta_sis_l2`.
+///
+/// Fails closed with `0.0 b` and `block_size_beta = None` if `beta_sis_l2 < 1.0` (no nonzero
+/// integer vector can satisfy `0 < ||z||_2 < 1`) or if no block size `beta <= 4096` achieves the
+/// requested norm (instead of silently returning the `beta = 4096` ceiling).
+fn msis_attack_core(
     k: usize,
     l: usize,
     q: u64,
     beta_sis_l2: f64,
     metric: SecurityMetric,
+    attack_name: &str,
 ) -> AttackEstimate {
-    // In FIPS 204 / Dilithium SelfTargetMSIS, the trivial vector q*e_1 is excluded by
-    // the l_inf bound zeta_inf < q/2 even when beta_sis_l2 = zeta_inf * sqrt((k+l)*256/12) > q
-    // (e.g. ML-DSA-65/87). Plain l_2-SIS in `estimator.rs::estimate_sis_core_svp` retains `beta_sis >= q`.
-    let full_domain_l2 = (q as f64) * (((k + l) * 256) as f64).sqrt();
-    if k == 0
-        || l == 0
-        || q <= 2
-        || !beta_sis_l2.is_finite()
-        || beta_sis_l2 <= 0.0
-        || beta_sis_l2 >= full_domain_l2
-    {
+    if k == 0 || l == 0 || q <= 2 || !beta_sis_l2.is_finite() || beta_sis_l2 < 1.0 {
         return AttackEstimate {
-            attack: "MSIS Unforgeability".to_string(),
+            attack: attack_name.to_string(),
             classical_bits: 0.0,
             quantum_bits: 0.0,
             block_size_beta: None,
@@ -428,24 +466,34 @@ pub fn msis_attack(
     let ln_q = (q as f64).ln();
     let ln_beta_sis_l2 = beta_sis_l2.ln();
 
-    let mut best_beta = 4096usize;
-    let mut best_d = m_max as f64;
+    let mut found: Option<(usize, f64)> = None;
     for beta in 2..=4096usize {
         let ln_delta = ln_delta_beta(beta);
         let d_opt = ((d_row as f64) * ln_q / ln_delta)
             .sqrt()
             .clamp((d_row + 1) as f64, m_max as f64);
         if (d_opt - 1.0) * ln_delta + (d_row as f64) * ln_q / d_opt <= ln_beta_sis_l2 {
-            best_beta = beta;
-            best_d = d_opt;
+            found = Some((beta, d_opt));
             break;
         }
     }
 
+    let Some((best_beta, best_d)) = found else {
+        return AttackEstimate {
+            attack: attack_name.to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            block_size_beta: None,
+            notes: format!(
+                "invalid/infeasible MSIS parameters: no BKZ block size beta <= 4096 reaches beta_sis_l2={beta_sis_l2:.4e} (k={k}, l={l}, q={q})"
+            ),
+        };
+    };
+
     let (classical_bits, raw_quantum_bits) = svp_costs(best_beta, metric);
     let quantum_bits = raw_quantum_bits.min(classical_bits);
     AttackEstimate {
-        attack: "MSIS Unforgeability".to_string(),
+        attack: attack_name.to_string(),
         classical_bits,
         quantum_bits,
         block_size_beta: Some(best_beta),
@@ -454,6 +502,72 @@ pub fn msis_attack(
             delta_beta(best_beta)
         ),
     }
+}
+
+/// Micciancio-Regev / Gama-Nguyen BKZ estimator for plain `l_2`-bounded Module-SIS
+/// (`0 < ||z||_2 <= beta_sis_l2 < q`).
+///
+/// Any `beta_sis_l2 >= q` admits the trivial nonzero solution `z = q * e_1` in `O(1)` (`0.0 b`).
+/// For FIPS 204 SelfTargetMSIS (where an `l_inf < q / 2` bound excludes `q * e_1`), use
+/// [`self_target_msis_attack`].
+pub fn msis_attack(
+    k: usize,
+    l: usize,
+    q: u64,
+    beta_sis_l2: f64,
+    metric: SecurityMetric,
+) -> AttackEstimate {
+    if k == 0
+        || l == 0
+        || q <= 2
+        || !beta_sis_l2.is_finite()
+        || beta_sis_l2 < 1.0
+        || beta_sis_l2 >= q as f64
+    {
+        return AttackEstimate {
+            attack: "MSIS Unforgeability".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            block_size_beta: None,
+            notes: format!(
+                "invalid MSIS parameters: requires 1 <= beta_sis_l2 < q (k={k}, l={l}, q={q}, beta_sis_l2={beta_sis_l2})"
+            ),
+        };
+    }
+    msis_attack_core(k, l, q, beta_sis_l2, metric, "MSIS Unforgeability")
+}
+
+/// FIPS 204 / Dilithium SelfTargetMSIS estimator using an `l_inf` bound `zeta_inf < q / 2`,
+/// which rules out the trivial vector `q * e_1` even when the RMS `l_2` norm exceeds `q`.
+///
+/// Converts `Uniform[-zeta_inf, zeta_inf]` across `(k + l) * 256` coordinates via
+/// `Var = (2 * zeta_inf)^2 / 12 = zeta_inf^2 / 3`, giving `beta_sis_l2 = zeta_inf * sqrt((k+l)*256/3)`.
+pub fn self_target_msis_attack(
+    k: usize,
+    l: usize,
+    q: u64,
+    zeta_inf: f64,
+    metric: SecurityMetric,
+) -> AttackEstimate {
+    if k == 0
+        || l == 0
+        || q <= 2
+        || !zeta_inf.is_finite()
+        || zeta_inf < 1.0
+        || zeta_inf >= (q as f64) * 0.5
+    {
+        return AttackEstimate {
+            attack: "MSIS Unforgeability".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            block_size_beta: None,
+            notes: format!(
+                "invalid SelfTargetMSIS parameters: requires 1 <= zeta_inf < q/2 (k={k}, l={l}, q={q}, zeta_inf={zeta_inf})"
+            ),
+        };
+    }
+    let beta_sis_l2 = zeta_inf * (((k + l) * 256) as f64 / 3.0).sqrt();
+    msis_attack_core(k, l, q, beta_sis_l2, metric, "MSIS Unforgeability")
 }
 
 /// Validate LWE/MLWE parameters in log2-modulus space so arbitrarily large moduli
@@ -842,8 +956,7 @@ fn estimate_ml_dsa_preset(
     ];
     // FIPS 204 / Dilithium Round 3 SelfTargetMSIS / strong-UF infinity bound with d = 13.
     let zeta_inf = (gamma1 - beta_c).max(2 * gamma2 + 1 + (1u64 << 12) * tau) as f64;
-    let beta_sis_l2 = zeta_inf * (((k + l) * 256) as f64 / 12.0).sqrt();
-    attacks.push(msis_attack(k, l, params.q, beta_sis_l2, metric));
+    attacks.push(self_target_msis_attack(k, l, params.q, zeta_inf, metric));
     finalize_estimate(
         params.name,
         "MLWE/MSIS (ML-DSA)",
@@ -1017,17 +1130,56 @@ mod w3_rt_tests {
     use super::*;
 
     #[test]
-    fn msis_attack_rejects_full_domain_l2_and_preserves_ml_dsa_65_87() {
+    fn msis_attack_enforces_plain_l2_ceiling_and_infeasible_floor() {
         let q = 8_380_417u64;
-        let full_domain_l2 = (q as f64) * (((4usize + 4usize) * 256usize) as f64).sqrt();
-        let est = msis_attack(4, 4, q, full_domain_l2, SecurityMetric::BrFixed);
-        assert_eq!(est.classical_bits, 0.0);
-        assert_eq!(est.quantum_bits, 0.0);
-        assert_eq!(est.block_size_beta, None);
+        for bad_beta in [q as f64, 10.0 * q as f64, 1e-100, 0.5, 0.0, -1.0, f64::NAN] {
+            let est = msis_attack(4, 4, q, bad_beta, SecurityMetric::BrFixed);
+            assert_eq!(est.classical_bits, 0.0, "beta={bad_beta}");
+            assert_eq!(est.quantum_bits, 0.0, "beta={bad_beta}");
+            assert_eq!(est.block_size_beta, None, "beta={bad_beta}");
+        }
+        // Valid plain l_2-SIS with beta = 1.0 cannot be solved within BKZ-4096; fail closed.
+        let infeasible = msis_attack(4, 4, q, 1.0, SecurityMetric::BrFixed);
+        assert_eq!(infeasible.classical_bits, 0.0);
+        assert_eq!(infeasible.block_size_beta, None);
 
+        // SelfTargetMSIS rejects zeta_inf >= q/2 while accepting valid FIPS 204 bounds.
+        let st_bad = self_target_msis_attack(4, 4, q, (q as f64) * 0.5, SecurityMetric::BrFixed);
+        assert_eq!(st_bad.classical_bits, 0.0);
+        assert_eq!(st_bad.block_size_beta, None);
+
+        let dsa44 = estimate_ml_dsa_44(110.0, SecurityMetric::BrFixed, false);
         let dsa65 = estimate_ml_dsa_65(128.0, SecurityMetric::BrFixed, false);
-        assert!(dsa65.classical_bits >= 180.0, "ML-DSA-65 = {}", dsa65.classical_bits);
         let dsa87 = estimate_ml_dsa_87(128.0, SecurityMetric::BrFixed, false);
-        assert!(dsa87.classical_bits >= 250.0, "ML-DSA-87 = {}", dsa87.classical_bits);
+        assert!((dsa44.classical_bits - 118.55).abs() <= 1.0, "ML-DSA-44 = {}", dsa44.classical_bits);
+        assert!((dsa65.classical_bits - 180.46).abs() <= 1.5, "ML-DSA-65 = {}", dsa65.classical_bits);
+        assert!((dsa87.classical_bits - 251.1).abs() <= 2.0, "ML-DSA-87 = {}", dsa87.classical_bits);
+    }
+
+    #[test]
+    fn uniform_secret_regev_uses_hnf_qary_primal_usvp() {
+        let cases = [
+            (256usize, 8192u64, 3.2f64, 512usize, 59.3f64),
+            (256, 65536, 2.0, 512, 33.3),
+            (512, 65536, 3.2, 1024, 101.6),
+        ];
+        for (n, q, sigma, m, expected_c) in cases {
+            let p = LweParams {
+                n,
+                q,
+                sigma,
+                m,
+                secret_sigma: (q as f64) / 12.0_f64.sqrt(),
+                name: format!("Regev-{n}-{q}"),
+            };
+            let est = estimate_lwe(&p, 128.0, SecurityMetric::BrFixed, false);
+            assert!(
+                (est.classical_bits - expected_c).abs() <= 1.0,
+                "Regev({n},{q},{sigma},{m}) expected ~{expected_c} b, got {:.2} b ({})",
+                est.classical_bits,
+                est.bottleneck
+            );
+            assert_eq!(est.bottleneck, "Primal uSVP");
+        }
     }
 }

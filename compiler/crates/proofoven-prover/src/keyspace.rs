@@ -15,49 +15,480 @@ use crate::estimator::eval_numeric_str;
 pub type NumericEnv = BTreeMap<String, f64>;
 pub type FnDefs = BTreeMap<String, (Vec<Param>, Vec<Spanned<Stmt>>)>;
 
-fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
-    }
-    a
+const MAX_CONST_BITS: usize = 4096;
+
+/// Arbitrary-width non-negative integer constant (little-endian 64-bit limbs),
+/// bounded to `MAX_CONST_BITS` so pathological shifts/exponents cannot OOM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConstBits {
+    words: Vec<u64>,
 }
 
-fn low_bits_mask(w: u32) -> u128 {
-    if w == 0 {
-        0
-    } else if w >= 128 {
-        u128::MAX
-    } else {
-        (1u128 << w) - 1
+impl ConstBits {
+    fn zero() -> Self {
+        Self { words: Vec::new() }
     }
-}
 
-fn parse_uint_u128(raw: &str) -> Option<u128> {
-    let cleaned = raw.trim().replace('_', "");
-    let s = cleaned.split(':').next().unwrap_or(&cleaned).trim();
-    if s.is_empty() {
-        return None;
+    fn one() -> Self {
+        Self { words: vec![1] }
     }
-    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u128::from_str_radix(hex, 16).ok()
-    } else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
-        u128::from_str_radix(bin, 2).ok()
-    } else {
-        s.parse::<u128>().ok()
-    }
-}
 
-fn parse_hexbytes_u128(bs: &[u8]) -> Option<u128> {
-    if bs.len() > 16 {
-        return None;
+    fn from_u128(v: u128) -> Self {
+        if v == 0 {
+            Self::zero()
+        } else {
+            let mut out = Self {
+                words: vec![v as u64, (v >> 64) as u64],
+            };
+            out.normalize();
+            out
+        }
     }
-    let mut acc = 0u128;
-    for &b in bs {
-        acc = (acc << 8) | (b as u128);
+
+    fn normalize(&mut self) {
+        while self.words.last() == Some(&0) {
+            self.words.pop();
+        }
     }
-    Some(acc)
+
+    fn is_zero(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    fn is_one(&self) -> bool {
+        self.words.len() == 1 && self.words[0] == 1
+    }
+
+    fn bit_len(&self) -> usize {
+        match self.words.last() {
+            None => 0,
+            Some(&top) => (self.words.len() - 1) * 64 + (64 - top.leading_zeros() as usize),
+        }
+    }
+
+    fn count_ones(&self) -> usize {
+        self.words.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    fn low_bits_ones_count(&self, width: usize) -> usize {
+        if width == 0 || self.words.is_empty() {
+            return 0;
+        }
+        let full_words = width / 64;
+        let rem_bits = width % 64;
+        let mut total = 0usize;
+        for &w in self.words.iter().take(full_words) {
+            total += w.count_ones() as usize;
+        }
+        if rem_bits > 0
+            && let Some(&w) = self.words.get(full_words)
+        {
+            let mask = (1u64 << rem_bits) - 1;
+            total += (w & mask).count_ones() as usize;
+        }
+        total
+    }
+
+    fn get_bit(&self, idx: usize) -> bool {
+        let wi = idx / 64;
+        let bi = idx % 64;
+        self.words.get(wi).is_some_and(|w| (w >> bi) & 1 == 1)
+    }
+
+    fn set_bit(&mut self, idx: usize) {
+        if idx >= MAX_CONST_BITS {
+            return;
+        }
+        let wi = idx / 64;
+        let bi = idx % 64;
+        if self.words.len() <= wi {
+            self.words.resize(wi + 1, 0);
+        }
+        self.words[wi] |= 1u64 << bi;
+    }
+
+    fn to_u128(&self) -> Option<u128> {
+        if self.words.len() > 2 {
+            return None;
+        }
+        let lo = self.words.first().copied().unwrap_or(0) as u128;
+        let hi = self.words.get(1).copied().unwrap_or(0) as u128;
+        Some(lo | (hi << 64))
+    }
+
+    fn to_usize(&self) -> Option<usize> {
+        self.to_u128().and_then(|v| usize::try_from(v).ok())
+    }
+
+    fn to_f64_lossy(&self) -> f64 {
+        let mut acc = 0.0_f64;
+        for &w in self.words.iter().rev() {
+            acc = acc * 18_446_744_073_709_551_616.0 + (w as f64);
+        }
+        acc
+    }
+
+    fn log2_approx(&self) -> Option<f64> {
+        let bl = self.bit_len();
+        if bl == 0 {
+            return None;
+        }
+        if bl <= 1020 {
+            let v = self.to_f64_lossy();
+            if v.is_finite() && v > 0.0 {
+                return Some(v.log2());
+            }
+        }
+        let top_idx = bl - 1;
+        let shift = top_idx.saturating_sub(52);
+        let top = self.shr(shift).to_u128()? as f64;
+        Some(top.log2() + (shift as f64))
+    }
+
+    fn from_be_bytes(bs: &[u8]) -> Option<Self> {
+        if bs.len() * 8 > MAX_CONST_BITS {
+            return None;
+        }
+        let mut words = Vec::with_capacity(bs.len().div_ceil(8));
+        let mut cur = 0u64;
+        let mut shift = 0u32;
+        for &b in bs.iter().rev() {
+            cur |= (b as u64) << shift;
+            shift += 8;
+            if shift == 64 {
+                words.push(cur);
+                cur = 0;
+                shift = 0;
+            }
+        }
+        if shift > 0 {
+            words.push(cur);
+        }
+        let mut out = Self { words };
+        out.normalize();
+        Some(out)
+    }
+
+    fn add(&self, other: &Self) -> Option<Self> {
+        let len = self.words.len().max(other.words.len());
+        let mut words = Vec::with_capacity(len + 1);
+        let mut carry = 0u128;
+        for i in 0..len {
+            let a = self.words.get(i).copied().unwrap_or(0) as u128;
+            let b = other.words.get(i).copied().unwrap_or(0) as u128;
+            let sum = a + b + carry;
+            words.push(sum as u64);
+            carry = sum >> 64;
+        }
+        if carry > 0 {
+            words.push(carry as u64);
+        }
+        let mut out = Self { words };
+        out.normalize();
+        (out.bit_len() <= MAX_CONST_BITS).then_some(out)
+    }
+
+    fn cmp_val(&self, other: &Self) -> std::cmp::Ordering {
+        match self.words.len().cmp(&other.words.len()) {
+            std::cmp::Ordering::Equal => {
+                for i in (0..self.words.len()).rev() {
+                    match self.words[i].cmp(&other.words[i]) {
+                        std::cmp::Ordering::Equal => continue,
+                        ord => return ord,
+                    }
+                }
+                std::cmp::Ordering::Equal
+            }
+            ord => ord,
+        }
+    }
+
+    fn sub_checked(&self, other: &Self) -> Option<Self> {
+        if self.cmp_val(other) == std::cmp::Ordering::Less {
+            return None;
+        }
+        let mut words = Vec::with_capacity(self.words.len());
+        let mut borrow = 0i128;
+        for i in 0..self.words.len() {
+            let a = self.words[i] as i128;
+            let b = other.words.get(i).copied().unwrap_or(0) as i128;
+            let mut diff = a - b - borrow;
+            if diff < 0 {
+                diff += 1i128 << 64;
+                borrow = 1;
+            } else {
+                borrow = 0;
+            }
+            words.push(diff as u64);
+        }
+        let mut out = Self { words };
+        out.normalize();
+        Some(out)
+    }
+
+    fn mul_small(&self, m: u64) -> Option<Self> {
+        if self.is_zero() || m == 0 {
+            return Some(Self::zero());
+        }
+        let mut words = Vec::with_capacity(self.words.len() + 1);
+        let mut carry = 0u128;
+        for &w in &self.words {
+            let prod = (w as u128) * (m as u128) + carry;
+            words.push(prod as u64);
+            carry = prod >> 64;
+        }
+        if carry > 0 {
+            words.push(carry as u64);
+        }
+        let mut out = Self { words };
+        out.normalize();
+        (out.bit_len() <= MAX_CONST_BITS).then_some(out)
+    }
+
+    fn mul_checked(&self, other: &Self) -> Option<Self> {
+        if self.is_zero() || other.is_zero() {
+            return Some(Self::zero());
+        }
+        if self.bit_len() + other.bit_len() > MAX_CONST_BITS + 1 {
+            return None;
+        }
+        let mut words = vec![0u64; self.words.len() + other.words.len()];
+        for (i, &a) in self.words.iter().enumerate() {
+            let mut carry = 0u128;
+            for (j, &b) in other.words.iter().enumerate() {
+                let cur = (words[i + j] as u128) + (a as u128) * (b as u128) + carry;
+                words[i + j] = cur as u64;
+                carry = cur >> 64;
+            }
+            if carry > 0 {
+                words[i + other.words.len()] =
+                    words[i + other.words.len()].wrapping_add(carry as u64);
+            }
+        }
+        let mut out = Self { words };
+        out.normalize();
+        (out.bit_len() <= MAX_CONST_BITS).then_some(out)
+    }
+
+    fn bit_and(&self, other: &Self) -> Self {
+        let len = self.words.len().min(other.words.len());
+        let mut words = Vec::with_capacity(len);
+        for i in 0..len {
+            words.push(self.words[i] & other.words[i]);
+        }
+        let mut out = Self { words };
+        out.normalize();
+        out
+    }
+
+    fn bit_or(&self, other: &Self) -> Self {
+        let len = self.words.len().max(other.words.len());
+        let mut words = Vec::with_capacity(len);
+        for i in 0..len {
+            let a = self.words.get(i).copied().unwrap_or(0);
+            let b = other.words.get(i).copied().unwrap_or(0);
+            words.push(a | b);
+        }
+        let mut out = Self { words };
+        out.normalize();
+        out
+    }
+
+    fn bit_xor(&self, other: &Self) -> Self {
+        let len = self.words.len().max(other.words.len());
+        let mut words = Vec::with_capacity(len);
+        for i in 0..len {
+            let a = self.words.get(i).copied().unwrap_or(0);
+            let b = other.words.get(i).copied().unwrap_or(0);
+            words.push(a ^ b);
+        }
+        let mut out = Self { words };
+        out.normalize();
+        out
+    }
+
+    fn shl_checked(&self, shift: usize) -> Option<Self> {
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        if self.bit_len().saturating_add(shift) > MAX_CONST_BITS {
+            return None;
+        }
+        let word_shift = shift / 64;
+        let bit_shift = shift % 64;
+        let mut words = vec![0u64; self.words.len() + word_shift + usize::from(bit_shift > 0)];
+        for (i, &w) in self.words.iter().enumerate() {
+            words[i + word_shift] |= w << bit_shift;
+            if bit_shift > 0 {
+                words[i + word_shift + 1] |= w >> (64 - bit_shift);
+            }
+        }
+        let mut out = Self { words };
+        out.normalize();
+        Some(out)
+    }
+
+    fn shr(&self, shift: usize) -> Self {
+        let word_shift = shift / 64;
+        if word_shift >= self.words.len() {
+            return Self::zero();
+        }
+        let bit_shift = shift % 64;
+        let mut words = Vec::with_capacity(self.words.len() - word_shift);
+        for i in word_shift..self.words.len() {
+            let mut v = self.words[i] >> bit_shift;
+            if bit_shift > 0
+                && let Some(&hi) = self.words.get(i + 1)
+            {
+                v |= hi << (64 - bit_shift);
+            }
+            words.push(v);
+        }
+        let mut out = Self { words };
+        out.normalize();
+        out
+    }
+
+    fn truncate_bits(&self, width: usize) -> Self {
+        if width == 0 || self.words.is_empty() {
+            return Self::zero();
+        }
+        let full_words = width / 64;
+        let rem_bits = width % 64;
+        let mut words: Vec<u64> = self.words.iter().take(full_words).copied().collect();
+        if rem_bits > 0
+            && let Some(&w) = self.words.get(full_words)
+        {
+            words.push(w & ((1u64 << rem_bits) - 1));
+        }
+        let mut out = Self { words };
+        out.normalize();
+        out
+    }
+
+    fn div_rem(&self, divisor: &Self) -> Option<(Self, Self)> {
+        if divisor.is_zero() {
+            return None;
+        }
+        if self.cmp_val(divisor) == std::cmp::Ordering::Less {
+            return Some((Self::zero(), self.clone()));
+        }
+        if let (Some(a), Some(b)) = (self.to_u128(), divisor.to_u128()) {
+            return Some((Self::from_u128(a / b), Self::from_u128(a % b)));
+        }
+        let mut q = Self::zero();
+        let mut r = Self::zero();
+        for i in (0..self.bit_len()).rev() {
+            r = r.shl_checked(1)?;
+            if self.get_bit(i) {
+                r.set_bit(0);
+            }
+            if r.cmp_val(divisor) != std::cmp::Ordering::Less {
+                r = r.sub_checked(divisor)?;
+                q.set_bit(i);
+            }
+        }
+        q.normalize();
+        r.normalize();
+        Some((q, r))
+    }
+
+    fn gcd(mut a: Self, mut b: Self) -> Self {
+        if let (Some(x), Some(y)) = (a.to_u128(), b.to_u128()) {
+            let mut m = x;
+            let mut n = y;
+            while n != 0 {
+                let t = m % n;
+                m = n;
+                n = t;
+            }
+            return Self::from_u128(m);
+        }
+        while !b.is_zero() {
+            let Some((_, r)) = a.div_rem(&b) else {
+                return Self::one();
+            };
+            a = b;
+            b = r;
+        }
+        a
+    }
+
+    fn pow_checked(&self, exp: usize) -> Option<Self> {
+        if exp == 0 {
+            return Some(Self::one());
+        }
+        if self.is_zero() {
+            return Some(Self::zero());
+        }
+        if self.is_one() {
+            return Some(Self::one());
+        }
+        let mut base = self.clone();
+        let mut res = Self::one();
+        let mut e = exp;
+        while e > 0 {
+            if e & 1 == 1 {
+                res = res.mul_checked(&base)?;
+            }
+            e >>= 1;
+            if e > 0 {
+                base = base.mul_checked(&base)?;
+            }
+        }
+        Some(res)
+    }
+
+    fn parse_str(raw: &str) -> Option<Self> {
+        let cleaned = raw.trim().replace('_', "");
+        let s = cleaned.split(':').next().unwrap_or(&cleaned).trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let padded = if hex.len() % 2 == 1 {
+                format!("0{hex}")
+            } else {
+                hex.to_string()
+            };
+            let mut bytes = Vec::with_capacity(padded.len() / 2);
+            for chunk in padded.as_bytes().chunks_exact(2) {
+                let hi = (chunk[0] as char).to_digit(16)? as u8;
+                let lo = (chunk[1] as char).to_digit(16)? as u8;
+                bytes.push((hi << 4) | lo);
+            }
+            return Self::from_be_bytes(&bytes);
+        }
+        if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+            if bin.is_empty() || !bin.bytes().all(|b| matches!(b, b'0' | b'1')) {
+                return None;
+            }
+            if bin.len() > MAX_CONST_BITS {
+                return None;
+            }
+            let mut out = Self::zero();
+            for (idx, b) in bin.bytes().rev().enumerate() {
+                if b == b'1' {
+                    out.set_bit(idx);
+                }
+            }
+            out.normalize();
+            return Some(out);
+        }
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut acc = Self::zero();
+        for ch in s.bytes() {
+            let d = (ch - b'0') as u64;
+            acc = acc.mul_small(10)?;
+            acc = acc.add(&Self::from_u128(d as u128))?;
+        }
+        Some(acc)
+    }
 }
 
 pub(crate) fn eval_expr_numeric(expr: &Expr, env: &NumericEnv) -> Option<f64> {
@@ -287,9 +718,9 @@ struct EntropyVal {
     sources: BTreeMap<String, f64>, // unique independent sampled/param source -> max bits
     expr_key: Option<String>,       // canonical expression string for identical-operand checks
     max_width: Option<f64>,         // static width bound if known (e.g. Slice/Index/Bits)
-    const_u128: Option<u128>,       // exact non-negative constant when known
+    const_bits: Option<ConstBits>,  // exact non-negative integer constant (up to MAX_CONST_BITS)
     neg_of: Option<String>,         // expr_key negated by unary `-` or `0 - x`
-    const_factor: Option<u128>,     // known multiplicative integer factor on `x * c` / `x << s`
+    const_factor: Option<ConstBits>, // known multiplicative integer factor on `x * c` / `x << s`
     tuple_elems: Option<Vec<EntropyVal>>,
     list_elems: Option<Vec<EntropyVal>>,
 }
@@ -326,7 +757,7 @@ fn zero_entropy(expr_key: Option<String>, max_width: Option<f64>) -> EntropyVal 
         sources: BTreeMap::new(),
         expr_key,
         max_width,
-        const_u128: None,
+        const_bits: None,
         neg_of: None,
         const_factor: None,
         tuple_elems: None,
@@ -334,9 +765,13 @@ fn zero_entropy(expr_key: Option<String>, max_width: Option<f64>) -> EntropyVal 
     }
 }
 
-fn zero_const_entropy(val: u128, expr_key: Option<String>, max_width: Option<f64>) -> EntropyVal {
+fn zero_const_entropy(
+    val: ConstBits,
+    expr_key: Option<String>,
+    max_width: Option<f64>,
+) -> EntropyVal {
     let mut ev = zero_entropy(expr_key, max_width);
-    ev.const_u128 = Some(val);
+    ev.const_bits = Some(val);
     ev
 }
 
@@ -384,8 +819,8 @@ fn merge_entropy_val(a: &EntropyVal, b: &EntropyVal) -> EntropyVal {
         (Some(wa), Some(wb)) => Some(wa.min(wb)),
         _ => None,
     };
-    let const_u128 = if a.const_u128.is_some() && a.const_u128 == b.const_u128 {
-        a.const_u128
+    let const_bits = if a.const_bits.is_some() && a.const_bits == b.const_bits {
+        a.const_bits.clone()
     } else {
         None
     };
@@ -395,7 +830,7 @@ fn merge_entropy_val(a: &EntropyVal, b: &EntropyVal) -> EntropyVal {
         None
     };
     let const_factor = if a.const_factor.is_some() && a.const_factor == b.const_factor {
-        a.const_factor
+        a.const_factor.clone()
     } else {
         None
     };
@@ -405,7 +840,7 @@ fn merge_entropy_val(a: &EntropyVal, b: &EntropyVal) -> EntropyVal {
         sources: weaker.sources.clone(),
         expr_key,
         max_width,
-        const_u128,
+        const_bits,
         neg_of,
         const_factor,
         tuple_elems: merge_entropy_vec(a.tuple_elems.as_deref(), b.tuple_elems.as_deref()),
@@ -610,16 +1045,16 @@ fn collect_fn_returns(
     }
 }
 
-fn eval_const_u128_opt(expr: &Expr, env: &NumericEnv) -> Option<u128> {
+fn eval_const_bits_opt(expr: &Expr, env: &NumericEnv) -> Option<ConstBits> {
     match expr {
-        Expr::Int(n) if *n >= 0 => Some(*n as u128),
-        Expr::BigInt(s) => parse_uint_u128(s),
-        Expr::Bits { raw, .. } => parse_uint_u128(raw),
-        Expr::HexBytes(bs) => parse_hexbytes_u128(bs),
+        Expr::Int(n) if *n >= 0 => Some(ConstBits::from_u128(*n as u128)),
+        Expr::BigInt(s) => ConstBits::parse_str(s),
+        Expr::Bits { raw, .. } => ConstBits::parse_str(raw),
+        Expr::HexBytes(bs) => ConstBits::from_be_bytes(bs),
         _ => eval_expr_numeric(expr, env).and_then(|v| {
             if v.is_finite() && v >= 0.0 && (v - v.round()).abs() < 1e-9 && v <= (u128::MAX as f64)
             {
-                Some(v.round() as u128)
+                Some(ConstBits::from_u128(v.round() as u128))
             } else {
                 None
             }
@@ -638,8 +1073,8 @@ fn expr_entropy_val(
         Expr::Ident(id) => match entropy.get(id) {
             Some(ev) => Some(ev.clone()),
             None => env.get(id).map(|&v| {
-                let c = if v.is_finite() && v >= 0.0 && (v - v.round()).abs() < 1e-9 {
-                    Some(v.round() as u128)
+                let c = if v.is_finite() && v >= 0.0 && (v - v.round()).abs() < 1e-9 && v <= (u128::MAX as f64) {
+                    Some(ConstBits::from_u128(v.round() as u128))
                 } else {
                     None
                 };
@@ -649,7 +1084,7 @@ fn expr_entropy_val(
                 }
             }),
         },
-        Expr::Bits { raw, width } => match parse_uint_u128(raw) {
+        Expr::Bits { raw, width } => match ConstBits::parse_str(raw) {
             Some(cv) => Some(zero_const_entropy(
                 cv,
                 Some(canonical_expr_key(expr)),
@@ -663,7 +1098,7 @@ fn expr_entropy_val(
         Expr::Int(n) => {
             if *n >= 0 {
                 Some(zero_const_entropy(
-                    *n as u128,
+                    ConstBits::from_u128(*n as u128),
                     Some(canonical_expr_key(expr)),
                     None,
                 ))
@@ -671,11 +1106,11 @@ fn expr_entropy_val(
                 Some(zero_entropy(Some(canonical_expr_key(expr)), None))
             }
         }
-        Expr::BigInt(s) => match parse_uint_u128(s) {
+        Expr::BigInt(s) => match ConstBits::parse_str(s) {
             Some(cv) => Some(zero_const_entropy(cv, Some(canonical_expr_key(expr)), None)),
             None => Some(zero_entropy(Some(canonical_expr_key(expr)), None)),
         },
-        Expr::HexBytes(bs) => match parse_hexbytes_u128(bs) {
+        Expr::HexBytes(bs) => match ConstBits::from_be_bytes(bs) {
             Some(cv) => Some(zero_const_entropy(
                 cv,
                 Some(canonical_expr_key(expr)),
@@ -710,7 +1145,7 @@ fn expr_entropy_val(
                 sources,
                 expr_key: Some(canonical_expr_key(expr)),
                 max_width: width_sum,
-                const_u128: None,
+                const_bits: None,
                 neg_of: None,
                 const_factor: None,
                 tuple_elems: Some(elems),
@@ -738,7 +1173,7 @@ fn expr_entropy_val(
                 sources,
                 expr_key: Some(canonical_expr_key(expr)),
                 max_width: width_sum,
-                const_u128: None,
+                const_bits: None,
                 neg_of: None,
                 const_factor: None,
                 tuple_elems: None,
@@ -762,16 +1197,16 @@ fn expr_entropy_val(
                     if let Some(l) = l_opt.as_ref()
                         && let Some(r) = r_opt.as_ref()
                     {
-                        if r.const_u128 == Some(0) {
+                        if r.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                             return Some(l.clone());
                         }
-                        if l.const_u128 == Some(0) {
+                        if l.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                             return Some(r.clone());
                         }
                     }
                     if same_expr_key(&l_raw, &r_raw, l_opt.as_ref(), r_opt.as_ref()) {
                         return Some(zero_const_entropy(
-                            0,
+                            ConstBits::zero(),
                             Some("0".to_string()),
                             combined_w_max,
                         ));
@@ -786,8 +1221,8 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128: match (l.const_u128, r.const_u128) {
-                            (Some(a), Some(b)) => Some(a ^ b),
+                        const_bits: match (&l.const_bits, &r.const_bits) {
+                            (Some(a), Some(b)) => Some(a.bit_xor(b)),
                             _ => None,
                         },
                         neg_of: None,
@@ -816,7 +1251,7 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128: None,
+                        const_bits: None,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -827,15 +1262,15 @@ fn expr_entropy_val(
                     if let Some(l) = l_opt.as_ref()
                         && let Some(r) = r_opt.as_ref()
                     {
-                        if r.const_u128 == Some(0) {
+                        if r.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                             return Some(l.clone());
                         }
-                        if l.const_u128 == Some(0) {
+                        if l.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                             let mut neg = r.clone();
                             neg.neg_of = r.expr_key.clone().or_else(|| Some(r_raw.clone()));
                             neg.expr_key = Some(canonical_expr_key(expr));
-                            neg.const_u128 = if r.const_u128 == Some(0) {
-                                Some(0)
+                            neg.const_bits = if r.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
+                                Some(ConstBits::zero())
                             } else {
                                 None
                             };
@@ -844,7 +1279,7 @@ fn expr_entropy_val(
                     }
                     if same_expr_key(&l_raw, &r_raw, l_opt.as_ref(), r_opt.as_ref()) {
                         return Some(zero_const_entropy(
-                            0,
+                            ConstBits::zero(),
                             Some("0".to_string()),
                             combined_w_max,
                         ));
@@ -859,8 +1294,8 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128: match (l.const_u128, r.const_u128) {
-                            (Some(a), Some(b)) if a >= b => Some(a - b),
+                        const_bits: match (&l.const_bits, &r.const_bits) {
+                            (Some(a), Some(b)) => a.sub_checked(b),
                             _ => None,
                         },
                         neg_of: None,
@@ -873,10 +1308,10 @@ fn expr_entropy_val(
                     if let Some(l) = l_opt.as_ref()
                         && let Some(r) = r_opt.as_ref()
                     {
-                        if r.const_u128 == Some(0) {
+                        if r.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                             return Some(l.clone());
                         }
-                        if l.const_u128 == Some(0) {
+                        if l.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                             return Some(r.clone());
                         }
                         let l_cancels_r = l.neg_of.as_deref().is_some_and(|n| {
@@ -887,7 +1322,7 @@ fn expr_entropy_val(
                         });
                         if l_cancels_r || r_cancels_l {
                             return Some(zero_const_entropy(
-                                0,
+                                ConstBits::zero(),
                                 Some("0".to_string()),
                                 combined_w_max,
                             ));
@@ -909,8 +1344,8 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128: match (l.const_u128, r.const_u128) {
-                            (Some(a), Some(b)) => a.checked_add(b),
+                        const_bits: match (&l.const_bits, &r.const_bits) {
+                            (Some(a), Some(b)) => a.add(b),
                             _ => None,
                         },
                         neg_of: None,
@@ -922,19 +1357,21 @@ fn expr_entropy_val(
                 BinOp::BitAnd => {
                     let l = l_opt?;
                     let r = r_opt?;
-                    if l.const_u128 == Some(0) || r.const_u128 == Some(0) {
+                    if l.const_bits.as_ref().is_some_and(ConstBits::is_zero)
+                        || r.const_bits.as_ref().is_some_and(ConstBits::is_zero)
+                    {
                         return Some(zero_const_entropy(
-                            0,
+                            ConstBits::zero(),
                             Some("0".to_string()),
                             combined_w_max,
                         ));
                     }
-                    let const_u128 = match (l.const_u128, r.const_u128) {
-                        (Some(a), Some(b)) => Some(a & b),
+                    let const_bits = match (&l.const_bits, &r.const_bits) {
+                        (Some(a), Some(b)) => Some(a.bit_and(b)),
                         _ => None,
                     };
-                    let mask_bits = match (l.const_u128, r.const_u128) {
-                        (Some(a), Some(b)) => Some((a & b).count_ones() as f64),
+                    let mask_bits = match (&l.const_bits, &r.const_bits) {
+                        (Some(a), Some(b)) => Some(a.bit_and(b).count_ones() as f64),
                         (Some(m), None) | (None, Some(m)) => Some(m.count_ones() as f64),
                         (None, None) => None,
                     };
@@ -951,7 +1388,7 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128,
+                        const_bits,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -961,37 +1398,37 @@ fn expr_entropy_val(
                 BinOp::BitOr => {
                     let l = l_opt?;
                     let r = r_opt?;
-                    if r.const_u128 == Some(0) {
+                    if r.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                         return Some(l);
                     }
-                    if l.const_u128 == Some(0) {
+                    if l.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                         return Some(r);
                     }
-                    let const_u128 = match (l.const_u128, r.const_u128) {
-                        (Some(a), Some(b)) => Some(a | b),
+                    let const_bits = match (&l.const_bits, &r.const_bits) {
+                        (Some(a), Some(b)) => Some(a.bit_or(b)),
                         _ => None,
                     };
                     let sources = combine_sources(&l.sources, &r.sources);
                     let max_width = combined_w_max;
                     let mut bits_upper = cap_by_width(sum_sources(&sources), max_width);
-                    let cap_with_or_mask = |mask: u128, other: &EntropyVal, cur: f64| -> f64 {
+                    let cap_with_or_mask = |mask: &ConstBits, other: &EntropyVal, cur: f64| -> f64 {
                         if let Some(w) = other.max_width
                             && w.is_finite()
                             && w >= 0.0
-                            && w <= 128.0
+                            && w <= MAX_CONST_BITS as f64
                         {
-                            let wu = w.round() as u32;
-                            let fixed_ones = (mask & low_bits_mask(wu)).count_ones();
+                            let wu = w.round() as usize;
+                            let fixed_ones = mask.low_bits_ones_count(wu);
                             let free_bits = wu.saturating_sub(fixed_ones) as f64;
                             cur.min(free_bits)
                         } else {
                             cur
                         }
                     };
-                    if let Some(m) = l.const_u128 {
+                    if let Some(m) = &l.const_bits {
                         bits_upper = cap_with_or_mask(m, &r, bits_upper);
                     }
-                    if let Some(m) = r.const_u128 {
+                    if let Some(m) = &r.const_bits {
                         bits_upper = cap_with_or_mask(m, &l, bits_upper);
                     }
                     Some(EntropyVal {
@@ -999,7 +1436,7 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128,
+                        const_bits,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -1009,27 +1446,33 @@ fn expr_entropy_val(
                 BinOp::Mul => {
                     let l = l_opt?;
                     let r = r_opt?;
-                    if l.const_u128 == Some(0) || r.const_u128 == Some(0) {
+                    if l.const_bits.as_ref().is_some_and(ConstBits::is_zero)
+                        || r.const_bits.as_ref().is_some_and(ConstBits::is_zero)
+                    {
                         return Some(zero_const_entropy(
-                            0,
+                            ConstBits::zero(),
                             Some("0".to_string()),
                             combined_w_max,
                         ));
                     }
-                    let const_u128 = match (l.const_u128, r.const_u128) {
-                        (Some(a), Some(b)) => a.checked_mul(b),
+                    let const_bits = match (&l.const_bits, &r.const_bits) {
+                        (Some(a), Some(b)) => a.mul_checked(b),
                         _ => None,
                     };
-                    let const_factor = match (l.const_u128, r.const_u128) {
-                        (Some(c), _) if c > 0 => {
-                            Some(r.const_factor.unwrap_or(1).saturating_mul(c))
-                        }
-                        (_, Some(c)) if c > 0 => {
-                            Some(l.const_factor.unwrap_or(1).saturating_mul(c))
-                        }
-                        _ => match (l.const_factor, r.const_factor) {
-                            (Some(a), Some(b)) => Some(a.saturating_mul(b)),
-                            (Some(a), None) | (None, Some(a)) => Some(a),
+                    let const_factor = match (&l.const_bits, &r.const_bits) {
+                        (Some(c), _) if !c.is_zero() => r
+                            .const_factor
+                            .clone()
+                            .unwrap_or_else(ConstBits::one)
+                            .mul_checked(c),
+                        (_, Some(c)) if !c.is_zero() => l
+                            .const_factor
+                            .clone()
+                            .unwrap_or_else(ConstBits::one)
+                            .mul_checked(c),
+                        _ => match (&l.const_factor, &r.const_factor) {
+                            (Some(a), Some(b)) => a.mul_checked(b),
+                            (Some(a), None) | (None, Some(a)) => Some(a.clone()),
                             (None, None) => None,
                         },
                     };
@@ -1044,9 +1487,114 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128,
+                        const_bits,
                         neg_of: None,
                         const_factor,
+                        tuple_elems: None,
+                        list_elems: None,
+                    })
+                }
+                BinOp::Div => {
+                    if same_expr_key(&l_raw, &r_raw, l_opt.as_ref(), r_opt.as_ref()) {
+                        return Some(zero_const_entropy(
+                            ConstBits::one(),
+                            Some("1".to_string()),
+                            combined_w_max,
+                        ));
+                    }
+                    let l = l_opt?;
+                    let r = r_opt?;
+                    if r.const_bits.as_ref().is_some_and(ConstBits::is_one) {
+                        return Some(l);
+                    }
+                    if l.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
+                        return Some(zero_const_entropy(
+                            ConstBits::zero(),
+                            Some("0".to_string()),
+                            l.max_width,
+                        ));
+                    }
+                    if let (Some(a), Some(b)) = (&l.const_bits, &r.const_bits)
+                        && !b.is_zero()
+                        && let Some((q, _)) = a.div_rem(b)
+                    {
+                        return Some(zero_const_entropy(
+                            q,
+                            Some(canonical_expr_key(expr)),
+                            l.max_width,
+                        ));
+                    }
+                    let sources = combine_sources(&l.sources, &r.sources);
+                    let mut max_width = l.max_width;
+                    let mut bits_upper = l.bits_upper.min(sum_sources(&sources));
+                    if let (Some(w), Some(d)) = (l.max_width, &r.const_bits)
+                        && let Some(log2_d) = d.log2_approx()
+                        && log2_d > 0.0
+                    {
+                        let capped = (w - log2_d).max(0.0);
+                        max_width = Some(capped);
+                        bits_upper = bits_upper.min(capped);
+                    }
+                    bits_upper = cap_by_width(bits_upper, max_width);
+                    Some(EntropyVal {
+                        bits_upper,
+                        sources,
+                        expr_key: Some(canonical_expr_key(expr)),
+                        max_width,
+                        const_bits: None,
+                        neg_of: None,
+                        const_factor: None,
+                        tuple_elems: None,
+                        list_elems: None,
+                    })
+                }
+                BinOp::Pow => {
+                    let r = r_opt?;
+                    if r.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
+                        return Some(zero_const_entropy(
+                            ConstBits::one(),
+                            Some("1".to_string()),
+                            combined_w_max,
+                        ));
+                    }
+                    let l = l_opt?;
+                    if r.const_bits.as_ref().is_some_and(ConstBits::is_one) {
+                        return Some(l);
+                    }
+                    if l.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
+                        return Some(zero_const_entropy(
+                            ConstBits::zero(),
+                            Some("0".to_string()),
+                            l.max_width,
+                        ));
+                    }
+                    if l.const_bits.as_ref().is_some_and(ConstBits::is_one) {
+                        return Some(zero_const_entropy(
+                            ConstBits::one(),
+                            Some("1".to_string()),
+                            l.max_width,
+                        ));
+                    }
+                    let const_bits = match (&l.const_bits, &r.const_bits) {
+                        (Some(a), Some(b)) => b.to_usize().and_then(|e| a.pow_checked(e)),
+                        _ => None,
+                    };
+                    let sources = combine_sources(&l.sources, &r.sources);
+                    let bits_upper = if const_bits.is_some()
+                        || (l.const_bits.is_some() && r.const_bits.is_some())
+                    {
+                        0.0
+                    } else {
+                        sum_sources(&sources)
+                    };
+                    Some(EntropyVal {
+                        bits_upper,
+                        sources,
+                        expr_key: Some(canonical_expr_key(expr)),
+                        max_width: None,
+                        const_bits,
+                        neg_of: None,
+                        const_factor: None,
                         tuple_elems: None,
                         list_elems: None,
                     })
@@ -1055,18 +1603,28 @@ fn expr_entropy_val(
                     let l = l_opt?;
                     let r = r_opt?;
                     let mod_val = r
-                        .const_u128
-                        .or_else(|| eval_const_u128_opt(&rhs.node, env));
+                        .const_bits
+                        .clone()
+                        .or_else(|| eval_const_bits_opt(&rhs.node, env));
                     if let Some(m) = mod_val {
-                        if m <= 1 {
-                            return Some(zero_const_entropy(0, Some("0".to_string()), Some(0.0)));
+                        if m.is_zero() || m.is_one() {
+                            return Some(zero_const_entropy(
+                                ConstBits::zero(),
+                                Some("0".to_string()),
+                                Some(0.0),
+                            ));
                         }
-                        let factor = l.const_factor.unwrap_or(1);
-                        let eff_m = m / gcd_u128(factor, m);
-                        if eff_m <= 1 {
-                            return Some(zero_const_entropy(0, Some("0".to_string()), Some(0.0)));
+                        let factor = l.const_factor.clone().unwrap_or_else(ConstBits::one);
+                        let g = ConstBits::gcd(factor, m.clone());
+                        let eff_m = m.div_rem(&g).map(|(q, _)| q).unwrap_or_else(|| m.clone());
+                        if eff_m.is_zero() || eff_m.is_one() {
+                            return Some(zero_const_entropy(
+                                ConstBits::zero(),
+                                Some("0".to_string()),
+                                Some(0.0),
+                            ));
                         }
-                        let cap_bits = (eff_m as f64).log2();
+                        let cap_bits = eff_m.log2_approx().unwrap_or(0.0);
                         let sources = combine_sources(&l.sources, &r.sources);
                         let max_width = Some(l.max_width.map_or(cap_bits, |w| w.min(cap_bits)));
                         let bits_upper = l.bits_upper.min(cap_bits);
@@ -1075,7 +1633,10 @@ fn expr_entropy_val(
                             sources,
                             expr_key: Some(canonical_expr_key(expr)),
                             max_width,
-                            const_u128: l.const_u128.map(|lv| lv % m),
+                            const_bits: l
+                                .const_bits
+                                .as_ref()
+                                .and_then(|lv| lv.div_rem(&m).map(|(_, rem)| rem)),
                             neg_of: None,
                             const_factor: None,
                             tuple_elems: None,
@@ -1089,7 +1650,7 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width: l.max_width,
-                        const_u128: None,
+                        const_bits: None,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -1100,8 +1661,9 @@ fn expr_entropy_val(
                     let l = l_opt?;
                     let r = r_opt?;
                     let shift = r
-                        .const_u128
-                        .map(|s| s as f64)
+                        .const_bits
+                        .as_ref()
+                        .map(ConstBits::to_f64_lossy)
                         .or_else(|| eval_expr_numeric(&rhs.node, env));
                     let sources = combine_sources(&l.sources, &r.sources);
                     let max_width = match (l.max_width, shift) {
@@ -1119,10 +1681,14 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128: match (l.const_u128, shift) {
+                        const_bits: match (&l.const_bits, shift) {
                             (Some(lv), Some(s)) if s.is_finite() && s >= 0.0 => {
-                                let su = s.round() as u32;
-                                Some(if su >= 128 { 0 } else { lv >> su })
+                                let su = if s >= MAX_CONST_BITS as f64 {
+                                    MAX_CONST_BITS
+                                } else {
+                                    s.round() as usize
+                                };
+                                Some(lv.shr(su))
                             }
                             _ => None,
                         },
@@ -1136,25 +1702,65 @@ fn expr_entropy_val(
                     let l = l_opt?;
                     let r = r_opt?;
                     let shift = r
-                        .const_u128
-                        .or_else(|| eval_const_u128_opt(&rhs.node, env));
-                    let const_factor = match shift {
-                        Some(s) if s < 128 => {
-                            Some(l.const_factor.unwrap_or(1).saturating_mul(1u128 << s))
-                        }
-                        _ => l.const_factor,
+                        .const_bits
+                        .clone()
+                        .or_else(|| eval_const_bits_opt(&rhs.node, env));
+                    let shift_f = shift
+                        .as_ref()
+                        .map(ConstBits::to_f64_lossy)
+                        .or_else(|| eval_expr_numeric(&rhs.node, env));
+                    if let (Some(w), Some(s)) = (l.max_width, shift_f)
+                        && w.is_finite()
+                        && s.is_finite()
+                        && s >= w
+                    {
+                        return Some(zero_const_entropy(
+                            ConstBits::zero(),
+                            Some("0".to_string()),
+                            l.max_width,
+                        ));
+                    }
+                    let const_factor = match &shift {
+                        Some(cb) => cb.to_usize().and_then(|s| {
+                            l.const_factor
+                                .clone()
+                                .unwrap_or_else(ConstBits::one)
+                                .shl_checked(s)
+                        }),
+                        None => l.const_factor.clone(),
                     };
                     let sources = combine_sources(&l.sources, &r.sources);
-                    let bits_upper = cap_by_width(sum_sources(&sources), l.max_width);
+                    let mut bits_upper = cap_by_width(sum_sources(&sources), l.max_width);
+                    // In ProofOven fixed-width semantics (`eval_bin_shl`), `x << s` shifts out
+                    // the top `s` bits and fills the low `s` bits with zeros.
+                    if let (Some(w), Some(s)) = (l.max_width, shift_f)
+                        && w.is_finite()
+                        && s.is_finite()
+                        && s >= 0.0
+                    {
+                        bits_upper = bits_upper.min(l.bits_upper).min((w - s).max(0.0));
+                    }
+                    let const_bits = match (&l.const_bits, &shift) {
+                        (Some(lv), Some(cb)) => cb.to_usize().and_then(|s| {
+                            let shifted = lv.shl_checked(s)?;
+                            if let Some(w) = l.max_width
+                                && w.is_finite()
+                                && w >= 0.0
+                                && w <= MAX_CONST_BITS as f64
+                            {
+                                Some(shifted.truncate_bits(w.round() as usize))
+                            } else {
+                                Some(shifted)
+                            }
+                        }),
+                        _ => None,
+                    };
                     Some(EntropyVal {
                         bits_upper,
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width: l.max_width,
-                        const_u128: match (l.const_u128, shift) {
-                            (Some(lv), Some(s)) if s < 128 => lv.checked_shl(s as u32),
-                            _ => None,
-                        },
+                        const_bits,
                         neg_of: None,
                         const_factor,
                         tuple_elems: None,
@@ -1175,7 +1781,7 @@ fn expr_entropy_val(
                         sources,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_u128: None,
+                        const_bits: None,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -1191,8 +1797,8 @@ fn expr_entropy_val(
                     .expr_key
                     .clone()
                     .or_else(|| Some(canonical_expr_key(&inner.node)));
-                if ev.const_u128 != Some(0) {
-                    ev.const_u128 = None;
+                if !ev.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
+                    ev.const_bits = None;
                 }
                 ev.const_factor = None;
             }
@@ -1222,7 +1828,7 @@ fn expr_entropy_val(
                 sources: base_ev.sources,
                 expr_key: Some(canonical_expr_key(expr)),
                 max_width,
-                const_u128: None,
+                const_bits: None,
                 neg_of: None,
                 const_factor: None,
                 tuple_elems: None,
@@ -1251,7 +1857,7 @@ fn expr_entropy_val(
                     sources: base_ev.sources,
                     expr_key: Some(canonical_expr_key(expr)),
                     max_width,
-                    const_u128: None,
+                    const_bits: None,
                     neg_of: None,
                     const_factor: None,
                     tuple_elems: None,
@@ -1263,7 +1869,7 @@ fn expr_entropy_val(
                     sources: base_ev.sources,
                     expr_key: Some(canonical_expr_key(expr)),
                     max_width: base_ev.max_width,
-                    const_u128: None,
+                    const_bits: None,
                     neg_of: None,
                     const_factor: None,
                     tuple_elems: None,
@@ -1287,7 +1893,7 @@ fn expr_entropy_val(
                     sources: base_ev.sources,
                     expr_key: Some(canonical_expr_key(expr)),
                     max_width,
-                    const_u128: None,
+                    const_bits: None,
                     neg_of: None,
                     const_factor: None,
                     tuple_elems: None,
@@ -1299,7 +1905,7 @@ fn expr_entropy_val(
                     sources: base_ev.sources,
                     expr_key: Some(canonical_expr_key(expr)),
                     max_width: base_ev.max_width,
-                    const_u128: None,
+                    const_bits: None,
                     neg_of: None,
                     const_factor: None,
                     tuple_elems: None,
@@ -1388,7 +1994,7 @@ fn record_sample_pattern(
                         sources,
                         expr_key: Some(src_key),
                         max_width: Some(bits),
-                        const_u128: None,
+                        const_bits: None,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -1421,7 +2027,7 @@ fn record_sample_pattern(
                     sources,
                     expr_key: Some(src_key),
                     max_width: Some(bits),
-                    const_u128: None,
+                    const_bits: None,
                     neg_of: None,
                     const_factor: None,
                     tuple_elems: None,
@@ -1761,7 +2367,7 @@ pub(crate) fn scheme_method_keyspace_bits_with_fns(
                     sources,
                     expr_key: Some(src_key),
                     max_width: Some(bits),
-                    const_u128: None,
+                    const_bits: None,
                     neg_of: None,
                     const_factor: None,
                     tuple_elems: None,
