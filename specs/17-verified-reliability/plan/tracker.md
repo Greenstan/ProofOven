@@ -32,3 +32,24 @@
 1. **Approve Phase B Plan** (`plan/*.md`) to begin Phase C (Oracles + Corpus) and Wave W1.
 2. **Confirm Per-Category Uncertainty Targets** (`plan/waves.md` §3) and **Native-Engine Promotion Threshold** (`N = 3` consecutive releases with `0` definite disagreements, `plan/engines.md` §4).
 3. **Confirm Local User-Level Install of Tamarin `1.12.0` + Maude + ProVerif `2.05`** (~1.5 GB in `~/.local/bin/` / `~/.opam`, no `sudo`, per `plan/toolchain.md`).
+
+---
+
+## 3. Finding Reconciliation & Closure Ledger
+
+Every external or internal finding admitted at a gate is tracked with the following fields (see `orchestrator_prompt.md §11.3` and `§16.5`):
+
+| Field | Meaning |
+|---|---|
+| `finding_id` | Canonical ID (`EXT-*`, `RT-*`, etc.); preserve original per-model IDs |
+| `source_model(s)` | Model(s) and findings file path(s); never merge files |
+| `reconciled_status` | `confirmed-new`, `confirmed-known-unfixed`, `duplicate-exact`, `duplicate-root-family`, `not-reproducible`, `out-of-scope/wrong-severity` |
+| `severity` | Normalized severity per `orchestrator_prompt.md §6` |
+| `root_cause_family` | Family ID used for batched remediation |
+| `wave_owner` | Wave W1–W8 or Phase F; record reopen/bring-forward decision |
+| `fixture_id` / `test_id` | Failing-first fixture, manifest row, or corpus case created on the frozen baseline |
+| `oracle_gap` | Why existing O1–O12 coverage missed this family; oracle/mutation addition made |
+| `remediation_batch` | Family batch that fixes the mechanism and sibling instances |
+| `closure_evidence` | Commands/outputs, fresh build, tests, oracles/corpus, independent reviewer and red-team sign-off, or user-accepted residual risk |
+
+A wave/gate is not closed under the new rule until every assigned finding has `closure_evidence` or an explicit user-accepted risk entry, zero `CERTAIN-wrong` results remain, and required oracle/mutation thresholds pass.

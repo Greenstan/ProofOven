@@ -770,6 +770,14 @@ Every uncertain result names its construct, step or engine status.
 §7.4 Tests must be seen to fail. Every new test is shown failing against
 the unfixed code, or against a mutant, before it counts.
 
+§7.5 Oracle-gap analysis and family-level coverage. For every confirmed
+finding, record why the existing O1–O12 suite did not catch it. Add or
+strengthen an automated oracle at the **root-cause family** level
+(differential, metamorphic, mutation, certificate-fuzzing, property-based,
+or exact enumeration), not only a single-instance regression test. Oracle
+additions must be shown failing before the fix and passing after, and must
+update the relevant coverage/kill-rate reports.
+
 ==============================================================================
 ## 8. Test corpus generation (Phase C; subagents generate, the orchestrator audits)
 
@@ -883,6 +891,11 @@ Rules:
   labels, and all of category G.
 - The corpus is versioned. Cases are never deleted to make a run pass. A
   label change needs a written justification and a reviewer.
+- The corpus is frozen during external review. Any change to corpus `.oven`
+  or `.expect.toml` files while a gate is open must be recorded, diffed, and
+  audited for label integrity before scoring. No expected label may be
+  loosened to accommodate a fix. Add new findings as separate regression
+  fixtures unless a deliberate, signed label update is justified.
 - The corpus runner (`corpus/run.py`) runs every case in every mode, with
   every applicable engine. It reports:
   - per category: CERTAIN-correct, CERTAIN-wrong (must be 0), uncertainty
@@ -1016,7 +1029,8 @@ Methods include:
 - randomized feature/value/protocol questions and experiments.
 
 Every success becomes a fixture and a corpus case, and reopens the wave. A
-wave closes only after a full red-team round finds nothing new.
+clean red-team round is supporting evidence, not a standalone closure
+criterion; see §16.5 for measurable wave/gate closure rules.
 
 ### 11.2 External review gates (mandatory pauses)
 At each milestone below, the orchestrator STOPS and waits for the user. Until
@@ -1058,7 +1072,11 @@ At each gate:
    - G-END: both prompts.
 
    Multiple models may be asked to run each prompt. Tell the user to keep
-   every model's findings file separate.
+   every model's findings file separate. At least one external pass at
+   G-END must be genuinely **black-box first**: the reviewer runs the prompt
+   without opening source code, records black-box wins/failures, then
+   performs a separate glass-box pass. A glass-box-only report must be
+   labelled as such and cannot serve as black-box independence evidence.
 4. Wait. While waiting, you may only do read-only work, or work in areas
    the gate doesn't cover, and only if the user allows it.
 
@@ -1066,7 +1084,7 @@ When the user returns review results:
 1. Read every `specs/17-verified-reliability/auditor/*_Findings_<PHASE>.md`
    and `specs/17-verified-reliability/red_team/*_Findings_<PHASE>.md` file
    for the gate (and any paths the user gives). Treat these MD files as the
-   raw multi-model evidence; do not rewrite or delete them.
+   raw multi-model evidence; do not rewrite, merge away, or delete them.
 2. Reproduce every reported finding on a fresh build of the gate commit.
    Record each one as confirmed, not reproducible (with evidence), or
    duplicate, preserving which model(s) and phase (`black-box`/`glass-box`
@@ -1083,6 +1101,55 @@ When the user returns review results:
 Move past a gate only with the user's explicit approval, and only when no
 confirmed CRITICAL finding from that gate remains open. The one exception:
 the user explicitly accepts the risk in writing.
+
+### 11.3 Finding intake, reconciliation, and remediation
+
+When external review files arrive at a gate:
+
+1. **Freeze the gate baseline.** Record the exact commit, branch, and fresh
+   release build used for reproduction. All reported findings are treated
+   as claims about that commit until reproduced.
+2. **Preserve source files.** Never rewrite, merge away, or delete any
+   model's findings file. Keep per-model attribution in every reconciliation
+   table.
+3. **Reproduce every finding yourself.** Re-run the exact command from a
+   fresh build and record: `confirmed-new`, `confirmed-known-unfixed`,
+   `duplicate-exact`, `duplicate-root-family`, `not-reproducible`, or
+   `out-of-scope/wrong-severity`. Do not accept any finding, fix, or summary
+   from a subagent without independent reproduction.
+4. **Reconcile against the program record.** Check every finding against
+   `exploration/master_findings_register.md`, all prior gate reports,
+   `plan/waves.md`, and `plan/tracker.md`. Known documented findings count
+   as new work only if they were claimed fixed and still reproduce,
+   regressed, or have a materially new trigger.
+5. **Map scope and ownership.** Assign each confirmed finding to a wave
+   owner and a root-cause family. Findings that belong to future waves
+   (e.g., W6/W7/W8 findings found at a G-W5 gate) must be routed to those
+   waves or explicitly brought forward; do not silently fold future-wave
+   work into a closed wave.
+6. **Create failing-first fixtures.** Every confirmed new root-cause family
+   becomes a fixture, manifest row, or corpus case that fails on the frozen
+   baseline. Labels must have independent provenance. Do not edit existing
+   corpus labels without a written justification and reviewer sign-off.
+7. **Write the gate report and remediation proposal.** Group fixes by
+   root-cause family, not individual finding IDs. For each family list:
+   affected waves, files/ownership locks, architectural mechanism to remove
+   the bug class, family search, tests/oracles to add, regression risks, and
+   verification commands.
+8. **Wait for approval before editing source code.** Do not start
+   remediation or modify compiler/Lean/runtime files until the user
+   explicitly approves the proposed plan.
+9. **Remediate in family batches.** Each batch must include: a failing-first
+   regression test, the general mechanism fix (not a symptom patch), a family
+   search for sibling instances, new oracle/mutation coverage, fresh full
+   test/oracle/corpus runs, independent reviewer sign-off, and internal
+   red-team verification. Reopen affected waves when a fix lands.
+10. **Closure rule.** A wave or gate closes only when all confirmed findings
+    assigned to it are fixed with regression coverage, or explicitly
+    accepted by the user with documented risk; zero `CERTAIN-wrong` results
+    remain; required oracle and mutation thresholds pass; and independent
+    re-verification passes. A red-team round that finds nothing new is
+    supporting evidence, not a standalone stopping criterion.
 
 ==============================================================================
 ## 12. Phase F: Cleanup and full validation (mandatory)
@@ -1263,9 +1330,16 @@ capabilities must never be stronger than the measured evidence.
    number in the output has provenance.
 4. Per-category uncertainty rates meet the targets the user approved. Every
    uncertain result names its reason and what would resolve it.
-5. Each wave passed an internal red-team round that found nothing new, and
-   every external gate (G-A, G-W1, G-W5, G-END) closed with no open
-   confirmed CRITICAL finding.
+5. Every confirmed finding assigned to a wave/gate is either fixed with a
+   failing-first fixture and regression coverage, or explicitly accepted by
+   the user with documented residual risk. No confirmed **Critical or High**
+   finding remains open on a certified verdict path. Zero `CERTAIN-wrong`
+   results remain across manifests and the full corpus. Required
+   oracle/mutation thresholds pass. A clean internal red-team round alone
+   does not close a wave; broad discovery stops when the measured closure
+   criteria pass and a targeted re-audit finds no new root-cause family on
+   the tested TCB surfaces. Every external gate (G-A, G-W1, G-W5, G-END)
+   closed with no open confirmed CRITICAL finding.
 6. The engine registry, the result-mapping tables and the translator spec
    are complete and tested. The O12 checks pass for every engine version.
    Shadow-agreement statistics are published for each native engine. No
