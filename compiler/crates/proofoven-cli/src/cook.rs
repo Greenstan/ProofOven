@@ -1275,6 +1275,48 @@ pub fn cmd_cook(
                 ..ProverConfig::default()
             };
             let prover_report = prove_ir(&loaded.ir, &prover_cfg);
+            let prover_has_error = prover_report
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == proofoven_ir::Severity::Error);
+            let prover_failing = matches!(
+                prover_report.verdict,
+                proofoven_ir::OvenVerdict::Burnt
+                    | proofoven_ir::OvenVerdict::BurntWeak
+                    | proofoven_ir::OvenVerdict::Raw
+                    | proofoven_ir::OvenVerdict::Underbaked
+            ) || prover_has_error;
+            if prover_failing {
+                let code = prover_report.verdict.exit_code(false);
+                let exit_code = if code == 0 {
+                    proofoven_ir::OvenVerdict::Underbaked.exit_code(false)
+                } else {
+                    code
+                };
+                if cfg.is_json() {
+                    cfg.print_json(&serde_json::json!({
+                        "ok": false,
+                        "to": "lean",
+                        "verdict": prover_report.verdict,
+                        "exit_code": exit_code,
+                        "diagnostics": prover_report.diagnostics,
+                        "error": format!(
+                            "proof failed ({:?}); refusing to report ok for Lean export",
+                            prover_report.verdict
+                        ),
+                    }));
+                } else {
+                    emit_io_error(
+                        &loaded.path,
+                        &format!(
+                            "proof failed ({:?}); refusing to emit passing Lean certificate",
+                            prover_report.verdict
+                        ),
+                        cfg,
+                    );
+                }
+                return exit_code;
+            }
             let lean = emit_lean_certificate(&loaded.ir, &prover_report);
 
             let mut verified_res = None;

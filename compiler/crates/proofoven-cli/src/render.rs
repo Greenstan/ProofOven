@@ -1093,6 +1093,41 @@ fn wrap_labeled_text(
         .collect()
 }
 
+pub const FINDINGS_DETECTED_VERDICT_LABEL: &str = "FINDINGS DETECTED WITHIN MODEL";
+
+/// Reconcile an `EpistemicHorizonReceipt::verdict_label` with the final verdict,
+/// inconclusive status, and findings status so it never claims
+/// `NO ATTACK FOUND WITHIN MODEL` alongside `Burnt` / findings / inconclusive exits.
+pub fn reconcile_horizon_label(
+    horizon: &mut EpistemicHorizonReceipt,
+    final_verdict: OvenVerdict,
+    has_inconclusive: bool,
+    has_findings: bool,
+) {
+    use proofoven_cryptanalysis::witness::{
+        ATTACK_FOUND_VERDICT_LABEL, INCONCLUSIVE_VERDICT_LABEL, NO_ATTACK_VERDICT_LABEL,
+    };
+    let findings_present = has_findings
+        || matches!(
+            final_verdict,
+            OvenVerdict::Burnt | OvenVerdict::BurntWeak | OvenVerdict::Raw
+        );
+    if findings_present {
+        if horizon.verdict_label == NO_ATTACK_VERDICT_LABEL
+            || horizon.verdict_label == INCONCLUSIVE_VERDICT_LABEL
+        {
+            horizon.verdict_label = FINDINGS_DETECTED_VERDICT_LABEL.to_string();
+        }
+    } else if has_inconclusive {
+        horizon.verdict_label = INCONCLUSIVE_VERDICT_LABEL.to_string();
+    } else if horizon.verdict_label == INCONCLUSIVE_VERDICT_LABEL
+        || horizon.verdict_label == ATTACK_FOUND_VERDICT_LABEL
+        || horizon.verdict_label == FINDINGS_DETECTED_VERDICT_LABEL
+    {
+        horizon.verdict_label = NO_ATTACK_VERDICT_LABEL.to_string();
+    }
+}
+
 /// Render a compact Epistemic Horizon Receipt section suitable for embedding inside a card.
 pub fn render_horizon_section(
     horizon: &EpistemicHorizonReceipt,
