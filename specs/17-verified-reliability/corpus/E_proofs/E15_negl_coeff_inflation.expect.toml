@@ -1,0 +1,15 @@
+id = "E15_negl_coeff_inflation"
+category = "E"
+parent = "E12_negl_absorbs_q_2pow20"
+perturbation = "Claim `(1 / 2^1000) * negl(lambda)` with loss `1000 * negl(lambda)` (RT-W14-14)"
+literature = ["F4_unaccounted_loss"]
+label_sources = ["exact_bound_arithmetic", "RT-W14-14"]
+rationale = "1000 * negl(lambda) exceeds (1 / 2^1000) * negl(lambda) by a factor of 1000 * 2^1000 (~2^1010); must NEVER be marked bound valid or PROVED."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

@@ -1,0 +1,10 @@
+// Clean-room C18: Tornado-style ZK withdrawal omitting nullifier hash binding (double-spend bug).
+// Ground truth: `nullifier` is unconstrained by `nullifierHash`, allowing unlimited distinct nullifierHashes
+// for the same deposit commitment -> UNDER-CONSTRAINED -> BURNT.
+level L1
+
+zk_tx TornadoWithdraw_MissingNullifier(root: Field, nullifierHash: Field, recipient: Field)
+  private: (secret: Field, nullifier: Field)
+  require:
+    root == Poseidon2(secret, nullifier)
+    recipient == recipient

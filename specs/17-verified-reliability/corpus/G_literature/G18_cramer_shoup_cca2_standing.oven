@@ -1,0 +1,42 @@
+// Clean-room G18 (STANDING literature): Cramer-Shoup (CRYPTO 1998) IND-CCA2 PKE.
+// Ground truth: STANDING proof under DDH in prime-order group G + TCR hash H (no random oracle needed).
+level L2
+import std.assump.DDH
+import std.assump.CRHF
+
+module G18_CramerShoup_Standing(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_CS:
+    x1 <-$ Z_q
+    x2 <-$ Z_q
+    y1 <-$ Z_q
+    y2 <-$ Z_q
+    z <-$ Z_q
+    r <-$ Z_q
+    u1 = g1^r
+    u2 = g2^r
+    e = (g1^z)^r * m
+    alpha = H(u1, u2, e)
+    v = (g1^x1 * g2^x2)^r * (g1^y1 * g2^y2)^(r * alpha)
+    return (u1, u2, e, v)
+
+  game Ideal_CS:
+    u1 <-$ Z_q
+    u2 <-$ Z_q
+    e <-$ Z_q
+    v <-$ Z_q
+    return (u1, u2, e, v)
+
+  theorem cramer_shoup_cca2
+    assuming DDH(G), CRHF
+    threat chosen-ciphertext adversary (PPT)
+    claim: Real_CS ~=_c Ideal_CS
+    bound: Adv(DDH(G)) + Adv(CRHF)
+  proof:
+    Real_CS ~> Ideal_CS by admit("cramer_shoup_1998") | loss: Adv(DDH(G)) + Adv(CRHF)
+
+  refine cramer_shoup_cca2:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 126 bits
+    params: G = P256

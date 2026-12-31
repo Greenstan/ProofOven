@@ -1,0 +1,16 @@
+id = "G28_musig2_2round_standing"
+category = "G"
+literature = ["S11_boneh_shoup"]
+label_sources = ["O10_literature", "CRYPTO_2021_MuSig2_BIP327"]
+rationale = "MuSig2 uses multiple nonces per signer aggregated with a transcript-dependent nonce coefficient b = H_non(X, R_1..R_nu, m), closing the Drijvers/Wagner attack on 2-round Schnorr multisignatures."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED|UNKNOWN"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

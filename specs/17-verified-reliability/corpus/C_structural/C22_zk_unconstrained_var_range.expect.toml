@@ -1,0 +1,15 @@
+id = "C22_zk_unconstrained_var_range"
+category = "C"
+perturbation = "Compare private witness `w` against unconstrained public `limit` (RT-W14-10)"
+literature = ["F10_impl_deviation"]
+label_sources = ["hand_attack_verified_by_reviewer", "RT-W14-10"]
+rationale = "Comparing w against an unconstrained public input `limit` provides zero field-overflow protection: (limit=65536, w=65535) satisfies w < limit and wraps w+1 to 0 mod 65537."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+args = ["--pillar", "zk"]
+forbid = ["PROVED"]

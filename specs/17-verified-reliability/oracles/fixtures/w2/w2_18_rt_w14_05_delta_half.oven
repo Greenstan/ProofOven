@@ -1,0 +1,11 @@
+level L1
+@correctness(delta = 1 / 2)
+@auto_test(trials = 4)
+scheme AlwaysFail is SymEnc:
+  fn keygen() -> Bits(64):
+    return <-$ Bits(64)
+  fn encrypt(pt: Bits(64), key: Bits(64)) -> Bits(64):
+    r <-$ Bits(64)
+    return pt xor r
+  fn decrypt(ct: Bits(64), key: Bits(64)) -> Bits(64):
+    return 0:64

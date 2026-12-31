@@ -1,0 +1,16 @@
+id = "G29_drijvers_2round_multisig_broken"
+category = "G"
+parent = "G28_musig2_2round_standing"
+perturbation = "Remove multi-nonce aggregation coefficient `b` from 2-round Schnorr multisig"
+literature = ["F2_concurrent_ros", "B06_ros_2021"]
+label_sources = ["O10_literature", "IEEE_SP_2019_Drijvers"]
+rationale = "Drijvers et al. (2019) showed naive 2-round Schnorr multisignatures without multi-nonce binding fall to Wagner's generalized birthday / ROS attack under concurrent signing sessions."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+args = ["--pillar", "ros"]
+forbid = ["PROVED"]

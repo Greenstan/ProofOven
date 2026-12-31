@@ -1,0 +1,9 @@
+// Clean-room C22 (RT-W14-10): Unconstrained public upper bound `w < limit` in ZK circuit.
+// Ground truth: Choosing limit = 65536 (p-1 mod 65537) and w = 65535 wraps `out = w + 1 == 0` -> BURNT.
+level L1
+
+zk_tx FakeRange(limit: Field, out: Field)
+  private: (w: Field)
+  require:
+    w < limit
+    out == w + 1

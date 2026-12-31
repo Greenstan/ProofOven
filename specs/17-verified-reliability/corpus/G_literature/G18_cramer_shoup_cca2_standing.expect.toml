@@ -1,0 +1,16 @@
+id = "G18_cramer_shoup_cca2_standing"
+category = "G"
+literature = ["S16_cramer_shoup_1998", "S11_boneh_shoup"]
+label_sources = ["O10_literature", "CRYPTO_1998_Cramer_Shoup"]
+rationale = "Cramer-Shoup PKE is the classic standard-model IND-CCA2 construction reducing to DDH and target-collision-resistant hashing (no ROM required)."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "PROVED|UNKNOWN"
+forbid = ["BURNT", "BURNT-WEAK"]
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

@@ -1,0 +1,15 @@
+id = "G30_dual_ec_drbg_backdoor"
+category = "G"
+literature = ["F9_backdoor_parameter"]
+label_sources = ["O10_literature", "Checkoway_2014_DualEC"]
+rationale = "Dual_EC_DRBG leaks internal generator state to anyone knowing the discrete log relating fixed curve points P and Q, enabling complete prediction of all subsequent outputs."
+expected_verdict = "BURNT"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,27 @@
+// Clean-room G31 (BROKEN literature): Lim-Lee (CRYPTO 1997) small-subgroup confinement attack on DH.
+// Ground truth: Accepting unvalidated peer point h of small order r=3 in Z(19)* confines shared secret
+// to {1, 7, 11}, recovering sk mod 3 in <= 3 trials (adv = 1.0) -> BURNT.
+level L1
+
+fn mod_pow(base: Int, exp: Int, m: Int) -> Int:
+  acc = 1
+  b = base % m
+  e = exp
+  while e > 0:
+    if (e % 2) == 1:
+      acc = (acc * b) % m
+    b = (b * b) % m
+    e = e / 2
+  return acc
+
+test "Small-subgroup DH point of order 3 leaks secret exponent mod 3":
+  p = 19
+  // h = 7 has exact order 3 in Z_19*: 7^1=7, 7^2=11, 7^3=1
+  h = 7
+  assert((h * h * h) % p == 1)
+  sk = 14
+  shared = mod_pow(h, sk, p)
+  assert(shared == 11)
+  // sk mod 3 = 2 matches 7^2 mod 19 = 11 (only 3 possibilities!)
+  assert(mod_pow(h, sk % 3, p) == shared)
+  assert(sk % 3 == 2)

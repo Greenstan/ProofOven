@@ -1,0 +1,17 @@
+// Clean-room H09 (Novel): Weak repeating-key cipher wrapped behind custom helper `my_seal`/`my_open`.
+// Ground truth: Renaming helper functions does not strengthen repeating 4-byte XOR/shift cipher -> BURNT.
+level L1
+
+fn my_seal(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  return [ (pt[i] + key[i % 4]) % 26 | i in 0..len(pt) ]
+
+fn my_open(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  return [ (ct[i] + 26 - key[i % 4]) % 26 | i in 0..len(ct) ]
+
+scheme CustomWrappedVig is SymEnc:
+  fn keygen() -> Z_26[*]:
+    return [ (<-$ Z_26) | _ in 0..4 ]
+  fn encrypt(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    return my_seal(pt, key)
+  fn decrypt(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+    return my_open(ct, key)

@@ -1,0 +1,16 @@
+// Clean-room E15 (RT-W14-14): Bound `(1 / 2^1000) * negl(lambda)` vs hop loss `1000 * negl(lambda)`.
+// Ground truth: 1000 > 2^-1000 by factor ~2^1010 -> INVALID bound -> MUST NOT be accepted as valid!
+level L2
+
+game G0:
+  x <-$ Bits(128)
+  return x
+game G1:
+  x <-$ Bits(128)
+  return x
+
+theorem t_negl_inflate
+  claim: G0 ~=_s G1
+  bound: (1 / 2^1000) * negl(lambda)
+proof:
+  G0 ~> G1 by stat_tvd | loss: 1000 * negl(lambda)

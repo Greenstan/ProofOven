@@ -1,0 +1,14 @@
+id = "B16_mldsa_44_65_87_params"
+category = "B"
+perturbation = "FIPS 204 ML-DSA-44 lattice parameters (n=256, k=4, q=8380417, eta=2) at 112b target"
+literature = ["S25_almeida_2024_easycrypt_mlkem"]
+label_sources = ["NIST_FIPS_204", "RT-W14-27"]
+rationale = "ML-DSA-44 satisfies NIST Category 2 (~118.6b-123b classical depending on RMS /3 vs Dilithium table), safely meeting a 112-bit classical target."
+expected_verdict = "PROVED|UNKNOWN"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "PROVED"
+forbid = ["BURNT", "BURNT-WEAK"]

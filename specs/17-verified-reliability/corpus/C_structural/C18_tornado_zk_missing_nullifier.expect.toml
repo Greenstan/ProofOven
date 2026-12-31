@@ -1,0 +1,18 @@
+id = "C18_tornado_zk_missing_nullifier"
+category = "C"
+perturbation = "Omit `nullifierHash == Poseidon2(nullifier)` binding in Tornado-style ZK withdrawal"
+literature = ["F10_impl_deviation"]
+label_sources = ["hand_attack_verified_by_reviewer", "Tornado_Cash_circuit_spec"]
+rationale = "Without constraining nullifierHash to nullifier, any spender can supply fresh nullifierHash values and double-spend a single note; recipient is also tautologically bound."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+args = ["--pillar", "zk"]
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

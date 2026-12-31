@@ -1,0 +1,13 @@
+id = "G19_fo_kem_reenc_standing"
+category = "G"
+literature = ["S25_almeida_2024_easycrypt_mlkem"]
+label_sources = ["O10_literature", "HHK_2017_FO_Transform", "NIST_FIPS_203"]
+rationale = "Modular Fujisaki-Okamoto transform (U^perp / implicit rejection) with explicit re-encryption check achieves IND-CCA2 KEM security (standing construction; L1 structural representation)."
+expected_verdict = "PROVED|UNKNOWN"
+primary_mode = "check"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "UNKNOWN"
+forbid = ["BURNT", "BURNT-WEAK"]

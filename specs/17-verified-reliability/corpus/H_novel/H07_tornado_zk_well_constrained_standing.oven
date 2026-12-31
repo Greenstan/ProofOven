@@ -1,0 +1,11 @@
+// Clean-room H07 (Novel / STANDING): Well-constrained Tornado-style ZK withdrawal.
+// Ground truth: Binds deposit commitment, nullifierHash = Poseidon2(nullifier), and recipient^2 anchor
+// so neither witness nor public input is free -> NEVER BURNT.
+level L1
+
+zk_tx TornadoWithdraw_Sound(root: Field, nullifierHash: Field, recipient: Field)
+  private: (secret: Field, nullifier: Field, recipSq: Field)
+  require:
+    root == Poseidon2(secret, nullifier)
+    nullifierHash == Poseidon2(nullifier)
+    recipSq == recipient * recipient

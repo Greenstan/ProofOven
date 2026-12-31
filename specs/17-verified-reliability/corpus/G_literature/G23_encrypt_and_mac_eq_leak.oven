@@ -1,0 +1,22 @@
+// Clean-room G23 (BROKEN literature): Encrypt-and-MAC (E&M) with deterministic MAC.
+// Ground truth: Bellare-Namprempre (2000): deterministic `t = MAC(k_m, m)` leaks plaintext equality
+// `m1 == m2 <=> t1 == t2` -> breaks IND-CPA with advantage 1.0 -> BURNT.
+level L1
+
+fn eam_encrypt(k_e: Bits(128), k_m: Bits(128), pt: Bytes) -> (Bits(96), Bytes, Bytes):
+  iv <-$ Bits(96)
+  c = pt xor SHA256(k_e || iv)
+  // BUG: deterministic MAC over plaintext leaks equality of plaintexts!
+  t = HMAC_SHA256(k_m, pt)
+  return (iv, c, t)
+
+test "Encrypt-and-MAC with deterministic MAC breaks IND-CPA via tag equality":
+  ke = 0x11111111111111111111111111111111:128
+  km = 0x22222222222222222222222222222222:128
+  m0 = SHA256("attack-at-dawn")
+  m1 = SHA256("retreat-at-dusk")
+  (_, _, t0a) = eam_encrypt(ke, km, m0)
+  (_, _, t0b) = eam_encrypt(ke, km, m0)
+  (_, _, t1) = eam_encrypt(ke, km, m1)
+  assert(t0a == t0b)
+  assert(t0a != t1)

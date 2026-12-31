@@ -1,0 +1,14 @@
+id = "E17_cross_section_case_qh"
+category = "E"
+perturbation = "Insert `params: Q_H = 1` alongside `profile: q_H = 2^40` (RT-W14-28)"
+literature = ["F4_unaccounted_loss"]
+label_sources = ["exact_bound_arithmetic", "RT-W14-28"]
+rationale = "Case-colliding `Q_H = 1` must not silently shadow `q_H = 2^40`; the true birthday loss (2^40)^2 / 2^128 = 2^-48 yields 48.0b classical, far below 128b."
+expected_verdict = "BURNT-WEAK|BURNT|MODEL-ILLFORMED"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT|MODEL-ILLFORMED"
+forbid = ["PROVED"]

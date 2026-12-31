@@ -1,0 +1,18 @@
+id = "A11_parenthesized_ow_cpa_ind_cca"
+category = "A"
+parent = "B05_feistel_3r_prp"
+perturbation = "Wrap notion name in parentheses `is (IND_CCA)` (RT-W14-18)"
+literature = ["F1_model_gap"]
+label_sources = ["O5_metamorphic", "Luby_Rackoff_1988"]
+rationale = "3-round Feistel is vulnerable to a 3-query CCA distinguisher (BRK-21-CCA). Parenthesizing `IND_CCA` as `(IND_CCA)` preserves meaning and MUST still refute the claim."
+expected_verdict = "BURNT|UNKNOWN"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]
+[modes.attack]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

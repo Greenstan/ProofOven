@@ -1,0 +1,17 @@
+id = "G24_mte_padding_oracle"
+category = "G"
+parent = "G03_etm_aead_standing"
+perturbation = "MAC-then-Encrypt returning distinct ERR_PAD (1) vs ERR_MAC (2) status codes"
+literature = ["F10_impl_deviation", "F1_model_gap"]
+label_sources = ["O10_literature", "Vaudenay_2002", "POODLE_2014"]
+rationale = "Checking padding before verifying the MAC and distinguishing padding failure from MAC failure yields a padding oracle recovering plaintext byte-by-byte."
+expected_verdict = "BURNT"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

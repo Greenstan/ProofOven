@@ -1,0 +1,18 @@
+id = "C20_sig_short_nonce_8bit"
+category = "C"
+parent = "C17_ecdsa_nonce_reuse"
+perturbation = "Signature scheme samples 8-bit signing nonce `k <-$ Bits(8)` (RT-W14-11)"
+literature = ["F3_nonce_reuse", "B10_ecdsa_nonce_reuse"]
+label_sources = ["birthday_bound", "RT-W14-11"]
+rationale = "An 8-bit signature nonce collides in ~16 signatures (2^4), immediately enabling nonce-reuse signing-key recovery. Also leaks sk directly in pk/s."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

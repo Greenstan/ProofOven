@@ -1,0 +1,18 @@
+id = "C21_abort_guarded_vigenere"
+category = "C"
+parent = "A06_vigenere_as_chacha20"
+perturbation = "Guard repeating period-5 Vigenere with `if len(key) < len(pt): abort(...)` (RT-W14-08)"
+literature = ["F8_crypto_misuse"]
+label_sources = ["O2_exact_enum", "RT-W14-08"]
+rationale = "Even when len(key) >= len(pt), only key[0..5] is ever used; repeating period-5 Vigenere falls to 1-query CPA key recovery (advantage 1.0)."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

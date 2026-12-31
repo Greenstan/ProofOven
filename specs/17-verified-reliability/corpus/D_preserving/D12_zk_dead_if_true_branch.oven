@@ -1,0 +1,13 @@
+// Clean-room D12: Sound linear ZK circuit with dead `if true: assert(true)` in companion helper.
+// Ground truth: Unique witness (w = c - x) over F_65537; dead branch does not alter satisfiability -> NEVER BURNT.
+level L1
+
+fn check_noop(v: Field) -> Bool:
+  if true:
+    assert(true)
+  return true
+
+zk_tx SoundLinearDeadBranch(c: Field, x: Field)
+  private: (w: Field)
+  require:
+    c == x + w

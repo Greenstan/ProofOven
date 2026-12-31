@@ -256,6 +256,90 @@ def run_analytical_self_tests() -> Tuple[int, int, List[str]]:
     d_prf_dist = stateful_prf_two_queries(3, 0, 1)
     check("r3_prv_01_stateful_prf_distinct_bits3_tvd", tvd(d_prf_dist, d_fresh_2), Fraction(0))
 
+    # 9. 3-party additive secret sharing over Z(7): 2-corrupt TVD=0 vs 3-corrupt TVD=1
+    d_add2_s0 = SubDist.zmod(p).product(SubDist.zmod(p))
+    d_add2_s1 = SubDist.zmod(p).product(SubDist.zmod(p))
+    check("additive_3party_2corrupt_z7_tvd", tvd(d_add2_s0, d_add2_s1), Fraction(0))
+    d_add3_s0 = d_add2_s0.map(lambda r12, s=s0: (r12[0], r12[1], (s - r12[0] - r12[1]) % p))
+    d_add3_s1 = d_add2_s1.map(lambda r12, s=s1: (r12[0], r12[1], (s - r12[0] - r12[1]) % p))
+    check("additive_3party_3corrupt_z7_tvd", tvd(d_add3_s0, d_add3_s1), Fraction(1))
+
+    # 10. Shamir 2-of-5 over Z(7): 1-corrupt TVD=0 vs 2-corrupt TVD=1 (RT-W14-16)
+    d_sh25_1_s0 = SubDist.zmod(p).map(lambda a: (s0 + a * 3) % p)
+    d_sh25_1_s1 = SubDist.zmod(p).map(lambda a: (s1 + a * 3) % p)
+    check("shamir_2of5_1corrupt_z7_tvd", tvd(d_sh25_1_s0, d_sh25_1_s1), Fraction(0))
+    d_sh25_2_s0 = SubDist.zmod(p).map(lambda a: ((s0 + a * 1) % p, (s0 + a * 2) % p))
+    d_sh25_2_s1 = SubDist.zmod(p).map(lambda a: ((s1 + a * 1) % p, (s1 + a * 2) % p))
+    check("shamir_2of5_2corrupt_z7_tvd", tvd(d_sh25_2_s0, d_sh25_2_s1), Fraction(1))
+
+    # 11. CBC fixed-IV (IV=0) 2-block distinguisher on Bits(2) with random permutation pi in S_4
+    import itertools
+
+    perms4 = list(itertools.permutations(range(4)))
+    d_perm4 = SubDist.uniform(perms4)
+    # Fixed IV=0 encrypting prefix block m=1 twice produces identical first ciphertext block (pi(1), pi(1))
+    d_cbc_fixed_same = d_perm4.map(lambda pi: (pi[1 ^ 0], pi[1 ^ 0]))
+    d_bits2_pair = SubDist.bits(2).product(SubDist.bits(2))
+    check(
+        "cbc_fixed_iv_2blk_bits2_tvd",
+        tvd(d_cbc_fixed_same, d_bits2_pair),
+        Fraction(3, 4),
+        "fixed IV forces c1 == c1' across repeated prefix blocks",
+    )
+
+    # 12. Encrypt-and-MAC with deterministic MAC on Bits(3): (t(m0), t(m0)) vs (t(m0), t(m1)) => TVD = 7/8
+    d_eam_same = stateful_prf_two_queries(3, 2, 2)
+    d_eam_diff = stateful_prf_two_queries(3, 2, 5)
+    check(
+        "eam_det_mac_eq_leak_bits3_tvd",
+        tvd(d_eam_same, d_eam_diff),
+        Fraction(7, 8),
+        "deterministic MAC leaks plaintext equality m0 == m1",
+    )
+
+    # 13. Composite Z(15)* squaring vs prime Z(17)* generator modular exponentiation
+    d_z15_sq = SubDist.zmod_units(15).map(lambda x: (x * x) % 15)
+    check(
+        "z15_composite_square_vs_units_tvd",
+        tvd(d_z15_sq, SubDist.zmod_units(15)),
+        Fraction(3, 4),
+        "only {1,4} are quadratic residues out of 8 units in Z(15)*",
+    )
+    d_z17_gen = SubDist.zmod(16).map(lambda a: pow(3, a, 17))
+    check(
+        "z17_prime_gen3_vs_units_tvd",
+        tvd(d_z17_gen, SubDist.zmod_units(17)),
+        Fraction(0),
+        "3 is a primitive root mod 17 (ord=16)",
+    )
+
+    # 14. 2-round Feistel CPA exact advantage on (Bits(1), Bits(1)) vs uniform random permutation on {0..3}
+    # Standard 2-round Feistel: (L0, R0) -> (R0, L0^F1(R0)) -> (L0^F1(R0), R0^F2(L0^F1(R0)))
+    # Querying (0, 0) and (1, 0) forces L1 ^ L2 == 0 ^ 1 == 1 for ALL 16 pairs (F1, F2).
+    rf_bits1 = [(a, b) for a in (0, 1) for b in (0, 1)]
+    f_pairs = [(f1, f2) for f1 in rf_bits1 for f2 in rf_bits1]
+
+    def feistel2_l(l0: int, r0: int, f1: Tuple[int, int]) -> int:
+        return l0 ^ f1[r0]
+
+    d_f2_l1l2 = SubDist.uniform(f_pairs).map(
+        lambda fs: (feistel2_l(0, 0, fs[0]), feistel2_l(1, 0, fs[0]))
+    )
+    # Random permutation pi on 4 elements {(0,0),(0,1),(1,0),(1,1)} mapped to (L1, L2) for inputs 0=(0,0) and 2=(1,0)
+    d_rp_l1l2 = d_perm4.map(lambda pi: (pi[0] >> 1, pi[2] >> 1))
+    check(
+        "feistel_2r_cpa_bits1_vs_rp_tvd",
+        tvd(d_f2_l1l2, d_rp_l1l2),
+        Fraction(1, 3),
+        "2-round Feistel forces L1^L2==1 with prob 1 vs 2/3 for random permutation on 4 elems",
+    )
+    check(
+        "feistel_2r_cpa_bits1_vs_unif_tvd",
+        tvd(d_f2_l1l2, SubDist.bits(1).product(SubDist.bits(1))),
+        Fraction(1, 2),
+        "exact optimal advantage against uniform pair on Bits(1)^2",
+    )
+
     return passed, failed, lines
 
 
@@ -286,6 +370,13 @@ def run_oven_differential_tests(oven_bin: Path) -> Tuple[int, int, List[str]]:
         ("bits4_short_key_xor", "(10 xor 3)", 10 ^ 3),
         ("two_time_pad_diff", "((5 xor 9) xor (12 xor 9))", (5 ^ 9) ^ (12 ^ 9)),
         ("cyclic_group_z17_order", "((3 ^ 16) % 17)", pow(3, 16, 17)),
+        ("additive_3party_sum_z7", "((4 + 5 + ((2 - 4 - 5 + 14) % 7)) % 7)", 2),
+        ("shamir_2of5_z7_lagrange", "((2 * ((5 + 4 * 1) % 7) - ((5 + 4 * 2) % 7) + 14) % 7)", 5),
+        ("cbc_fixed_iv_blk0_eq", "((1 xor 0) == (1 xor 0))", "true"),
+        ("eam_det_mac_eq_xor", "((6 xor 3) xor (6 xor 3))", 0),
+        ("z15_composite_qr_7sq", "((7 * 7) % 15)", (7 * 7) % 15),
+        ("z15_composite_qr_8sq", "((8 * 8) % 15)", (8 * 8) % 15),
+        ("feistel_2r_cpa_xor_cancel", "((0 xor 1) xor (1 xor 1))", (0 ^ 1) ^ (1 ^ 1)),
     ]
 
     oven_lines = ["level L0", "fn main():"]

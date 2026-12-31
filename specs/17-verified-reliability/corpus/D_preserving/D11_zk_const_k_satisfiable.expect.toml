@@ -1,0 +1,15 @@
+id = "D11_zk_const_k_satisfiable"
+category = "D"
+perturbation = "Extract literal `2` to top-level `const K = 2` in satisfiable linear zk_tx (RT-W14-17)"
+literature = ["F10_impl_deviation"]
+label_sources = ["exact_algebra_F65537", "RT-W14-17"]
+rationale = "(x=2, w=2) uniquely satisfies all three constraints over F_65537; extracting `const K = 2` preserves satisfiability and uniqueness (must NEVER be BURNT)."
+expected_verdict = "UNKNOWN"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "UNKNOWN"
+args = ["--pillar", "zk"]
+forbid = ["BURNT", "BURNT-WEAK"]

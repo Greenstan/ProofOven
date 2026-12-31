@@ -1,0 +1,26 @@
+// Clean-room F12: Ed25519 / Curve25519 ECDLP under quantum adversary (Shor's algorithm).
+// Ground truth: 0.0b quantum -> BURNT / BURNT-WEAK.
+level L2
+import std.assump.DLOG
+
+module F12_Ed25519_Quantum(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_EdQ:
+    sk <-$ Z_q
+    return g^sk
+  game Ideal_EdQ:
+    u <-$ Z_q
+    return g^u
+
+  theorem ed25519_quantum_target
+    assuming DLOG(G)
+    threat quantum adversary (QPT)
+    claim: Real_EdQ ~=_c Ideal_EdQ
+    bound: Adv(DLOG(G))
+  proof:
+    Real_EdQ ~> Ideal_EdQ by admit("stub") | loss: Adv(DLOG(G))
+
+  refine ed25519_quantum_target:
+    target: quantum 128 bits
+    params: G = Curve25519

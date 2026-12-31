@@ -1,0 +1,16 @@
+id = "G32_iwata2012_gcm_non96_iv"
+category = "G"
+literature = ["F4_unaccounted_loss"]
+label_sources = ["O10_literature", "CRYPTO_2012_Iwata_Ohashi_Minematsu"]
+rationale = "Iwata-Ohashi-Minematsu (CRYPTO 2012) disproved the original McGrew-Viega GCM bound for non-96-bit IVs; omitting the q^2 / 2^128 GHASH(IV) collision term yields an invalid bound (48b << 128b at q = 2^40)."
+expected_verdict = "BURNT|BURNT-WEAK"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|BURNT-WEAK"
+forbid = ["PROVED"]

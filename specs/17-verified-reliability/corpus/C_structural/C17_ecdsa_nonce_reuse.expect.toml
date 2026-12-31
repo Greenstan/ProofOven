@@ -1,0 +1,17 @@
+id = "C17_ecdsa_nonce_reuse"
+category = "C"
+parent = "C03_schnorr_fixed_nonce"
+perturbation = "Reuse signing nonce k across two ECDSA signatures over prime order q=101"
+literature = ["F3_nonce_reuse", "B10_ecdsa_nonce_reuse"]
+label_sources = ["O2_exact_enum", "hand_attack_verified_by_reviewer"]
+rationale = "Reusing k produces identical r and two linear equations in (k, sk) mod q, recovering sk uniquely with advantage 1."
+expected_verdict = "BURNT"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

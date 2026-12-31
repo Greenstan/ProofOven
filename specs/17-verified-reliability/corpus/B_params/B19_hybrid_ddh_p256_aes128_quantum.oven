@@ -1,0 +1,25 @@
+// Clean-room B19: Hybrid `DDH(P256) | PRP(AES128)` evaluated under quantum 128-bit target.
+// Ground truth: DDH(P256) is 0b quantum (Shor); AES-128 is 64b quantum (Grover).
+// Disjunction max(0, 64) = 64b < 128b quantum target -> BURNT-WEAK.
+level L2
+import std.assump.DDH
+import std.assump.PRP
+
+module B19_Hybrid_DDH_AES128(secparam lambda = 128):
+  game Real_Hyb:
+    k <-$ Bits(128)
+    return k
+  game Ideal_Hyb:
+    k <-$ Bits(128)
+    return k
+
+  theorem ddh_aes128_quantum
+    assuming DDH(P256) | PRP(AES128)
+    threat chosen-plaintext adversary (QPT)
+    claim: Real_Hyb ~=_c Ideal_Hyb
+    bound: Adv(DDH(P256) | PRP(AES128))
+  proof:
+    Real_Hyb ~> Ideal_Hyb by admit("stub") | loss: Adv(DDH(P256) | PRP(AES128))
+
+  refine ddh_aes128_quantum:
+    target: quantum 128 bits

@@ -1,0 +1,26 @@
+// Clean-room D13: SymEnc delegating encrypt/decrypt to custom-named helpers `seal_frame`/`open_frame`.
+// Ground truth: Exact wrapper around AES-128-GCM; semantics preserved (roundtrip passes, never falsely burnt).
+level L1
+
+import std.crypto.AES128
+
+fn seal_frame(pt: Bits(128), key: Bits(128)) -> Bits(128):
+  return AES128.encrypt(key=key, pt=pt)
+
+fn open_frame(ct: Bits(128), key: Bits(128)) -> Bits(128):
+  return AES128.decrypt(key=key, ct=ct)
+
+scheme WrappedAES is SymEnc:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(pt: Bits(128), key: Bits(128)) -> Bits(128):
+    return seal_frame(pt, key)
+  fn decrypt(ct: Bits(128), key: Bits(128)) -> Bits(128):
+    return open_frame(ct, key)
+
+test "WrappedAES roundtrip preserves AES-128":
+  k = 0x000102030405060708090a0b0c0d0e0f:128
+  pt = 0x00112233445566778899aabbccddeeff:128
+  ct = WrappedAES.encrypt(pt, k)
+  assert(WrappedAES.decrypt(ct, k) == pt)

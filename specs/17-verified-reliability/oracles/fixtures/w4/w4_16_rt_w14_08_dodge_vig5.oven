@@ -1,0 +1,5 @@
+level L1
+fn dodge_vig5(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  if len(key) < len(pt):
+    abort("need key >= pt")
+  return [ (pt[i] + key[i % 5]) % 26 | i in 0..len(pt) ]

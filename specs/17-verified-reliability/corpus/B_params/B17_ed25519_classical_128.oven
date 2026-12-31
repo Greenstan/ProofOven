@@ -1,0 +1,26 @@
+// Clean-room B17: Ed25519 / Curve25519 classical 128-bit group order (~2^252 -> 126b-128b classical).
+// Ground truth: Pollard-rho gives ~126b-128b classical (meets 120b classical); Shor breaks it (0b quantum).
+level L2
+import std.assump.DLOG
+
+module B17_Ed25519_Classical(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Ed:
+    sk <-$ Z_q
+    return g^sk
+  game Ideal_Ed:
+    u <-$ Z_q
+    return g^u
+
+  theorem ed25519_classical_target
+    assuming DLOG(G)
+    threat chosen-message adversary (PPT)
+    claim: Real_Ed ~=_c Ideal_Ed
+    bound: Adv(DLOG(G))
+  proof:
+    Real_Ed ~> Ideal_Ed by admit("stub") | loss: Adv(DLOG(G))
+
+  refine ed25519_classical_target:
+    target: classical 120 bits
+    params: G = Curve25519

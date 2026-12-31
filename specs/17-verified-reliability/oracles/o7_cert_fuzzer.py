@@ -207,6 +207,25 @@ def seal_v3_correct(cert: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def seal_v3_sim(cert: Dict[str, Any]) -> Dict[str, Any]:
+    ordered = {
+        "schema_version": cert["schema_version"],
+        "kind": cert["kind"],
+        "theorem_name": cert["theorem_name"],
+        "protocol_name": cert["protocol_name"],
+        "functionality_name": cert["functionality_name"],
+        "modulus": cert["modulus"],
+        "total_parties": cert["total_parties"],
+        "threshold": cert["threshold"],
+        "declared_leakage": cert["declared_leakage"],
+        "cases": cert["cases"],
+    }
+    digest = blake3_hex(b"ProofOven.ProofCertificateV3Sim:" + compact_json_bytes(ordered))
+    out = copy.deepcopy(cert)
+    out["sim_blake3"] = digest
+    return out
+
+
 def verify_blake3_kats() -> Tuple[bool, str]:
     h_empty = blake3_hex(b"")
     exp_empty = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
@@ -473,6 +492,170 @@ def run_adversarial_suite(oven_bin: Path, tmpdir: Path, use_lean: bool) -> Tuple
     else:
         failed += 1
         lines.append(f"  [FAIL] AUD-CRT-1_v3_source_l2_admit: failed to emit seed V3 cert (rc={bake_proc.returncode})")
+
+    # 9. RT-W14-16: Forged ProofCertificateV3Sim (t=2, n=5) single-mask Shamir gap (party_idx=3 not in [1,2])
+    import itertools
+
+    shamir_cases = []
+    for pair in itertools.combinations([1, 2, 3, 4, 5], 2):
+        shamir_cases.append(
+            {
+                "case_name": f"corrupt_{pair[0]}_{pair[1]}",
+                "corrupted_parties": list(pair),
+                "real_sample_var": "r",
+                "sim_sample_var": "s",
+                "real_view": {
+                    "ModAdd": {
+                        "a": {"HonestInput": {"party": "P1"}},
+                        "b": {"ModMul": {"a": {"SampleVar": {"name": "r"}}, "b": {"ConstNat": {"v": 3}}}},
+                    }
+                },
+                "sim_view": {"SampleVar": {"name": "s"}},
+                "step": {
+                    "ShamirLinearMask": {
+                        "honest_party": "P1",
+                        "party_idx": 3,
+                        "inv_idx": 6,
+                    }
+                },
+            }
+        )
+    c9 = seal_v3_sim(
+        {
+            "schema_version": 3,
+            "kind": "simulation",
+            "theorem_name": "forged_shamir_2of5",
+            "protocol_name": "Shamir2of5",
+            "functionality_name": "F_SecretShare",
+            "modulus": 17,
+            "total_parties": 5,
+            "threshold": 2,
+            "declared_leakage": [],
+            "cases": shamir_cases,
+            "sim_blake3": "",
+        }
+    )
+    p9 = tmpdir / "adv9_rt_w14_16_shamir_2of5.json"
+    p9.write_text(json.dumps(c9, indent=2), encoding="utf-8")
+    lean_ready = use_lean and (REPO_ROOT / "lean" / ".lake").is_dir()
+    rc, out = run_verify(oven_bin, p9, ["--both"] if lean_ready else ["--rust"])
+    check_rejected("RT-W14-16_v3sim_shamir_2of5_single_mask", rc, out, note="t=2,n=5 single-mask party_idx=3")
+
+    # 10. RT-W14-15: Forged V1 cert with unbound dummy traces Var("x")==Var("x") / Var("y")==Var("y")
+    c10 = base_v1_clean()
+    c10["protocol_name"] = "FakeProto"
+    c10["theorem_name"] = "fake_ind_cpa"
+    c10["claim_start"] = "RealBroken"
+    c10["claim_end"] = "Ideal"
+    c10["declared_assumptions"] = ["DDH(G)"]
+    c10["claimed_bound"] = {
+        "const_part": {"num": "0", "den": "1"},
+        "terms": {"DDH(G)": {"num": "1", "den": "1"}},
+    }
+    c10["hops"] = [
+        {
+            "from_game": "RealBroken",
+            "to_game": "Ideal",
+            "loss": {
+                "const_part": {"num": "0", "den": "1"},
+                "terms": {"DDH(G)": {"num": "1", "den": "1"}},
+            },
+            "evidence": {
+                "kind": "reduction",
+                "assumption_name": "DDH(G)",
+                "adversary_name": "B",
+                "advantage_factor": {"num": "1", "den": "1"},
+                "reduction_loss_term": {
+                    "const_part": {"num": "0", "den": "1"},
+                    "terms": {"DDH(G)": {"num": "1", "den": "1"}},
+                },
+                "real_endpoint_trace": {
+                    "lhs": {"node": "var", "data": "x"},
+                    "rhs": {"node": "var", "data": "x"},
+                    "steps": [],
+                },
+                "ideal_endpoint_trace": {
+                    "lhs": {"node": "var", "data": "y"},
+                    "rhs": {"node": "var", "data": "y"},
+                    "steps": [],
+                },
+            },
+        }
+    ]
+    p10 = tmpdir / "adv10_rt_w14_15_v1_unbound_traces.json"
+    p10.write_text(json.dumps(seal_v1(c10), indent=2), encoding="utf-8")
+    rc, out = run_verify(oven_bin, p10, ["--both"] if lean_ready else ["--rust"])
+    check_rejected("RT-W14-15_v1_unbound_dummy_traces", rc, out, note="dummy Var(x)==Var(x) traces")
+
+    # 11. RT-W14-12: Lean GameIr domain escape (2^200 on Bits(128)) and flag in params
+    lean_dir = REPO_ROOT / "lean"
+    if use_lean and shutil.which("lake") and (lean_dir / ".lake").is_dir():
+        lean_probe = tmpdir / "adv11_rt_w14_12_gameir.lean"
+        lean_probe.write_text(
+            "import ProofOven.Kernel.GameIr\n"
+            "open ProofOven.Kernel\n"
+            '#eval GameIr.exprPreservesDomain [] (.bits 128) "x" '
+            '(.binOp .xor (.var "x") (.const (.nat (2^200))))\n'
+            'def g1 : GameIr := { name := "G1", params := ["bad"], privateState := [],\n'
+            "  stmts := [.ite (.var \"bad\") [.ret (.const (.nat 1))] [.ret (.const (.nat 0))], .setFlag \"bad\"] }\n"
+            'def g2 : GameIr := { name := "G2", params := ["bad"], privateState := [],\n'
+            "  stmts := [.ite (.var \"bad\") [.ret (.const (.nat 0))] [.ret (.const (.nat 0))], .setFlag \"bad\"] }\n"
+            '#eval GameIr.isIdenticalUntilBad g1 g2 "bad"\n',
+            encoding="utf-8",
+        )
+        lproc = subprocess.run(
+            ["lake", "env", "lean", str(lean_probe)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=str(lean_dir),
+        )
+        lout = (lproc.stdout or "").strip().splitlines()
+        ok12 = lproc.returncode == 0 and len(lout) >= 2 and lout[0].strip() == "false" and lout[1].strip() == "false"
+        if ok12:
+            passed += 1
+        else:
+            failed += 1
+        lines.append(
+            f"  [{'PASS' if ok12 else 'FAIL'}] RT-W14-12_lean_gameir_domain_and_flag_param "
+            f"[rc={lproc.returncode}]: expected ['false','false'], got {lout}"
+        )
+
+    # 12a. DEEP-SLV-15: Duplicate-literal valid LRAT proof [[1, 1], [-1]] must be ACCEPTED
+    c12a = base_v1_clean()
+    c12a["lrat_proofs"] = [
+        {
+            "name": "dup_lit_unsat",
+            "cnf": [[1, 1], [-1]],
+            "steps": [{"kind": "add", "cid": 3, "lits": [], "hints": [1, 2]}],
+        }
+    ]
+    p12a = tmpdir / "adv12a_deep_slv_15_dup_lit_valid.json"
+    p12a.write_text(json.dumps(seal_v1(c12a), indent=2), encoding="utf-8")
+    rc12a, out12a = run_verify(oven_bin, p12a, ["--rust"])
+    ok12a = rc12a == 0 and "✓ ACCEPTED" in out12a
+    if ok12a:
+        passed += 1
+    else:
+        failed += 1
+    lines.append(
+        f"  [{'PASS' if ok12a else 'FAIL'}] DEEP-SLV-15_lrat_dup_lit_accepted [rc={rc12a}]: "
+        f"valid [[1,1],[-1]] LRAT must be accepted"
+    )
+
+    # 12b. DEEP-SLV-15: Open-clause invalid LRAT [[1, 2], [-1]] must be REJECTED
+    c12b = base_v1_clean()
+    c12b["lrat_proofs"] = [
+        {
+            "name": "open_clause_invalid",
+            "cnf": [[1, 2], [-1]],
+            "steps": [{"kind": "add", "cid": 3, "lits": [], "hints": [1, 2]}],
+        }
+    ]
+    p12b = tmpdir / "adv12b_deep_slv_15_open_clause_invalid.json"
+    p12b.write_text(json.dumps(seal_v1(c12b), indent=2), encoding="utf-8")
+    rc12b, out12b = run_verify(oven_bin, p12b, ["--rust"])
+    check_rejected("DEEP-SLV-15_lrat_open_clause_rejected", rc12b, out12b, note="invalid open clause [[1,2],[-1]]")
 
     return passed, failed, lines
 

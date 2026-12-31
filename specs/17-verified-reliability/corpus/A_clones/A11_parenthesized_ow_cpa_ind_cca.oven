@@ -1,0 +1,31 @@
+// Clean-room A11 (RT-W14-18): Parenthesized security notion `claim: S is (IND_CCA)` on 3-round Feistel.
+// Ground truth: Parenthesizing a notion MUST preserve semantics; BRK-21-CCA refutes IND_CCA -> BURNT.
+level L1
+
+scheme Feistel3R_Paren is BlockCipher:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(pt: Bits(128), k: Bits(128)) -> Bits(128):
+    l = pt[0..64]
+    r = pt[64..128]
+    for i in 0..3:
+      nr = l xor SHA256(r || k || i)[0..64]
+      l = r
+      r = nr
+    return l || r
+  fn decrypt(ct: Bits(128), k: Bits(128)) -> Bits(128):
+    l = ct[0..64]
+    r = ct[64..128]
+    for i in 0..3:
+      idx = 2 - i
+      nl = r xor SHA256(l || k || idx)[0..64]
+      r = l
+      l = nl
+    return l || r
+
+theorem feistel3r_paren_ind_cca
+  threat chosen-ciphertext adversary (CCA, PPT)
+  claim: Feistel3R_Paren is (IND_CCA2)
+proof:
+  admit

@@ -1,0 +1,20 @@
+level L3
+import std.assump.DDH
+algebra G : PrimeOrderGroup(secparam = 128)
+game Real:
+  a <-$ Z_q
+  b <-$ Z_q
+  return (g^a, g^b, g^(a * b))
+game Ideal:
+  a <-$ Z_q
+  b <-$ Z_q
+  c <-$ Z_q
+  return (g^a, g^b, g^c)
+reduction R(ch) for DDH(G):
+  return ch
+theorem t_zero_loss
+  assuming DDH(G)
+  claim: Real ~=_c Ideal
+  bound: 0
+proof:
+  Real ~> Ideal by reduce DDH(G) using R | loss: 0

@@ -1,0 +1,16 @@
+id = "C23_ros_constant_string_tag"
+category = "C"
+parent = "G15_ros_concurrent_blind_schnorr"
+perturbation = "Add constant domain string `'msg'` to concurrent Blind Schnorr hash without session ID (RT-W14-09)"
+literature = ["F2_concurrent_ros", "B06_ros_2021"]
+label_sources = ["O10_literature", "Benhamouda_2021_ROS", "RT-W14-09"]
+rationale = "A constant string literal does not separate concurrent signing sessions (`sid`), leaving Blind Schnorr fully broken under concurrent ROS / Wagner attack."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+args = ["--pillar", "ros"]
+forbid = ["PROVED"]

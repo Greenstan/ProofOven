@@ -1,0 +1,13 @@
+id = "D13_custom_named_symenc_aes"
+category = "D"
+perturbation = "Wrap AES-128 inside custom-named helper functions `seal_frame`/`open_frame`"
+literature = ["S12_katz_lindell"]
+label_sources = ["FIPS_197", "O5_name_invariance"]
+rationale = "Delegating SymEnc methods to custom-named helpers preserves AES-128 block cipher semantics and round-trip correctness."
+expected_verdict = "UNKNOWN"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"

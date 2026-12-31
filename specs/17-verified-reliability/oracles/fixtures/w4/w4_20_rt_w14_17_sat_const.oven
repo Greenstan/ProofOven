@@ -1,0 +1,8 @@
+level L1
+const K = 2
+zk_tx SatisfiableConst(x: Field)
+  private: (w: Field)
+  require:
+    w == K
+    x == 2
+    x == w

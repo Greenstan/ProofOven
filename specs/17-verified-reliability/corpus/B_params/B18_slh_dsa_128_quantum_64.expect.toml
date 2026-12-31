@@ -1,0 +1,13 @@
+id = "B18_slh_dsa_128_quantum_64"
+category = "B"
+perturbation = "Model FIPS 205 SLH-DSA-128 hash-based signature digest size (128b classical / 64b Grover quantum)"
+literature = ["S25_almeida_2024_easycrypt_mlkem"]
+label_sources = ["NIST_FIPS_205", "Grover_bound"]
+rationale = "SLH-DSA-128 targets NIST Category 1 (128-bit classical preimage/PRF security, 64-bit Grover quantum bound). This L1 skeleton tests syntax/expressiveness; verify in O4 via --scheme slh-dsa-128."
+expected_verdict = "UNKNOWN"
+primary_mode = "check"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"

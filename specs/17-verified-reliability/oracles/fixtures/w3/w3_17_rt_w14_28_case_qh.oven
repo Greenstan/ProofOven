@@ -1,0 +1,19 @@
+level L2
+import std.assump.PRP
+secparam lambda = 128
+game G0:
+  a <-$ Bits(128)
+  return a
+game G1:
+  a <-$ Bits(128)
+  return a
+theorem t_case_qh
+  assuming PRP(AES256)
+  claim: G0 ~=_c G1
+  bound: Adv(PRP(AES256)) + q_H^2 / 2^lambda
+proof:
+  G0 ~> G1 by admit("stat") | loss: Adv(PRP(AES256)) + q_H^2 / 2^lambda
+refine t_case_qh:
+  profile: lambda = 128, q_H = 2^40
+  params: Q_H = 1
+  target: classical 128 bits

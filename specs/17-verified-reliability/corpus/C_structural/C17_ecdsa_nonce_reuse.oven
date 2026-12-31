@@ -1,0 +1,30 @@
+// Clean-room C17: ECDSA/Schnorr nonce reuse over Z(101) recovers secret key `sk` with 2 signatures.
+// Ground truth: k = (h1 - h2) * (s1 - s2)^-1 mod q, sk = (s1 * k - h1) * r^-1 mod q (adv = 1.0) -> BURNT.
+level L1
+
+fn mod_inv(a: Int, m: Int) -> Int:
+  x = a % m
+  for i in 1..m:
+    if (x * i) % m == 1:
+      return i
+  return 0
+
+fn toy_ecdsa_sign(h: Int, sk: Int, k: Int, r: Int, q: Int) -> (Int, Int):
+  kinv = mod_inv(k, q)
+  s = (kinv * (h + r * sk)) % q
+  return (r, s)
+
+test "ECDSA nonce reuse recovers signing key sk directly":
+  q = 101
+  sk = 47
+  k = 29
+  r = 17
+  (r1, s1) = toy_ecdsa_sign(12, sk, k, r, q)
+  (r2, s2) = toy_ecdsa_sign(53, sk, k, r, q)
+  assert(r1 == r2)
+  dh = (12 - 53 + q) % q
+  ds = (s1 - s2 + q) % q
+  k_rec = (dh * mod_inv(ds, q)) % q
+  sk_rec = (((s1 * k_rec - 12) % q + q) % q * mod_inv(r1, q)) % q
+  assert(k_rec == k)
+  assert(sk_rec == sk)

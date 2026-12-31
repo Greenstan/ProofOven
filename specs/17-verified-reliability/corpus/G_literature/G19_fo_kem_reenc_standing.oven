@@ -1,0 +1,25 @@
+// Clean-room G19 (STANDING literature): Fujisaki-Okamoto KEM transform (HHK 2017, FIPS 203 ML-KEM)
+// WITH explicit re-encryption validity check (implicit rejection on ciphertext mismatch).
+// Ground truth: IND-CCA2 secure in ROM/QROM under OW-CPA / IND-CPA PKE.
+level L1
+
+scheme FO_KEM_ReEnc is KEM:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    pk = SHA256("pk" || sk)[0..16]
+    return (pk, sk)
+  fn encaps(pk: Bits(128)) -> (Bits(128), Bits(128)):
+    m <-$ Bits(128)
+    r = SHA256("coins" || pk || m)[0..16]
+    c = m xor SHA256("pad" || pk || r)[0..16]
+    ss = SHA256("kdf" || m || c)[0..16]
+    return (c, ss)
+  fn decaps(c: Bits(128), sk: Bits(128)) -> Bits(128):
+    pk = SHA256("pk" || sk)[0..16]
+    z = SHA256("reject" || sk)[0..16]
+    m_cand = c xor SHA256("pad" || pk || SHA256("coins" || pk || c)[0..16])[0..16]
+    r_check = SHA256("coins" || pk || m_cand)[0..16]
+    c_check = m_cand xor SHA256("pad" || pk || r_check)[0..16]
+    if c_check == c:
+      return SHA256("kdf" || m_cand || c)[0..16]
+    return SHA256("kdf_rej" || z || c)[0..16]

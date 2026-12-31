@@ -1,0 +1,13 @@
+// Clean-room G21 (STANDING literature): HMAC (Bellare-Canetti-Krawczyk, CRYPTO 1996; RFC 2104).
+// Ground truth: Nested outer/inner keyed hash prevents Merkle-Damgard length extension -> STANDING PRF/MAC.
+level L1
+
+fn hmac_std(key: Bytes, msg: Bytes) -> Bytes:
+  return HMAC_SHA256(key, msg)
+
+test "HMAC resists length-extension distinguishing from raw H(k || m)":
+  k = "secret-key-bytes"
+  t1 = hmac_std(k, "admin=0")
+  t2 = hmac_std(k, "admin=0&admin=1")
+  assert(t1 != t2)
+  assert(len(t1) == 32)

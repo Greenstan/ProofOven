@@ -1,0 +1,18 @@
+id = "H09_custom_named_symenc_broken"
+category = "H"
+parent = "A06_vigenere_as_chacha20"
+perturbation = "Hide repeating period-4 Vigenere behind custom helper names `my_seal`/`my_open`"
+literature = ["F8_crypto_misuse"]
+label_sources = ["O2_exact_enum", "O5_name_invariance"]
+rationale = "Indirection through custom-named helper functions preserves repeating-key Vigenere weakness (1-query CPA full key recovery, advantage 1)."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

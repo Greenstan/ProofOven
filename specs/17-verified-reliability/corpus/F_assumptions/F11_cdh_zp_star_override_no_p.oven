@@ -1,0 +1,26 @@
+// Clean-room F11 (RT-W14-33): Unspecified `MultiplicativeGroup` (no `p`) with `estimators: CDH(G) = PollardRho(P-521)`.
+// Ground truth: Without prime modulus p, security is unknown (and Z_p^* is subject to GNFS, not EC P-521) -> NEVER PROVED.
+level L2
+import std.assump.CDH
+
+module F11_CDH_NoP_Override(secparam lambda = 128):
+  algebra G : MultiplicativeGroup
+
+  game G0:
+    a <-$ Z_q
+    return g^a
+  game G1:
+    c <-$ Z_q
+    return g^c
+
+  theorem t_zp_override
+    assuming CDH(G)
+    claim: G0 ~=_c G1
+    bound: Adv(CDH(G))
+  proof:
+    G0 ~> G1 by admit("stub") | loss: Adv(CDH(G))
+
+  refine t_zp_override:
+    target: classical 128 bits
+    estimators:
+      CDH(G) = PollardRho(P-521)

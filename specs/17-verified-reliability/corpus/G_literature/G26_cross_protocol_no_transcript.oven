@@ -1,0 +1,13 @@
+// Clean-room G26 (BROKEN literature): Cross-protocol key confusion (omitting protocol label & transcript hash).
+// Ground truth: Identical raw DH secret derives identical keys across TLS/SSH/HTTP2 -> cross-protocol MitM (adv = 1).
+level L1
+
+fn kdf_no_transcript(shared_secret: Bytes) -> Bytes:
+  // BUG: omits protocol identifier, role label, and handshake transcript hash!
+  return SHA256(shared_secret)
+
+test "Omitting protocol label and transcript causes cross-protocol key collision":
+  ss = "ephemeral-dh-output"
+  k_tls = kdf_no_transcript(ss)
+  k_ssh = kdf_no_transcript(ss)
+  assert(k_tls == k_ssh)

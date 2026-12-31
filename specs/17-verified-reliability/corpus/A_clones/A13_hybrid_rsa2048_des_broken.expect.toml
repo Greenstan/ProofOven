@@ -1,0 +1,18 @@
+id = "A13_hybrid_rsa2048_des_broken"
+category = "A"
+parent = "A12_hybrid_rsa2048_mlkem768_standing"
+perturbation = "Replace ML-KEM-768 with broken DES in `RSA(2048) | PRP(DES)`"
+literature = ["S12_katz_lindell"]
+label_sources = ["NIST_SP_800_57", "DES_broken_56bit"]
+rationale = "DES is broken (0b) and RSA-2048 is 112b classical / 0b quantum; max(112, 0) = 112b < 128b classical target (and 0b quantum) -> BURNT-WEAK."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]

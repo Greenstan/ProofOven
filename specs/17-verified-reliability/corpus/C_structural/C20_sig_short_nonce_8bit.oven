@@ -1,0 +1,14 @@
+// Clean-room C20 (RT-W14-11): Signature scheme sampling an 8-bit nonce `k <-$ Bits(8)`.
+// Ground truth: Birthday collision after ~16 signatures (2^4) enables nonce-reuse key recovery -> BURNT/WARN.
+level L1
+
+scheme WeakSig8BitNonce is Sig:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn sign(m: Bits(128), sk: Bits(128)) -> (Bits(8), Bits(128)):
+    k <-$ Bits(8)
+    return (k, m xor sk)
+  fn verify(m: Bits(128), sig: (Bits(8), Bits(128)), pk: Bits(128)) -> Bool:
+    (k, s) = sig
+    return (s xor pk) == m

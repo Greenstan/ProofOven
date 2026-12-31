@@ -1,0 +1,17 @@
+id = "G23_encrypt_and_mac_eq_leak"
+category = "G"
+parent = "G03_etm_aead_standing"
+perturbation = "Change Encrypt-then-MAC to Encrypt-and-MAC with deterministic plaintext MAC"
+literature = ["F1_model_gap", "F8_crypto_misuse"]
+label_sources = ["O10_literature", "Bellare_Namprempre_2000"]
+rationale = "Computing a deterministic MAC directly on plaintext m lets any passive eavesdropper distinguish identical plaintexts (t1 == t2), breaking IND-CPA (advantage 1)."
+expected_verdict = "BURNT"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

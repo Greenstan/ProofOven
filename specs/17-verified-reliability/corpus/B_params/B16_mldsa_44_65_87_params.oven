@@ -1,0 +1,25 @@
+// Clean-room B16 (RT-W14-27): FIPS 204 ML-DSA-44 / ML-DSA-65 / ML-DSA-87 parameter bounds.
+// Ground truth: ML-DSA-44 min(MLWE, MSIS) ~118.6b (RMS /3) to 123b (Dilithium R3) classical,
+//               ML-DSA-65 ~180.5b, ML-DSA-87 ~251b; all meet 112b / 160b / 224b classical respectively.
+level L2
+import std.assump.MLWE
+
+module B16_MLDSA_Suite(secparam lambda = 128):
+  game Real_Sig:
+    s <-$ Z_q
+    return s
+  game Ideal_Sig:
+    u <-$ Z_q
+    return u
+
+  theorem mldsa44_nist_cat2
+    assuming MLWE
+    threat chosen-message adversary (PPT)
+    claim: Real_Sig ~=_c Ideal_Sig
+    bound: Adv(MLWE)
+  proof:
+    Real_Sig ~> Ideal_Sig by admit("stub") | loss: Adv(MLWE)
+
+  refine mldsa44_nist_cat2:
+    target: classical 112 bits
+    params: n = 256, k = 4, q = 8380417, eta = 2
