@@ -1592,11 +1592,7 @@ fn expr_preserves_domain(
                 Some(CryptoExpr::Const(CryptoConst::Zero)) => true,
                 Some(CryptoExpr::Const(CryptoConst::One)) => *n >= 1,
                 Some(CryptoExpr::Const(CryptoConst::Nat(c))) => {
-                    if *n >= 64 {
-                        true
-                    } else {
-                        (*c as u128) < (1u128 << *n)
-                    }
+                    *c == 0 || ((u64::BITS - c.leading_zeros()) as u64) <= *n
                 }
                 Some(CryptoExpr::Var(u)) => match infer_var_bits(u, prefix_stmts) {
                     Some(n_other) => n_other <= *n,

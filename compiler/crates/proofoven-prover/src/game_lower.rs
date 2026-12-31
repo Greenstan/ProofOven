@@ -386,6 +386,111 @@ impl DeepCryptoExpr {
         }
     }
 
+    fn collect_free_vars(&self, bound: &mut std::collections::BTreeSet<String>, out: &mut std::collections::BTreeSet<String>) {
+        match self {
+            DeepCryptoExpr::Var(y) => {
+                if !bound.contains(y) {
+                    out.insert(y.clone());
+                }
+            }
+            DeepCryptoExpr::Const(_) => {}
+            DeepCryptoExpr::UnOp(_, e) => e.collect_free_vars(bound, out),
+            DeepCryptoExpr::BinOp(_, l, r) => {
+                l.collect_free_vars(bound, out);
+                r.collect_free_vars(bound, out);
+            }
+            DeepCryptoExpr::LetBind(y, r, b) => {
+                r.collect_free_vars(bound, out);
+                let inserted = bound.insert(y.clone());
+                b.collect_free_vars(bound, out);
+                if inserted {
+                    bound.remove(y);
+                }
+            }
+            DeepCryptoExpr::Sample(y, _, b) => {
+                let inserted = bound.insert(y.clone());
+                b.collect_free_vars(bound, out);
+                if inserted {
+                    bound.remove(y);
+                }
+            }
+            DeepCryptoExpr::App(f, args) => {
+                if f == "effect_bind" && args.len() == 3 {
+                    if let DeepCryptoExpr::Var(y) = &args[0] {
+                        args[1].collect_free_vars(bound, out);
+                        let inserted = bound.insert(y.clone());
+                        args[2].collect_free_vars(bound, out);
+                        if inserted {
+                            bound.remove(y);
+                        }
+                        return;
+                    }
+                }
+                for a in args {
+                    a.collect_free_vars(bound, out);
+                }
+            }
+        }
+    }
+
+    fn collect_all_vars(&self, out: &mut std::collections::BTreeSet<String>) {
+        match self {
+            DeepCryptoExpr::Var(y) => {
+                out.insert(y.clone());
+            }
+            DeepCryptoExpr::Const(_) => {}
+            DeepCryptoExpr::UnOp(_, e) => e.collect_all_vars(out),
+            DeepCryptoExpr::BinOp(_, l, r) => {
+                l.collect_all_vars(out);
+                r.collect_all_vars(out);
+            }
+            DeepCryptoExpr::LetBind(y, r, b) => {
+                out.insert(y.clone());
+                r.collect_all_vars(out);
+                b.collect_all_vars(out);
+            }
+            DeepCryptoExpr::Sample(y, _, b) => {
+                out.insert(y.clone());
+                b.collect_all_vars(out);
+            }
+            DeepCryptoExpr::App(_, args) => {
+                for a in args {
+                    a.collect_all_vars(out);
+                }
+            }
+        }
+    }
+
+    fn fresh_binder(base: &str, avoid: &std::collections::BTreeSet<String>) -> String {
+        let mut idx = 1usize;
+        loop {
+            let cand = format!("{base}_{idx}");
+            if !avoid.contains(&cand) {
+                return cand;
+            }
+            idx += 1;
+        }
+    }
+
+    /// Capture-avoiding substitution beneath a single binder `(y, body)` (`RT-W14-24`).
+    fn subst_binder(y: &str, body: &DeepCryptoExpr, x: &str, repl: &DeepCryptoExpr) -> (String, DeepCryptoExpr) {
+        if y == x {
+            return (y.to_string(), body.clone());
+        }
+        if repl.has_free_var(y) {
+            let mut avoid = std::collections::BTreeSet::new();
+            body.collect_all_vars(&mut avoid);
+            repl.collect_free_vars(&mut std::collections::BTreeSet::new(), &mut avoid);
+            avoid.insert(x.to_string());
+            avoid.insert(y.to_string());
+            let y_fresh = Self::fresh_binder(y, &avoid);
+            let renamed = body.subst_var(y, &DeepCryptoExpr::Var(y_fresh.clone()));
+            (y_fresh, renamed.subst_var(x, repl))
+        } else {
+            (y.to_string(), body.subst_var(x, repl))
+        }
+    }
+
     /// Substitute variable `x` with `repl` (capture-avoiding on binders).
     pub fn subst_var(&self, x: &str, repl: &DeepCryptoExpr) -> DeepCryptoExpr {
         match self {
@@ -405,31 +510,21 @@ impl DeepCryptoExpr {
             ),
             DeepCryptoExpr::LetBind(y, r, b) => {
                 let r2 = r.subst_var(x, repl);
-                if y == x {
-                    DeepCryptoExpr::LetBind(y.clone(), Box::new(r2), b.clone())
-                } else {
-                    DeepCryptoExpr::LetBind(y.clone(), Box::new(r2), Box::new(b.subst_var(x, repl)))
-                }
+                let (y2, b2) = Self::subst_binder(y, b, x, repl);
+                DeepCryptoExpr::LetBind(y2, Box::new(r2), Box::new(b2))
             }
             DeepCryptoExpr::Sample(y, d, b) => {
-                if y == x {
-                    self.clone()
-                } else {
-                    DeepCryptoExpr::Sample(y.clone(), d.clone(), Box::new(b.subst_var(x, repl)))
-                }
+                let (y2, b2) = Self::subst_binder(y, b, x, repl);
+                DeepCryptoExpr::Sample(y2, d.clone(), Box::new(b2))
             }
             DeepCryptoExpr::App(f, args) => {
                 if f == "effect_bind" && args.len() == 3 {
                     if let DeepCryptoExpr::Var(y) = &args[0] {
                         let rhs2 = args[1].subst_var(x, repl);
-                        let body2 = if y == x {
-                            args[2].clone()
-                        } else {
-                            args[2].subst_var(x, repl)
-                        };
+                        let (y2, body2) = Self::subst_binder(y, &args[2], x, repl);
                         return DeepCryptoExpr::App(
                             f.clone(),
-                            vec![args[0].clone(), rhs2, body2],
+                            vec![DeepCryptoExpr::Var(y2), rhs2, body2],
                         );
                     }
                 }
@@ -1081,14 +1176,7 @@ pub fn lower_syntax_expr(expr: &Expr) -> CanonExpr {
                 LambdaBody::Expr(e) => lower_syntax_expr(&e.node),
                 LambdaBody::Block(stmts) => {
                     let cstmts = lower_syntax_stmts(stmts);
-                    cstmts
-                        .into_iter()
-                        .rev()
-                        .find_map(|s| match s {
-                            CanonStmt::Return(Some(e)) | CanonStmt::EffectExpr(e) => Some(e),
-                            _ => None,
-                        })
-                        .unwrap_or(CanonExpr::Int(0))
+                    lower_lambda_block_stmts(&cstmts)
                 }
             };
             CanonExpr::Lambda {
@@ -1105,6 +1193,115 @@ pub fn lower_syntax_expr(expr: &Expr) -> CanonExpr {
             args: vec![lower_syntax_expr(&start.node), lower_syntax_expr(&end.node)],
         },
         _ => CanonExpr::Str(format!("{expr:?}")),
+    }
+}
+
+fn lower_lambda_block_stmts(stmts: &[CanonStmt]) -> CanonExpr {
+    let Some((head, tail)) = stmts.split_first() else {
+        return CanonExpr::Int(0);
+    };
+    if tail.is_empty() {
+        return match head {
+            CanonStmt::Return(Some(e)) | CanonStmt::EffectExpr(e) => e.clone(),
+            CanonStmt::Return(None) => CanonExpr::Call {
+                callee: "__unit".to_string(),
+                args: Vec::new(),
+            },
+            other => lower_lambda_block_seq_head(other, CanonExpr::Call {
+                callee: "__unit".to_string(),
+                args: Vec::new(),
+            }),
+        };
+    }
+    let rest = lower_lambda_block_stmts(tail);
+    lower_lambda_block_seq_head(head, rest)
+}
+
+fn lower_lambda_block_seq_head(head: &CanonStmt, rest: CanonExpr) -> CanonExpr {
+    match head {
+        CanonStmt::Assign { var, rhs } => CanonExpr::Call {
+            callee: "__lambda_let".to_string(),
+            args: vec![CanonExpr::Var(var.clone()), rhs.clone(), rest],
+        },
+        CanonStmt::Sample { var, dist } => CanonExpr::Call {
+            callee: "__lambda_sample".to_string(),
+            args: vec![CanonExpr::Var(var.clone()), dist.clone(), rest],
+        },
+        CanonStmt::Recv { var, source } => CanonExpr::Call {
+            callee: "__lambda_recv".to_string(),
+            args: vec![CanonExpr::Var(var.clone()), source.clone(), rest],
+        },
+        CanonStmt::Return(Some(e)) => CanonExpr::Call {
+            callee: "__lambda_ret_seq".to_string(),
+            args: vec![e.clone(), rest],
+        },
+        CanonStmt::Return(None) => CanonExpr::Call {
+            callee: "__lambda_ret_seq".to_string(),
+            args: vec![
+                CanonExpr::Call {
+                    callee: "__unit".to_string(),
+                    args: Vec::new(),
+                },
+                rest,
+            ],
+        },
+        CanonStmt::Verify { cond, abort_msg } => {
+            let mut args = vec![cond.clone()];
+            if let Some(msg) = abort_msg {
+                args.push(CanonExpr::Str(msg.clone()));
+            }
+            args.push(rest);
+            CanonExpr::Call {
+                callee: "__lambda_verify".to_string(),
+                args,
+            }
+        }
+        CanonStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => CanonExpr::Call {
+            callee: "__lambda_if_seq".to_string(),
+            args: vec![
+                cond.clone(),
+                lower_lambda_block_stmts(then_branch),
+                lower_lambda_block_stmts(else_branch),
+                rest,
+            ],
+        },
+        CanonStmt::For { var, iter, body } => CanonExpr::Call {
+            callee: "__lambda_for".to_string(),
+            args: vec![
+                CanonExpr::Var(var.clone()),
+                iter.clone(),
+                lower_lambda_block_stmts(body),
+                rest,
+            ],
+        },
+        CanonStmt::While {
+            cond,
+            expected_iters,
+            body,
+        } => {
+            let mut args = vec![cond.clone()];
+            if let Some(exp) = expected_iters {
+                args.push(exp.clone());
+            }
+            args.push(lower_lambda_block_stmts(body));
+            args.push(rest);
+            CanonExpr::Call {
+                callee: "__lambda_while".to_string(),
+                args,
+            }
+        }
+        CanonStmt::Send { to, msg } => CanonExpr::Call {
+            callee: "__lambda_send".to_string(),
+            args: vec![CanonExpr::Str(to.clone()), msg.clone(), rest],
+        },
+        CanonStmt::EffectExpr(e) => CanonExpr::Call {
+            callee: "__lambda_seq".to_string(),
+            args: vec![e.clone(), rest],
+        },
     }
 }
 

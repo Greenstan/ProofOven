@@ -605,6 +605,14 @@ def checkHonestOutputs (realVar simVar : String)
       (rOut == iOut)
   | _, _ => false
 
+/-- Single-mask `shamirLinearMask` only proves single-share uniformity, so it is sound
+    only when `threshold == 1` and `corruptedParties == [partyIdx]` (`RT-W14-16`). -/
+def shamirStepBindingOk (threshold : Nat) (corruptedParties : List Nat) : SimStepV3 → Bool
+  | .otpUniformMask _ => true
+  | .shamirLinearMask _ idx _ => decide (threshold == 1) && (corruptedParties == [idx])
+  | .pairLeft inner => shamirStepBindingOk threshold corruptedParties inner
+  | .pairRight inner => shamirStepBindingOk threshold corruptedParties inner
+
 def checkCaseCert (q : Nat) (threshold : Nat) (declaredLeakage : List String)
     (c : CorruptionCaseCert) : Bool :=
   (!c.caseName.isEmpty) &&
@@ -614,6 +622,7 @@ def checkCaseCert (q : Nat) (threshold : Nat) (declaredLeakage : List String)
   (match c.simModulus with | none => true | some sm => sm == q) &&
   checkHonestOutputs c.realSampleVar c.simSampleVar c.realHonestOut c.idealHonestOut &&
   simIsIsolated declaredLeakage c.simView &&
+  shamirStepBindingOk threshold c.corruptedParties c.step &&
   checkSimStepV3 q c.realSampleVar c.simSampleVar c.realView c.simView c.step
 
 /-- Decidable top-level verifier for Slice 3 simulation security certificates (`SimCertV3`,
@@ -639,6 +648,7 @@ def SimCertHolds (cert : SimCertV3) : Prop :=
     ∃ c, c ∈ cert.cases ∧ c.corruptedParties = req) ∧
   (∀ c, c ∈ cert.cases →
     c.corruptedParties.length ≤ cert.threshold ∧
+    shamirStepBindingOk cert.threshold c.corruptedParties c.step = true ∧
     (∀ sm, c.simModulus = some sm → sm = cert.modulus) ∧
     (∀ s1 s2 leak samp,
       evalSimExpr cert.modulus s1 leak samp c.simView =
@@ -675,10 +685,10 @@ theorem checkSimCertV3_sound (cert : SimCertV3) (hvalid : checkSimCertV3 cert = 
   have hcase : checkCaseCert cert.modulus cert.threshold cert.declaredLeakage c = true :=
     (List.all_eq_true.mp hcases) c hc
   simp only [checkCaseCert, Bool.and_eq_true, decide_eq_true_eq] at hcase
-  rcases hcase with ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hclen⟩, hmod⟩, hout⟩, hiso⟩, hstep⟩
+  rcases hcase with ⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hclen⟩, hmod⟩, hout⟩, hiso⟩, hbind⟩, hstep⟩
   have hview := checkSimStepV3_sound cert.modulus c.realSampleVar c.simSampleVar
     c.realView c.simView c.step hstep
-  refine ⟨hclen, ?_, ?_, ?_, ?_, hview⟩
+  refine ⟨hclen, hbind, ?_, ?_, ?_, ?_, hview⟩
   · intro sm hsm
     rw [hsm] at hmod
     exact eq_of_beq hmod

@@ -1098,8 +1098,9 @@ def exprPreservesDomain (prefixStmts : List GameStmt) (dom : Domain)
         | some (.const .zero) => true
         | some (.const .one) => decide (n ≥ 1)
         | some (.const (.nat c)) =>
-            -- RT3-W1-06: Match Rust `game_ir.rs:1096-1102` 1-to-1 (`2 ^ n`, not capped `sampleSize = 16`).
-            if n ≥ 64 then true else decide (c < 2 ^ n)
+            -- RT-W14-12: Exact bit-width check for unbounded Lean `Nat`:
+            -- for all `n, c : Nat`, `c < 2 ^ n ↔ (c == 0 || c.log2 < n)`.
+            decide (c == 0 || c.log2 < n)
         | some (.var u) =>
             match inferVarBitsRev u prefixStmts.reverse with
             | some n' => decide (n' ≤ n)
@@ -1349,6 +1350,7 @@ end
 def isIdenticalUntilBad (gFrom gTo : GameIr) (flag : String) : Bool :=
   !isBlankStr flag &&
   gFrom.params == gTo.params &&
+  !(gFrom.params.contains flag || gTo.params.contains flag) &&
   isFlagMonotonicStmts flag gFrom.stmts &&
   isFlagMonotonicStmts flag gTo.stmts &&
   (containsFlagSet flag gFrom.stmts || containsFlagSet flag gTo.stmts) &&

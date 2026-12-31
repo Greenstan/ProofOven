@@ -209,6 +209,14 @@ impl DomainType {
     }
 }
 
+/// Deterministic high-bit-tagged identifier for a symbolic domain size/modulus (`name` non-empty).
+pub fn symbolic_domain_tag(sym_name: &str) -> u64 {
+    let h = blake3::hash(sym_name.as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&h.as_bytes()[..8]);
+    u64::from_le_bytes(bytes) | (1u64 << 63)
+}
+
 /// Parse a typed distribution atom emitted by lowering (`$bits$128`, `$zq$3329`, `$zqstar$17`).
 pub fn parse_dist_token(sym: &str) -> Option<DomainType> {
     if let Some(rest) = sym.strip_prefix("$bits$") {
@@ -216,43 +224,31 @@ pub fn parse_dist_token(sym: &str) -> Option<DomainType> {
             if sym_name.is_empty() {
                 return None;
             }
-            let h = blake3::hash(sym_name.as_bytes());
-            let mut bytes = [0u8; 8];
-            bytes.copy_from_slice(&h.as_bytes()[..8]);
-            let tag = u64::from_le_bytes(bytes) | (1u64 << 63);
-            return Some(DomainType::BitVec(tag));
+            return Some(DomainType::BitVec(symbolic_domain_tag(sym_name)));
         }
         let n = rest.parse::<u64>().ok()?;
         (n > 0).then_some(DomainType::BitVec(n))
     } else if let Some(rest) = sym.strip_prefix("$zq$") {
         if rest == "q" || rest == "sym" {
-            return Some(DomainType::ZMod(0));
+            return Some(DomainType::ZMod(symbolic_domain_tag("q")));
         }
         if let Some(sym_name) = rest.strip_prefix("sym$") {
             if sym_name.is_empty() {
                 return None;
             }
-            let h = blake3::hash(sym_name.as_bytes());
-            let mut bytes = [0u8; 8];
-            bytes.copy_from_slice(&h.as_bytes()[..8]);
-            let tag = u64::from_le_bytes(bytes) | (1u64 << 63);
-            return Some(DomainType::ZMod(tag));
+            return Some(DomainType::ZMod(symbolic_domain_tag(sym_name)));
         }
         let q = rest.parse::<u64>().ok()?;
         (q > 0).then_some(DomainType::ZMod(q))
     } else if let Some(rest) = sym.strip_prefix("$zqstar$") {
         if rest == "q" || rest == "sym" {
-            return Some(DomainType::ZqStar(0));
+            return Some(DomainType::ZqStar(symbolic_domain_tag("q")));
         }
         if let Some(sym_name) = rest.strip_prefix("sym$") {
             if sym_name.is_empty() {
                 return None;
             }
-            let h = blake3::hash(sym_name.as_bytes());
-            let mut bytes = [0u8; 8];
-            bytes.copy_from_slice(&h.as_bytes()[..8]);
-            let tag = u64::from_le_bytes(bytes) | (1u64 << 63);
-            return Some(DomainType::ZqStar(tag));
+            return Some(DomainType::ZqStar(symbolic_domain_tag(sym_name)));
         }
         let q = rest.parse::<u64>().ok()?;
         (q > 0).then_some(DomainType::ZqStar(q))
@@ -277,9 +273,10 @@ pub fn is_const_tag_symbol(sym: &str) -> bool {
         || sym.starts_with("lit_str_")
 }
 
-/// Return true if `q` denotes a symbolic group scalar modulus (`0` or hash-tagged symbolic `Z_q`).
+/// Return true if `q` denotes a hash-tagged symbolic group scalar modulus (`Z_q`).
+/// Concrete modulus `0` is never valid or symbolic (`RT-W14-25`).
 pub fn is_symbolic_zmod(q: u64) -> bool {
-    q == 0 || (q & (1u64 << 63)) != 0
+    (q & (1u64 << 63)) != 0
 }
 
 /// Parse `$bigint$0x...` or `$bigint$<dec>` literal into its exact minimum bit-width (`RT-W1-3`)
@@ -340,10 +337,10 @@ pub fn parse_var_type_tag(sym: &str) -> Option<DomainType> {
         (n > 0).then_some(DomainType::BitVec(n))
     } else if let Some(rest) = tag.strip_prefix("z$") {
         let q = rest.parse::<u64>().ok()?;
-        (q > 0 || q == 0).then_some(DomainType::ZMod(q))
+        (q > 0).then_some(DomainType::ZMod(q))
     } else if let Some(rest) = tag.strip_prefix("s$") {
         let q = rest.parse::<u64>().ok()?;
-        (q > 0 || q == 0).then_some(DomainType::ZqStar(q))
+        (q > 0).then_some(DomainType::ZqStar(q))
     } else {
         None
     }

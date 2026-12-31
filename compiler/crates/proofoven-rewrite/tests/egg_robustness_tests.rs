@@ -58,7 +58,14 @@ fn positive_otp_and_modq_and_elgamal_blinding() {
     assert!(t4.used_rules.contains(&"rw_gexp_blind".to_string()));
 
     // Commuted ElGamal blinding `(add x r)` with symbolic group scalar Z_q
-    let t5 = assert_proved("(sample r $zq$q (gexp g (add x$t$z$0 r)))", "(sample r $zq$q (gexp g r))");
+    let sym_x = proofoven_rewrite::lang::tag_var_name(
+        "x",
+        proofoven_rewrite::lang::parse_dist_token("$zq$q").unwrap(),
+    );
+    let t5 = assert_proved(
+        &format!("(sample r $zq$q (gexp g (add {sym_x} r)))"),
+        "(sample r $zq$q (gexp g r))",
+    );
     assert!(t5.used_rules.contains(&"rw_gexp_blind".to_string()));
 }
 
@@ -1158,4 +1165,48 @@ fn g13_symmetric_proof_extraction_reverses_metavar_dropping_rules() {
         replay_trace(&forged_backward).is_err(),
         "replay_trace must reject backward metavar-introducing rw_sub_self"
     );
+}
+
+#[test]
+fn rt_w14_13_and_25_purity_guards_and_no_zero_zmod() {
+    // RT-W14-13: Effectful Sort::Unknown nodes must be rejected on non-linear rules.
+    assert_not_proved(
+        "(xor (opaque coin opaque_nil) (opaque coin opaque_nil))",
+        "0",
+    );
+    assert_not_proved(
+        "(and (opaque coin opaque_nil) (opaque coin opaque_nil))",
+        "(opaque coin opaque_nil)",
+    );
+    assert_not_proved(
+        "(xor (aead_enc k n ad m) (aead_enc k n ad m))",
+        "0",
+    );
+    assert_not_proved(
+        "(xor (kem_encaps pk r) (kem_encaps pk r))",
+        "0",
+    );
+    assert_not_proved(
+        "(xor (tdp_eval pk x) (tdp_eval pk x))",
+        "0",
+    );
+    assert_not_proved(
+        "(xor (game_let t x t) (game_let t x t))",
+        "0",
+    );
+    // Pure counterparts continue to succeed (zero false positives).
+    assert_proved("(xor x x)", "0");
+    assert_proved("(and x x)", "x");
+
+    // RT-W14-25: Concrete modulus 0 must never be accepted or treated as symbolic Z_q.
+    assert_eq!(proofoven_rewrite::lang::parse_var_type_tag("x$t$z$0"), None);
+    assert_eq!(proofoven_rewrite::lang::parse_var_type_tag("x$t$s$0"), None);
+    assert!(!proofoven_rewrite::lang::is_symbolic_zmod(0));
+    let sym_dom = proofoven_rewrite::lang::parse_dist_token("$zq$q").unwrap();
+    if let proofoven_rewrite::lang::DomainType::ZMod(q) = sym_dom {
+        assert_ne!(q, 0);
+        assert!(proofoven_rewrite::lang::is_symbolic_zmod(q));
+    } else {
+        panic!("expected ZMod for $zq$q, got {sym_dom:?}");
+    }
 }

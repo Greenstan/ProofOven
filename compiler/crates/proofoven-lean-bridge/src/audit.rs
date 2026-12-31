@@ -2099,6 +2099,7 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
             forbiddenFound := s!"divergent_extra_olean:{name}" :: forbiddenFound
         else
           extraReplayConsts := extraReplayConsts.insert name cinfo
+      let mut extraReplayedEnv := replayedEnv
       if !extraReplayConsts.isEmpty then
         let mut combinedSys := baseImportSet
         for m in extraSysImports.toList do
@@ -2109,7 +2110,20 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
           else
             let eb ← importModules (combinedSys.toArray.map (fun m => { module := m })) {}
             eb.replay newConstants
-        let _ ← extraBaseEnv.replay extraReplayConsts
+        extraReplayedEnv ← extraBaseEnv.replay extraReplayConsts
+      -- Run CollectAxioms.collect uniformly over ALL extra .olean constants (`audit.rs` §5 #1).
+      let mut extraCollectState : CollectAxioms.State := {}
+      for (name, cinfo) in allExtraConsts.toList do
+        match cinfo with
+        | .thmInfo _ | .defnInfo _ | .opaqueInfo _ =>
+            if extraReplayConsts.contains name then
+              checkedCount := checkedCount + 1
+            let (_, st') := ((CollectAxioms.collect name).run extraReplayedEnv).run extraCollectState
+            extraCollectState := st'
+        | _ => pure ()
+      for ax in extraCollectState.axioms do
+        if !allowed.contains ax then
+          forbiddenFound := s!"{ax}" :: forbiddenFound
   catch e =>
     envBijectionOk := false
     let msg := (toString e).replace "\n" " "

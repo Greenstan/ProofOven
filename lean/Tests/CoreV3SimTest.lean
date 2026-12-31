@@ -160,6 +160,39 @@ theorem mutant4_undeclared_leakage_paired_rejected :
 theorem mutant4_isolation_predicate_false :
     simIsIsolated ["msg_len"] (.leakage "secret_msb") = false := by decide
 
+/-- Mutant 5 (`RT-W14-16`): Single-mask `shamirLinearMask` with `threshold = 2` or
+    mismatched `partyIdx ∉ corruptedParties` MUST be rejected. -/
+def mutant5ShamirThreshold2 : SimCertV3 :=
+  let mkCase (i j : Nat) : CorruptionCaseCert := {
+    caseName := s!"c_{i}_{j}",
+    corruptedParties := [i, j],
+    realSampleVar := "a1",
+    simSampleVar := "r",
+    realView := .modAdd (.honestInput "D") (.modMul (.sampleVar "a1") (.constNat 3)),
+    simView := .sampleVar "r",
+    step := .shamirLinearMask "D" 3 6
+  }
+  { protocolName := "Shamir3of5",
+    functionalityName := "F_SecretShare",
+    modulus := 17,
+    totalParties := 5,
+    threshold := 2,
+    declaredLeakage := [],
+    cases := [mkCase 1 2, mkCase 1 3, mkCase 1 4, mkCase 1 5, mkCase 2 3,
+              mkCase 2 4, mkCase 2 5, mkCase 3 4, mkCase 3 5, mkCase 4 5],
+    simDigest := "blake3:forged-t2-shamir" }
+
+def mutant5ShamirWrongPartyIdx : SimCertV3 :=
+  { shamirCert with
+    cases := [{ shamirCaseP1 with
+      realView := .modAdd (.honestInput "D") (.modMul (.sampleVar "a1") (.constNat 2)),
+      step := .shamirLinearMask "D" 2 4 }, shamirCaseP2, shamirCaseP3] }
+
+theorem mutant5_shamir_threshold2_rejected :
+    checkSimCertV3 mutant5ShamirThreshold2 = false := by decide
+theorem mutant5_shamir_wrong_party_idx_rejected :
+    checkSimCertV3 mutant5ShamirWrongPartyIdx = false := by decide
+
 /-! ## 4. Axiom Audit (MUST be ONLY `[propext, Quot.sound]`) -/
 
 #print axioms ProofOven.Kernel.CoreV3Sim.simIsIsolated_independent_of_honest

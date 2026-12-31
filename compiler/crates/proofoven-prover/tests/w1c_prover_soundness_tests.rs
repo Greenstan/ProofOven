@@ -674,3 +674,124 @@ protocol PlainProto
         "bare malicious protocol without ROM/ZKP/HVZK must return synthesized=false, got {res:?}"
     );
 }
+
+#[test]
+fn rt_w14_14_negl_coefficient_comparison_and_symbolic_multiplier() {
+    let huge = parse_bound_str("1000 * negl(lambda)");
+    let tiny = parse_bound_str("(1 / 2^1000) * negl(lambda)");
+    assert!(
+        !huge.check_le(&tiny).is_empty(),
+        "RT-W14-14: 1000 * negl(lambda) <= (1/2^1000) * negl(lambda) must be rejected"
+    );
+
+    let one_negl = parse_bound_str("1 * negl(lambda)");
+    let two_negl = parse_bound_str("2 * negl(lambda)");
+    assert!(
+        one_negl.check_le(&two_negl).is_empty(),
+        "RT-W14-14: 1 * negl(lambda) <= 2 * negl(lambda) must be accepted"
+    );
+
+    let q_coeff = proofoven_prover::bound_algebra::SymCoeff::var("q");
+    let scaled = one_negl.mul_by_coeff(&q_coeff);
+    assert!(
+        !scaled.check_le(&one_negl).is_empty(),
+        "RT-W14-14: q * negl(lambda) must not silently drop `q` and satisfy <= negl(lambda)"
+    );
+    let q_negl = parse_bound_str("q * negl(lambda)");
+    assert!(
+        scaled.check_le(&q_negl).is_empty(),
+        "RT-W14-14: q * negl(lambda) <= q * negl(lambda) must be accepted"
+    );
+}
+
+#[test]
+fn rt_w14_24_subst_var_capture_avoiding_and_block_lambda_preserves_stmts() {
+    use proofoven_prover::game_lower::{lower_syntax_expr, CanonExpr, DeepCryptoExpr};
+
+    let sample = DeepCryptoExpr::Sample(
+        "k".to_string(),
+        "Bits(128)".to_string(),
+        Box::new(DeepCryptoExpr::Var("alias".to_string())),
+    );
+    let subst_s = sample.subst_var("alias", &DeepCryptoExpr::Var("k".to_string()));
+    assert_eq!(
+        subst_s,
+        DeepCryptoExpr::Sample(
+            "k_1".to_string(),
+            "Bits(128)".to_string(),
+            Box::new(DeepCryptoExpr::Var("k".to_string())),
+        ),
+        "RT-W14-24: Sample binder must alpha-rename to avoid capturing free `k`"
+    );
+
+    let let_e = DeepCryptoExpr::LetBind(
+        "k".to_string(),
+        Box::new(DeepCryptoExpr::Var("alias".to_string())),
+        Box::new(DeepCryptoExpr::Var("alias".to_string())),
+    );
+    let subst_l = let_e.subst_var("alias", &DeepCryptoExpr::Var("k".to_string()));
+    assert_eq!(
+        subst_l,
+        DeepCryptoExpr::LetBind(
+            "k_1".to_string(),
+            Box::new(DeepCryptoExpr::Var("k".to_string())),
+            Box::new(DeepCryptoExpr::Var("k".to_string())),
+        ),
+        "RT-W14-24: LetBind must substitute RHS without capture and alpha-rename binder"
+    );
+
+    let eff = DeepCryptoExpr::App(
+        "effect_bind".to_string(),
+        vec![
+            DeepCryptoExpr::Var("k".to_string()),
+            DeepCryptoExpr::Var("alias".to_string()),
+            DeepCryptoExpr::Var("alias".to_string()),
+        ],
+    );
+    let subst_eff = eff.subst_var("alias", &DeepCryptoExpr::Var("k".to_string()));
+    assert_eq!(
+        subst_eff,
+        DeepCryptoExpr::App(
+            "effect_bind".to_string(),
+            vec![
+                DeepCryptoExpr::Var("k_1".to_string()),
+                DeepCryptoExpr::Var("k".to_string()),
+                DeepCryptoExpr::Var("k".to_string()),
+            ],
+        ),
+        "RT-W14-24: effect_bind must alpha-rename binder to avoid capturing free `k`"
+    );
+
+    // §5 #3: Block lambda must preserve non-final statements instead of dropping them.
+    let src = r#"
+level L1
+fn test_lam() -> Int:
+  f = (a) => {
+    r = a + 1
+    return r
+  }
+  return f(1)
+"#;
+    let ast = parse(src).expect("parse block lambda");
+    let mut found_lam = false;
+    for item in &ast.items {
+        if let proofoven_syntax::TopDecl::Fn { body, .. } = &item.node {
+            for stmt in body {
+                if let proofoven_syntax::Stmt::Assign { value, .. } = &stmt.node {
+                    let canon = lower_syntax_expr(&value.node);
+                    if let CanonExpr::Lambda { body, .. } = canon {
+                        found_lam = true;
+                        match *body {
+                            CanonExpr::Call { ref callee, ref args } => {
+                                assert_eq!(callee, "__lambda_let");
+                                assert_eq!(args.len(), 3);
+                            }
+                            other => panic!("expected __lambda_let preserving non-final stmt, got {other:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(found_lam, "expected to lower a block lambda");
+}

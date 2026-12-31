@@ -1748,19 +1748,24 @@ impl BoundExpr {
                         }
                     }
                     StatTerm::Negl(p) => {
-                        // W1-P2-19: Never discard the sign of a negative symbolic multiplier on `negl(p)`,
-                        // and keep negative symbolic products under a distinct key so `2 * negl(lambda) + (-q) * negl(lambda)`
-                        // can never cancel into `+1 * negl(lambda)`.
+                        // W1-P2-19 + RT-W14-14: Never discard a symbolic multiplier (positive or negative)
+                        // on `negl(p)` so `q * negl(lambda)` never collapses to `negl(lambda)`.
                         if all_neg && v.is_neg() {
                             out.insert_stat_term(StatTerm::Negl(p.clone()), v.neg());
-                        } else if all_neg || factor.has_negative_term() {
-                            let neg_v = if v.is_neg() { v.clone() } else { v.neg() };
+                        } else {
+                            let new_v = if all_neg || factor.has_negative_term() {
+                                if v.is_neg() {
+                                    v.clone()
+                                } else {
+                                    v.neg()
+                                }
+                            } else {
+                                v.clone()
+                            };
                             out.insert_stat_term(
                                 StatTerm::Raw(format!("{fac_str} * negl({p})")),
-                                neg_v,
+                                new_v,
                             );
-                        } else {
-                            out.insert_stat_term(StatTerm::Negl(p.clone()), v.clone());
                         }
                         continue;
                     }
@@ -2018,11 +2023,19 @@ impl BoundExpr {
                         let sym_denom = !pow2_sym.is_empty()
                             && !pow2_sym.chars().all(|c| c.is_ascii_digit());
                         let poly_numer = is_polynomial_numer(numer);
+                        let negl_suffix = format!(" * negl({pow2_sym})");
                         let negl_covers = sym_denom
                             && poly_numer
                             && claimed.exact_stat_terms.iter().any(|(ct, cv)| {
                                 cv.is_pos()
-                                    && matches!(ct, StatTerm::Negl(p) if p == pow2_sym)
+                                    && match ct {
+                                        StatTerm::Negl(p) => p == pow2_sym,
+                                        StatTerm::Raw(r) => r
+                                            .strip_suffix(&negl_suffix)
+                                            .and_then(|pre| parse_numer_as_poly(pre.trim()))
+                                            .is_some_and(|p| !p.has_negative_term()),
+                                        _ => false,
+                                    }
                             });
                         if negl_covers {
                             true
@@ -2085,9 +2098,24 @@ impl BoundExpr {
                         }
                     }
                 }
-                StatTerm::Negl(p) => claimed.exact_stat_terms.iter().any(|(ct, cv)| {
-                    cv.is_pos() && matches!(ct, StatTerm::Negl(cp) if cp == p)
-                }),
+                StatTerm::Negl(p) => {
+                    // RT-W14-14: Compare exact coefficients and deduct from `rem_stat` uniformly.
+                    if let Some(cv) = rem_stat.get_mut(st) {
+                        if *sv <= *cv {
+                            *cv = cv.sub(sv);
+                            true
+                        } else {
+                            errs.push(BoundMismatch::CoefficientExceeded {
+                                term: format!("negl({p})"),
+                                summed_coeff: sv.format_exact(),
+                                claimed_coeff: cv.format_exact(),
+                            });
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                }
                 StatTerm::Raw(r) => {
                     if let Some(cv) = rem_stat.get_mut(st) {
                         if *sv <= *cv {

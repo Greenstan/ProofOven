@@ -385,3 +385,87 @@ fn emit_lean_v3_sim_module_produces_complete_kernel_proof() {
     assert!(shamir_lean.contains(".shamirLinearMask \"D\" 2 4"));
     assert!(shamir_lean.contains(".shamirLinearMask \"D\" 3 5"));
 }
+
+#[test]
+fn rt_w14_16_forged_threshold2_single_mask_shamir_rejected() {
+    // All C(5, 2) = 10 subsets over Z_17 using a single mask r and party_idx = 3 (3 * 6 = 1 mod 17),
+    // even for subsets like [1, 2] where 3 is not even corrupted and threshold == 2.
+    let mut cases = Vec::new();
+    for i in 1u64..=5 {
+        for j in (i + 1)..=5 {
+            cases.push(CorruptionCaseCert {
+                case_name: format!("corrupt_{i}_{j}"),
+                corrupted_parties: vec![i, j],
+                real_sample_var: "a1".to_string(),
+                sim_sample_var: "r".to_string(),
+                real_view: SimExpr::ModAdd {
+                    a: Box::new(SimExpr::HonestInput {
+                        party: "D".to_string(),
+                    }),
+                    b: Box::new(SimExpr::ModMul {
+                        a: Box::new(SimExpr::SampleVar {
+                            name: "a1".to_string(),
+                        }),
+                        b: Box::new(SimExpr::ConstNat { v: 3 }),
+                    }),
+                },
+                sim_view: SimExpr::SampleVar {
+                    name: "r".to_string(),
+                },
+                step: SimStepV3::ShamirLinearMask {
+                    honest_party: "D".to_string(),
+                    party_idx: 3,
+                    inv_idx: 6,
+                },
+            });
+        }
+    }
+    let mut forged = ProofCertificateV3Sim {
+        schema_version: SIM_V3_SCHEMA_VERSION,
+        kind: SIM_V3_KIND.to_string(),
+        theorem_name: "forged_t2_shamir".to_string(),
+        protocol_name: "Shamir3of5".to_string(),
+        functionality_name: "F_SecretShare".to_string(),
+        modulus: 17,
+        total_parties: 5,
+        threshold: 2,
+        declared_leakage: vec![],
+        cases,
+        sim_blake3: String::new(),
+    };
+    forged.seal_sim_blake3();
+    let res = check_sim_cert_v3(&forged);
+    assert!(
+        !res.accepted,
+        "RT-W14-16: forged t=2 single-mask Shamir cert must be rejected"
+    );
+
+    // Also reject threshold == 1 when party_idx does not match corrupted_parties.
+    let mut mismatched = honest_shamir_2of3_cert();
+    mismatched.cases[0].corrupted_parties = vec![1];
+    mismatched.cases[0].real_view = SimExpr::ModAdd {
+        a: Box::new(SimExpr::HonestInput {
+            party: "D".to_string(),
+        }),
+        b: Box::new(SimExpr::ModMul {
+            a: Box::new(SimExpr::SampleVar {
+                name: "a1".to_string(),
+            }),
+            b: Box::new(SimExpr::ConstNat { v: 2 }),
+        }),
+    };
+    mismatched.cases[0].step = SimStepV3::ShamirLinearMask {
+        honest_party: "D".to_string(),
+        party_idx: 2,
+        inv_idx: 4,
+    };
+    mismatched.seal_sim_blake3();
+    let res_mismatch = check_sim_cert_v3(&mismatched);
+    assert!(
+        !res_mismatch.accepted,
+        "RT-W14-16: Shamir party_idx not matching corrupted_parties must be rejected"
+    );
+
+    // Valid threshold == 1, n == 3 Shamir cert remains accepted.
+    assert!(check_sim_cert_v3(&honest_shamir_2of3_cert()).accepted);
+}

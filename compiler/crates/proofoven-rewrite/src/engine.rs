@@ -995,7 +995,17 @@ fn verify_single_step(
     if match_pattern(src_pat, src_root, before, b_id, &mut env)
         && check_pattern_instantiation(dst_pat, dst_root, after, a_id, before, &env)
         && match_pattern(dst_pat, dst_root, after, a_id, &mut after_env)
-        && check_rule_side_condition(rule_id, direction, before, &env, after, &after_env, facts)
+        && check_rule_side_condition(
+            rule_id,
+            direction,
+            src_pat,
+            dst_pat,
+            before,
+            &env,
+            after,
+            &after_env,
+            facts,
+        )
     {
         return true;
     }
@@ -1126,9 +1136,12 @@ fn gcd_u64_replay(mut a: u64, mut b: u64) -> u64 {
     a
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_rule_side_condition(
     rule_id: &str,
     direction: &str,
+    src_pat: &PatternAst<CryptoLang>,
+    dst_pat: &PatternAst<CryptoLang>,
     before: &RecExpr<CryptoLang>,
     env: &BTreeMap<Var, Id>,
     after: &RecExpr<CryptoLang>,
@@ -1140,6 +1153,20 @@ fn check_rule_side_condition(
     } else {
         (after, after_env)
     };
+    // Unified purity invariant for every non-linear (duplicating, contracting, or erasing)
+    // rewrite rule (`RT-W14-13`), matching `rules::PureNonLinearGuard` 1-to-1.
+    let pure_vars = crate::rules::non_linear_meta_vars_ast(src_pat, dst_pat);
+    if !pure_vars.is_empty() {
+        let empty_facts = RelationalFactStore::new();
+        let active_facts = facts.unwrap_or(&empty_facts);
+        if !pure_vars.iter().all(|v| {
+            active_env
+                .get(v)
+                .is_some_and(|&id| active_facts.is_pure_subtree(expr, id))
+        }) {
+            return false;
+        }
+    }
     // Typed-domain conflict guard shared by single-domain algebraic / package rewrite rules:
     // known bit widths / moduli among matched operands must agree; unknown domains stay
     // unknown. Distributional rules manage their own typed side conditions (e.g. OTP key

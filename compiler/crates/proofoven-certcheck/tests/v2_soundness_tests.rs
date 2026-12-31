@@ -1664,6 +1664,113 @@ fn mutant_25_prhl_alpha_rename_capture() {
 }
 
 #[test]
+fn rt_w14_12_bijective_sample_exact_bit_width_and_identical_until_bad_param_flag() {
+    // 1. On Bits(63), XORing with 2^63 overflows while 2^63 - 1 fits; on Bits(64), u64::MAX fits.
+    let g63 = simple_game(
+        "G63",
+        vec![
+            GameStmt::Sample {
+                var: "r".to_string(),
+                domain: Domain::Bits { n: 63 },
+            },
+            GameStmt::Return { expr: v("r") },
+        ],
+    );
+    let cancel_step = CryptoExprStep {
+        rule_id: "rw_xor_cancel_right".to_string(),
+        dir: RewriteDir::Forward,
+        path: ExprPath::Here,
+    };
+    let step_overflow_63 = PrhlStep::BijectiveSample {
+        stmt_idx: 0,
+        var: "r".to_string(),
+        param_var: "z".to_string(),
+        fwd_expr: bin(CryptoBinOp::Xor, v("z"), cnat(1u64 << 63)),
+        inv_expr: bin(CryptoBinOp::Xor, v("z"), cnat(1u64 << 63)),
+        fwd_inv_steps: vec![cancel_step.clone()],
+        inv_fwd_steps: vec![cancel_step.clone()],
+    };
+    let overflow_err = apply_prhl_step(&g63, &step_overflow_63, &CheckLimits::default())
+        .expect_err("RT-W14-12: 2^63 must fail domain preservation on Bits(63)");
+    assert!(
+        overflow_err.to_lowercase().contains("domain"),
+        "expected domain-preservation error, got: {overflow_err}"
+    );
+    let step_ok_63 = PrhlStep::BijectiveSample {
+        stmt_idx: 0,
+        var: "r".to_string(),
+        param_var: "z".to_string(),
+        fwd_expr: bin(CryptoBinOp::Xor, v("z"), cnat((1u64 << 63) - 1)),
+        inv_expr: bin(CryptoBinOp::Xor, v("z"), cnat((1u64 << 63) - 1)),
+        fwd_inv_steps: vec![cancel_step.clone()],
+        inv_fwd_steps: vec![cancel_step.clone()],
+    };
+    assert!(
+        apply_prhl_step(&g63, &step_ok_63, &CheckLimits::default()).is_ok(),
+        "RT-W14-12: 2^63 - 1 must satisfy domain preservation on Bits(63)"
+    );
+    let g64 = simple_game(
+        "G64",
+        vec![
+            GameStmt::Sample {
+                var: "r".to_string(),
+                domain: Domain::Bits { n: 64 },
+            },
+            GameStmt::Return { expr: v("r") },
+        ],
+    );
+    let step_ok_64 = PrhlStep::BijectiveSample {
+        stmt_idx: 0,
+        var: "r".to_string(),
+        param_var: "z".to_string(),
+        fwd_expr: bin(CryptoBinOp::Xor, v("z"), cnat(u64::MAX)),
+        inv_expr: bin(CryptoBinOp::Xor, v("z"), cnat(u64::MAX)),
+        fwd_inv_steps: vec![cancel_step.clone()],
+        inv_fwd_steps: vec![cancel_step],
+    };
+    assert!(
+        apply_prhl_step(&g64, &step_ok_64, &CheckLimits::default()).is_ok(),
+        "RT-W14-12: u64::MAX must satisfy domain preservation on Bits(64)"
+    );
+
+    // 2. Identical-until-bad rejects `flag` in `params`.
+    let g1 = GameIr {
+        name: "G1".to_string(),
+        params: vec!["bad".to_string()],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::If {
+                cond: v("bad"),
+                then_stmts: vec![GameStmt::Return { expr: c1() }],
+                else_stmts: vec![GameStmt::Return { expr: c0() }],
+            },
+            GameStmt::SetFlag {
+                bad_flag: "bad".to_string(),
+            },
+        ],
+    };
+    let g2 = GameIr {
+        name: "G2".to_string(),
+        params: vec!["bad".to_string()],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::If {
+                cond: v("bad"),
+                then_stmts: vec![GameStmt::Return { expr: c0() }],
+                else_stmts: vec![GameStmt::Return { expr: c0() }],
+            },
+            GameStmt::SetFlag {
+                bad_flag: "bad".to_string(),
+            },
+        ],
+    };
+    assert!(
+        is_identical_until_bad(&g1, &g2, "bad").is_err(),
+        "RT-W14-12: bad_flag in params must be rejected"
+    );
+}
+
+#[test]
 fn mutant_26_prhl_alpha_rename_param_forbidden() {
     let g = GameIr {
         name: "G".to_string(),

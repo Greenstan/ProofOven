@@ -4,7 +4,11 @@ use crate::lang::{
     DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
 };
 use crate::types::{RewriteRuleMeta, RewriteStratum};
-use egg::{Applier, Condition, ConditionalApplier, EGraph, Pattern, Rewrite, Subst, Symbol, Var};
+use egg::{
+    Applier, Condition, ConditionalApplier, EGraph, ENodeOrVar, Language, Pattern, PatternAst,
+    Rewrite, Subst, Symbol, Var,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 fn var(name: &str) -> Var {
@@ -1328,8 +1332,102 @@ fn pat(s: &str) -> Pattern<CryptoLang> {
     s.parse().expect("valid CryptoLang pattern")
 }
 
+fn count_pat_vars_rec(
+    pat: &PatternAst<CryptoLang>,
+    id: egg::Id,
+    counts: &mut BTreeMap<Var, usize>,
+) {
+    match &pat[id] {
+        ENodeOrVar::Var(v) => {
+            *counts.entry(*v).or_insert(0) += 1;
+        }
+        ENodeOrVar::ENode(node) => {
+            for &ch in node.children() {
+                count_pat_vars_rec(pat, ch, counts);
+            }
+        }
+    }
+}
+
+/// Returns every metavariable whose syntactic occurrence count differs from 1 on either side
+/// (i.e. duplicated, contracted, or erased by the rewrite). Traverses from the root rather
+/// than iterating the hash-consed `PatternAst` slice so repeated `Var` nodes are counted
+/// accurately (`RT-W14-13`).
+pub(crate) fn non_linear_meta_vars_ast(
+    lhs: &PatternAst<CryptoLang>,
+    rhs: &PatternAst<CryptoLang>,
+) -> Vec<Var> {
+    let mut lc: BTreeMap<Var, usize> = BTreeMap::new();
+    let mut rc: BTreeMap<Var, usize> = BTreeMap::new();
+    if let Some(len) = lhs.as_ref().len().checked_sub(1) {
+        count_pat_vars_rec(lhs, egg::Id::from(len), &mut lc);
+    }
+    if let Some(len) = rhs.as_ref().len().checked_sub(1) {
+        count_pat_vars_rec(rhs, egg::Id::from(len), &mut rc);
+    }
+    let mut all_vars: BTreeSet<Var> = BTreeSet::new();
+    all_vars.extend(lc.keys().copied());
+    all_vars.extend(rc.keys().copied());
+    all_vars
+        .into_iter()
+        .filter(|v| lc.get(v).copied().unwrap_or(0) != 1 || rc.get(v).copied().unwrap_or(0) != 1)
+        .collect()
+}
+
+struct PureNonLinearGuard<C> {
+    pure_vars: Vec<Var>,
+    inner: C,
+}
+
+impl<C: Condition<CryptoLang, CryptoAnalysis>> Condition<CryptoLang, CryptoAnalysis>
+    for PureNonLinearGuard<C>
+{
+    fn check(
+        &self,
+        egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        eclass: egg::Id,
+        subst: &Subst,
+    ) -> bool {
+        if !self
+            .pure_vars
+            .iter()
+            .all(|v| egraph.analysis.facts.is_pure_eclass(egraph, subst[*v]))
+        {
+            return false;
+        }
+        self.inner.check(egraph, eclass, subst)
+    }
+}
+
+struct TrueGuard;
+
+impl Condition<CryptoLang, CryptoAnalysis> for TrueGuard {
+    fn check(
+        &self,
+        _egraph: &mut EGraph<CryptoLang, CryptoAnalysis>,
+        _eclass: egg::Id,
+        _subst: &Subst,
+    ) -> bool {
+        true
+    }
+}
+
 fn mk_rw(name: &str, lhs: &str, rhs: &str) -> Rewrite<CryptoLang, CryptoAnalysis> {
-    Rewrite::new(name, pat(lhs), pat(rhs)).expect("valid rewrite rule")
+    let lhs_pat = pat(lhs);
+    let rhs_pat = pat(rhs);
+    let pure_vars = non_linear_meta_vars_ast(&lhs_pat.ast, &rhs_pat.ast);
+    if pure_vars.is_empty() {
+        Rewrite::new(name, lhs_pat, rhs_pat).expect("valid rewrite rule")
+    } else {
+        let applier = ConditionalApplier {
+            condition: PureNonLinearGuard {
+                pure_vars,
+                inner: TrueGuard,
+            },
+            applier: rhs_pat,
+        };
+        Rewrite::new(name, lhs_pat, applier).expect("valid purity-guarded rewrite rule")
+    }
 }
 
 fn mk_cond_rw<C>(
@@ -1341,11 +1439,25 @@ fn mk_cond_rw<C>(
 where
     C: Condition<CryptoLang, CryptoAnalysis> + Send + Sync + 'static,
 {
-    let applier = ConditionalApplier {
-        condition: cond,
-        applier: pat(rhs),
-    };
-    Rewrite::new(name, pat(lhs), applier).expect("valid conditional rewrite rule")
+    let lhs_pat = pat(lhs);
+    let rhs_pat = pat(rhs);
+    let pure_vars = non_linear_meta_vars_ast(&lhs_pat.ast, &rhs_pat.ast);
+    if pure_vars.is_empty() {
+        let applier = ConditionalApplier {
+            condition: cond,
+            applier: rhs_pat,
+        };
+        Rewrite::new(name, lhs_pat, applier).expect("valid conditional rewrite rule")
+    } else {
+        let applier = ConditionalApplier {
+            condition: PureNonLinearGuard {
+                pure_vars,
+                inner: cond,
+            },
+            applier: rhs_pat,
+        };
+        Rewrite::new(name, lhs_pat, applier).expect("valid purity-guarded conditional rewrite rule")
+    }
 }
 
 /// Suffix appended to reverse direction rules inside `egg` so explanations cleanly map

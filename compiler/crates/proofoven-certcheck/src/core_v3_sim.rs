@@ -578,6 +578,31 @@ pub fn check_sim_step_v3(
 // 4. Top-Level Certificate Verifier (`check_sim_cert_v3`, `check_sim_cert_v3_json`)
 // ============================================================================
 
+/// Single-mask `ShamirLinearMask` only proves single-share uniformity, so it is sound
+/// only when `threshold == 1` and `corrupted_parties == [party_idx]` (`RT-W14-16`).
+/// Mirrors `CoreV3Sim.shamirStepBindingOk` 1-to-1.
+fn shamir_step_binding_ok(
+    threshold: u64,
+    corrupted_parties: &[u64],
+    step: &SimStepV3,
+) -> Result<(), String> {
+    match step {
+        SimStepV3::OtpUniformMask { .. } => Ok(()),
+        SimStepV3::ShamirLinearMask { party_idx, .. } => {
+            if threshold != 1 || corrupted_parties != [*party_idx] {
+                return Err(format!(
+                    "single-mask ShamirLinearMask requires threshold == 1 and corrupted_parties == [{}], found threshold={} and corrupted_parties={:?}",
+                    party_idx, threshold, corrupted_parties
+                ));
+            }
+            Ok(())
+        }
+        SimStepV3::PairLeft { step: inner } | SimStepV3::PairRight { step: inner } => {
+            shamir_step_binding_ok(threshold, corrupted_parties, inner)
+        }
+    }
+}
+
 /// Independently verify a `ProofCertificateV3Sim`, mirroring `CoreV3Sim.checkSimCertV3`
 /// plus BLAKE3 digest binding and DoS resource limits.
 pub fn check_sim_cert_v3(cert: &ProofCertificateV3Sim) -> CertCheckResultV3Sim {
@@ -671,6 +696,13 @@ pub fn check_sim_cert_v3(cert: &ProofCertificateV3Sim) -> CertCheckResultV3Sim {
                     "case `{}` simulator view violates isolation (references honest input, undeclared leakage, or wrongSimOp)",
                     c.case_name
                 ),
+            );
+        }
+        if let Err(err) = shamir_step_binding_ok(cert.threshold, &c.corrupted_parties, &c.step) {
+            return CertCheckResultV3Sim::reject(
+                computed_digest,
+                idx,
+                format!("case `{}` invalid Shamir step binding: {}", c.case_name, err),
             );
         }
         if let Err(err) = check_sim_step_v3(
