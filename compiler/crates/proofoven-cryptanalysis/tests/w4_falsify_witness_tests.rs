@@ -983,3 +983,136 @@ fn guarded_vig(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
         vig_rep.diagnostics
     );
 }
+
+#[test]
+fn rt_w14_08_length_guarded_repeating_vigenere_and_ecb_caught_while_otp_clean() {
+    // Repeating period-5 Vigenere hidden behind `if len(key) < len(pt): abort(...)` MUST emit verified BRK-20.
+    let dodge_vig_src = r#"
+level L1
+fn dodge_vig5(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  if len(key) < len(pt):
+    abort("need key >= pt")
+  return [ (pt[i] + key[i % 5]) % 26 | i in 0..len(pt) ]
+"#;
+    let dodge_rep = run_src(dodge_vig_src);
+    assert!(
+        dodge_rep
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-20" && w.reexecuted_verified),
+        "dodge_vig5 must emit verified BRK-20, got witnesses={:?} diags={:?}",
+        dodge_rep.witnesses,
+        dodge_rep.diagnostics
+    );
+
+    // Genuine OTP encryption and decryption with `|key| >= |pt|` guard MUST stay completely clean (0 FP).
+    let otp_pair_src = r#"
+level L1
+fn vigenere_otp_enc(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  verify len(key) >= len(pt) else abort("otp_key_too_short")
+  return [ (pt[i] + key[i]) % 26 | i in 0..len(pt) ]
+
+fn vigenere_otp_dec(ct: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  verify len(key) >= len(ct) else abort("otp_key_too_short")
+  return [ (ct[i] + 26 - key[i]) % 26 | i in 0..len(ct) ]
+"#;
+    let otp_rep = run_src(otp_pair_src);
+    assert!(otp_rep.witnesses.is_empty(), "OTP pair must have 0 witnesses: {:?}", otp_rep.witnesses);
+    assert!(
+        !otp_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "OTP pair must have 0 W_ATTACK_INCONCLUSIVE: {:?}",
+        otp_rep.diagnostics
+    );
+
+    // Repeating-key ECB-style block cipher hidden behind `if len(key) < len(pt): abort(...)`
+    // MUST still emit verified BRK-ECB, while genuine bytewise OTP stays clean.
+    let dodge_ecb_src = r#"
+level L1
+fn dodge_ecb(pt: Bytes, key: Bytes) -> Bytes:
+  if len(key) < len(pt):
+    abort("need key >= pt")
+  return [ pt[i] xor key[i % 16] | i in 0..len(pt) ]
+
+fn genuine_byte_otp(pt: Bytes, key: Bytes) -> Bytes:
+  if len(key) < len(pt):
+    abort("need key >= pt")
+  return [ pt[i] xor key[i] | i in 0..len(pt) ]
+"#;
+    let ecb_rep = run_src(dodge_ecb_src);
+    assert!(
+        ecb_rep
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-ECB" && w.target_name == "dodge_ecb" && w.reexecuted_verified),
+        "dodge_ecb must emit verified BRK-ECB, got witnesses={:?} diags={:?}",
+        ecb_rep.witnesses,
+        ecb_rep.diagnostics
+    );
+    assert!(
+        !ecb_rep.witnesses.iter().any(|w| w.target_name == "genuine_byte_otp"),
+        "genuine_byte_otp must not emit any witness: {:?}",
+        ecb_rep.witnesses
+    );
+    assert!(
+        !ecb_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        "dodge_ecb + genuine_byte_otp must not emit W_ATTACK_INCONCLUSIVE: {:?}",
+        ecb_rep.diagnostics
+    );
+}
+
+#[test]
+fn rt_w14_18_parenthesized_notions_match_bare_notions() {
+    let mk = |attack_id: &str, class: &str, goal: AttackGoal, access: AccessModel| {
+        AttackWitness {
+            attack_id: attack_id.to_string(),
+            attack_class: class.to_string(),
+            target_name: "S".to_string(),
+            summary: format!("synthetic {attack_id}"),
+            reexecuted_verified: true,
+            trace_steps: vec![],
+            recovered_secret: None,
+            observed_advantage: Some(1.0),
+            claimed_bound: None,
+            goal: Some(goal),
+            access_model: Some(access),
+            queries: Some(1),
+            data_bytes: Some(32),
+            repair_recipe: vec![],
+            diagnostic: proofoven_ir::DiagnosticEnvelope::error(
+                "E_CA_ATTACK_VERIFIED",
+                OvenVerdict::Burnt,
+                Span::new(0, 0, 1, 1),
+                format!("synthetic {attack_id}"),
+            ),
+        }
+    };
+    let dist_w = mk("BRK-19", "Distinguisher", AttackGoal::Distinguisher, AccessModel::ChosenPlaintext);
+    let cca_w = mk("BRK-21-CCA", "KeyRecovery", AttackGoal::KeyRecovery, AccessModel::ChosenCiphertext);
+
+    // Pure CPA distinguisher must NOT refute OW_CPA or (OW_CPA).
+    assert_eq!(
+        witness_refutes_claim(&dist_w, "S is OW_CPA", "CPA", None),
+        witness_refutes_claim(&dist_w, "S is (OW_CPA)", "CPA", None)
+    );
+    assert!(!witness_refutes_claim(&dist_w, "S is (OW_CPA)", "CPA", None));
+    assert!(!witness_refutes_claim(&dist_w, "S is ((OW_CPA))", "CPA", None));
+
+    // CCA break MUST refute both IND_CCA and (IND_CCA).
+    assert_eq!(
+        witness_refutes_claim(&cca_w, "S is IND_CCA", "CCA", None),
+        witness_refutes_claim(&cca_w, "S is (IND_CCA)", "CCA", None)
+    );
+    assert!(witness_refutes_claim(&cca_w, "S is (IND_CCA)", "CCA", None));
+
+    // Call arguments directly attached to an identifier (`IND_CPA(MyAuthEnc)`) MUST still be stripped
+    // so `Auth` inside the scheme name does not trigger authentication matching.
+    let auth_w = mk("BRK-FORGE", "Forgery", AttackGoal::Forgery, AccessModel::ActiveProtocol);
+    assert!(!witness_refutes_claim(&auth_w, "S is IND_CPA(MyAuthEnc)", "CMA", None));
+    assert!(!witness_refutes_claim(&auth_w, "S is (IND_CPA(MyAuthEnc))", "CMA", None));
+}

@@ -449,20 +449,40 @@ fn sbox_wide_outputs_preserve_all_bits() {
 
 #[test]
 fn boomerang_aes_5r_and_toyspn16_soundness() {
-    // Real byte-level AES 5-round boomerang MILP forbids the impossible 1->4->1->4->1 (11 S-box) trail.
+    // Decoupled byte-level AES 5-round (2+1+2) boomerang MILP allows independent upper
+    // (4->1->4, 5 active) and lower (4->1->4, 5 active) trails intersecting in 1 switch byte
+    // (total weight = 10*12 + 1*(-log2(6/256)) = 125.4150, strictly below coupled 206.64).
     let aes5 = analyze_boomerang_bct(BoomerangCipher::Aes {
         upper_rounds: 2,
         lower_rounds: 2,
     })
     .expect("AES 5-round boomerang MILP");
-    let total_active = aes5.upper_active_sboxes + aes5.switch_active_sboxes + aes5.lower_active_sboxes;
+    assert_eq!(aes5.upper_active_sboxes, 5, "upper 2r optimal: {}", aes5.summary);
+    assert_eq!(aes5.switch_active_sboxes, 1, "col ∩ diag = 1 switch byte: {}", aes5.summary);
+    assert_eq!(aes5.lower_active_sboxes, 5, "lower 2r optimal: {}", aes5.summary);
+    let expected_aes5_w = 10.0 * 12.0 - (6.0_f64 / 256.0).log2();
     assert!(
-        total_active >= 25,
-        "real 5-round AES boomerang trail must have >= 25 active S-boxes (got {total_active}): {}",
+        (aes5.total_boomerang_weight - expected_aes5_w).abs() < 1e-6,
+        "expected {expected_aes5_w:.4}, got {}: {}",
+        aes5.total_boomerang_weight,
         aes5.summary
     );
+    assert!(aes5.summary.contains("lower-bound model"));
 
-    // ToySpn16 (PRESENT-16, 1+1=2r): probability must match 4096/4096 = 1.0 (not 256x off!).
+    // AES 3-round (1+1+1): 1 upper + 1 switch + 1 lower = 2*12 + (-log2(6/256)) = 29.4150.
+    let aes3 = analyze_boomerang_bct(BoomerangCipher::Aes {
+        upper_rounds: 1,
+        lower_rounds: 1,
+    })
+    .expect("AES 3-round boomerang MILP");
+    assert_eq!(aes3.upper_active_sboxes, 1);
+    assert_eq!(aes3.switch_active_sboxes, 1);
+    assert_eq!(aes3.lower_active_sboxes, 1);
+    let expected_aes3_w = 2.0 * 12.0 - (6.0_f64 / 256.0).log2();
+    assert!((aes3.total_boomerang_weight - expected_aes3_w).abs() < 1e-6);
+
+    // ToySpn16 (PRESENT-16, 1+1=2r): round 0 charges w_ddt_sq=4.0 and switch round 1 charges w_bct=0.0,
+    // giving a conservative single-trail lower bound (0.0625 <= empirical 4096/4096 = 1.0).
     let p2 = analyze_boomerang_bct(BoomerangCipher::ToySpn16 {
         name: "PRESENT-16".to_string(),
         sbox: PRESENT_SBOX.to_vec(),
@@ -473,9 +493,12 @@ fn boomerang_aes_5r_and_toyspn16_soundness() {
     assert_eq!(p2.total_rounds, 2);
     assert_eq!(p2.quartet_hits, p2.quartet_trials);
     assert!(
-        (p2.predicted_boomerang_prob - 1.0).abs() < 1e-12,
-        "expected predicted prob 1.0 matching 4096/4096, got {}",
-        p2.predicted_boomerang_prob
+        (p2.total_boomerang_weight - 4.0).abs() < 1e-9,
+        "PRESENT-16 (1,1) single-trail weight must be w_ddt_sq(4.0)+w_bct(0.0)=4.0, got {}",
+        p2.total_boomerang_weight
+    );
+    assert!(
+        p2.predicted_boomerang_prob <= (p2.quartet_hits as f64 / p2.quartet_trials as f64) + 1e-12
     );
 
     // ChaCha 1r QR RX summary must explicitly flag independence-assumption overestimate.
@@ -1094,4 +1117,239 @@ fn w4_rt_bug21_toyspn16_boomerang_counts_all_rounds_and_aes_division_honesty() {
             "AES {rounds}r active_bytes={active_bytes} must report concrete_xor_sum_zero=false when no concrete check ran"
         );
     }
+}
+
+#[test]
+fn rt_w14_09_10_17_and_sec5_7_zk_and_ros_hardening() {
+    // RT-W14-09: constant string tag `"msg"` in 3+ arg hash must NOT silence E_PROTO_CONCURRENT_ROS;
+    // dynamic session variable `sid` MUST still clear it.
+    let ros_src = r#"
+@max_concurrency(64)
+protocol BlindSchnorrStrTag(g: Field, sk: Field, pk: Field, msg: Field):
+  parties: [Signer, User]
+  round 1:
+    Signer:
+      r <-$ Z_q
+      R = g ^ r
+    Signer -> User: R
+  round 2:
+    User:
+      b <-$ Z_q
+      c = H("msg", R, pk, msg) + b
+    User -> Signer: c
+  round 3:
+    Signer:
+      s = r + c * sk
+    Signer -> User: s
+
+@max_concurrency(64)
+protocol BlindSchnorrWithSid(g: Field, sk: Field, pk: Field, msg: Field, sid: Field):
+  parties: [Signer, User]
+  round 1:
+    Signer:
+      r <-$ Z_q
+      R = g ^ r
+    Signer -> User: R
+  round 2:
+    User:
+      b <-$ Z_q
+      c = H(sid, R, pk, msg) + b
+    User -> Signer: c
+  round 3:
+    Signer:
+      s = r + c * sk
+    Signer -> User: s
+"#;
+    let (ros_ast, ros_ir) = parse_and_lower(ros_src);
+    let ros_findings = ConcurrentRosDetector::new().analyze(&ros_ast, &ros_ir);
+    assert!(
+        ros_findings
+            .iter()
+            .any(|f| f.code == "E_PROTO_CONCURRENT_ROS" && f.target == "BlindSchnorrStrTag"),
+        "constant string tag must not silence E_PROTO_CONCURRENT_ROS: {ros_findings:?}"
+    );
+    assert!(
+        !ros_findings.iter().any(|f| f.target == "BlindSchnorrWithSid"),
+        "dynamic sid binding must remain clean: {ros_findings:?}"
+    );
+
+    // RT-W14-10: unconstrained public variable bound `w < limit` must NOT silence W_ZK_MISSING_RANGE_CHECK;
+    // explicit constant bound `w < 64` MUST remain clean.
+    let range_src = r#"
+level L1
+zk_tx FakeRange(limit: Field, out: Field)
+  private: (w: Field)
+  require:
+    w < limit
+    out == w + 1
+
+zk_tx ConstRange(out: Field)
+  private: (w: Field)
+  require:
+    w < 64
+    out == w + 1
+"#;
+    let (range_ast, range_ir) = parse_and_lower(range_src);
+    let range_findings = UnderConstrainedCircuitDetector::new().analyze(&range_ast, &range_ir);
+    assert!(
+        range_findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.target == "FakeRange"),
+        "unconstrained `w < limit` must still trigger W_ZK_MISSING_RANGE_CHECK: {range_findings:?}"
+    );
+    assert!(
+        !range_findings
+            .iter()
+            .any(|f| f.code == "W_ZK_MISSING_RANGE_CHECK" && f.target == "ConstRange"),
+        "explicit constant `w < 64` must not trigger W_ZK_MISSING_RANGE_CHECK: {range_findings:?}"
+    );
+
+    // RT-W14-17: top-level `const` bindings resolved + per-row `row_ok` in joint RREF.
+    let const_src = r#"
+level L1
+const K = 2
+zk_tx SatisfiableConst(x: Field)
+  private: (w: Field)
+  require:
+    w == K
+    x == 2
+    x == w
+
+zk_tx InconsistentConst(x: Field)
+  private: (w: Field)
+  require:
+    w == K
+    w == 3
+    x == w
+"#;
+    let (const_ast, const_ir) = parse_and_lower(const_src);
+    let const_findings = UnderConstrainedCircuitDetector::new().analyze(&const_ast, &const_ir);
+    assert!(
+        !const_findings
+            .iter()
+            .any(|f| f.target == "SatisfiableConst" && f.severity == "error"),
+        "SatisfiableConst must not emit false error: {const_findings:?}"
+    );
+    assert!(
+        const_findings.iter().any(|f| {
+            f.target == "InconsistentConst" && f.code == "E_ZK_OVERCONSTRAINED_INCONSISTENT"
+        }),
+        "InconsistentConst must emit E_ZK_OVERCONSTRAINED_INCONSISTENT: {const_findings:?}"
+    );
+
+    // §5 #7: UNSAT boolean circuit must return Inconsistent (never UniqueLratCertified / lrat_verified=true).
+    let unsat_bool_src = r#"
+level L1
+zk_tx UnsatBoolCert(p: Field)
+  private: (w: Field)
+  require:
+    w * (w - 1) == 0
+    w == 0
+    w == 1
+    p == w
+"#;
+    let (ub_ast, ub_ir) = parse_and_lower(unsat_bool_src);
+    let (ub_findings, ub_certs) =
+        UnderConstrainedCircuitDetector::new().analyze_with_certificates(&ub_ast, &ub_ir);
+    assert!(
+        ub_certs.is_empty(),
+        "UNSAT boolean gadget must never emit an lrat_verified uniqueness certificate: {ub_certs:?}"
+    );
+    assert!(
+        ub_findings
+            .iter()
+            .any(|f| f.code == "E_ZK_OVERCONSTRAINED_INCONSISTENT"),
+        "UNSAT boolean gadget must emit E_ZK_OVERCONSTRAINED_INCONSISTENT: {ub_findings:?}"
+    );
+
+    // Direct API check on verify_boolean_gadget_uniqueness for UNSAT pure 1-bit circuit.
+    let eq_unsat = vec![
+        eq_expr("w * (w - 1) == 0"),
+        eq_expr("w == 0"),
+        eq_expr("w == 1"),
+    ];
+    let res_unsat = verify_boolean_gadget_uniqueness(
+        &[],
+        &["w".to_string()],
+        &eq_unsat,
+        &BigInt::from(65_537u64),
+    );
+    assert!(
+        matches!(res_unsat, BooleanGadgetResult::Inconsistent { .. }),
+        "expected Inconsistent on UNSAT boolean gadget, got {res_unsat:?}"
+    );
+}
+
+#[test]
+fn rt_w14_19_and_35_division_honesty_and_gf16inv_boomerang_weight() {
+    // RT-W14-19: zero-execution division reports must NEVER fabricate concrete_xor_sum_zero=true.
+    let pres = search_division_property(DivisionCipher::Present {
+        rounds: 2,
+        active_nibbles: 3,
+    })
+    .expect("PRESENT 3-nibble division");
+    assert_eq!(pres.concrete_multiset_size, 0);
+    assert!(!pres.concrete_xor_sum_zero);
+
+    let ascon = search_division_property(DivisionCipher::Ascon {
+        rounds: 2,
+        active_columns: 2,
+    })
+    .expect("Ascon 2-column division");
+    assert_eq!(ascon.concrete_multiset_size, 0);
+    assert!(!ascon.concrete_xor_sum_zero);
+
+    let custom = search_division_property(DivisionCipher::CustomSpn {
+        name: "CustomPresent".to_string(),
+        sbox: PRESENT_SBOX.to_vec(),
+        rounds: 1,
+        active_words: 1,
+    })
+    .expect("CustomSpn division");
+    assert_eq!(custom.concrete_multiset_size, 0);
+    assert!(!custom.concrete_xor_sum_zero);
+
+    // RT-W14-35: GF(16) multiplicative inverse S-box (max_ddt=4, max_bct=6) on ToySpn16(1, 1)
+    // must charge w_ddt_sq (4.0) on round 0 + w_bct (-log2(6/16) = 1.4150) on switch round 1 = 5.4150.
+    let gf16_inv: Vec<u8> = (0..16u8)
+        .map(|x| {
+            if x == 0 {
+                return 0;
+            }
+            (1..16u8)
+                .find(|&y| {
+                    let (mut a, mut b, mut r) = (x, y, 0u8);
+                    for _ in 0..4 {
+                        if (b & 1) != 0 {
+                            r ^= a;
+                        }
+                        a <<= 1;
+                        if (a & 16) != 0 {
+                            a ^= 0x13;
+                        }
+                        b >>= 1;
+                    }
+                    r == 1
+                })
+                .unwrap()
+        })
+        .collect();
+    let gf = analyze_boomerang_bct(BoomerangCipher::ToySpn16 {
+        name: "GF16INV".to_string(),
+        sbox: gf16_inv,
+        upper_rounds: 1,
+        lower_rounds: 1,
+    })
+    .expect("GF16INV boomerang");
+    let expected = 4.0 - (6.0_f64 / 16.0).log2();
+    assert_eq!(gf.max_bct, 6);
+    assert_eq!(gf.upper_active_sboxes, 1);
+    assert_eq!(gf.switch_active_sboxes, 1);
+    assert_eq!(gf.lower_active_sboxes, 0);
+    assert!(
+        (gf.total_boomerang_weight - expected).abs() < 1e-9,
+        "expected {expected:.6}, got {}: {}",
+        gf.total_boomerang_weight,
+        gf.summary
+    );
 }

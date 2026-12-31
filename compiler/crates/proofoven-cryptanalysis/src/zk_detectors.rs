@@ -77,8 +77,14 @@ pub enum BooleanGadgetResult {
         w1: BTreeMap<String, u64>,
         w2: BTreeMap<String, u64>,
     },
-    /// UNSAT: no two distinct boolean witnesses satisfy identical public inputs, certified by LRAT.
+    /// UNSAT: no two distinct boolean witnesses satisfy identical public inputs, AND at least
+    /// one satisfying boolean witness exists (certified by LRAT).
     UniqueLratCertified {
+        lrat_steps: usize,
+        verified: bool,
+    },
+    /// UNSAT single-copy circuit: zero satisfying boolean witnesses exist (inconsistent).
+    Inconsistent {
         lrat_steps: usize,
         verified: bool,
     },
@@ -126,6 +132,7 @@ impl UnderConstrainedCircuitDetector {
         };
         let decls = collect_top_decls(items);
         let (top_prime, top_prime_err) = detect_top_level_prime_checked(&decls);
+        let top_consts = collect_top_level_consts(&decls);
         let user_fns = collect_user_fn_bodies(&decls);
 
         for decl in decls {
@@ -157,6 +164,7 @@ impl UnderConstrainedCircuitDetector {
                             requires,
                             &prime,
                             explicit_prime,
+                            &top_consts,
                             &user_fns,
                             &mut findings,
                             &mut certificates,
@@ -188,6 +196,7 @@ impl UnderConstrainedCircuitDetector {
                             body,
                             &prime,
                             explicit_prime,
+                            &top_consts,
                             &user_fns,
                             &mut findings,
                             &mut certificates,
@@ -220,6 +229,7 @@ impl UnderConstrainedCircuitDetector {
                             &stmts,
                             &prime,
                             explicit_prime,
+                            &top_consts,
                             &user_fns,
                             &mut findings,
                             &mut certificates,
@@ -245,6 +255,16 @@ fn invalid_modulus_finding(target: &str, err: &str) -> ZkFinding {
         counterexample: None,
         repair_hint: "Specify a prime modulus `p >= 2` (e.g., `2`, `65537`, BN254, or BLS12-381 scalar field prime).".to_string(),
     }
+}
+
+fn collect_top_level_consts(decls: &[&Spanned<TopDecl>]) -> BTreeMap<String, Expr> {
+    let mut out = BTreeMap::new();
+    for d in decls {
+        if let TopDecl::Const { name, value, .. } = &d.node {
+            out.insert(name.clone(), value.node.clone());
+        }
+    }
+    out
 }
 
 fn collect_user_fn_bodies<'a>(
@@ -1865,6 +1885,7 @@ pub fn verify_boolean_gadget_uniqueness(
     }
 
     // Try pure 1-bit mode first (ideal for `a xor b == pub`, `a == pub`, `a & b == pub`, etc.).
+    let mut single_copy_constraints: Vec<BvConstraint> = Vec::new();
     let mut bv_constraints: Vec<BvConstraint> = Vec::new();
     let mut pub_recover: Vec<(String, Expr)> = Vec::new();
     let mut pure_1bit_ok = true;
@@ -1873,6 +1894,7 @@ pub fn verify_boolean_gadget_uniqueness(
             translate_eq_to_bv1(eq, &priv_set, "w1"),
             translate_eq_to_bv1(eq, &priv_set, "w2"),
         ) {
+            single_copy_constraints.push(c1.clone());
             bv_constraints.push(c1);
             bv_constraints.push(c2);
         } else {
@@ -1884,12 +1906,14 @@ pub fn verify_boolean_gadget_uniqueness(
     // Fallback to exact non-wrapping signed two's-complement BV mode (`b0 + 2*b1 == pub`, etc.):
     // every intermediate interval must fit strictly in two's complement and span `< prime` (`DEEP-SLV-04`).
     if !pure_1bit_ok {
+        single_copy_constraints.clear();
         bv_constraints.clear();
         pub_recover.clear();
         for eq in &other_eqs {
             if let Some((c1, c2, maybe_pub)) =
                 translate_eq_to_bv_wide_pair(eq, &priv_set, &pub_set, prime)
             {
+                single_copy_constraints.push(c1.clone());
                 bv_constraints.push(c1);
                 bv_constraints.push(c2);
                 if let Some(pr) = maybe_pub {
@@ -1969,16 +1993,31 @@ pub fn verify_boolean_gadget_uniqueness(
             }
         }
         BvResult::Unsat(lrat_proof) => {
-            // Independently verify LRAT proof against the bit-blasted CNF
-            if let Ok((cnf, _)) = bitblast(&bv_constraints) {
-                if verify_lrat(&cnf, &lrat_proof).is_ok() {
-                    return BooleanGadgetResult::UniqueLratCertified {
-                        lrat_steps: lrat_proof.steps.len(),
-                        verified: true,
-                    };
+            // An UNSAT single-copy circuit has a vacuously UNSAT dual-witness collision CNF,
+            // so verify single-copy satisfiability before certifying uniqueness.
+            match solve_bv(&single_copy_constraints) {
+                BvResult::Sat(_) => {
+                    if let Ok((cnf, _)) = bitblast(&bv_constraints) {
+                        if verify_lrat(&cnf, &lrat_proof).is_ok() {
+                            return BooleanGadgetResult::UniqueLratCertified {
+                                lrat_steps: lrat_proof.steps.len(),
+                                verified: true,
+                            };
+                        }
+                    }
+                    BooleanGadgetResult::NotApplicable
                 }
+                BvResult::Unsat(single_lrat) => {
+                    let verified = bitblast(&single_copy_constraints)
+                        .ok()
+                        .is_some_and(|(cnf, _)| verify_lrat(&cnf, &single_lrat).is_ok());
+                    BooleanGadgetResult::Inconsistent {
+                        lrat_steps: single_lrat.steps.len(),
+                        verified,
+                    }
+                }
+                BvResult::Unknown => BooleanGadgetResult::NotApplicable,
             }
-            BooleanGadgetResult::NotApplicable
         }
         BvResult::Unknown => BooleanGadgetResult::NotApplicable,
     }
@@ -2399,10 +2438,10 @@ fn is_valid_range_upper_bound(excl_upper: &BigInt, prime: &BigInt, explicit_prim
     }
 }
 
-/// Extract a direct variable receiving a non-vacuous upper bound (`var < C`, `var <= C`,
-/// `C > var`, `C >= var`, `var < bound_var`, or `var in range`).
-/// One-sided lower bounds (`var >= 1`, `0 <= var`) and arithmetic LHS expressions
-/// (`var + 1 < 10`) return `None`.
+/// Extract a direct variable receiving a non-vacuous constant upper bound (`var < C`,
+/// `var <= C`, `C > var`, `C >= var`, or `var in lo..hi` with constant `hi`).
+/// One-sided lower bounds (`var >= 1`, `0 <= var`), unconstrained variable bounds
+/// (`var < limit`), and arithmetic LHS expressions (`var + 1 < 10`) return `None`.
 fn extract_upper_bound_expr(
     expr: &Expr,
     prime: &BigInt,
@@ -2430,24 +2469,15 @@ fn extract_upper_bound_expr(
                         .then_some((var, Some(excl)));
                 }
             }
-            return Some((var, None));
+            return None;
         }
         _ => return None,
     };
 
     let var = extract_direct_var_name(var_expr)?;
-    if let Some(c) = eval_const_bigint(bound_expr) {
-        let excl = if inclusive { c + BigInt::one() } else { c };
-        if is_valid_range_upper_bound(&excl, prime, explicit_prime) {
-            Some((var, Some(excl)))
-        } else {
-            None
-        }
-    } else if extract_direct_var_name(bound_expr).as_deref() == Some(var.as_str()) {
-        None
-    } else {
-        Some((var, None))
-    }
+    let c = eval_const_bigint(bound_expr)?;
+    let excl = if inclusive { c + BigInt::one() } else { c };
+    is_valid_range_upper_bound(&excl, prime, explicit_prime).then_some((var, Some(excl)))
 }
 
 fn intersect_bound_maps(
@@ -2734,6 +2764,7 @@ fn analyze_circuit(
     stmts: &[Spanned<Stmt>],
     prime: &BigInt,
     explicit_prime: bool,
+    top_consts: &BTreeMap<String, Expr>,
     user_fns: &BTreeMap<String, (Vec<String>, &[Spanned<Stmt>])>,
     findings: &mut Vec<ZkFinding>,
     certificates: &mut Vec<ZkUniquenessCertificate>,
@@ -2742,9 +2773,10 @@ fn analyze_circuit(
     let pub_set: BTreeSet<&str> = public_params.iter().map(|s| s.as_str()).collect();
 
     // 1. Track local variable dependencies & expression definitions through assignments,
+    //    seeded with top-level `const` bindings (shadowed by locals and parameters) and
     //    keeping mutually exclusive `if`/`else` branch constraints out of the conjunctive system (`AUD-CA-02`).
     let mut local_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut local_exprs: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut local_exprs: BTreeMap<String, Expr> = top_consts.clone();
     let mut constraint_exprs: Vec<&Expr> = Vec::new();
     let mut arith_vars: BTreeSet<String> = BTreeSet::new();
     let mut add_sub_vars: BTreeSet<String> = BTreeSet::new();
@@ -2905,22 +2937,23 @@ fn analyze_circuit(
             .collect();
 
         let mut joint_rows: Vec<(Vec<(usize, BigInt)>, BigInt)> = Vec::new();
-        let mut all_vars_known = true;
         for lf in &linear_forms {
             let mut row = Vec::new();
+            let mut row_ok = true;
             for (v, c) in &lf.coeffs {
                 if let Some(&idx) = joint_idx.get(v.as_str()) {
                     row.push((idx, c.clone()));
                 } else {
-                    all_vars_known = false;
+                    row_ok = false;
+                    break;
                 }
             }
-            if all_vars_known {
+            if row_ok {
                 joint_rows.push((row, fp_neg(&lf.constant, prime)));
             }
         }
 
-        if all_vars_known && !joint_rows.is_empty() {
+        if !joint_rows.is_empty() {
             match solve_linear_fp_system(joint_vars.len(), &joint_rows, prime) {
                 LinearFpResult::Inconsistent {
                     rank,
@@ -3476,6 +3509,28 @@ fn analyze_circuit(
                         lrat_verified: true,
                     });
                 }
+            }
+            BooleanGadgetResult::Inconsistent {
+                lrat_steps,
+                verified,
+            } => {
+                is_inconsistent = true;
+                findings.push(ZkFinding {
+                    code: "E_ZK_OVERCONSTRAINED_INCONSISTENT".to_string(),
+                    severity: "error".to_string(),
+                    target: target.to_string(),
+                    witness_var: private_params.join(", "),
+                    message: format!(
+                        "Boolean/bit gadget `{target}` is over-constrained / inconsistent \
+                         (zero satisfying boolean witnesses exist; single-copy SAT check UNSAT, \
+                         LRAT steps = {lrat_steps}, verified = {verified})."
+                    ),
+                    counterexample: Some(format!(
+                        "Single-copy QF_BV encoding is UNSAT (no valid boolean witness satisfies all {num_constraints} constraint(s) mod {prime})."
+                    )),
+                    repair_hint: "Remove or reconcile the contradictory boolean constraints in `require:` so honest provers can satisfy the circuit."
+                        .to_string(),
+                });
             }
             BooleanGadgetResult::NotApplicable => {}
         }
@@ -4753,11 +4808,7 @@ fn expr_has_session_domain_binding(expr: &Expr) -> bool {
                 || cname.contains("musig");
             if is_hash {
                 let mut arg_refs = BTreeSet::new();
-                let mut has_domain_str = false;
                 for arg in args {
-                    if matches!(arg.value.node, Expr::Str(_)) {
-                        has_domain_str = true;
-                    }
                     collect_expr_refs(&arg.value.node, &mut arg_refs);
                 }
                 let has_session_var = arg_refs.iter().any(|v| {
@@ -4770,7 +4821,7 @@ fn expr_has_session_domain_binding(expr: &Expr) -> bool {
                         || l == "tag"
                         || l == "nonce_set"
                 });
-                if has_session_var || (has_domain_str && args.len() >= 3) {
+                if has_session_var {
                     return true;
                 }
             }

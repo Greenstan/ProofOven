@@ -3250,6 +3250,166 @@ fn is_budget_error(reason: &str) -> bool {
         || low.contains("exceeded")
 }
 
+/// Probe `|key| == |pt|` after a short-key call aborted with a non-budget precondition error.
+/// A genuine OTP / full-key cipher changes output when the tail half of `eq_key` is mutated
+/// and produces non-periodic output on a non-constant key; repeating-key ciphers (`key[i % k]`)
+/// produce periodic output ignoring the tail key bytes and are recovered as verified `BRK-20`.
+fn probe_eq_key_vigenere_or_otp<F>(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    rng: &mut ProbeRng,
+    mode_label: &str,
+    pt_len: usize,
+    orig_reason: &str,
+    call: &F,
+) -> Result<ProbeOutcome, CallFailure>
+where
+    F: Fn(&mut EvalSession, &[u8], &[u8]) -> Result<Option<Vec<u8>>, CallFailure>,
+{
+    let eq_len = pt_len.max(48);
+    let half = eq_len / 2;
+    let m0 = vec![0u8; eq_len];
+    let mut eq_key = rng.z26_vec(eq_len);
+    if eq_key.iter().all(|&x| x == eq_key[0]) {
+        eq_key[0] = (eq_key[0] + 1) % 26;
+    }
+
+    let eq_ct = match call(session, &m0, &eq_key) {
+        Ok(Some(v)) if v.len() == eq_len => v,
+        Ok(None) => return Ok(ProbeOutcome::NoMatch),
+        _ => return Err(CallFailure::Inconclusive(orig_reason.to_string())),
+    };
+
+    let mut eq_key_mut = eq_key.clone();
+    for b in &mut eq_key_mut[half..] {
+        *b = (*b + 1) % 26;
+    }
+    let eq_ct_mut = match call(session, &m0, &eq_key_mut) {
+        Ok(Some(v)) if v.len() == eq_len => v,
+        Ok(None) => return Ok(ProbeOutcome::NoMatch),
+        _ => return Err(CallFailure::Inconclusive(orig_reason.to_string())),
+    };
+
+    // Check for repeating-key periodicity on `eq_key` (`period <= eq_len / 2`).
+    let period_opt = (1..=half).find(|&p| {
+        let is_periodic = (0..eq_len).all(|i| eq_ct[i] == eq_ct[i % p]);
+        if !is_periodic {
+            return false;
+        }
+        if p == 1 {
+            eq_ct[0] != 0
+        } else {
+            eq_ct[..p].iter().any(|&x| x != eq_ct[0])
+        }
+    });
+
+    if let Some(period) = period_opt {
+        let k_hat = eq_ct[..period].to_vec();
+
+        // Filter out subtraction decryption helpers `(ct - k) % 26`.
+        if k_hat != eq_key[..period] {
+            let mut p = rng.z26_vec(eq_len);
+            if p.iter().all(|&x| x == p[0]) {
+                p[0] = (p[0] + 1) % 26;
+            }
+            let ct = p
+                .iter()
+                .enumerate()
+                .map(|(i, &x)| (x + eq_key[i % period]) % 26)
+                .collect::<Vec<_>>();
+            if let Some(rt) = call(session, &ct, &eq_key)?
+                && rt == p
+            {
+                return Ok(ProbeOutcome::DecryptHelper);
+            }
+        }
+
+        // Verify exact repeating-key additive recovery across fresh random plaintexts
+        // and fresh tail-randomized equal-length keys sharing `k_hat`.
+        let trials = 4usize;
+        let mut successes = 0usize;
+        for _ in 0..trials {
+            let pt = rng.z26_vec(eq_len);
+            let mut alt_key = rng.z26_vec(eq_len);
+            alt_key[..period].copy_from_slice(&k_hat);
+            let Some(c_orig) = call(session, &pt, &eq_key)? else {
+                break;
+            };
+            let Some(c_alt) = call(session, &pt, &alt_key)? else {
+                break;
+            };
+            if c_orig.len() == eq_len
+                && c_orig != pt
+                && c_orig == c_alt
+                && pt
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &x)| (x + k_hat[i % period]) % 26 == c_orig[i])
+            {
+                successes += 1;
+            }
+        }
+        if successes == trials {
+            let key_str = z26_to_upper_string(&k_hat);
+            let summary = format!(
+                "Repeating-key Vigenere cipher `{}` broken via proofoven-eval CPA distinguisher + exact key recovery (even with |key| >= |pt| guard): recovered key \"{key_str}\" (period={period}, {mode_label}, key tail ignored, measured advantage {:.2} over {trials} fresh random trials).",
+                cand.name,
+                successes as f64 / trials as f64
+            );
+            let repairs = vigenere_repairs();
+            let diag = make_witness_diagnostic(
+                "E_CA_ATTACK_VERIFIED",
+                OvenVerdict::Burnt,
+                cand.span,
+                summary.clone(),
+                BurnCause::AttackWitness,
+                "BRK-20",
+                &repairs,
+            );
+            return Ok(ProbeOutcome::Witness(AttackWitness {
+                attack_id: "BRK-20".to_string(),
+                attack_class: "KeyRecovery".to_string(),
+                target_name: cand.name.to_string(),
+                summary,
+                reexecuted_verified: true,
+                trace_steps: vec![
+                    format!(
+                        "Execute `{}` with |key| == |pt| == {eq_len} on zero plaintext -> exact period {period} ciphertext",
+                        cand.name
+                    ),
+                    format!(
+                        "Mutate key[{half}..] and re-execute with fresh tails: key[{period}..] ignored, recovered repeating key \"{key_str}\""
+                    ),
+                    format!(
+                        "Re-executed {trials} fresh random plaintexts with tail-randomized keys: additive model matched {successes}/{trials} -> VERIFIED"
+                    ),
+                ],
+                recovered_secret: Some(key_str),
+                observed_advantage: Some(successes as f64 / trials as f64),
+                claimed_bound: None,
+                goal: Some(AttackGoal::KeyRecovery),
+                access_model: Some(AccessModel::ChosenPlaintext),
+                queries: Some(2),
+                data_bytes: Some((eq_len * 2) as u64),
+                repair_recipe: repairs,
+                diagnostic: diag,
+            }));
+        }
+        return Err(CallFailure::Inconclusive(orig_reason.to_string()));
+    }
+
+    // Only accept as OTP/full-key (`NoMatch`) when mutating the tail half of `eq_key`
+    // genuinely changes the output without leaving a trailing suffix untouched.
+    let tail_changed = eq_ct_mut != eq_ct;
+    let trailing_suffix_unchanged =
+        eq_len - half >= 4 && eq_ct_mut[eq_len - 4..] == eq_ct[eq_len - 4..];
+    if tail_changed && !trailing_suffix_unchanged {
+        Ok(ProbeOutcome::NoMatch)
+    } else {
+        Err(CallFailure::Inconclusive(orig_reason.to_string()))
+    }
+}
+
 fn check_vigenere_two_arg<F>(
     session: &mut EvalSession,
     cand: &CandidateFn<'_>,
@@ -3286,19 +3446,18 @@ where
             // Shape mismatch on this key/plaintext length: try another mode/length.
             Ok(None) => continue,
             Err(CallFailure::Inconclusive(reason)) => {
-                // Distinguish explicit OTP preconditions (`|key| >= |pt|`) from unconditional
-                // aborts (`AUD-CA-26`): retry the exact same plaintext with `|key| == |pt|`.
+                // Distinguish genuine OTP preconditions (`|key| >= |pt|` consuming the full key)
+                // from length-guarded repeating-key ciphers (`key[i % k]`) and unconditional aborts.
                 if !is_budget_error(&reason) {
-                    let eq_key = rng.z26_vec(pt_len);
-                    match call(session, &m0, &eq_key) {
-                        Ok(Some(eq_ct)) if eq_ct.len() == pt_len => {
-                            return Ok(ProbeOutcome::NoMatch);
-                        }
-                        Ok(None) => {
-                            return Ok(ProbeOutcome::NoMatch);
-                        }
-                        _ => {}
-                    }
+                    return probe_eq_key_vigenere_or_otp(
+                        session,
+                        cand,
+                        rng,
+                        mode_label,
+                        pt_len,
+                        &reason,
+                        &call,
+                    );
                 }
                 return Err(CallFailure::Inconclusive(reason));
             }
@@ -4567,7 +4726,6 @@ fn probe_ecb_eval(
     if d_block == a_block || d_block == b_block {
         d_block[0] ^= 0x80;
     }
-    let key: [u8; 16] = key_vec.clone().try_into().unwrap_or([0u8; 16]);
     let m0: Vec<u8> = a_block.iter().chain(a_block.iter()).copied().collect();
     let m1: Vec<u8> = a_block.iter().chain(b_block.iter()).copied().collect();
     let m2: Vec<u8> = d_block.iter().chain(d_block.iter()).copied().collect();
@@ -4575,46 +4733,62 @@ fn probe_ecb_eval(
     for use_bytes in [true, false] {
         for swapped in [false, true] {
             let mode = EcbMode { use_bytes, swapped };
-            let ct0 = match call_ecb(session, &cand.dispatch_name, &m0, &key, mode) {
+            let mut active_key = key_vec.clone();
+            let ct0 = match call_ecb(session, &cand.dispatch_name, &m0, &active_key, mode) {
                 Ok(Some(v)) => v,
                 Ok(None) => continue,
                 Err(CallFailure::Inconclusive(reason)) => {
                     if !is_budget_error(&reason) {
-                        let eq_key = rng.bytes(m0.len());
-                        let pv = make_ecb_val(&m0, mode.use_bytes);
-                        let kv = make_ecb_val(&eq_key, mode.use_bytes);
-                        let args = if mode.swapped {
-                            vec![kv, pv]
-                        } else {
-                            vec![pv, kv]
-                        };
-                        if matches!(
-                            call_fn_with_budget(
-                                session,
-                                &cand.dispatch_name,
-                                args,
-                                CA_DISCOVERY_MAX_STEPS,
-                            ),
-                            Ok(_) | Err(CallFailure::ShapeMismatch)
-                        ) {
-                            return Ok(None);
+                        let mut eq_key = rng.bytes(m0.len());
+                        if eq_key[..16] == eq_key[16..32] {
+                            eq_key[16] ^= 0x01;
                         }
+                        match call_ecb(session, &cand.dispatch_name, &m0, &eq_key, mode) {
+                            Ok(Some(eq_ct))
+                                if eq_ct.len() == 32
+                                    && eq_ct != m0
+                                    && eq_ct[..16] == eq_ct[16..32] =>
+                            {
+                                active_key = eq_key;
+                                eq_ct
+                            }
+                            Ok(Some(eq_ct)) if eq_ct.len() == 32 => {
+                                let mut eq_key_mut = eq_key.clone();
+                                for b in &mut eq_key_mut[16..] {
+                                    *b ^= 0xFF;
+                                }
+                                if let Ok(Some(eq_ct_mut)) = call_ecb(
+                                    session,
+                                    &cand.dispatch_name,
+                                    &m0,
+                                    &eq_key_mut,
+                                    mode,
+                                ) && eq_ct_mut != eq_ct
+                                {
+                                    return Ok(None);
+                                }
+                                return Err(CallFailure::Inconclusive(reason));
+                            }
+                            Ok(None) => return Ok(None),
+                            _ => return Err(CallFailure::Inconclusive(reason)),
+                        }
+                    } else {
+                        return Err(CallFailure::Inconclusive(reason));
                     }
-                    return Err(CallFailure::Inconclusive(reason));
                 }
                 Err(e) => return Err(e),
             };
             if ct0.len() != 32 || ct0 == m0 || ct0[..16] != ct0[16..32] {
                 continue;
             }
-            let Some(ct1) = call_ecb(session, &cand.dispatch_name, &m1, &key, mode)? else {
+            let Some(ct1) = call_ecb(session, &cand.dispatch_name, &m1, &active_key, mode)? else {
                 continue;
             };
             if ct1.len() != 32 || ct1[..16] == ct1[16..32] {
                 continue;
             }
             // Fresh random repeated-block verification (new random block D || D).
-            let Some(ct2) = call_ecb(session, &cand.dispatch_name, &m2, &key, mode)? else {
+            let Some(ct2) = call_ecb(session, &cand.dispatch_name, &m2, &active_key, mode)? else {
                 continue;
             };
             if ct2.len() != 32 || ct2 == m2 || ct2 == ct0 || ct2[..16] != ct2[16..32] {
@@ -4624,10 +4798,11 @@ fn probe_ecb_eval(
             // Skip if `cand` is the decryption inverse of an already-reported ECB encryptor.
             let mut is_inverse_of_prior = false;
             for (prev_name, prev_mode) in ecb_broken {
-                let Some(prev_ct) = call_ecb(session, prev_name, &m1, &key, *prev_mode)? else {
+                let Some(prev_ct) = call_ecb(session, prev_name, &m1, &active_key, *prev_mode)?
+                else {
                     continue;
                 };
-                let Some(rt) = call_ecb(session, &cand.dispatch_name, &prev_ct, &key, mode)?
+                let Some(rt) = call_ecb(session, &cand.dispatch_name, &prev_ct, &active_key, mode)?
                 else {
                     continue;
                 };
@@ -4646,7 +4821,8 @@ fn probe_ecb_eval(
             for _ in 0..trials {
                 let block = rng.bytes(16);
                 let pt: Vec<u8> = block.iter().chain(block.iter()).copied().collect();
-                let Some(ct) = call_ecb(session, &cand.dispatch_name, &pt, &key, mode)? else {
+                let Some(ct) = call_ecb(session, &cand.dispatch_name, &pt, &active_key, mode)?
+                else {
                     break;
                 };
                 if ct.len() == 32

@@ -1122,3 +1122,121 @@ fn elgamal_ind_cpa_v3_passes_pass_21_with_zero_errors() {
     assert_eq!(roles.msg.as_deref(), Some("m"));
     assert_eq!(roles.ct, vec!["c"]);
 }
+
+#[test]
+fn rt_w14_11_short_nonce_warning_unified_across_scheme_kinds() {
+    let src = r#"
+level L1
+
+scheme WeakSig is Sig:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn sign(m: Bits(128), sk: Bits(128)) -> (Bits(8), Bits(128)):
+    k <-$ Bits(8)
+    return (k, m xor sk)
+  fn verify(m: Bits(128), sig: (Bits(8), Bits(128)), pk: Bits(128)) -> Bool:
+    (k, s) = sig
+    return (s xor pk) == m
+
+scheme StrongSig is Sig:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn sign(m: Bits(128), sk: Bits(128)) -> (Bits(128), Bits(128)):
+    k <-$ Bits(128)
+    return (k, m xor sk)
+  fn verify(m: Bits(128), sig: (Bits(128), Bits(128)), pk: Bits(128)) -> Bool:
+    (k, s) = sig
+    return (s xor pk) == m
+
+scheme WeakPke is PKE:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn encrypt(pt: Bits(128), pk: Bits(128)) -> (Bits(16), Bits(128)):
+    r <-$ Bits(16)
+    return (r, pt xor pk)
+  fn decrypt(ct: (Bits(16), Bits(128)), sk: Bits(128)) -> Bits(128):
+    (r, c) = ct
+    return c xor sk
+
+scheme WeakKem is KEM:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn encaps(pk: Bits(128)) -> (Bits(128), Bits(128)):
+    r <-$ Bits(16)
+    ss <-$ Bits(128)
+    return (ss xor pk, ss)
+  fn decaps(ct: Bits(128), sk: Bits(128)) -> Bits(128):
+    return ct xor sk
+
+scheme WeakKemOnlyShort is KEM:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn encaps(pk: Bits(128)) -> (Bits(16), Bits(16)):
+    r <-$ Bits(16)
+    return (r, r)
+  fn decaps(ct: Bits(16), sk: Bits(128)) -> Bits(16):
+    return ct
+
+scheme WeakAead is AEAD:
+  fn keygen() -> Bits(128):
+    return <-$ Bits(128)
+  fn encrypt(pt: Bits(128), key: Bits(128), nonce: Bits(32), aad: Bits(64)) -> (Bits(128), Bits(32)):
+    return (pt xor key, nonce)
+  fn decrypt(ct: (Bits(128), Bits(32)), key: Bits(128), nonce: Bits(32), aad: Bits(64)) -> Bits(128):
+    (c, t) = ct
+    return c xor key
+
+scheme StrongAead is AEAD:
+  fn keygen() -> Bits(128):
+    return <-$ Bits(128)
+  fn encrypt(pt: Bits(128), key: Bits(128), nonce: Bits(96), aad: Bits(64)) -> (Bits(128), Bits(96)):
+    b <-$ Bool
+    return (pt xor key, nonce)
+  fn decrypt(ct: (Bits(128), Bits(96)), key: Bits(128), nonce: Bits(96), aad: Bits(64)) -> Bits(128):
+    (c, n) = ct
+    return c xor key
+"#;
+    let res = compile_src(src);
+    let short_nonce_msgs: Vec<String> = res
+        .ir
+        .schemes
+        .iter()
+        .flat_map(|s| s.body_warnings.iter())
+        .filter(|w| w.code == "W_SCHEME_SHORT_NONCE")
+        .map(|w| w.message.clone())
+        .collect();
+
+    assert!(
+        short_nonce_msgs.iter().any(|m| m.contains("WeakSig")),
+        "WeakSig (k <-$ Bits(8)) must emit W_SCHEME_SHORT_NONCE: {short_nonce_msgs:?}"
+    );
+    assert!(
+        short_nonce_msgs.iter().any(|m| m.contains("WeakPke")),
+        "WeakPke (r <-$ Bits(16)) must emit W_SCHEME_SHORT_NONCE: {short_nonce_msgs:?}"
+    );
+    assert!(
+        short_nonce_msgs.iter().any(|m| m.contains("WeakKemOnlyShort")),
+        "WeakKemOnlyShort (r <-$ Bits(16)) must emit W_SCHEME_SHORT_NONCE: {short_nonce_msgs:?}"
+    );
+    assert!(
+        short_nonce_msgs.iter().any(|m| m.contains("WeakAead")),
+        "WeakAead (nonce: Bits(32)) must emit W_SCHEME_SHORT_NONCE: {short_nonce_msgs:?}"
+    );
+    assert!(
+        !short_nonce_msgs.iter().any(|m| m.contains("StrongSig")),
+        "StrongSig (k <-$ Bits(128)) must not emit W_SCHEME_SHORT_NONCE: {short_nonce_msgs:?}"
+    );
+    assert!(
+        !short_nonce_msgs.iter().any(|m| m.contains("WeakKem'")),
+        "WeakKem with 128-bit ss sample must not emit W_SCHEME_SHORT_NONCE: {short_nonce_msgs:?}"
+    );
+    assert!(
+        !short_nonce_msgs.iter().any(|m| m.contains("StrongAead")),
+        "StrongAead with 96-bit nonce flowing to output must not emit W_SCHEME_SHORT_NONCE: {short_nonce_msgs:?}"
+    );
+}
