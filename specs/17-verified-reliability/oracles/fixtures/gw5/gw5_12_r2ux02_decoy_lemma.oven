@@ -1,0 +1,22 @@
+// GW5 Failing-First Fixture (FAM-22): Kimi RT-1-6 / DS EXT-GW5-04 — unrelated trivial lemma skips E_PROVER_EMPTY_PROOF
+level L3
+import std.assump.DDH
+protocol UnprovedProto(G: PrimeOrderGroup(lambda))
+  assuming DDH(G)
+  threat malicious (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      x <-$ Bits(128)
+      y = H(x)
+    Alice -> Bob: y
+
+game G_Self:
+  return 0
+
+lemma l_self
+  claim: G_Self === G_Self
+  bound: 0
+proof:
+  G_Self ~> G_Self by canonicalize

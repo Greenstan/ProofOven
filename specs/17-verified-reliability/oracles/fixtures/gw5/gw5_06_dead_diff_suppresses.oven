@@ -1,0 +1,12 @@
+// GW5 Failing-First Fixture (FAM-11): Opus RT-1-2 / Kimi RT-1-4 / DS EXT-GW5-08 — dead diff suppresses trace obligations
+level L1
+protocol DeadDiff
+  threat malicious (1-of-2, PPT)
+  parties: A, B
+:
+  round 1:
+    A:
+      na <-$ Bits(128)
+      kp <-$ Bits(128)
+      d = diff(kp, kp)
+    A -> B: na

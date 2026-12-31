@@ -1,0 +1,28 @@
+// GW5 Failing-First Fixture (FAM-05): Opus RT-1-9 / DS EXT-GW5-157 — L2 deferred-to-V3 inconclusive hops award PROOFED
+level L2
+import std.notions.IND_CPA
+import std.assump.DDH
+module M(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(lambda)
+  scheme BrokenEG is PKE:
+    keygen() -> (G.Elem, G.Scalar):
+      sk <-$ G.Scalar
+      return (G.g ^ sk, sk)
+    encrypt(pk: G.Elem, m: G.Elem) -> (G.Elem, G.Elem):
+      r = 1
+      return (G.g ^ r, m * (pk ^ r))
+    decrypt(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:
+      (c1, c2) = c
+      return c2 * (c1 ^ sk)^-1
+  reduction R(A) for DDH(G):
+    distinguish(X, Y, Z):
+      (m0, m1) <- A.choose(X)
+      b <-$ Bool
+      g2 <- A.guess((Y, (if b then m1 else m0) * Z))
+      return g2 == b
+  theorem t
+    assuming DDH(G)
+    claim: BrokenEG is IND_CPA
+    bound: Adv(DDH(G))
+  proof:
+    by reduce DDH(G) using R

@@ -1,0 +1,13 @@
+// GW5 Failing-First Fixture (FAM-12): DS EXT-GW5-226 — non-injective sanitize_ident collides k -> ov_k with user ov_k
+level L1
+protocol SharedCollide
+  threat active adversary (PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      y = k
+      ov_k <-$ Bits(128)
+    Alice -> Bob: ov_k
+    Bob:
+      x = k

@@ -1,0 +1,9 @@
+// GW5 Failing-First Fixture (FAM-05): DS EXT-GW5-153 — normalize_ep strips call args
+level L2
+game G(b: Int):
+  return b
+theorem bad_strip
+  claim: G(0) ~=_s G(1)
+  bound: 0
+proof:
+  G ~> G by egg | loss: 0

@@ -1,0 +1,45 @@
+// GW5 Failing-First Fixture (FAM-01): Kimi RT-1-1 — Slice 3 drops `state: pad = 0` rebinding
+// Expected post-fix: MUST NOT bake ✓ BAKED (rc=0)
+level L3
+
+module OtpSimDemo(secparam lambda = 128):
+  functionality F_SMT:
+    parties: Sender, Receiver
+    leakage: msg_len: Nat
+
+    on input(Sender, Send(msg)):
+      leak(msg_len = len(msg))
+      deliver(Receiver, Recv(msg))
+
+  protocol OTPChannel
+    realizes F_SMT
+    threat unbounded passive
+  :
+    parties: Sender, Receiver
+    pad <-$ Z(257)
+    state: pad = 0
+
+    round 1:
+      Sender:
+        ct = (msg + pad) % 257
+      Sender -> Receiver: ct
+
+    round 2:
+      Receiver:
+        pt = (ct + 257 - pad) % 257
+        output Recv(pt)
+
+  simulator Sim_OTP for OTPChannel realizing F_SMT:
+    sim_ct <-$ Z(257)
+    output (msg_len, sim_ct)
+
+  theorem otp_realizes_f_smt
+    threat unbounded passive
+    claim: OTPChannel realizes F_SMT
+    bound: 0
+  proof:
+    case corrupt(Sender) using Sim_OTP:
+      by stat_tvd (otp_uniform_mask)
+
+    case corrupt(Receiver) using Sim_OTP:
+      by stat_tvd (otp_uniform_mask)

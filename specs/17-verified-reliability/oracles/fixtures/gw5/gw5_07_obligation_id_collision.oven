@@ -1,0 +1,32 @@
+// GW5 Failing-First Fixture (FAM-12): Opus RT-1-1 — colliding sec_{role}_{var} obligation IDs drop secrecy lemma
+level L1
+
+protocol Coll
+  threat malicious static (1-of-2, PPT)
+  parties: A, A_b
+:
+  round 1:
+    A:
+      b_nb <-$ Bits(128)
+      m1 = PKE_Enc(pk_A_b, (b_nb, A))
+    A -> A_b: m1
+
+  round 2:
+    A_b:
+      b_nb_rec = PKE_Dec(sk_A_b, m1)
+      nb <-$ Bits(128)
+      m2 = PKE_Enc(pk_A, (b_nb_rec, nb, A_b))
+    A_b -> A: m2
+
+  round 3:
+    A:
+      nb_rec = PKE_Dec(sk_A, m2)
+      m3 = PKE_Enc(pk_A_b, nb_rec)
+    A -> A_b: m3
+
+  round 4:
+    A_b:
+      nb_check = PKE_Dec(sk_A_b, m3)
+      kp = H("pub")
+      leak = senc(nb, kp)
+    A_b -> A: leak

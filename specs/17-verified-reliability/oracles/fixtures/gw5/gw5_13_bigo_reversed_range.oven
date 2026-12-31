@@ -1,0 +1,5 @@
+// GW5 Failing-First Fixture (FAM-35): Kimi RT-4-17 — big_o reversed range 3..2 passes check, panics bench (rc=101)
+level L1
+fn f(n: Int) -> Int: return n
+bench "b":
+  big_o(f, vary = (n: 3..2))

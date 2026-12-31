@@ -1,0 +1,11 @@
+// GW5 Failing-First Fixture (FAM-37): DS EXT-GW5-151 — na xor "a" in protocol bypasses typecheck and bakes PROOFED
+level L1
+protocol BadXorType
+  threat active adversary (PPT)
+  parties: A, B
+:
+  round 1:
+    A:
+      na <-$ Bits(128)
+      ct = na xor "a"
+    A -> B: ct

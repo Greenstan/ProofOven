@@ -1,0 +1,14 @@
+// GW5 Failing-First Fixture (FAM-14): Qwen4 EXT-GW5-03 — pre-shared key named shared_key classified public (false BURNT)
+level L1
+protocol kn_shared_key
+  threat malicious static (1-of-2, PPT)
+  parties: A, B
+:
+  round 1:
+    A:
+      m <-$ Bits(128)
+      ct = senc(m, shared_key)
+    A -> B: ct
+  round 2:
+    B:
+      pt = sdec(ct, shared_key)
