@@ -3019,44 +3019,78 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
             let (max_bct, best_di, best_do, switch_prob) = best_nonzero_bct_entry(&AES_SBOX)?;
             let inv_aes = invert_sbox(&AES_SBOX)?;
 
-            // Build full byte-level ShiftRows + MixColumns MDS branch-number-5 boomerang MILP
-            // (Mouha et al., 2011) so impossible scalar trails like 1->4->1 cannot occur (`R3-TRG-09`).
+            // Decoupled upper/lower byte-level ShiftRows + MixColumns MDS branch-number-5
+            // boomerang MILP (Mouha et al., 2011; Cid et al., 2018 BCT):
+            //   - Upper trail `u[0..=upper_rounds]` propagates `Delta_in -> Delta_mid`
+            //   - Lower trail `l[0..=lower_rounds]` propagates `nabla_mid -> nabla_out`
+            //   - Switch S-box layer `SB_{upper_rounds}` charges `w_bct` only on bytes where
+            //     BOTH `Delta_mid` and `nabla_mid` are active (`BCT(Delta,0)=BCT(0,nabla)=1`).
+            // Note: byte-active lower-bound model (uses `max_ddt^2` and `max_bct`; ignores
+            // exact byte values, key schedule correlations, and UBCT/LBCT).
             let w_ddt_sq = 12.0_f64;
             let w_bct = -switch_prob.log2();
             let mut model = MilpModel::new(MilpSense::Minimize);
             let total_r = upper_rounds + 1 + lower_rounds;
-            let mut x = vec![vec![vec![0usize; 4]; 4]; total_r];
-            for r in 0..total_r {
-                let coeff = if r == upper_rounds { w_bct } else { w_ddt_sq };
+            let mut u = vec![vec![vec![0usize; 4]; 4]; upper_rounds + 1];
+            let mut l = vec![vec![vec![0usize; 4]; 4]; lower_rounds + 1];
+            let mut b = vec![vec![0usize; 4]; 4];
+            for r in 0..=upper_rounds {
+                let coeff = if r < upper_rounds { w_ddt_sq } else { 0.0 };
                 for c in 0..4 {
                     for row in 0..4 {
-                        x[r][c][row] = model.add_binary_var(format!("b_x_{r}_{c}_{row}"), coeff);
+                        u[r][c][row] = model.add_binary_var(format!("b_u_{r}_{c}_{row}"), coeff);
                     }
                 }
             }
-            // Non-trivial trail in round 0.
-            let mut non_trivial = Vec::with_capacity(16);
-            for col_rows in &x[0] {
-                for &v in col_rows {
-                    non_trivial.push((v, 1.0));
+            for r in 0..=lower_rounds {
+                let coeff = if r > 0 { w_ddt_sq } else { 0.0 };
+                for c in 0..4 {
+                    for row in 0..4 {
+                        l[r][c][row] = model.add_binary_var(format!("b_l_{r}_{c}_{row}"), coeff);
+                    }
                 }
             }
-            model.add_ge(non_trivial, 1.0);
-            // Exact ShiftRows + MixColumns MDS branch number 5 between consecutive rounds.
-            for r in 0..(total_r - 1) {
-                for c in 0..4 {
-                    let d = model.add_binary_var(format!("b_d_{r}_{c}"), 0.0);
-                    let mut branch_terms = Vec::with_capacity(9);
-                    for row in 0..4 {
-                        let in_var = x[r][(c + row) % 4][row];
-                        let out_var = x[r + 1][c][row];
-                        branch_terms.push((in_var, 1.0));
-                        branch_terms.push((out_var, 1.0));
-                        model.add_ge(vec![(d, 1.0), (in_var, -1.0)], 0.0);
-                        model.add_ge(vec![(d, 1.0), (out_var, -1.0)], 0.0);
+            for c in 0..4 {
+                for row in 0..4 {
+                    b[c][row] = model.add_binary_var(format!("b_sw_{c}_{row}"), w_bct);
+                    model.add_ge(
+                        vec![
+                            (b[c][row], 1.0),
+                            (u[upper_rounds][c][row], -1.0),
+                            (l[0][c][row], -1.0),
+                        ],
+                        -1.0,
+                    );
+                }
+            }
+            // Non-trivial upper and lower trails.
+            let mut u_nontrivial = Vec::with_capacity(16);
+            let mut l_nontrivial = Vec::with_capacity(16);
+            for c in 0..4 {
+                for row in 0..4 {
+                    u_nontrivial.push((u[0][c][row], 1.0));
+                    l_nontrivial.push((l[lower_rounds][c][row], 1.0));
+                }
+            }
+            model.add_ge(u_nontrivial, 1.0);
+            model.add_ge(l_nontrivial, 1.0);
+            // Exact ShiftRows + MixColumns MDS branch number 5 within upper and lower trails.
+            for (tag, trail, rounds) in [("u", &u, upper_rounds), ("l", &l, lower_rounds)] {
+                for r in 0..rounds {
+                    for c in 0..4 {
+                        let d = model.add_binary_var(format!("b_d_{tag}_{r}_{c}"), 0.0);
+                        let mut branch_terms = Vec::with_capacity(9);
+                        for row in 0..4 {
+                            let in_var = trail[r][(c + row) % 4][row];
+                            let out_var = trail[r + 1][c][row];
+                            branch_terms.push((in_var, 1.0));
+                            branch_terms.push((out_var, 1.0));
+                            model.add_ge(vec![(d, 1.0), (in_var, -1.0)], 0.0);
+                            model.add_ge(vec![(d, 1.0), (out_var, -1.0)], 0.0);
+                        }
+                        branch_terms.push((d, -5.0));
+                        model.add_ge(branch_terms, 0.0);
                     }
-                    branch_terms.push((d, -5.0));
-                    model.add_ge(branch_terms, 0.0);
                 }
             }
 
@@ -3064,15 +3098,15 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
             if sol.status != MilpStatus::Optimal {
                 return Err(format!("AES boomerang MILP failed: {:?}", sol.status));
             }
-            let round_active = |r: usize| -> usize {
-                x[r].iter()
+            let state_active = |st: &[Vec<usize>]| -> usize {
+                st.iter()
                     .flatten()
                     .filter(|&&v| sol.value(v) > 0.5)
                     .count()
             };
-            let upper_active: usize = (0..upper_rounds).map(round_active).sum();
-            let switch_active = round_active(upper_rounds);
-            let lower_active: usize = ((upper_rounds + 1)..total_r).map(round_active).sum();
+            let upper_active: usize = (0..upper_rounds).map(|r| state_active(&u[r])).sum();
+            let switch_active = state_active(&b);
+            let lower_active: usize = (1..=lower_rounds).map(|r| state_active(&l[r])).sum();
             let total_weight = sol.objective_value;
             let predicted_prob = 2.0_f64.powf(-total_weight);
 
@@ -3110,6 +3144,7 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
 
             let summary = format!(
                 "AES ({upper_rounds}+1+{lower_rounds}={total_r}r) Boomerang BCT MILP ({}): \
+                 decoupled upper/lower byte-active lower-bound model (ignores exact byte values, key schedule, UBCT/LBCT); \
                  max_bct={max_bct}/256 at ({best_di:#04x},{best_do:#04x}), \
                  active=[U:{upper_active}, S:{switch_active}, L:{lower_active}], \
                  weight={total_weight:.2} (prob=2^-{total_weight:.2}), \
@@ -3174,7 +3209,7 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
             let mut n_vars = vec![vec![0usize; 4]; total_r];
             let switch_round = upper_rounds.min(total_r - 1);
             for r in 0..total_r {
-                let coeff = if r == switch_round || (total_r == 2 && r == 0) {
+                let coeff = if r == switch_round {
                     w_bct
                 } else {
                     w_ddt_sq
@@ -3290,8 +3325,9 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
 
             let summary = format!(
                 "{name} ({upper_rounds}+{lower_rounds}={total_r}r) Boomerang BCT MILP ({}): \
+                 single-trail DDT^2+BCT lower-bound weight={total_weight:.2}, \
                  max_bct={max_bct}/16 at ({best_di:#x},{best_do:#x}), \
-                 weight={total_weight:.2}, quartets={quartet_hits}/{quartet_trials}, verified={verified}",
+                 quartets={quartet_hits}/{quartet_trials}, verified={verified}",
                 sol.backend
             );
 
@@ -4178,7 +4214,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 }
                 (total, xor_acc == 0)
             } else {
-                (0, integral_found)
+                (0, false)
             };
 
             let verified = lrat_verified
@@ -4280,7 +4316,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 }
                 (32, xor_acc.iter().all(|&w| w == 0))
             } else {
-                (0, integral_found)
+                (0, false)
             };
 
             let verified = lrat_verified
@@ -4369,7 +4405,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 lrat_proof_steps,
                 lrat_proof_text,
                 concrete_multiset_size: 0,
-                concrete_xor_sum_zero: integral_found,
+                concrete_xor_sum_zero: false,
                 verified: lrat_verified,
                 summary,
             })

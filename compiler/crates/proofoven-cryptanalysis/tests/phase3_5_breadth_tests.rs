@@ -697,7 +697,7 @@ fn exhausted_budget_skips_new_attacks_without_false_witnesses() {
     };
     let rep2 = audit_targets(
         &[ConcreteTarget::RsaKey(RsaKeyTarget::public(
-            bi("1000000007"),
+            bi("1000000016000000063"), // composite 1000000007 * 1000000009 (prime rejected by RT-W14-06)
             bi("65537"),
         ))],
         &AuditPolicy::default(),

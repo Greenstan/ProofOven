@@ -217,22 +217,39 @@ fn contains_top_level_op(s: &str, ops: &[&str]) -> bool {
     ops.iter().any(|op| find_top_level_keyword(s, op).is_some())
 }
 
-/// Remove parenthesized argument lists at top level so target identifiers inside
-/// `NOTION(TargetName)` are never tokenized as security notions (`R4-CA-05`).
+/// Remove parenthesized call-argument lists directly attached to an identifier so target
+/// identifiers inside `NOTION(TargetName)` are never tokenized as security notions (`R4-CA-05`),
+/// while preserving grouping parentheses such as `(OW_CPA)` or `(IND_CCA)`.
 fn strip_top_level_call_args(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut depth = 0usize;
+    let mut paren_is_call: Vec<bool> = Vec::new();
+    let mut prev_is_ident = false;
     for ch in s.chars() {
+        let skipping = paren_is_call.iter().any(|&c| c);
         match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    out.push(' ');
+            '(' => {
+                let is_call = !skipping && prev_is_ident;
+                paren_is_call.push(is_call);
+                if !skipping {
+                    out.push(if is_call { ' ' } else { '(' });
                 }
+                prev_is_ident = false;
             }
-            _ if depth == 0 => out.push(ch),
-            _ => {}
+            ')' => {
+                let was_call = paren_is_call.pop().unwrap_or(false);
+                let still_skipping = paren_is_call.iter().any(|&c| c);
+                if !still_skipping {
+                    out.push(if was_call { ' ' } else { ')' });
+                }
+                prev_is_ident = false;
+            }
+            _ if !skipping => {
+                out.push(ch);
+                prev_is_ident = ch.is_alphanumeric() || ch == '_' || ch == '\'';
+            }
+            _ => {
+                prev_is_ident = false;
+            }
         }
     }
     out
@@ -334,7 +351,7 @@ fn parse_claim_profile(claim_text: &str) -> ClaimProfile {
     }
     // `Scheme is NOTION` — inspect only the notion clause on the right-hand side (`R4-CA-05`).
     if let Some(pos) = find_top_level_keyword(trimmed, " is ") {
-        let rhs = &trimmed[pos + 4..];
+        let rhs = strip_outer_parens(&trimmed[pos + 4..]);
         let notion_head = strip_top_level_call_args(rhs);
         apply_notion_tokens(&notion_head, &mut p);
         return p;

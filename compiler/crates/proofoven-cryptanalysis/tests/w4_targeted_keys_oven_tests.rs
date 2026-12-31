@@ -7,7 +7,7 @@ use num_integer::Integer;
 use num_traits::{One, Zero};
 use proofoven_cryptanalysis::targeted::{
     audit_targets, batch_gcd_shared_factors, parse_bigint, parse_targets_json, select_key,
-    AttackBudget, AuditPolicy, ConcreteTarget, CustomSBoxTarget, DiscreteLogTarget,
+    AttackBudget, AuditPolicy, CheckStatus, ConcreteTarget, CustomSBoxTarget, DiscreteLogTarget,
     EcdsaHnpTarget, EcdsaPublicKey, EcdsaSample, KeyCandidate, PartialPrimeHint,
     RsaBroadcastTarget, RsaCommonModulusTarget, RsaCongruence, RsaKeyTarget, RsaModuliTarget,
     SelectionPolicy, SmallLweTarget,
@@ -1692,4 +1692,137 @@ fn w4_rt_bug17_schnorr_negated_nonce_reuse_and_zero_fp() {
         bkz_block_size: None,
     }));
     assert!(rep_distinct.witnesses.is_empty());
+}
+
+#[test]
+fn rt_w14_06_and_07_rsa_prime_modulus_and_dlog_invalid_modulus_generator() {
+    // RT-W14-06: small prime (101) and 2048-bit prime RSA moduli MUST emit BRK-RSA-INVALID
+    // and be rejected by select_key (never accepted as valid RSA keys).
+    let prime_101 = bi("101");
+    let rep_small_prime = audit_one(ConcreteTarget::RsaKey(RsaKeyTarget::public(
+        prime_101,
+        bi("65537"),
+    )));
+    assert!(
+        rep_small_prime
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-INVALID"),
+        "prime n=101 must emit BRK-RSA-INVALID: {:?}",
+        rep_small_prime.targets[0].checks
+    );
+
+    let prime_2048 = next_prime(&(BigInt::one() << 2047usize));
+    assert!(proofoven_cryptanalysis::targeted::is_probable_prime(&prime_2048));
+    let p1024 = next_prime(&((BigInt::one() << 1023usize) + (BigInt::one() << 1022usize)));
+    let q1024 = next_prime(&(
+        (BigInt::one() << 1023usize) + (BigInt::one() << 1022usize) + (BigInt::one() << 1021usize)
+    ));
+    let valid_rsa_2048 = &p1024 * &q1024;
+    assert!(valid_rsa_2048.bits() >= 2048);
+    let rep_prime_2048 = audit_one(ConcreteTarget::RsaKey(RsaKeyTarget::public(
+        prime_2048.clone(),
+        bi("65537"),
+    )));
+    assert!(
+        rep_prime_2048
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-RSA-INVALID"),
+        "2048-bit prime RSA modulus must emit BRK-RSA-INVALID: {:?}",
+        rep_prime_2048.targets[0].checks
+    );
+    let mut b_rsa = AttackBudget::default();
+    let (_, sel_rsa) = select_key(
+        &[
+            KeyCandidate {
+                id: "prime_2048".to_string(),
+                target: ConcreteTarget::RsaKey(RsaKeyTarget::public(prime_2048, bi("65537"))),
+            },
+            KeyCandidate {
+                id: "valid_rsa_2048".to_string(),
+                target: ConcreteTarget::RsaKey(RsaKeyTarget::public(valid_rsa_2048, bi("65537"))),
+            },
+        ],
+        &SelectionPolicy::default(),
+        &mut b_rsa,
+    );
+    assert_eq!(sel_rsa.selected.as_deref(), Some("valid_rsa_2048"));
+    assert!(sel_rsa.rejected.iter().any(|r| r.id == "prime_2048"));
+
+    // RT-W14-07: p = 2^2048 with g = 2 (gcd > 1) or g = 3 (even composite p),
+    // and odd composite p = 15 with non-unit g = 3 MUST emit W_KEY_DLOG_INVALID
+    // and never pass or beat a valid safe-prime DLP key in select_key.
+    let two_2048 = BigInt::one() << 2048usize;
+    let invalid_dlogs = [
+        ("even_non_coprime", two_2048.clone(), bi("2"), bi("3")),
+        ("even_composite_mod", two_2048, bi("3"), bi("5")),
+        ("non_unit_odd_mod", bi("15"), bi("3"), bi("9")),
+    ];
+    for (label, p, g, h) in &invalid_dlogs {
+        let rep = audit_one(ConcreteTarget::DiscreteLog(DiscreteLogTarget {
+            label: Some(label.to_string()),
+            p: p.clone(),
+            g: g.clone(),
+            h: h.clone(),
+            order: None,
+            order_bound: None,
+        }));
+        assert!(
+            rep.diagnostics.iter().any(|d| d.code == "W_KEY_DLOG_INVALID"),
+            "{label} must emit W_KEY_DLOG_INVALID: {:?}",
+            rep.targets[0].checks
+        );
+        assert!(
+            !rep.targets[0]
+                .checks
+                .iter()
+                .any(|c| matches!(c.status, CheckStatus::Passed)),
+            "{label} must not emit a passing check: {:?}",
+            rep.targets[0].checks
+        );
+    }
+
+    // Valid 256-bit safe-prime-like candidate (`p = 2*q + 1` with prime q >= 256 bits).
+    let mut q_good = next_prime(&(BigInt::one() << 255usize));
+    let p_good = loop {
+        let cand = &q_good * bi("2") + BigInt::one();
+        if proofoven_cryptanalysis::targeted::is_probable_prime(&cand) {
+            break cand;
+        }
+        q_good = next_prime(&(&q_good + bi("2")));
+    };
+    let g_good = bi("4"); // subgroup of prime order q_good
+    let h_good = g_good.modpow(&bi("12345"), &p_good);
+    let mut b_dlp = AttackBudget::default();
+    let (_, sel_dlp) = select_key(
+        &[
+            KeyCandidate {
+                id: "broken_even_2048".to_string(),
+                target: ConcreteTarget::DiscreteLog(DiscreteLogTarget {
+                    label: None,
+                    p: BigInt::one() << 2048usize,
+                    g: bi("2"),
+                    h: bi("3"),
+                    order: None,
+                    order_bound: None,
+                }),
+            },
+            KeyCandidate {
+                id: "good_p256".to_string(),
+                target: ConcreteTarget::DiscreteLog(DiscreteLogTarget {
+                    label: None,
+                    p: p_good,
+                    g: g_good,
+                    h: h_good,
+                    order: Some(q_good),
+                    order_bound: None,
+                }),
+            },
+        ],
+        &SelectionPolicy::default(),
+        &mut b_dlp,
+    );
+    assert_eq!(sel_dlp.selected.as_deref(), Some("good_p256"));
+    assert!(sel_dlp.rejected.iter().any(|r| r.id == "broken_even_2048"));
 }

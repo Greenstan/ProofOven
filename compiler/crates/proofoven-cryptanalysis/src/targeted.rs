@@ -1549,11 +1549,31 @@ fn rsa_crt_checks(
     mut bounds: &mut Vec<String>,
 ) -> bool {
     let name = t.label.clone().unwrap_or_else(|| "rsa_key".to_string());
-    if t.n <= BigInt::one() || t.e <= BigInt::one() {
-        let reason = if t.n <= BigInt::one() {
-            format!("RSA modulus n={} is <= 1 (invalid RSA key)", t.n)
+    if t.n <= BigInt::one() || t.e <= BigInt::one() || is_probable_prime(&t.n) {
+        let (reason, evidence) = if t.n <= BigInt::one() {
+            (
+                format!("RSA modulus n={} is <= 1 (invalid RSA key)", t.n),
+                "checked structural RSA validity invariants n > 1, composite(n), and e > 1"
+                    .to_string(),
+            )
+        } else if t.e <= BigInt::one() {
+            (
+                format!(
+                    "RSA public exponent e={} is <= 1 (degenerate/identity encryption)",
+                    t.e
+                ),
+                "checked structural RSA validity invariants n > 1, composite(n), and e > 1"
+                    .to_string(),
+            )
         } else {
-            format!("RSA public exponent e={} is <= 1 (degenerate/identity encryption)", t.e)
+            (
+                format!(
+                    "RSA modulus n ({}-bit) is probable prime; private key d = e^-1 mod (n - 1) is trivially recoverable without factoring",
+                    t.n.bits()
+                ),
+                "Miller-Rabin probable-prime check confirmed n is prime (an RSA modulus must be composite)"
+                    .to_string(),
+            )
         };
         let w = build_witness(
             "BRK-RSA-INVALID",
@@ -1562,8 +1582,9 @@ fn rsa_crt_checks(
             &reason,
             format!("n={}, e={}", t.n, t.e),
             vec![
-                "checked structural RSA validity invariants n > 1 and e > 1".to_string(),
-                "rejected degenerate/negative RSA parameters before ranking or acceptance".to_string(),
+                evidence,
+                "rejected degenerate/prime/negative RSA parameters before ranking or acceptance"
+                    .to_string(),
             ],
             rsa_repair(),
         );
@@ -4100,6 +4121,16 @@ fn audit_dlog(
         "Small-subgroup / invalid-curve attacks".to_string(),
     ];
 
+    let g = if t.p > BigInt::one() {
+        mod_norm(&t.g, &t.p)
+    } else {
+        BigInt::zero()
+    };
+    let g_gcd = if t.p > BigInt::one() && !g.is_zero() {
+        g.gcd(&t.p)
+    } else {
+        BigInt::zero()
+    };
     if t.p <= BigInt::one() {
         let msg = format!("DLP modulus p={} is <= 1 (invalid)", t.p);
         checks.push(CheckResult::warning("DLP input validation", "W_KEY_DLOG_INVALID", &msg));
@@ -4108,13 +4139,34 @@ fn audit_dlog(
             &msg,
             &["Use a prime modulus p with prime-order subgroup >= policy minimum".to_string()],
         ));
-    } else if mod_norm(&t.g, &t.p).is_zero() {
+    } else if g.is_zero() {
         let msg = "DLP generator g == 0 mod p (invalid)".to_string();
         checks.push(CheckResult::warning("DLP input validation", "W_KEY_DLOG_INVALID", &msg));
         diagnostics.push(warning_diagnostic(
             "W_KEY_DLOG_INVALID",
             &msg,
             &["Choose a non-zero generator g of a large prime-order subgroup".to_string()],
+        ));
+    } else if !g_gcd.is_one() {
+        let msg = format!(
+            "DLP generator g is not coprime to modulus p (gcd(g, p) = {g_gcd} > 1): g is not in Z_p^*"
+        );
+        checks.push(CheckResult::warning("DLP input validation", "W_KEY_DLOG_INVALID", &msg));
+        diagnostics.push(warning_diagnostic(
+            "W_KEY_DLOG_INVALID",
+            &msg,
+            &["Use an odd prime modulus p and a generator g with gcd(g, p) == 1".to_string()],
+        ));
+    } else if t.p.is_even() {
+        let msg = format!(
+            "DLP modulus p ({}-bit) is even (invalid DH/DLP modulus; expected an odd prime)",
+            t.p.bits()
+        );
+        checks.push(CheckResult::warning("DLP input validation", "W_KEY_DLOG_INVALID", &msg));
+        diagnostics.push(warning_diagnostic(
+            "W_KEY_DLOG_INVALID",
+            &msg,
+            &["Use an odd prime modulus p with a large prime-order subgroup".to_string()],
         ));
     } else {
         let p_bits = t.p.bits();
@@ -4141,14 +4193,12 @@ fn audit_dlog(
             ));
         }
 
-        let g = mod_norm(&t.g, &t.p);
         let h = mod_norm(&t.h, &t.p);
-        let g_coprime_p = g.gcd(&t.p).is_one();
         let p_is_prime = is_probable_prime(&t.p);
         let mut recovered: Option<BigInt> = None;
         let mut budget_limited = false;
 
-        // Direct bounded BSGS (or forward scan if gcd(g, p) > 1) when an explicit bound is given.
+        // Direct bounded BSGS when an explicit bound is given (gcd(g, p) == 1 verified above).
         if let Some(ob) = t.order_bound {
             bounds.push(format!("BSGS order_bound = {ob}"));
             let max_order = 1u64 << policy.max_dlog_order_bits.min(42);
@@ -4161,24 +4211,10 @@ fn audit_dlog(
                     ));
                 } else {
                     searched.push(format!("DLP BSGS (order <= {ob})"));
-                    if g_coprime_p {
-                        if let Some(x) = bsgs_mod_p(&g, &h, &t.p, ob) {
-                            let x_big = BigInt::from(x);
-                            if verify_dlog(&t.g, &t.h, &t.p, &x_big) {
-                                recovered = Some(x_big);
-                            }
-                        }
-                    } else {
-                        let mut cur = BigInt::one();
-                        for x in 0..=ob.min(65_536) {
-                            if cur == h {
-                                let x_big = BigInt::from(x);
-                                if verify_dlog(&t.g, &t.h, &t.p, &x_big) {
-                                    recovered = Some(x_big);
-                                }
-                                break;
-                            }
-                            cur = (&cur * &g) % &t.p;
+                    if let Some(x) = bsgs_mod_p(&g, &h, &t.p, ob) {
+                        let x_big = BigInt::from(x);
+                        if verify_dlog(&t.g, &t.h, &t.p, &x_big) {
+                            recovered = Some(x_big);
                         }
                     }
                 }
@@ -4198,32 +4234,18 @@ fn audit_dlog(
             let cost = bsgs_cost(small_bound);
             if budget.charge(cost) {
                 searched.push(format!("DLP small-subgroup BSGS (order <= {small_bound})"));
-                if g_coprime_p {
-                    if let Some(x) = bsgs_mod_p(&g, &h, &t.p, small_bound) {
-                        let x_big = BigInt::from(x);
-                        if verify_dlog(&t.g, &t.h, &t.p, &x_big) {
-                            recovered = Some(x_big);
-                        }
-                    }
-                } else {
-                    let mut cur = BigInt::one();
-                    for x in 0..=small_bound {
-                        if cur == h {
-                            let x_big = BigInt::from(x);
-                            if verify_dlog(&t.g, &t.h, &t.p, &x_big) {
-                                recovered = Some(x_big);
-                            }
-                            break;
-                        }
-                        cur = (&cur * &g) % &t.p;
+                if let Some(x) = bsgs_mod_p(&g, &h, &t.p, small_bound) {
+                    let x_big = BigInt::from(x);
+                    if verify_dlog(&t.g, &t.h, &t.p, &x_big) {
+                        recovered = Some(x_big);
                     }
                 }
             }
         }
 
         // Smooth group-order Pohlig-Hellman (explicit order, factored p-1 for prime p,
-        // or Carmichael lambda(p) for composite p with gcd(g, p) == 1).
-        if recovered.is_none() && g_coprime_p {
+        // or Carmichael lambda(p) for odd composite p with gcd(g, p) == 1).
+        if recovered.is_none() {
             let mut order: Option<BigInt> = None;
             let mut order_factors: BTreeMap<BigInt, u32> = BTreeMap::new();
             let mut explicit_order_invalid = false;
@@ -4459,7 +4481,6 @@ fn audit_dlog(
         // Memoryless Pollard-rho fallback for explicit orders that were not
         // solved by bounded BSGS or Pohlig-Hellman.
         if recovered.is_none()
-            && g_coprime_p
             && let Some(order) = &t.order
             && *order > BigInt::one()
         {
@@ -5761,11 +5782,18 @@ fn audit_targets_inner(
 
 fn candidate_strength_bits(target: &ConcreteTarget) -> Option<u32> {
     match target {
-        ConcreteTarget::RsaKey(t) if t.n > BigInt::one() && t.e > BigInt::one() => {
+        ConcreteTarget::RsaKey(t)
+            if t.n > BigInt::one() && t.e > BigInt::one() && !is_probable_prime(&t.n) =>
+        {
             Some(t.n.bits() as u32)
         }
         ConcreteTarget::DiscreteLog(t)
-            if t.p > BigInt::one() && !mod_norm(&t.g, &t.p).is_zero() =>
+            if t.p > BigInt::one()
+                && t.p.is_odd()
+                && {
+                    let g = mod_norm(&t.g, &t.p);
+                    !g.is_zero() && g.gcd(&t.p).is_one()
+                } =>
         {
             Some(t.p.bits() as u32)
         }

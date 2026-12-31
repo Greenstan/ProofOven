@@ -3721,11 +3721,31 @@ fn check_body_warnings(
                         repair: "Sample fresh randomness (`<-$`) inside `encrypt` whose value reaches the ciphertext, or pass a fresh nonce/IV through a resolved encryption primitive (or declare `is BlockCipher` if a deterministic permutation is intended).".to_string(),
                         span: enc.info.span,
                     });
-                } else {
-                    // 5. W_SCHEME_SHORT_NONCE: flag narrow (< 64-bit) nonces/IVs (`AUD-CA-3`).
-                    check_short_nonce_warnings(scheme_name, enc, roles, summary, warnings);
                 }
             }
+        }
+    }
+
+    // 5. W_SCHEME_SHORT_NONCE: unified check flagging narrow (< 64-bit) nonces/IVs or sampled
+    //    randomness across all randomized scheme kinds (`SymEnc`, `AEAD`, `PKE`, `KEM`, `Sig`).
+    let nonce_target_role = match effective_kind {
+        Some(SchemeKind::SymEnc | SchemeKind::PKE) => Some("encrypt"),
+        Some(SchemeKind::KEM) => Some("encapsulate"),
+        Some(SchemeKind::Sig) => Some("sign"),
+        _ => None,
+    };
+    if let Some(role) = nonce_target_role
+        && let Some(&method_i) = by_role.get(role)
+    {
+        let method = &records[method_i];
+        if !method.info.is_alias {
+            let kind_label = if _is_aead && effective_kind == Some(SchemeKind::SymEnc) {
+                "AEAD"
+            } else {
+                effective_kind.map(SchemeKind::name).unwrap_or("scheme")
+            };
+            let summary = flow_analysis.method_summary(qualified_name, &method.info.name);
+            check_short_nonce_warnings(kind_label, scheme_name, method, roles, summary, warnings);
         }
     }
 }
@@ -3840,6 +3860,7 @@ fn collect_samples_in_stmts(stmts: &[Spanned<Stmt>], out: &mut Vec<(String, f64,
 }
 
 fn check_short_nonce_warnings(
+    kind_label: &str,
     scheme_name: &str,
     enc: &MethodRecord<'_>,
     roles: Option<&InferredRoles>,
@@ -3865,17 +3886,17 @@ fn check_short_nonce_warnings(
                     code: "W_SCHEME_SHORT_NONCE".to_string(),
                     is_error: false,
                     message: format!(
-                        "SymEnc scheme '{scheme_name}': nonce/IV parameter `{}` in `{}` has only {bits:.0} bits of width (`{}`), below the minimum {MIN_NONCE_ENTROPY_BITS:.0}-bit nonce/IV threshold",
+                        "{kind_label} scheme '{scheme_name}': nonce/IV parameter `{}` in `{}` has only {bits:.0} bits of width (`{}`), below the minimum {MIN_NONCE_ENTROPY_BITS:.0}-bit nonce/IV threshold",
                         p.name, enc.info.name, p.canon_ty
                     ),
-                    repair: "Use a nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR (at minimum >= 64 bits).".to_string(),
+                    repair: "Use a nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR/signatures/KEM (at minimum >= 64 bits).".to_string(),
                     span: enc.info.span,
                 });
             }
         }
     }
 
-    // (b) Check sampled randomness inside `encrypt` when all referenced samples are < 64 bits.
+    // (b) Check sampled randomness inside the randomized method when all referenced samples are < 64 bits.
     let mut samples = Vec::new();
     collect_samples_in_stmts(body, &mut samples);
     let used_samples: Vec<&(String, f64, Span)> = samples
@@ -3910,10 +3931,10 @@ fn check_short_nonce_warnings(
                 code: "W_SCHEME_SHORT_NONCE".to_string(),
                 is_error: false,
                 message: format!(
-                    "SymEnc scheme '{scheme_name}': sampled randomness `{var}` in `{}` provides only {bits:.1} bits of entropy, below the minimum {MIN_NONCE_ENTROPY_BITS:.0}-bit nonce/IV threshold",
+                    "{kind_label} scheme '{scheme_name}': sampled randomness `{var}` in `{}` provides only {bits:.1} bits of entropy, below the minimum {MIN_NONCE_ENTROPY_BITS:.0}-bit nonce/IV threshold",
                     enc.info.name
                 ),
-                repair: "Sample a fresh nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR (at minimum >= 64 bits).".to_string(),
+                repair: "Sample a fresh nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR/signatures/KEM (at minimum >= 64 bits).".to_string(),
                 span: *sp,
             });
         }
