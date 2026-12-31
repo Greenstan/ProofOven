@@ -256,6 +256,12 @@ pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), Stri
                 g.name
             ));
         }
+        if contains_kp_tag(pv) {
+            return Err(format!(
+                "game `{}` private_state `{pv}` cannot carry `$kp$` key-pair provenance tag",
+                g.name
+            ));
+        }
         if !seen_priv.insert(pv.as_str()) {
             return Err(format!(
                 "game `{}` has duplicate private_state `{pv}`",
@@ -428,7 +434,313 @@ pub fn validate_game_limits(g: &GameIr, limits: &CheckLimits) -> Result<(), Stri
         }
     }
 
+    check_kp_provenance_stmts(
+        &g.stmts,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        None,
+        &g.name,
+    )?;
+
     Ok(())
+}
+
+type KpActiveMap = BTreeMap<String, Option<(CryptoExpr, BTreeSet<String>)>>;
+
+fn kp_taint_by_var(active: &mut KpActiveMap, mutated: &str) {
+    for val in active.values_mut() {
+        if let Some((_, fvs)) = val {
+            if fvs.contains(mutated) {
+                *val = None;
+            }
+        }
+    }
+}
+
+fn kp_taint_by_vars(active: &KpActiveMap, mutated: &BTreeSet<String>) -> KpActiveMap {
+    active
+        .iter()
+        .map(|(k, v)| match v {
+            Some((e, fvs)) if fvs.iter().any(|fv| mutated.contains(fv)) => (k.clone(), None),
+            Some((e, fvs)) => (k.clone(), Some((e.clone(), fvs.clone()))),
+            None => (k.clone(), None),
+        })
+        .collect()
+}
+
+fn kp_taint_all(active: &KpActiveMap) -> KpActiveMap {
+    active.keys().map(|k| (k.clone(), None)).collect()
+}
+
+fn kp_join_bindings(
+    b1: &KpActiveMap,
+    b2: &KpActiveMap,
+    w1: &BTreeSet<String>,
+    w2: &BTreeSet<String>,
+    opaque1: bool,
+    opaque2: bool,
+) -> KpActiveMap {
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    for k in b1.keys() {
+        keys.insert(k.as_str());
+    }
+    for k in b2.keys() {
+        keys.insert(k.as_str());
+    }
+    let mut out = KpActiveMap::new();
+    for id in keys {
+        let joined = match (b1.get(id), b2.get(id)) {
+            (Some(Some((e1, fvs1))), Some(Some((e2, _)))) => {
+                if e1 == e2 {
+                    Some((e1.clone(), fvs1.clone()))
+                } else {
+                    None
+                }
+            }
+            (Some(Some((e1, fvs1))), None) => {
+                if opaque2 || fvs1.iter().any(|fv| w2.contains(fv)) {
+                    None
+                } else {
+                    Some((e1.clone(), fvs1.clone()))
+                }
+            }
+            (None, Some(Some((e2, fvs2)))) => {
+                if opaque1 || fvs2.iter().any(|fv| w1.contains(fv)) {
+                    None
+                } else {
+                    Some((e2.clone(), fvs2.clone()))
+                }
+            }
+            _ => None,
+        };
+        out.insert(id.to_string(), joined);
+    }
+    out
+}
+
+fn kp_reads_bound(must_bound: &BTreeSet<String>, vars: &BTreeSet<String>, game_name: &str) -> Result<(), String> {
+    for x in vars {
+        if contains_kp_tag(x) && !must_bound.contains(x.as_str()) {
+            return Err(format!(
+                "game `{game_name}` reads unbound `$kp$`-tagged variable `{x}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Forward path-sensitive `$kp$` key-pair provenance check mirroring
+/// `GameIr.checkKpProvenanceStmts` 1-to-1 (`EXT-GW5-80`, `EXT-GW5-101`).
+fn check_kp_provenance_stmts(
+    stmts: &[GameStmt],
+    must_in: &BTreeSet<String>,
+    maybe_in: &BTreeSet<String>,
+    active_in: &KpActiveMap,
+    loop_mutated: Option<(&BTreeSet<String>, bool)>,
+    game_name: &str,
+) -> Result<(BTreeSet<String>, BTreeSet<String>, KpActiveMap), String> {
+    let mut must_bound = must_in.clone();
+    let mut maybe_bound = maybe_in.clone();
+    let mut active = active_in.clone();
+
+    for stmt in stmts {
+        match stmt {
+            GameStmt::Assign { var, expr } => {
+                kp_reads_bound(&must_bound, &expr_free_vars(expr), game_name)?;
+                if contains_kp_tag(var) {
+                    if !valid_kp_assign(var, expr) {
+                        return Err(format!(
+                            "game `{game_name}` illegally assigns `$kp$`-tagged variable `{var}` without canonical keygen projection"
+                        ));
+                    }
+                    if maybe_bound.contains(var.as_str()) {
+                        return Err(format!(
+                            "game `{game_name}` illegally reassigns `$kp$`-tagged variable `{var}`"
+                        ));
+                    }
+                    let Some(kp_id) = kp_id_of_var(var) else {
+                        return Err(format!(
+                            "game `{game_name}` has non-canonical `$kp$` variable `{var}`"
+                        ));
+                    };
+                    let CryptoExpr::UnOp(CryptoUnOp::ProjFst | CryptoUnOp::ProjSnd, app_expr) =
+                        expr
+                    else {
+                        return Err(format!(
+                            "game `{game_name}` illegally assigns `$kp$` variable `{var}` without projection"
+                        ));
+                    };
+                    let fvs = expr_free_vars(app_expr);
+                    if let Some((muts, has_opq)) = loop_mutated {
+                        if has_opq || fvs.iter().any(|fv| muts.contains(fv)) {
+                            return Err(format!(
+                                "game `{game_name}` illegally assigns `$kp$` variable `{var}` inside loop with mutated/opaque keygen dependency"
+                            ));
+                        }
+                    }
+                    match active.get(kp_id) {
+                        None => {}
+                        Some(Some((prev_e, _))) if prev_e == app_expr.as_ref() => {}
+                        Some(Some(_)) => {
+                            return Err(format!(
+                                "game `{game_name}` has conflicting keygen expressions for `$kp${kp_id}`"
+                            ));
+                        }
+                        Some(None) => {
+                            return Err(format!(
+                                "game `{game_name}` keygen dependency for `$kp${kp_id}` was mutated/tainted before assigning `{var}`"
+                            ));
+                        }
+                    }
+                    must_bound.insert(var.clone());
+                    maybe_bound.insert(var.clone());
+                    active.insert(kp_id.to_string(), Some((app_expr.as_ref().clone(), fvs)));
+                } else {
+                    kp_taint_by_var(&mut active, var);
+                }
+            }
+            GameStmt::Sample { var, .. } => {
+                if contains_kp_tag(var) {
+                    return Err(format!(
+                        "game `{game_name}` illegally samples into `$kp$`-tagged variable `{var}`"
+                    ));
+                }
+                kp_taint_by_var(&mut active, var);
+            }
+            GameStmt::If {
+                cond,
+                then_stmts,
+                else_stmts,
+            } => {
+                kp_reads_bound(&must_bound, &expr_free_vars(cond), game_name)?;
+                let (must_t, maybe_t, act_t) = check_kp_provenance_stmts(
+                    then_stmts,
+                    &must_bound,
+                    &maybe_bound,
+                    &active,
+                    loop_mutated,
+                    game_name,
+                )?;
+                let (must_f, maybe_f, act_f) = check_kp_provenance_stmts(
+                    else_stmts,
+                    &must_bound,
+                    &maybe_bound,
+                    &active,
+                    loop_mutated,
+                    game_name,
+                )?;
+                must_bound = must_t.intersection(&must_f).cloned().collect();
+                maybe_bound = maybe_t.union(&maybe_f).cloned().collect();
+                active = kp_join_bindings(
+                    &act_t,
+                    &act_f,
+                    &stmts_writes(then_stmts),
+                    &stmts_writes(else_stmts),
+                    stmts_has_opaque_env_effect(then_stmts),
+                    stmts_has_opaque_env_effect(else_stmts),
+                );
+            }
+            GameStmt::Loop {
+                bound_expr,
+                idx_var,
+                body,
+                ..
+            } => {
+                if let Some(bv) = loop_bound_var(bound_expr) {
+                    if contains_kp_tag(bv) && !must_bound.contains(bv) {
+                        return Err(format!(
+                            "game `{game_name}` reads unbound `$kp$`-tagged loop bound `{bv}`"
+                        ));
+                    }
+                }
+                if contains_kp_tag(idx_var) {
+                    return Err(format!(
+                        "game `{game_name}` illegally uses `$kp$`-tagged `{idx_var}` as loop idx_var"
+                    ));
+                }
+                let mut loop_writes = stmts_writes(body);
+                loop_writes.insert(idx_var.clone());
+                let loop_opaque = stmts_has_opaque_env_effect(body);
+                let act_in_loop = if loop_opaque {
+                    kp_taint_all(&active)
+                } else {
+                    kp_taint_by_vars(&active, &loop_writes)
+                };
+                let mut inner_mutated = loop_writes.clone();
+                let mut inner_opaque = loop_opaque;
+                if let Some((outer_writes, outer_opaque)) = loop_mutated {
+                    inner_mutated.extend(outer_writes.iter().cloned());
+                    inner_opaque |= outer_opaque;
+                }
+                let (_, maybe_b, act_b) = check_kp_provenance_stmts(
+                    body,
+                    &must_bound,
+                    &maybe_bound,
+                    &act_in_loop,
+                    Some((&inner_mutated, inner_opaque)),
+                    game_name,
+                )?;
+                maybe_bound = maybe_b;
+                active = kp_join_bindings(
+                    &active,
+                    &act_b,
+                    &BTreeSet::new(),
+                    &loop_writes,
+                    false,
+                    loop_opaque,
+                );
+            }
+            GameStmt::OracleCall { dst, args, .. } => {
+                if contains_kp_tag(dst) {
+                    return Err(format!(
+                        "game `{game_name}` illegally assigns `$kp$`-tagged variable `{dst}` via OracleCall"
+                    ));
+                }
+                for arg in args {
+                    kp_reads_bound(&must_bound, &expr_free_vars(arg), game_name)?;
+                }
+                active = kp_taint_all(&active);
+            }
+            GameStmt::AdvCall {
+                dst,
+                args,
+                read_state,
+                write_state,
+                ..
+            } => {
+                if contains_kp_tag(dst) || write_state.iter().any(|w| contains_kp_tag(w)) {
+                    return Err(format!(
+                        "game `{game_name}` illegally mutates `$kp$`-tagged variable via AdvCall"
+                    ));
+                }
+                for arg in args {
+                    kp_reads_bound(&must_bound, &expr_free_vars(arg), game_name)?;
+                }
+                for r in read_state {
+                    if contains_kp_tag(r) && !must_bound.contains(r.as_str()) {
+                        return Err(format!(
+                            "game `{game_name}` reads unbound `$kp$`-tagged variable `{r}` in AdvCall read_state"
+                        ));
+                    }
+                }
+                active = kp_taint_all(&active);
+            }
+            GameStmt::SetFlag { bad_flag } => {
+                if contains_kp_tag(bad_flag) {
+                    return Err(format!(
+                        "game `{game_name}` illegally uses `$kp$`-tagged variable `{bad_flag}` as SetFlag"
+                    ));
+                }
+                kp_taint_by_var(&mut active, bad_flag);
+            }
+            GameStmt::Return { expr } => {
+                kp_reads_bound(&must_bound, &expr_free_vars(expr), game_name)?;
+            }
+        }
+    }
+
+    Ok((must_bound, maybe_bound, active))
 }
 
 /// Collect free variables of a `CryptoExpr`, respecting `LetBind` and `Sample` binders.
@@ -1336,8 +1648,18 @@ pub fn inline_oracle_at(
         }
     }
 
+    let tail = &stmts[idx + 1..];
+    let leaks_scope = stmts_has_opaque_env_effect(tail)
+        && (!callee.params.is_empty() || stmts_writes(&callee.stmts).iter().any(|w| w != dst));
+    if leaks_scope {
+        return Err(format!(
+            "InlineCall rejected: callee `{}` introduces params/locals that leak into full GameEnv before a later OracleCall/AdvCall",
+            callee.name
+        ));
+    }
+
     let mut caller_live_after: BTreeSet<String> = ctx_private.iter().cloned().collect();
-    caller_live_after.extend(stmts_reads(&stmts[idx + 1..]));
+    caller_live_after.extend(stmts_reads(tail));
 
     let (prefix, ret_expr) = validate_callee_for_inlining(callee)?;
     let spliced = splice_callee_call(dst, args, callee, prefix, ret_expr, &caller_live_after)?;
@@ -1345,7 +1667,7 @@ pub fn inline_oracle_at(
     let mut out = Vec::with_capacity(stmts.len() + spliced.len());
     out.extend_from_slice(&stmts[..idx]);
     out.extend(spliced);
-    out.extend_from_slice(&stmts[idx + 1..]);
+    out.extend_from_slice(tail);
     Ok(out)
 }
 
@@ -1523,26 +1845,29 @@ pub fn inline_all_oracle_calls(
     })
 }
 
-fn stmts_has_oracle_call(stmts: &[GameStmt]) -> bool {
+fn stmts_has_opaque_env_effect(stmts: &[GameStmt]) -> bool {
     stmts.iter().any(|s| match s {
-        GameStmt::OracleCall { .. } => true,
+        GameStmt::OracleCall { .. } | GameStmt::AdvCall { .. } => true,
         GameStmt::If {
             then_stmts,
             else_stmts,
             ..
-        } => stmts_has_oracle_call(then_stmts) || stmts_has_oracle_call(else_stmts),
-        GameStmt::Loop { body, .. } => stmts_has_oracle_call(body),
+        } => {
+            stmts_has_opaque_env_effect(then_stmts)
+                || stmts_has_opaque_env_effect(else_stmts)
+        }
+        GameStmt::Loop { body, .. } => stmts_has_opaque_env_effect(body),
         _ => false,
     })
 }
 
 /// Infer the proven bit-width of variable `var` from `prefix_stmts` (`RT-W1-9`, `Opus R2-3`),
 /// mirroring `GameIr.inferVarBitsRev` 1-to-1 (strictly fail-closed: stops immediately at any
-/// opaque `OracleCall` and returns `None` for any untracked or non-`Bits` variable).
+/// opaque `OracleCall`/`AdvCall` and returns `None` for any untracked or non-`Bits` variable).
 fn infer_var_bits(var: &str, prefix_stmts: &[GameStmt]) -> Option<u64> {
     let mut cur = var;
     for stmt in prefix_stmts.iter().rev() {
-        if stmts_has_oracle_call(std::slice::from_ref(stmt)) {
+        if stmts_has_opaque_env_effect(std::slice::from_ref(stmt)) {
             return None;
         }
         match stmt {
@@ -1568,7 +1893,18 @@ fn infer_var_bits(var: &str, prefix_stmts: &[GameStmt]) -> Option<u64> {
     None
 }
 
-/// Domain-preservation check mirroring `GameIr.exprPreservesDomain` (`R2-LEAN-05`, `RT-W1-9`).
+/// Mirrors `GameIr.natFitsInBits` 1-to-1 (`RT-5-14`).
+fn nat_fits_in_bits(c: u64, n: u64) -> bool {
+    if n == 0 {
+        c == 0
+    } else if n >= 64 {
+        true
+    } else {
+        c < (1u64 << n)
+    }
+}
+
+/// Domain-preservation check mirroring `GameIr.exprPreservesDomain` (`R2-LEAN-05`, `RT-W1-9`, `RT-5-14`).
 /// Strictly fail-closed: unknown/untyped variables are rejected (`None => false`).
 fn expr_preserves_domain(
     prefix_stmts: &[GameStmt],
@@ -1591,9 +1927,7 @@ fn expr_preserves_domain(
             match other {
                 Some(CryptoExpr::Const(CryptoConst::Zero)) => true,
                 Some(CryptoExpr::Const(CryptoConst::One)) => *n >= 1,
-                Some(CryptoExpr::Const(CryptoConst::Nat(c))) => {
-                    *c == 0 || ((u64::BITS - c.leading_zeros()) as u64) <= *n
-                }
+                Some(CryptoExpr::Const(CryptoConst::Nat(c))) => nat_fits_in_bits(*c, *n),
                 Some(CryptoExpr::Var(u)) => match infer_var_bits(u, prefix_stmts) {
                     Some(n_other) => n_other <= *n,
                     None => false,
@@ -1603,36 +1937,6 @@ fn expr_preserves_domain(
         }
         _ => false,
     }
-}
-
-fn adv_reads_var_in_stmts(stmts: &[GameStmt], var: &str) -> bool {
-    for stmt in stmts {
-        match stmt {
-            GameStmt::AdvCall { read_state, .. } => {
-                if read_state.iter().any(|r| r == var) {
-                    return true;
-                }
-            }
-            GameStmt::If {
-                then_stmts,
-                else_stmts,
-                ..
-            } => {
-                if adv_reads_var_in_stmts(then_stmts, var)
-                    || adv_reads_var_in_stmts(else_stmts, var)
-                {
-                    return true;
-                }
-            }
-            GameStmt::Loop { body, .. } => {
-                if adv_reads_var_in_stmts(body, var) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Apply a single verified `PrhlStep` to `g` under deterministic `CheckLimits`.
@@ -1662,10 +1966,11 @@ pub fn apply_prhl_step(
                     g.name
                 ));
             }
-            // RT2-2-1: Cannot rename a `private_state` variable shared with an `OracleCall`.
-            if g.private_state.iter().any(|p| p == old_var) && stmts_has_oracle_call(&g.stmts) {
+            // RT2-2-1 / RT-2-2 / RT-2-3: Cannot rename any local when an opaque `OracleCall`
+            // or `AdvCall` is present (both receive full `GameEnv`).
+            if stmts_has_opaque_env_effect(&g.stmts) {
                 return Err(format!(
-                    "AlphaRename rejected: private_state variable `{old_var}` is shared with OracleCall in game `{}`",
+                    "AlphaRename rejected: game `{}` contains an opaque OracleCall/AdvCall that receives full GameEnv",
                     g.name
                 ));
             }
@@ -1702,10 +2007,7 @@ pub fn apply_prhl_step(
                 }
             };
             let rest = &g.stmts[*stmt_idx + 1..];
-            if stmts_reads(rest).contains(var.as_str())
-                || (g.private_state.iter().any(|p| p == var) && stmts_has_oracle_call(rest))
-                || adv_reads_var_in_stmts(rest, var)
-            {
+            if stmts_reads(rest).contains(var.as_str()) || stmts_has_opaque_env_effect(rest) {
                 return Err(format!(
                     "DeadAssignElim rejected: variable `{var}` is still observable after stmt_idx {stmt_idx}"
                 ));
@@ -1817,15 +2119,9 @@ pub fn apply_prhl_step(
                     "BijectiveSample variable `{var}` is overwritten after stmt_idx {stmt_idx}"
                 ));
             }
-            let rest_has_oracle = stmts_has_oracle_call(rest);
-            if g.private_state.iter().any(|p| p == var) && rest_has_oracle {
+            if stmts_has_opaque_env_effect(rest) {
                 return Err(format!(
-                    "BijectiveSample rejected: private_state variable `{var}` is observable via OracleCall after stmt_idx {stmt_idx}"
-                ));
-            }
-            if adv_reads_var_in_stmts(rest, var) {
-                return Err(format!(
-                    "BijectiveSample variable `{var}` is directly read by AdvCall.read_state"
+                    "BijectiveSample rejected: opaque OracleCall/AdvCall in tail can observe or overwrite `{var}` or bijection parameters"
                 ));
             }
 
@@ -1843,13 +2139,6 @@ pub fn apply_prhl_step(
                 if rest_writes.contains(fv.as_str()) {
                     return Err(format!(
                         "BijectiveSample parameter `{fv}` is mutated after stmt_idx {stmt_idx}"
-                    ));
-                }
-                // RT2-2-1 / Opus R2-4: An opaque `OracleCall` in `rest` has `GameEnv -> GameEnv`
-                // semantics and may mutate ANY variable (regardless of whether `fv` is listed in `g.private_state`).
-                if rest_has_oracle {
-                    return Err(format!(
-                        "BijectiveSample rejected: parameter `{fv}` may be mutated via OracleCall after stmt_idx {stmt_idx}"
                     ));
                 }
             }
@@ -2048,10 +2337,7 @@ pub fn apply_prhl_step(
                     "LoopUnroll rejected: loop index `{idx_var}` is read after the loop"
                 ));
             }
-            if (g.private_state.iter().any(|p| p == idx_var)
-                && (stmts_has_oracle_call(body) || stmts_has_oracle_call(tail)))
-                || adv_reads_var_in_stmts(body, idx_var)
-            {
+            if stmts_has_opaque_env_effect(body) || stmts_has_opaque_env_effect(tail) {
                 return Err(format!(
                     "LoopUnroll rejected: loop index `{idx_var}` is observable via OracleCall/AdvCall"
                 ));

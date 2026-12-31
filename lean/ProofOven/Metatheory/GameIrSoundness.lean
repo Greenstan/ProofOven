@@ -304,7 +304,7 @@ theorem program_equiv_step_sound (E : CryptoExpr.CryptoCongruence)
                 cases h
                 have hnr : v ∉ GameIr.stmtsReads (g.stmts.drop (stmtIdx + 1)) := by
                   intro hmem
-                  exact hnotRead.1.1 (GameIr.contains_true_of_mem_str hmem)
+                  exact hnotRead.1 (GameIr.contains_true_of_mem_str hmem)
                 exact ⟨rfl, v, Or.inl ⟨e, hget⟩, hnr⟩
           | sample v d =>
               dsimp only at h
@@ -315,7 +315,7 @@ theorem program_equiv_step_sound (E : CryptoExpr.CryptoCongruence)
                 cases h
                 have hnr : v ∉ GameIr.stmtsReads (g.stmts.drop (stmtIdx + 1)) := by
                   intro hmem
-                  exact hnotRead.1.1 (GameIr.contains_true_of_mem_str hmem)
+                  exact hnotRead.1 (GameIr.contains_true_of_mem_str hmem)
                 exact ⟨rfl, v, Or.inr ⟨d, hget⟩, hnr⟩
           | _ => cases h
   | swapIndependent stmtIdx =>

@@ -52,17 +52,27 @@ use proofoven_ir::{
     lower_and_check, scan_legacy_primitives, BurnCause, DiagnosticEnvelope, OvenVerdict,
     PrimitiveInfo, PrimitiveKind, PrimitiveStatus, Severity, TypedIr,
 };
-use proofoven_certcheck::core_v3::emit_lean_v3_check_module;
-use proofoven_certcheck::core_v3_hybrid::emit_lean_v3_hybrid_module;
-use proofoven_certcheck::core_v3_mac::emit_lean_v3_mac_module;
-use proofoven_certcheck::core_v3_sim::emit_lean_v3_sim_module;
+use proofoven_certcheck::core_v3::{
+    check_cert_v3_json, emit_lean_v3_check_module, ProofCertificateV3,
+};
+use proofoven_certcheck::core_v3_hybrid::{
+    check_hybrid_cert_v3_json, emit_lean_v3_hybrid_module, ProofCertificateV3Hybrid,
+};
+use proofoven_certcheck::core_v3_mac::{
+    check_mac_cert_v3_json, emit_lean_v3_mac_module, ProofCertificateV3Mac,
+};
+use proofoven_certcheck::core_v3_sim::{
+    check_sim_cert_v3_json, emit_lean_v3_sim_module, ProofCertificateV3Sim,
+};
 use proofoven_certcheck::{
     check_certificate, check_certificate_json, check_certificate_v2,
     check_certificate_v2_json_with_limits, compute_cert_blake3, compute_cert_v2_blake3,
     CertCheckResult, CheckLimits, HopEvidence, ProofCertificateV1, ProofCertificateV2,
-    RejectReason, RigorLevel, ALLOWED_LEAN_AXIOMS,
+    RejectReason, RigorLevel, ALLOWED_LEAN_AXIOMS, MAX_JSON_BYTES,
 };
 use proofoven_lean_bridge::certcheck_bridge::parse_rat_bound;
+use proofoven_lean_bridge::emit::{derive_module_name, sanitize_module_name};
+use proofoven_lean_bridge::runner::verify_lean_source;
 use proofoven_lean_bridge::{
     certify_any_v3_with_lean, emit_certcheck_v1_with_errors, emit_certcheck_v2_with_errors,
     emit_lean_certificate, emit_lean_from_cert_v2, synthesize_any_v3_for_theorem,
@@ -3702,29 +3712,36 @@ fn certify_prover_report_v3(
                     "V3 semantic certification failed for theorem `{}`: {reason}",
                     thm.theorem_name
                 );
-                if let Some(ref s1) = outcome.slice1_outcome
-                    && let Some(ref curve) = s1.advantage_curve
-                    && curve.non_shrinking_attack
-                    && !curve.points.is_empty()
-                {
-                    let adv_label = format_v3_adversary_name(&curve.adversary);
-                    let qs = curve
-                        .points
-                        .iter()
-                        .map(|p| p.q.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let advs = curve
-                        .points
-                        .iter()
-                        .map(|p| format!("{:.3}", p.advantage))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    msg.push_str(&format!(
-                        "; small-instance counterexample: distinguisher '{adv_label}' advantage across q=[{qs}]: {advs}"
-                    ));
+                if let Some(ref s1) = outcome.slice1_outcome {
+                    if let Some(ref curve) = s1.advantage_curve
+                        && curve.non_shrinking_attack
+                        && !curve.points.is_empty()
+                    {
+                        let adv_label = format_v3_adversary_name(&curve.adversary);
+                        let qs = curve
+                            .points
+                            .iter()
+                            .map(|p| p.q.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let advs = curve
+                            .points
+                            .iter()
+                            .map(|p| format!("{:.3}", p.advantage))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        msg.push_str(&format!(
+                            "; small-instance counterexample: distinguisher '{adv_label}' advantage across q=[{qs}]: {advs}"
+                        ));
+                    }
                 } else if let Some(ref cex) = outcome.counterexample_summary {
-                    msg.push_str(&format!("; counterexample: {cex}"));
+                    let reason_lower = reason.to_ascii_lowercase();
+                    let is_lowering_failure = reason_lower.contains("lowering failed")
+                        || reason_lower.contains("type/scope check")
+                        || reason_lower.contains("wrongop");
+                    if !is_lowering_failure {
+                        msg.push_str(&format!("; counterexample: {cex}"));
+                    }
                 }
                 diagnostics.push(DiagnosticEnvelope::error(
                     "E_PROVER_REDUCTION_ENDPOINT_MISMATCH",
@@ -5453,6 +5470,173 @@ fn run_inline_tests_for_bake(
     diags
 }
 
+/// Spec 13 Step 3 / Wave 4 Stage B: L1+ Scheme Auto-Correctness Falsifier runner.
+/// Shared directly between `oven bake`, `verify-cert --source`, and `cook --to lean`
+/// via `check_source_bake_gates` so scheme round-trip checks never drift.
+fn run_scheme_roundtrip_checks_for_bake(
+    ast: &SourceFile,
+    ir: &TypedIr,
+    file: &Path,
+    display_path: &str,
+    max_steps: usize,
+    seed: Option<&str>,
+) -> (Vec<DiagnosticEnvelope>, Vec<AttackWitness>, Option<String>) {
+    let mut roundtrip_witnesses: Vec<AttackWitness> = Vec::new();
+    let mut roundtrip_diags: Vec<DiagnosticEnvelope> = Vec::new();
+    let mut property_seed_notice: Option<String> = None;
+    if ir.level >= Level::L1 && !ir.schemes.is_empty() {
+        let mut eval_opts = EvalOptions::default();
+        let mut used_os_seed = false;
+        if let Some(s) = seed {
+            let trimmed = s.trim();
+            if trimmed.eq_ignore_ascii_case("os") || trimmed.eq_ignore_ascii_case("random") {
+                eval_opts = eval_opts.with_os_entropy();
+                used_os_seed = true;
+            } else if let Ok(parsed) = crate::common::parse_seed(Some(trimmed)) {
+                eval_opts.seed = parsed;
+            }
+        }
+        if max_steps > 0 {
+            eval_opts.max_steps = max_steps;
+        }
+        property_seed_notice = Some(if used_os_seed {
+            format!(
+                "scheme property checks use OS entropy seed 0x{:016x} (--seed os)",
+                eval_opts.seed
+            )
+        } else if seed.is_some() {
+            format!(
+                "scheme property checks use deterministic seed 0x{:016x} (--seed)",
+                eval_opts.seed
+            )
+        } else {
+            format!(
+                "scheme property checks use deterministic seed 0x{:016x} (pass `--seed os` for real randomness)",
+                eval_opts.seed
+            )
+        });
+        eval_opts.base_dir = file
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.display().to_string());
+        match proofoven_eval::runner::execute_scheme_auto_properties(ast, eval_opts) {
+            Ok((auto_outcomes, _untestable_notes)) => {
+                for outcome in auto_outcomes {
+                    if !outcome.passed {
+                        let scheme_prefix = outcome
+                            .name
+                            .split(':')
+                            .next()
+                            .unwrap_or(&outcome.name)
+                            .trim();
+                        let span = ir
+                            .schemes
+                            .iter()
+                            .find(|s| s.qualified_name == scheme_prefix || s.name == scheme_prefix)
+                            .map(|s| s.span)
+                            .unwrap_or_default();
+                        let err_msg = outcome.error.clone().unwrap_or_else(|| {
+                            format!(
+                                "E_SCHEME_ROUNDTRIP_FAILED: scheme `{scheme_prefix}` failed auto-correctness check"
+                            )
+                        });
+                        let mut trace_steps = vec![format!(
+                            "Executed auto-generated scheme correctness property `{}` ({} trial(s))",
+                            outcome.name, outcome.trials
+                        )];
+                        if let Some(ref ce) = outcome.shrunk_counterexample {
+                            trace_steps.push(format!("Concrete counterexample: {ce}"));
+                        }
+                        let repairs = vec![format!(
+                            "Fix the round-trip mismatch in `{scheme_prefix}` and re-run `oven test {display_path}`."
+                        )];
+                        let mut diag = DiagnosticEnvelope::error(
+                            "E_SCHEME_ROUNDTRIP_FAILED",
+                            OvenVerdict::Burnt,
+                            span,
+                            err_msg.clone(),
+                        )
+                        .with_cause(BurnCause::AttackWitness);
+                        for tip in &repairs {
+                            diag = diag.with_repair(tip.clone());
+                        }
+                        let witness = AttackWitness {
+                            attack_id: "E_SCHEME_ROUNDTRIP_FAILED".to_string(),
+                            attack_class: "SchemeCorrectnessFailure".to_string(),
+                            target_name: scheme_prefix.to_string(),
+                            summary: err_msg,
+                            reexecuted_verified: true,
+                            trace_steps,
+                            recovered_secret: outcome.shrunk_counterexample.clone(),
+                            observed_advantage: Some(1.0),
+                            claimed_bound: Some(0.0),
+                            goal: Some(AttackGoal::SoundnessBreak),
+                            access_model: Some(AccessModel::ChosenPlaintext),
+                            queries: Some(outcome.trials as u64),
+                            data_bytes: None,
+                            repair_recipe: repairs,
+                            diagnostic: diag.clone(),
+                        };
+                        roundtrip_diags.push(diag);
+                        roundtrip_witnesses.push(witness);
+                    }
+                }
+            }
+            Err(err) => {
+                let msg = format!(
+                    "E_SCHEME_ROUNDTRIP_FAILED: scheme auto-correctness evaluator error: {err}"
+                );
+                roundtrip_diags.push(DiagnosticEnvelope::error(
+                    "E_SCHEME_ROUNDTRIP_FAILED",
+                    OvenVerdict::Burnt,
+                    proofoven_syntax::Span::default(),
+                    msg,
+                ));
+            }
+        }
+    }
+    (roundtrip_diags, roundtrip_witnesses, property_seed_notice)
+}
+
+/// Unified source-bake gate shared by `bake`, `verify-cert --source`, and `cook --to lean`.
+/// Returns `(diagnostic_code, message)` pairs for every blocking source failure:
+///   1. Stage-1 static error diagnostics (`Severity::Error`),
+///   2. Scheme round-trip correctness checks (`E_SCHEME_ROUNDTRIP_FAILED`),
+///   3. Inline `test` / `property` execution (`E_POLICY_TEST_FAILED`).
+pub(crate) fn check_source_bake_gates(
+    ast: &SourceFile,
+    ir: &TypedIr,
+    static_diagnostics: &[DiagnosticEnvelope],
+    source_path: &Path,
+    max_steps: usize,
+    seed: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut failures = Vec::new();
+    for d in static_diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        failures.push((d.code.clone(), d.message.clone()));
+    }
+    let display_path = source_path.display().to_string();
+    let (roundtrip_diags, _, _) =
+        run_scheme_roundtrip_checks_for_bake(ast, ir, source_path, &display_path, max_steps, seed);
+    for d in roundtrip_diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        failures.push((d.code.clone(), d.message.clone()));
+    }
+    let inline_test_diags = run_inline_tests_for_bake(ast, source_path, max_steps, seed);
+    for d in inline_test_diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+    {
+        failures.push((d.code.clone(), d.message.clone()));
+    }
+    failures
+}
+
 fn ast_has_user_plugins(items: &[Spanned<TopDecl>]) -> bool {
     for item in items {
         match &item.node {
@@ -6068,114 +6252,17 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     // Spec 13 Step 3 / Wave 4 Stage B: L1+ Scheme Auto-Correctness Falsifier Integration.
     // Runs randomized strict-equality round-trip checks on concrete testable schemes;
     // skips abstract proof-only schemes (e.g. `G.Elem` in `elgamal_ind_cpa_v3.oven`) cleanly.
-    let mut roundtrip_witnesses: Vec<AttackWitness> = Vec::new();
-    let mut roundtrip_diags: Vec<DiagnosticEnvelope> = Vec::new();
-    let mut property_seed_notice: Option<String> = None;
     // RT-BAKE-02: Forward `--seed` (including `os`/`random`) into scheme auto-property checks
     // as well as inline tests, and report the actual resolved seed in `property_seed_notice`.
-    if eff_level >= Level::L1 && !ir.schemes.is_empty() {
-        let mut eval_opts = EvalOptions::default();
-        let mut used_os_seed = false;
-        if let Some(s) = opts.seed {
-            let trimmed = s.trim();
-            if trimmed.eq_ignore_ascii_case("os") || trimmed.eq_ignore_ascii_case("random") {
-                eval_opts = eval_opts.with_os_entropy();
-                used_os_seed = true;
-            } else if let Ok(parsed) = crate::common::parse_seed(Some(trimmed)) {
-                eval_opts.seed = parsed;
-            }
-        }
-        if manifest_max_steps > 0 {
-            eval_opts.max_steps = manifest_max_steps;
-        }
-        property_seed_notice = Some(if used_os_seed {
-            format!(
-                "scheme property checks use OS entropy seed 0x{:016x} (--seed os)",
-                eval_opts.seed
-            )
-        } else if opts.seed.is_some() {
-            format!(
-                "scheme property checks use deterministic seed 0x{:016x} (--seed)",
-                eval_opts.seed
-            )
-        } else {
-            format!(
-                "scheme property checks use deterministic seed 0x{:016x} (pass `--seed os` for real randomness)",
-                eval_opts.seed
-            )
-        });
-        eval_opts.base_dir = file
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map(|parent| parent.display().to_string());
-        if let Ok((auto_outcomes, _untestable_notes)) =
-            proofoven_eval::runner::execute_scheme_auto_properties(&loaded.ast, eval_opts)
-        {
-            for outcome in auto_outcomes {
-                if !outcome.passed {
-                    let scheme_prefix = outcome
-                        .name
-                        .split(':')
-                        .next()
-                        .unwrap_or(&outcome.name)
-                        .trim();
-                    let span = ir
-                        .schemes
-                        .iter()
-                        .find(|s| s.qualified_name == scheme_prefix || s.name == scheme_prefix)
-                        .map(|s| s.span)
-                        .unwrap_or_default();
-                    let err_msg = outcome.error.clone().unwrap_or_else(|| {
-                        format!(
-                            "E_SCHEME_ROUNDTRIP_FAILED: scheme `{scheme_prefix}` failed auto-correctness check"
-                        )
-                    });
-                    let mut trace_steps = vec![format!(
-                        "Executed auto-generated scheme correctness property `{}` ({} trial(s))",
-                        outcome.name, outcome.trials
-                    )];
-                    if let Some(ref ce) = outcome.shrunk_counterexample {
-                        trace_steps.push(format!("Concrete counterexample: {ce}"));
-                    }
-                    let repairs = vec![
-                        format!(
-                            "Fix the round-trip mismatch in `{scheme_prefix}` and re-run `oven test {}`.",
-                            loaded.path
-                        ),
-                    ];
-                    let mut diag = DiagnosticEnvelope::error(
-                        "E_SCHEME_ROUNDTRIP_FAILED",
-                        OvenVerdict::Burnt,
-                        span,
-                        err_msg.clone(),
-                    )
-                    .with_cause(BurnCause::AttackWitness);
-                    for tip in &repairs {
-                        diag = diag.with_repair(tip.clone());
-                    }
-                    let witness = AttackWitness {
-                        attack_id: "E_SCHEME_ROUNDTRIP_FAILED".to_string(),
-                        attack_class: "SchemeCorrectnessFailure".to_string(),
-                        target_name: scheme_prefix.to_string(),
-                        summary: err_msg,
-                        reexecuted_verified: true,
-                        trace_steps,
-                        recovered_secret: outcome.shrunk_counterexample.clone(),
-                        observed_advantage: Some(1.0),
-                        claimed_bound: Some(0.0),
-                        goal: Some(AttackGoal::SoundnessBreak),
-                        access_model: Some(AccessModel::ChosenPlaintext),
-                        queries: Some(outcome.trials as u64),
-                        data_bytes: None,
-                        repair_recipe: repairs,
-                        diagnostic: diag.clone(),
-                    };
-                    roundtrip_diags.push(diag);
-                    roundtrip_witnesses.push(witness);
-                }
-            }
-        }
-    }
+    let (roundtrip_diags, roundtrip_witnesses, property_seed_notice) =
+        run_scheme_roundtrip_checks_for_bake(
+            &loaded.ast,
+            ir,
+            file,
+            &loaded.path,
+            manifest_max_steps,
+            opts.seed,
+        );
 
     let claims = extract_security_claims(&loaded.ast, ir);
 
@@ -11108,6 +11195,71 @@ fn bind_hop_evidence_v1(
     }
 }
 
+/// Canonical V1/V2 `protocol_name`, matching `emit_certcheck_v1` and `emit_certcheck_v2` exactly.
+fn expected_v1_v2_protocol_name(ir: &TypedIr, prover_report: &ProverReport) -> String {
+    ir.proto_items
+        .first()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| {
+            derive_module_name(ir, prover_report)
+                .rsplit('.')
+                .next()
+                .unwrap_or("ProofOvenModule")
+                .to_string()
+        })
+}
+
+/// Validate a certificate's declared `axioms` metadata: non-empty, only allowed Lean kernel
+/// axioms, and no duplicates (Opus:RT-2-2).
+fn check_cert_axioms_metadata(
+    idx: usize,
+    theorem_name: &str,
+    axioms: &[String],
+    mismatches: &mut Vec<String>,
+) {
+    if axioms.is_empty() {
+        mismatches.push(format!(
+            "cert[{idx}] (`{theorem_name}`): `axioms` list is empty (tampered/missing Lean axiom audit)"
+        ));
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    for ax in axioms {
+        if !ALLOWED_LEAN_AXIOMS.contains(&ax.as_str()) {
+            mismatches.push(format!(
+                "cert[{idx}] (`{theorem_name}`): forbidden/non-standard axiom `{ax}` in `axioms`"
+            ));
+        } else if !seen.insert(ax.as_str()) {
+            mismatches.push(format!(
+                "cert[{idx}] (`{theorem_name}`): duplicate axiom `{ax}` in `axioms`"
+            ));
+        }
+    }
+}
+
+/// Verify that every axiom actually printed by Lean `#print axioms` is allowed and declared
+/// in the certificate's `axioms` list (Opus:RT-2-2).
+fn check_v1_v2_lean_axioms_consistency(
+    idx: usize,
+    theorem_name: &str,
+    cert_axioms: &[String],
+    lean_res: &LeanCertResult,
+    mismatches: &mut Vec<String>,
+) {
+    for ax in &lean_res.axioms_used {
+        if !ALLOWED_LEAN_AXIOMS.contains(&ax.as_str()) {
+            mismatches.push(format!(
+                "cert[{idx}] (`{theorem_name}`): live Lean `#print axioms` reported forbidden axiom `{ax}`"
+            ));
+        } else if !cert_axioms.iter().any(|c| c == ax) {
+            mismatches.push(format!(
+                "cert[{idx}] (`{theorem_name}`): certificate `axioms` {cert_axioms:?} omits `{ax}` reported by live Lean `#print axioms` ({:?})",
+                lean_res.axioms_used
+            ));
+        }
+    }
+}
+
 fn check_cert_source_binding(
     certs: &[ProofCertificateV1],
     compiled: &proofoven_ir::CompileResult,
@@ -11115,18 +11267,14 @@ fn check_cert_source_binding(
 ) -> Vec<String> {
     let ir = &compiled.ir;
     let mut mismatches = Vec::new();
-    // W1-P2-29: Reject if `--source` has Stage 1 static errors, Stage 3 prover errors,
-    // open `admit`s in any theorem, or declared theorems/cases omitted from `certs`.
-    for d in compiled
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
+    // W1-P2-29 + Kimi:RT-2-4: Run unified source-bake gates (Stage-1 static errors,
+    // scheme round-trip auto-correctness, inline `test`/`property` execution).
+    for (code, message) in
+        check_source_bake_gates(&compiled.ir.ast, ir, &compiled.diagnostics, source_path, 0, None)
     {
         mismatches.push(format!(
-            "source `{}` failed static check [{}]: {}",
-            source_path.display(),
-            d.code,
-            d.message
+            "source `{}` failed bake gate [{code}]: {message}",
+            source_path.display()
         ));
     }
     let require_l3 =
@@ -11138,6 +11286,7 @@ fn check_cert_source_binding(
             ..ProverConfig::default()
         },
     );
+    let expected_protocol_name = expected_v1_v2_protocol_name(ir, &prover_report);
     for d in prover_report
         .diagnostics
         .iter()
@@ -11184,6 +11333,14 @@ fn check_cert_source_binding(
             mismatches.push(format!(
                 "cert[{idx}] (`{}`): typed_ir_blake3 mismatch (cert={}, source={})",
                 cert.theorem_name, cert.typed_ir_blake3, ir.blake3_digest
+            ));
+        }
+
+        // 1b) Opus:RT-2-2: Bind `protocol_name` to canonical source module/protocol name
+        if cert.protocol_name != expected_protocol_name {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): protocol_name mismatch (cert=`{}`, source=`{}`)",
+                cert.theorem_name, cert.protocol_name, expected_protocol_name
             ));
         }
 
@@ -11293,22 +11450,8 @@ fn check_cert_source_binding(
             &source_games,
         ));
 
-        // 7) G7: Enforce non-empty standard axioms list (rejects tampered `axioms: []` or custom axioms).
-        if cert.axioms.is_empty() {
-            mismatches.push(format!(
-                "cert[{idx}] (`{}`): `axioms` list is empty (tampered/missing Lean axiom audit)",
-                cert.theorem_name
-            ));
-        } else {
-            for ax in &cert.axioms {
-                if !ALLOWED_LEAN_AXIOMS.contains(&ax.as_str()) {
-                    mismatches.push(format!(
-                        "cert[{idx}] (`{}`): forbidden/non-standard axiom `{ax}` in `axioms`",
-                        cert.theorem_name
-                    ));
-                }
-            }
-        }
+        // 7) G7 + Opus:RT-2-2: Enforce non-empty, duplicate-free standard axioms list.
+        check_cert_axioms_metadata(idx, &cert.theorem_name, &cert.axioms, &mut mismatches);
 
         // 8) G7 / RT2-2-4 / Opus R2-7 & R2-8: Exact 1-to-1 bijection against recompiled per-case
         //    V1 certificates, binding EVERY hop's `from_game`, `to_game`, `loss`, AND `evidence`!
@@ -11421,18 +11564,14 @@ fn check_cert_v2_source_binding(
 ) -> Vec<String> {
     let ir = &compiled.ir;
     let mut mismatches = Vec::new();
-    // W1-P2-29: Reject if `--source` has Stage 1 static errors, Stage 3 prover errors,
-    // open `admit`s in any theorem, or declared theorems/cases omitted from `certs`.
-    for d in compiled
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
+    // W1-P2-29 + Kimi:RT-2-4: Run unified source-bake gates (Stage-1 static errors,
+    // scheme round-trip auto-correctness, inline `test`/`property` execution).
+    for (code, message) in
+        check_source_bake_gates(&compiled.ir.ast, ir, &compiled.diagnostics, source_path, 0, None)
     {
         mismatches.push(format!(
-            "source `{}` failed static check [{}]: {}",
-            source_path.display(),
-            d.code,
-            d.message
+            "source `{}` failed bake gate [{code}]: {message}",
+            source_path.display()
         ));
     }
     let require_l3 =
@@ -11444,6 +11583,7 @@ fn check_cert_v2_source_binding(
             ..ProverConfig::default()
         },
     );
+    let expected_protocol_name = expected_v1_v2_protocol_name(ir, &prover_report);
     for d in prover_report
         .diagnostics
         .iter()
@@ -11480,6 +11620,14 @@ fn check_cert_v2_source_binding(
             mismatches.push(format!(
                 "cert[{idx}] (`{}`): typed_ir_blake3 mismatch (cert={}, source={})",
                 cert.theorem_name, cert.typed_ir_blake3, ir.blake3_digest
+            ));
+        }
+
+        // 1b) Opus:RT-2-2: Bind `protocol_name` to canonical source module/protocol name
+        if cert.protocol_name != expected_protocol_name {
+            mismatches.push(format!(
+                "cert[{idx}] (`{}`): protocol_name mismatch (cert=`{}`, source=`{}`)",
+                cert.theorem_name, cert.protocol_name, expected_protocol_name
             ));
         }
 
@@ -11604,22 +11752,8 @@ fn check_cert_v2_source_binding(
             &source_games,
         ));
 
-        // 8) Enforce non-empty standard axioms list (matching V1 `--source` binding)
-        if cert.axioms.is_empty() {
-            mismatches.push(format!(
-                "cert[{idx}] (`{}`): `axioms` list is empty (tampered/missing Lean axiom audit)",
-                cert.theorem_name
-            ));
-        } else {
-            for ax in &cert.axioms {
-                if !ALLOWED_LEAN_AXIOMS.contains(&ax.as_str()) {
-                    mismatches.push(format!(
-                        "cert[{idx}] (`{}`): forbidden/non-standard axiom `{ax}` in `axioms`",
-                        cert.theorem_name
-                    ));
-                }
-            }
-        }
+        // 8) Opus:RT-2-2: Enforce non-empty, duplicate-free standard axioms list (matching V1)
+        check_cert_axioms_metadata(idx, &cert.theorem_name, &cert.axioms, &mut mismatches);
     }
 
     // RT2-2-4 / Opus R2-7 & R2-8: Every expected `(thm_idx, case)` V2 slot MUST be present!
@@ -11773,16 +11907,15 @@ fn check_cert_v3_source_binding(
     let ir_digest = ir.blake3_digest.clone();
     let mut mismatches: Vec<String> = Vec::new();
 
-    for d in compiled
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
+    // Kimi:RT-2-4: Run unified source-bake gates (Stage-1 static errors, scheme round-trip
+    // auto-correctness, inline `test`/`property` execution) so `--source` rejects mutated
+    // files that `bake` burns (`rc=5`) or rejects (`rc=1`).
+    for (code, message) in
+        check_source_bake_gates(&compiled.ir.ast, ir, &compiled.diagnostics, src_path, 0, None)
     {
         mismatches.push(format!(
-            "source `{}` failed static check [{}]: {}",
-            src_path.display(),
-            d.code,
-            d.message
+            "source `{}` failed bake gate [{code}]: {message}",
+            src_path.display()
         ));
     }
 
@@ -12050,6 +12183,166 @@ fn check_cert_v3_source_binding(
     Ok((ir_digest, mismatches))
 }
 
+struct ParsedV3CertEntry {
+    cert: V3AnyCert,
+    rust_ok: bool,
+    rust_error: Option<String>,
+}
+
+fn is_json_parse_or_prescan_error(err: &str) -> bool {
+    err.starts_with("strict JSON prescan rejected payload:") || err.starts_with("malformed ")
+}
+
+/// Parse a V3 certificate JSON payload strictly (`MAX_JSON_BYTES`, duplicate keys,
+/// `deny_unknown_fields`) while preserving semantic Rust rejection status so `--both`
+/// can still execute Lean independently for bidirectional parity (Opus:RT-4-7).
+fn parse_v3_any_cert_with_rust_result(raw: &str) -> Result<ParsedV3CertEntry, String> {
+    if raw.len() > MAX_JSON_BYTES {
+        return Err(format!(
+            "strict JSON prescan rejected payload: size {} exceeds MAX_JSON_BYTES ({MAX_JSON_BYTES})",
+            raw.len()
+        ));
+    }
+    if let Some(dup_key) = find_duplicate_json_key(raw) {
+        return Err(format!("duplicate JSON object key `{dup_key}`"));
+    }
+    let val: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("malformed V3 certificate JSON: {e}"))?;
+    let kind = val.get("kind").and_then(|v| v.as_str());
+
+    match kind {
+        Some("euf_cma") => {
+            let check = check_mac_cert_v3_json(raw);
+            if !check.accepted
+                && check
+                    .error
+                    .as_deref()
+                    .is_some_and(is_json_parse_or_prescan_error)
+            {
+                return Err(check
+                    .error
+                    .unwrap_or_else(|| "ProofCertificateV3Mac rejected".to_string()));
+            }
+            let cert: ProofCertificateV3Mac = serde_json::from_str(raw)
+                .map_err(|e| format!("malformed ProofCertificateV3Mac JSON: {e}"))?;
+            Ok(ParsedV3CertEntry {
+                cert: V3AnyCert::EufCmaMac(cert),
+                rust_ok: check.accepted,
+                rust_error: check.error,
+            })
+        }
+        Some("simulation") => {
+            let check = check_sim_cert_v3_json(raw);
+            if !check.accepted
+                && check
+                    .error
+                    .as_deref()
+                    .is_some_and(is_json_parse_or_prescan_error)
+            {
+                return Err(check
+                    .error
+                    .unwrap_or_else(|| "ProofCertificateV3Sim rejected".to_string()));
+            }
+            let cert: ProofCertificateV3Sim = serde_json::from_str(raw)
+                .map_err(|e| format!("malformed ProofCertificateV3Sim JSON: {e}"))?;
+            Ok(ParsedV3CertEntry {
+                cert: V3AnyCert::Simulation(cert),
+                rust_ok: check.accepted,
+                rust_error: check.error,
+            })
+        }
+        Some("hybrid_kem_dem") => {
+            let check = check_hybrid_cert_v3_json(raw);
+            if !check.accepted
+                && check
+                    .error
+                    .as_deref()
+                    .is_some_and(is_json_parse_or_prescan_error)
+            {
+                return Err(check
+                    .error
+                    .unwrap_or_else(|| "ProofCertificateV3Hybrid rejected".to_string()));
+            }
+            let cert: ProofCertificateV3Hybrid = serde_json::from_str(raw)
+                .map_err(|e| format!("malformed ProofCertificateV3Hybrid JSON: {e}"))?;
+            Ok(ParsedV3CertEntry {
+                cert: V3AnyCert::HybridKemDem(cert),
+                rust_ok: check.accepted,
+                rust_error: check.error,
+            })
+        }
+        _ => {
+            let check = check_cert_v3_json(raw);
+            if !check.accepted
+                && check
+                    .error
+                    .as_deref()
+                    .is_some_and(is_json_parse_or_prescan_error)
+            {
+                return Err(check
+                    .error
+                    .unwrap_or_else(|| "ProofCertificateV3 rejected".to_string()));
+            }
+            let cert: ProofCertificateV3 = serde_json::from_str(raw)
+                .map_err(|e| format!("malformed ProofCertificateV3 JSON: {e}"))?;
+            Ok(ParsedV3CertEntry {
+                cert: V3AnyCert::IndCpaDdh(cert),
+                rust_ok: check.accepted,
+                rust_error: check.error,
+            })
+        }
+    }
+}
+
+fn emit_v3_parse_or_rust_reject(
+    cert_path: &Path,
+    err_msg: &str,
+    elapsed_us: u64,
+    both_flag: bool,
+    as_json: bool,
+    cfg: &RenderConfig,
+) -> i32 {
+    if cfg.is_sarif() {
+        let code = if err_msg.starts_with("duplicate JSON object key") {
+            "E_CERT_DUPLICATE_JSON_KEY"
+        } else {
+            "E_CERT_MALFORMED_JSON"
+        };
+        emit_verify_cert_sarif(cert_path, code, err_msg, false, cfg);
+    } else if as_json {
+        let payload = serde_json::json!({
+            "ok": false,
+            "accepted": false,
+            "schema_version": 3,
+            "both": both_flag,
+            "rust_elapsed_us": elapsed_us,
+            "error": err_msg,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+    } else {
+        let sections = vec![vec![
+            format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+            "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)".to_string(),
+            format!("Verdict  {} ({elapsed_us} µs)", cfg.crimson("✗ REJECTED")),
+            format!("Reason   {err_msg}"),
+        ]];
+        print!(
+            "{}",
+            render_card(
+                "ProofOven Verify-Cert (ProofCertificateV3)",
+                "✗ REJECTED",
+                &sections,
+                cfg,
+                Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+            )
+        );
+    }
+    3
+}
+
 fn cmd_verify_cert_v3(
     cert_path: &Path,
     raw: &str,
@@ -12063,76 +12356,47 @@ fn cmd_verify_cert_v3(
 ) -> i32 {
     // 1) Strict JSON parsing & Rust CoreV3 verification across all Spec 15 Slices 1-4
     let t0 = Instant::now();
-    let certs: Vec<V3AnyCert> = if !is_array {
-        match V3AnyCert::from_json_str(raw) {
-            Ok(c) => vec![c],
+    if raw.len() > MAX_JSON_BYTES {
+        let err_msg = format!(
+            "strict JSON prescan rejected payload: size {} exceeds MAX_JSON_BYTES ({MAX_JSON_BYTES})",
+            raw.len()
+        );
+        return emit_v3_parse_or_rust_reject(
+            cert_path,
+            &err_msg,
+            t0.elapsed().as_micros() as u64,
+            both_flag,
+            as_json,
+            cfg,
+        );
+    }
+    if let Some(dup_key) = find_duplicate_json_key(raw) {
+        let err_msg = format!("duplicate JSON object key `{dup_key}`");
+        return emit_v3_parse_or_rust_reject(
+            cert_path,
+            &err_msg,
+            t0.elapsed().as_micros() as u64,
+            both_flag,
+            as_json,
+            cfg,
+        );
+    }
+
+    let entries: Vec<ParsedV3CertEntry> = if !is_array {
+        match parse_v3_any_cert_with_rust_result(raw) {
+            Ok(entry) => vec![entry],
             Err(err_msg) => {
-                let elapsed_us = t0.elapsed().as_micros() as u64;
-                if cfg.is_sarif() {
-                    emit_verify_cert_sarif(cert_path, "E_CERT_MALFORMED_JSON", &err_msg, false, cfg);
-                } else if as_json {
-                    let payload = serde_json::json!({
-                        "ok": false,
-                        "accepted": false,
-                        "schema_version": 3,
-                        "both": both_flag,
-                        "rust_elapsed_us": elapsed_us,
-                        "error": err_msg,
-                    });
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&payload).unwrap_or_default()
-                    );
-                } else {
-                    let sections = vec![vec![
-                        format!("File     {}", cfg.bold(&cert_path.display().to_string())),
-                        "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)"
-                            .to_string(),
-                        format!("Verdict  {} ({elapsed_us} µs)", cfg.crimson("✗ REJECTED")),
-                        format!("Reason   {err_msg}"),
-                    ]];
-                    print!(
-                        "{}",
-                        render_card(
-                            "ProofOven Verify-Cert (ProofCertificateV3)",
-                            "✗ REJECTED",
-                            &sections,
-                            cfg,
-                            Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
-                        )
-                    );
-                }
-                return 3;
+                return emit_v3_parse_or_rust_reject(
+                    cert_path,
+                    &err_msg,
+                    t0.elapsed().as_micros() as u64,
+                    both_flag,
+                    as_json,
+                    cfg,
+                );
             }
         }
     } else {
-        if let Some(dup_key) = find_duplicate_json_key(raw) {
-            let err_msg = format!("duplicate JSON object key `{dup_key}`");
-            if cfg.is_sarif() {
-                emit_verify_cert_sarif(
-                    cert_path,
-                    "E_CERT_DUPLICATE_JSON_KEY",
-                    &err_msg,
-                    false,
-                    cfg,
-                );
-            } else if as_json {
-                let payload = serde_json::json!({
-                    "ok": false,
-                    "accepted": false,
-                    "schema_version": 3,
-                    "both": both_flag,
-                    "error": err_msg,
-                });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&payload).unwrap_or_default()
-                );
-            } else {
-                emit_io_error(&cert_path.display().to_string(), &err_msg, cfg);
-            }
-            return 3;
-        }
         let items = match serde_json::from_str::<Vec<serde_json::Value>>(raw) {
             Ok(l) if !l.is_empty() => l,
             Ok(_) => {
@@ -12157,67 +12421,66 @@ fn cmd_verify_cert_v3(
                     return 3;
                 }
             };
-            match V3AnyCert::from_json_str(&item_raw) {
-                Ok(c) => parsed.push(c),
+            match parse_v3_any_cert_with_rust_result(&item_raw) {
+                Ok(entry) => parsed.push(entry),
                 Err(err_msg) => {
-                    let elapsed_us = t0.elapsed().as_micros() as u64;
                     let msg = format!("cert[{idx}]: {err_msg}");
-                    if cfg.is_sarif() {
-                        emit_verify_cert_sarif(
-                            cert_path,
-                            "E_CERT_MALFORMED_JSON",
-                            &msg,
-                            false,
-                            cfg,
-                        );
-                    } else if as_json {
-                        let payload = serde_json::json!({
-                            "ok": false,
-                            "accepted": false,
-                            "schema_version": 3,
-                            "both": both_flag,
-                            "rust_elapsed_us": elapsed_us,
-                            "error": msg,
-                        });
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&payload).unwrap_or_default()
-                        );
-                    } else {
-                        let sections = vec![vec![
-                            format!("File     {}", cfg.bold(&cert_path.display().to_string())),
-                            "Schema   ProofCertificateV3 (schema_version = 3, CoreV3 semantic kernel)"
-                                .to_string(),
-                            format!("Verdict  {} ({elapsed_us} µs)", cfg.crimson("✗ REJECTED")),
-                            format!("Reason   {msg}"),
-                        ]];
-                        print!(
-                            "{}",
-                            render_card(
-                                "ProofOven Verify-Cert (ProofCertificateV3)",
-                                "✗ REJECTED",
-                                &sections,
-                                cfg,
-                                Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
-                            )
-                        );
-                    }
-                    return 3;
+                    return emit_v3_parse_or_rust_reject(
+                        cert_path,
+                        &msg,
+                        t0.elapsed().as_micros() as u64,
+                        both_flag,
+                        as_json,
+                        cfg,
+                    );
                 }
             }
         }
         parsed
     };
     let rust_elapsed_us = t0.elapsed().as_micros() as u64;
-    let rust_results: Vec<serde_json::Value> = certs
+
+    // In pure-Rust mode (`--rust` / default), reject immediately on any Rust rejection.
+    // Under `--lean` / `--both` (`use_lean_or_both`), DO NOT return early so Lean still
+    // executes independently and bidirectional parity (`E_CERTCHECK_LEAN_DIVERGENCE`) holds.
+    if !use_lean_or_both {
+        for (idx, entry) in entries.iter().enumerate() {
+            if !entry.rust_ok {
+                let raw_err = entry
+                    .rust_error
+                    .as_deref()
+                    .unwrap_or("ProofCertificateV3 rejected");
+                let msg = if is_array {
+                    format!("cert[{idx}]: {raw_err}")
+                } else {
+                    raw_err.to_string()
+                };
+                return emit_v3_parse_or_rust_reject(
+                    cert_path,
+                    &msg,
+                    rust_elapsed_us,
+                    both_flag,
+                    as_json,
+                    cfg,
+                );
+            }
+        }
+    }
+
+    let certs: Vec<V3AnyCert> = entries.iter().map(|e| e.cert.clone()).collect();
+    let rust_results: Vec<serde_json::Value> = entries
         .iter()
-        .map(|c| {
-            serde_json::json!({
-                "accepted": true,
-                "kind": c.kind_label(),
-                "theorem_name": c.theorem_name(),
-                "core_blake3": c.core_blake3(),
-            })
+        .map(|e| {
+            let mut obj = serde_json::json!({
+                "accepted": e.rust_ok,
+                "kind": e.cert.kind_label(),
+                "theorem_name": e.cert.theorem_name(),
+                "core_blake3": e.cert.core_blake3(),
+            });
+            if let Some(ref err) = e.rust_error {
+                obj["error"] = serde_json::json!(err);
+            }
+            obj
         })
         .collect();
     let first_core = certs[0].core_blake3().to_string();
@@ -12339,11 +12602,14 @@ fn cmd_verify_cert_v3(
         for cert in &certs {
             lean_results.push(certify_any_v3_with_lean(cert, Some(&root)));
         }
-        let rust_ok = true;
+        let rust_ok = entries.iter().all(|e| e.rust_ok);
         let lean_ok = lean_results
             .iter()
             .all(|r| r.accepted && r.forbidden_axioms.is_empty());
-        let all_agreed = rust_ok == lean_ok;
+        let all_agreed = entries.iter().zip(lean_results.iter()).all(|(e, lr)| {
+            let l_ok = lr.accepted && lr.forbidden_axioms.is_empty();
+            e.rust_ok == l_ok
+        });
         let all_accepted = rust_ok && lean_ok;
         let total_lean_ms: u128 = lean_results.iter().map(|r| r.elapsed_ms).sum();
         let all_axioms: Vec<String> = lean_results
@@ -12377,9 +12643,10 @@ fn cmd_verify_cert_v3(
             let msg = if !all_agreed {
                 format!("{E_CERTCHECK_LEAN_DIVERGENCE}: ProofCertificateV3 Rust/Lean disagreement")
             } else {
-                lean_results
+                entries
                     .iter()
-                    .filter_map(|r| r.error.clone())
+                    .filter_map(|e| e.rust_error.clone())
+                    .chain(lean_results.iter().filter_map(|r| r.error.clone()))
                     .collect::<Vec<_>>()
                     .join("; ")
             };
@@ -12387,7 +12654,7 @@ fn cmd_verify_cert_v3(
         } else if as_json {
             let payload = serde_json::json!({
                 "ok": all_accepted && all_agreed,
-                "accepted": all_accepted,
+                "accepted": all_accepted && all_agreed,
                 "schema_version": 3,
                 "kind": first_kind,
                 "both": both_flag,
@@ -12400,6 +12667,8 @@ fn cmd_verify_cert_v3(
                 "rust_ok": rust_ok,
                 "lean_ok": lean_ok,
                 "agreed": all_agreed,
+                "parity_status": if all_agreed { "PARITY_OK" } else { E_CERTCHECK_LEAN_DIVERGENCE },
+                "diagnostic_code": if !all_agreed { Some(E_CERTCHECK_LEAN_DIVERGENCE) } else { None },
                 "axioms": all_axioms,
                 "forbidden_axioms": forbidden_axioms,
                 "rust_elapsed_us": rust_elapsed_us,
@@ -12417,7 +12686,7 @@ fn cmd_verify_cert_v3(
             } else if all_accepted {
                 cfg.emerald("✓ ACCEPTED (ProofCertificateV3 · Dual-Certified: Rust + Lean 4 CoreV3)")
             } else {
-                cfg.crimson("✗ REJECTED (ProofCertificateV3 · Lean 4 CoreV3)")
+                cfg.crimson("✗ REJECTED (ProofCertificateV3 · Rust + Lean 4 CoreV3)")
             };
             let mut lines = vec![
                 format!("File     {}", cfg.bold(&cert_path.display().to_string())),
@@ -12446,7 +12715,17 @@ fn cmd_verify_cert_v3(
                         .to_string(),
                 );
             }
-            for (idx, lr) in lean_results.iter().enumerate() {
+            for (idx, (e, lr)) in entries.iter().zip(lean_results.iter()).enumerate() {
+                let l_ok = lr.accepted && lr.forbidden_axioms.is_empty();
+                lines.push(format!(
+                    "  cert[{idx}] rust_ok={} lean_ok={} agreed={}",
+                    e.rust_ok,
+                    l_ok,
+                    e.rust_ok == l_ok
+                ));
+                if let Some(ref err) = e.rust_error {
+                    lines.push(format!("  cert[{idx}] Rust error: {err}"));
+                }
                 if let Some(ref err) = lr.error {
                     lines.push(format!("  cert[{idx}] Lean error: {err}"));
                 }
@@ -12460,7 +12739,9 @@ fn cmd_verify_cert_v3(
                 "{}",
                 render_card(
                     "ProofOven Verify-Cert V3 (ProofOven.Kernel.CoreV3)",
-                    if all_accepted && all_agreed {
+                    if !all_agreed {
+                        E_CERTCHECK_LEAN_DIVERGENCE
+                    } else if all_accepted {
                         "✓ ACCEPTED"
                     } else {
                         "✗ REJECTED"
@@ -12917,6 +13198,104 @@ fn cmd_verify_cert_v2(
         let total_lean_ms: u64 = reports.iter().map(|r| r.lean_elapsed_ms).sum();
         let first = &reports[0];
         let first_rust = &rust_results[0];
+
+        // Opus:RT-2-2: Verify declared `cert.axioms` is valid and covers actual live Lean
+        // `#print axioms` output unconditionally under `--lean` / `--both` (fail closed on errors).
+        if all_agreed && all_accepted {
+            let mut axiom_mismatches = Vec::new();
+            for (idx, cert) in certs.iter().enumerate() {
+                check_cert_axioms_metadata(
+                    idx,
+                    &cert.theorem_name,
+                    &cert.axioms,
+                    &mut axiom_mismatches,
+                );
+                let lean_src = emit_lean_from_cert_v2(cert);
+                let mod_name = format!(
+                    "ProofOven.Cert.V2.{}",
+                    sanitize_module_name(&format!("{}_{}", cert.protocol_name, cert.theorem_name))
+                );
+                match verify_lean_source(&mod_name, &lean_src, &root) {
+                    Ok(lean_res) if lean_res.verified && lean_res.axiom_audit_clean => {
+                        check_v1_v2_lean_axioms_consistency(
+                            idx,
+                            &cert.theorem_name,
+                            &cert.axioms,
+                            &lean_res,
+                            &mut axiom_mismatches,
+                        );
+                    }
+                    Ok(lean_res) => {
+                        axiom_mismatches.push(format!(
+                            "cert[{idx}] (`{}`): live Lean axiom verification failed (verified={}, axiom_audit_clean={})",
+                            cert.theorem_name, lean_res.verified, lean_res.axiom_audit_clean
+                        ));
+                    }
+                    Err(err) => {
+                        axiom_mismatches.push(format!(
+                            "cert[{idx}] (`{}`): live Lean axiom verification error: {err}",
+                            cert.theorem_name
+                        ));
+                    }
+                }
+            }
+            if !axiom_mismatches.is_empty() {
+                let src_label = source_path.map(|p| p.display().to_string());
+                if cfg.is_sarif() {
+                    emit_verify_cert_sarif(
+                        cert_path,
+                        E_CERT_SOURCE_MISMATCH,
+                        &axiom_mismatches.join("; "),
+                        false,
+                        cfg,
+                    );
+                } else if as_json {
+                    let payload = serde_json::json!({
+                        "ok": false,
+                        "accepted": false,
+                        "schema_version": 2,
+                        "both": both_flag,
+                        "source_bound": source_path.is_some(),
+                        "source_matched": false,
+                        "source_path": src_label,
+                        "source_typed_ir_blake3": source_typed_ir_blake3,
+                        "cert_blake3": first.cert_blake3,
+                        "diagnostic_code": E_CERT_SOURCE_MISMATCH,
+                        "source_mismatch_reasons": axiom_mismatches,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
+                } else {
+                    let mut lines = vec![
+                        format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                        "Schema   ProofCertificateV2 (schema_version = 2)".to_string(),
+                        format!(
+                            "Verdict  {} ({E_CERT_SOURCE_MISMATCH})",
+                            cfg.crimson("✗ REJECTED")
+                        ),
+                    ];
+                    if let Some(sp) = src_label.as_deref() {
+                        lines.insert(2, format!("Source   {}", cfg.bold(sp)));
+                    }
+                    for reason in &axiom_mismatches {
+                        lines.push(format!("  mismatch: {reason}"));
+                    }
+                    print!(
+                        "{}",
+                        render_card(
+                            "ProofOven Verify-Cert (V2) — Axiom Binding Rejected",
+                            E_CERT_SOURCE_MISMATCH,
+                            &[lines],
+                            cfg,
+                            Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                        )
+                    );
+                }
+                return 3;
+            }
+        }
 
         let exit_code = if !all_agreed {
             4
@@ -13510,6 +13889,102 @@ pub fn cmd_verify_cert(
                 );
             }
             return 1;
+        }
+
+        // Opus:RT-2-2: Verify declared `cert.axioms` is valid and covers actual live Lean
+        // `#print axioms` output unconditionally under `--lean` / `--both` (fail closed on errors).
+        if all_agreed && all_accepted {
+            let mut axiom_mismatches = Vec::new();
+            for (idx, cert) in certs.iter().enumerate() {
+                check_cert_axioms_metadata(
+                    idx,
+                    &cert.theorem_name,
+                    &cert.axioms,
+                    &mut axiom_mismatches,
+                );
+                let lean_src = proofoven_lean_bridge::emit_lean_from_cert_v1(cert);
+                let mod_name = format!(
+                    "ProofOven.Cert.V1.{}",
+                    sanitize_module_name(&format!("{}_{}", cert.protocol_name, cert.theorem_name))
+                );
+                match verify_lean_source(&mod_name, &lean_src, &root) {
+                    Ok(lean_res) if lean_res.verified && lean_res.axiom_audit_clean => {
+                        check_v1_v2_lean_axioms_consistency(
+                            idx,
+                            &cert.theorem_name,
+                            &cert.axioms,
+                            &lean_res,
+                            &mut axiom_mismatches,
+                        );
+                    }
+                    Ok(lean_res) => {
+                        axiom_mismatches.push(format!(
+                            "cert[{idx}] (`{}`): live Lean axiom verification failed (verified={}, axiom_audit_clean={})",
+                            cert.theorem_name, lean_res.verified, lean_res.axiom_audit_clean
+                        ));
+                    }
+                    Err(err) => {
+                        axiom_mismatches.push(format!(
+                            "cert[{idx}] (`{}`): live Lean axiom verification error: {err}",
+                            cert.theorem_name
+                        ));
+                    }
+                }
+            }
+            if !axiom_mismatches.is_empty() {
+                let src_label = source_path.map(|p| p.display().to_string());
+                if cfg.is_sarif() {
+                    emit_verify_cert_sarif(
+                        cert_path,
+                        E_CERT_SOURCE_MISMATCH,
+                        &axiom_mismatches.join("; "),
+                        false,
+                        cfg,
+                    );
+                } else if as_json {
+                    let payload = serde_json::json!({
+                        "ok": false,
+                        "accepted": false,
+                        "both": eff_both,
+                        "source_bound": source_path.is_some(),
+                        "source_matched": false,
+                        "source_path": src_label,
+                        "source_typed_ir_blake3": source_typed_ir_blake3,
+                        "cert_blake3": first.cert_blake3,
+                        "diagnostic_code": E_CERT_SOURCE_MISMATCH,
+                        "source_mismatch_reasons": axiom_mismatches,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
+                } else {
+                    let mut lines = vec![
+                        format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                        format!(
+                            "Verdict  {} ({E_CERT_SOURCE_MISMATCH})",
+                            cfg.crimson("✗ REJECTED")
+                        ),
+                    ];
+                    if let Some(sp) = src_label.as_deref() {
+                        lines.insert(1, format!("Source   {}", cfg.bold(sp)));
+                    }
+                    for reason in &axiom_mismatches {
+                        lines.push(format!("  mismatch: {reason}"));
+                    }
+                    print!(
+                        "{}",
+                        render_card(
+                            "ProofOven Verify-Cert — Axiom Binding Rejected",
+                            E_CERT_SOURCE_MISMATCH,
+                            &[lines],
+                            cfg,
+                            Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                        )
+                    );
+                }
+                return 1;
+            }
         }
 
         let exit_code = if !all_agreed {

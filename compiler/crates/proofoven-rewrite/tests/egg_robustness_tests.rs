@@ -1203,11 +1203,12 @@ fn rt_w14_13_and_25_purity_guards_and_no_zero_zmod() {
     // RT-W14-25: Concrete modulus 0 must never be accepted or treated as symbolic Z_q.
     assert_eq!(proofoven_rewrite::lang::parse_var_type_tag("x$t$z$0"), None);
     assert_eq!(proofoven_rewrite::lang::parse_var_type_tag("x$t$s$0"), None);
-    assert!(!proofoven_rewrite::lang::is_symbolic_zmod(0));
+    assert!(!proofoven_rewrite::lang::DomainSize::Concrete(0).is_symbolic());
+    assert!(!proofoven_rewrite::lang::DomainSize::Concrete(0).is_positive_or_symbolic());
     let sym_dom = proofoven_rewrite::lang::parse_dist_token("$zq$q").unwrap();
     if let proofoven_rewrite::lang::DomainType::ZMod(q) = sym_dom {
-        assert_ne!(q, 0);
-        assert!(proofoven_rewrite::lang::is_symbolic_zmod(q));
+        assert_ne!(q, proofoven_rewrite::lang::DomainSize::Concrete(0));
+        assert!(q.is_symbolic());
     } else {
         panic!("expected ZMod for $zq$q, got {sym_dom:?}");
     }

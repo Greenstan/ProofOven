@@ -498,8 +498,11 @@ structure CorruptionCaseCert where
   idealHonestOut : Option SimExpr := none
   deriving Repr, DecidableEq
 
-/-- Full Slice 3 simulation security certificate (`P realizes F`). -/
+/-- Full Slice 3 simulation security certificate (`P realizes F`, `Opus:RT-4-7`). -/
 structure SimCertV3 where
+  schemaVersion : Nat := 3
+  kind : String := "simulation"
+  theoremName : String := "sim_realizes"
   protocolName : String
   functionalityName : String
   modulus : Nat
@@ -615,9 +618,9 @@ def shamirStepBindingOk (threshold : Nat) (corruptedParties : List Nat) : SimSte
 
 def checkCaseCert (q : Nat) (threshold : Nat) (declaredLeakage : List String)
     (c : CorruptionCaseCert) : Bool :=
-  (!c.caseName.isEmpty) &&
-  (!c.realSampleVar.isEmpty) &&
-  (!c.simSampleVar.isEmpty) &&
+  (!isBlankStr c.caseName) &&
+  (!isBlankStr c.realSampleVar) &&
+  (!isBlankStr c.simSampleVar) &&
   decide (c.corruptedParties.length ≤ threshold) &&
   (match c.simModulus with | none => true | some sm => sm == q) &&
   checkHonestOutputs c.realSampleVar c.simSampleVar c.realHonestOut c.idealHonestOut &&
@@ -626,14 +629,18 @@ def checkCaseCert (q : Nat) (threshold : Nat) (declaredLeakage : List String)
   checkSimStepV3 q c.realSampleVar c.simSampleVar c.realView c.simView c.step
 
 /-- Decidable top-level verifier for Slice 3 simulation security certificates (`SimCertV3`,
-    `R2-LEAN-04`, `AUD-SIM-1/2`, `DEEP-KRN-RO1`):
-    rejects `modulus ≤ 1`, `threshold ≥ totalParties`, `corruptedParties.length > threshold`,
+    `R2-LEAN-04`, `AUD-SIM-1/2`, `DEEP-KRN-RO1`, `Opus:RT-4-7`):
+    rejects wrong `schemaVersion`/`kind`, blank metadata, `modulus ≤ 1`,
+    `threshold ≥ totalParties`, `corruptedParties.length > threshold`,
     mismatched `simModulus`, and mismatched honest outputs. -/
 def checkSimCertV3 (cert : SimCertV3) : Bool :=
+  (cert.schemaVersion == 3) &&
+  (cert.kind == "simulation") &&
+  (!isBlankStr cert.theoremName) &&
   decide (1 < cert.modulus) &&
-  (!cert.protocolName.isEmpty) &&
-  (!cert.functionalityName.isEmpty) &&
-  (!cert.simDigest.isEmpty) &&
+  (!isBlankStr cert.protocolName) &&
+  (!isBlankStr cert.functionalityName) &&
+  (!isBlankStr cert.simDigest) &&
   checkCorruptionCoverage cert.totalParties cert.threshold cert.cases &&
   cert.cases.all (checkCaseCert cert.modulus cert.threshold cert.declaredLeakage)
 
@@ -677,7 +684,7 @@ def SimCertHolds (cert : SimCertV3) : Prop :=
 theorem checkSimCertV3_sound (cert : SimCertV3) (hvalid : checkSimCertV3 cert = true) :
     SimCertHolds cert := by
   simp only [checkSimCertV3, Bool.and_eq_true, decide_eq_true_eq] at hvalid
-  rcases hvalid with ⟨⟨⟨⟨⟨hq, _⟩, _⟩, _⟩, hcov⟩, hcases⟩
+  rcases hvalid with ⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hq⟩, _⟩, _⟩, _⟩, hcov⟩, hcases⟩
   obtain ⟨hpos, hlt, _, hallReq⟩ :=
     checkCorruptionCoverage_sound cert.totalParties cert.threshold cert.cases hcov
   refine ⟨hq, hpos, hlt, hallReq, ?_⟩

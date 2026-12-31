@@ -2164,7 +2164,6 @@ fn collect_func_metadata(
                 }
             }
             ProtoStmt::ManualRound { body: sub, .. }
-            | ProtoStmt::LoopRound { body: sub, .. }
             | ProtoStmt::Phase { body: sub, .. } => {
                 collect_func_metadata(
                     sub,
@@ -2174,7 +2173,11 @@ fn collect_func_metadata(
                     deliveries,
                 );
             }
-            _ => {}
+            ProtoStmt::State(_)
+            | ProtoStmt::LoopRound { .. }
+            | ProtoStmt::PartyBlock { .. }
+            | ProtoStmt::SendArrow { .. }
+            | ProtoStmt::Stmt(_) => {}
         }
     }
 }
@@ -2220,7 +2223,9 @@ fn lower_real_sim_expr_ssa(
         } => {
             // DEEP-KRN-03: Validate `%` modulus RHS matches the sampled modulus `Z(q)`!
             let rhs_q = match &rhs.node {
-                Expr::Int(q) if *q >= 2 => *q as u64,
+                Expr::Int(q) if *q >= 2 => u64::try_from(*q).map_err(|_| {
+                    format!("protocol `%` modulus RHS `{q}` overflows u64")
+                })?,
                 other => {
                     return Err(format!(
                         "protocol `%` modulus RHS `{}` must be constant integer >= 2",
@@ -2431,6 +2436,7 @@ fn collect_proto_view_info_ssa(
                                 declared_leakage,
                                 &info.cur_env,
                             )?;
+                            info.sample_vars.retain(|s| s != v);
                             info.cur_env.insert(v.clone(), lowered.clone());
                             info.cur_raw_env.insert(v.clone(), value.node.clone());
                             info.party_assigns_lowered
@@ -2517,14 +2523,28 @@ fn collect_proto_view_info_ssa(
                     .push(lowered);
             }
             ProtoStmt::ManualRound { body: sub, .. }
-            | ProtoStmt::LoopRound { body: sub, .. }
             | ProtoStmt::Phase { body: sub, .. } => {
                 collect_proto_view_info_ssa(sub, honest_inputs, declared_leakage, info)?;
+            }
+            ProtoStmt::State(_) => {
+                return Err(
+                    "unsupported `state:` declaration/rebinding in protocol for Slice 3 simulation lowering (fail closed)"
+                        .to_string(),
+                );
+            }
+            ProtoStmt::LoopRound { var, .. } => {
+                return Err(format!(
+                    "unsupported loop round `{var}` in protocol for Slice 3 simulation lowering (fail closed)"
+                ));
+            }
+            ProtoStmt::OnHandler { trigger, .. } => {
+                return Err(format!(
+                    "unsupported `on {trigger}` handler in protocol for Slice 3 simulation lowering (fail closed)"
+                ));
             }
             ProtoStmt::Stmt(other) => {
                 return Err(format!("unsupported protocol statement: {other:?}"));
             }
-            _ => {}
         }
     }
     Ok(())
@@ -2608,7 +2628,7 @@ fn eval_raw_mod_expr(
                 BinOp::Mod => {
                     let l = eval_raw_mod_expr(&lhs.node, q, raw_env, vals, visiting)?;
                     let mod_rhs = match &rhs.node {
-                        Expr::Int(m) if *m > 0 => *m as u64,
+                        Expr::Int(m) if *m > 0 => u64::try_from(*m).ok()?,
                         _ => return None,
                     };
                     if mod_rhs != q {
@@ -2749,7 +2769,7 @@ fn lower_affine_mod_q(
             }
             BinOp::Mod => {
                 let mod_rhs = match &rhs.node {
-                    Expr::Int(m) if *m > 0 => *m as u64,
+                    Expr::Int(m) if *m > 0 => u64::try_from(*m).ok()?,
                     _ => return None,
                 };
                 if mod_rhs != q {
@@ -2951,11 +2971,150 @@ fn lower_sim_body(
 ) -> Result<(u64, String, SimExpr), String> {
     let mut modulus: Option<u64> = None;
     let mut sim_samples: Vec<String> = Vec::new();
-    let mut locals: BTreeMap<String, Expr> = BTreeMap::new();
-    let mut out_expr: Option<Expr> = None;
+    let mut sample_set: BTreeSet<String> = BTreeSet::new();
+    let mut locals: BTreeMap<String, SimExpr> = BTreeMap::new();
+    let mut const_ints: BTreeMap<String, i128> = BTreeMap::new();
+    let mut out_view: Option<SimExpr> = None;
+
+    fn eval_sim_const_int(
+        expr: &Expr,
+        const_ints: &BTreeMap<String, i128>,
+        sample_set: &BTreeSet<String>,
+        honest_inputs: &BTreeMap<String, String>,
+    ) -> Result<i128, String> {
+        match expr {
+            Expr::Int(n) => Ok(*n),
+            Expr::Ident(name) => {
+                if sample_set.contains(name) || honest_inputs.contains_key(name) {
+                    return Err(format!(
+                        "simulator `%` modulus identifier `{name}` refers to a non-constant variable"
+                    ));
+                }
+                const_ints.get(name).copied().ok_or_else(|| {
+                    format!(
+                        "simulator `%` modulus identifier `{name}` is not a statically bound constant integer"
+                    )
+                })
+            }
+            other => Err(format!(
+                "simulator `%` modulus `{}` must be a statically known positive integer equal to sampled Z(q)",
+                format_expr_compact(other)
+            )),
+        }
+    }
+
+    fn lower_sim_expr_seq(
+        expr: &Expr,
+        q_sim: Option<u64>,
+        honest_inputs: &BTreeMap<String, String>,
+        sample_set: &BTreeSet<String>,
+        locals: &BTreeMap<String, SimExpr>,
+        const_ints: &BTreeMap<String, i128>,
+    ) -> Result<SimExpr, String> {
+        match expr {
+            Expr::Binary {
+                op: BinOp::Mod,
+                lhs,
+                rhs,
+            } => {
+                let q = q_sim.ok_or_else(|| {
+                    "simulator `%` modulus used before any `Z(q)` sampling".to_string()
+                })?;
+                let m = eval_sim_const_int(&rhs.node, const_ints, sample_set, honest_inputs)?;
+                if m <= 0 || u64::try_from(m).ok() != Some(q) {
+                    return Err(format!(
+                        "simulator `% {m}` modulus does not match sampled Z({q})"
+                    ));
+                }
+                lower_sim_expr_seq(&lhs.node, q_sim, honest_inputs, sample_set, locals, const_ints)
+            }
+            Expr::Binary {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => Ok(SimExpr::ModAdd {
+                a: Box::new(lower_sim_expr_seq(
+                    &lhs.node,
+                    q_sim,
+                    honest_inputs,
+                    sample_set,
+                    locals,
+                    const_ints,
+                )?),
+                b: Box::new(lower_sim_expr_seq(
+                    &rhs.node,
+                    q_sim,
+                    honest_inputs,
+                    sample_set,
+                    locals,
+                    const_ints,
+                )?),
+            }),
+            Expr::Binary {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+            } => Ok(SimExpr::ModMul {
+                a: Box::new(lower_sim_expr_seq(
+                    &lhs.node,
+                    q_sim,
+                    honest_inputs,
+                    sample_set,
+                    locals,
+                    const_ints,
+                )?),
+                b: Box::new(lower_sim_expr_seq(
+                    &rhs.node,
+                    q_sim,
+                    honest_inputs,
+                    sample_set,
+                    locals,
+                    const_ints,
+                )?),
+            }),
+            Expr::Tuple(elems) if elems.len() == 2 => Ok(SimExpr::Pair {
+                a: Box::new(lower_sim_expr_seq(
+                    &elems[0].node,
+                    q_sim,
+                    honest_inputs,
+                    sample_set,
+                    locals,
+                    const_ints,
+                )?),
+                b: Box::new(lower_sim_expr_seq(
+                    &elems[1].node,
+                    q_sim,
+                    honest_inputs,
+                    sample_set,
+                    locals,
+                    const_ints,
+                )?),
+            }),
+            Expr::Int(n) if *n >= 0 => Ok(SimExpr::ConstNat { v: *n as u64 }),
+            Expr::Field { base, field } => Ok(SimExpr::HonestInput {
+                party: format!("{}.{field}", format_expr_compact(&base.node)),
+            }),
+            Expr::Ident(v) => {
+                if sample_set.contains(v) {
+                    Ok(SimExpr::SampleVar { name: v.clone() })
+                } else if let Some(party) = honest_inputs.get(v) {
+                    Ok(SimExpr::HonestInput {
+                        party: party.clone(),
+                    })
+                } else if let Some(bound) = locals.get(v) {
+                    Ok(bound.clone())
+                } else {
+                    Ok(SimExpr::Leakage { name: v.clone() })
+                }
+            }
+            other => Ok(SimExpr::WrongSimOp {
+                tag: format!("unsupported_sim:{}", format_expr_compact(other)),
+            }),
+        }
+    }
 
     for sp in body {
-        if out_expr.is_some() {
+        if out_view.is_some() {
             return Err("simulator has unreachable statement after output/return".to_string());
         }
         match &sp.node {
@@ -2972,6 +3131,10 @@ fn lower_sim_body(
                     modulus = Some(q);
                 }
                 if let Pattern::Ident(v) = pattern {
+                    // Point-in-time shadowing: sampling kills any prior constant/local binding.
+                    locals.remove(v);
+                    const_ints.remove(v);
+                    sample_set.insert(v.clone());
                     sim_samples.push(v.clone());
                 } else {
                     return Err(format!("unsupported simulator sample pattern: {pattern:?}"));
@@ -2982,24 +3145,54 @@ fn lower_sim_body(
                 value,
                 ..
             } => {
-                locals.insert(v.clone(), value.node.clone());
+                // Point-in-time lowering: evaluate RHS under the state *before* binding `v`,
+                // then clear any prior `sample_set` membership (sample-then-assign overwrite).
+                let rhs_const =
+                    eval_sim_const_int(&value.node, &const_ints, &sample_set, honest_inputs).ok();
+                let lowered = lower_sim_expr_seq(
+                    &value.node,
+                    modulus,
+                    honest_inputs,
+                    &sample_set,
+                    &locals,
+                    &const_ints,
+                )?;
+                sample_set.remove(v);
+                locals.insert(v.clone(), lowered);
+                if let Some(c) = rhs_const {
+                    const_ints.insert(v.clone(), c);
+                } else {
+                    const_ints.remove(v);
+                }
             }
             Stmt::Output(expr) | Stmt::Return(Some(expr)) => {
-                out_expr = Some(expr.node.clone());
+                out_view = Some(lower_sim_expr_seq(
+                    &expr.node,
+                    modulus,
+                    honest_inputs,
+                    &sample_set,
+                    &locals,
+                    &const_ints,
+                )?);
             }
             Stmt::Expr(expr) => {
                 if let Expr::Call { callee, args, .. } = &expr.node {
                     if matches!(&callee.node, Expr::Ident(name) if name == "output") {
-                        if args.len() == 1 {
-                            out_expr = Some(args[0].value.node.clone());
+                        let out_expr = if args.len() == 1 {
+                            args[0].value.node.clone()
                         } else if args.len() == 2 {
-                            out_expr = Some(Expr::Tuple(vec![
-                                args[0].value.clone(),
-                                args[1].value.clone(),
-                            ]));
+                            Expr::Tuple(vec![args[0].value.clone(), args[1].value.clone()])
                         } else {
                             return Err("simulator `output` expects 1 or 2 arguments".to_string());
-                        }
+                        };
+                        out_view = Some(lower_sim_expr_seq(
+                            &out_expr,
+                            modulus,
+                            honest_inputs,
+                            &sample_set,
+                            &locals,
+                            &const_ints,
+                        )?);
                         continue;
                     }
                 }
@@ -3017,142 +3210,13 @@ fn lower_sim_body(
     let q_sim = modulus.ok_or_else(|| {
         "simulator must sample from an explicit modular distribution `Z(q)` (q >= 2)".to_string()
     })?;
-    let sample_set: BTreeSet<String> = sim_samples.iter().cloned().collect();
     let sim_sample_var = sim_samples
         .first()
         .cloned()
         .ok_or_else(|| "simulator missing sampled variable".to_string())?;
-
-    fn lower_sim_expr(
-        expr: &Expr,
-        q_sim: u64,
-        honest_inputs: &BTreeMap<String, String>,
-        sample_set: &BTreeSet<String>,
-        locals: &BTreeMap<String, Expr>,
-        visiting: &mut BTreeSet<String>,
-    ) -> Result<SimExpr, String> {
-        match expr {
-            Expr::Binary {
-                op: BinOp::Mod,
-                lhs,
-                rhs,
-            } => {
-                if let Expr::Int(m) = rhs.node {
-                    if m as u64 != q_sim {
-                        return Err(format!(
-                            "simulator `% {m}` modulus does not match sampled Z({q_sim})"
-                        ));
-                    }
-                }
-                lower_sim_expr(&lhs.node, q_sim, honest_inputs, sample_set, locals, visiting)
-            }
-            Expr::Binary {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-            } => Ok(SimExpr::ModAdd {
-                a: Box::new(lower_sim_expr(
-                    &lhs.node,
-                    q_sim,
-                    honest_inputs,
-                    sample_set,
-                    locals,
-                    visiting,
-                )?),
-                b: Box::new(lower_sim_expr(
-                    &rhs.node,
-                    q_sim,
-                    honest_inputs,
-                    sample_set,
-                    locals,
-                    visiting,
-                )?),
-            }),
-            Expr::Binary {
-                op: BinOp::Mul,
-                lhs,
-                rhs,
-            } => Ok(SimExpr::ModMul {
-                a: Box::new(lower_sim_expr(
-                    &lhs.node,
-                    q_sim,
-                    honest_inputs,
-                    sample_set,
-                    locals,
-                    visiting,
-                )?),
-                b: Box::new(lower_sim_expr(
-                    &rhs.node,
-                    q_sim,
-                    honest_inputs,
-                    sample_set,
-                    locals,
-                    visiting,
-                )?),
-            }),
-            Expr::Tuple(elems) if elems.len() == 2 => Ok(SimExpr::Pair {
-                a: Box::new(lower_sim_expr(
-                    &elems[0].node,
-                    q_sim,
-                    honest_inputs,
-                    sample_set,
-                    locals,
-                    visiting,
-                )?),
-                b: Box::new(lower_sim_expr(
-                    &elems[1].node,
-                    q_sim,
-                    honest_inputs,
-                    sample_set,
-                    locals,
-                    visiting,
-                )?),
-            }),
-            Expr::Int(n) if *n >= 0 => Ok(SimExpr::ConstNat { v: *n as u64 }),
-            Expr::Field { base, field } => Ok(SimExpr::HonestInput {
-                party: format!("{}.{field}", format_expr_compact(&base.node)),
-            }),
-            Expr::Ident(v) => {
-                if sample_set.contains(v) {
-                    Ok(SimExpr::SampleVar { name: v.clone() })
-                } else if let Some(party) = honest_inputs.get(v) {
-                    Ok(SimExpr::HonestInput {
-                        party: party.clone(),
-                    })
-                } else if let Some(rhs) = locals.get(v) {
-                    if visiting.insert(v.clone()) {
-                        let res = lower_sim_expr(
-                            rhs,
-                            q_sim,
-                            honest_inputs,
-                            sample_set,
-                            locals,
-                            visiting,
-                        );
-                        visiting.remove(v);
-                        res
-                    } else {
-                        Ok(SimExpr::WrongSimOp {
-                            tag: format!("cycle:{v}"),
-                        })
-                    }
-                } else {
-                    Ok(SimExpr::Leakage { name: v.clone() })
-                }
-            }
-            other => Ok(SimExpr::WrongSimOp {
-                tag: format!("unsupported_sim:{}", format_expr_compact(other)),
-            }),
-        }
-    }
-
-    let mut visiting = BTreeSet::new();
-    let sim_view = match &out_expr {
-        Some(e) => lower_sim_expr(e, q_sim, honest_inputs, &sample_set, &locals, &mut visiting)?,
-        None => SimExpr::WrongSimOp {
-            tag: "missing_sim_output".to_string(),
-        },
-    };
+    let sim_view = out_view.unwrap_or_else(|| SimExpr::WrongSimOp {
+        tag: "missing_sim_output".to_string(),
+    });
     Ok((q_sim, sim_sample_var, sim_view))
 }
 
@@ -4092,9 +4156,16 @@ fn lower_hybrid_encrypt_body(
         .get("pk")
         .or_else(|| roles.get("key"))
         .or_else(|| roles.get("public_key"));
-    let msg_role = roles.get("msg").or_else(|| roles.get("m"));
-    let swapped = pk_role.is_some_and(|r| r == p1) || msg_role.is_some_and(|r| r == p0);
-    let (pk_param, m_param) = if swapped { (p1, p0) } else { (p0, p1) };
+    let msg_role = roles
+        .get("msg")
+        .or_else(|| roles.get("m"))
+        .or_else(|| roles.get("plaintext"));
+    if pk_role.is_some_and(|r| r != p0) || msg_role.is_some_and(|r| r != p1) {
+        return HybridExpr::WrongHybridOp {
+            tag: "roles_contradict_positional_order".to_string(),
+        };
+    }
+    let (pk_param, m_param) = (p0, p1);
     env.insert(pk_param.to_string(), HybridExpr::KemPk);
     env.insert(m_param.to_string(), HybridExpr::PlainMsg);
     prov_env.insert(pk_param.to_string(), HybridEncryptProv::Pk);
@@ -6297,7 +6368,8 @@ pub fn synthesize_v3_hybrid_for_theorem(
         ));
     };
 
-    let mut roles = extract_roles_map(scheme_attrs);
+    let scheme_roles = extract_roles_map(scheme_attrs);
+    let mut encrypt_roles = scheme_roles.clone();
     let mut keygen_fn: Option<&[Spanned<Stmt>]> = None;
     let mut encrypt_fn: Option<(&[Param], &[Spanned<Stmt>])> = None;
     let mut decrypt_fn: Option<(&[Param], &[Spanned<Stmt>])> = None;
@@ -6310,13 +6382,34 @@ pub fn synthesize_v3_hybrid_for_theorem(
             ..
         } = &item.node
         {
-            for (k, v) in extract_roles_map(attrs) {
-                roles.insert(k, v);
-            }
             match name.as_str() {
-                "keygen" => keygen_fn = Some(body.as_slice()),
-                "encrypt" => encrypt_fn = Some((params.as_slice(), body.as_slice())),
-                "decrypt" => decrypt_fn = Some((params.as_slice(), body.as_slice())),
+                "keygen" => {
+                    if keygen_fn.is_some() {
+                        return fail(format!(
+                            "HybridPKE `{scheme_name}` declares duplicate `keygen` method"
+                        ));
+                    }
+                    keygen_fn = Some(body.as_slice());
+                }
+                "encrypt" => {
+                    if encrypt_fn.is_some() {
+                        return fail(format!(
+                            "HybridPKE `{scheme_name}` declares duplicate `encrypt` method"
+                        ));
+                    }
+                    for (k, v) in extract_roles_map(attrs) {
+                        encrypt_roles.insert(k, v);
+                    }
+                    encrypt_fn = Some((params.as_slice(), body.as_slice()));
+                }
+                "decrypt" => {
+                    if decrypt_fn.is_some() {
+                        return fail(format!(
+                            "HybridPKE `{scheme_name}` declares duplicate `decrypt` method"
+                        ));
+                    }
+                    decrypt_fn = Some((params.as_slice(), body.as_slice()));
+                }
                 _ => {}
             }
         }
@@ -6339,7 +6432,9 @@ pub fn synthesize_v3_hybrid_for_theorem(
     }
 
     let real_cipher_expr = match encrypt_fn {
-        Some((params, body)) => lower_hybrid_encrypt_body(params, body, &kem_var, &dem_var, &roles),
+        Some((params, body)) => {
+            lower_hybrid_encrypt_body(params, body, &kem_var, &dem_var, &encrypt_roles)
+        }
         None => HybridExpr::WrongHybridOp {
             tag: "missing_encrypt".to_string(),
         },

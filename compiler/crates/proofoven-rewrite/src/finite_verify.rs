@@ -1,4 +1,4 @@
-use crate::lang::{parse_dist_token, parse_expr, root_id, CryptoLang, DomainType};
+use crate::lang::{parse_dist_token, parse_expr, root_id, CryptoLang, DomainSize, DomainType};
 use egg::{Id, RecExpr};
 use std::collections::BTreeMap;
 
@@ -425,6 +425,11 @@ fn eval_zqstar_dist(q: u64) -> Result<ExactDist, String> {
 fn eval_typed_dist_token(dom: DomainType, ambient_q: u64) -> Result<ExactDist, String> {
     match dom {
         DomainType::BitVec(w) => {
+            let DomainSize::Concrete(w) = w else {
+                return Err(format!(
+                    "typed distribution $bits${w} is symbolic and cannot be finitely evaluated"
+                ));
+            };
             if w == 0 || w > 6 {
                 return Err(format!(
                     "typed distribution $bits${w} out of finite supported range 1..=6"
@@ -441,6 +446,11 @@ fn eval_typed_dist_token(dom: DomainType, ambient_q: u64) -> Result<ExactDist, S
             })
         }
         DomainType::ZMod(q) => {
+            let DomainSize::Concrete(q) = q else {
+                return Err(format!(
+                    "typed distribution $zq${q} is symbolic and cannot be finitely evaluated"
+                ));
+            };
             let eff_q = if q == 0 { ambient_q } else { q };
             if eff_q == 0 || eff_q > 64 {
                 return Err(format!(
@@ -457,6 +467,11 @@ fn eval_typed_dist_token(dom: DomainType, ambient_q: u64) -> Result<ExactDist, S
             })
         }
         DomainType::ZqStar(q) => {
+            let DomainSize::Concrete(q) = q else {
+                return Err(format!(
+                    "typed distribution $zqstar${q} is symbolic and cannot be finitely evaluated"
+                ));
+            };
             let eff_q = if q == 0 { ambient_q } else { q };
             eval_zqstar_dist(eff_q)
         }

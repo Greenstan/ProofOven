@@ -1,9 +1,9 @@
 use crate::lang::{
     alpha_equiv, alpha_normalize, bitvec_width_at_least, bitvec_width_covers, bound_var_names,
     extract_subtree, infer_dist_domain, infer_subtree_domain, infer_subtree_sort,
-    is_const_tag_symbol, is_symbolic_zmod, is_untyped_free_symbol, parse_expr,
-    parse_group_order_tag, recexpr_free_vars, rename_bound_vars, root_id, subtree_free_vars,
-    subtree_var_counts, CryptoAnalysis, CryptoLang, DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
+    is_const_tag_symbol, is_untyped_free_symbol, parse_expr, parse_group_order_tag,
+    recexpr_free_vars, rename_bound_vars, root_id, subtree_free_vars, subtree_var_counts,
+    CryptoAnalysis, CryptoLang, DomainSize, DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
 };
 use crate::relational::RelationalFactStore;
 use crate::rules::{
@@ -1202,8 +1202,8 @@ fn check_rule_side_condition(
             | "rw_prf_eval_consistent"
     );
     if !skip_uniform_width_check {
-        let mut bv_width: Option<u64> = None;
-        let mut zm_mod: Option<u64> = None;
+        let mut bv_width: Option<DomainSize> = None;
+        let mut zm_mod: Option<DomainSize> = None;
         for &id in active_env.values() {
             if let Some(dom) = infer_subtree_domain(expr, id) {
                 match dom {
@@ -1270,7 +1270,10 @@ fn check_rule_side_condition(
                         _ => false,
                     };
                     // W1-P2-27: Never run `gcd` on a symbolic modulus hash tag!
-                    if !domain_ok || q == 0 || is_symbolic_zmod(q) {
+                    let Some(concrete_q) = q.concrete() else {
+                        return false;
+                    };
+                    if !domain_ok || concrete_q == 0 {
                         return false;
                     }
                     // Invertibility check when the message multiplier is a known constant.
@@ -1280,7 +1283,8 @@ fn check_rule_side_condition(
                         CryptoLang::Zero => Some(0),
                         _ => None,
                     };
-                    constant.is_some_and(|c| c != 0 && gcd_u64_replay(c.unsigned_abs(), q) == 1)
+                    constant
+                        .is_some_and(|c| c != 0 && gcd_u64_replay(c.unsigned_abs(), concrete_q) == 1)
                 }
                 _ => false,
             }
@@ -1417,12 +1421,13 @@ fn check_rule_side_condition(
             if !matches!(infer_subtree_domain(expr, x_id), Some(DomainType::ZMod(qm)) if qm == q) {
                 return false;
             }
-            if is_symbolic_zmod(q) {
-                true
-            } else {
-                get_bare_sym(expr, g_id)
-                    .and_then(|s| parse_group_order_tag(s.as_str()))
-                    == Some(q)
+            match q {
+                DomainSize::Symbolic(_) => true,
+                DomainSize::Concrete(c) => {
+                    get_bare_sym(expr, g_id)
+                        .and_then(|s| parse_group_order_tag(s.as_str()))
+                        == Some(c)
+                }
             }
         }
         "rw_dead_sample_elim" | "rw_dead_sample_elim_zq" => {
@@ -1434,8 +1439,8 @@ fn check_rule_side_condition(
                 return false;
             }
             match (rule_id, infer_dist_domain(expr, d_id)) {
-                ("rw_dead_sample_elim", Some(DomainType::BitVec(w))) => w > 0,
-                ("rw_dead_sample_elim_zq", Some(DomainType::ZMod(q))) => q > 0 || q == 0,
+                ("rw_dead_sample_elim", Some(DomainType::BitVec(w))) => w.is_positive_or_symbolic(),
+                ("rw_dead_sample_elim_zq", Some(DomainType::ZMod(q))) => q.is_positive_or_symbolic(),
                 _ => false,
             }
         }
@@ -1659,8 +1664,10 @@ fn check_rule_side_condition(
             let base_order = get_bare_sym(expr, g_id).and_then(|s| parse_group_order_tag(s.as_str()));
             for eid in [a_id, b_id] {
                 if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = infer_subtree_domain(expr, eid) {
-                    if !is_symbolic_zmod(q) && base_order != Some(q) {
-                        return false;
+                    if let DomainSize::Concrete(c) = q {
+                        if base_order != Some(c) {
+                            return false;
+                        }
                     }
                 }
             }
@@ -1685,8 +1692,10 @@ fn check_rule_side_condition(
             }
             let base_order = get_bare_sym(expr, g_id).and_then(|s| parse_group_order_tag(s.as_str()));
             if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = infer_subtree_domain(expr, a_id) {
-                if !is_symbolic_zmod(q) && base_order != Some(q) {
-                    return false;
+                if let DomainSize::Concrete(c) = q {
+                    if base_order != Some(c) {
+                        return false;
+                    }
                 }
             }
             true
@@ -1698,7 +1707,7 @@ fn check_rule_side_condition(
                         return false;
                     }
                     if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = infer_subtree_domain(expr, id) {
-                        is_symbolic_zmod(q)
+                        q.is_symbolic()
                     } else {
                         true
                     }

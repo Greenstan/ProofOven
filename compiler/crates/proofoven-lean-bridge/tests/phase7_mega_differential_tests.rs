@@ -144,6 +144,7 @@ fn lean_const(c: &CryptoConst) -> String {
 fn lean_unop(op: CryptoUnOp) -> &'static str {
     match op {
         CryptoUnOp::Neg => ".neg",
+        CryptoUnOp::BvNeg => ".bvNeg",
         CryptoUnOp::BvNot => ".bvNot",
         CryptoUnOp::GrpInv => ".grpInv",
         CryptoUnOp::Ntt => ".ntt",

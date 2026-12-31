@@ -838,6 +838,28 @@ pub fn emit_lean_v3_mac_module(cert: &ProofCertificateV3Mac) -> String {
     out.push_str("open ProofOven.Kernel.CoreV3\n");
     out.push_str("open ProofOven.Kernel.CoreV3Mac\n\n");
     out.push_str("def cert : EufCmaCertV3 := {\n");
+    out.push_str(&format!("  schemaVersion := {},\n", cert.schema_version));
+    out.push_str(&format!("  kind := {},\n", lean_quote(&cert.kind)));
+    out.push_str(&format!(
+        "  theoremName := {},\n",
+        lean_quote(&cert.theorem_name)
+    ));
+    out.push_str(&format!(
+        "  schemeName := {},\n",
+        lean_quote(&cert.scheme_name)
+    ));
+    out.push_str(&format!(
+        "  notionName := {},\n",
+        lean_quote(&cert.notion_name)
+    ));
+    out.push_str(&format!(
+        "  assumptionName := {},\n",
+        lean_quote(&cert.assumption_name)
+    ));
+    out.push_str(&format!(
+        "  reductionName := {},\n",
+        lean_quote(&cert.reduction_name)
+    ));
     out.push_str(&format!(
         "  tagExpr := {},\n",
         emit_lean_mac_expr(&cert.tag_expr)

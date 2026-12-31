@@ -11,6 +11,7 @@ use crate::render::{render_card, RenderConfig};
 use proofoven_certcheck::core_v3_correct::{
     check_correct_cert_v3_json, ProofCertificateV3Correct, CORE_V3_CORRECT_KIND,
 };
+use proofoven_certcheck::MAX_JSON_BYTES;
 use proofoven_ir::schemes::{canonical_method_role, SchemeKind};
 use proofoven_ir::{lower_and_check, DiagnosticEnvelope, OvenVerdict, Severity, TypedIr};
 use proofoven_prover::{prove_ir, ProverConfig};
@@ -573,16 +574,20 @@ fn verify_correct_source_binding(
     let compiled = lower_and_check(ast);
     let ir = &compiled.ir;
     let mut mismatches = Vec::new();
-    for d in compiled
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-    {
+    // Kimi:RT-2-5: Run unified source-bake gates (Stage-1 static errors, scheme round-trip
+    // auto-correctness, inline `test`/`property` execution) so Tier D `--source` rejects
+    // mutated sources that `bake` burns (`rc=5`) or rejects (`rc=1`).
+    for (code, message) in crate::bake::check_source_bake_gates(
+        &compiled.ir.ast,
+        ir,
+        &compiled.diagnostics,
+        src_path,
+        0,
+        None,
+    ) {
         mismatches.push(format!(
-            "source `{}` failed static check [{}]: {}",
-            src_path.display(),
-            d.code,
-            d.message
+            "source `{}` failed bake gate [{code}]: {message}",
+            src_path.display()
         ));
     }
     // RT4-W1-05: Tier D correctness certificates are L3 certificates; reject L0/L1/L2 sources.
@@ -693,6 +698,37 @@ fn verify_correct_source_binding(
     Ok(mismatches)
 }
 
+struct ParsedCorrectCertEntry {
+    cert: ProofCertificateV3Correct,
+    rust_ok: bool,
+    rust_error: Option<String>,
+}
+
+fn is_correct_parse_or_prescan_error(err: &str) -> bool {
+    err.starts_with("strict JSON prescan rejected payload:") || err.starts_with("malformed ")
+}
+
+fn parse_correct_cert_with_rust_result(raw: &str) -> Result<ParsedCorrectCertEntry, String> {
+    let res = check_correct_cert_v3_json(raw);
+    if !res.accepted
+        && res
+            .error
+            .as_deref()
+            .is_some_and(is_correct_parse_or_prescan_error)
+    {
+        return Err(res
+            .error
+            .unwrap_or_else(|| "ProofCertificateV3Correct rejected".to_string()));
+    }
+    let cert: ProofCertificateV3Correct = serde_json::from_str(raw)
+        .map_err(|e| format!("malformed certificate JSON: {e}"))?;
+    Ok(ParsedCorrectCertEntry {
+        cert,
+        rust_ok: res.accepted,
+        rust_error: res.error,
+    })
+}
+
 pub(crate) fn cmd_verify_correct_cert(
     cert_path: &Path,
     raw: &str,
@@ -705,6 +741,17 @@ pub(crate) fn cmd_verify_correct_cert(
     cfg: &RenderConfig,
 ) -> i32 {
     let t0 = Instant::now();
+    if raw.len() > MAX_JSON_BYTES {
+        return reject_correct_cert(
+            cert_path,
+            &format!(
+                "strict JSON prescan rejected payload: size {} exceeds MAX_JSON_BYTES ({MAX_JSON_BYTES})",
+                raw.len()
+            ),
+            as_json,
+            cfg,
+        );
+    }
     if let Some(dup) = find_duplicate_json_key(raw) {
         return reject_correct_cert(
             cert_path,
@@ -714,19 +761,10 @@ pub(crate) fn cmd_verify_correct_cert(
         );
     }
 
-    let certs: Vec<ProofCertificateV3Correct> = if !is_array {
-        let res = check_correct_cert_v3_json(raw);
-        if !res.accepted {
-            return reject_correct_cert(
-                cert_path,
-                res.error.as_deref().unwrap_or("ProofCertificateV3Correct rejected"),
-                as_json,
-                cfg,
-            );
-        }
-        match serde_json::from_str::<ProofCertificateV3Correct>(raw) {
-            Ok(c) => vec![c],
-            Err(e) => return reject_correct_cert(cert_path, &format!("malformed certificate JSON: {e}"), as_json, cfg),
+    let entries: Vec<ParsedCorrectCertEntry> = if !is_array {
+        match parse_correct_cert_with_rust_result(raw) {
+            Ok(entry) => vec![entry],
+            Err(e) => return reject_correct_cert(cert_path, &e, as_json, cfg),
         }
     } else {
         let items = match serde_json::from_str::<Vec<serde_json::Value>>(raw) {
@@ -737,24 +775,12 @@ pub(crate) fn cmd_verify_correct_cert(
         let mut parsed = Vec::with_capacity(items.len());
         for (idx, item) in items.iter().enumerate() {
             let item_raw = serde_json::to_string(item).unwrap_or_default();
-            let res = check_correct_cert_v3_json(&item_raw);
-            if !res.accepted {
-                return reject_correct_cert(
-                    cert_path,
-                    &format!(
-                        "cert[{idx}]: {}",
-                        res.error.as_deref().unwrap_or("certificate rejected")
-                    ),
-                    as_json,
-                    cfg,
-                );
-            }
-            match serde_json::from_str::<ProofCertificateV3Correct>(&item_raw) {
-                Ok(c) => parsed.push(c),
+            match parse_correct_cert_with_rust_result(&item_raw) {
+                Ok(entry) => parsed.push(entry),
                 Err(e) => {
                     return reject_correct_cert(
                         cert_path,
-                        &format!("cert[{idx}]: invalid certificate: {e}"),
+                        &format!("cert[{idx}]: {e}"),
                         as_json,
                         cfg,
                     )
@@ -764,6 +790,28 @@ pub(crate) fn cmd_verify_correct_cert(
         parsed
     };
     let rust_elapsed_us = t0.elapsed().as_micros() as u64;
+
+    // In pure-Rust mode, reject immediately on Rust rejection.
+    // Under `--lean` / `--both` (`use_lean_or_both`), execute Lean independently so
+    // bidirectional parity (`E_CERTCHECK_LEAN_DIVERGENCE`) is enforced (Opus:RT-4-7).
+    if !use_lean_or_both {
+        for (idx, entry) in entries.iter().enumerate() {
+            if !entry.rust_ok {
+                let raw_err = entry
+                    .rust_error
+                    .as_deref()
+                    .unwrap_or("ProofCertificateV3Correct rejected");
+                let msg = if is_array {
+                    format!("cert[{idx}]: {raw_err}")
+                } else {
+                    raw_err.to_string()
+                };
+                return reject_correct_cert(cert_path, &msg, as_json, cfg);
+            }
+        }
+    }
+
+    let certs: Vec<ProofCertificateV3Correct> = entries.iter().map(|e| e.cert.clone()).collect();
 
     if let Some(src_path) = source_path {
         match verify_correct_source_binding(&certs, src_path) {
@@ -815,15 +863,19 @@ pub(crate) fn cmd_verify_correct_cert(
         }
     }
 
-    let rust_results: Vec<serde_json::Value> = certs
+    let rust_results: Vec<serde_json::Value> = entries
         .iter()
-        .map(|c| {
-            serde_json::json!({
-                "accepted": true,
-                "kind": c.proof.kind_label(),
-                "theorem_name": c.theorem_name,
-                "core_blake3": c.core_blake3,
-            })
+        .map(|e| {
+            let mut obj = serde_json::json!({
+                "accepted": e.rust_ok,
+                "kind": e.cert.proof.kind_label(),
+                "theorem_name": e.cert.theorem_name,
+                "core_blake3": e.cert.core_blake3,
+            });
+            if let Some(ref err) = e.rust_error {
+                obj["error"] = serde_json::json!(err);
+            }
+            obj
         })
         .collect();
     let first_core = certs[0].core_blake3.clone();
@@ -845,11 +897,14 @@ pub(crate) fn cmd_verify_correct_cert(
         for cert in &certs {
             lean_results.push(certify_correct_v3_with_lean(cert, Some(&root)));
         }
+        let rust_ok = entries.iter().all(|e| e.rust_ok);
         let lean_ok = lean_results
             .iter()
             .all(|r| r.accepted && r.forbidden_axioms.is_empty());
-        let rust_ok = true;
-        let agreed = rust_ok == lean_ok;
+        let agreed = entries.iter().zip(lean_results.iter()).all(|(e, lr)| {
+            let l_ok = lr.accepted && lr.forbidden_axioms.is_empty();
+            e.rust_ok == l_ok
+        });
         let accepted = rust_ok && lean_ok;
         let total_lean_ms: u128 = lean_results.iter().map(|r| r.elapsed_ms).sum();
         let all_axioms: Vec<String> = lean_results
@@ -929,9 +984,19 @@ pub(crate) fn cmd_verify_correct_cert(
             } else {
                 lines.push("Source   (unbound — pass --source <file.oven> to bind claims to source)".to_string());
             }
-            for lr in &lean_results {
+            for (idx, (e, lr)) in entries.iter().zip(lean_results.iter()).enumerate() {
+                let l_ok = lr.accepted && lr.forbidden_axioms.is_empty();
+                lines.push(format!(
+                    "  cert[{idx}] rust_ok={} lean_ok={} agreed={}",
+                    e.rust_ok,
+                    l_ok,
+                    e.rust_ok == l_ok
+                ));
+                if let Some(ref err) = e.rust_error {
+                    lines.push(format!("  cert[{idx}] Rust error: {err}"));
+                }
                 if let Some(ref err) = lr.error {
-                    lines.push(format!("  Lean error: {err}"));
+                    lines.push(format!("  cert[{idx}] Lean error: {err}"));
                 }
             }
             let badge = if !agreed {

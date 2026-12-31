@@ -1269,8 +1269,8 @@ fn rt2_2_1_private_state_oracle_aliasing_rejected_across_prhl_steps() {
         inv_fwd_steps: vec![cancel_step.clone()],
     };
     assert!(
-        apply_prhl_step(&g_non_priv, &const_bij_step, &lim).is_ok(),
-        "control: constant-only BijectiveSample `u ^ 1` with OracleCall in tail should succeed"
+        apply_prhl_step(&g_non_priv, &const_bij_step, &lim).is_err(),
+        "Kimi:RT-2-6: BijectiveSample `u ^ 1` with OracleCall in tail MUST be rejected under full-GameEnv semantics (OracleCall can overwrite `k`, TVD=1)"
     );
 
     // 2. AlphaRename of a `private_state` variable when an `OracleCall` is present MUST fail.
@@ -1965,5 +1965,733 @@ fn opus_r2_6_max_rat_bits_4096_rejected_in_v2_cert() {
     assert!(
         !check_certificate_v2(&cert, &CheckLimits::default()).accepted,
         "Opus R2-6: 1 / 2^4200 (> 4096 bits) MUST reject in check_certificate_v2"
+    );
+}
+
+// ============================================================================
+// G-W5 Phase 2 Batch 1 (`FAM-02`) Regression Tests
+// (`EXT-GW5-79`, `EXT-GW5-80`, `EXT-GW5-101`, `EXT-GW5-116`, `EXT-GW5-220`,
+//  `RT-2-2`, `RT-2-3`, `RT-2-6`, `RT-2-7`, `RT-5-14`)
+// ============================================================================
+
+#[test]
+fn gw5_ext_79_is_indep_reject_param_whitelists_only_public_consts() {
+    let rw_itree = lookup_rule_ref("rw_itree_reject_uniform").unwrap();
+    for bad in [
+        CryptoExpr::App("secret_key".into(), vec![]),
+        CryptoExpr::Const(CryptoConst::Sym("secret_key".into())),
+        CryptoExpr::Const(CryptoConst::Id),
+        CryptoExpr::Const(CryptoConst::Bot),
+        CryptoExpr::Const(CryptoConst::AllOnes),
+        v("bound"),
+    ] {
+        let expr = CryptoExpr::App(
+            "reject_cond_dist".into(),
+            vec![v("rs0"), CryptoExpr::App("indep_reject_param".into(), vec![bad.clone()])],
+        );
+        assert_eq!(
+            apply_rule_root(rw_itree, RewriteDir::Forward, &expr),
+            None,
+            "EXT-GW5-79: indep_reject_param({bad:?}) MUST be rejected"
+        );
+    }
+    for ok in [
+        CryptoExpr::Const(CryptoConst::Zero),
+        CryptoExpr::Const(CryptoConst::One),
+        CryptoExpr::Const(CryptoConst::Nat(1)),
+        CryptoExpr::Const(CryptoConst::Nat(42)),
+    ] {
+        let expr = CryptoExpr::App(
+            "reject_cond_dist".into(),
+            vec![v("rs0"), CryptoExpr::App("indep_reject_param".into(), vec![ok.clone()])],
+        );
+        assert_eq!(
+            apply_rule_root(rw_itree, RewriteDir::Forward, &expr),
+            Some(CryptoExpr::App("uniform_accepted".into(), vec![v("rs0")])),
+            "EXT-GW5-79 control: indep_reject_param({ok:?}) should succeed"
+        );
+    }
+}
+
+#[test]
+fn gw5_ext_80_and_101_kp_provenance_tracks_bindings_and_mutations() {
+    use proofoven_certcheck::{validate_game_limits, CryptoUnOp};
+
+    let lim = CheckLimits::default();
+    let pk_proj = |arg: CryptoExpr| {
+        CryptoExpr::UnOp(
+            CryptoUnOp::ProjFst,
+            Box::new(CryptoExpr::App("pke_keygen".into(), vec![arg])),
+        )
+    };
+    let sk_proj = |arg: CryptoExpr| {
+        CryptoExpr::UnOp(
+            CryptoUnOp::ProjSnd,
+            Box::new(CryptoExpr::App("pke_keygen".into(), vec![arg])),
+        )
+    };
+
+    // EXT-GW5-80: unbound free `sk$kp$1` read in Return MUST reject
+    let g_free_sk = GameIr {
+        name: "G_FreeSk".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "seed".into(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: pk_proj(v("seed")),
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::App("kem_decaps".into(), vec![v("sk$kp$1"), v("pk$kp$1")]),
+            },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_free_sk, &lim).is_err(),
+        "EXT-GW5-80: unbound free sk$kp$1 MUST reject"
+    );
+
+    // EXT-GW5-80: `$kp$` tag in private_state MUST reject
+    let g_kp_priv = GameIr {
+        name: "G_KpPriv".into(),
+        params: vec![],
+        private_state: vec!["sk$kp$1".into()],
+        stmts: vec![GameStmt::Return {
+            expr: CryptoExpr::Const(CryptoConst::Zero),
+        }],
+    };
+    assert!(
+        validate_game_limits(&g_kp_priv, &lim).is_err(),
+        "EXT-GW5-80: $kp$ tag in private_state MUST reject"
+    );
+
+    // EXT-GW5-101: mutating `seed` between `pk$kp$1` and `sk$kp$1` assignments MUST reject
+    let g_mutated_seed = GameIr {
+        name: "G_MutatedSeed".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "seed".into(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: pk_proj(v("seed")),
+            },
+            GameStmt::Assign {
+                var: "seed".into(),
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+            GameStmt::Assign {
+                var: "sk$kp$1".into(),
+                expr: sk_proj(v("seed")),
+            },
+            GameStmt::Return { expr: v("sk$kp$1") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_mutated_seed, &lim).is_err(),
+        "EXT-GW5-101: mutating keygen arg `seed` between pk$kp$1 and sk$kp$1 MUST reject"
+    );
+
+    // Reassigning an already-bound `$kp$` variable MUST reject
+    let g_reassign_kp = GameIr {
+        name: "G_ReassignKp".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "seed".into(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: pk_proj(v("seed")),
+            },
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: pk_proj(v("seed")),
+            },
+            GameStmt::Return { expr: v("pk$kp$1") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_reassign_kp, &lim).is_err(),
+        "EXT-GW5-101: reassigning already-bound pk$kp$1 MUST reject"
+    );
+
+    // Assigning `$kp$` inside loop when keygen free var equals idx_var MUST reject
+    let g_loop_idx_kp = GameIr {
+        name: "G_LoopIdxKp".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Loop {
+                bound_expr: "2".into(),
+                bound_val: 2,
+                idx_var: "i".into(),
+                body: vec![GameStmt::Assign {
+                    var: "pk$kp$1".into(),
+                    expr: pk_proj(v("i")),
+                }],
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::Const(CryptoConst::Zero),
+            },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_loop_idx_kp, &lim).is_err(),
+        "EXT-GW5-101: $kp$ assignment inside loop depending on idx_var MUST reject"
+    );
+
+    // `ite` branch mutating `seed` after `pk$kp$1` MUST taint `kp$1`
+    let g_ite_taint = GameIr {
+        name: "G_IteTaint".into(),
+        params: vec!["c".into()],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "seed".into(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: pk_proj(v("seed")),
+            },
+            GameStmt::If {
+                cond: v("c"),
+                then_stmts: vec![GameStmt::Assign {
+                    var: "seed".into(),
+                    expr: CryptoExpr::Const(CryptoConst::Zero),
+                }],
+                else_stmts: vec![],
+            },
+            GameStmt::Assign {
+                var: "sk$kp$1".into(),
+                expr: sk_proj(v("seed")),
+            },
+            GameStmt::Return { expr: v("sk$kp$1") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_ite_taint, &lim).is_err(),
+        "EXT-GW5-101: ite branch mutating `seed` MUST taint kp$1"
+    );
+
+    // `ite` binding `sk$kp$1` only in `then` branch leaves `sk$kp$1` unbound after `ite`
+    let g_ite_partial = GameIr {
+        name: "G_ItePartial".into(),
+        params: vec!["c".into()],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "seed".into(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: pk_proj(v("seed")),
+            },
+            GameStmt::If {
+                cond: v("c"),
+                then_stmts: vec![GameStmt::Assign {
+                    var: "sk$kp$1".into(),
+                    expr: sk_proj(v("seed")),
+                }],
+                else_stmts: vec![],
+            },
+            GameStmt::Return { expr: v("sk$kp$1") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_ite_partial, &lim).is_err(),
+        "EXT-GW5-80: sk$kp$1 bound only in then-branch MUST reject at Return"
+    );
+
+    // Control: clean pair bound with unmutated `seed` MUST still accept
+    let g_clean = GameIr {
+        name: "G_CleanKp".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "seed".into(),
+                domain: Domain::Bits { n: 128 },
+            },
+            GameStmt::Assign {
+                var: "pk$kp$1".into(),
+                expr: pk_proj(v("seed")),
+            },
+            GameStmt::Assign {
+                var: "sk$kp$1".into(),
+                expr: sk_proj(v("seed")),
+            },
+            GameStmt::Return {
+                expr: CryptoExpr::App("kem_decaps".into(), vec![v("sk$kp$1"), v("pk$kp$1")]),
+            },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_clean, &lim).is_ok(),
+        "control: clean pk$kp$1 / sk$kp$1 pair should accept"
+    );
+}
+
+#[test]
+fn gw5_ext_116_rt_2_2_3_6_7_opaque_env_effect_guards() {
+    use proofoven_certcheck::{CryptoExprStep, ExprPath};
+
+    let lim = CheckLimits::default();
+
+    // EXT-GW5-116: DeadAssignElim before AdvCall with empty read_state
+    let g_adv_dae = GameIr {
+        name: "G_AdvDae".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "x".into(),
+                domain: Domain::Bits { n: 1 },
+            },
+            GameStmt::AdvCall {
+                dst: "out".into(),
+                adv_id: "A".into(),
+                args: vec![],
+                read_state: vec![],
+                write_state: vec![],
+            },
+            GameStmt::Return { expr: v("out") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(&g_adv_dae, &PrhlStep::DeadAssignElim { stmt_idx: 0 }, &lim).is_err(),
+        "EXT-GW5-116: DeadAssignElim before AdvCall (read_state: []) MUST reject"
+    );
+
+    // RT-2-2: DeadAssignElim / AlphaRename / LoopUnroll with non-private_state + OracleCall
+    let g_oracle_local = GameIr {
+        name: "G_OracleLocal".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "x".into(),
+                expr: CryptoExpr::Const(CryptoConst::Nat(42)),
+            },
+            GameStmt::OracleCall {
+                dst: "y".into(),
+                oracle_name: "O".into(),
+                args: vec![],
+            },
+            GameStmt::Return { expr: v("y") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(&g_oracle_local, &PrhlStep::DeadAssignElim { stmt_idx: 0 }, &lim).is_err(),
+        "RT-2-2: DeadAssignElim before OracleCall MUST reject even outside private_state"
+    );
+    assert!(
+        apply_prhl_step(
+            &g_oracle_local,
+            &PrhlStep::AlphaRename {
+                old_var: "x".into(),
+                new_var: "z".into(),
+            },
+            &lim
+        )
+        .is_err(),
+        "RT-2-2: AlphaRename with OracleCall MUST reject even outside private_state"
+    );
+    let g_oracle_loop = GameIr {
+        name: "G_OracleLoop".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Loop {
+                bound_expr: "2".into(),
+                bound_val: 2,
+                idx_var: "i".into(),
+                body: vec![GameStmt::OracleCall {
+                    dst: "y".into(),
+                    oracle_name: "O".into(),
+                    args: vec![],
+                }],
+            },
+            GameStmt::Return { expr: v("y") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(&g_oracle_loop, &PrhlStep::LoopUnroll { stmt_idx: 0 }, &lim).is_err(),
+        "RT-2-2: LoopUnroll with OracleCall in body MUST reject even outside private_state"
+    );
+
+    // RT-2-3: DeadAssignElim / AlphaRename / LoopUnroll with private_state + AdvCall read_state: []
+    let g_adv_priv = GameIr {
+        name: "G_AdvPriv".into(),
+        params: vec![],
+        private_state: vec!["x".into()],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "x".into(),
+                expr: CryptoExpr::Const(CryptoConst::Nat(42)),
+            },
+            GameStmt::AdvCall {
+                dst: "y".into(),
+                adv_id: "A".into(),
+                args: vec![],
+                read_state: vec![],
+                write_state: vec![],
+            },
+            GameStmt::Return { expr: v("y") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(&g_adv_priv, &PrhlStep::DeadAssignElim { stmt_idx: 0 }, &lim).is_err(),
+        "RT-2-3: DeadAssignElim on private_state before AdvCall MUST reject"
+    );
+    assert!(
+        apply_prhl_step(
+            &g_adv_priv,
+            &PrhlStep::AlphaRename {
+                old_var: "x".into(),
+                new_var: "z".into(),
+            },
+            &lim
+        )
+        .is_err(),
+        "RT-2-3: AlphaRename on private_state with AdvCall MUST reject"
+    );
+    let g_adv_loop = GameIr {
+        name: "G_AdvLoop".into(),
+        params: vec![],
+        private_state: vec!["i".into()],
+        stmts: vec![
+            GameStmt::Loop {
+                bound_expr: "2".into(),
+                bound_val: 2,
+                idx_var: "i".into(),
+                body: vec![GameStmt::AdvCall {
+                    dst: "y".into(),
+                    adv_id: "A".into(),
+                    args: vec![],
+                    read_state: vec![],
+                    write_state: vec![],
+                }],
+            },
+            GameStmt::Return { expr: v("y") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(&g_adv_loop, &PrhlStep::LoopUnroll { stmt_idx: 0 }, &lim).is_err(),
+        "RT-2-3: LoopUnroll on private_state with AdvCall in body MUST reject"
+    );
+
+    // RT-2-6: BijectiveSample with non-private_state `k` and OracleCall in tail
+    let g_bij_nonpriv = GameIr {
+        name: "G_BijNonPriv".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Sample {
+                var: "k".into(),
+                domain: Domain::Bits { n: 8 },
+            },
+            GameStmt::OracleCall {
+                dst: "y".into(),
+                oracle_name: "O".into(),
+                args: vec![],
+            },
+            GameStmt::Return { expr: v("k") },
+        ],
+    };
+    let xor_p1 = CryptoExpr::BinOp(
+        CryptoBinOp::Xor,
+        Box::new(v("p")),
+        Box::new(CryptoExpr::Const(CryptoConst::One)),
+    );
+    let cancel = CryptoExprStep {
+        rule_id: "rw_xor_cancel_right".into(),
+        dir: RewriteDir::Forward,
+        path: ExprPath::Here,
+    };
+    assert!(
+        apply_prhl_step(
+            &g_bij_nonpriv,
+            &PrhlStep::BijectiveSample {
+                stmt_idx: 0,
+                var: "k".into(),
+                param_var: "p".into(),
+                fwd_expr: xor_p1.clone(),
+                inv_expr: xor_p1,
+                fwd_inv_steps: vec![cancel.clone()],
+                inv_fwd_steps: vec![cancel],
+            },
+            &lim
+        )
+        .is_err(),
+        "RT-2-6: BijectiveSample before OracleCall MUST reject even outside private_state"
+    );
+
+    // RT-2-7: InlineCall leaking local `tmp` or formal `arg` before later OracleCall
+    let o_tmp = GameIr {
+        name: "O".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Assign {
+                var: "tmp".into(),
+                expr: CryptoExpr::Const(CryptoConst::Nat(5)),
+            },
+            GameStmt::Return { expr: v("tmp") },
+        ],
+    };
+    let g_inline_tmp = GameIr {
+        name: "G_InlineTmp".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::OracleCall {
+                dst: "y".into(),
+                oracle_name: "O".into(),
+                args: vec![],
+            },
+            GameStmt::OracleCall {
+                dst: "z".into(),
+                oracle_name: "O2".into(),
+                args: vec![],
+            },
+            GameStmt::Return { expr: v("z") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(
+            &g_inline_tmp,
+            &PrhlStep::InlineCall {
+                stmt_idx: 0,
+                callee: o_tmp,
+            },
+            &lim
+        )
+        .is_err(),
+        "RT-2-7: InlineCall leaking local `tmp` before later OracleCall MUST reject"
+    );
+    let o_param = GameIr {
+        name: "O".into(),
+        params: vec!["arg".into()],
+        private_state: vec![],
+        stmts: vec![GameStmt::Return { expr: v("arg") }],
+    };
+    let g_inline_param = GameIr {
+        name: "G_InlineParam".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::OracleCall {
+                dst: "y".into(),
+                oracle_name: "O".into(),
+                args: vec![CryptoExpr::Const(CryptoConst::Nat(5))],
+            },
+            GameStmt::OracleCall {
+                dst: "z".into(),
+                oracle_name: "O2".into(),
+                args: vec![],
+            },
+            GameStmt::Return { expr: v("z") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(
+            &g_inline_param,
+            &PrhlStep::InlineCall {
+                stmt_idx: 0,
+                callee: o_param.clone(),
+            },
+            &lim
+        )
+        .is_err(),
+        "RT-2-7: InlineCall leaking formal `arg` before later OracleCall MUST reject"
+    );
+
+    // Control: InlineCall with NO later OracleCall/AdvCall still succeeds
+    let g_inline_clean = GameIr {
+        name: "G_InlineClean".into(),
+        params: vec![],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::OracleCall {
+                dst: "y".into(),
+                oracle_name: "O".into(),
+                args: vec![CryptoExpr::Const(CryptoConst::Nat(5))],
+            },
+            GameStmt::Return { expr: v("y") },
+        ],
+    };
+    assert!(
+        apply_prhl_step(
+            &g_inline_clean,
+            &PrhlStep::InlineCall {
+                stmt_idx: 0,
+                callee: o_param,
+            },
+            &lim
+        )
+        .is_ok(),
+        "RT-2-7 control: InlineCall with no later OracleCall/AdvCall should succeed"
+    );
+}
+
+#[test]
+fn gw5_ext_220_rw_mba_neg_to_not_inc_rejects_untyped_neg() {
+    use proofoven_certcheck::CryptoUnOp;
+
+    let rule = lookup_rule_ref("rw_mba_neg_to_not_inc").unwrap();
+    let untyped_neg = CryptoExpr::UnOp(
+        CryptoUnOp::Neg,
+        Box::new(CryptoExpr::Const(CryptoConst::Nat(2))),
+    );
+    assert_eq!(
+        apply_rule_root(rule, RewriteDir::Forward, &untyped_neg),
+        None,
+        "EXT-GW5-220: rw_mba_neg_to_not_inc MUST reject untyped CryptoUnOp::Neg"
+    );
+    let untyped_neg_var = CryptoExpr::UnOp(CryptoUnOp::Neg, Box::new(v("x")));
+    assert_eq!(
+        apply_rule_root(rule, RewriteDir::Forward, &untyped_neg_var),
+        None,
+        "EXT-GW5-220: rw_mba_neg_to_not_inc MUST reject Neg(x)"
+    );
+    let not_to_neg = lookup_rule_ref("rw_mba_not_to_neg_dec").unwrap();
+    let bad_sub = CryptoExpr::BinOp(
+        CryptoBinOp::BvSub,
+        Box::new(CryptoExpr::UnOp(CryptoUnOp::Neg, Box::new(v("x")))),
+        Box::new(CryptoExpr::Const(CryptoConst::One)),
+    );
+    assert_eq!(
+        apply_rule_root(not_to_neg, RewriteDir::Backward, &bad_sub),
+        None,
+        "EXT-GW5-220: rw_mba_not_to_neg_dec backward MUST reject untyped Neg"
+    );
+    let bv_neg_var = CryptoExpr::UnOp(CryptoUnOp::BvNeg, Box::new(v("x")));
+    assert_eq!(
+        apply_rule_root(rule, RewriteDir::Forward, &bv_neg_var),
+        Some(CryptoExpr::BinOp(
+            CryptoBinOp::BvAdd,
+            Box::new(CryptoExpr::UnOp(CryptoUnOp::BvNot, Box::new(v("x")))),
+            Box::new(CryptoExpr::Const(CryptoConst::One)),
+        )),
+        "EXT-GW5-220: rw_mba_neg_to_not_inc MUST accept CryptoUnOp::BvNeg"
+    );
+    assert_eq!(
+        apply_rule_root(
+            not_to_neg,
+            RewriteDir::Forward,
+            &CryptoExpr::UnOp(CryptoUnOp::BvNot, Box::new(v("x")))
+        ),
+        Some(CryptoExpr::BinOp(
+            CryptoBinOp::BvSub,
+            Box::new(CryptoExpr::UnOp(CryptoUnOp::BvNeg, Box::new(v("x")))),
+            Box::new(CryptoExpr::Const(CryptoConst::One)),
+        )),
+        "EXT-GW5-220: rw_mba_not_to_neg_dec MUST produce CryptoUnOp::BvNeg"
+    );
+}
+
+#[test]
+fn gw5_rt_5_14_bijective_sample_nat_const_bits_domain() {
+    use proofoven_certcheck::{CryptoExprStep, ExprPath};
+
+    let lim = CheckLimits::default();
+    let cancel = CryptoExprStep {
+        rule_id: "rw_xor_cancel_right".into(),
+        dir: RewriteDir::Forward,
+        path: ExprPath::Here,
+    };
+    for (n, c, expect_ok) in [
+        (8, 1, true),
+        (1, 1, true),
+        (1, 2, false),
+        (128, 1, true),
+    ] {
+        let g = GameIr {
+            name: "G_NatBits".into(),
+            params: vec![],
+            private_state: vec![],
+            stmts: vec![
+                GameStmt::Sample {
+                    var: "k".into(),
+                    domain: Domain::Bits { n },
+                },
+                GameStmt::Return { expr: v("k") },
+            ],
+        };
+        let xor_pc = CryptoExpr::BinOp(
+            CryptoBinOp::Xor,
+            Box::new(v("p")),
+            Box::new(CryptoExpr::Const(CryptoConst::Nat(c))),
+        );
+        let res = apply_prhl_step(
+            &g,
+            &PrhlStep::BijectiveSample {
+                stmt_idx: 0,
+                var: "k".into(),
+                param_var: "p".into(),
+                fwd_expr: xor_pc.clone(),
+                inv_expr: xor_pc,
+                fwd_inv_steps: vec![cancel.clone()],
+                inv_fwd_steps: vec![cancel.clone()],
+            },
+            &lim,
+        );
+        assert_eq!(
+            res.is_ok(),
+            expect_ok,
+            "RT-5-14: Bits({n}) xor Nat({c}) expected ok={expect_ok}, got {res:?}"
+        );
+    }
+}
+
+#[test]
+fn b1_review_nested_loop_kp_provenance_preserves_outer_mutation() {
+    use proofoven_certcheck::{validate_game_limits, CryptoUnOp};
+    let g_nested = GameIr {
+        name: "G_NestedKpLoop".into(),
+        params: vec!["seed".into()],
+        private_state: vec![],
+        stmts: vec![
+            GameStmt::Loop {
+                bound_expr: "2".into(),
+                bound_val: 2,
+                idx_var: "i".into(),
+                body: vec![
+                    GameStmt::Assign {
+                        var: "seed".into(),
+                        expr: v("i"),
+                    },
+                    GameStmt::Loop {
+                        bound_expr: "1".into(),
+                        bound_val: 1,
+                        idx_var: "j".into(),
+                        body: vec![GameStmt::Assign {
+                            var: "pk$kp$1".into(),
+                            expr: CryptoExpr::UnOp(
+                                CryptoUnOp::ProjFst,
+                                Box::new(CryptoExpr::App("keygen".into(), vec![v("seed")])),
+                            ),
+                        }],
+                    },
+                ],
+            },
+            GameStmt::Return { expr: v("seed") },
+        ],
+    };
+    assert!(
+        validate_game_limits(&g_nested, &CheckLimits::default()).is_err(),
+        "Batch 1 review #4: nested loop MUST inherit outer loop mutation of `seed` and reject `$kp$` assign"
     );
 }

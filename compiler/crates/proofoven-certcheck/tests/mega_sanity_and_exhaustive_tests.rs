@@ -263,6 +263,7 @@ impl LeanParser {
         match self.next() {
             LeanTok::DotIdent(s) => match s.as_str() {
                 "neg" => CryptoUnOp::Neg,
+                "bvNeg" => CryptoUnOp::BvNeg,
                 "bvNot" => CryptoUnOp::BvNot,
                 "grpInv" => CryptoUnOp::GrpInv,
                 "ntt" => CryptoUnOp::Ntt,
@@ -1070,8 +1071,9 @@ fn test_3a_stress_25000_randomized_nonneg_rat_and_rat_bound() {
     );
 }
 
-const ALL_UN_OPS: [CryptoUnOp; 11] = [
+const ALL_UN_OPS: [CryptoUnOp; 12] = [
     CryptoUnOp::Neg,
+    CryptoUnOp::BvNeg,
     CryptoUnOp::BvNot,
     CryptoUnOp::GrpInv,
     CryptoUnOp::Ntt,

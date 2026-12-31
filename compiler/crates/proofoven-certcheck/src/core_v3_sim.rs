@@ -1030,6 +1030,12 @@ pub fn emit_lean_v3_sim_module(cert: &ProofCertificateV3Sim) -> String {
     out.push_str("import ProofOven.Kernel.CoreV3Sim\n\n");
     out.push_str("open ProofOven.Kernel.CoreV3Sim\n\n");
     out.push_str("def cert : SimCertV3 := {\n");
+    out.push_str(&format!("  schemaVersion := {},\n", cert.schema_version));
+    out.push_str(&format!("  kind := {},\n", lean_quote(&cert.kind)));
+    out.push_str(&format!(
+        "  theoremName := {},\n",
+        lean_quote(&cert.theorem_name)
+    ));
     out.push_str(&format!(
         "  protocolName := {},\n",
         lean_quote(&cert.protocol_name)

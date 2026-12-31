@@ -184,14 +184,54 @@ impl Sort {
     }
 }
 
+/// Size or modulus of a cryptographic domain, distinguishing concrete positive integers
+/// from symbolic parameter hashes by construction without bit-63 tagging collisions (`Kimi:RT-1-42`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DomainSize {
+    Concrete(u64),
+    Symbolic(u64),
+}
+
+impl DomainSize {
+    /// True iff this domain size represents a symbolic parameter rather than a concrete integer.
+    pub const fn is_symbolic(self) -> bool {
+        matches!(self, DomainSize::Symbolic(_))
+    }
+
+    /// Extract the concrete integer size/modulus, or `None` if symbolic.
+    pub const fn concrete(self) -> Option<u64> {
+        match self {
+            DomainSize::Concrete(v) => Some(v),
+            DomainSize::Symbolic(_) => None,
+        }
+    }
+
+    /// True iff this domain size is either symbolic or a strictly positive concrete integer.
+    pub const fn is_positive_or_symbolic(self) -> bool {
+        match self {
+            DomainSize::Concrete(v) => v > 0,
+            DomainSize::Symbolic(_) => true,
+        }
+    }
+}
+
+impl std::fmt::Display for DomainSize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DomainSize::Concrete(v) => write!(f, "{v}"),
+            DomainSize::Symbolic(h) => write!(f, "sym${h:016x}"),
+        }
+    }
+}
+
 /// Typed cryptographic domain carried by a distribution or typed term.
 /// Width (`BitVec`) and modulus (`ZMod`) are preserved through lowering so rewrite
 /// side-conditions can require equal/matching domains and fail closed when unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DomainType {
-    BitVec(u64),
-    ZMod(u64),
-    ZqStar(u64),
+    BitVec(DomainSize),
+    ZMod(DomainSize),
+    ZqStar(DomainSize),
 }
 
 impl DomainType {
@@ -209,12 +249,31 @@ impl DomainType {
     }
 }
 
-/// Deterministic high-bit-tagged identifier for a symbolic domain size/modulus (`name` non-empty).
-pub fn symbolic_domain_tag(sym_name: &str) -> u64 {
+fn parse_positive_decimal_u64(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let v = s.parse::<u64>().ok()?;
+    (v > 0).then_some(v)
+}
+
+fn parse_domain_size_tag(rest: &str) -> Option<DomainSize> {
+    if let Some(hex) = rest.strip_prefix("sym$") {
+        if hex.is_empty() || hex.len() > 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let h = u64::from_str_radix(hex, 16).ok()?;
+        return Some(DomainSize::Symbolic(h));
+    }
+    parse_positive_decimal_u64(rest).map(DomainSize::Concrete)
+}
+
+/// Deterministic hash-tagged identifier for a symbolic domain size/modulus (`name` non-empty).
+pub fn symbolic_domain_tag(sym_name: &str) -> DomainSize {
     let h = blake3::hash(sym_name.as_bytes());
     let mut bytes = [0u8; 8];
     bytes.copy_from_slice(&h.as_bytes()[..8]);
-    u64::from_le_bytes(bytes) | (1u64 << 63)
+    DomainSize::Symbolic(u64::from_le_bytes(bytes))
 }
 
 /// Parse a typed distribution atom emitted by lowering (`$bits$128`, `$zq$3329`, `$zqstar$17`).
@@ -226,8 +285,7 @@ pub fn parse_dist_token(sym: &str) -> Option<DomainType> {
             }
             return Some(DomainType::BitVec(symbolic_domain_tag(sym_name)));
         }
-        let n = rest.parse::<u64>().ok()?;
-        (n > 0).then_some(DomainType::BitVec(n))
+        parse_positive_decimal_u64(rest).map(|n| DomainType::BitVec(DomainSize::Concrete(n)))
     } else if let Some(rest) = sym.strip_prefix("$zq$") {
         if rest == "q" || rest == "sym" {
             return Some(DomainType::ZMod(symbolic_domain_tag("q")));
@@ -238,8 +296,7 @@ pub fn parse_dist_token(sym: &str) -> Option<DomainType> {
             }
             return Some(DomainType::ZMod(symbolic_domain_tag(sym_name)));
         }
-        let q = rest.parse::<u64>().ok()?;
-        (q > 0).then_some(DomainType::ZMod(q))
+        parse_positive_decimal_u64(rest).map(|q| DomainType::ZMod(DomainSize::Concrete(q)))
     } else if let Some(rest) = sym.strip_prefix("$zqstar$") {
         if rest == "q" || rest == "sym" {
             return Some(DomainType::ZqStar(symbolic_domain_tag("q")));
@@ -250,18 +307,17 @@ pub fn parse_dist_token(sym: &str) -> Option<DomainType> {
             }
             return Some(DomainType::ZqStar(symbolic_domain_tag(sym_name)));
         }
-        let q = rest.parse::<u64>().ok()?;
-        (q > 0).then_some(DomainType::ZqStar(q))
+        parse_positive_decimal_u64(rest).map(|q| DomainType::ZqStar(DomainSize::Concrete(q)))
     } else {
         None
     }
 }
 
-/// Extract an explicit group-order tag `$grp$<q>` attached to a group element symbol, if any.
+/// Extract an explicit concrete group-order tag `$grp$<q>` attached to a group element symbol, if any.
 pub fn parse_group_order_tag(sym: &str) -> Option<u64> {
     let idx = sym.rfind("$grp$")?;
     let rest = &sym[idx + 5..];
-    rest.parse::<u64>().ok()
+    parse_positive_decimal_u64(rest)
 }
 
 /// Return true if `sym` represents an explicit canonical constant literal tag (e.g., `$str$...`,
@@ -271,12 +327,6 @@ pub fn is_const_tag_symbol(sym: &str) -> bool {
         || sym.starts_with("$bvlit$")
         || sym.starts_with("$bytes$")
         || sym.starts_with("lit_str_")
-}
-
-/// Return true if `q` denotes a hash-tagged symbolic group scalar modulus (`Z_q`).
-/// Concrete modulus `0` is never valid or symbolic (`RT-W14-25`).
-pub fn is_symbolic_zmod(q: u64) -> bool {
-    (q & (1u64 << 63)) != 0
 }
 
 /// Parse `$bigint$0x...` or `$bigint$<dec>` literal into its exact minimum bit-width (`RT-W1-3`)
@@ -291,12 +341,12 @@ pub fn parse_bigint_literal(sym: &str) -> Option<DomainType> {
         let clean: String = hex.chars().filter(|c| *c != '_').collect();
         let nz = clean.trim_start_matches('0');
         if nz.is_empty() {
-            return Some(DomainType::BitVec(1));
+            return Some(DomainType::BitVec(DomainSize::Concrete(1)));
         }
         let first = nz.chars().next()?.to_digit(16)?;
         let top_bits = (4 - first.leading_zeros().saturating_sub(28)) as u64;
         let total_bits = ((nz.len() - 1) as u64) * 4 + top_bits.max(1);
-        return Some(DomainType::BitVec(total_bits.max(1)));
+        return Some(DomainType::BitVec(DomainSize::Concrete(total_bits.max(1))));
     }
     // Decimal `$bigint$<digits>`: compute exact bit-length via repeated halving (arbitrary precision).
     let clean: String = trimmed.chars().filter(|c| *c != '_').collect();
@@ -314,7 +364,7 @@ pub fn parse_bigint_literal(sym: &str) -> Option<DomainType> {
         }
         bits = bits.saturating_add(1);
     }
-    Some(DomainType::BitVec(bits.max(1)))
+    Some(DomainType::BitVec(DomainSize::Concrete(bits.max(1))))
 }
 
 /// Parse typed bitvector literal `$bvlit$<width>$<hex>` or `$bigint$...` (`RT-W1-3`).
@@ -324,23 +374,21 @@ pub fn parse_typed_literal(sym: &str) -> Option<DomainType> {
     }
     let rest = sym.strip_prefix("$bvlit$")?;
     let (w, _) = rest.split_once('$')?;
-    let n = w.parse::<u64>().ok()?;
-    (n > 0).then_some(DomainType::BitVec(n))
+    parse_positive_decimal_u64(w).map(|n| DomainType::BitVec(DomainSize::Concrete(n)))
 }
 
-/// Parse the type tag suffix attached to a sampled variable (`name$t$b$128`, `name$t$z$17`).
+/// Parse the type tag suffix attached to a sampled variable:
+/// concrete (`name$t$b$128`, `name$t$z$17`, `name$t$s$5`) or symbolic
+/// (`name$t$b$sym$<hex>`, `name$t$z$sym$<hex>`, `name$t$s$sym$<hex>`).
 pub fn parse_var_type_tag(sym: &str) -> Option<DomainType> {
     let idx = sym.rfind("$t$")?;
     let tag = &sym[idx + 3..];
     if let Some(rest) = tag.strip_prefix("b$") {
-        let n = rest.parse::<u64>().ok()?;
-        (n > 0).then_some(DomainType::BitVec(n))
+        parse_domain_size_tag(rest).map(DomainType::BitVec)
     } else if let Some(rest) = tag.strip_prefix("z$") {
-        let q = rest.parse::<u64>().ok()?;
-        (q > 0).then_some(DomainType::ZMod(q))
+        parse_domain_size_tag(rest).map(DomainType::ZMod)
     } else if let Some(rest) = tag.strip_prefix("s$") {
-        let q = rest.parse::<u64>().ok()?;
-        (q > 0).then_some(DomainType::ZqStar(q))
+        parse_domain_size_tag(rest).map(DomainType::ZqStar)
     } else {
         None
     }
@@ -352,12 +400,10 @@ pub const DEFAULT_GAME_MESSAGE_BITS: u64 = 128;
 /// Is an inferred/declared key width at least `required` bits? Symbolic widths
 /// (`Bits(lambda)`) are assumed to come from a valid security parameter and cover the
 /// default message width; concrete widths are compared exactly.
-pub fn bitvec_width_at_least(key: u64, required: u64) -> bool {
-    let key_sym = (key & (1u64 << 63)) != 0;
-    if key_sym {
-        true
-    } else {
-        key >= required
+pub fn bitvec_width_at_least(key: DomainSize, required: u64) -> bool {
+    match key {
+        DomainSize::Symbolic(_) => true,
+        DomainSize::Concrete(k) => k >= required,
     }
 }
 
@@ -371,19 +417,18 @@ pub fn is_untyped_free_symbol(sym: &str) -> bool {
 }
 
 /// Check whether a key bit-width is at least the message bit-width.
-/// Symbolic widths (top bit set by hashing the symbolic parameter) only cover the
-/// exact same symbolic parameter; a symbolic width cannot be compared to a concrete one.
-pub fn bitvec_width_covers(key: u64, msg: u64) -> bool {
-    let key_sym = (key & (1u64 << 63)) != 0;
-    let msg_sym = (msg & (1u64 << 63)) != 0;
-    match (key_sym, msg_sym) {
-        (true, true) => key == msg,
-        (false, false) => key >= msg,
+/// Symbolic widths only cover the exact same symbolic parameter; a symbolic width
+/// cannot be compared to a concrete one.
+pub fn bitvec_width_covers(key: DomainSize, msg: DomainSize) -> bool {
+    match (key, msg) {
+        (DomainSize::Symbolic(k), DomainSize::Symbolic(m)) => k == m,
+        (DomainSize::Concrete(k), DomainSize::Concrete(m)) => k >= m,
         _ => false,
     }
 }
 
 /// Attach a type tag suffix to a sampled variable name.
+/// Concrete sizes serialize as `$t${b|z|s}$<dec>`; symbolic sizes serialize as `$t${b|z|s}$sym$<hex>`.
 pub fn tag_var_name(var: &str, domain: DomainType) -> String {
     match domain {
         DomainType::BitVec(n) => format!("{var}$t$b${n}"),
@@ -842,7 +887,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                 .or_else(|| parse_typed_literal(sym.as_str())),
             CryptoLang::BvLit([w_id, _]) => const_u64(w_id)
                 .filter(|w| *w > 0)
-                .map(DomainType::BitVec),
+                .map(|w| DomainType::BitVec(DomainSize::Concrete(w))),
             CryptoLang::Xor([a, b])
             | CryptoLang::And([a, b])
             | CryptoLang::Or([a, b])
@@ -1076,15 +1121,14 @@ pub fn infer_subtree_domain(expr: &RecExpr<CryptoLang>, id: Id) -> Option<Domain
             parse_var_type_tag(sym.as_str()).or_else(|| parse_typed_literal(sym.as_str()))
         }
         CryptoLang::BvLit([w_id, _]) => match &expr[*w_id] {
-            CryptoLang::Const(n) if *n > 0 => Some(DomainType::BitVec(*n as u64)),
+            CryptoLang::Const(n) if *n > 0 => {
+                Some(DomainType::BitVec(DomainSize::Concrete(*n as u64)))
+            }
             CryptoLang::Zero => None,
-            CryptoLang::One => Some(DomainType::BitVec(1)),
-            CryptoLang::Symbol(s) => s
-                .as_str()
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > 0)
-                .map(DomainType::BitVec),
+            CryptoLang::One => Some(DomainType::BitVec(DomainSize::Concrete(1))),
+            CryptoLang::Symbol(s) => {
+                parse_positive_decimal_u64(s.as_str()).map(|n| DomainType::BitVec(DomainSize::Concrete(n)))
+            }
             _ => None,
         },
         CryptoLang::Xor([a, b])

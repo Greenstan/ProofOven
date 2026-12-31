@@ -1,7 +1,7 @@
 use crate::lang::{
-    bitvec_width_at_least, bitvec_width_covers, is_const_tag_symbol, is_symbolic_zmod,
-    is_untyped_free_symbol, parse_dist_token, parse_group_order_tag, CryptoAnalysis, CryptoLang,
-    DomainType, Sort, DEFAULT_GAME_MESSAGE_BITS,
+    bitvec_width_at_least, bitvec_width_covers, is_const_tag_symbol, is_untyped_free_symbol,
+    parse_dist_token, parse_group_order_tag, CryptoAnalysis, CryptoLang, DomainSize, DomainType,
+    Sort, DEFAULT_GAME_MESSAGE_BITS,
 };
 use crate::types::{RewriteRuleMeta, RewriteStratum};
 use egg::{
@@ -543,8 +543,8 @@ impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
         if !eff_sort(eclass, root_expected).is_compatible(root_expected) {
             return false;
         }
-        let mut seen_bitvec_width: Option<u64> = None;
-        let mut seen_zmod: Option<u64> = None;
+        let mut seen_bitvec_width: Option<DomainSize> = None;
+        let mut seen_zmod: Option<DomainSize> = None;
         let mut check_domain = |id: egg::Id, expected: Sort| -> bool {
             let d = &egraph[id].data;
             match (expected, d.domain) {
@@ -631,8 +631,10 @@ impl Condition<CryptoLang, CryptoAnalysis> for GroupExpOrderGuard {
         });
         for &ev in &self.exp_vars {
             if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = egraph[subst[ev]].data.domain {
-                if !is_symbolic_zmod(q) && base_order != Some(q) {
-                    return false;
+                if let DomainSize::Concrete(c) = q {
+                    if base_order != Some(c) {
+                        return false;
+                    }
                 }
             }
         }
@@ -888,13 +890,15 @@ impl Condition<CryptoLang, CryptoAnalysis> for MaskElimGuard {
                     _ => false,
                 };
                 // W1-P2-27: Never run `gcd` on a symbolic modulus hash tag!
-                q > 0
-                    && !is_symbolic_zmod(q)
+                let Some(concrete_q) = q.concrete() else {
+                    return false;
+                };
+                concrete_q > 0
                     && domain_ok
                     && egraph[msg_id]
                         .data
                         .constant
-                        .is_some_and(|c| c != 0 && gcd_u64(c.unsigned_abs(), q) == 1)
+                        .is_some_and(|c| c != 0 && gcd_u64(c.unsigned_abs(), concrete_q) == 1)
             }
         }
     }
@@ -945,13 +949,14 @@ impl Condition<CryptoLang, CryptoAnalysis> for GExpBlindGuard {
         }
         // Require `ord(g) == q`: symbolic `Z_q` matches the group's scalar order;
         // concrete `ZMod(q)` requires an explicit matching `$grp$q` order tag on `?g`.
-        if is_symbolic_zmod(q) {
-            true
-        } else {
-            base_d
-                .symbol
-                .and_then(|s| parse_group_order_tag(s.as_str()))
-                == Some(q)
+        match q {
+            DomainSize::Symbolic(_) => true,
+            DomainSize::Concrete(c) => {
+                base_d
+                    .symbol
+                    .and_then(|s| parse_group_order_tag(s.as_str()))
+                    == Some(c)
+            }
         }
     }
 }
@@ -978,8 +983,8 @@ impl Condition<CryptoLang, CryptoAnalysis> for DeadSampleGuard {
             return false;
         };
         match (self.bitvec, parse_dist_token(dist_sym.as_str())) {
-            (true, Some(DomainType::BitVec(w))) => w > 0,
-            (false, Some(DomainType::ZMod(q))) => q > 0 || q == 0,
+            (true, Some(DomainType::BitVec(w))) => w.is_positive_or_symbolic(),
+            (false, Some(DomainType::ZMod(q))) => q.is_positive_or_symbolic(),
             _ => false,
         }
     }

@@ -949,24 +949,37 @@ fn lean_v3_block_comment_metadata_cannot_escape_or_inject_commands() {
         !header.lines().take_while(|l| l.trim() != "-/").any(|l| l.contains("-/")),
         "metadata line contains comment closer:\n{header}"
     );
-    // The only top-level commands after the comment should be the intended import/open/def/theorem/#print.
+    // The only top-level commands after the comment should be the intended import/open/def/theorem/#print;
+    // metadata values containing `axiom pwned`, `theorem bad`, `#eval 1` appear strictly inside quoted string literals.
     let body = &lean[import_pos..];
-    assert!(!body.contains("axiom pwned"));
-    assert!(!body.contains("theorem bad"));
-    assert!(!body.contains("#eval 1"));
+    for line in body.lines() {
+        let trimmed = line.trim();
+        assert!(
+            !trimmed.starts_with("axiom ")
+                && !trimmed.starts_with("#eval ")
+                && !trimmed.starts_with("theorem bad"),
+            "injected top-level Lean command detected: {line}"
+        );
+    }
+    assert!(body.contains("theoremName := \"evil -/ axiom pwned : False /- end\","));
+    assert!(body.contains("costSummary := \"cost -/ #eval 1 /- tail\","));
+    assert!(body.contains("trustedInstance := some \"inst -/ theorem bad : False := by trivial /- x\","));
 }
 
 #[test]
 fn g8_trusted_instance_validates_against_prime_order_group_registry() {
-    // Accepted recognized prime-order groups
+    // Accepted recognized prime-order (cofactor-1) groups
     for valid_inst in [
         "P256 satisfies PrimeOrderGroup",
         "Curve.P256 satisfies PrimeOrderGroup",
         "P-384 satisfies PrimeOrderGroup",
         "Ristretto255 satisfies PrimeOrderGroup",
-        "BLS12-381 satisfies PrimeOrderGroup",
-        "BabyJubJub satisfies PrimeOrderGroup",
-        "Goldilocks satisfies PrimeOrderGroup",
+        "Decaf448 satisfies PrimeOrderGroup",
+        "Pallas satisfies PrimeOrderGroup",
+        "Vesta satisfies PrimeOrderGroup",
+        "StarkCurve satisfies PrimeOrderGroup",
+        "BN254 satisfies PrimeOrderGroup",
+        "secp256k1 satisfies PrimeOrderGroup",
     ] {
         let mut cert = honest_elgamal_cert();
         cert.trusted_instance = Some(valid_inst.to_string());
@@ -979,7 +992,7 @@ fn g8_trusted_instance_validates_against_prime_order_group_registry() {
         );
     }
 
-    // Rejected composite / weak / unknown / malformed groups
+    // Rejected composite / cofactor > 1 / non-group / weak / unknown / malformed groups
     for invalid_inst in [
         "Z_15 satisfies PrimeOrderGroup",
         "Z_2 satisfies PrimeOrderGroup",
@@ -987,6 +1000,16 @@ fn g8_trusted_instance_validates_against_prime_order_group_registry() {
         "DummyTinyGroup satisfies PrimeOrderGroup",
         "P256 satisfies CompositeGroup",
         "Evil.P256 satisfies PrimeOrderGroup",
+        "Curve25519 satisfies PrimeOrderGroup",
+        "Ed25519 satisfies PrimeOrderGroup",
+        "X25519 satisfies PrimeOrderGroup",
+        "Curve448 satisfies PrimeOrderGroup",
+        "Ed448 satisfies PrimeOrderGroup",
+        "X448 satisfies PrimeOrderGroup",
+        "BLS12-381 satisfies PrimeOrderGroup",
+        "BabyJubJub satisfies PrimeOrderGroup",
+        "JubJub satisfies PrimeOrderGroup",
+        "Goldilocks satisfies PrimeOrderGroup",
         "",
         "   ",
     ] {

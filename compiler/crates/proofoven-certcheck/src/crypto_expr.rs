@@ -26,6 +26,7 @@ pub enum CryptoConst {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CryptoUnOp {
     Neg,
+    BvNeg,
     BvNot,
     GrpInv,
     Ntt,
@@ -667,6 +668,15 @@ pub fn is_closed_expr(expr: &CryptoExpr) -> bool {
     rec(expr, &mut BTreeSet::new())
 }
 
+/// Pure concrete public constants permitted in `indep_reject_param(...)` (`EXT-GW5-79`).
+/// Strictly rejects variables, opaque nullary applications, and symbolic/sentinel constants.
+pub fn is_pure_public_const(expr: &CryptoExpr) -> bool {
+    matches!(
+        expr,
+        CryptoExpr::Const(CryptoConst::Zero | CryptoConst::One | CryptoConst::Nat(_))
+    )
+}
+
 /// Check whether `expr` contains any `.Sample` node (pure/deterministic expressions return `false`).
 pub fn has_sample(expr: &CryptoExpr) -> bool {
     match expr {
@@ -717,7 +727,7 @@ fn check_binder_freshness(
     let is_indep_reject_param = |m: &str| -> bool {
         match resolve(m) {
             CryptoExpr::App(f, args) if f == "indep_reject_param" && args.len() == 1 => {
-                !has_sample(&args[0]) && is_closed_expr(&args[0])
+                is_pure_public_const(&args[0])
             }
             _ => false,
         }
@@ -1298,8 +1308,8 @@ pub fn canonical_rule_table() -> Vec<RewriteRule> {
         r("rw_mba_or_to_xor_and", bin(BvOr, v("x"), v("y")), bin(BvAdd, bin(Xor, v("x"), v("y")), bin(BvAnd, v("x"), v("y")))),
         r("rw_mba_xor_to_or_sub_and", bin(Xor, v("x"), v("y")), bin(BvSub, bin(BvOr, v("x"), v("y")), bin(BvAnd, v("x"), v("y")))),
         r("rw_mba_sub_to_xor_andnot", bin(BvSub, v("x"), v("y")), bin(BvSub, bin(Xor, v("x"), v("y")), bin(BvAdd, bin(BvAnd, un(BvNot, v("x")), v("y")), bin(BvAnd, un(BvNot, v("x")), v("y"))))),
-        r("rw_mba_neg_to_not_inc", un(Neg, v("x")), bin(BvAdd, un(BvNot, v("x")), c1())),
-        r("rw_mba_not_to_neg_dec", un(BvNot, v("x")), bin(BvSub, un(Neg, v("x")), c1())),
+        r("rw_mba_neg_to_not_inc", un(BvNeg, v("x")), bin(BvAdd, un(BvNot, v("x")), c1())),
+        r("rw_mba_not_to_neg_dec", un(BvNot, v("x")), bin(BvSub, un(BvNeg, v("x")), c1())),
         r("rw_mba_add_not_cancel", bin(BvAdd, v("x"), un(BvNot, v("x"))), call1()),
         r("rw_mba_and_or_sum", bin(BvAdd, bin(BvAnd, v("x"), v("y")), bin(BvOr, v("x"), v("y"))), bin(BvAdd, v("x"), v("y"))),
         r("rw_mba_xor_double_and", bin(Xor, v("x"), v("y")), bin(BvSub, bin(BvAdd, v("x"), v("y")), bin(BvAdd, bin(BvAnd, v("x"), v("y")), bin(BvAnd, v("x"), v("y"))))),

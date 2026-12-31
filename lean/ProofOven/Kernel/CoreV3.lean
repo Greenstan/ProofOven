@@ -3096,9 +3096,132 @@ def checkDdhSharedReduction (ddhReal ddhIdeal : CoreProg) : Bool :=
       ddhProgBodyLinked a1 b1 c bodyReal bodyIdeal
   | _, _ => false
 
-/-- V3 Reduction Certificate binding real game, DDH-real/DDH-ideal compositions,
-    step witnesses, and source Core digest. -/
+/-! ## 12. Kernel-Reducible Metadata & `trusted_instance` Validation (`DS:EXT-GW5-130`, `Opus:RT-4-7`) -/
+
+/-- Returns `true` iff `c` is a Unicode `White_Space` character, matching Rust `char::is_whitespace()`. -/
+def isWsChar (c : Char) : Bool :=
+  let n := c.toNat
+  (n >= 0x0009 && n <= 0x000D) ||
+  n == 0x0020 ||
+  n == 0x0085 ||
+  n == 0x00A0 ||
+  n == 0x1680 ||
+  (n >= 0x2000 && n <= 0x200A) ||
+  n == 0x2028 ||
+  n == 0x2029 ||
+  n == 0x202F ||
+  n == 0x205F ||
+  n == 0x3000
+
+def isBlankStr (s : String) : Bool :=
+  s.data.all isWsChar
+
+def asciiToUpperChar (c : Char) : Char :=
+  let n := c.toNat
+  if 97 ≤ n && n ≤ 122 then Char.ofNat (n - 32) else c
+
+def asciiToLowerChar (c : Char) : Char :=
+  let n := c.toNat
+  if 65 ≤ n && n ≤ 90 then Char.ofNat (n + 32) else c
+
+def isAsciiAlphaNum (c : Char) : Bool :=
+  let n := c.toNat
+  (97 ≤ n && n ≤ 122) || (65 ≤ n && n ≤ 90) || (48 ≤ n && n ≤ 57)
+
+def strToUpper (s : String) : String :=
+  String.mk (s.data.map asciiToUpperChar)
+
+def listStartsWith {α : Type} [BEq α] : List α → List α → Bool
+  | _, [] => true
+  | [], _ :: _ => false
+  | x :: xs, p :: ps => (x == p) && listStartsWith xs ps
+
+def strStartsWith (s pfx : String) : Bool :=
+  listStartsWith s.data pfx.data
+
+def dropLeadingWs : List Char → List Char
+  | [] => []
+  | c :: cs => if isWsChar c then dropLeadingWs cs else c :: cs
+
+def trimChars (cs : List Char) : List Char :=
+  (dropLeadingWs (dropLeadingWs cs).reverse).reverse
+
+def splitOnceCharsAux (sep : List Char) (revAcc : List Char) :
+    List Char → Option (List Char × List Char)
+  | [] => none
+  | c :: cs =>
+    if listStartsWith (c :: cs) sep then
+      some (revAcc.reverse, (c :: cs).drop sep.length)
+    else
+      splitOnceCharsAux sep (c :: revAcc) cs
+
+def splitOnceChars (sep : List Char) (hay : List Char) : Option (List Char × List Char) :=
+  if sep.isEmpty then none else splitOnceCharsAux sep [] hay
+
+def ddhAssumptionOk (s : String) : Bool :=
+  let u := strToUpper s
+  (u == "DDH") || strStartsWith u "DDH("
+
+def isKnownPrimeOrderGroupNorm (norm : String) : Bool :=
+  norm == "p192" || norm == "nistp192" || norm == "secp192r1" ||
+  norm == "p224" || norm == "nistp224" || norm == "secp224r1" ||
+  norm == "p256" || norm == "nistp256" || norm == "secp256r1" ||
+  norm == "p384" || norm == "nistp384" || norm == "secp384r1" ||
+  norm == "p521" || norm == "nistp521" || norm == "secp521r1" ||
+  norm == "secp256k1" || norm == "ristretto255" || norm == "decaf448" ||
+  norm == "pallas" || norm == "vesta" || norm == "starkcurve" || norm == "bn254"
+
+/-- Exact Lean 4 mirror of Rust `validate_trusted_instance_v3` (`DS:EXT-GW5-130`):
+    accepts only genuine prime-order (cofactor-1) groups, rejecting cofactor > 1
+    curves (`Curve25519`, `Ed25519`, `X25519`, `Curve448`, `Ed448`, `X448`,
+    `BabyJubJub`, `JubJub`), raw `BLS12-381`, `Goldilocks`, and unknown/composite groups. -/
+def validateTrustedInstanceV3 (inst : String) : Bool :=
+  let trimmed := trimChars inst.data
+  if trimmed.isEmpty then
+    false
+  else
+    let (rawGroup, boundOk) :=
+      match splitOnceChars " satisfies ".data trimmed with
+      | some (lhs, rhs) =>
+        let b := String.mk (trimChars rhs)
+        (trimChars lhs,
+          b == "PrimeOrderGroup" || b == "CyclicGroup" ||
+          b == "EllipticCurve" || b == "PrimeOrderCyclicGroup")
+      | none => (trimmed, true)
+    if !boundOk then
+      false
+    else
+      let (groupToken, nsOk) :=
+        match splitOnceChars ".".data rawGroup with
+        | some (ns, g) =>
+          let nsLower := String.mk ((trimChars ns).map asciiToLowerChar)
+          (trimChars g,
+            nsLower == "curve" || nsLower == "group" ||
+            nsLower == "curves" || nsLower == "groups" || nsLower == "ec")
+        | none => (rawGroup, true)
+      if !nsOk || groupToken.isEmpty then
+        false
+      else if !groupToken.all (fun c => isAsciiAlphaNum c || c == '-' || c == '_') then
+        false
+      else
+        let norm := String.mk ((groupToken.filter isAsciiAlphaNum).map asciiToLowerChar)
+        isKnownPrimeOrderGroupNorm norm
+
+def validateTrustedInstanceOpt : Option String → Bool
+  | none => true
+  | some inst => validateTrustedInstanceV3 inst
+
+/-- V3 Reduction Certificate binding metadata, optional `trustedInstance`, real game,
+    DDH-real/DDH-ideal compositions, step witnesses, and source Core digest. -/
 structure ReductionCertV3 where
+  schemaVersion : Nat := 3
+  theoremName : String := "ind_cpa_ddh"
+  schemeName : String := "PKE"
+  notionName : String := "IND_CPA"
+  assumptionName : String := "DDH"
+  reductionName : String := "R"
+  costSummary : String := "t(R) = t(A)"
+  trustedInstance : Option String := none
   realGame : CoreProg
   ddhRealComposed : CoreProg
   ddhIdealComposed : CoreProg
@@ -3107,13 +3230,23 @@ structure ReductionCertV3 where
   coreDigest : String
   deriving Repr, DecidableEq
 
-/-- Top-level V3 DDH reduction certificate checker (`R2-LEAN-03`):
-    1. Non-empty `coreDigest`;
-    2. Shared-reduction structural linking between `ddhRealComposed` and `ddhIdealComposed`;
-    3. Verified step-by-step equivalence `realGame ≡ ddhRealComposed`;
-    4. Verified ideal-half balance `Pr[ddhIdealComposed = 1] = 1/2`. -/
+/-- Top-level V3 DDH reduction certificate checker (`R2-LEAN-03`, `DS:EXT-GW5-130`, `Opus:RT-4-7`):
+    1. `schemaVersion == 3`, non-blank metadata, `notionName == "IND_CPA"`, `assumptionName` is `DDH`/`DDH(...)`;
+    2. `trustedInstance` (when present) passes `validateTrustedInstanceV3`;
+    3. Non-blank `coreDigest`;
+    4. Shared-reduction structural linking between `ddhRealComposed` and `ddhIdealComposed`;
+    5. Verified step-by-step equivalence `realGame ≡ ddhRealComposed`;
+    6. Verified ideal-half balance `Pr[ddhIdealComposed = 1] = 1/2`. -/
 def checkReductionCertV3 (cert : ReductionCertV3) : Bool :=
-  !cert.coreDigest.isEmpty &&
+  (cert.schemaVersion == 3) &&
+  !isBlankStr cert.theoremName &&
+  !isBlankStr cert.schemeName &&
+  (cert.notionName == "IND_CPA") &&
+  ddhAssumptionOk cert.assumptionName &&
+  !isBlankStr cert.reductionName &&
+  !isBlankStr cert.costSummary &&
+  validateTrustedInstanceOpt cert.trustedInstance &&
+  !isBlankStr cert.coreDigest &&
   checkDdhSharedReduction cert.ddhRealComposed cert.ddhIdealComposed &&
   checkEquivSteps cert.realGame cert.ddhRealComposed cert.realSteps &&
   checkIdealHalf cert.ddhIdealComposed cert.idealSteps
@@ -3144,8 +3277,9 @@ theorem checkReductionCertV3_ddh_linked_sound (cert : ReductionCertV3)
   simp only [checkReductionCertV3, Bool.and_eq_true, Bool.not_eq_true'] at h
   have hne : cert.coreDigest ≠ "" := by
     intro heq
-    rw [heq] at h
-    cases h.1.1.1
+    have hblank := h.1.1.1.2
+    rw [heq] at hblank
+    simp [isBlankStr] at hblank
   exact ⟨hne, h.1.1.2,
     (checkEquivSteps_sound cert.realGame cert.ddhRealComposed cert.realSteps h.1.2 Γ A).1,
     checkIdealHalf_sound cert.ddhIdealComposed cert.idealSteps h.2 Γ A⟩

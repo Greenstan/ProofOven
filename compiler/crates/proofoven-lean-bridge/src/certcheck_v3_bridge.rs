@@ -1122,10 +1122,14 @@ pub(crate) fn bind_call_args_by_names<'a>(
 }
 
 struct SchemeMethodsV3<'a> {
+    keygen_name: String,
+    encrypt_name: String,
+    decrypt_name: String,
     keygen: FnDeclRef<'a>,
     encrypt: FnDeclRef<'a>,
     decrypt: FnDeclRef<'a>,
-    roles: BTreeMap<String, String>,
+    encrypt_roles: BTreeMap<String, String>,
+    decrypt_roles: BTreeMap<String, String>,
 }
 
 /// RT3-1-2: Resolve a scheme method's canonical role (`keygen` / `encrypt` / `decrypt`)
@@ -1182,7 +1186,11 @@ fn find_scheme_methods<'a>(
     };
 
     let scheme_roles = extract_roles_map(scheme_attrs);
-    let mut roles = scheme_roles.clone();
+    let mut encrypt_roles = scheme_roles.clone();
+    let mut decrypt_roles = scheme_roles.clone();
+    let mut keygen_name = String::new();
+    let mut encrypt_name = String::new();
+    let mut decrypt_name = String::new();
     let mut keygen = None;
     let mut encrypt = None;
     let mut decrypt = None;
@@ -1196,9 +1204,6 @@ fn find_scheme_methods<'a>(
         } = &item.node
         {
             let method_roles = extract_roles_map(attrs);
-            for (k, v) in &method_roles {
-                roles.insert(k.clone(), v.clone());
-            }
             let fn_ref = FnDeclRef {
                 params: params.as_slice(),
                 body: body.as_slice(),
@@ -1210,6 +1215,7 @@ fn find_scheme_methods<'a>(
                             "scheme `{scheme_name}` defines duplicate `keygen` method (`{name}`)"
                         ));
                     }
+                    keygen_name = name.clone();
                     keygen = Some(fn_ref);
                 }
                 Some("encrypt") => {
@@ -1218,6 +1224,10 @@ fn find_scheme_methods<'a>(
                             "scheme `{scheme_name}` defines duplicate `encrypt` method (`{name}`)"
                         ));
                     }
+                    for (k, v) in &method_roles {
+                        encrypt_roles.insert(k.clone(), v.clone());
+                    }
+                    encrypt_name = name.clone();
                     encrypt = Some(fn_ref);
                 }
                 Some("decrypt") => {
@@ -1226,6 +1236,10 @@ fn find_scheme_methods<'a>(
                             "scheme `{scheme_name}` defines duplicate `decrypt` method (`{name}`)"
                         ));
                     }
+                    for (k, v) in &method_roles {
+                        decrypt_roles.insert(k.clone(), v.clone());
+                    }
+                    decrypt_name = name.clone();
                     decrypt = Some(fn_ref);
                 }
                 _ => {}
@@ -1241,10 +1255,14 @@ fn find_scheme_methods<'a>(
         )
     })?;
     Ok(SchemeMethodsV3 {
+        keygen_name,
+        encrypt_name,
+        decrypt_name,
         keygen: kg,
         encrypt: enc,
         decrypt: dec,
-        roles,
+        encrypt_roles,
+        decrypt_roles,
     })
 }
 
@@ -1332,51 +1350,6 @@ fn parse_assumption_base_and_group(assumption_name: &str) -> (String, Option<Str
     }
 }
 
-fn is_known_prime_order_group_instance(name: &str) -> bool {
-    let norm: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    matches!(
-        norm.as_str(),
-        "p192"
-            | "curvep192"
-            | "nistp192"
-            | "secp192r1"
-            | "p224"
-            | "curvep224"
-            | "nistp224"
-            | "secp224r1"
-            | "p256"
-            | "curvep256"
-            | "nistp256"
-            | "secp256r1"
-            | "p384"
-            | "curvep384"
-            | "nistp384"
-            | "secp384r1"
-            | "p521"
-            | "curvep521"
-            | "nistp521"
-            | "secp521r1"
-            | "secp256k1"
-            | "curve25519"
-            | "ristretto255"
-            | "ed25519"
-            | "x25519"
-            | "ed448"
-            | "x448"
-            | "curve448"
-            | "bls12381"
-            | "bn254"
-            | "pallas"
-            | "vesta"
-            | "starkcurve"
-            | "goldilocks"
-    )
-}
-
 fn is_supported_prime_order_algebra_bound(bound: &str) -> bool {
     let base = bound.split('(').next().unwrap_or(bound).trim();
     matches!(
@@ -1445,13 +1418,15 @@ fn find_algebra_and_trusted_instance(
             match raw_val {
                 Some(raw) if !raw.trim().is_empty() => {
                     let cleaned = raw.trim();
-                    // DEEP-KRN-08: Reject unknown/dummy group instances (`DummyTinyGroup`, `bogus`, etc.).
-                    if !is_known_prime_order_group_instance(cleaned) {
-                        return Err(format!(
-                            "unknown or non-prime-order group parameter `{group_name} = {cleaned}` in refine block"
-                        ));
-                    }
-                    Some(format!("{cleaned} satisfies {algebra_bound}"))
+                    let candidate = format!("{cleaned} satisfies {algebra_bound}");
+                    // EXT-GW5-130: Delegate directly to certcheck's single-source-of-truth validator.
+                    proofoven_certcheck::core_v3::validate_trusted_instance_v3(&candidate)
+                        .map_err(|err| {
+                            format!(
+                                "invalid group parameter `{group_name} = {cleaned}` in refine block: {err}"
+                            )
+                        })?;
+                    Some(candidate)
                 }
                 _ => None,
             }
@@ -1630,9 +1605,13 @@ impl CoreV3Lowerer {
                     }
                 }
                 let lowered_base = self.lower_expr(&base.node, scope, ddh_exp_mode, count_ops);
-                CoreExpr::WrongOp {
-                    tag: format!("field:{field}"),
-                    args: vec![lowered_base],
+                match field.as_str() {
+                    "0" => CoreExpr::Fst(Box::new(lowered_base)),
+                    "1" => CoreExpr::Snd(Box::new(lowered_base)),
+                    _ => CoreExpr::WrongOp {
+                        tag: format!("field:{field}"),
+                        args: vec![lowered_base],
+                    },
                 }
             }
             Expr::Unary { op, expr: inner } => {
@@ -2031,7 +2010,8 @@ impl CoreV3Lowerer {
     }
 }
 
-/// Bind `(pk, m)` arguments to `encrypt` honoring `@roles(...)` metadata (`AUD-KRN-01`).
+/// Bind `(pk, m)` arguments to `encrypt` strictly in positional order, failing closed
+/// if explicit `@roles(...)` metadata contradicts positional parameter order (`Kimi:RT-1-37`).
 fn order_encrypt_args_with_roles(
     encrypt: FnDeclRef<'_>,
     pk_expr: CoreExpr,
@@ -2044,6 +2024,11 @@ fn order_encrypt_args_with_roles(
             encrypt.params.len()
         ));
     }
+    let p0 = &encrypt.params[0].name;
+    let p1 = &encrypt.params[1].name;
+    if p0 == p1 {
+        return Err(format!("encrypt has duplicate parameter name `{p0}`"));
+    }
     let pk_role = roles
         .get("pk")
         .or_else(|| roles.get("key"))
@@ -2052,18 +2037,25 @@ fn order_encrypt_args_with_roles(
         .get("msg")
         .or_else(|| roles.get("m"))
         .or_else(|| roles.get("plaintext"));
-    if pk_role.is_some() || msg_role.is_some() {
-        let p0 = &encrypt.params[0].name;
-        let p1 = &encrypt.params[1].name;
-        let swapped = pk_role.is_some_and(|r| r == p1) || msg_role.is_some_and(|r| r == p0);
-        if swapped {
-            return Ok(vec![msg_expr, pk_expr]);
+    if let Some(r) = pk_role {
+        if r != p0 {
+            return Err(format!(
+                "encrypt @roles(pk=\"{r}\") contradicts positional parameter 0 (`{p0}`)"
+            ));
+        }
+    }
+    if let Some(r) = msg_role {
+        if r != p1 {
+            return Err(format!(
+                "encrypt @roles(msg=\"{r}\") contradicts positional parameter 1 (`{p1}`)"
+            ));
         }
     }
     Ok(vec![pk_expr, msg_expr])
 }
 
-/// Bind `(sk, c)` arguments to `decrypt` honoring `@roles(...)` metadata (`AUD-KRN-01`).
+/// Bind `(sk, c)` arguments to `decrypt` strictly in positional order, failing closed
+/// if explicit `@roles(...)` metadata contradicts positional parameter order (`Kimi:RT-1-37`).
 fn order_decrypt_args_with_roles(
     decrypt: FnDeclRef<'_>,
     sk_expr: CoreExpr,
@@ -2076,17 +2068,31 @@ fn order_decrypt_args_with_roles(
             decrypt.params.len()
         ));
     }
+    let p0 = &decrypt.params[0].name;
+    let p1 = &decrypt.params[1].name;
+    if p0 == p1 {
+        return Err(format!("decrypt has duplicate parameter name `{p0}`"));
+    }
     let sk_role = roles
         .get("sk")
         .or_else(|| roles.get("key"))
         .or_else(|| roles.get("secret_key"));
-    let ct_role = roles.get("ct").or_else(|| roles.get("c")).or_else(|| roles.get("ciphertext"));
-    if sk_role.is_some() || ct_role.is_some() {
-        let p0 = &decrypt.params[0].name;
-        let p1 = &decrypt.params[1].name;
-        let swapped = sk_role.is_some_and(|r| r == p1) || ct_role.is_some_and(|r| r == p0);
-        if swapped {
-            return Ok(vec![ct_expr, sk_expr]);
+    let ct_role = roles
+        .get("ct")
+        .or_else(|| roles.get("c"))
+        .or_else(|| roles.get("ciphertext"));
+    if let Some(r) = sk_role {
+        if r != p0 {
+            return Err(format!(
+                "decrypt @roles(sk=\"{r}\") contradicts positional parameter 0 (`{p0}`)"
+            ));
+        }
+    }
+    if let Some(r) = ct_role {
+        if r != p1 {
+            return Err(format!(
+                "decrypt @roles(ct=\"{r}\") contradicts positional parameter 1 (`{p1}`)"
+            ));
         }
     }
     Ok(vec![sk_expr, ct_expr])
@@ -2231,7 +2237,8 @@ fn verify_pke_decrypt_correctness(
     keygen: FnDeclRef<'_>,
     encrypt: FnDeclRef<'_>,
     decrypt: FnDeclRef<'_>,
-    roles: &BTreeMap<String, String>,
+    encrypt_roles: &BTreeMap<String, String>,
+    decrypt_roles: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let mut lowerer = CoreV3Lowerer::new(group_name.to_string());
     let m_var = lowerer.alloc_name("__pke_test_msg");
@@ -2241,9 +2248,9 @@ fn verify_pke_decrypt_correctness(
     let kg_ret = lowerer.inline_pure_fn(keygen, Vec::new(), None, false, false)?;
     let pk_expr = CoreExpr::Fst(Box::new(kg_ret.clone()));
     let sk_expr = CoreExpr::Snd(Box::new(kg_ret));
-    let enc_args = order_encrypt_args_with_roles(encrypt, pk_expr, m_expr, roles)?;
+    let enc_args = order_encrypt_args_with_roles(encrypt, pk_expr, m_expr, encrypt_roles)?;
     let ct_expr = lowerer.inline_pure_fn(encrypt, enc_args, None, false, false)?;
-    let dec_args = order_decrypt_args_with_roles(decrypt, sk_expr, ct_expr, roles)?;
+    let dec_args = order_decrypt_args_with_roles(decrypt, sk_expr, ct_expr, decrypt_roles)?;
     let dec_ret = lowerer.inline_pure_fn(decrypt, dec_args, None, false, false)?;
 
     // Reject any WrongOp (including unbound identifiers like `const sk = 7`).
@@ -2291,9 +2298,8 @@ fn verify_pke_decrypt_correctness(
 /// Lower `IND_CPA(S, A)` from `STD_NOTION_IND_CPA_SRC` with the user's `keygen` and `encrypt`.
 fn lower_ind_cpa_real_game(
     group_name: &str,
-    keygen: FnDeclRef<'_>,
-    encrypt: FnDeclRef<'_>,
-    roles: &BTreeMap<String, String>,
+    scheme_name: &str,
+    methods: &SchemeMethodsV3<'_>,
 ) -> Result<CoreProg, String> {
     let notion_ast = parse(STD_NOTION_IND_CPA_SRC)
         .map_err(|e| format!("failed to parse std.notions.IND_CPA: {e:?}"))?;
@@ -2358,8 +2364,22 @@ fn lower_ind_cpa_real_game(
                         .map(|a| lowerer.lower_expr(&a.value.node, &scope, false, false))
                         .collect();
                     let (fn_ref, ordered_args) = match field.as_str() {
-                        "keygen" => (keygen, arg_exprs),
+                        "keygen" => {
+                            if methods.keygen_name != "keygen" {
+                                return Err(format!(
+                                    "IND_CPA calls literal `S.keygen()`, but scheme `{scheme_name}` declares `{}` (runtime namespace only registers declared method names)",
+                                    methods.keygen_name
+                                ));
+                            }
+                            (methods.keygen, arg_exprs)
+                        }
                         "encrypt" => {
+                            if methods.encrypt_name != "encrypt" {
+                                return Err(format!(
+                                    "IND_CPA calls literal `S.encrypt(...)`, but scheme `{scheme_name}` declares `{}` (runtime namespace only registers declared method names)",
+                                    methods.encrypt_name
+                                ));
+                            }
                             if arg_exprs.len() != 2 {
                                 return Err(format!(
                                     "IND_CPA encrypt expects 2 args, got {}",
@@ -2367,12 +2387,12 @@ fn lower_ind_cpa_real_game(
                                 ));
                             }
                             let ordered = order_encrypt_args_with_roles(
-                                encrypt,
+                                methods.encrypt,
                                 arg_exprs[0].clone(),
                                 arg_exprs[1].clone(),
-                                roles,
+                                &methods.encrypt_roles,
                             )?;
-                            (encrypt, ordered)
+                            (methods.encrypt, ordered)
                         }
                         other => {
                             return Err(format!(
@@ -2610,21 +2630,29 @@ pub fn lower_scheme_ind_cpa_ddh_to_core_v3(
         }
     }
 
+    // Kimi:RT-1-38: Fail closed if `decrypt` also uses an alias instead of literal `decrypt`
+    // (or `keygen`/`encrypt` before even checking decrypt correctness).
+    if scheme_methods.keygen_name != "keygen"
+        || scheme_methods.encrypt_name != "encrypt"
+        || scheme_methods.decrypt_name != "decrypt"
+    {
+        return Err(format!(
+            "scheme `{scheme_name}` declares non-canonical method names (`{}`, `{}`, `{}`); CoreV3 Slice 1 requires literal `keygen`/`encrypt`/`decrypt` to match runtime namespace",
+            scheme_methods.keygen_name, scheme_methods.encrypt_name, scheme_methods.decrypt_name
+        ));
+    }
+
     let decrypt_check_error = verify_pke_decrypt_correctness(
         &group_name,
         scheme_methods.keygen,
         scheme_methods.encrypt,
         scheme_methods.decrypt,
-        &scheme_methods.roles,
+        &scheme_methods.encrypt_roles,
+        &scheme_methods.decrypt_roles,
     )
     .err();
 
-    let real_game = lower_ind_cpa_real_game(
-        &group_name,
-        scheme_methods.keygen,
-        scheme_methods.encrypt,
-        &scheme_methods.roles,
-    )?;
+    let real_game = lower_ind_cpa_real_game(&group_name, scheme_name, &scheme_methods)?;
     let (ddh_real_composed, cost_counters) =
         lower_ddh_composed_game("Real", &group_name, &red_adv_param, distinguish)?;
     let (ddh_ideal_composed, _) =

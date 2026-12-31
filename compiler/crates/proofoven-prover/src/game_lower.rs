@@ -66,6 +66,7 @@ impl DeepCryptoConst {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DeepCryptoUnOp {
     Neg,
+    BvNeg,
     BvNot,
     GrpInv,
     Ntt,
@@ -82,6 +83,7 @@ impl DeepCryptoUnOp {
     pub fn to_lean(self) -> &'static str {
         match self {
             DeepCryptoUnOp::Neg => ".neg",
+            DeepCryptoUnOp::BvNeg => ".bvNeg",
             DeepCryptoUnOp::BvNot => ".bvNot",
             DeepCryptoUnOp::GrpInv => ".grpInv",
             DeepCryptoUnOp::Ntt => ".ntt",
@@ -98,6 +100,7 @@ impl DeepCryptoUnOp {
     pub fn to_sexp_op(self) -> &'static str {
         match self {
             DeepCryptoUnOp::Neg => "neg",
+            DeepCryptoUnOp::BvNeg => "bneg",
             DeepCryptoUnOp::BvNot => "bnot",
             DeepCryptoUnOp::GrpInv => "ginv",
             DeepCryptoUnOp::Ntt => "ntt",
@@ -781,7 +784,8 @@ fn sexp_list_to_crypto_expr(head: &str, mut args: Vec<DeepCryptoExpr>) -> Result
     // Unary ops (1 arg)
     if args.len() == 1 {
         let un_op = match head {
-            "neg" | "bneg" => Some(DeepCryptoUnOp::Neg),
+            "neg" => Some(DeepCryptoUnOp::Neg),
+            "bneg" => Some(DeepCryptoUnOp::BvNeg),
             "bnot" | "not" => Some(DeepCryptoUnOp::BvNot),
             "ginv" | "inv" => Some(DeepCryptoUnOp::GrpInv),
             "ntt" => Some(DeepCryptoUnOp::Ntt),

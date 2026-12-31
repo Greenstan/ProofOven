@@ -5261,3 +5261,65 @@ theorem checkProof_sound_nonEmpty (s : CCScheme) (p : CorrectProof)
   simp only [Bool.and_eq_true] at h
   exact ⟨hcor, CDomain.isNonEmpty_sound s.keyDomain h.1.1,
                CDomain.isNonEmpty_sound s.msgDomain h.1.2⟩
+
+/-! ## 9. Slice 5 Metadata Wrapper (`CorrectCertV3`, `Opus:RT-4-7`) -/
+
+/-- Returns `true` iff `c` is a Unicode `White_Space` character, matching Rust `char::is_whitespace()`. -/
+def correctIsWsChar (c : Char) : Bool :=
+  let n := c.toNat
+  (n >= 0x0009 && n <= 0x000D) ||
+  n == 0x0020 ||
+  n == 0x0085 ||
+  n == 0x00A0 ||
+  n == 0x1680 ||
+  (n >= 0x2000 && n <= 0x200A) ||
+  n == 0x2028 ||
+  n == 0x2029 ||
+  n == 0x202F ||
+  n == 0x205F ||
+  n == 0x3000
+
+def correctIsBlankStr (s : String) : Bool :=
+  s.data.all correctIsWsChar
+
+def endsWithStr (s suf : String) : Bool :=
+  (s.data.reverse.take suf.data.length) == suf.data.reverse
+
+def schemeKindMatchesLabel : CCKind → String → Bool
+  | .symEnc, label => label == "SymEnc"
+  | .blockCipher, label => label == "BlockCipher"
+  | .pke, label => label == "PKE" || label == "Pke"
+  | .kem, label => label == "KEM" || label == "Kem"
+  | .codec, label => label == "Codec"
+
+/-- Full Slice 5 correctness certificate mirroring Rust `ProofCertificateV3Correct`
+    (`Opus:RT-4-7`). -/
+structure CorrectCertV3 where
+  schemaVersion : Nat := 3
+  kind : String := "correctness"
+  theoremName : String
+  schemeName : String
+  schemeKind : String
+  core : CCScheme
+  proof : CorrectProof
+  coreDigest : String
+  deriving Repr
+
+/-- Decidable Slice 5 certificate checker mirroring Rust `check_correct_cert_v3` metadata checks
+    plus `checkProof cert.core cert.proof` as the rightmost conjunct. -/
+def checkCorrectCertV3 (cert : CorrectCertV3) : Bool :=
+  ((cert.schemaVersion == 3) &&
+   (cert.kind == "correctness") &&
+   !correctIsBlankStr cert.theoremName &&
+   !correctIsBlankStr cert.schemeName &&
+   !correctIsBlankStr cert.schemeKind &&
+   (cert.core.schemeName == cert.schemeName) &&
+   schemeKindMatchesLabel cert.core.kind cert.schemeKind &&
+   endsWithStr cert.theoremName "_correct" &&
+   !correctIsBlankStr cert.coreDigest) &&
+  checkProof cert.core cert.proof
+
+theorem checkCorrectCertV3_sound (cert : CorrectCertV3)
+    (h : checkCorrectCertV3 cert = true) : CorrectObligation cert.core := by
+  simp only [checkCorrectCertV3, Bool.and_eq_true] at h
+  exact checkProof_sound cert.core cert.proof h.2

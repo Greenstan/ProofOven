@@ -312,6 +312,7 @@ def defaultNatAlgebra : CryptoExpr.EvalAlgebra Nat where
     | .sym _   => 0
   evalUnOp := fun
     | .neg, x         => x
+    | .bvNeg, x       => x
     | .bvNot, x       => if x == 0 then 1 else 0
     | .grpInv, x      => x
     | .ntt, x         => x
@@ -557,19 +558,6 @@ mutual
     | s :: ss => stmtAllVars s ++ stmtsAllVars ss
 end
 
--- Check whether any `AdvCall.readState` in `stmts` directly reads `var`.
-mutual
-  def advReadsVarInStmt (var : String) : GameStmt → Bool
-    | .advCall _ _ _ rs _ => rs.contains var
-    | .ite _ t f          => advReadsVarInStmts var t || advReadsVarInStmts var f
-    | .loop _ _ _ b       => advReadsVarInStmts var b
-    | _                   => false
-
-  def advReadsVarInStmts (var : String) : List GameStmt → Bool
-    | []      => false
-    | s :: ss => advReadsVarInStmt var s || advReadsVarInStmts var ss
-end
-
 -- Structural well-formedness of `GameStmt` / `GameIr` matching Rust `validate_game_limits`.
 mutual
   def stmtIsValid : GameStmt → Bool
@@ -621,18 +609,194 @@ def noDupStr : List String → Bool
   | [] => true
   | x :: xs => !xs.contains x && noDupStr xs
 
+-- Check whether a statement list contains any opaque full-`GameEnv` callback
+-- (`.oracleCall` OR `.advCall`), descending into `.ite` and `.loop`.
+mutual
+  def stmtHasOpaqueEnvEffect : GameStmt → Bool
+    | .oracleCall _ _ _    => true
+    | .advCall _ _ _ _ _   => true
+    | .ite _ t f           => stmtsHasOpaqueEnvEffect t || stmtsHasOpaqueEnvEffect f
+    | .loop _ _ _ b        => stmtsHasOpaqueEnvEffect b
+    | _                    => false
+
+  def stmtsHasOpaqueEnvEffect : List GameStmt → Bool
+    | []      => false
+    | s :: ss => stmtHasOpaqueEnvEffect s || stmtsHasOpaqueEnvEffect ss
+end
+
+-- Forward path-sensitive `$kp$` key-pair provenance check (`EXT-GW5-80`, `EXT-GW5-101`):
+-- * Every read of a `$kp$`-tagged variable must be bound on ALL paths reaching that read.
+-- * Every assignment to a `$kp$`-tagged variable must be a valid canonical keygen projection,
+--   must not reassign an already-bound (on any path) `$kp$` variable, must match the exact
+--   active `keygenApp` for its `<id>`, and no free variable of `keygenApp` may have been
+--   mutated (or tainted by an opaque `oracleCall`/`advCall`) between assignments.
+-- * Inside loops, assigning a `$kp$` variable is forbidden if any free variable of `keygenApp`
+--   is mutated in the loop, equals `idxVar`, or if the loop has any opaque callback.
+-- * Across `ite`, `mustBound` is the intersection, `maybeBound` is the union, and `active`
+--   taints any binding invalidated/conflicted/mutated in either branch.
+abbrev KpBinding := String × Option (CryptoExpr × List String)
+
+def kpLookupBinding : List KpBinding → String → Option (Option (CryptoExpr × List String))
+  | [], _ => none
+  | (k, v) :: rest, id => if k == id then some v else kpLookupBinding rest id
+
+def kpSetBinding : List KpBinding → String → Option (CryptoExpr × List String) → List KpBinding
+  | [], id, val => [(id, val)]
+  | (k, v) :: rest, id, val =>
+      if k == id then (k, val) :: rest else (k, v) :: kpSetBinding rest id val
+
+def kpTaintByVar (mutated : String) : List KpBinding → List KpBinding
+  | [] => []
+  | (k, some (e, fvs)) :: rest =>
+      let val := if fvs.contains mutated then none else some (e, fvs)
+      (k, val) :: kpTaintByVar mutated rest
+  | (k, none) :: rest => (k, none) :: kpTaintByVar mutated rest
+
+def kpTaintByVars (mutated : List String) (bs : List KpBinding) : List KpBinding :=
+  bs.map (fun (k, v) =>
+    match v with
+    | some (e, fvs) => if fvs.any mutated.contains then (k, none) else (k, some (e, fvs))
+    | none => (k, none))
+
+def kpTaintAll (bs : List KpBinding) : List KpBinding :=
+  bs.map (fun (k, _) => (k, none))
+
+def kpAllIds (xs ys : List KpBinding) : List String :=
+  (xs.map Prod.fst) ++ ((ys.map Prod.fst).filter (fun k => !xs.any (fun p => p.1 == k)))
+
+def kpJoinBindings (b1 b2 : List KpBinding) (w1 w2 : List String)
+    (opaque1 opaque2 : Bool) : List KpBinding :=
+  (kpAllIds b1 b2).map (fun id =>
+    match kpLookupBinding b1 id, kpLookupBinding b2 id with
+    | some (some (e1, fvs1)), some (some (e2, _)) =>
+        if e1 == e2 then (id, some (e1, fvs1)) else (id, none)
+    | some (some (e1, fvs1)), none =>
+        if opaque2 || fvs1.any w2.contains then (id, none) else (id, some (e1, fvs1))
+    | none, some (some (e2, fvs2)) =>
+        if opaque1 || fvs2.any w1.contains then (id, none) else (id, some (e2, fvs2))
+    | _, _ => (id, none))
+
+def kpReadsBound (mustBound : List String) (vars : List String) : Bool :=
+  vars.all (fun x => !containsKpTag x || mustBound.contains x)
+
+mutual
+  def checkKpProvenanceStmt (mustBound maybeBound : List String) (active : List KpBinding)
+      (loopMutated : Option (List String × Bool)) :
+      GameStmt → Bool × List String × List String × List KpBinding
+    | .assign v e =>
+        if !kpReadsBound mustBound (exprFreeVars e) then
+          (false, mustBound, maybeBound, active)
+        else if containsKpTag v then
+          if !validKpAssign v e || maybeBound.contains v then
+            (false, mustBound, maybeBound, active)
+          else
+            match kpIdOfVar v, e with
+            | some kpId, .unOp .projFst appExpr
+            | some kpId, .unOp .projSnd appExpr =>
+                let fvs := exprFreeVars appExpr
+                let loopOk := match loopMutated with
+                  | none => true
+                  | some (muts, hasOpq) => !hasOpq && !fvs.any muts.contains
+                if !loopOk then
+                  (false, mustBound, maybeBound, active)
+                else
+                  let bindOk := match kpLookupBinding active kpId with
+                    | none => true
+                    | some (some (prevE, _)) => prevE == appExpr
+                    | some none => false
+                  if !bindOk then
+                    (false, mustBound, maybeBound, active)
+                  else
+                    (true, v :: mustBound, v :: maybeBound,
+                      kpSetBinding active kpId (some (appExpr, fvs)))
+            | _, _ => (false, mustBound, maybeBound, active)
+        else
+          (true, mustBound, maybeBound, kpTaintByVar v active)
+    | .sample v _ =>
+        if containsKpTag v then (false, mustBound, maybeBound, active)
+        else (true, mustBound, maybeBound, kpTaintByVar v active)
+    | .ite c t f =>
+        if !kpReadsBound mustBound (exprFreeVars c) then
+          (false, mustBound, maybeBound, active)
+        else
+          let (okT, mustT, maybeT, actT) :=
+            checkKpProvenanceStmts mustBound maybeBound active loopMutated t
+          let (okF, mustF, maybeF, actF) :=
+            checkKpProvenanceStmts mustBound maybeBound active loopMutated f
+          if !okT || !okF then
+            (false, mustBound, maybeBound, active)
+          else
+            let mustAfter := mustT.filter (fun x => mustF.contains x)
+            let maybeAfter := maybeT ++ maybeF.filter (fun x => !maybeT.contains x)
+            let actAfter := kpJoinBindings actT actF (stmtsWrites t) (stmtsWrites f)
+              (stmtsHasOpaqueEnvEffect t) (stmtsHasOpaqueEnvEffect f)
+            (true, mustAfter, maybeAfter, actAfter)
+    | .loop be _ iv b =>
+        let boundReadOk := match loopBoundVar be with
+          | some u => !containsKpTag u || mustBound.contains u
+          | none   => true
+        if !boundReadOk || containsKpTag iv then
+          (false, mustBound, maybeBound, active)
+        else
+          let loopWrites := iv :: stmtsWrites b
+          let loopOpaque := stmtsHasOpaqueEnvEffect b
+          let actInLoop := if loopOpaque then kpTaintAll active else kpTaintByVars loopWrites active
+          let innerMutated := match loopMutated with
+            | none => (loopWrites, loopOpaque)
+            | some (outerWrites, outerOpaque) =>
+                (outerWrites ++ loopWrites, outerOpaque || loopOpaque)
+          let (okB, _, maybeB, actB) :=
+            checkKpProvenanceStmts mustBound maybeBound actInLoop (some innerMutated) b
+          if !okB then
+            (false, mustBound, maybeBound, active)
+          else
+            let actAfter := kpJoinBindings active actB [] loopWrites false loopOpaque
+            (true, mustBound, maybeB, actAfter)
+    | .oracleCall dst _ args =>
+        if containsKpTag dst || !kpReadsBound mustBound (exprFreeVarsList args) then
+          (false, mustBound, maybeBound, active)
+        else
+          (true, mustBound, maybeBound, kpTaintAll active)
+    | .advCall dst _ args rs ws =>
+        if containsKpTag dst || ws.any containsKpTag ||
+           !kpReadsBound mustBound (exprFreeVarsList args ++ rs) then
+          (false, mustBound, maybeBound, active)
+        else
+          (true, mustBound, maybeBound, kpTaintAll active)
+    | .setFlag f =>
+        if containsKpTag f then (false, mustBound, maybeBound, active)
+        else (true, mustBound, maybeBound, kpTaintByVar f active)
+    | .ret e =>
+        if !kpReadsBound mustBound (exprFreeVars e) then
+          (false, mustBound, maybeBound, active)
+        else
+          (true, mustBound, maybeBound, active)
+
+  def checkKpProvenanceStmts (mustBound maybeBound : List String) (active : List KpBinding)
+      (loopMutated : Option (List String × Bool)) :
+      List GameStmt → Bool × List String × List String × List KpBinding
+    | [] => (true, mustBound, maybeBound, active)
+    | s :: ss =>
+        let (ok1, must1, maybe1, act1) :=
+          checkKpProvenanceStmt mustBound maybeBound active loopMutated s
+        if !ok1 then (false, must1, maybe1, act1)
+        else checkKpProvenanceStmts must1 maybe1 act1 loopMutated ss
+end
+
 /-- Structural well-formedness of a `GameIr` (non-blank/distinct `params` and `privateState`,
     non-blank statement identifiers, valid sampling domains, canonical `$kp$` provenance, and
     loop `boundExpr` ↔ `boundVal` consistency; matching Rust `validate_game_limits` 1-to-1,
-    closing `RT2-2-2`, `RT3-2-1`, `RT3-2-2`). -/
+    closing `RT2-2-2`, `RT3-2-1`, `RT3-2-2`, `EXT-GW5-80`, `EXT-GW5-101`). -/
 def isValid (g : GameIr) : Bool :=
   !g.params.any isBlankStr &&
   !g.params.any containsKpTag &&
   noDupStr g.params &&
   !g.privateState.any isBlankStr &&
+  !g.privateState.any containsKpTag &&
   noDupStr g.privateState &&
   stmtsAreValid g.stmts &&
-  kpBindingsConsistent (collectKpKeygensStmts g.stmts)
+  kpBindingsConsistent (collectKpKeygensStmts g.stmts) &&
+  (checkKpProvenanceStmts [] [] [] none g.stmts).1
 
 /-- All variable names referenced or declared anywhere in a `GameIr`. -/
 def gameAllVars (g : GameIr) : List String :=
@@ -824,12 +988,16 @@ def inlineOracleAt (stmts : List GameStmt) (idx : Nat) (callee : GameIr)
   | some (.oracleCall dst oName args) =>
       let callerVars := stmtsAllVars stmts ++ ctxPrivate
       let calleeFootprint := callee.params ++ callee.privateState ++ stmtsWrites callee.stmts
-      if callee.name == oName && (noDupStr callee.params && noDupStr callee.privateState) &&
+      let tail := stmts.drop (idx + 1)
+      let leaksScope := stmtsHasOpaqueEnvEffect tail &&
+        (!callee.params.isEmpty || (stmtsWrites callee.stmts).any (· != dst))
+      if !leaksScope &&
+         callee.name == oName && (noDupStr callee.params && noDupStr callee.privateState) &&
          calleeIsClosed callee &&
          listsDisjoint callee.privateState callerVars &&
          listsDisjoint calleeFootprint callerVars then
         match spliceCalleeCall dst args callee with
-        | some spliced => some (stmts.take idx ++ spliced ++ stmts.drop (idx + 1))
+        | some spliced => some (stmts.take idx ++ spliced ++ tail)
         | none         => none
       else none
   | _ => none
@@ -1062,6 +1230,7 @@ def lookupSampleDomain (v : String) : List GameStmt → Option Domain
 def inferVarBitsRev (v : String) : List GameStmt → Option Nat
   | [] => none
   | .oracleCall _ _ _ :: _ => none
+  | .advCall _ _ _ _ _ :: _ => none
   | .sample x dom :: earlier =>
       if x == v then
         match dom with
@@ -1077,10 +1246,17 @@ def inferVarBitsRev (v : String) : List GameStmt → Option Nat
         | _ => none
       else inferVarBitsRev v earlier
   | s :: earlier =>
-      if stmtHasOracleCall s || (stmtWrites s).contains v then none
+      if stmtHasOpaqueEnvEffect s || (stmtWrites s).contains v then none
       else inferVarBitsRev v earlier
 
-/-- Domain-preservation check for `bijectiveSample` (`R2-LEAN-05`, `RT-W1-9`):
+/-- Kernel-reducible check that `c < 2 ^ n` without invoking `@[irreducible] Nat.log2` (`RT-5-14`). -/
+def natFitsInBits (c n : Nat) : Bool :=
+  if n == 0 then c == 0
+  else if decide (n ≥ 64) && decide (c < 18446744073709551616) then true
+  else if decide (n ≤ 4096) then decide (c < 2 ^ n)
+  else false
+
+/-- Domain-preservation check for `bijectiveSample` (`R2-LEAN-05`, `RT-W1-9`, `RT-5-14`):
     ensures `fwdExpr` maps `dom` into `dom` (preventing domain escape such as `x ↦ x ^ 5` on `fin 3`
     or XORing a 256-bit secret alias `u = m` into a 1-bit key `k`).
     Strictly fail-closed: unknown/untyped variables are REJECTED (`none => false`). -/
@@ -1097,10 +1273,7 @@ def exprPreservesDomain (prefixStmts : List GameStmt) (dom : Domain)
         match otherOpt with
         | some (.const .zero) => true
         | some (.const .one) => decide (n ≥ 1)
-        | some (.const (.nat c)) =>
-            -- RT-W14-12: Exact bit-width check for unbounded Lean `Nat`:
-            -- for all `n, c : Nat`, `c < 2 ^ n ↔ (c == 0 || c.log2 < n)`.
-            decide (c == 0 || c.log2 < n)
+        | some (.const (.nat c)) => natFitsInBits c n
         | some (.var u) =>
             match inferVarBitsRev u prefixStmts.reverse with
             | some n' => decide (n' ≤ n)
@@ -1116,7 +1289,7 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
       if isBlankStr oldVar || isBlankStr newVar || oldVar == newVar ||
          g.params.contains oldVar || (gameAllVars g).contains newVar ||
          (!isLocallyBoundInStmts oldVar g.stmts ||
-          (g.privateState.contains oldVar && stmtsHasOracleCall g.stmts) ||
+          stmtsHasOpaqueEnvEffect g.stmts ||
           containsKpTag oldVar || containsKpTag newVar) then
         none
       else
@@ -1127,9 +1300,7 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
       match g.stmts[stmtIdx]? with
       | some (.assign v _) | some (.sample v _) =>
           let tail := g.stmts.drop (stmtIdx + 1)
-          if (stmtsReads tail).contains v ||
-             (g.privateState.contains v && stmtsHasOracleCall tail) ||
-             advReadsVarInStmts v tail then
+          if (stmtsReads tail).contains v || stmtsHasOpaqueEnvEffect tail then
             none
           else
             some { g with stmts := g.stmts.take stmtIdx ++ tail }
@@ -1159,13 +1330,12 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
               let tailWrites := stmtsWrites tail
               let fwdFree := (exprFreeVars fwdExpr).filter (· != paramVar)
               let invFree := (exprFreeVars invExpr).filter (· != paramVar)
-              let tailHasOracle := stmtsHasOracleCall tail
+              let tailHasOpaque := stmtsHasOpaqueEnvEffect tail
               if !exprPreservesDomain pref dom paramVar fwdExpr ||
                  tailWrites.contains var ||
-                 (g.privateState.contains var && tailHasOracle) ||
-                 advReadsVarInStmts var tail ||
-                 fwdFree.any (fun u => u == var || tailWrites.contains u || tailHasOracle) ||
-                 invFree.any (fun u => u == var || tailWrites.contains u || tailHasOracle) then
+                 tailHasOpaque ||
+                 fwdFree.any (fun u => u == var || tailWrites.contains u) ||
+                 invFree.any (fun u => u == var || tailWrites.contains u) then
                 none
               else
                 let comp1 := substVarInExpr paramVar invExpr fwdExpr
@@ -1209,9 +1379,7 @@ def applyPrhlStep (g : GameIr) (step : PrhlStep) : Option GameIr :=
              !(stmtsReads tail).contains idxVar &&
              (trimUnicode be == toString boundVal &&
               !(stmtsWrites body).contains idxVar &&
-              !(g.privateState.contains idxVar &&
-                (stmtsHasOracleCall body || stmtsHasOracleCall tail)) &&
-              !advReadsVarInStmts idxVar body) then
+              !(stmtsHasOpaqueEnvEffect body || stmtsHasOpaqueEnvEffect tail)) then
             let unrolled := (List.range boundVal).flatMap (fun i =>
               substVarInStmts idxVar (.const (.nat i)) body)
             some { g with stmts := g.stmts.take stmtIdx ++ unrolled ++ tail }

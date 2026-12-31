@@ -47,6 +47,7 @@ inductive CryptoConst where
 /-- Unary cryptographic, algebraic, MBA, oracle, frame, and game operators. -/
 inductive CryptoUnOp where
   | neg
+  | bvNeg
   | bvNot
   | grpInv
   | ntt
@@ -911,6 +912,14 @@ def resolveMeta (σ : Subst) (m : String) : CryptoExpr :=
   | some e => e
   | none   => .var m
 
+/-- Pure concrete public constants permitted in `indep_reject_param(...)` (`EXT-GW5-79`).
+    Strictly rejects variables, opaque nullary applications, and symbolic/sentinel constants. -/
+def isPurePublicConst : CryptoExpr → Bool
+  | .const .zero    => true
+  | .const .one     => true
+  | .const (.nat _) => true
+  | _               => false
+
 /-- Executable side-condition checker evaluated during `applyRuleRoot` and required by
     `GuardedRuleValid`. -/
 def evalSideCond (σ : Subst) : RuleSideCond → Bool
@@ -938,7 +947,7 @@ def evalSideCond (σ : Subst) : RuleSideCond → Bool
       | _ => false
   | .isIndepRejectParam metaVar =>
       match resolveMeta σ metaVar with
-      | .app "indep_reject_param" [arg] => !hasSample arg && isClosedExpr [] arg
+      | .app "indep_reject_param" [arg] => isPurePublicConst arg
       | _ => false
   | .distinctVarMeta metaA metaB =>
       match resolveMeta σ metaA, resolveMeta σ metaB with
@@ -1479,8 +1488,8 @@ def rules_p6_mba : List RewriteRule := [
                   (.binOp .bvAdd (.binOp .bvAnd (.unOp .bvNot (v "x")) (v "y"))
                                  (.binOp .bvAnd (.unOp .bvNot (v "x")) (v "y"))),
     p2 "x" "y"⟩,
-  ⟨"rw_mba_neg_to_not_inc", .unOp .neg (v "x"), .binOp .bvAdd (.unOp .bvNot (v "x")) c1, .none⟩,
-  ⟨"rw_mba_not_to_neg_dec", .unOp .bvNot (v "x"), .binOp .bvSub (.unOp .neg (v "x")) c1, .none⟩,
+  ⟨"rw_mba_neg_to_not_inc", .unOp .bvNeg (v "x"), .binOp .bvAdd (.unOp .bvNot (v "x")) c1, .none⟩,
+  ⟨"rw_mba_not_to_neg_dec", .unOp .bvNot (v "x"), .binOp .bvSub (.unOp .bvNeg (v "x")) c1, .none⟩,
   ⟨"rw_mba_add_not_cancel", .binOp .bvAdd (v "x") (.unOp .bvNot (v "x")), call1, p1 "x"⟩,
   ⟨"rw_mba_and_or_sum",
     .binOp .bvAdd (.binOp .bvAnd (v "x") (v "y")) (.binOp .bvOr (v "x") (v "y")),
@@ -2132,6 +2141,7 @@ private theorem evalUnOpBoolDist_congr (op : CryptoUnOp) {a b : BoolDist}
     (h : BoolDist.equiv a b) : BoolDist.equiv (evalUnOpBoolDist op a) (evalUnOpBoolDist op b) := by
   cases op <;> simp only [evalUnOpBoolDist]
   · exact h
+  · exact h
   · exact BoolDist.bNot_congr h
   · exact h
   · exact h
@@ -2376,6 +2386,7 @@ private theorem isPointMass_unOp (op : CryptoUnOp) {d : BoolDist} (h : isPointMa
     isPointMass (evalUnOpBoolDist op d) := by
   rcases h with ⟨b, hb⟩
   cases op <;> simp only [evalUnOpBoolDist]
+  · exact ⟨b, hb⟩
   · exact ⟨b, hb⟩
   · exact ⟨!b, BoolDist.equiv_trans (BoolDist.bNot_congr hb) (by cases b <;> rfl)⟩
   · exact ⟨b, hb⟩

@@ -444,12 +444,29 @@ theorem hybridIdeal_half (M : KemDemModel) :
 
 /-! ## 6. Machine-Checkable `HybridCertV3` & End-to-End Soundness Theorem -/
 
+/-- Returns `true` iff `c` is a Unicode `White_Space` character, matching Rust `char::is_whitespace()`. -/
+def isUnicodeWsChar (c : Char) : Bool :=
+  let n := c.toNat
+  (n >= 0x0009 && n <= 0x000D) ||
+  n == 0x0020 ||
+  n == 0x0085 ||
+  n == 0x00A0 ||
+  n == 0x1680 ||
+  (n >= 0x2000 && n <= 0x200A) ||
+  n == 0x2028 ||
+  n == 0x2029 ||
+  n == 0x202F ||
+  n == 0x205F ||
+  n == 0x3000
+
 /-- Kernel-reducible whitespace-blank check mirroring Rust `str::trim().is_empty()`. -/
 def isBlankStr (s : String) : Bool :=
-  s.data.all (fun c => c == ' ' || c == '\t' || c == '\n' || c == '\r')
+  s.data.all isUnicodeWsChar
 
-/-- Spec 15 Slice 4 generic functor-composition certificate (`HybridPKE(K, D)`). -/
+/-- Spec 15 Slice 4 generic functor-composition certificate (`HybridPKE(K, D)`, `Opus:RT-4-7`). -/
 structure HybridCertV3 where
+  schemaVersion : Nat := 3
+  kind : String := "hybrid_kem_dem"
   theoremName : String
   schemeName : String
   notionName : String
@@ -484,10 +501,13 @@ def instantiateHybridPKE
   claimedDemCoeff := demCoeff
   coreDigest := coreDigest
 
-/-- Decidable kernel verifier for `HybridCertV3` (`R2-LEAN-08`, `G2`, 1-to-1 mirror of `core_v3_hybrid.rs`):
-    enforces non-empty `theoremName`, `notionName == "IND_CPA"`, and `cert.kemParam != cert.demParam`
-    so forged notions (e.g. `IND_CCA2`) and duplicate single-assumption certificates are rejected. -/
+/-- Decidable kernel verifier for `HybridCertV3` (`R2-LEAN-08`, `G2`, `Opus:RT-4-7`, 1-to-1 mirror of `core_v3_hybrid.rs`):
+    enforces `schemaVersion == 3`, `kind == "hybrid_kem_dem"`, non-empty `theoremName`,
+    `notionName == "IND_CPA"`, and `cert.kemParam != cert.demParam`
+    so forged metadata/notions (e.g. `IND_CCA2`) and duplicate single-assumption certificates are rejected. -/
 def checkHybridCertV3 (cert : HybridCertV3) : Bool :=
+  (cert.schemaVersion == 3) &&
+  (cert.kind == "hybrid_kem_dem") &&
   !isBlankStr cert.theoremName &&
   !isBlankStr cert.schemeName &&
   (cert.notionName == "IND_CPA") &&
@@ -529,7 +549,7 @@ theorem checkHybridCertV3_sound (cert : HybridCertV3)
     natDist (evalHybridGame M cert.realCipherExpr) (evalHybridGame M cert.idealCipherExpr) ≤
       cert.claimedKemCoeff * kemAdv M + cert.claimedDemCoeff * demAdv M := by
   simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hReal⟩, _hH1⟩, hIdeal⟩, hKem⟩, hDem⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hReal⟩, _hH1⟩, hIdeal⟩, hKem⟩, hDem⟩, _⟩, _⟩ := h
   rw [hReal, hIdeal]
   have hComp : natDist (evalHybridGame M gameRealExpr) (evalHybridGame M gameIdealExpr) ≤
       kemAdv M + demAdv M := hybrid_composition_bound M
@@ -549,7 +569,7 @@ theorem checkHybridCertV3_sound_with_ideal_half (cert : HybridCertV3)
     2 * evalHybridGame M cert.idealCipherExpr = totalHybridOutcomes M := by
   refine ⟨checkHybridCertV3_sound cert h M, ?_⟩
   simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
   rw [hIdeal]
   exact hybridIdeal_half M
 
@@ -566,7 +586,7 @@ theorem checkHybridCertV3_bit_guess_sound (cert : HybridCertV3)
       2 * cert.claimedKemCoeff * kemAdv M + 2 * cert.claimedDemCoeff * demAdv M := by
   have hBase := checkHybridCertV3_sound cert h M
   simp only [checkHybridCertV3, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hNe⟩, _⟩, hReal⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hNe⟩, _⟩, hReal⟩, _⟩, hIdeal⟩, _⟩, _⟩, _⟩, _⟩ := h
   refine ⟨hNe, M.A.equalLen, ?_⟩
   rw [hReal] at hBase ⊢
   rw [hIdeal] at hBase

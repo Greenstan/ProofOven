@@ -576,4 +576,309 @@ theorem opus_r2_6_exact_4096_boundary :
     (NonNegRat.mkPos 1 defaultRatBitLimit).withinBitLimit = false := by
   decide
 
+-- ============================================================================
+-- G-W5 Phase 2 Batch 1 (`FAM-02`) Regression Tests
+-- ============================================================================
+
+-- EXT-GW5-79: isIndepRejectParam accepts only pure public constants.
+theorem gw5_ext_79_rejects_nullary_app_and_sym :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist" [.var "rs0", .app "indep_reject_param" [.app "secret_key" []]]))
+    = none ∧
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist" [.var "rs0", .app "indep_reject_param" [.const (.sym "secret_key")]]))
+    = none ∧
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist" [.var "rs0", .app "indep_reject_param" [.const .zero]]))
+    = some (.app "uniform_accepted" [.var "rs0"]) ∧
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_itree_reject_uniform"
+      CryptoExpr.applyRuleRoot rule .forward
+        (.app "reject_cond_dist" [.var "rs0", .app "indep_reject_param" [.const .one]]))
+    = some (.app "uniform_accepted" [.var "rs0"]) := by
+  decide
+
+-- EXT-GW5-80 & EXT-GW5-101: `$kp$` provenance (unbound reads, privateState, mutation, reassign, loop, ite).
+def gGw5FreeSk : GameIr := {
+  name := "G_FreeSk"
+  params := []
+  privateState := []
+  stmts := [
+    .sample "seed" (.bits 128),
+    .assign "pk$kp$1" (.unOp .projFst (.app "pke_keygen" [.var "seed"])),
+    .ret (.app "kem_decaps" [.var "sk$kp$1", .var "pk$kp$1"])
+  ]
+}
+
+def gGw5KpPriv : GameIr := {
+  name := "G_KpPriv"
+  params := []
+  privateState := ["sk$kp$1"]
+  stmts := [.ret (.const .zero)]
+}
+
+def gGw5MutatedSeed : GameIr := {
+  name := "G_MutatedSeed"
+  params := []
+  privateState := []
+  stmts := [
+    .sample "seed" (.bits 128),
+    .assign "pk$kp$1" (.unOp .projFst (.app "pke_keygen" [.var "seed"])),
+    .assign "seed" (.const .zero),
+    .assign "sk$kp$1" (.unOp .projSnd (.app "pke_keygen" [.var "seed"])),
+    .ret (.var "sk$kp$1")
+  ]
+}
+
+def gGw5ReassignKp : GameIr := {
+  name := "G_ReassignKp"
+  params := []
+  privateState := []
+  stmts := [
+    .sample "seed" (.bits 128),
+    .assign "pk$kp$1" (.unOp .projFst (.app "pke_keygen" [.var "seed"])),
+    .assign "pk$kp$1" (.unOp .projFst (.app "pke_keygen" [.var "seed"])),
+    .ret (.var "pk$kp$1")
+  ]
+}
+
+def gGw5LoopIdxKp : GameIr := {
+  name := "G_LoopIdxKp"
+  params := []
+  privateState := []
+  stmts := [
+    .loop "2" 2 "i" [.assign "pk$kp$1" (.unOp .projFst (.app "pke_keygen" [.var "i"]))],
+    .ret (.const .zero)
+  ]
+}
+
+def gGw5IteTaint : GameIr := {
+  name := "G_IteTaint"
+  params := ["c"]
+  privateState := []
+  stmts := [
+    .sample "seed" (.bits 128),
+    .assign "pk$kp$1" (.unOp .projFst (.app "pke_keygen" [.var "seed"])),
+    .ite (.var "c") [.assign "seed" (.const .zero)] [],
+    .assign "sk$kp$1" (.unOp .projSnd (.app "pke_keygen" [.var "seed"])),
+    .ret (.var "sk$kp$1")
+  ]
+}
+
+def gGw5ItePartial : GameIr := {
+  name := "G_ItePartial"
+  params := ["c"]
+  privateState := []
+  stmts := [
+    .sample "seed" (.bits 128),
+    .assign "pk$kp$1" (.unOp .projFst (.app "pke_keygen" [.var "seed"])),
+    .ite (.var "c") [.assign "sk$kp$1" (.unOp .projSnd (.app "pke_keygen" [.var "seed"]))] [],
+    .ret (.var "sk$kp$1")
+  ]
+}
+
+theorem gw5_ext_80_and_101_kp_provenance :
+    gGw5FreeSk.isValid = false ∧
+    gGw5KpPriv.isValid = false ∧
+    gGw5MutatedSeed.isValid = false ∧
+    gGw5ReassignKp.isValid = false ∧
+    gGw5LoopIdxKp.isValid = false ∧
+    gGw5IteTaint.isValid = false ∧
+    gGw5ItePartial.isValid = false ∧
+    gRt321ValidKg.isValid = true := by
+  decide
+
+-- EXT-GW5-116, RT-2-2, RT-2-3, RT-2-6, RT-2-7: full-GameEnv opaque effect guards.
+def gGw5AdvDae : GameIr := {
+  name := "G_AdvDae"
+  params := []
+  privateState := []
+  stmts := [
+    .sample "x" (.bits 1),
+    .advCall "out" "A" [] [] [],
+    .ret (.var "out")
+  ]
+}
+
+def gGw5OracleLocal : GameIr := {
+  name := "G_OracleLocal"
+  params := []
+  privateState := []
+  stmts := [
+    .assign "x" (.const (.nat 42)),
+    .oracleCall "y" "O" [],
+    .ret (.var "y")
+  ]
+}
+
+def gGw5OracleLoop : GameIr := {
+  name := "G_OracleLoop"
+  params := []
+  privateState := []
+  stmts := [
+    .loop "2" 2 "i" [.oracleCall "y" "O" []],
+    .ret (.var "y")
+  ]
+}
+
+def gGw5AdvPriv : GameIr := {
+  name := "G_AdvPriv"
+  params := []
+  privateState := ["x"]
+  stmts := [
+    .assign "x" (.const (.nat 42)),
+    .advCall "y" "A" [] [] [],
+    .ret (.var "y")
+  ]
+}
+
+def gGw5AdvLoop : GameIr := {
+  name := "G_AdvLoop"
+  params := []
+  privateState := ["i"]
+  stmts := [
+    .loop "2" 2 "i" [.advCall "y" "A" [] [] []],
+    .ret (.var "y")
+  ]
+}
+
+def gGw5BijNonPriv : GameIr := {
+  name := "G_BijNonPriv"
+  params := []
+  privateState := []
+  stmts := [
+    .sample "k" (.bits 8),
+    .oracleCall "y" "O" [],
+    .ret (.var "k")
+  ]
+}
+
+def gw5XorP1 : CryptoExpr := .binOp .xor (.var "p") (.const .one)
+def gw5CancelStep : CryptoExpr.CryptoExprStep := {
+  ruleId := "rw_xor_cancel_right"
+  dir := .forward
+  path := []
+  before := .binOp .xor (.binOp .xor (.var "p") (.const .one)) (.const .one)
+  after := .var "p"
+}
+
+def oGw5Tmp : GameIr := {
+  name := "O"
+  params := []
+  privateState := []
+  stmts := [.assign "tmp" (.const (.nat 5)), .ret (.var "tmp")]
+}
+
+def gGw5InlineTmp : GameIr := {
+  name := "G_InlineTmp"
+  params := []
+  privateState := []
+  stmts := [
+    .oracleCall "y" "O" [],
+    .oracleCall "z" "O2" [],
+    .ret (.var "z")
+  ]
+}
+
+def oGw5Param : GameIr := {
+  name := "O"
+  params := ["arg"]
+  privateState := []
+  stmts := [.ret (.var "arg")]
+}
+
+def gGw5InlineParam : GameIr := {
+  name := "G_InlineParam"
+  params := []
+  privateState := []
+  stmts := [
+    .oracleCall "y" "O" [.const (.nat 5)],
+    .oracleCall "z" "O2" [],
+    .ret (.var "z")
+  ]
+}
+
+def gGw5InlineClean : GameIr := {
+  name := "G_InlineClean"
+  params := []
+  privateState := []
+  stmts := [
+    .oracleCall "y" "O" [.const (.nat 5)],
+    .ret (.var "y")
+  ]
+}
+
+theorem gw5_opaque_env_effect_guards :
+    GameIr.applyPrhlStep gGw5AdvDae (.deadAssignElim 0) = none ∧
+    GameIr.applyPrhlStep gGw5OracleLocal (.deadAssignElim 0) = none ∧
+    GameIr.applyPrhlStep gGw5OracleLocal (.alphaRename "x" "z") = none ∧
+    GameIr.applyPrhlStep gGw5OracleLoop (.loopUnroll 0) = none ∧
+    GameIr.applyPrhlStep gGw5AdvPriv (.deadAssignElim 0) = none ∧
+    GameIr.applyPrhlStep gGw5AdvPriv (.alphaRename "x" "z") = none ∧
+    GameIr.applyPrhlStep gGw5AdvLoop (.loopUnroll 0) = none ∧
+    GameIr.applyPrhlStep gGw5BijNonPriv
+      (.bijectiveSample 0 "k" "p" gw5XorP1 gw5XorP1 [gw5CancelStep] [gw5CancelStep]) = none ∧
+    GameIr.applyPrhlStep gGw5InlineTmp (.inlineCall 0 oGw5Tmp) = none ∧
+    GameIr.applyPrhlStep gGw5InlineParam (.inlineCall 0 oGw5Param) = none ∧
+    (GameIr.applyPrhlStep gGw5InlineClean (.inlineCall 0 oGw5Param)).isSome = true := by
+  decide
+
+-- EXT-GW5-220: rw_mba_neg_to_not_inc rejects untyped `.neg`.
+theorem gw5_ext_220_rejects_untyped_neg :
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_mba_neg_to_not_inc"
+      CryptoExpr.applyRuleRoot rule .forward (.unOp .neg (.const (.nat 2))))
+    = none ∧
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_mba_neg_to_not_inc"
+      CryptoExpr.applyRuleRoot rule .forward (.unOp .neg (.var "x")))
+    = none ∧
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_mba_not_to_neg_dec"
+      CryptoExpr.applyRuleRoot rule .backward (.binOp .bvSub (.unOp .neg (.var "x")) (.const .one)))
+    = none ∧
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_mba_neg_to_not_inc"
+      CryptoExpr.applyRuleRoot rule .forward (.unOp .bvNeg (.var "x")))
+    = some (.binOp .bvAdd (.unOp .bvNot (.var "x")) (.const .one)) ∧
+    (do
+      let rule ← CryptoExpr.lookupRule "rw_mba_not_to_neg_dec"
+      CryptoExpr.applyRuleRoot rule .forward (.unOp .bvNot (.var "x")))
+    = some (.binOp .bvSub (.unOp .bvNeg (.var "x")) (.const .one)) := by
+  decide
+
+-- RT-5-14: CryptoConst.nat reduces in Lean `by decide` (no irreducible Nat.log2).
+def gGw5NatBits (n : Nat) : GameIr := {
+  name := "G_NatBits"
+  params := []
+  privateState := []
+  stmts := [.sample "k" (.bits n), .ret (.var "k")]
+}
+
+def gw5XorNat (c : Nat) : CryptoExpr := .binOp .xor (.var "p") (.const (.nat c))
+def gw5CancelNat (c : Nat) : CryptoExpr.CryptoExprStep := {
+  ruleId := "rw_xor_cancel_right"
+  dir := .forward
+  path := []
+  before := .binOp .xor (.binOp .xor (.var "p") (.const (.nat c))) (.const (.nat c))
+  after := .var "p"
+}
+
+theorem gw5_rt_5_14_nat_const_bits_decide :
+    (GameIr.applyPrhlStep (gGw5NatBits 8)
+      (.bijectiveSample 0 "k" "p" (gw5XorNat 1) (gw5XorNat 1) [gw5CancelNat 1] [gw5CancelNat 1])).isSome = true ∧
+    (GameIr.applyPrhlStep (gGw5NatBits 1)
+      (.bijectiveSample 0 "k" "p" (gw5XorNat 1) (gw5XorNat 1) [gw5CancelNat 1] [gw5CancelNat 1])).isSome = true ∧
+    GameIr.applyPrhlStep (gGw5NatBits 1)
+      (.bijectiveSample 0 "k" "p" (gw5XorNat 2) (gw5XorNat 2) [gw5CancelNat 2] [gw5CancelNat 2]) = none ∧
+    (GameIr.applyPrhlStep (gGw5NatBits 128)
+      (.bijectiveSample 0 "k" "p" (gw5XorNat 1) (gw5XorNat 1) [gw5CancelNat 1] [gw5CancelNat 1])).isSome = true := by
+  decide
+
 end Tests.HopProofV2TrustBaseTest

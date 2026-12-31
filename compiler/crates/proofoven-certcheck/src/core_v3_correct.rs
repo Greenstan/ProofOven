@@ -2331,9 +2331,23 @@ pub fn emit_lean_v3_correct_module(cert: &ProofCertificateV3Correct) -> String {
     out.push_str(&format!("  encrypt := {},\n", emit_lean_method(&cert.core.encrypt)));
     out.push_str(&format!("  decrypt := {}\n", emit_lean_method(&cert.core.decrypt)));
     out.push_str("}\n\n");
+    let cert_id = format!("{thm_id}_cert");
     out.push_str(&format!("def {proof_id} : CorrectProof := {}\n\n", emit_lean_proof(&cert.proof)));
+    out.push_str(&format!("def {cert_id} : CorrectCertV3 := {{\n"));
+    out.push_str(&format!("  schemaVersion := {},\n", cert.schema_version));
+    out.push_str(&format!("  kind := {},\n", lean_quote(&cert.kind)));
+    out.push_str(&format!("  theoremName := {},\n", lean_quote(&cert.theorem_name)));
+    out.push_str(&format!("  schemeName := {},\n", lean_quote(&cert.scheme_name)));
+    out.push_str(&format!("  schemeKind := {},\n", lean_quote(&cert.scheme_kind)));
+    out.push_str(&format!("  core := {core_id},\n"));
+    out.push_str(&format!("  proof := {proof_id},\n"));
+    out.push_str(&format!("  coreDigest := {}\n", lean_quote(&cert.core_blake3)));
+    out.push_str("}\n\n");
     out.push_str(&format!(
-        "theorem {thm_id} : CorrectObligation {core_id} := by\n  apply checkProof_sound {core_id} {proof_id}\n  decide\n\n"
+        "theorem {cert_id}_valid : checkCorrectCertV3 {cert_id} = true := by decide\n\n"
+    ));
+    out.push_str(&format!(
+        "theorem {thm_id} : CorrectObligation {core_id} := by\n  apply checkProof_sound {core_id} {proof_id}\n  have h := {cert_id}_valid\n  simp only [checkCorrectCertV3, Bool.and_eq_true] at h\n  exact h.2\n\n"
     ));
     out.push_str(&format!("#print axioms {thm_id}\n"));
     out

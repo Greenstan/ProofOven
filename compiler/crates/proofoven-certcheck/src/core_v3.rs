@@ -1160,7 +1160,10 @@ pub fn apply_step_v3(prog: &CoreProg, step: &CoreStepV3) -> Result<CoreProg, Str
             let stmt = prog
                 .get(*stmt_idx)
                 .ok_or_else(|| format!("AlphaRename: stmt_idx {} out of bounds", stmt_idx))?;
-            let tail = &prog[stmt_idx + 1..];
+            let next = stmt_idx
+                .checked_add(1)
+                .ok_or_else(|| format!("AlphaRename: stmt_idx {} overflow", stmt_idx))?;
+            let tail = &prog[next..];
             if prog_has_bound_var(new_name, tail) || prog_has_free_var(new_name, tail) {
                 return Err(format!(
                     "AlphaRename: `{}` is bound or free in tail after stmt {}",
@@ -1209,7 +1212,10 @@ pub fn apply_step_v3(prog: &CoreProg, step: &CoreStepV3) -> Result<CoreProg, Str
             let CoreStmt::LetBind { var, expr } = stmt else {
                 return Err(format!("InlineLet: stmt {} is not a LetBind", stmt_idx));
             };
-            let tail = &prog[stmt_idx + 1..];
+            let next = stmt_idx
+                .checked_add(1)
+                .ok_or_else(|| format!("InlineLet: stmt_idx {} overflow", stmt_idx))?;
+            let tail = &prog[next..];
             let new_tail = subst_prog_free(var, expr, tail)?;
             let mut out = Vec::with_capacity(prog.len().saturating_sub(1));
             out.extend_from_slice(&prog[..*stmt_idx]);
@@ -1224,7 +1230,10 @@ pub fn apply_step_v3(prog: &CoreProg, step: &CoreStepV3) -> Result<CoreProg, Str
             let CoreStmt::LetBind { var, .. } = stmt else {
                 return Err(format!("DropDeadLet: stmt {} is not a LetBind", stmt_idx));
             };
-            let tail = &prog[stmt_idx + 1..];
+            let next = stmt_idx
+                .checked_add(1)
+                .ok_or_else(|| format!("DropDeadLet: stmt_idx {} overflow", stmt_idx))?;
+            let tail = &prog[next..];
             if prog_has_free_var(var, tail) {
                 return Err(format!(
                     "DropDeadLet: `{}` is still free in tail after stmt {}",
@@ -1316,7 +1325,14 @@ pub fn apply_step_v3(prog: &CoreProg, step: &CoreStepV3) -> Result<CoreProg, Str
         }
 
         CoreStepV3::SwapAdjacent { stmt_idx } => {
-            if *stmt_idx + 1 >= prog.len() {
+            let Some(next) = stmt_idx.checked_add(1) else {
+                return Err(format!(
+                    "SwapAdjacent: stmt_idx {} + 1 overflows usize (len {})",
+                    stmt_idx,
+                    prog.len()
+                ));
+            };
+            if next >= prog.len() {
                 return Err(format!(
                     "SwapAdjacent: stmt_idx {} + 1 out of bounds (len {})",
                     stmt_idx,
@@ -1324,12 +1340,12 @@ pub fn apply_step_v3(prog: &CoreProg, step: &CoreStepV3) -> Result<CoreProg, Str
                 ));
             }
             let s1 = &prog[*stmt_idx];
-            let s2 = &prog[*stmt_idx + 1];
+            let s2 = &prog[next];
             if !can_swap_adjacent_kinds(s1, s2) {
                 return Err(format!(
                     "SwapAdjacent: forbidden swap between stmt {} and stmt {} (Adv<->Adv and ReturnBool swaps are forbidden)",
                     stmt_idx,
-                    stmt_idx + 1
+                    next
                 ));
             }
             let w1: BTreeSet<&str> = stmt_bound_vars(s1).into_iter().collect();
@@ -1341,26 +1357,26 @@ pub fn apply_step_v3(prog: &CoreProg, step: &CoreStepV3) -> Result<CoreProg, Str
                 return Err(format!(
                     "SwapAdjacent: write-write conflict between stmt {} and stmt {}",
                     stmt_idx,
-                    stmt_idx + 1
+                    next
                 ));
             }
             if w1.iter().any(|v| r2.contains(*v)) {
                 return Err(format!(
                     "SwapAdjacent: read-after-write conflict between stmt {} and stmt {}",
                     stmt_idx,
-                    stmt_idx + 1
+                    next
                 ));
             }
             if w2.iter().any(|v| r1.contains(*v)) {
                 return Err(format!(
                     "SwapAdjacent: write-after-read conflict between stmt {} and stmt {}",
                     stmt_idx,
-                    stmt_idx + 1
+                    next
                 ));
             }
 
             let mut out = prog.clone();
-            out.swap(*stmt_idx, *stmt_idx + 1);
+            out.swap(*stmt_idx, next);
             Ok(out)
         }
 
@@ -1378,8 +1394,11 @@ pub fn apply_step_v3(prog: &CoreProg, step: &CoreStepV3) -> Result<CoreProg, Str
                     stmt_idx
                 ));
             };
+            let next = stmt_idx
+                .checked_add(1)
+                .ok_or_else(|| format!("UniformGroupMask: stmt_idx {} overflow", stmt_idx))?;
             let prefix = &prog[..*stmt_idx];
-            let tail = &prog[stmt_idx + 1..];
+            let tail = &prog[next..];
 
             // Track (scalar_vars, bool_vars, group_vars, state_vars) through 0..stmt_idx.
             let env = typecheck_prefix(prefix)?;
@@ -1781,20 +1800,12 @@ pub fn validate_trusted_instance_v3(inst: &str) -> Result<(), String> {
             | "nistp521"
             | "secp521r1"
             | "secp256k1"
-            | "curve25519"
             | "ristretto255"
-            | "ed25519"
-            | "x25519"
-            | "ed448"
-            | "x448"
-            | "bls12381"
-            | "bn254"
-            | "babyjubjub"
-            | "jubjub"
+            | "decaf448"
             | "pallas"
             | "vesta"
             | "starkcurve"
-            | "goldilocks"
+            | "bn254"
     );
     if !is_known {
         return Err(format!(
@@ -2723,6 +2734,36 @@ pub fn emit_lean_v3_check_module(cert: &ProofCertificateV3) -> String {
     out.push_str("import ProofOven.Kernel.CoreV3\n\n");
     out.push_str("open ProofOven.Kernel.CoreV3\n\n");
     out.push_str("def cert : ReductionCertV3 := {\n");
+    out.push_str(&format!("  schemaVersion := {},\n", cert.schema_version));
+    out.push_str(&format!(
+        "  theoremName := {},\n",
+        lean_quote(&cert.theorem_name)
+    ));
+    out.push_str(&format!(
+        "  schemeName := {},\n",
+        lean_quote(&cert.scheme_name)
+    ));
+    out.push_str(&format!(
+        "  notionName := {},\n",
+        lean_quote(&cert.notion_name)
+    ));
+    out.push_str(&format!(
+        "  assumptionName := {},\n",
+        lean_quote(&cert.assumption_name)
+    ));
+    out.push_str(&format!(
+        "  reductionName := {},\n",
+        lean_quote(&cert.reduction_name)
+    ));
+    out.push_str(&format!(
+        "  costSummary := {},\n",
+        lean_quote(&cert.cost_summary)
+    ));
+    let lean_trusted = match &cert.trusted_instance {
+        Some(inst) => format!("some {}", lean_quote(inst)),
+        None => "none".to_string(),
+    };
+    out.push_str(&format!("  trustedInstance := {},\n", lean_trusted));
     out.push_str(&format!(
         "  realGame := {},\n",
         emit_lean_prog(&cert.real_game)

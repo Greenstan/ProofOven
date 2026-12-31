@@ -65,6 +65,7 @@ fn convert_const(c: &DeepCryptoConst) -> CryptoConst {
 fn convert_unop(op: DeepCryptoUnOp) -> CryptoUnOp {
     match op {
         DeepCryptoUnOp::Neg => CryptoUnOp::Neg,
+        DeepCryptoUnOp::BvNeg => CryptoUnOp::BvNeg,
         DeepCryptoUnOp::BvNot => CryptoUnOp::BvNot,
         DeepCryptoUnOp::GrpInv => CryptoUnOp::GrpInv,
         DeepCryptoUnOp::Ntt => CryptoUnOp::Ntt,
@@ -1322,6 +1323,7 @@ fn lean_crypto_const(c: &CryptoConst) -> String {
 fn lean_crypto_unop(op: CryptoUnOp) -> &'static str {
     match op {
         CryptoUnOp::Neg => ".neg",
+        CryptoUnOp::BvNeg => ".bvNeg",
         CryptoUnOp::BvNot => ".bvNot",
         CryptoUnOp::GrpInv => ".grpInv",
         CryptoUnOp::Ntt => ".ntt",

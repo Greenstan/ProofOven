@@ -195,6 +195,12 @@ fn cert_01_program_equiv() -> ProofCertificateV2 {
     );
 
     let steps = vec![
+        // Inline `O_helper` first so no opaque `OracleCall` remains in `GameEnv`
+        // before `DeadAssignElim`, `LoopUnroll`, `AlphaRename`, or `BijectiveSample`.
+        PrhlStep::InlineCall {
+            stmt_idx: 5,
+            callee: callee.clone(),
+        },
         PrhlStep::DeadAssignElim { stmt_idx: 1 },
         PrhlStep::ExprRewriteAt {
             stmt_idx: 1,
@@ -208,10 +214,6 @@ fn cert_01_program_equiv() -> ProofCertificateV2 {
         PrhlStep::SwapIndependent { stmt_idx: 0 },
         PrhlStep::BranchCollapse { stmt_idx: 2 },
         PrhlStep::LoopUnroll { stmt_idx: 3 },
-        PrhlStep::InlineCall {
-            stmt_idx: 5,
-            callee: callee.clone(),
-        },
         PrhlStep::AlphaRename {
             old_var: "u".to_string(),
             new_var: "u_fresh".to_string(),

@@ -1270,6 +1270,62 @@ pub fn cmd_cook(
             0
         }
         "lean" => {
+            // Kimi:RT-1-30: Enforce unified source-bake gates (Stage-1 static errors, scheme
+            // round-trip auto-correctness, inline `test`/`property` execution) before proving
+            // or claiming `ok: true` / `verified: true` in Lean export.
+            let gate_failures = crate::bake::check_source_bake_gates(
+                &loaded.ast,
+                &loaded.ir,
+                &loaded.diagnostics,
+                Path::new(&loaded.path),
+                0,
+                None,
+            );
+            if !gate_failures.is_empty() {
+                let has_roundtrip = gate_failures
+                    .iter()
+                    .any(|(code, _)| code == "E_SCHEME_ROUNDTRIP_FAILED");
+                let primary_code = if has_roundtrip {
+                    "E_SCHEME_ROUNDTRIP_FAILED"
+                } else {
+                    gate_failures[0].0.as_str()
+                };
+                let exit_code = if has_roundtrip { 5 } else { 1 };
+                let errors: Vec<String> = gate_failures
+                    .iter()
+                    .map(|(code, msg)| format!("[{code}] {msg}"))
+                    .collect();
+                let diagnostics: Vec<serde_json::Value> = gate_failures
+                    .iter()
+                    .map(|(code, msg)| {
+                        serde_json::json!({
+                            "severity": "error",
+                            "code": code,
+                            "message": msg,
+                        })
+                    })
+                    .collect();
+                let summary = format!(
+                    "source failed bake gate(s); refusing Lean export ({}): {}",
+                    primary_code,
+                    errors.join("; ")
+                );
+                if cfg.is_json() {
+                    cfg.print_json(&serde_json::json!({
+                        "ok": false,
+                        "verified": false,
+                        "to": "lean",
+                        "code": primary_code,
+                        "exit_code": exit_code,
+                        "errors": errors,
+                        "diagnostics": diagnostics,
+                        "error": summary,
+                    }));
+                } else {
+                    emit_io_error(&loaded.path, &summary, cfg);
+                }
+                return exit_code;
+            }
             let prover_cfg = ProverConfig {
                 strict_l3: loaded.ir.level == Level::L3,
                 ..ProverConfig::default()

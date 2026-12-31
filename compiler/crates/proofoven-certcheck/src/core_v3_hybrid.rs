@@ -582,6 +582,8 @@ pub fn emit_lean_v3_hybrid_module(cert: &ProofCertificateV3Hybrid) -> String {
     out.push_str("import ProofOven.Kernel.CoreV3Hybrid\n\n");
     out.push_str("open ProofOven.Kernel.CoreV3Hybrid\n\n");
     out.push_str("def cert : HybridCertV3 := {\n");
+    out.push_str(&format!("  schemaVersion := {},\n", cert.schema_version));
+    out.push_str(&format!("  kind := {},\n", lean_quote(&cert.kind)));
     out.push_str(&format!(
         "  theoremName := {},\n",
         lean_quote(&cert.theorem_name)

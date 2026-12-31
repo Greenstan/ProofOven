@@ -826,8 +826,15 @@ theorem evalIdealRfEufCma_bound (T qT qV boundNum boundDen : Nat)
 
 /-! ## 7. `EufCmaCertV3`, Decidable Checker, and End-to-End Soundness Theorem -/
 
-/-- Spec 15 Slice 2 semantic certificate for PRF-MAC EUF-CMA (`Gate G-S2`). -/
+/-- Spec 15 Slice 2 semantic certificate for PRF-MAC EUF-CMA (`Gate G-S2`, `Opus:RT-4-7`). -/
 structure EufCmaCertV3 where
+  schemaVersion : Nat := 3
+  kind : String := "euf_cma"
+  theoremName : String := "euf_cma_theorem"
+  schemeName : String := "MacScheme"
+  notionName : String := "EUF_CMA"
+  assumptionName : String := "PRF"
+  reductionName : String := "PrfMacReduction"
   tagExpr : MacExpr
   verifyExpr : MacExpr
   checksFreshMsg : Bool
@@ -839,23 +846,37 @@ structure EufCmaCertV3 where
   coreDigest : String
   deriving Repr, DecidableEq
 
+/-- Mirror of Rust `core_v3_mac.rs` assumption check: accepts only `PRF` or `PRF(...)`. -/
+def prfAssumptionOk (s : String) : Bool :=
+  let u := strToUpper s
+  (u == "PRF") || strStartsWith u "PRF("
+
 /-- Extract the underlying `MacSchemeCore` from a certificate. -/
 def EufCmaCertV3.toScheme (cert : EufCmaCertV3) : MacSchemeCore where
   tagExpr := cert.tagExpr
   verifyExpr := cert.verifyExpr
   checksFreshMsg := cert.checksFreshMsg
 
-/-- Computable, decidable Slice 2 EUF-CMA certificate checker (`R2-LEAN-11`, `DEEP-KRN-RO1`):
+/-- Computable, decidable Slice 2 EUF-CMA certificate checker (`R2-LEAN-11`, `DEEP-KRN-RO1`, `Opus:RT-4-7`):
+    0. `schemaVersion == 3`, `kind == "euf_cma"`, non-blank metadata,
+       `notionName ∈ {"EUF_CMA", "UF_CMA"}`, `assumptionName` is `PRF`/`PRF(...)`
     1. `tagExpr == prfEval key msg` (rejects constant tags & key-leaking oracles)
     2. `!usesKeyOutsidePrf tagExpr` (explicit key-isolation guard)
     3. `verifyExpr == eqTag tagArg (prfEval key msg)`
     4. `checksFreshMsg == true` (rejects missing `not (m in Q)`)
     5. `tagBits > 0 && qV > 0 && claimedGuessDen > 0` (rejects `tagBits = 0`)
-    6. `!coreDigest.isEmpty` (binds certificate to source digest)
+    6. `!isBlankStr coreDigest` (binds certificate to source digest)
     7. Exact rational guessing bound `claimedGuessNum * 2^tagBits >= claimedGuessDen * qV`.
     Note: `OracleForgeAdv` models adaptive `Tag` queries followed by non-adaptive batch
     `Verify` forgery attempts (`forgeAttempts`). -/
 def checkEufCmaCertV3 (cert : EufCmaCertV3) : Bool :=
+  (cert.schemaVersion == 3) &&
+  (cert.kind == "euf_cma") &&
+  !isBlankStr cert.theoremName &&
+  !isBlankStr cert.schemeName &&
+  (cert.notionName == "EUF_CMA" || cert.notionName == "UF_CMA") &&
+  prfAssumptionOk cert.assumptionName &&
+  !isBlankStr cert.reductionName &&
   (cert.tagExpr == .prfEval .key .msg) &&
   !usesKeyOutsidePrf cert.tagExpr &&
   (cert.verifyExpr == .eqTag .tagArg (.prfEval .key .msg)) &&
@@ -863,7 +884,7 @@ def checkEufCmaCertV3 (cert : EufCmaCertV3) : Bool :=
   (cert.tagBits > 0) &&
   (cert.qV > 0) &&
   (cert.claimedGuessDen > 0) &&
-  !cert.coreDigest.isEmpty &&
+  !isBlankStr cert.coreDigest &&
   (cert.claimedGuessNum * (2 ^ cert.tagBits) >= cert.claimedGuessDen * cert.qV)
 
 /-- Main Soundness Theorem for Slice 2 (`checkEufCmaCertV3_sound`):
@@ -890,7 +911,7 @@ theorem checkEufCmaCertV3_sound (cert : EufCmaCertV3)
         (2 ^ cert.tagBits) * cert.claimedGuessNum) := by
   simp only [checkEufCmaCertV3, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
              Bool.not_eq_true'] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨htag, _⟩, hver⟩, hfresh⟩, _htagBits⟩, _hqV⟩, _hden⟩, _hdig⟩, hbound⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, htag⟩, _⟩, hver⟩, hfresh⟩, _htagBits⟩, _hqV⟩, _hden⟩, _hdig⟩, hbound⟩ := h
   have hTpos : 0 < 2 ^ cert.tagBits := Nat.pow_pos (by decide : 0 < 2)
   refine ⟨?_, ?_, ?_⟩
   · intro F A
