@@ -337,3 +337,47 @@ fn m5_and_low6_cli_rejects_negative_target_substring_family_and_huge_rsa() {
         "unphysical rsa-1e18 modulus must be rejected with exit 1"
     );
 }
+
+#[test]
+fn rt_w14_34_broken_primitives_score_zero_and_neg_zero_target_rejected() {
+    for broken in ["des", "md5", "sha1", "rc4", "aes-ecb"] {
+        let out = run_oven(&[
+            "estimate",
+            "--scheme",
+            broken,
+            "--target-bits",
+            "40",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "broken scheme `{broken}` must fail --target-bits 40 with exit 4; stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+        assert_eq!(v["ok"], false, "{broken}: {v}");
+        assert_eq!(v["estimate"]["classical_bits"].as_f64(), Some(0.0), "{broken}: {v}");
+        assert_eq!(v["estimate"]["meets_target"], false, "{broken}: {v}");
+    }
+
+    for scheme in ["des", "aes-128"] {
+        let out = run_oven(&[
+            "estimate",
+            "--scheme",
+            scheme,
+            "--target-bits=-0.0",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "--target-bits=-0.0 on `{scheme}` must exit 1; stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

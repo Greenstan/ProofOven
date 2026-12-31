@@ -1380,3 +1380,245 @@ refine l3_sigma_conflict:
     );
     assert!(!l3_t.complexity.as_ref().unwrap().meets_target);
 }
+
+#[test]
+fn w3_rt_w14_28_29_30_31_33_regressions() {
+    use proofoven_prover::estimator::{eval_log2_numeric_str, eval_numeric_str};
+
+    // RT-W14-28: `params: Q_H = 1` must NEVER shadow `profile: q_H = 2^40` via ASCII case order.
+    let rt28_src = r#"
+level L2
+import std.assump.PRP
+import std.crypto.AES256
+theorem rt28_atk
+  assuming PRP(AES256)
+  claim: Real ~= Ideal
+  bound: Adv(PRP(AES256)) + q_H^2 / 2^lambda
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine rt28_atk:
+  profile: lambda = 128, q_H = 2^40
+  params: Q_H = 1
+  target: classical 128 bits
+"#;
+    let rt28_rep = compile_and_prove(rt28_src, &ProverConfig::default());
+    let rt28_est = find_thm(&rt28_rep, "rt28_atk").complexity.as_ref().unwrap();
+    assert!(
+        (rt28_est.overall_provable_bits - 48.0).abs() <= 0.2,
+        "RT-W14-28: expected 48.0 b (not 128.0 b), got {rt28_est:?}"
+    );
+    assert!(!rt28_est.meets_target);
+
+    // Control: contradictory case duplicate INSIDE `profile:` is still flagged.
+    let rt28_ctrl = r#"
+level L2
+import std.assump.PRP
+import std.crypto.AES256
+theorem rt28_dup
+  assuming PRP(AES256)
+  claim: Real ~= Ideal
+  bound: Adv(PRP(AES256)) + q_H^2 / 2^lambda
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine rt28_dup:
+  profile: lambda = 128, q_H = 2^40, Q_H = 1
+  target: classical 128 bits
+"#;
+    let rt28_ctrl_rep = compile_and_prove(rt28_ctrl, &ProverConfig::default());
+    let rt28_ctrl_t = find_thm(&rt28_ctrl_rep, "rt28_dup");
+    assert!(!rt28_ctrl_t.complexity.as_ref().unwrap().meets_target);
+    assert!(
+        rt28_ctrl_t
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_REFINE_PARAM_MISMATCH")
+    );
+
+    // RT-W14-29: `(q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda` and compound divisors must preserve degree 2.
+    let mut p_q = RefineProfile::default();
+    p_q.lambda = Some(128.0);
+    p_q.lambda_explicit_in_refine = true;
+    p_q.q_h = Some(2.0_f64.powi(40));
+    p_q.explicit_profile_params
+        .insert("q_H".to_string(), "2^40".to_string());
+    let qcfg = ProverConfig {
+        quantum: true,
+        ..ProverConfig::default()
+    };
+    let (ctrl_q, _) = estimate_theorem_with_issues(
+        "rt29_ctrl",
+        &parse_bound_str("q_H^2 / 2^lambda"),
+        &p_q,
+        &qcfg,
+        false,
+    );
+    for expr in [
+        "(q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda",
+        "(q_H^2 / (q_H^2 - q_H^2 + 1)) / 2^lambda",
+    ] {
+        let (spoof_q, _) =
+            estimate_theorem_with_issues("rt29_spoof", &parse_bound_str(expr), &p_q, &qcfg, false);
+        assert!(
+            (spoof_q.overall_provable_bits - ctrl_q.overall_provable_bits).abs() <= 0.1,
+            "RT-W14-29: `{expr}` expected {} b, got {} b ({:?})",
+            ctrl_q.overall_provable_bits,
+            spoof_q.overall_provable_bits,
+            spoof_q.components
+        );
+        assert_eq!(spoof_q.components[0].estimator, "BirthdayBound");
+    }
+    // `q_H^2 * (1 / q_H^2)` has numeric value 1 (128 b classical) and conservatively retains
+    // degree 2 (`BirthdayBound` -> 85.3 b quantum, never under-scaling).
+    let (inv_q, _) = estimate_theorem_with_issues(
+        "rt29_inv",
+        &parse_bound_str("(q_H^2 * (1 / q_H^2)) / 2^lambda"),
+        &p_q,
+        &qcfg,
+        false,
+    );
+    assert_eq!(inv_q.components[0].estimator, "BirthdayBound");
+    assert_eq!(inv_q.components[0].direct_classical_bits, 128.0);
+    assert!((inv_q.overall_provable_bits - 85.3).abs() <= 0.1);
+    // At q_H = 2^40, `q_H^2 - 1` rounds to `q_H^2` in f64 (div-by-zero) -> must fail closed at 0 b.
+    let (cancel_q, _) = estimate_theorem_with_issues(
+        "rt29_cancel",
+        &parse_bound_str("(q_H^2 / (q_H^2 - (q_H^2 - 1))) / 2^lambda"),
+        &p_q,
+        &qcfg,
+        false,
+    );
+    assert_eq!(cancel_q.overall_provable_bits, 0.0);
+    assert!(!cancel_q.meets_target);
+    // At q_H = 2^20 (q_H^2 = 2^40 is exact in f64), compound divisor `q_H^2 - (q_H^2 - 1) = 1`
+    // must still NOT cancel `q_H^2`'s query degree.
+    let mut p_q20 = p_q.clone();
+    p_q20.q_h = Some(2.0_f64.powi(20));
+    p_q20
+        .explicit_profile_params
+        .insert("q_H".to_string(), "2^20".to_string());
+    let (ctrl_q20, _) = estimate_theorem_with_issues(
+        "rt29_ctrl20",
+        &parse_bound_str("q_H^2 / 2^lambda"),
+        &p_q20,
+        &qcfg,
+        false,
+    );
+    let (spoof_q20, _) = estimate_theorem_with_issues(
+        "rt29_spoof20",
+        &parse_bound_str("(q_H^2 / (q_H^2 - (q_H^2 - 1))) / 2^lambda"),
+        &p_q20,
+        &qcfg,
+        false,
+    );
+    assert!(
+        (spoof_q20.overall_provable_bits - ctrl_q20.overall_provable_bits).abs() <= 0.1,
+        "RT-W14-29 (q_H=2^20): expected {} b, got {} b ({:?})",
+        ctrl_q20.overall_provable_bits,
+        spoof_q20.overall_provable_bits,
+        spoof_q20.components
+    );
+    assert_eq!(spoof_q20.components[0].estimator, "BirthdayBound");
+    // Control: genuine positive monomial division `q_H^2 / q_H` reduces degree to 1 (GroverBound).
+    let (mono_div, _) = estimate_theorem_with_issues(
+        "rt29_mono",
+        &parse_bound_str("(q_H^2 / q_H) / 2^lambda"),
+        &p_q,
+        &qcfg,
+        false,
+    );
+    assert_eq!(mono_div.components[0].estimator, "GroverBound");
+
+    // RT-W14-30: Non-finite numeric literals must return None (never silent 0.0).
+    assert_eq!(eval_numeric_str("1e400"), None);
+    assert_eq!(eval_numeric_str("(1e400)"), None);
+    assert_eq!(eval_numeric_str("1e400 + 1"), None);
+    assert_eq!(eval_log2_numeric_str("1e400 + 1"), None);
+    assert_eq!(eval_log2_numeric_str("(1e400)"), None);
+    assert_eq!(eval_numeric_str("1e308 ^ 2"), None);
+    assert!((eval_log2_numeric_str("1e308 ^ 2").unwrap() - 2046.3077).abs() < 1e-3);
+    assert_eq!(eval_log2_numeric_str("1e308 ^ 1e308"), None);
+    assert!((eval_log2_numeric_str("1e308 * 10 + 1").unwrap() - 1026.4758).abs() < 1e-3);
+
+    // RT-W14-31: `refine ... params:` contradicting explicit `assuming MLWE(...)` emits E_REFINE_PARAM_MISMATCH.
+    let rt31_src = r#"
+level L2
+import std.assump.MLWE
+theorem rt31_conflict
+  assuming MLWE(n = 256, k = 3, q = 4294967297, eta = 2)
+  claim: Real ~= Ideal
+  bound: Adv(MLWE(n = 256, k = 3, q = 4294967297, eta = 2))
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine rt31_conflict:
+  params: n = 256, k = 3, q = 3329, eta = 2
+  target: classical 128 bits
+"#;
+    let rt31_rep = compile_and_prove(rt31_src, &ProverConfig::default());
+    let rt31_t = find_thm(&rt31_rep, "rt31_conflict");
+    assert!(
+        rt31_t
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+        "RT-W14-31: conflicting params must emit E_REFINE_PARAM_MISMATCH: {:?}",
+        rt31_t.diagnostics
+    );
+    assert_eq!(rt31_t.complexity.as_ref().unwrap().overall_provable_bits, 0.0);
+    assert!(!rt31_t.complexity.as_ref().unwrap().meets_target);
+
+    // Control: matching `refine ... params:` succeeds cleanly.
+    let rt31_ok_src = r#"
+level L2
+import std.assump.MLWE
+theorem rt31_match
+  assuming MLWE(n = 256, k = 3, q = 3329, eta = 2)
+  claim: Real ~= Ideal
+  bound: Adv(MLWE(n = 256, k = 3, q = 3329, eta = 2))
+proof:
+  Real ~> Ideal by egg | loss: 0
+refine rt31_match:
+  params: n = 256, k = 3, q = 3329, eta = 2
+  target: classical 128 bits
+"#;
+    let rt31_ok_rep = compile_and_prove(rt31_ok_src, &ProverConfig::default());
+    let rt31_ok_t = find_thm(&rt31_ok_rep, "rt31_match");
+    assert!(
+        !rt31_ok_t
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+        "RT-W14-31 control: matching params must succeed: {:?}",
+        rt31_ok_t.diagnostics
+    );
+    assert!(rt31_ok_t.complexity.as_ref().unwrap().overall_provable_bits > 170.0);
+
+    // RT-W14-33: `estimators: CDH(G) = PollardRho(P-521)` must NOT suppress missing Z_p^* modulus.
+    let rt33_src = r#"
+level L2
+import std.assump.CDH
+module ZpOverride(secparam lambda = 128):
+  algebra G : MultiplicativeGroup
+  theorem zp_override
+    assuming CDH(G)
+    claim: Real ~= Ideal
+    bound: Adv(CDH(G))
+  proof:
+    Real ~> Ideal by reduce CDH(G) using Red_Z | loss: Adv(CDH(G))
+  refine zp_override:
+    target: classical 128 bits
+    estimators:
+      CDH(G) = PollardRho(P-521)
+"#;
+    let rt33_rep = compile_and_prove(rt33_src, &ProverConfig::default());
+    let rt33_t = find_thm(&rt33_rep, "zp_override");
+    assert!(
+        rt33_t
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_REFINE_PARAM_MISMATCH"),
+        "RT-W14-33: Z_p^* override must emit E_REFINE_PARAM_MISMATCH: {:?}",
+        rt33_t.diagnostics
+    );
+    assert_eq!(rt33_t.complexity.as_ref().unwrap().overall_provable_bits, 0.0);
+    assert!(!rt33_t.complexity.as_ref().unwrap().meets_target);
+}

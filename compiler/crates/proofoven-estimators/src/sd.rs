@@ -281,7 +281,36 @@ pub fn validate_sd_params(params: &SdParams) -> Result<(), String> {
     Ok(())
 }
 
-/// Run all ISD attacks (Prange, Lee-Brickell, Stern, BJMM) on a Syndrome Decoding instance.
+/// Random-`e_I` Gaussian elimination attack for high-weight Syndrome Decoding
+/// (near or above the Gilbert-Varshamov bound).
+///
+/// Sampling a uniform `e_I in F_2^k` and solving `e_R = H_R^{-1} (s - H_I e_I)`
+/// yields weight `w` with probability `p_hit = binom(n, w) / 2^n`, costing
+/// `~ (1 / p_hit) * r^2` operations (bounded above by exhaustive search over `F_2^k`).
+pub fn random_ei_gauss_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate {
+    let r = params.n.saturating_sub(params.k);
+    let log2_p_hit = log2_binom(params.n, params.w) - (params.n as f64);
+    let log2_iter = (-log2_p_hit).max(0.0).min(params.k as f64);
+    let gauss_cost = match metric {
+        SecurityMetric::BrFixed => ((r as f64).max(2.0)).log2() * 2.0,
+        SecurityMetric::MwWorkfactor => ((r as f64).max(2.0)).log2() * 2.5,
+    };
+    let classical_bits = log2_iter + gauss_cost;
+    let quantum_bits = (0.5 * log2_iter + ((r as f64).max(2.0)).log2()).min(classical_bits);
+
+    AttackEstimate {
+        attack: "Random-e_I Gauss".to_string(),
+        classical_bits,
+        quantum_bits,
+        block_size_beta: None,
+        notes: format!(
+            "n={}, k={}, w={}, log2(iter)={:.2}",
+            params.n, params.k, params.w, log2_iter
+        ),
+    }
+}
+
+/// Run all ISD attacks (Prange, Lee-Brickell, Stern, BJMM, Random-e_I Gauss) on a Syndrome Decoding instance.
 pub fn estimate_sd(
     params: &SdParams,
     target_bits: f64,
@@ -339,6 +368,7 @@ pub fn estimate_sd(
         lee_brickell_attack(&eff, metric),
         stern_attack(&eff, metric),
         bjmm_attack(&eff, metric),
+        random_ei_gauss_attack(&eff, metric),
     ];
     if complement_used {
         for atk in &mut attacks {
