@@ -30,6 +30,51 @@ pub fn cmd_audit_axioms(lean_root_opt: Option<&Path>, cfg: &RenderConfig) -> i32
     let matched_rules = total_rules.saturating_sub(report.missing_lean_proofs.len());
     let exit_code = if report.passed { 0 } else { 5 };
 
+    if cfg.is_sarif() {
+        let mut diags = Vec::new();
+        if !report.bijection_ok {
+            for name in &report.missing_lean_proofs {
+                diags.push(proofoven_ir::DiagnosticEnvelope::error(
+                    "E_AUDIT_MISSING_LEAN_PROOF",
+                    proofoven_ir::OvenVerdict::Burnt,
+                    proofoven_syntax::Span::default(),
+                    format!("Missing Lean 4 proof for rewrite rule `{name}`"),
+                ));
+            }
+            for name in &report.extra_lean_proofs {
+                diags.push(proofoven_ir::DiagnosticEnvelope::error(
+                    "E_AUDIT_EXTRA_LEAN_PROOF",
+                    proofoven_ir::OvenVerdict::Burnt,
+                    proofoven_syntax::Span::default(),
+                    format!("Extra Lean 4 proof with no matching Rust rule: `{name}`"),
+                ));
+            }
+        }
+        for ax in &report.forbidden_axioms {
+            diags.push(proofoven_ir::DiagnosticEnvelope::error(
+                "E_LEAN_AXIOM_AUDIT_FAIL",
+                proofoven_ir::OvenVerdict::Burnt,
+                proofoven_syntax::Span::default(),
+                format!("Forbidden Lean 4 axiom detected: `{ax}`"),
+            ));
+        }
+        if !report.passed && diags.is_empty() {
+            diags.push(proofoven_ir::DiagnosticEnvelope::error(
+                "E_LEAN_AXIOM_AUDIT_FAIL",
+                proofoven_ir::OvenVerdict::Burnt,
+                proofoven_syntax::Span::default(),
+                "Axiom and bijection audit failed.".to_string(),
+            ));
+        }
+        cfg.print_json(&crate::sarif::build_sarif(
+            "audit-axioms",
+            &lean_root.display().to_string(),
+            "",
+            &diags,
+        ));
+        return exit_code;
+    }
+
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": report.passed,

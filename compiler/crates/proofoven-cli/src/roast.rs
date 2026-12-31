@@ -1647,9 +1647,10 @@ pub fn cmd_test(
     let mut inconclusive = 0usize;
 
     for path in files {
-        // RT-TEST-02: Under `--format json`, never call `parse_file_only` (which prints a
-        // standalone JSON document on stdout before `cmd_test` prints its summary JSON).
-        let (display, source, ast) = if cfg.is_json() {
+        let machine_out = cfg.is_json() || cfg.is_sarif();
+        // RT-TEST-02: Under `--format json` or `--format sarif`, never call `parse_file_only`
+        // (which prints a standalone JSON document on stdout before `cmd_test` prints its output).
+        let (display, source, ast) = if machine_out {
             let (disp, src) = match crate::common::read_source_file(path) {
                 Ok(x) => x,
                 Err(msg) => {
@@ -1699,7 +1700,7 @@ pub fn cmd_test(
             for d in &static_errors {
                 file_errors.push(format!("{display}: [{}] {}", d.code, d.message));
             }
-            if !cfg.is_json() {
+            if !machine_out {
                 for line in render_diagnostics(&display, &source, &static_errors, cfg) {
                     eprintln!("{line}");
                 }
@@ -1721,6 +1722,12 @@ pub fn cmd_test(
             false,
         ) {
             file_errors.push(format!("{display}: {e}"));
+            static_diags.push(DiagnosticEnvelope::error(
+                "E_TEST_CONFIG",
+                OvenVerdict::Raw,
+                proofoven_syntax::Span::default(),
+                format!("{display}: {e}"),
+            ));
             failed += 1;
             continue;
         }
@@ -1741,6 +1748,12 @@ pub fn cmd_test(
             }
             Err(e) => {
                 file_errors.push(format!("{display}: {e}"));
+                static_diags.push(DiagnosticEnvelope::error(
+                    "E_TEST_RUNTIME",
+                    OvenVerdict::Raw,
+                    proofoven_syntax::Span::default(),
+                    format!("{display}: {e}"),
+                ));
                 failed += 1;
             }
         }
@@ -1754,6 +1767,47 @@ pub fn cmd_test(
         0
     };
     let ok = exit_code == 0;
+
+    if cfg.is_sarif() {
+        let mut sarif_diags = static_diags.clone();
+        for (file, o) in &all_rows {
+            if !o.passed {
+                if o.inconclusive {
+                    sarif_diags.push(DiagnosticEnvelope::warning(
+                        "W_TEST_INCONCLUSIVE",
+                        proofoven_syntax::Span::default(),
+                        format!(
+                            "{file}: test `{}` inconclusive: {}",
+                            o.name,
+                            o.error.as_deref().unwrap_or("inconclusive")
+                        ),
+                    ));
+                } else {
+                    sarif_diags.push(DiagnosticEnvelope::error(
+                        "E_TEST_FAILED",
+                        OvenVerdict::Raw,
+                        proofoven_syntax::Span::default(),
+                        format!(
+                            "{file}: test `{}` failed: {}",
+                            o.name,
+                            o.error.as_deref().unwrap_or("failed")
+                        ),
+                    ));
+                }
+            }
+        }
+        let target_uri = files
+            .first()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<test>".to_string());
+        cfg.print_json(&crate::sarif::build_sarif(
+            "test",
+            &target_uri,
+            "",
+            &sarif_diags,
+        ));
+        return exit_code;
+    }
 
     if cfg.is_json() {
         let json_rows: Vec<_> = all_rows

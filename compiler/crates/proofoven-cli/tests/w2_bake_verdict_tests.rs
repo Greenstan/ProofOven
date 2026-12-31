@@ -928,3 +928,136 @@ scheme ToyXor is SymEnc:
         "expected forwarded seed 0x1234567890abcdef in property_seed_notice, got: {notice}"
     );
 }
+
+#[test]
+fn hw_w2_case_a_zero_error_diags_and_stage3_error_blocks_ok() {
+    // RT-W14-03: Case A unclaimed attack witnesses must not pair ok:true/exit 0 with error diags.
+    let out = run_oven(&[
+        "bake",
+        "--format",
+        "json",
+        "examples/09_attacking_weak_ciphers.oven",
+    ]);
+    let j = parse_json(&out);
+    assert_eq!(out.status.code(), Some(0), "{j}");
+    assert_eq!(j["ok"], true, "{j}");
+    let errs: Vec<_> = j["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == "Error")
+        .collect();
+    assert!(errs.is_empty(), "Case A ok:true must have 0 Error diags: {errs:?}");
+
+    let sarif_out = run_oven(&[
+        "bake",
+        "--format",
+        "sarif",
+        "examples/09_attacking_weak_ciphers.oven",
+    ]);
+    assert_eq!(sarif_out.status.code(), Some(0));
+    let sj = parse_json(&sarif_out);
+    let sarif_errs: Vec<_> = sj["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["level"] == "error")
+        .collect();
+    assert!(
+        sarif_errs.is_empty(),
+        "Case A SARIF exit 0 must have 0 error-level results: {sarif_errs:?}"
+    );
+
+    // RT-W14-04: Stage 3 Severity::Error (E_PROVER_UNPROVED_LEMMA) must fail Underbaked (rc=3).
+    let ex14 = run_oven(&[
+        "bake",
+        "--format",
+        "json",
+        "examples/14_simulation_based_proof.oven",
+    ]);
+    let j14 = parse_json(&ex14);
+    assert_eq!(ex14.status.code(), Some(3), "{j14}");
+    assert_eq!(j14["ok"], false, "{j14}");
+    assert_eq!(j14["verdict"], "Underbaked", "{j14}");
+
+    // RT-W14-20: Horizon receipt must never claim NO ATTACK FOUND alongside BURNT.
+    let ex20 = run_oven(&["bake", "--format", "plain", "examples/20_zk_circuits.oven"]);
+    assert_eq!(ex20.status.code(), Some(5));
+    let s20 = String::from_utf8_lossy(&ex20.stdout);
+    assert!(
+        !s20.contains("NO ATTACK FOUND WITHIN MODEL"),
+        "RT-W14-20: BURNT bake must not print NO ATTACK FOUND:\n{s20}"
+    );
+
+    // RT-W14-22: E_INFOFLOW_SECRET_LEAK must be Severity::Error in Case A and block ok:true.
+    let dir = make_temp_dir("hw_w2_infoflow_case_a");
+    let _guard = DirGuard(dir.clone());
+    let src = dir.join("infoflow_case_a.oven");
+    fs::write(
+        &src,
+        "level L1\nprotocol Leaky:\n  parties: A, B\n  A:\n    sk <-$ Bits(128)\n  A -> B: sk\n",
+    )
+    .unwrap();
+    let inf_out = run_oven(&["bake", "--format", "json", src.to_str().unwrap()]);
+    assert_eq!(inf_out.status.code(), Some(3));
+    let ij = parse_json(&inf_out);
+    assert_eq!(ij["ok"], false, "{ij}");
+    assert!(
+        ij["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "E_INFOFLOW_SECRET_LEAK" && d["severity"] == "Error"),
+        "expected Error E_INFOFLOW_SECRET_LEAK: {ij}"
+    );
+    let inf_sarif = run_oven(&["bake", "--format", "sarif", src.to_str().unwrap()]);
+    assert_eq!(inf_sarif.status.code(), Some(3));
+    let isj = parse_json(&inf_sarif);
+    assert!(
+        isj["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["ruleId"] == "E_INFOFLOW_SECRET_LEAK" && r["level"] == "error"),
+        "expected SARIF error E_INFOFLOW_SECRET_LEAK: {isj}"
+    );
+
+    // RT-W14-23: --emit-cert must not write empty `[]`, and cook --to lean must fail on Burnt proof.
+    let stray = dir.join("stray.json");
+    let emit_out = run_oven(&[
+        "bake",
+        "--cert-v2",
+        "--emit-cert",
+        stray.to_str().unwrap(),
+        "examples/13_ind_cpa_prf_outline.oven",
+        "--format",
+        "plain",
+    ]);
+    assert_ne!(emit_out.status.code(), Some(0));
+    assert!(!stray.exists(), "--emit-cert must not write empty [] file");
+
+    let zero_loss = dir.join("zero_loss.oven");
+    fs::write(
+        &zero_loss,
+        r#"level L2
+theorem bad_loss
+  assuming DDH(G)
+  claim: G0 ~= G1
+  bound: 0
+proof:
+  G0 ~> G1 by reduce DDH(G) using R | loss: 0
+"#,
+    )
+    .unwrap();
+    let cook_out = run_oven(&[
+        "cook",
+        "--to",
+        "lean",
+        "--format",
+        "json",
+        zero_loss.to_str().unwrap(),
+    ]);
+    assert_ne!(cook_out.status.code(), Some(0));
+    let cj = parse_json(&cook_out);
+    assert_eq!(cj["ok"], false, "cook --to lean must fail on failing proof: {cj}");
+}

@@ -5,8 +5,8 @@ use crate::common::{
 };
 use crate::estimate::render_complexity_section;
 use crate::render::{
-    render_attack_report_card, render_card, render_diagnostics, render_horizon_section,
-    RenderConfig,
+    reconcile_horizon_label, render_attack_report_card, render_card, render_diagnostics,
+    render_horizon_section, RenderConfig,
 };
 use crate::sarif::{build_sarif, build_sarif_nonempty_on_failure};
 use crate::tui_attack::{run_attack_tui, AttackTuiApp};
@@ -33,7 +33,7 @@ use proofoven_cryptanalysis::targeted_oven::{
     extract_targets_from_oven, extract_targets_from_trace, load_target_document, TargetDocument,
     TraceMetaV2,
 };
-use proofoven_cryptanalysis::witness::NO_ATTACK_VERDICT_LABEL;
+use proofoven_cryptanalysis::witness::{INCONCLUSIVE_VERDICT_LABEL, NO_ATTACK_VERDICT_LABEL};
 use proofoven_cryptanalysis::{
     run_l1_falsifier_with_options, witness_refutes_claim, AccessModel,
     AnalysisReport, AttackGoal, AttackOptions, AttackWitness, EpistemicHorizonReceipt,
@@ -145,6 +145,68 @@ fn combine_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
     } else {
         a
     }
+}
+
+/// Single invariant for `exit_code == 0` / `ok: true`: no `Severity::Error`
+/// diagnostic may coexist with a passing verdict (`Baked`/`Proofed`/`NoClaims`/`ParBaked`).
+fn fold_error_verdict(verdict: OvenVerdict, diags: &[DiagnosticEnvelope]) -> OvenVerdict {
+    let mut out = verdict;
+    for d in diags {
+        if d.severity == Severity::Error {
+            let impact = match d.verdict_impact {
+                OvenVerdict::Baked
+                | OvenVerdict::Proofed
+                | OvenVerdict::NoClaims
+                | OvenVerdict::ParBaked => OvenVerdict::Underbaked,
+                other => other,
+            };
+            out = combine_verdict(out, impact);
+        }
+    }
+    out
+}
+
+/// Remove raw `Severity::Error` diagnostics belonging to witnesses that were
+/// demoted to unclaimed/out-of-scope warnings.
+fn strip_witness_error_diags(diags: &mut Vec<DiagnosticEnvelope>, witnesses: &[AttackWitness]) {
+    if witnesses.is_empty() {
+        return;
+    }
+    diags.retain(|d| {
+        if d.severity != Severity::Error {
+            return true;
+        }
+        !witnesses.iter().any(|dw| {
+            d.code == dw.diagnostic.code
+                && d.message == dw.diagnostic.message
+                && d.witness_artifact == dw.diagnostic.witness_artifact
+        })
+    });
+}
+
+fn emit_verify_cert_sarif(
+    cert_path: &Path,
+    code: &str,
+    message: &str,
+    accepted: bool,
+    cfg: &RenderConfig,
+) {
+    let diags = if accepted {
+        Vec::new()
+    } else {
+        vec![DiagnosticEnvelope::error(
+            code,
+            OvenVerdict::Burnt,
+            Span::default(),
+            message.to_string(),
+        )]
+    };
+    cfg.print_json(&build_sarif(
+        "verify-cert",
+        &cert_path.display().to_string(),
+        "",
+        &diags,
+    ));
 }
 
 /// Final certification gate for `oven bake`.
@@ -2806,18 +2868,7 @@ pub(crate) fn gate_analysis_against_claims(
         }
     }
 
-    if !dropped_witnesses.is_empty() {
-        analysis.diagnostics.retain(|d| {
-            if d.severity != Severity::Error {
-                return true;
-            }
-            !dropped_witnesses.iter().any(|dw| {
-                d.code == dw.diagnostic.code
-                    && d.message == dw.diagnostic.message
-                    && d.witness_artifact == dw.diagnostic.witness_artifact
-            })
-        });
-    }
+    strip_witness_error_diags(&mut analysis.diagnostics, &dropped_witnesses);
     analysis.diagnostics.extend(extra_warnings);
     analysis.witnesses = kept_witnesses;
 
@@ -2830,15 +2881,23 @@ pub(crate) fn gate_analysis_against_claims(
     for w in &analysis.witnesses {
         recomputed = combine_verdict(recomputed, w.diagnostic.verdict_impact);
     }
-    for d in &analysis.diagnostics {
-        if d.severity == Severity::Error {
-            recomputed = combine_verdict(recomputed, d.verdict_impact);
-        }
-    }
+    recomputed = fold_error_verdict(recomputed, &analysis.diagnostics);
     analysis.verdict = recomputed;
-    if analysis.witnesses.is_empty() {
-        analysis.horizon.verdict_label = NO_ATTACK_VERDICT_LABEL.to_string();
-    }
+    let has_inconc = analysis
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "W_ATTACK_INCONCLUSIVE");
+    let has_findings = !analysis.witnesses.is_empty()
+        || analysis
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+    reconcile_horizon_label(
+        &mut analysis.horizon,
+        analysis.verdict,
+        has_inconc,
+        has_findings,
+    );
 }
 
 fn hop_status_label(status: HopStatus) -> &'static str {
@@ -3035,6 +3094,7 @@ fn certify_prover_report_v3(
     let mut v3_certs: Vec<V3AnyCert> = Vec::new();
     let mut rust_cert_results: Vec<CertCheckResult> = Vec::new();
     let mut mixed_v1_lean_sources: Vec<String> = Vec::new();
+    let mut mixed_v1_certs: Vec<ProofCertificateV1> = Vec::new();
     let mut certificates_verified = 0usize;
     let mut certificates_failed = 0usize;
     let mut diagnostics: Vec<DiagnosticEnvelope> = Vec::new();
@@ -3133,6 +3193,7 @@ fn certify_prover_report_v3(
                 }
                 if non_v3_ok {
                     certificates_verified += 1;
+                    mixed_v1_certs.extend(v1_certs.iter().cloned());
                 } else {
                     certificates_failed += 1;
                     v3_failed_theorems.insert(thm.theorem_name.clone());
@@ -3305,7 +3366,7 @@ fn certify_prover_report_v3(
         && certificates_verified == prover_report.theorems.len();
 
     if let Some(cert_out) = opts.emit_cert
-        && !v3_certs.is_empty()
+        && (!v3_certs.is_empty() || !mixed_v1_certs.is_empty())
     {
         if let Some(parent) = cert_out.parent()
             && !parent.as_os_str().is_empty()
@@ -3316,11 +3377,43 @@ fn certify_prover_report_v3(
                 format!("failed to create --emit-cert directory: {e}"),
             ));
         }
-        let json_payload = if v3_certs.len() == 1 {
-            v3_certs[0].to_json_pretty()
+        let json_payload = if !v3_certs.is_empty() && mixed_v1_certs.is_empty() {
+            if v3_certs.len() == 1 {
+                v3_certs[0].to_json_pretty()
+            } else {
+                serde_json::to_string_pretty(&v3_certs)
+                    .map_err(|e| format!("failed to serialize ProofCertificateV3: {e}"))
+            }
+        } else if v3_certs.is_empty() {
+            if mixed_v1_certs.len() == 1 {
+                serde_json::to_string_pretty(&mixed_v1_certs[0])
+                    .map_err(|e| format!("failed to serialize ProofCertificateV1: {e}"))
+            } else {
+                serde_json::to_string_pretty(&mixed_v1_certs)
+                    .map_err(|e| format!("failed to serialize ProofCertificateV1: {e}"))
+            }
         } else {
-            serde_json::to_string_pretty(&v3_certs)
-                .map_err(|e| format!("failed to serialize ProofCertificateV3: {e}"))
+            // Preserve both V3 and V1 certificates in a single JSON bundle array.
+            let mut bundle: Vec<serde_json::Value> =
+                Vec::with_capacity(v3_certs.len() + mixed_v1_certs.len());
+            for c in &v3_certs {
+                bundle.push(serde_json::to_value(c).map_err(|e| {
+                    (
+                        "emit-cert".to_string(),
+                        format!("failed to serialize ProofCertificateV3: {e}"),
+                    )
+                })?);
+            }
+            for c in &mixed_v1_certs {
+                bundle.push(serde_json::to_value(c).map_err(|e| {
+                    (
+                        "emit-cert".to_string(),
+                        format!("failed to serialize ProofCertificateV1: {e}"),
+                    )
+                })?);
+            }
+            serde_json::to_string_pretty(&bundle)
+                .map_err(|e| format!("failed to serialize mixed V3+V1 certificate bundle: {e}"))
         };
         match json_payload {
             Ok(s) => {
@@ -3523,6 +3616,7 @@ fn certify_prover_report_v2(
 
     if !opts.no_certify
         && let Some(cert_out) = opts.emit_cert
+        && !canonical_certs.is_empty()
     {
         if let Some(parent) = cert_out.parent()
             && !parent.as_os_str().is_empty()
@@ -4172,6 +4266,7 @@ pub(crate) fn certify_prover_report(
 
     if !opts.no_certify
         && let Some(cert_out) = opts.emit_cert
+        && !canonical_certs.is_empty()
     {
         if let Some(parent) = cert_out.parent()
             && !parent.as_os_str().is_empty()
@@ -5429,14 +5524,17 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .findings
         .iter()
         .map(|f| {
-            DiagnosticEnvelope::warning(
-                &f.code,
-                Span::default(),
-                format!(
-                    "[protocol `{}`] secret `{}` flows to sink `{}`: {} (hint: {})",
-                    f.protocol, f.variable, f.sink, f.message, f.repair_hint
-                ),
-            )
+            let msg = format!(
+                "[protocol `{}`] secret `{}` flows to sink `{}`: {} (hint: {})",
+                f.protocol, f.variable, f.sink, f.message, f.repair_hint
+            );
+            if f.code == "E_INFOFLOW_SECRET_LEAK" {
+                DiagnosticEnvelope::error(&f.code, OvenVerdict::Underbaked, Span::default(), msg)
+                    .with_cause(BurnCause::SecretEscape)
+                    .with_repair(f.repair_hint.clone())
+            } else {
+                DiagnosticEnvelope::warning(&f.code, Span::default(), msg)
+            }
         })
         .collect();
     let synthesized_sims: Vec<CegisResult> = if opts.synthesize_sim {
@@ -5627,8 +5725,15 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         let mut all_diags = loaded.diagnostics.clone();
         all_diags.extend(infoflow_diags.clone());
-        all_diags.extend(analysis.diagnostics.clone());
-        if !has_attack_inconclusive {
+        let mut stage2_diags = analysis.diagnostics.clone();
+        // Match Case B (`gate_analysis_against_claims`): unclaimed witnesses are demoted to
+        // `W_UNCLAIMED_ATTACK_FOUND` warnings, so remove their raw `Severity::Error` entries.
+        strip_witness_error_diags(&mut stage2_diags, &analysis.witnesses);
+        all_diags.extend(stage2_diags);
+        let has_infoflow_error = infoflow_diags
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+        if !has_attack_inconclusive && !has_infoflow_error {
             all_diags.push(
                 DiagnosticEnvelope::warning(
                     "W_BAKE_NO_CLAIMS",
@@ -5649,18 +5754,26 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         }
         let all_diags = dedup_diagnostics(all_diags);
 
-        // S17-A-07 & R5-VRD-04: `W_ATTACK_INCONCLUSIVE` must NEVER exit 0 with `○ NO CLAIMS`
-        // (and under `--strict`, high-severity security warnings must also fail closed).
+        // S17-A-07, RT-W14-22 & R5-VRD-04: `W_ATTACK_INCONCLUSIVE` and any `Severity::Error`
+        // (including `E_INFOFLOW_SECRET_LEAK`) must NEVER exit 0 with `○ NO CLAIMS`.
         let strict_warn_blocked = opts.strict
             && all_diags
                 .iter()
                 .any(is_strict_blocking_security_warning);
-        let final_verdict = if has_attack_inconclusive || strict_warn_blocked {
+        let base_verdict = if has_attack_inconclusive || has_infoflow_error || strict_warn_blocked {
             OvenVerdict::Underbaked
         } else {
             OvenVerdict::NoClaims
         };
+        let final_verdict = fold_error_verdict(base_verdict, &all_diags);
         let exit_code = final_verdict.exit_code(opts.strict);
+        reconcile_horizon_label(
+            &mut analysis.horizon,
+            final_verdict,
+            has_attack_inconclusive,
+            !analysis.witnesses.is_empty()
+                || all_diags.iter().any(|d| d.severity == Severity::Error),
+        );
 
         let (nc_lean, nc_cert) = crate::scheme_correct::apply_correctness_artifacts(
             &l3_correct,
@@ -5835,7 +5948,22 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         } else {
             analysis.verdict
         };
+        let final_verdict = fold_error_verdict(final_verdict, &analysis.diagnostics);
         let exit_code = final_verdict.exit_code(opts.strict);
+        reconcile_horizon_label(
+            &mut analysis.horizon,
+            final_verdict,
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+            !analysis.witnesses.is_empty()
+                || has_inline_test_failure
+                || analysis
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error),
+        );
         if cfg.is_sarif() {
             let mut all_diags = loaded.diagnostics.clone();
             all_diags.extend(infoflow_diags.clone());
@@ -5930,6 +6058,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         },
         prover_report.verdict,
     );
+    // RT-W14-04: Fold Stage 3 `Severity::Error` diagnostics into `final_verdict`.
+    final_verdict = fold_error_verdict(final_verdict, &prover_report.diagnostics);
     let mut all_diags = loaded.diagnostics.clone();
     all_diags.extend(infoflow_diags.clone());
     all_diags.extend(analysis.diagnostics.clone());
@@ -6150,7 +6280,23 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     if has_uncertified_infoflow_leak {
         final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
     }
+    // If a CoreV3Sim certificate covers a protocol's infoflow finding, demote that finding
+    // from `Severity::Error` to `Severity::Warning` before enforcing the global error invariant.
+    if !sim_certified_protocols.is_empty() {
+        for d in &mut all_diags {
+            if d.code == "E_INFOFLOW_SECRET_LEAK"
+                && d.severity == Severity::Error
+                && sim_certified_protocols.iter().any(|p| {
+                    d.message.starts_with(&format!("[protocol `{p}`]"))
+                })
+            {
+                d.severity = Severity::Warning;
+                d.verdict_impact = OvenVerdict::NoClaims;
+            }
+        }
+    }
     all_diags = dedup_diagnostics(all_diags);
+    final_verdict = fold_error_verdict(final_verdict, &all_diags);
 
     // Certification gate: the only place a user-facing `✓ BAKED` can be awarded.
     // Spec 15 F1: `v3_semantic_certified` is `true` iff every theorem in this L3 file
@@ -6271,6 +6417,13 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let exit_code = final_verdict.exit_code(opts.strict);
+    reconcile_horizon_label(
+        &mut analysis.horizon,
+        final_verdict,
+        all_diags.iter().any(|d| d.code == "W_ATTACK_INCONCLUSIVE"),
+        !analysis.witnesses.is_empty()
+            || all_diags.iter().any(|d| d.severity == Severity::Error),
+    );
 
     if cfg.is_sarif() {
         cfg.print_json(&build_sarif("bake", &loaded.path, &loaded.source, &all_diags));
@@ -6975,15 +7128,31 @@ fn file_has_bv_targets(ast: &SourceFile) -> bool {
 
 fn filter_sym_l1_report(mut report: AnalysisReport, file_path: &str) -> AnalysisReport {
     report.witnesses.retain(|w| w.attack_id.starts_with("BRK-"));
-    report.diagnostics = report
+    let mut diags: Vec<DiagnosticEnvelope> = report
         .witnesses
         .iter()
         .map(|w| w.diagnostic.clone())
         .collect();
+    for d in report.diagnostics {
+        if d.code == "W_ATTACK_INCONCLUSIVE"
+            && !diags
+                .iter()
+                .any(|existing| existing.code == d.code && existing.message == d.message)
+        {
+            diags.push(d);
+        }
+    }
+    let has_inconclusive = diags.iter().any(|d| d.code == "W_ATTACK_INCONCLUSIVE");
+    report.diagnostics = diags;
     if report.witnesses.is_empty() {
-        report.verdict = OvenVerdict::Baked;
-        report.horizon.verdict_label = NO_ATTACK_VERDICT_LABEL.to_string();
-        report.horizon.horizon_bounds = format!("no concrete sym targets found in {file_path}");
+        if has_inconclusive {
+            report.verdict = OvenVerdict::Underbaked;
+            report.horizon.verdict_label = INCONCLUSIVE_VERDICT_LABEL.to_string();
+        } else {
+            report.verdict = OvenVerdict::Baked;
+            report.horizon.verdict_label = NO_ATTACK_VERDICT_LABEL.to_string();
+            report.horizon.horizon_bounds = format!("no concrete sym targets found in {file_path}");
+        }
     } else {
         let has_burnt = report
             .witnesses
@@ -8911,7 +9080,7 @@ pub fn cmd_attack(
         }
     }
 
-    let file_concrete_audit: Option<ConcreteAuditReport> = if !file_audit_targets.is_empty() {
+    let mut file_concrete_audit: Option<ConcreteAuditReport> = if !file_audit_targets.is_empty() {
         let mut budget = AttackBudget::default();
         let policy = AuditPolicy::default();
         Some(audit_targets(&file_audit_targets, &policy, &mut budget))
@@ -8953,7 +9122,7 @@ pub fn cmd_attack(
     let run_sym_l1 = loaded.is_some()
         && plugins.is_empty()
         && matches!(pillar_norm.as_str(), "sym" | "symmetric");
-    let report = if run_l1_proto {
+    let mut report = if run_l1_proto {
         loaded
             .as_ref()
             .map(|l| run_l1_falsifier_with_options(&l.ir, attack_opts))
@@ -8996,7 +9165,7 @@ pub fn cmd_attack(
         }
     }
 
-    let plugin_report: Option<PluginAuditReport> = if run_plugins {
+    let mut plugin_report: Option<PluginAuditReport> = if run_plugins {
         loaded.as_ref().map(|l| {
             let mut registry = DetectorRegistry::with_builtins();
             let _ = registry.load_oven_plugins(&l.ast);
@@ -9188,13 +9357,13 @@ pub fn cmd_attack(
         1
     } else if has_concrete_weak {
         OvenVerdict::BurntWeak.exit_code(false)
-    } else if has_ac4_unknown {
+    } else if has_ac4_unknown || has_l1_inconclusive {
         2
     } else {
         0
     };
 
-    let pillar_horizon: Option<EpistemicHorizonReceipt> =
+    let mut pillar_horizon: Option<EpistemicHorizonReceipt> =
         if report.is_none() && plugin_report.is_none() && !horizon_notes.is_empty() {
             Some(EpistemicHorizonReceipt {
                 verdict_label: NO_ATTACK_VERDICT_LABEL.to_string(),
@@ -9208,6 +9377,52 @@ pub fn cmd_attack(
         } else {
             None
         };
+
+    // RT-W14-20: Reconcile all attack horizon receipts from one single source of truth.
+    let attack_has_findings = has_l1_burnt
+        || has_stage1_burnt
+        || has_plugin_errors
+        || has_equiv_distinguished
+        || has_ac4_findings
+        || bv_failed
+        || has_concrete_burnt
+        || has_concrete_weak
+        || has_ac4_invalid_prime;
+    let attack_has_inconclusive = has_l1_inconclusive || has_ac4_unknown;
+    let attack_verdict = match exit_code {
+        5 => OvenVerdict::Burnt,
+        4 => OvenVerdict::BurntWeak,
+        1 => OvenVerdict::Raw,
+        2 => OvenVerdict::Underbaked,
+        _ => OvenVerdict::Baked,
+    };
+    if let Some(ref mut r) = report {
+        reconcile_horizon_label(
+            &mut r.horizon,
+            attack_verdict,
+            attack_has_inconclusive,
+            attack_has_findings,
+        );
+    }
+    if let Some(ref mut pr) = plugin_report {
+        reconcile_horizon_label(
+            &mut pr.epistemic_horizon,
+            attack_verdict,
+            attack_has_inconclusive,
+            attack_has_findings,
+        );
+    }
+    if let Some(ref mut h) = pillar_horizon {
+        reconcile_horizon_label(h, attack_verdict, attack_has_inconclusive, attack_has_findings);
+    }
+    if let Some(ref mut ca) = file_concrete_audit {
+        reconcile_horizon_label(
+            &mut ca.horizon,
+            attack_verdict,
+            attack_has_inconclusive,
+            attack_has_findings,
+        );
+    }
 
     if tui && !cfg.is_json() && !cfg.is_sarif() {
         let target_label = loaded
@@ -9434,10 +9649,17 @@ pub fn cmd_attack(
             cfg.amber(&r.horizon.verdict_label)
         } else if let Some(ref pr) = plugin_report {
             if pr.findings.is_empty() {
-                if let Some(ref r) = report {
-                    cfg.emerald(&r.horizon.verdict_label)
+                let lbl = if let Some(ref r) = report {
+                    &r.horizon.verdict_label
                 } else {
-                    cfg.emerald(&pr.epistemic_horizon.verdict_label)
+                    &pr.epistemic_horizon.verdict_label
+                };
+                if has_ac4_findings || has_equiv_distinguished || bv_failed || has_concrete_burnt {
+                    cfg.crimson(lbl)
+                } else if has_concrete_weak {
+                    cfg.orange(lbl)
+                } else {
+                    cfg.emerald(lbl)
                 }
             } else if has_plugin_errors {
                 cfg.crimson(&format!(
@@ -9561,14 +9783,14 @@ pub fn cmd_attack(
             format!("WEAK KEY / POLICY WARNING [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::BurntWeak),
         )
-    } else if has_plugin_warnings || has_l1_warnings {
-        (
-            format!("WARNINGS DETECTED [{:.0}ms]", elapsed_ms),
-            (245, 194, 66),
-        )
     } else if has_l1_inconclusive || has_ac4_unknown {
         (
             format!("INCONCLUSIVE [{:.0}ms]", elapsed_ms),
+            (245, 194, 66),
+        )
+    } else if has_plugin_warnings || has_l1_warnings {
+        (
+            format!("WARNINGS DETECTED [{:.0}ms]", elapsed_ms),
             (245, 194, 66),
         )
     } else if equiv_results.is_some() {
@@ -11105,7 +11327,9 @@ fn cmd_verify_cert_v3(
             Ok(c) => vec![c],
             Err(err_msg) => {
                 let elapsed_us = t0.elapsed().as_micros() as u64;
-                if as_json {
+                if cfg.is_sarif() {
+                    emit_verify_cert_sarif(cert_path, "E_CERT_MALFORMED_JSON", &err_msg, false, cfg);
+                } else if as_json {
                     let payload = serde_json::json!({
                         "ok": false,
                         "accepted": false,
@@ -11143,7 +11367,15 @@ fn cmd_verify_cert_v3(
     } else {
         if let Some(dup_key) = find_duplicate_json_key(raw) {
             let err_msg = format!("duplicate JSON object key `{dup_key}`");
-            if as_json {
+            if cfg.is_sarif() {
+                emit_verify_cert_sarif(
+                    cert_path,
+                    "E_CERT_DUPLICATE_JSON_KEY",
+                    &err_msg,
+                    false,
+                    cfg,
+                );
+            } else if as_json {
                 let payload = serde_json::json!({
                     "ok": false,
                     "accepted": false,
@@ -11189,7 +11421,15 @@ fn cmd_verify_cert_v3(
                 Err(err_msg) => {
                     let elapsed_us = t0.elapsed().as_micros() as u64;
                     let msg = format!("cert[{idx}]: {err_msg}");
-                    if as_json {
+                    if cfg.is_sarif() {
+                        emit_verify_cert_sarif(
+                            cert_path,
+                            "E_CERT_MALFORMED_JSON",
+                            &msg,
+                            false,
+                            cfg,
+                        );
+                    } else if as_json {
                         let payload = serde_json::json!({
                             "ok": false,
                             "accepted": false,
@@ -11249,7 +11489,15 @@ fn cmd_verify_cert_v3(
             Ok((ir_digest, mismatches)) => {
                 source_typed_ir_blake3 = Some(ir_digest.clone());
                 if !mismatches.is_empty() {
-                    if as_json {
+                    if cfg.is_sarif() {
+                        emit_verify_cert_sarif(
+                            cert_path,
+                            E_CERT_SOURCE_MISMATCH,
+                            &mismatches.join("; "),
+                            false,
+                            cfg,
+                        );
+                    } else if as_json {
                         let payload = serde_json::json!({
                             "ok": false,
                             "accepted": false,
@@ -11304,7 +11552,9 @@ fn cmd_verify_cert_v3(
                 }
             }
             Err(err) => {
-                if as_json {
+                if cfg.is_sarif() {
+                    emit_verify_cert_sarif(cert_path, E_CERT_SOURCE_MISMATCH, &err, false, cfg);
+                } else if as_json {
                     let payload = serde_json::json!({
                         "ok": false,
                         "accepted": false,
@@ -11367,9 +11617,33 @@ fn cmd_verify_cert_v3(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let exit_code = if all_accepted && all_agreed { 0 } else { 3 };
+        let exit_code = if !all_agreed {
+            4
+        } else if all_accepted {
+            0
+        } else {
+            3
+        };
 
-        if as_json {
+        if cfg.is_sarif() {
+            let code = if !all_agreed {
+                E_CERTCHECK_LEAN_DIVERGENCE
+            } else if !forbidden_axioms.is_empty() {
+                "E_LEAN_AXIOM_AUDIT_FAIL"
+            } else {
+                "E_CERT_REJECTED"
+            };
+            let msg = if !all_agreed {
+                format!("{E_CERTCHECK_LEAN_DIVERGENCE}: ProofCertificateV3 Rust/Lean disagreement")
+            } else {
+                lean_results
+                    .iter()
+                    .filter_map(|r| r.error.clone())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            emit_verify_cert_sarif(cert_path, code, &msg, all_accepted && all_agreed, cfg);
+        } else if as_json {
             let payload = serde_json::json!({
                 "ok": all_accepted && all_agreed,
                 "accepted": all_accepted,
@@ -11460,7 +11734,9 @@ fn cmd_verify_cert_v3(
     }
 
     // 4) Pure-Rust CoreV3 Verification (`--rust` / default)
-    if as_json {
+    if cfg.is_sarif() {
+        emit_verify_cert_sarif(cert_path, "", "", true, cfg);
+    } else if as_json {
         let payload = serde_json::json!({
             "ok": true,
             "accepted": true,
@@ -11577,7 +11853,18 @@ fn cmd_verify_cert_v2(
                         | RejectReason::ResourceLimitExceeded { .. }
                 )
             ) {
-                if as_json {
+                if cfg.is_sarif() {
+                    let code = single_res
+                        .diagnostic_code
+                        .as_deref()
+                        .unwrap_or("E_CERT_MALFORMED_JSON");
+                    let msg = single_res
+                        .reject_reason
+                        .as_ref()
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "malformed V2 certificate JSON".to_string());
+                    emit_verify_cert_sarif(cert_path, code, &msg, false, cfg);
+                } else if as_json {
                     let payload = serde_json::json!({
                         "ok": false,
                         "accepted": false,
@@ -11624,7 +11911,15 @@ fn cmd_verify_cert_v2(
             match serde_json::from_str::<ProofCertificateV2>(raw) {
                 Ok(c) => (vec![c], Some((single_res, elapsed_us))),
                 Err(err) => {
-                    if as_json {
+                    if cfg.is_sarif() {
+                        emit_verify_cert_sarif(
+                            cert_path,
+                            "E_CERT_MALFORMED_JSON",
+                            &err.to_string(),
+                            false,
+                            cfg,
+                        );
+                    } else if as_json {
                         let payload = serde_json::json!({
                             "ok": false,
                             "accepted": false,
@@ -11647,7 +11942,15 @@ fn cmd_verify_cert_v2(
             if let Some(dup_key) = find_duplicate_json_key(raw) {
                 let raw_hash = blake3::hash(raw.as_bytes()).to_hex().to_string();
                 let reason = RejectReason::DuplicateJsonKey { key: dup_key };
-                if as_json {
+                if cfg.is_sarif() {
+                    emit_verify_cert_sarif(
+                        cert_path,
+                        reason.diagnostic_code(),
+                        &reason.to_string(),
+                        false,
+                        cfg,
+                    );
+                } else if as_json {
                     let payload = serde_json::json!({
                         "ok": false,
                         "accepted": false,
@@ -11684,7 +11987,15 @@ fn cmd_verify_cert_v2(
             match serde_json::from_str::<Vec<ProofCertificateV2>>(raw) {
                 Ok(list) if !list.is_empty() => (list, None),
                 Ok(_) => {
-                    if as_json {
+                    if cfg.is_sarif() {
+                        emit_verify_cert_sarif(
+                            cert_path,
+                            "E_CERT_MALFORMED_JSON",
+                            "empty V2 certificate array",
+                            false,
+                            cfg,
+                        );
+                    } else if as_json {
                         let payload = serde_json::json!({
                             "ok": false,
                             "accepted": false,
@@ -11709,7 +12020,15 @@ fn cmd_verify_cert_v2(
                     return 3;
                 }
                 Err(err) => {
-                    if as_json {
+                    if cfg.is_sarif() {
+                        emit_verify_cert_sarif(
+                            cert_path,
+                            "E_CERT_MALFORMED_JSON",
+                            &err.to_string(),
+                            false,
+                            cfg,
+                        );
+                    } else if as_json {
                         let payload = serde_json::json!({
                             "ok": false,
                             "accepted": false,
@@ -11762,7 +12081,15 @@ fn cmd_verify_cert_v2(
         let mismatches = check_cert_v2_source_binding(&certs, &compiled, src_path);
         if !mismatches.is_empty() {
             let first_blake3 = compute_cert_v2_blake3(&certs[0]);
-            if as_json {
+            if cfg.is_sarif() {
+                emit_verify_cert_sarif(
+                    cert_path,
+                    E_CERT_SOURCE_MISMATCH,
+                    &mismatches.join("; "),
+                    false,
+                    cfg,
+                );
+            } else if as_json {
                 let payload = serde_json::json!({
                     "ok": false,
                     "accepted": false,
@@ -11850,9 +12177,30 @@ fn cmd_verify_cert_v2(
         let first = &reports[0];
         let first_rust = &rust_results[0];
 
-        let exit_code = if all_agreed && all_accepted { 0 } else { 3 };
+        let exit_code = if !all_agreed {
+            4
+        } else if all_accepted {
+            0
+        } else {
+            3
+        };
 
-        if as_json {
+        if cfg.is_sarif() {
+            let code = if !all_agreed {
+                E_CERTCHECK_LEAN_DIVERGENCE
+            } else {
+                rust_results
+                    .iter()
+                    .find_map(|r| r.diagnostic_code.as_deref())
+                    .unwrap_or("E_CERT_REJECTED")
+            };
+            let msg = if !all_agreed {
+                format!("{E_CERTCHECK_LEAN_DIVERGENCE}: ProofCertificateV2 Rust/Lean disagreement")
+            } else {
+                first.rust_reasons.join("; ")
+            };
+            emit_verify_cert_sarif(cert_path, code, &msg, all_agreed && all_accepted, cfg);
+        } else if as_json {
             let payload = serde_json::json!({
                 "ok": all_agreed && all_accepted,
                 "accepted": all_agreed && all_accepted,
@@ -11968,7 +12316,18 @@ fn cmd_verify_cert_v2(
     let all_accepted = results.iter().all(|r| r.accepted);
     let first = &results[0];
 
-    if as_json {
+    if cfg.is_sarif() {
+        let code = results
+            .iter()
+            .find_map(|r| r.diagnostic_code.as_deref())
+            .unwrap_or("E_CERT_REJECTED");
+        let msg = results
+            .iter()
+            .filter_map(|r| r.reject_reason.as_ref().map(|x| x.to_string()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        emit_verify_cert_sarif(cert_path, code, &msg, all_accepted, cfg);
+    } else if as_json {
         let payload = serde_json::json!({
             "ok": all_accepted,
             "accepted": all_accepted,
@@ -12074,7 +12433,9 @@ pub fn cmd_verify_cert(
                 meta.len(),
                 proofoven_certcheck::MAX_JSON_BYTES
             );
-            if as_json {
+            if cfg.is_sarif() {
+                emit_verify_cert_sarif(cert_path, "E_CERT_MALFORMED_JSON", &msg, false, cfg);
+            } else if as_json {
                 let payload = serde_json::json!({
                     "ok": false,
                     "accepted": false,
@@ -12144,8 +12505,6 @@ pub fn cmd_verify_cert(
         );
     }
 
-    let both = use_lean_or_both;
-
     // Accept either a single canonical `ProofCertificateV1` or a JSON array of certificates.
     let certs: Vec<ProofCertificateV1> = match serde_json::from_str::<ProofCertificateV1>(&raw) {
         Ok(single) => vec![single],
@@ -12157,12 +12516,23 @@ pub fn cmd_verify_cert(
                 let t0 = Instant::now();
                 let res = check_certificate_json(&raw);
                 let elapsed_us = t0.elapsed().as_micros() as u64;
-                if as_json {
+                if cfg.is_sarif() {
+                    let code = res
+                        .diagnostic_code
+                        .as_deref()
+                        .unwrap_or("E_CERT_MALFORMED_JSON");
+                    let msg = res
+                        .reject_reason
+                        .as_ref()
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "malformed certificate JSON".to_string());
+                    emit_verify_cert_sarif(cert_path, code, &msg, false, cfg);
+                } else if as_json {
                     let payload = serde_json::json!({
                         "ok": false,
                         "accepted": res.accepted,
-                        "both": both,
-                        "agreed": !both,
+                        "both": eff_both,
+                        "agreed": !use_lean_or_both,
                         "cert_blake3": res.cert_blake3,
                         "rust_elapsed_us": elapsed_us,
                         "hops_checked": res.hops_checked,
@@ -12236,11 +12606,19 @@ pub fn cmd_verify_cert(
         let mismatches = check_cert_source_binding(&certs, &compiled, src_path);
         if !mismatches.is_empty() {
             let first_blake3 = compute_cert_blake3(&certs[0]);
-            if as_json {
+            if cfg.is_sarif() {
+                emit_verify_cert_sarif(
+                    cert_path,
+                    E_CERT_SOURCE_MISMATCH,
+                    &mismatches.join("; "),
+                    false,
+                    cfg,
+                );
+            } else if as_json {
                 let payload = serde_json::json!({
                     "ok": false,
                     "accepted": false,
-                    "both": both,
+                    "both": eff_both,
                     "source_bound": true,
                     "source_matched": false,
                     "source_path": src_path.display().to_string(),
@@ -12278,13 +12656,13 @@ pub fn cmd_verify_cert(
         }
     }
 
-    if both {
+    if use_lean_or_both {
         let root = match find_lean_root(lean_root_override) {
             Some(r) => r,
             None => {
                 emit_io_error(
                     "verify-cert",
-                    "E_LEAN_ROOT_INVALID: `--both` requires a Lean 4 workspace (`lean/` or `--lean-root <dir>`)",
+                    "E_LEAN_ROOT_INVALID: `--lean` / `--both` requires a Lean 4 workspace (`lean/` or `--lean-root <dir>`)",
                     cfg,
                 );
                 return 1;
@@ -12315,18 +12693,33 @@ pub fn cmd_verify_cert(
         let first_rust = &rust_results[0];
 
         let exit_code = if !all_agreed {
-            5
+            4
         } else if all_accepted {
             0
         } else {
             1
         };
 
-        if as_json {
+        if cfg.is_sarif() {
+            let code = if !all_agreed {
+                E_CERTCHECK_LEAN_DIVERGENCE
+            } else {
+                first_rust
+                    .diagnostic_code
+                    .as_deref()
+                    .unwrap_or("E_CERT_REJECTED")
+            };
+            let msg = if !all_agreed {
+                format!("{E_CERTCHECK_LEAN_DIVERGENCE}: Rust/Lean disagreement")
+            } else {
+                first.rust_reasons.join("; ")
+            };
+            emit_verify_cert_sarif(cert_path, code, &msg, all_agreed && all_accepted, cfg);
+        } else if as_json {
             let payload = serde_json::json!({
                 "ok": all_agreed && all_accepted,
                 "accepted": all_accepted,
-                "both": true,
+                "both": eff_both,
                 "source_bound": source_path.is_some(),
                 "source_matched": source_path.is_some(),
                 "source_path": source_path.map(|p| p.display().to_string()),
@@ -12430,7 +12823,18 @@ pub fn cmd_verify_cert(
     let total_us: u64 = latencies_us.iter().sum();
     let first = &results[0];
 
-    if as_json {
+    if cfg.is_sarif() {
+        let code = results
+            .iter()
+            .find_map(|r| r.diagnostic_code.as_deref())
+            .unwrap_or("E_CERT_REJECTED");
+        let msg = results
+            .iter()
+            .filter_map(|r| r.reject_reason.as_ref().map(|x| x.to_string()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        emit_verify_cert_sarif(cert_path, code, &msg, all_accepted, cfg);
+    } else if as_json {
         let payload = serde_json::json!({
             "ok": all_accepted,
             "accepted": all_accepted,
@@ -12522,5 +12926,147 @@ mod ev05_bound_parser_tests {
         assert!((parse_concrete_numeric_bound("(1/4)").unwrap() - 0.25).abs() < 1e-12);
         assert!((parse_concrete_numeric_bound("1e-38").unwrap() - 1e-38).abs() < 1e-50);
         assert!(parse_concrete_numeric_bound("q_H^2 / 2^lambda").is_none());
+    }
+}
+
+#[cfg(test)]
+mod hw_w2_verdict_horizon_tests {
+    use super::*;
+    use crate::render::{reconcile_horizon_label, FINDINGS_DETECTED_VERDICT_LABEL};
+    use proofoven_cryptanalysis::witness::ATTACK_FOUND_VERDICT_LABEL;
+
+    #[test]
+    fn fold_error_verdict_blocks_passing_verdicts() {
+        let err = DiagnosticEnvelope::error(
+            "E_PROVER_UNPROVED_LEMMA",
+            OvenVerdict::ParBaked,
+            Span::default(),
+            "unproved lemma",
+        );
+        assert_eq!(
+            fold_error_verdict(OvenVerdict::ParBaked, &[err.clone()]),
+            OvenVerdict::Underbaked
+        );
+        assert_eq!(
+            fold_error_verdict(OvenVerdict::NoClaims, &[err.clone()]),
+            OvenVerdict::Underbaked
+        );
+        assert_eq!(
+            fold_error_verdict(OvenVerdict::Baked, &[err]),
+            OvenVerdict::Underbaked
+        );
+        let burnt_err = DiagnosticEnvelope::error(
+            "E_ZK_UNCONSTRAINED_WITNESS",
+            OvenVerdict::Burnt,
+            Span::default(),
+            "underconstrained",
+        );
+        assert_eq!(
+            fold_error_verdict(OvenVerdict::Underbaked, &[burnt_err]),
+            OvenVerdict::Burnt
+        );
+    }
+
+    #[test]
+    fn reconcile_horizon_never_reports_no_attack_on_findings_or_inconclusive() {
+        let mut h = EpistemicHorizonReceipt {
+            verdict_label: NO_ATTACK_VERDICT_LABEL.to_string(),
+            searched_attacks: Vec::new(),
+            horizon_bounds: String::new(),
+            unmodeled_classes: Vec::new(),
+        };
+        reconcile_horizon_label(&mut h, OvenVerdict::Burnt, false, true);
+        assert_eq!(h.verdict_label, FINDINGS_DETECTED_VERDICT_LABEL);
+
+        let mut h2 = EpistemicHorizonReceipt {
+            verdict_label: NO_ATTACK_VERDICT_LABEL.to_string(),
+            searched_attacks: Vec::new(),
+            horizon_bounds: String::new(),
+            unmodeled_classes: Vec::new(),
+        };
+        reconcile_horizon_label(&mut h2, OvenVerdict::Underbaked, true, false);
+        assert_eq!(h2.verdict_label, INCONCLUSIVE_VERDICT_LABEL);
+
+        let mut h3 = EpistemicHorizonReceipt {
+            verdict_label: ATTACK_FOUND_VERDICT_LABEL.to_string(),
+            searched_attacks: Vec::new(),
+            horizon_bounds: String::new(),
+            unmodeled_classes: Vec::new(),
+        };
+        reconcile_horizon_label(&mut h3, OvenVerdict::Baked, false, false);
+        assert_eq!(h3.verdict_label, NO_ATTACK_VERDICT_LABEL);
+
+        let mut h4 = EpistemicHorizonReceipt {
+            verdict_label: ATTACK_FOUND_VERDICT_LABEL.to_string(),
+            searched_attacks: Vec::new(),
+            horizon_bounds: String::new(),
+            unmodeled_classes: Vec::new(),
+        };
+        reconcile_horizon_label(&mut h4, OvenVerdict::Burnt, false, true);
+        assert_eq!(h4.verdict_label, ATTACK_FOUND_VERDICT_LABEL);
+    }
+
+    #[test]
+    fn filter_sym_l1_report_preserves_inconclusive_diagnostics_and_label() {
+        let rep = AnalysisReport {
+            verdict: OvenVerdict::Baked,
+            witnesses: Vec::new(),
+            diagnostics: vec![DiagnosticEnvelope::warning(
+                "W_ATTACK_INCONCLUSIVE",
+                Span::default(),
+                "evaluator limit hit",
+            )],
+            horizon: EpistemicHorizonReceipt {
+                verdict_label: INCONCLUSIVE_VERDICT_LABEL.to_string(),
+                searched_attacks: Vec::new(),
+                horizon_bounds: String::new(),
+                unmodeled_classes: Vec::new(),
+            },
+        };
+        let filtered = filter_sym_l1_report(rep, "inconc.oven");
+        assert_eq!(filtered.verdict, OvenVerdict::Underbaked);
+        assert_eq!(filtered.horizon.verdict_label, INCONCLUSIVE_VERDICT_LABEL);
+        assert!(
+            filtered
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "W_ATTACK_INCONCLUSIVE")
+        );
+    }
+
+    #[test]
+    fn strip_witness_error_diags_removes_only_matching_errors() {
+        let err_diag = DiagnosticEnvelope::error(
+            "E_CA_ATTACK_VERIFIED",
+            OvenVerdict::Burnt,
+            Span::default(),
+            "attack verified",
+        );
+        let other_err = DiagnosticEnvelope::error(
+            "E_INFOFLOW_SECRET_LEAK",
+            OvenVerdict::Underbaked,
+            Span::default(),
+            "secret leak",
+        );
+        let w = AttackWitness {
+            attack_id: "BRK-19".to_string(),
+            attack_class: "Caesar".to_string(),
+            target_name: "enc".to_string(),
+            summary: "broken".to_string(),
+            reexecuted_verified: true,
+            trace_steps: Vec::new(),
+            recovered_secret: None,
+            observed_advantage: Some(1.0),
+            claimed_bound: None,
+            goal: None,
+            access_model: None,
+            queries: None,
+            data_bytes: None,
+            repair_recipe: Vec::new(),
+            diagnostic: err_diag.clone(),
+        };
+        let mut diags = vec![err_diag, other_err.clone()];
+        strip_witness_error_diags(&mut diags, &[w]);
+        assert_eq!(diags, vec![other_err]);
     }
 }

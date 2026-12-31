@@ -214,9 +214,12 @@ pub fn roast(source: &str, seed_hex: &str, expr: &str) -> String {
         }
     };
 
-    let tests_val = match run_tests(&ast, opts.clone()) {
-        Ok(ts) => serde_json::to_value(ts).unwrap_or(serde_json::Value::Array(vec![])),
-        Err(_) => serde_json::Value::Array(vec![]),
+    let (tests_val, test_err) = match run_tests(&ast, opts.clone()) {
+        Ok(ts) => (
+            serde_json::to_value(ts).unwrap_or(serde_json::Value::Array(vec![])),
+            None,
+        ),
+        Err(e) => (serde_json::Value::Array(vec![]), Some(e)),
     };
 
     let mut expr_result = None;
@@ -242,8 +245,9 @@ pub fn roast(source: &str, seed_hex: &str, expr: &str) -> String {
     combined_logs.extend(report.logs);
     let views: Vec<_> = report.party_views.into_values().collect();
 
+    let combined_err = expr_err.or(test_err);
     to_json(&RoastResponse {
-        ok: expr_err.is_none(),
+        ok: combined_err.is_none(),
         logs: combined_logs,
         warnings: report.warnings,
         outputs: serde_json::Value::String(report.last_value.to_display_string()),
@@ -252,7 +256,7 @@ pub fn roast(source: &str, seed_hex: &str, expr: &str) -> String {
         tests: tests_val,
         expr_result,
         diagnostics,
-        error: expr_err,
+        error: combined_err,
     })
 }
 
@@ -428,7 +432,11 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
     }
 
     let mut cfg = ProverConfig::default();
-    cfg.target_bits = if target_bits > 0.0 { target_bits } else { 128.0 };
+    cfg.target_bits = if target_bits.is_finite() && target_bits > 0.0 {
+        target_bits
+    } else {
+        128.0
+    };
     cfg.quantum = quantum;
 
     let report = prove_ir(&compiled.ir, &cfg);
@@ -536,13 +544,18 @@ pub fn estimate(source: &str, target_bits: f64, quantum: bool) -> String {
 
     let compiled = lower_and_check(ast);
     let mut cfg = ProverConfig::default();
-    cfg.target_bits = if target_bits > 0.0 { target_bits } else { 128.0 };
+    cfg.target_bits = if target_bits.is_finite() && target_bits > 0.0 {
+        target_bits
+    } else {
+        128.0
+    };
     cfg.quantum = quantum;
 
     let (_, has_s1_err) = fold_error_diagnostics(OvenVerdict::NoClaims, &compiled.diagnostics);
     let estimates = estimate_ir(&compiled.ir, &cfg);
+    let any_below_target = estimates.iter().any(|e| !e.meets_target);
     to_json(&EstimateResponse {
-        ok: !has_s1_err,
+        ok: !has_s1_err && !any_below_target,
         estimates: serde_json::to_value(&estimates).unwrap_or(serde_json::Value::Array(vec![])),
         diagnostics: env_diags_to_wasm(source, &compiled.diagnostics),
         error: None,
@@ -1412,7 +1425,17 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
         // Spec 15 §6 (F1): `Baked` / `certified_rust = true` is reserved for V3 semantic
         // certificates (Slice 1). Structural V1 certificates remain checked via `cert_results`
         // but cap the interim verdict at `Proofed` (or `NoClaims` if claimless).
-        if !cert_results.is_empty() && !all_certs_accepted {
+        // Fail closed when L3 produces 0 certificates (matching CLI Stage 4 semantics).
+        if cert_results.is_empty() {
+            let missing_diag = DiagnosticEnvelope::error(
+                "E_CERT_MISSING",
+                OvenVerdict::Underbaked,
+                proofoven_syntax::Span::default(),
+                "L3 certification produced 0 certificates; failing closed as Underbaked.",
+            );
+            all_diags.extend(env_diags_to_wasm(src, &[missing_diag]));
+            ("Underbaked".to_string(), false, false)
+        } else if !all_certs_accepted {
             ("Burnt".to_string(), false, false)
         } else {
             let capped = cap_wasm_verdict(OvenVerdict::Baked, has_claims);
@@ -1712,5 +1735,37 @@ proof:
             "wasm `attack` must return ok: false on W_ATTACK_INCONCLUSIVE: {inc}"
         );
         assert_eq!(inc["verdict"], "Underbaked");
+    }
+
+    #[test]
+    fn hw_w2_wasm_l3_zero_certs_and_estimate_below_target_fail_closed() {
+        // L3 file with zero theorems/certificates must fail closed (never ok: true, Proofed).
+        let l3_no_certs = "level L3\nfn id(x: Bits(128)) -> Bits(128):\n  return x\n";
+        let res: serde_json::Value =
+            serde_json::from_str(&bake_and_certify_rust(l3_no_certs, false)).expect("valid JSON");
+        assert_eq!(res["ok"], false, "L3 with 0 certs must fail closed: {res}");
+        assert_eq!(res["verdict"], "Underbaked", "L3 with 0 certs must be Underbaked: {res}");
+        assert_eq!(res["certified_rust"], false);
+        assert_eq!(res["cert_results"].as_array().unwrap().len(), 0);
+
+        // Estimate returning below-target concrete bits must report ok: false.
+        let weak_src = r#"
+level L2
+module WeakEst(secparam lambda = 64):
+  game G0:
+    return 0
+  game G1:
+    return 1
+  theorem weak_thm
+    claim: G0 ~= G1
+    bound: 1 / 2^64
+  proof:
+    G0 ~> G1 by stat_tvd | loss: 1 / 2^64
+  refine weak_thm:
+    target: classical 128 bits
+"#;
+        let est: serde_json::Value =
+            serde_json::from_str(&estimate(weak_src, 128.0, false)).expect("valid JSON");
+        assert_eq!(est["ok"], false, "estimate below target must return ok: false: {est}");
     }
 }

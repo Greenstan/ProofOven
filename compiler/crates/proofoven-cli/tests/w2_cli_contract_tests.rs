@@ -690,3 +690,84 @@ test "nested_inc_then_fail":
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn hw_w2_compile_null_verdict_attack_inconclusive_and_sarif_contracts() {
+    let root = repo_root();
+
+    // RT-W14-01: Clean static compile must emit verdict: null, status: "Ok".
+    let cmp_out = run_oven_in(
+        &root,
+        &[
+            "compile",
+            "--format",
+            "json",
+            "examples/01_using_primitives.oven",
+        ],
+    );
+    assert_eq!(cmp_out.status.code(), Some(0));
+    let cmp_json: Value = serde_json::from_slice(&cmp_out.stdout).expect("valid json");
+    assert_eq!(cmp_json["ok"], true);
+    assert_eq!(cmp_json["status"], "Ok");
+    assert!(cmp_json["verdict"].is_null(), "compile must not award Baked: {cmp_json}");
+
+    // RT-W14-02: attack and attack --pillar sym must exit 2 on W_ATTACK_INCONCLUSIVE.
+    let dir = temp_dir("hw_w2_inconc_attack");
+    let inc = dir.join("inconc_fn.oven");
+    fs::write(
+        &inc,
+        "level L2\nfn f(a: Int, k: Int) -> Int:\n  return a ^ k\n",
+    )
+    .unwrap();
+    let atk = run_oven_in(&dir, &["attack", "--format", "json", inc.to_str().unwrap()]);
+    assert_eq!(atk.status.code(), Some(2));
+    let aj: Value = serde_json::from_slice(&atk.stdout).expect("valid json");
+    assert_eq!(aj["ok"], false, "{aj}");
+    assert_eq!(aj["exit_code"], 2, "{aj}");
+
+    let atk_sym = run_oven_in(
+        &dir,
+        &[
+            "attack",
+            "--pillar",
+            "sym",
+            "--format",
+            "plain",
+            inc.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(atk_sym.status.code(), Some(2));
+    let sym_plain = String::from_utf8_lossy(&atk_sym.stdout);
+    assert!(
+        !sym_plain.contains("NO ATTACK FOUND WITHIN MODEL"),
+        "attack --pillar sym must preserve inconclusive status:\n{sym_plain}"
+    );
+    assert!(sym_plain.contains("INCONCLUSIVE"), "{sym_plain}");
+
+    // RT-W14-21: test --format sarif and verify-cert --format sarif emit valid SARIF 2.1.0.
+    let tst = run_oven_in(
+        &root,
+        &[
+            "test",
+            "--format",
+            "sarif",
+            "examples/01_using_primitives.oven",
+        ],
+    );
+    assert_eq!(tst.status.code(), Some(0));
+    let tsj: Value = serde_json::from_slice(&tst.stdout).expect("valid SARIF json");
+    assert_eq!(tsj["version"], "2.1.0", "{tsj}");
+
+    let bad_cert = dir.join("bad_cert.json");
+    fs::write(&bad_cert, "{broken").unwrap();
+    let vc = run_oven_in(
+        &dir,
+        &["verify-cert", bad_cert.to_str().unwrap(), "--format", "sarif"],
+    );
+    assert_eq!(vc.status.code(), Some(1));
+    let vcj: Value = serde_json::from_slice(&vc.stdout).expect("valid SARIF json");
+    assert_eq!(vcj["version"], "2.1.0", "{vcj}");
+    assert_eq!(vcj["runs"][0]["results"][0]["level"], "error", "{vcj}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

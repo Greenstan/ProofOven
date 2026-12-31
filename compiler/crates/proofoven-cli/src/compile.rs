@@ -624,15 +624,16 @@ pub fn cmd_compile(
     }
 
     let (verdict, exit_code) = if error_count == 0 {
-        (OvenVerdict::Baked, 0)
+        (None, 0)
     } else if has_burnt {
-        (OvenVerdict::Burnt, 5)
+        (Some(OvenVerdict::Burnt), 5)
     } else if has_burnt_weak {
-        (OvenVerdict::BurntWeak, 4)
+        (Some(OvenVerdict::BurntWeak), 4)
     } else {
-        (OvenVerdict::Raw, 1)
+        (Some(OvenVerdict::Raw), 1)
     };
     let ok = exit_code == 0;
+    let status_label = if ok { "Ok" } else { "Error" };
 
     if cfg.is_sarif() {
         cfg.print_json(&build_sarif("compile", &loaded.path, &loaded.source, &diagnostics));
@@ -642,6 +643,7 @@ pub fn cmd_compile(
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": ok,
+            "status": status_label,
             "verdict": verdict,
             "exit_code": exit_code,
             "file": loaded.path,
@@ -682,7 +684,7 @@ pub fn cmd_compile(
             cfg.bright_red("✗ FAILED"),
             error_count,
             warn_count,
-            verdict.label()
+            verdict.map(|v| v.label()).unwrap_or("Error")
         )
     };
 
