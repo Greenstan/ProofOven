@@ -1,0 +1,16 @@
+id = "H07_tornado_zk_well_constrained_standing"
+category = "H"
+parent = "C18_tornado_zk_missing_nullifier"
+perturbation = "Restore `nullifierHash == Poseidon2(nullifier)` and non-tautological recipient binding"
+literature = ["F10_impl_deviation"]
+label_sources = ["Tornado_Cash_circuit_spec", "independent_hand_review"]
+rationale = "Every private witness (secret, nullifier, recipSq) and public input (root, nullifierHash, recipient) participates in a non-trivial algebraic constraint."
+expected_verdict = "UNKNOWN"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "UNKNOWN"
+args = ["--pillar", "zk"]
+forbid = ["BURNT", "BURNT-WEAK"]

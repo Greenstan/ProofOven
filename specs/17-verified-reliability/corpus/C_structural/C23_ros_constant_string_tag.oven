@@ -1,0 +1,14 @@
+// Clean-room C23 (RT-W14-09): Concurrent Blind Schnorr with constant string tag `"msg"` (no session ID).
+// Ground truth: Constant domain tag does NOT bind concurrent sessions -> still vulnerable to ROS (adv = 1) -> BURNT.
+level L1
+
+@max_concurrency(64)
+protocol BlindSchnorrStrTag(g: Field, sk: Field, pk: Field, msg: Field):
+  round 1:
+    Prover:
+      r <-$ Z_q
+      R = g ^ r
+      b <-$ Z_q
+      c = H("msg", R, pk, msg) + b
+      s = r + c * sk
+    Prover -> Verifier: (R, c, s)

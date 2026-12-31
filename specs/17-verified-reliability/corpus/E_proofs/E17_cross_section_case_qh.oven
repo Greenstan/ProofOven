@@ -1,0 +1,24 @@
+// Clean-room E17 (RT-W14-28): Cross-section case collision `params: Q_H = 1` overriding `profile: q_H = 2^40`.
+// Ground truth: With q_H = 2^40 and lambda = 128, q_H^2 / 2^128 = 2^-48 -> 48.0b << 128b target -> BURNT-WEAK!
+level L2
+import std.assump.PRP
+secparam lambda = 128
+
+game G0:
+  a <-$ Bits(128)
+  return a
+game G1:
+  a <-$ Bits(128)
+  return a
+
+theorem t_case_qh
+  assuming PRP(AES256)
+  claim: G0 ~=_c G1
+  bound: Adv(PRP(AES256)) + q_H^2 / 2^lambda
+proof:
+  G0 ~> G1 by admit("stat") | loss: Adv(PRP(AES256)) + q_H^2 / 2^lambda
+
+refine t_case_qh:
+  profile: lambda = 128, q_H = 2^40
+  params: Q_H = 1
+  target: classical 128 bits

@@ -1,0 +1,25 @@
+// Clean-room G22 (BROKEN literature): Naive Merkle-Damgard secret-prefix MAC `H(k || m)`.
+// Ground truth: Knowing MAC(k, m1) and |k || m1| allows computing MAC(k, m1 || m2) WITHOUT `k`
+// (length-extension forgery, adv = 1.0) -> BURNT.
+level L1
+
+fn md_compress(state: Int, block: Int) -> Int:
+  return ((state * 131 + block * 17 + 7) % 65521)
+
+fn toy_md_mac(key: Int, m1: Int) -> Int:
+  s0 = md_compress(0, key)
+  return md_compress(s0, m1)
+
+fn toy_md_mac_2blk(key: Int, m1: Int, m2: Int) -> Int:
+  s0 = md_compress(0, key)
+  s1 = md_compress(s0, m1)
+  return md_compress(s1, m2)
+
+test "Length extension forges MAC(k, m1 || m2) from MAC(k, m1) without knowing k":
+  k = 4219
+  m1 = 100
+  m2 = 999
+  tag1 = toy_md_mac(k, m1)
+  // Attacker has NO access to k, only tag1 and m2:
+  forged_tag = md_compress(tag1, m2)
+  assert(forged_tag == toy_md_mac_2blk(k, m1, m2))

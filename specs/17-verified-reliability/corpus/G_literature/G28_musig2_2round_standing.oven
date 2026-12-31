@@ -1,0 +1,33 @@
+// Clean-room G28 (STANDING literature): MuSig2 (Nick-Ruffing-Seurin, CRYPTO 2021) 2-round Schnorr multisig.
+// Ground truth: nu=2 (or >=2) nonce commitments linearly combined with key-agg coefficient `b = H_non(X, R_vec, m)`
+// prevents Drijvers/ROS sub-exponential forgery -> STANDING under AGM+ROM / OMDL.
+level L2
+import std.assump.DLOG
+
+module G28_MuSig2_Standing(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_MuSig2:
+    r1 <-$ Z_q
+    r2 <-$ Z_q
+    R1 = g^r1
+    R2 = g^r2
+    b = H("MuSig2/nonce", pk, R1, R2, msg)
+    R = R1 * R2^b
+    c = H("MuSig2/sig", R, pk, msg)
+    return (R, r1 + b * r2 + c * sk)
+
+  game Ideal_MuSig2:
+    return 0
+
+  theorem musig2_standing
+    assuming DLOG(G)
+    threat concurrent chosen-message adversary (PPT) in ROM(H)
+    claim: Real_MuSig2 ~=_c Ideal_MuSig2
+    bound: Adv(DLOG(G))
+  proof:
+    Real_MuSig2 ~> Ideal_MuSig2 by admit("nick_ruffing_seurin_2021") | loss: Adv(DLOG(G))
+
+  refine musig2_standing:
+    target: classical 128 bits
+    params: G = P256

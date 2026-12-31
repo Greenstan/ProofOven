@@ -1,0 +1,14 @@
+id = "E18_refine_mlwe_param_conflict"
+category = "E"
+perturbation = "Override weak `q = 4294967297` in `assuming MLWE(...)` via `refine params: q = 3329` (RT-W14-31)"
+literature = ["F1_model_gap"]
+label_sources = ["lattice_estimator_mlwe", "RT-W14-31"]
+rationale = "Conflicting moduli q=4294967297 vs q=3329 must raise a conflict/mismatch error instead of silently accepting 181.0b."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

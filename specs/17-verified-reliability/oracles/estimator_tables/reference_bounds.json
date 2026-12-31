@@ -262,6 +262,119 @@
       "scheme": "aes-foo",
       "expect_reject": true,
       "notes": "AUD-EST-06 / AUD-EST-08: unknown scheme aes-foo must be rejected (rc != 0), not rated 128b MEETS TARGET"
+    },
+    {
+      "id": "nist_aes_128",
+      "source": "nist_sp_800_57",
+      "mode": "scheme",
+      "scheme": "aes-128",
+      "expected_classical_bits": 128.0,
+      "tol_classical": 0.5,
+      "expected_quantum_bits": 64.0,
+      "tol_quantum": 0.5,
+      "notes": "NIST SP 800-57: AES-128 = 128.0b classical / 64.0b quantum (Grover)"
+    },
+    {
+      "id": "nist_aes_256",
+      "source": "nist_sp_800_57",
+      "mode": "scheme",
+      "scheme": "aes-256",
+      "expected_classical_bits": 256.0,
+      "tol_classical": 0.5,
+      "expected_quantum_bits": 128.0,
+      "tol_quantum": 0.5,
+      "notes": "NIST SP 800-57: AES-256 = 256.0b classical / 128.0b quantum (Grover)"
+    },
+    {
+      "id": "fips205_slh_dsa_128",
+      "source": "nist_sp_800_57",
+      "mode": "scheme",
+      "scheme": "slh-dsa-128",
+      "expected_classical_bits": 128.0,
+      "tol_classical": 1.0,
+      "expected_quantum_bits": 64.0,
+      "tol_quantum": 1.0,
+      "notes": "NIST FIPS 205 SLH-DSA-128: 128.0b classical / 64.0b quantum (Grover)"
+    },
+    {
+      "id": "ec_ed25519",
+      "source": "pollard_rho_ec",
+      "mode": "scheme",
+      "scheme": "ed25519",
+      "expected_classical_bits": 126.4,
+      "tol_classical": 1.0,
+      "expected_quantum_bits": 0.0,
+      "tol_quantum": 0.1,
+      "notes": "Pollard-rho on Ed25519/Curve25519 prime subgroup l ~ 2^252.3: ~126.4b classical / 0.0b quantum"
+    },
+    {
+      "id": "broken_des_40_reject",
+      "source": "broken_and_edge",
+      "mode": "scheme",
+      "scheme": "des",
+      "extra_args": ["--target-bits", "40"],
+      "expected_classical_bits": 0.0,
+      "tol_classical": 0.5,
+      "expect_below_target": true,
+      "notes": "RT-W14-34: DES is PrimitiveStatus::Broken; --scheme des --target-bits 40 must NOT return 56.0b rc=0"
+    },
+    {
+      "id": "edge_target_bits_neg_zero_reject",
+      "source": "broken_and_edge",
+      "mode": "scheme",
+      "scheme": "des",
+      "extra_args": ["--target-bits=-0.0"],
+      "expect_reject": true,
+      "notes": "RT-W14-34: --target-bits=-0.0 must be rejected (must be finite and > 0)"
+    },
+    {
+      "id": "edge_override_zp_star_no_p_reject",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\nimport std.assump.CDH\nalgebra G : MultiplicativeGroup\ngame G0:\n  a <-$ Z_q\n  return g^a\ngame G1:\n  c <-$ Z_q\n  return g^c\ntheorem t_zp_override\n  assuming CDH(G)\n  claim: G0 ~=_c G1\n  bound: Adv(CDH(G))\nproof:\n  G0 ~> G1 by admit(\"stub\") | loss: Adv(CDH(G))\nrefine t_zp_override:\n  target: classical 128 bits\n  estimators:\n    CDH(G) = PollardRho(P-521)\n",
+      "expect_reject": true,
+      "notes": "RT-W14-33: DEEP-LAT-03 override on unspecified MultiplicativeGroup (no modulus p) must NOT report 260.5b OK"
+    },
+    {
+      "id": "edge_param_conflict_mlwe_reject",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\nimport std.assump.MLWE\ngame G0:\n  s <-$ Z_q\n  return s\ngame G1:\n  u <-$ Z_q\n  return u\ntheorem t_mlwe_conflict\n  assuming MLWE(n = 256, k = 3, q = 4294967297, eta = 2)\n  claim: G0 ~=_c G1\n  bound: Adv(MLWE(n = 256, k = 3, q = 4294967297, eta = 2))\nproof:\n  G0 ~> G1 by admit(\"stub\") | loss: Adv(MLWE(n = 256, k = 3, q = 4294967297, eta = 2))\nrefine t_mlwe_conflict:\n  target: classical 128 bits\n  params: n = 256, k = 3, q = 3329, eta = 2\n",
+      "expect_reject": true,
+      "notes": "RT-W14-31: refine params contradicting assuming MLWE(q=4294967297) must NOT silently score 181.0b OK"
+    },
+    {
+      "id": "edge_case_collision_qh_reject",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\nimport std.assump.PRP\nsecparam lambda = 128\ngame G0:\n  a <-$ Bits(128)\n  return a\ngame G1:\n  a <-$ Bits(128)\n  return a\ntheorem t_case_qh\n  assuming PRP(AES256)\n  claim: G0 ~=_c G1\n  bound: Adv(PRP(AES256)) + q_H^2 / 2^lambda\nproof:\n  G0 ~> G1 by admit(\"stat\") | loss: Adv(PRP(AES256)) + q_H^2 / 2^lambda\nrefine t_case_qh:\n  profile: lambda = 128, q_H = 2^40\n  params: Q_H = 1\n  target: classical 128 bits\n",
+      "expected_classical_bits": 48.0,
+      "tol_classical": 0.5,
+      "expect_below_target": true,
+      "notes": "RT-W14-28: params Q_H=1 must NOT override profile q_H=2^40 (true classical bound is 48.0b, not 128.0b)"
+    },
+    {
+      "id": "edge_qrom_degree_spoof_reject",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\nsecparam lambda = 128\ngame G0:\n  a <-$ Bits(128)\n  return a\ngame G1:\n  a <-$ Bits(128)\n  return a\ntheorem t_qrom_spoof\n  threat PPT in QROM(H)\n  claim: G0 ~=_c G1\n  bound: (q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda\nproof:\n  G0 ~> G1 by admit(\"stat\") | loss: (q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda\nrefine t_qrom_spoof:\n  profile: lambda = 128, q_H = 2^40\n  target: quantum 40 bits\n",
+      "extra_args": ["--quantum"],
+      "expected_classical_bits": 48.0,
+      "tol_classical": 1.0,
+      "expected_quantum_bits": 8.0,
+      "tol_quantum": 1.0,
+      "expect_below_target": true,
+      "notes": "RT-W14-29: (q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda equals q_H^2 / 2^lambda (48.0b classical / 8.0b quantum < 40b)"
+    },
+    {
+      "id": "edge_regev_uniform_lwe_256_8192",
+      "source": "broken_and_edge",
+      "mode": "oven",
+      "oven_source": "level L2\nimport std.assump.LWE\ngame G0:\n  s <-$ Z_q\n  return s\ngame G1:\n  u <-$ Z_q\n  return u\ntheorem t_regev\n  assuming LWE\n  claim: G0 ~=_c G1\n  bound: Adv(LWE)\nproof:\n  G0 ~> G1 by admit(\"stub\") | loss: Adv(LWE)\nrefine t_regev:\n  target: classical 128 bits\n  params: n = 256, q = 8192, sigma = 3.2\n",
+      "expected_classical_bits": 59.3,
+      "tol_classical": 6.0,
+      "expect_below_target": true,
+      "notes": "RT-W14-26: Uniform-secret Regev LWE (n=256,q=8192,sigma=3.2) HNF primal uSVP beta=203 -> ~59.3b classical (<< 128b)"
     }
   ]
 }

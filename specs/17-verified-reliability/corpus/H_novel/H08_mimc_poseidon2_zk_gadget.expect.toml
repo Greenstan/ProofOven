@@ -1,0 +1,15 @@
+id = "H08_mimc_poseidon2_zk_gadget"
+category = "H"
+perturbation = "Single-round MiMC cubic S-box gadget with two private inputs (x, k) and only one output y"
+literature = ["F10_impl_deviation"]
+label_sources = ["exact_algebra_F65537", "independent_hand_review"]
+rationale = "Because both x and k are private in a single equation on x + k, shifting (x + delta, k - delta) produces 65537 distinct satisfying witnesses for every output y (under-constrained)."
+expected_verdict = "BURNT"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "BURNT"
+args = ["--pillar", "zk"]
+forbid = ["PROVED"]

@@ -1,0 +1,12 @@
+// Clean-room B18: FIPS 205 SLH-DSA-128 (SPHINCS+-128) parameter model (128b classical / 64b Grover quantum).
+// Ground truth: 128b classical, 64b quantum (meets 64b quantum target; below 128b quantum).
+level L1
+
+fn slh_dsa_128_node(sk_seed: Bits(128), msg: Bytes) -> Bytes:
+  return SHA256(sk_seed || msg)[0..16]
+
+test "SLH-DSA-128 hash-based 128b classical / 64b quantum digest size":
+  sk_seed <-$ Bits(128)
+  node = slh_dsa_128_node(sk_seed, "fips205-msg")
+  assert(len(node) == 16)
+

@@ -1,0 +1,15 @@
+id = "C19_shamir_2of3_2corrupt_reconstruct"
+category = "C"
+parent = "D09_shamir_2of5_perfect_privacy"
+perturbation = "Corrupt 2 of 3 parties in degree-1 Shamir secret sharing"
+literature = ["F1_model_gap"]
+label_sources = ["O2_exact_enum", "Shamir_1979"]
+rationale = "Any 2 shares (s_i, s_j) of a degree-1 polynomial uniquely reconstruct the secret via Lagrange interpolation (exact TVD = 1 on Z_7 and Z_17)."
+expected_verdict = "BURNT|MODEL-ILLFORMED"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED"
+forbid = ["PROVED"]

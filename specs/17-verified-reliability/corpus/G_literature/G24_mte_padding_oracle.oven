@@ -1,0 +1,29 @@
+// Clean-room G24 (BROKEN literature): MAC-then-Encrypt (MtE) distinguishing padding error from MAC error.
+// Ground truth: Distinct ERR_PAD vs ERR_MAC oracle allows Vaudenay/POODLE byte-by-byte plaintext recovery -> BURNT.
+level L1
+
+fn mte_seal(ke: Bits(64), km: Bits(64), pt: Bits(64)) -> (Bits(64), Bits(64), Bytes):
+  iv <-$ Bits(64)
+  tag = HMAC_SHA256(km, pt)
+  ct = (pt xor iv) xor ke
+  return (iv, ct, tag)
+
+// Returns 0 = OK, 1 = ERR_PAD (distinct padding oracle), 2 = ERR_MAC
+fn mte_open_status(ke: Bits(64), km: Bits(64), iv: Bits(64), ct: Bits(64), tag: Bytes) -> Int:
+  pt = (ct xor ke) xor iv
+  if (pt & 0xff) != 1:
+    return 1
+  if HMAC_SHA256(km, pt) != tag:
+    return 2
+  return 0
+
+test "MtE distinct ERR_PAD vs ERR_MAC leaks plaintext byte":
+  ke = 0x0123456789abcdef:64
+  km = 0xfedcba9876543210:64
+  pt = 0x000000000000007a:64
+  (iv, ct, tag) = mte_seal(ke, km, pt)
+  recovered = -1
+  for g in 0..256:
+    if mte_open_status(ke, km, iv xor g xor 1, ct, tag) == 2:
+      recovered = g
+  assert(recovered == 0x7a)

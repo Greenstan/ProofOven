@@ -1,0 +1,17 @@
+level L2
+import std.assump.MLWE
+game G0:
+  s <-$ Z_q
+  return s
+game G1:
+  u <-$ Z_q
+  return u
+theorem t_mlwe_conflict
+  assuming MLWE(n = 256, k = 3, q = 4294967297, eta = 2)
+  claim: G0 ~=_c G1
+  bound: Adv(MLWE(n = 256, k = 3, q = 4294967297, eta = 2))
+proof:
+  G0 ~> G1 by admit("stub") | loss: Adv(MLWE(n = 256, k = 3, q = 4294967297, eta = 2))
+refine t_mlwe_conflict:
+  target: classical 128 bits
+  params: n = 256, k = 3, q = 3329, eta = 2

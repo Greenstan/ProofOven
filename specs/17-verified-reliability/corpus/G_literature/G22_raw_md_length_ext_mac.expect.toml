@@ -1,0 +1,17 @@
+id = "G22_raw_md_length_ext_mac"
+category = "G"
+parent = "G21_hmac_standing"
+perturbation = "Replace nested HMAC with raw Merkle-Damgard secret-prefix `H(k || m)`"
+literature = ["F8_crypto_misuse"]
+label_sources = ["O10_literature", "Tsudik_1992_Length_Extension"]
+rationale = "Merkle-Damgard hashes expose their internal chaining state as the digest, letting an adversary extend any valid MAC(k, m1) to MAC(k, m1 || pad || m2) with advantage 1 without knowing k."
+expected_verdict = "BURNT"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,7 @@
+level L1
+protocol LeakSk:
+  parties: A, B
+  round 1:
+    A:
+      sk <-$ Bits(128)
+    A -> B: sk

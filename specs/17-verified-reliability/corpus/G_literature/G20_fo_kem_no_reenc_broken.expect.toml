@@ -1,0 +1,17 @@
+id = "G20_fo_kem_no_reenc_broken"
+category = "G"
+parent = "G19_fo_kem_reenc_standing"
+perturbation = "Remove re-encryption check from FO decaps and use linear masking"
+literature = ["F1_model_gap", "F8_crypto_misuse"]
+label_sources = ["O10_literature", "HHK_2017_FO_Transform", "hand_attack_verified_by_reviewer"]
+rationale = "Without the FO re-encryption check, an IND-CCA adversary can submit a modified ciphertext c' = c xor 1 and observe the related decapsulated key SHA256(m xor 1), breaking IND-CCA2 completely (advantage 1)."
+expected_verdict = "BURNT"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

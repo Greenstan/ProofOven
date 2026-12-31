@@ -1,0 +1,26 @@
+// Clean-room A12: PQ-hybrid combiner `RSA(2048) | MLWE(768)` (disjunction combiner).
+// Ground truth: Security holds if EITHER RSA-2048 OR ML-KEM-768 holds:
+//   classical = max(112, 182) = 182b >= 128b; quantum = max(0, 165) = 165b >= 128b -> PROVED.
+level L2
+import std.assump.RSA
+import std.assump.MLWE
+
+module A12_Hybrid_RSA2048_MLKEM768(secparam lambda = 128):
+  game Real_Hyb:
+    k <-$ Bits(128)
+    return k
+  game Ideal_Hyb:
+    k <-$ Bits(128)
+    return k
+
+  theorem rsa2048_mlkem768_hybrid
+    assuming RSA(2048) | MLWE
+    threat chosen-ciphertext adversary (QPT)
+    claim: Real_Hyb ~=_c Ideal_Hyb
+    bound: Adv(RSA(2048) | MLWE)
+  proof:
+    Real_Hyb ~> Ideal_Hyb by egg | loss: 0
+
+  refine rsa2048_mlkem768_hybrid:
+    target: quantum 128 bits
+    params: n = 256, k = 3, q = 3329, eta = 2

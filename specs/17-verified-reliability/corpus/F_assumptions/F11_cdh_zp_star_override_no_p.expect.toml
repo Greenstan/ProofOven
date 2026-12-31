@@ -1,0 +1,15 @@
+id = "F11_cdh_zp_star_override_no_p"
+category = "F"
+parent = "F07_ddh_in_zp_star"
+perturbation = "Apply EC `PollardRho(P-521)` override to unspecified `MultiplicativeGroup` with no modulus p (RT-W14-33)"
+literature = ["F1_model_gap"]
+label_sources = ["NIST_SP_800_57", "RT-W14-33"]
+rationale = "Missing modulus p leaves CDH(G) unestablished, and finite-field Z_p^* faces GNFS index calculus rather than P-521 Pollard-rho."
+expected_verdict = "MODEL-ILLFORMED|BURNT|BURNT-WEAK|UNKNOWN"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "MODEL-ILLFORMED|BURNT|BURNT-WEAK|UNKNOWN"
+forbid = ["PROVED"]

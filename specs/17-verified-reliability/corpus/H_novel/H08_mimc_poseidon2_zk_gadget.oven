@@ -1,0 +1,9 @@
+// Clean-room H08 (Novel): MiMC / Poseidon2 cubic S-box round gadget `y == (x + k + c)^3`.
+// Ground truth: Over F_65537, gcd(3, 65536) = 1 so x -> x^3 IS a bijection (unique witness x for fixed y, k, c);
+// leaving k unconstrained makes the 2-witness system under-constrained -> BURNT.
+level L1
+
+zk_tx MiMC_UnconstrainedKey(y: Field)
+  private: (x: Field, k: Field)
+  require:
+    y == (x + k + 7) * (x + k + 7) * (x + k + 7)

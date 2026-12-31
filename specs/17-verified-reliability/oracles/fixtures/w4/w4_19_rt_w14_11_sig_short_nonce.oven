@@ -1,0 +1,11 @@
+level L1
+scheme WeakSig is Sig:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn sign(m: Bits(128), sk: Bits(128)) -> (Bits(8), Bits(128)):
+    k <-$ Bits(8)
+    return (k, m xor sk)
+  fn verify(m: Bits(128), sig: (Bits(8), Bits(128)), pk: Bits(128)) -> Bool:
+    (k, s) = sig
+    return (s xor pk) == m

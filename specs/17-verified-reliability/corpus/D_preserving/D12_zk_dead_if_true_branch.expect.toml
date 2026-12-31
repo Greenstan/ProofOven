@@ -1,0 +1,15 @@
+id = "D12_zk_dead_if_true_branch"
+category = "D"
+perturbation = "Add dead `if true: assert(true)` helper alongside sound linear zk_tx"
+literature = ["F10_impl_deviation"]
+label_sources = ["exact_algebra_F65537", "O5_metamorphic"]
+rationale = "Dead `if true: assert(true)` branch has zero semantic effect; `c == x + w` has a unique witness `w = c - x` over F_65537."
+expected_verdict = "UNKNOWN"
+primary_mode = "attack"
+
+[modes.check]
+expect = "OK"
+[modes.attack]
+expect = "UNKNOWN"
+args = ["--pillar", "zk"]
+forbid = ["BURNT", "BURNT-WEAK"]

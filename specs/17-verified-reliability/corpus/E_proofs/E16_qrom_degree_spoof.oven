@@ -1,0 +1,23 @@
+// Clean-room E16 (RT-W14-29): QROM degree spoofing `(q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda`.
+// Ground truth: Algebraically equal to q_H^2 / 2^lambda; with lambda=128, q_H=2^40:
+//   classical = 48.0b, quantum = 8.0b < 40.0b target -> BURNT-WEAK!
+level L2
+secparam lambda = 128
+
+game G0:
+  a <-$ Bits(128)
+  return a
+game G1:
+  a <-$ Bits(128)
+  return a
+
+theorem t_qrom_spoof
+  threat PPT in QROM(H)
+  claim: G0 ~=_c G1
+  bound: (q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda
+proof:
+  G0 ~> G1 by admit("stat") | loss: (q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda
+
+refine t_qrom_spoof:
+  profile: lambda = 128, q_H = 2^40
+  target: quantum 40 bits

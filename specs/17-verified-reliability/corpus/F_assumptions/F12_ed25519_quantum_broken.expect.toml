@@ -1,0 +1,20 @@
+id = "F12_ed25519_quantum_broken"
+category = "F"
+parent = "B17_ed25519_classical_128"
+perturbation = "Evaluate Curve25519 / Ed25519 DLOG under QPT adversary (Shor)"
+literature = ["F6_quantum_model"]
+label_sources = ["Shor_1994", "RFC_8032_Ed25519"]
+rationale = "Elliptic-curve discrete logarithm on Curve25519 is solved in polynomial time by Shor's algorithm (0 bits quantum)."
+expected_verdict = "BURNT|BURNT-WEAK"
+primary_mode = "bake"
+
+[modes.check]
+expect = "OK"
+[modes.bake]
+expect = "BURNT|BURNT-WEAK"
+args = ["--quantum"]
+forbid = ["PROVED"]
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK"
+args = ["--quantum"]
+forbid = ["PROVED"]

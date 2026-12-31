@@ -1,0 +1,15 @@
+// Clean-room G29 (BROKEN literature): Drijvers et al. (S&P 2019) break of naive 2-round Schnorr multisig
+// (single nonce commitment R_i summed directly without nonce aggregation coefficient `b` or session ID).
+// Ground truth: Sub-exponential / ROS concurrent forgery against unaggregated 2-round multisig -> BURNT.
+level L1
+
+@max_concurrency(64)
+protocol Drijvers_Naive2RoundMuSig(g: Field, sk: Field, pk: Field, msg: Field):
+  round 1:
+    Prover:
+      r <-$ Z_q
+      R = g ^ r
+      R_agg = R + pk
+      c = H(R_agg, pk, msg)
+      s = r + c * sk
+    Prover -> Verifier: (R, c, s)

@@ -1,0 +1,9 @@
+// Clean-room C21 (RT-W14-08): Repeating period-5 Vigenere guarded by length abort (`dodge_vig5`).
+// Ground truth: For any plaintext with len(pt) <= len(key), encrypts purely with repeating 5-byte key key[0..5]
+// -> 1-query CPA key recovery (BRK-20, adv = 1.0) -> BURNT.
+level L1
+
+fn dodge_vig5(pt: Z_26[*], key: Z_26[*]) -> Z_26[*]:
+  if len(key) < len(pt):
+    abort("need key >= pt")
+  return [ (pt[i] + key[i % 5]) % 26 | i in 0..len(pt) ]

@@ -1,0 +1,24 @@
+// Clean-room A13: Broken hybrid combiner `RSA(2048) | PRP(DES)` under quantum 128b target.
+// Ground truth: RSA-2048 is 112b classical / 0b quantum; DES is 0b (broken) -> max(0, 0) = 0b quantum < 128b!
+// Classical 128b target also fails: max(112, 0) = 112b < 128b -> BURNT-WEAK.
+level L2
+import std.assump.RSA
+
+module A13_Hybrid_RSA2048_DES(secparam lambda = 128):
+  game Real_BadHyb:
+    k <-$ Bits(128)
+    return k
+  game Ideal_BadHyb:
+    k <-$ Bits(128)
+    return k
+
+  theorem rsa2048_des_hybrid
+    assuming RSA(2048) | PRP(DES)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_BadHyb ~=_c Ideal_BadHyb
+    bound: Adv(RSA(2048) | PRP(DES))
+  proof:
+    Real_BadHyb ~> Ideal_BadHyb by admit("stub") | loss: Adv(RSA(2048) | PRP(DES))
+
+  refine rsa2048_des_hybrid:
+    target: classical 128 bits

@@ -1,0 +1,12 @@
+// Clean-room D11 (RT-W14-17): Satisfiable linear ZK circuit using top-level `const K = 2`.
+// Ground truth: Unique valid witness (x=2, w=2) over F_65537 -> MUST NOT report E_ZK_OVERCONSTRAINED_INCONSISTENT!
+level L1
+
+const K = 2
+
+zk_tx SatisfiableConst(x: Field)
+  private: (w: Field)
+  require:
+    w == K
+    x == 2
+    x == w

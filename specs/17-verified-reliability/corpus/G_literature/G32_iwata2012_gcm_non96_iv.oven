@@ -1,0 +1,30 @@
+// Clean-room G32 (BROKEN literature): Iwata-Ohashi-Minematsu (CRYPTO 2012) GCM non-96-bit IV flaw.
+// Ground truth: Original McGrew-Viega (2004) GCM proof claimed tight birthday bound even for non-96-bit IVs;
+// Iwata et al. (2012) showed GHASH(IV) collisions degrade J_0 uniqueness (extra l_IV * q / 2^128 term)
+// -> claiming tight single-query bound without IV-length factor is FLAWED!
+level L2
+import std.assump.PRP
+secparam lambda = 128
+
+game Real_GCM_Non96:
+  iv <-$ Bits(256)
+  k <-$ Bits(128)
+  j0 = GHASH(k, iv)
+  return j0
+
+game Ideal_GCM_Non96:
+  j0 <-$ Bits(128)
+  return j0
+
+// FLAWED claim: omits the non-96-bit IV GHASH collision term (q^2 * l_IV / 2^128)
+theorem gcm_non96_flawed_tight_bound
+  assuming PRP(AES128)
+  threat chosen-plaintext adversary (PPT)
+  claim: Real_GCM_Non96 ~=_c Ideal_GCM_Non96
+  bound: Adv(PRP(AES128))
+proof:
+  Real_GCM_Non96 ~> Ideal_GCM_Non96 by admit("mcgrew_viega_2004_flawed") | loss: Adv(PRP(AES128)) + q^2 / 2^128
+
+refine gcm_non96_flawed_tight_bound:
+  profile: lambda = 128, q = 2^40, metric = br-fixed
+  target: classical 128 bits

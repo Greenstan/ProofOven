@@ -1,0 +1,6 @@
+level L1
+zk_tx FakeRange(limit: Field, out: Field)
+  private: (w: Field)
+  require:
+    w < limit
+    out == w + 1

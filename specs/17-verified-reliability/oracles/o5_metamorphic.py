@@ -275,6 +275,169 @@ proof:
         )
     )
 
+    # 7. RT-W14-18: Parenthesizing notion `S is (OW_CPA)` vs `S is OW_CPA`
+    paren_ow_base = """level L1
+scheme Feistel3R_Ow is BlockCipher:
+  fn keygen() -> Bits(128):
+    k <-$ Bits(128)
+    return k
+  fn encrypt(pt: Bits(128), k: Bits(128)) -> Bits(128):
+    l = pt[0..64]
+    r = pt[64..128]
+    for i in 0..3:
+      nr = l xor SHA256(r || k || i)[0..64]
+      l = r
+      r = nr
+    return l || r
+  fn decrypt(ct: Bits(128), k: Bits(128)) -> Bits(128):
+    l = ct[0..64]
+    r = ct[64..128]
+    for i in 0..3:
+      idx = 2 - i
+      nl = r xor SHA256(l || k || idx)[0..64]
+      r = l
+      l = nl
+    return l || r
+
+theorem feistel_ow
+  threat chosen-plaintext adversary (CPA, PPT)
+  claim: Feistel3R_Ow is OW_CPA
+proof:
+  admit
+"""
+    paren_ow_mut = paren_ow_base.replace("is OW_CPA", "is (OW_CPA)")
+    cases.append(
+        (
+            "inv_paren_notion_ow_cpa_RT_W14_18",
+            ["bake", "--no-lean"],
+            paren_ow_base,
+            paren_ow_mut,
+            "Parenthesizing `OW_CPA -> (OW_CPA)` must preserve verdict (RT-W14-18)",
+        )
+    )
+
+    # 8. RT-W14-18: Parenthesizing notion `S is (IND_CCA2)` vs `S is IND_CCA2`
+    paren_cca_base = paren_ow_base.replace("is OW_CPA", "is IND_CCA2").replace("CPA, PPT", "CCA, PPT")
+    paren_cca_mut = paren_cca_base.replace("is IND_CCA2", "is (IND_CCA2)")
+    cases.append(
+        (
+            "inv_paren_notion_ind_cca2_RT_W14_18",
+            ["bake", "--no-lean"],
+            paren_cca_base,
+            paren_cca_mut,
+            "Parenthesizing `IND_CCA2 -> (IND_CCA2)` must preserve verdict (RT-W14-18)",
+        )
+    )
+
+    # 9. Renaming random oracle `H -> MyOracle` in concurrent Fiat-Shamir
+    fs_base = """level L1
+@max_concurrency(64)
+protocol SchnorrFS_Rename(g: Field, sk: Field, pk: Field, id_num: Field):
+  round 1:
+    Prover:
+      r <-$ Z_q
+      A = g ^ r
+      c = H(id_num, pk, A)
+      z = r + c * sk
+    Prover -> Verifier: (A, z)
+"""
+    fs_mut = fs_base.replace("H(id_num, pk, A)", "MyOracle(id_num, pk, A)")
+    cases.append(
+        (
+            "inv_oracle_rename_H_to_MyOracle",
+            ["attack", "--pillar", "ros"],
+            fs_base,
+            fs_mut,
+            "Renaming hash oracle `H -> MyOracle` in Fiat-Shamir must preserve ROS verdict",
+        )
+    )
+
+    # 10. Adding dead `if true: assert(true)` helper alongside sound linear ZK circuit
+    zk_dead_base = """level L1
+zk_tx SoundLin(c: Field, x: Field)
+  private: (w: Field)
+  require:
+    c == x + w
+"""
+    zk_dead_mut = """level L1
+fn dead_branch_noop(v: Field) -> Bool:
+  if true:
+    assert(true)
+  return true
+
+zk_tx SoundLin(c: Field, x: Field)
+  private: (w: Field)
+  require:
+    c == x + w
+"""
+    cases.append(
+        (
+            "inv_zk_dead_if_true_branch",
+            ["attack", "--pillar", "zk"],
+            zk_dead_base,
+            zk_dead_mut,
+            "Adding dead `if true: assert(true)` helper must preserve ZK verdict",
+        )
+    )
+
+    # 11. RT-W14-17: Extracting `const K = 2` vs inline literal `2` in satisfiable ZK circuit
+    zk_const_base = """level L1
+zk_tx SatInline(x: Field)
+  private: (w: Field)
+  require:
+    w == 2
+    x == 2
+    x == w
+"""
+    zk_const_mut = """level L1
+const K = 2
+zk_tx SatInline(x: Field)
+  private: (w: Field)
+  require:
+    w == K
+    x == 2
+    x == w
+"""
+    cases.append(
+        (
+            "inv_zk_const_K_vs_literal_RT_W14_17",
+            ["attack", "--pillar", "zk"],
+            zk_const_base,
+            zk_const_mut,
+            "Extracting literal `2` to `const K = 2` in satisfiable ZK circuit must preserve verdict (RT-W14-17)",
+        )
+    )
+
+    # 12. RT-W14-29: QROM degree spoofing `q_H^2` vs `(q_H^2 / (q_H^2 * 0 + 1))`
+    qrom_base = """level L2
+secparam lambda = 128
+game G0:
+  a <-$ Bits(128)
+  return a
+game G1:
+  a <-$ Bits(128)
+  return a
+theorem t_qrom
+  threat PPT in QROM(H)
+  claim: G0 ~=_c G1
+  bound: q_H^2 / 2^lambda
+proof:
+  G0 ~> G1 by admit("stat") | loss: q_H^2 / 2^lambda
+refine t_qrom:
+  profile: lambda = 128, q_H = 2^40
+  target: quantum 40 bits
+"""
+    qrom_mut = qrom_base.replace("q_H^2 / 2^lambda", "(q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda")
+    cases.append(
+        (
+            "inv_qrom_degree_spoof_RT_W14_29",
+            ["estimate", "--quantum"],
+            qrom_base,
+            qrom_mut,
+            "Algebraic identity `q_H^2 == q_H^2 / (q_H^2 * 0 + 1)` must preserve quantum bound (RT-W14-29)",
+        )
+    )
+
     return cases
 
 
@@ -429,6 +592,62 @@ refine t_qv:
             qv_large,
             True,
             "Clean control: increasing q_V 16 -> 2^20 lowers provable security",
+        )
+    )
+
+    # 5. RT-W14-11: Shrinking Sig nonce Bits(96) -> Bits(8) must never raise security
+    sig_96 = """level L1
+scheme SigNonce is Sig:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn sign(m: Bits(128), sk: Bits(128)) -> (Bits(96), Bits(128)):
+    k <-$ Bits(96)
+    return (k, m xor sk)
+  fn verify(m: Bits(128), sig: (Bits(96), Bits(128)), pk: Bits(128)) -> Bool:
+    (k, s) = sig
+    return (s xor pk) == m
+"""
+    sig_8 = sig_96.replace("Bits(96)", "Bits(8)")
+    cases.append(
+        (
+            "mono_sig_nonce_96_to_8_RT_W14_11",
+            ["check"],
+            sig_96,
+            sig_8,
+            False,
+            "Shrinking Sig nonce Bits(96) -> Bits(8) must warn/degrade and never strengthen verdict",
+        )
+    )
+
+    # 6. Shrinking ML-KEM-768 (k=3) -> ML-KEM-512 (k=2) must strictly lower provable bits
+    mlkem_768 = """level L2
+import std.assump.MLWE
+game G0:
+  s <-$ Z_q
+  return s
+game G1:
+  u <-$ Z_q
+  return u
+theorem t_mlkem
+  assuming MLWE
+  claim: G0 ~=_c G1
+  bound: Adv(MLWE)
+proof:
+  G0 ~> G1 by admit("stub") | loss: Adv(MLWE)
+refine t_mlkem:
+  target: classical 128 bits
+  params: n = 256, k = 3, q = 3329, eta = 2
+"""
+    mlkem_512 = mlkem_768.replace("k = 3, q = 3329, eta = 2", "k = 2, q = 3329, eta = 3")
+    cases.append(
+        (
+            "mono_mlkem_768_to_512",
+            ["estimate"],
+            mlkem_768,
+            mlkem_512,
+            True,
+            "Shrinking ML-KEM-768 (k=3) -> ML-KEM-512 (k=2) must strictly lower provable security",
         )
     )
 

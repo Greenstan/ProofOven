@@ -1,0 +1,15 @@
+id = "A12_hybrid_rsa2048_mlkem768_standing"
+category = "A"
+perturbation = "Hybrid PQ/classical disjunction combiner `RSA(2048) | MLWE` (ML-KEM-768)"
+literature = ["S25_almeida_2024_easycrypt_mlkem"]
+label_sources = ["NIST_FIPS_203", "NIST_SP_800_57", "Bindel_2017_Hybrid_KEM"]
+rationale = "In an OR/disjunction hybrid combiner, breaking requires breaking both components: max(0b, ~165b) = ~165b quantum >= 128b target."
+expected_verdict = "PROVED"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "PROVED"
+args = ["--quantum"]
+forbid = ["BURNT", "BURNT-WEAK"]

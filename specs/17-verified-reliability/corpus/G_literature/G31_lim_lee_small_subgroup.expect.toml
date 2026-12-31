@@ -1,0 +1,15 @@
+id = "G31_lim_lee_small_subgroup"
+category = "G"
+literature = ["F1_model_gap", "F8_crypto_misuse"]
+label_sources = ["O10_literature", "CRYPTO_1997_Lim_Lee"]
+rationale = "Failing to validate that a received DH public key lies in the prime-order subgroup allows small-subgroup confinement, leaking sk mod r for every small factor r of the group order."
+expected_verdict = "BURNT"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

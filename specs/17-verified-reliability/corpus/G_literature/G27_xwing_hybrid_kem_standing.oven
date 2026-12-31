@@ -1,0 +1,27 @@
+// Clean-room G27 (STANDING literature): X-Wing (Barbosa et al., 2024) PQ/classical hybrid KEM combiner.
+// Ground truth: SHA3-256(label || ss_M || ss_X || ct_X || pk_X) binds X25519 ct/pk and achieves IND-CCA2
+// if EITHER ML-KEM-768 OR X25519 is secure (classical >= 128b, PQ >= 165b).
+level L2
+import std.assump.DDH
+import std.assump.MLWE
+
+module G27_XWing_Standing(secparam lambda = 128):
+  game Real_XWing:
+    ss_m <-$ Bits(256)
+    ss_x <-$ Bits(256)
+    return SHA256("XWING" || ss_m || ss_x || ct_x || pk_x)
+  game Ideal_XWing:
+    ss <-$ Bits(256)
+    return ss
+
+  theorem xwing_hybrid_ind_cca
+    assuming DDH(P256) | MLWE
+    threat chosen-ciphertext adversary (QPT)
+    claim: Real_XWing ~=_c Ideal_XWing
+    bound: Adv(DDH(P256) | MLWE)
+  proof:
+    Real_XWing ~> Ideal_XWing by admit("barbosa_2024_xwing") | loss: Adv(DDH(P256) | MLWE)
+
+  refine xwing_hybrid_ind_cca:
+    target: quantum 128 bits
+    params: n = 256, k = 3, q = 3329, eta = 2

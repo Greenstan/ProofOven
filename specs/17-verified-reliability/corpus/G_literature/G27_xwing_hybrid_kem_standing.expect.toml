@@ -1,0 +1,14 @@
+id = "G27_xwing_hybrid_kem_standing"
+category = "G"
+literature = ["S25_almeida_2024_easycrypt_mlkem"]
+label_sources = ["O10_literature", "Barbosa_2024_XWing_ePrint_2024_039"]
+rationale = "X-Wing combines ML-KEM-768 and X25519 with explicit ct_X/pk_X binding and a fixed domain label; quantum security holds via ML-KEM-768 (~165b >= 128b)."
+expected_verdict = "PROVED"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "PROVED"
+args = ["--quantum"]
+forbid = ["BURNT", "BURNT-WEAK"]

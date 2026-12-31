@@ -1,0 +1,51 @@
+// Clean-room C19: Shamir (2,3) secret sharing claiming privacy against 2-of-3 corrupted parties.
+// Ground truth: Degree-1 polynomial is uniquely determined by 2 shares -> TVD = 1.0 (DEEP-KRN-01 / O2).
+level L3
+
+module C19_Shamir2of3_Broken2Corrupt(secparam lambda = 128):
+  functionality F_SecretShare:
+    parties: P1, P2, P3
+    leakage: share_len: Nat
+
+    on input(P1, Share(secret)):
+      leak(share_len = 1)
+      deliver(P1, Done(1))
+
+  protocol Shamir2of3_2Corrupt
+    realizes F_SecretShare
+    threat passive (2-of-3, unbounded)
+  :
+    parties: P1, P2, P3
+    r <-$ Z(17)
+
+    round 1:
+      P1:
+        s1 = (secret + r * 1) % 17
+        s2 = (secret + r * 2) % 17
+        s3 = (secret + r * 3) % 17
+      P1 -> P2: s2
+      P1 -> P3: s3
+
+    round 2:
+      P1:
+        output Done(1)
+      P2:
+        output s2
+      P3:
+        output s3
+
+  simulator Sim_Shamir2 for Shamir2of3_2Corrupt realizing F_SecretShare:
+    sim_share <-$ Z(17)
+    output (share_len, sim_share)
+
+  theorem shamir_2of3_2corrupt_invalid
+    threat passive (2-of-3, unbounded)
+    claim: Shamir2of3_2Corrupt realizes F_SecretShare
+    bound: 0
+  proof:
+    case corrupt(P1, P2) using Sim_Shamir2:
+      by stat_tvd (shamir_linear_mask)
+    case corrupt(P1, P3) using Sim_Shamir2:
+      by stat_tvd (shamir_linear_mask)
+    case corrupt(P2, P3) using Sim_Shamir2:
+      by stat_tvd (shamir_linear_mask)

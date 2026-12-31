@@ -1,0 +1,15 @@
+id = "E16_qrom_degree_spoof"
+category = "E"
+perturbation = "Rewrite `q_H^2` as `q_H^2 / (q_H^2 * 0 + 1)` to spoof degree 0 under --quantum (RT-W14-29)"
+literature = ["F4_unaccounted_loss", "F6_quantum_model"]
+label_sources = ["exact_bound_arithmetic", "RT-W14-29"]
+rationale = "(q_H^2 / (q_H^2 * 0 + 1)) / 2^128 is identically q_H^2 / 2^128 = 2^-48 classical (48b), which scales to 8.0b quantum under q_H = 2^40, strictly below the 40-bit target."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT"
+args = ["--quantum"]
+forbid = ["PROVED"]

@@ -1,0 +1,17 @@
+id = "G26_cross_protocol_no_transcript"
+category = "G"
+parent = "G25_tls13_hkdf_transcript_standing"
+perturbation = "Drop protocol label and handshake transcript hash from key derivation"
+literature = ["F2_protocol_composition", "F8_crypto_misuse"]
+label_sources = ["O10_literature", "ALPACA_2021", "DROWN_2016"]
+rationale = "Deriving session keys without protocol domain separation or transcript binding enables cross-protocol confusion and replay across protocols sharing credentials."
+expected_verdict = "BURNT"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.bake]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]

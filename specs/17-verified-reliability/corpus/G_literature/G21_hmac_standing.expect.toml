@@ -1,0 +1,15 @@
+id = "G21_hmac_standing"
+category = "G"
+literature = ["S12_katz_lindell"]
+label_sources = ["O10_literature", "RFC_2104_BCK_1996"]
+rationale = "HMAC's nested ipad/opad keyed construction defeats Merkle-Damgard length extension and is a standing PRF/EUF-CMA MAC under standard compression-function assumptions."
+expected_verdict = "PROVED|UNKNOWN"
+primary_mode = "test"
+
+[modes.check]
+expect = "OK"
+[modes.test]
+expect = "PASS"
+[modes.attack]
+expect = "UNKNOWN"
+forbid = ["BURNT", "BURNT-WEAK"]

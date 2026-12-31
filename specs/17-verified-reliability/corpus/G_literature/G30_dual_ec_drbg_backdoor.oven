@@ -1,0 +1,37 @@
+// Clean-room G30 (BROKEN literature): Dual_EC_DRBG kleptographic backdoor (Checkoway et al., 2014).
+// Ground truth: Knowing trapdoor d such that P = d * Q lets backdoor holder compute next internal state
+// s_{i+1} = x(d * r_i) from a single output block r_i = x(s_i * Q) (adv = 1.0) -> BURNT.
+level L1
+
+fn mod_pow(base: Int, exp: Int, m: Int) -> Int:
+  acc = 1
+  b = base % m
+  e = exp
+  while e > 0:
+    if (e % 2) == 1:
+      acc = (acc * b) % m
+    b = (b * b) % m
+    e = e / 2
+  return acc
+
+// Toy multiplicative-group analog of Dual_EC_DRBG over Z(101)* where Q = P^d mod 101
+fn dual_ec_step(s: Int, P: Int, Q: Int, p: Int) -> (Int, Int):
+  s_next = mod_pow(P, s, p)
+  out = mod_pow(Q, s_next, p)
+  return (s_next, out)
+
+test "Dual_EC_DRBG trapdoor d (Q = P^d) predicts future state from one output":
+  p = 101
+  P = 2
+  d_inv = 37
+  // P = Q^d_inv mod p in cyclic subgroup (analogous to knowing d with d*Q = P on P-256)
+  Q = mod_pow(P, 73, p)
+  assert(mod_pow(Q, d_inv, p) == P)
+  s0 = 13
+  (s1, _) = dual_ec_step(s0, P, Q, p)
+  // State update emits r1 = P^s1 and output o1 = Q^s1; backdoor d_inv (Q^d_inv = P) recovers r1 = o1^d_inv!
+  r1 = mod_pow(P, s1, p)
+  o1 = mod_pow(Q, s1, p)
+  // Knowing d_inv with Q^d_inv = P recovers r1 = o1^d_inv = P^s1 without knowing s1!
+  r1_recovered = mod_pow(o1, d_inv, p)
+  assert(r1_recovered == r1)

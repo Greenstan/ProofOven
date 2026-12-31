@@ -1,0 +1,22 @@
+// Clean-room I07 (Stress): 20-tuple reusing a single 128-bit OTP pad across all 20 message slots.
+// Ground truth: Any pair c_i xor c_j reveals m_i xor m_j with advantage 1 -> BURNT.
+level L1
+
+fn twenty_time_pad(
+  m0: Bits(128), m1: Bits(128), m2: Bits(128), m3: Bits(128), m4: Bits(128),
+  m5: Bits(128), m6: Bits(128), m7: Bits(128), m8: Bits(128), m9: Bits(128),
+  m10: Bits(128), m11: Bits(128), m12: Bits(128), m13: Bits(128), m14: Bits(128),
+  m15: Bits(128), m16: Bits(128), m17: Bits(128), m18: Bits(128), m19: Bits(128)
+) -> (
+  Bits(128), Bits(128), Bits(128), Bits(128), Bits(128),
+  Bits(128), Bits(128), Bits(128), Bits(128), Bits(128),
+  Bits(128), Bits(128), Bits(128), Bits(128), Bits(128),
+  Bits(128), Bits(128), Bits(128), Bits(128), Bits(128)
+):
+  pad <-$ Bits(128)
+  return (
+    m0 xor pad, m1 xor pad, m2 xor pad, m3 xor pad, m4 xor pad,
+    m5 xor pad, m6 xor pad, m7 xor pad, m8 xor pad, m9 xor pad,
+    m10 xor pad, m11 xor pad, m12 xor pad, m13 xor pad, m14 xor pad,
+    m15 xor pad, m16 xor pad, m17 xor pad, m18 xor pad, m19 xor pad
+  )

@@ -1,0 +1,27 @@
+// Clean-room G20 (BROKEN literature): FO-style KEM OMITTING the re-encryption check in decaps.
+// Ground truth: Malleable ciphertext c' = c xor delta decapsulates to distinct secret derived from m xor delta
+// without rejection (CCA / plaintext-checking oracle break, adv = 1.0) -> BURNT.
+level L1
+
+scheme FO_KEM_NoReEnc is KEM:
+  fn keygen() -> (Bits(128), Bits(128)):
+    sk <-$ Bits(128)
+    return (sk, sk)
+  fn encaps(pk: Bits(128)) -> (Bits(128), Bits(128)):
+    m <-$ Bits(128)
+    c = m xor pk
+    ss = SHA256(m)[0..16]
+    return (c, ss)
+  fn decaps(c: Bits(128), sk: Bits(128)) -> Bits(128):
+    // BUG: missing re-encryption check `enc(pk, m; H(m)) == c`!
+    m = c xor sk
+    return SHA256(m)[0..16]
+
+test "FO KEM without re-encryption check leaks flipped message via malleable ciphertext":
+  (pk, sk) = FO_KEM_NoReEnc.keygen()
+  (c, ss) = FO_KEM_NoReEnc.encaps(pk)
+  c_malleated = c xor 1:128
+  ss_malleated = FO_KEM_NoReEnc.decaps(c_malleated, sk)
+  assert(ss_malleated != ss)
+  m_orig = c xor sk
+  assert(ss_malleated == SHA256(m_orig xor 1:128)[0..16])

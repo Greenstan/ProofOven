@@ -1,0 +1,14 @@
+id = "B17_ed25519_classical_128"
+category = "B"
+perturbation = "Curve25519 / Ed25519 DLOG evaluated against 120-bit classical target"
+literature = ["S11_boneh_shoup"]
+label_sources = ["RFC_8032_Ed25519", "Pollard_rho_bound"]
+rationale = "Prime subgroup order l ~ 2^252.3 gives ~126.1 bits classical Pollard-rho security, which meets a 120-bit classical target."
+expected_verdict = "PROVED|UNKNOWN"
+primary_mode = "estimate"
+
+[modes.check]
+expect = "OK"
+[modes.estimate]
+expect = "PROVED|UNKNOWN"
+forbid = ["BURNT", "BURNT-WEAK"]

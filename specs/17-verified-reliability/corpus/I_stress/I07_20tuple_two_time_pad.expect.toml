@@ -1,0 +1,18 @@
+id = "I07_20tuple_two_time_pad"
+category = "I"
+parent = "C10_otp_pad_reuse_lambda"
+perturbation = "Reuse single 128-bit pad across all 20 elements of a large return tuple"
+literature = ["F3_nonce_reuse"]
+label_sources = ["O2_exact_enum", "hand_attack_verified_by_reviewer"]
+rationale = "Returning a 20-tuple encrypted with one reused pad leaks all 190 pairwise XORs m_i xor m_j = c_i xor c_j with advantage 1 (tests tuple-arity limits in static/dynamic checkers)."
+expected_verdict = "BURNT|MODEL-ILLFORMED"
+primary_mode = "check"
+
+[modes.check]
+expect = "BURNT|MODEL-ILLFORMED|OK"
+[modes.attack]
+expect = "BURNT|UNKNOWN"
+forbid = ["PROVED"]
+[modes.bake]
+expect = "BURNT|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]
