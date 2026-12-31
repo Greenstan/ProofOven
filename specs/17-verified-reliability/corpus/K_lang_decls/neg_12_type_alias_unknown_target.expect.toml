@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "type alias referencing unknown type"
-tracked_bug = "W6-K-05"
-bug_notes = "check accepts type alias referencing an undeclared type name."
 negative_features = ["decl.type_alias"]
 
 [modes.check]

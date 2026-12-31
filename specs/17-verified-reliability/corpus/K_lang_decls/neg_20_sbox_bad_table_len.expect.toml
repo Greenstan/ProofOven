@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "sbox table too short for Byte domain (256 entries)"
-tracked_bug = "W6-K-08"
-bug_notes = "check accepts 3-entry S-box table for 256-entry Byte domain with 0 errors and 0 warnings."
 negative_features = ["decl.sbox"]
 
 [modes.check]

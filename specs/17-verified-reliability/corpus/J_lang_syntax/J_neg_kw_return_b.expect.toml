@@ -4,8 +4,6 @@ rationale = "Return used directly at top level outside function."
 expected_verdict = "MODEL-ILLFORMED"
 primary_mode = "check"
 negative_features = ["kw.return"]
-tracked_bug = "W6-J-04"
-bug_notes = "`return` at top level outside any function is silently accepted by check."
 
 [modes.check]
 expect = "MODEL-ILLFORMED"

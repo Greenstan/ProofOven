@@ -4,8 +4,6 @@ rationale = "Fn type missing parameter list."
 expected_verdict = "MODEL-ILLFORMED"
 primary_mode = "check"
 negative_features = ["ty.fn"]
-tracked_bug = "W6-J-09"
-bug_notes = "Malformed `Fn()` type (empty args, no `-> ret`) is silently accepted by check as Named('Fn', [])."
 
 [modes.check]
 expect = "MODEL-ILLFORMED"

@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "reduction missing `for <Assumption>` clause"
-tracked_bug = "W6-K-09"
-bug_notes = "check accepts reduction declaration without required `for <Assumption>` clause."
 negative_features = ["decl.reduction"]
 
 [modes.check]

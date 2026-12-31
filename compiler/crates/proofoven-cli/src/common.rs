@@ -232,15 +232,26 @@ pub fn apply_eval_overrides(
             .map(|parent| parent.display().to_string())
             .unwrap_or_else(|| ".".to_string())
     });
+    let absolutize_dir = |d: &str| {
+        let resolved = resolve_dir_against_manifest(d, manifest_dir);
+        let abs = if resolved.is_absolute() {
+            resolved
+        } else if let Ok(cwd) = std::env::current_dir() {
+            cwd.join(resolved)
+        } else {
+            resolved
+        };
+        abs.display().to_string()
+    };
     opts.search_dirs = resolved
         .src_dirs
         .iter()
-        .map(|d| resolve_dir_against_manifest(d, manifest_dir).display().to_string())
+        .map(|d| absolutize_dir(d))
         .collect();
     opts.allow_io_dirs = resolved
         .allow_io_dirs
         .iter()
-        .map(|d| resolve_dir_against_manifest(d, manifest_dir).display().to_string())
+        .map(|d| absolutize_dir(d))
         .collect();
     opts.scenario_filter = scenario_filter.map(str::to_string);
     opts.input_overrides = parse_input_overrides(input_overrides)?;

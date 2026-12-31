@@ -4,8 +4,6 @@ rationale = "str(1, 2) should reject extra arguments instead of silently ignorin
 expected_verdict = "FAIL"
 primary_mode = "test"
 negative_features = ["fn.str"]
-tracked_bug = "W7-L-04"
-bug_notes = "math.rs str() ignores pos_args beyond index 0 and silently returns '1' for str(1, 2)."
 
 [modes.test]
 expect = "FAIL"

@@ -834,7 +834,14 @@ fn valid_psi_ca_reactive_protocol_has_no_false_positives() {
                         }),
                         sp(ProtoStmt::PartyBlock {
                             party: "L".to_string(),
-                            body: vec![sp(Stmt::Output(ident("card_r")))],
+                            body: vec![
+                                sp(Stmt::Assign {
+                                    pattern: Pattern::Ident("card_r".to_string()),
+                                    ty: None,
+                                    value: sp(Expr::Int(0)),
+                                }),
+                                sp(Stmt::Output(ident("card_r"))),
+                            ],
                         }),
                     ],
                 }),

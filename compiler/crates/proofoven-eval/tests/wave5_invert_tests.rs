@@ -224,7 +224,7 @@ fn dcl12_sbox_tables_use_consts_and_reject_non_integers() {
     let const_src = r#"
 level L1
 const V = 7
-sbox S(x: Byte) -> Byte = [V, 2, 3]
+sbox S(x: Z_3) -> Z_3 = [V, 2, 3]
 test "const table":
   assert(S(0) == 7)
 "#;
@@ -232,7 +232,7 @@ test "const table":
 
     let after_src = r#"
 level L1
-sbox S(x: Byte) -> Byte = [V, 2, 3]
+sbox S(x: Z_3) -> Z_3 = [V, 2, 3]
 const V = 7
 test "const table after sbox":
   assert(S(0) == 7)

@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use proofoven_ir::{CorruptionMode, TypedIr};
-use proofoven_syntax::{BinOp, Expr, Pattern, ProtoStmt, Spanned, Stmt, TopDecl};
+use proofoven_syntax::{BinOp, Expr, Pattern, ProtoStmt, Spanned, Stmt, TopDecl, TypeExpr};
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
@@ -330,11 +330,7 @@ impl Term {
                         }
                         Term::App(name.clone(), nargs)
                     }
-                    ("inv", [Term::App(inner, inner_args)])
-                        if inner == "inv" && inner_args.len() == 1 =>
-                    {
-                        inner_args[0].clone()
-                    }
+                    ("inv", [inner]) => normalize_inv_term(inner),
                     ("pair_e", [lhs, rhs]) => {
                         let (base1, mut exps1) = flatten_dh(lhs);
                         let (base2, exps2) = flatten_dh(rhs);
@@ -401,22 +397,91 @@ fn flatten_dh(term: &Term) -> (Term, Vec<Term>) {
     (cur.clone(), exps)
 }
 
+fn normalize_inv_term(inner: &Term) -> Term {
+    match inner {
+        Term::App(name, args) if name == "inv" && args.len() == 1 => args[0].clone(),
+        Term::App(name, args) if name == "mul" && !args.is_empty() => Term::App(
+            "mul".to_string(),
+            args.iter()
+                .map(|a| normalize_inv_term(a))
+                .collect(),
+        ),
+        Term::Pub(s) if s == "one" => Term::one(),
+        other => Term::App("inv".to_string(), vec![other.clone()]),
+    }
+}
+
+fn flatten_mul_factors(term: &Term, out: &mut Vec<Term>) {
+    match term {
+        Term::App(name, args) if name == "mul" => {
+            for a in args {
+                flatten_mul_factors(a, out);
+            }
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+fn terms_are_inv_pair(a: &Term, b: &Term) -> bool {
+    if let Term::App(name, args) = a {
+        if name == "inv" && args.len() == 1 && &args[0] == b {
+            return true;
+        }
+    }
+    if let Term::App(name, args) = b {
+        if name == "inv" && args.len() == 1 && &args[0] == a {
+            return true;
+        }
+    }
+    if matches!(a, Term::App(n, _) if n == "mul") || matches!(b, Term::App(n, _) if n == "mul") {
+        let mut fa = Vec::new();
+        let mut fb = Vec::new();
+        flatten_mul_factors(a, &mut fa);
+        flatten_mul_factors(b, &mut fb);
+        if fa.len() == fb.len() && fa.len() >= 2 {
+            let mut used = vec![false; fb.len()];
+            let all_match = fa.iter().all(|x| {
+                if let Some(pos) = fb
+                    .iter()
+                    .enumerate()
+                    .position(|(j, y)| !used[j] && terms_are_inv_pair(x, y))
+                {
+                    used[pos] = true;
+                    true
+                } else {
+                    false
+                }
+            });
+            if all_match {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn rebuild_dh(root: Term, raw_exps: Vec<Term>) -> Term {
-    let mut exps: Vec<Term> = raw_exps.into_iter().filter(|e| !e.is_one()).collect();
-    // Cancel x with inv(x)
+    let mut exps: Vec<Term> = raw_exps
+        .into_iter()
+        .map(|e| match e {
+            Term::App(name, args) if name == "inv" && args.len() == 1 => {
+                normalize_inv_term(&args[0])
+            }
+            other => other,
+        })
+        .filter(|e| !e.is_one())
+        .collect();
+    // Cancel x with inv(x) (including inv(x * y) = inv(x) * inv(y) vs x * y)
     let mut canceled = true;
     while canceled {
         canceled = false;
         'outer: for i in 0..exps.len() {
-            if let Term::App(name, args) = &exps[i] {
-                if name == "inv" && args.len() == 1 {
-                    if let Some(j) = exps.iter().position(|other| other == &args[0]) {
-                        let (hi, lo) = if i > j { (i, j) } else { (j, i) };
-                        exps.remove(hi);
-                        exps.remove(lo);
-                        canceled = true;
-                        break 'outer;
-                    }
+            for j in (i + 1)..exps.len() {
+                if terms_are_inv_pair(&exps[i], &exps[j]) {
+                    exps.remove(j);
+                    exps.remove(i);
+                    canceled = true;
+                    break 'outer;
                 }
             }
         }
@@ -1975,11 +2040,21 @@ pub enum MsrVerdict {
 /// (pair projection, symmetric/asymmetric decryption, signature opening, XOR cancellation)
 /// modulo the equational theory.
 pub fn close_intruder_knowledge(knowledge: &mut BTreeSet<Term>) {
+    let _ = close_intruder_knowledge_bounded(knowledge, 32, 4096);
+}
+
+/// Bounded intruder knowledge closure that reports `Some(reason)` if it hits
+/// the iteration cap or term cap before reaching a fixpoint.
+fn close_intruder_knowledge_bounded(
+    knowledge: &mut BTreeSet<Term>,
+    max_iters: usize,
+    max_terms: usize,
+) -> Option<String> {
     // Normalize everything first
     let normalized: BTreeSet<Term> = knowledge.iter().map(Term::normalize).collect();
     *knowledge = normalized;
 
-    for _ in 0..32 {
+    for iter in 0..max_iters {
         let snapshot: Vec<Term> = knowledge.iter().cloned().collect();
         let mut added = Vec::new();
 
@@ -2050,12 +2125,31 @@ pub fn close_intruder_knowledge(knowledge: &mut BTreeSet<Term>) {
         }
 
         if added.is_empty() {
-            break;
+            return None;
         }
+        let mut inserted_any = false;
         for t in added {
-            knowledge.insert(t.normalize());
+            let nt = t.normalize();
+            if !knowledge.contains(&nt) {
+                if knowledge.len() >= max_terms {
+                    return Some(format!(
+                        "intruder knowledge closure hit term cap ({max_terms})"
+                    ));
+                }
+                knowledge.insert(nt);
+                inserted_any = true;
+            }
+        }
+        if !inserted_any {
+            return None;
+        }
+        if iter + 1 == max_iters {
+            return Some(format!(
+                "intruder knowledge closure hit iteration cap ({max_iters})"
+            ));
         }
     }
+    None
 }
 
 /// Decide whether the Dolev–Yao intruder can synthesize `target` from closed knowledge `K`,
@@ -2301,7 +2395,12 @@ pub fn verify_msr_protocol(
         init_knowledge.insert(Term::generator());
         init_knowledge.insert(Term::pub_const("att_e"));
     }
-    close_intruder_knowledge(&mut init_knowledge);
+    let mut truncated = false;
+    let mut truncation_reason: Option<String> = None;
+    if let Some(reason) = close_intruder_knowledge_bounded(&mut init_knowledge, 32, 4096) {
+        truncated = true;
+        truncation_reason.get_or_insert(reason);
+    }
 
     // Move any Persist facts accidentally placed in linear_facts into persist_facts
     let misplaced: Vec<MsrFact> = init_linear
@@ -2353,6 +2452,30 @@ pub fn verify_msr_protocol(
             };
         }
         if depth >= budget.max_depth {
+            if !truncated {
+                let (top_pool, nested_pool) = build_intruder_synth_pools(&state.knowledge, uses_dh);
+                for rule in rules {
+                    let mut _branch_trunc = false;
+                    let firings = find_rule_firings_tracked(
+                        &state,
+                        rule,
+                        &top_pool,
+                        &nested_pool,
+                        1,
+                        &mut _branch_trunc,
+                    );
+                    if !firings.is_empty() || _branch_trunc {
+                        truncated = true;
+                        truncation_reason.get_or_insert_with(|| {
+                            format!(
+                                "search depth cap ({}) reached with unexplored rule firings",
+                                budget.max_depth
+                            )
+                        });
+                        break;
+                    }
+                }
+            }
             continue;
         }
 
@@ -2360,13 +2483,24 @@ pub fn verify_msr_protocol(
         let (top_pool, nested_pool) = build_intruder_synth_pools(&state.knowledge, uses_dh);
 
         for rule in rules {
-            let firings = find_rule_firings(
+            let mut branch_truncated = false;
+            let firings = find_rule_firings_tracked(
                 &state,
                 rule,
                 &top_pool,
                 &nested_pool,
                 budget.max_branching_per_rule,
+                &mut branch_truncated,
             );
+            if branch_truncated {
+                truncated = true;
+                truncation_reason.get_or_insert_with(|| {
+                    format!(
+                        "rule `{}` exceeded max_branching_per_rule ({})",
+                        rule.name, budget.max_branching_per_rule
+                    )
+                });
+            }
             for (subst, consumed, next_linear) in firings {
                 let mut next_state = MsrState {
                     linear_facts: next_linear,
@@ -2413,7 +2547,12 @@ pub fn verify_msr_protocol(
                 }
 
                 if knowledge_changed {
-                    close_intruder_knowledge(&mut next_state.knowledge);
+                    if let Some(reason) =
+                        close_intruder_knowledge_bounded(&mut next_state.knowledge, 32, 4096)
+                    {
+                        truncated = true;
+                        truncation_reason.get_or_insert(reason);
+                    }
                 }
 
                 next_state.trace.push(MsrTraceStep {
@@ -2438,6 +2577,14 @@ pub fn verify_msr_protocol(
                 }
             }
         }
+    }
+
+    if truncated {
+        return MsrVerdict::BudgetExhausted {
+            states_explored,
+            reason: truncation_reason
+                .unwrap_or_else(|| "symbolic state-space exploration was truncated".to_string()),
+        };
     }
 
     MsrVerdict::Verified {
@@ -2589,12 +2736,13 @@ fn build_intruder_synth_pools(
 
 /// Find all valid ground firings of `rule` in `state`, enforcing strict linear-fact consumption
 /// and Dolev–Yao pattern-guided intruder message synthesis for `In(...)` / `K(...)`.
-fn find_rule_firings(
+fn find_rule_firings_tracked(
     state: &MsrState,
     rule: &MsrRule,
     top_pool: &[Term],
     nested_pool: &[Term],
     limit: usize,
+    truncated: &mut bool,
 ) -> Vec<(Subst, Vec<MsrFact>, BTreeMap<MsrFact, usize>)> {
     // Order premises for maximal pruning: Linear -> Persist -> Fr -> In/K
     let mut linear_prems = Vec::new();
@@ -2633,6 +2781,7 @@ fn find_rule_firings(
         top_pool,
         nested_pool,
         limit,
+        truncated,
         &mut out,
     );
     out
@@ -2651,12 +2800,17 @@ fn match_rule_premises_rec(
     top_pool: &[Term],
     nested_pool: &[Term],
     limit: usize,
+    truncated: &mut bool,
     out: &mut Vec<(Subst, Vec<MsrFact>, BTreeMap<MsrFact, usize>)>,
 ) {
-    if out.len() >= limit {
+    if *truncated {
         return;
     }
     if idx == premises.len() {
+        if out.len() >= limit {
+            *truncated = true;
+            return;
+        }
         out.push((subst, consumed, rem_linear));
         return;
     }
@@ -2703,9 +2857,10 @@ fn match_rule_premises_rec(
                             top_pool,
                             nested_pool,
                             limit,
+                            truncated,
                             out,
                         );
-                        if out.len() >= limit {
+                        if *truncated {
                             return;
                         }
                     }
@@ -2730,9 +2885,10 @@ fn match_rule_premises_rec(
                                 top_pool,
                                 nested_pool,
                                 limit,
+                                truncated,
                                 out,
                             );
-                            if out.len() >= limit {
+                            if *truncated {
                                 return;
                             }
                         }
@@ -2780,9 +2936,10 @@ fn match_rule_premises_rec(
                                 top_pool,
                                 nested_pool,
                                 limit,
+                                truncated,
                                 out,
                             );
-                            if out.len() >= limit {
+                            if *truncated {
                                 return;
                             }
                         }
@@ -2807,6 +2964,7 @@ fn match_rule_premises_rec(
                     top_pool,
                     nested_pool,
                     limit,
+                    truncated,
                     out,
                 );
             } else {
@@ -2835,21 +2993,27 @@ fn match_rule_premises_rec(
                                 top_pool,
                                 nested_pool,
                                 limit,
+                                truncated,
                                 out,
                             );
+                            if *truncated {
+                                return;
+                            }
                         }
                     }
                 }
             }
         }
         MsrFact::In(ref pat) | MsrFact::K(ref pat) => {
+            let synth_limit = limit.saturating_sub(out.len()).saturating_add(1);
             let synth_substs = synthesize_pattern(
                 pat,
                 &state.knowledge,
                 top_pool,
                 nested_pool,
-                limit.saturating_sub(out.len()),
+                synth_limit,
             );
+            let synth_hit_cap = synth_substs.len() >= synth_limit;
             for u in synth_substs {
                 let next_subst = compose_subst(&subst, &u);
                 match_rule_premises_rec(
@@ -2864,11 +3028,15 @@ fn match_rule_premises_rec(
                     top_pool,
                     nested_pool,
                     limit,
+                    truncated,
                     out,
                 );
-                if out.len() >= limit {
+                if *truncated {
                     return;
                 }
+            }
+            if synth_hit_cap {
+                *truncated = true;
             }
         }
         MsrFact::Out(_) | MsrFact::Action(_, _) => {
@@ -2884,6 +3052,7 @@ fn match_rule_premises_rec(
                 top_pool,
                 nested_pool,
                 limit,
+                truncated,
                 out,
             );
         }
@@ -3224,6 +3393,14 @@ pub struct LoweredProtocolModel {
     pub horn_clauses: Vec<HornClause>,
 }
 
+fn default_msr_engine_id() -> String {
+    "native-symbolic-msr".to_string()
+}
+
+fn default_msr_trust_level() -> String {
+    "EXPERIMENTAL".to_string()
+}
+
 /// Symbolic verification report for a single `.oven` protocol declaration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SymbolicProtocolReport {
@@ -3231,6 +3408,10 @@ pub struct SymbolicProtocolReport {
     pub rule_count: usize,
     pub property_results: Vec<(String, MsrVerdict)>,
     pub overall_verdict: MsrVerdict,
+    #[serde(default = "default_msr_engine_id")]
+    pub engine_id: String,
+    #[serde(default = "default_msr_trust_level")]
+    pub trust_level: String,
 }
 
 /// Lower every `protocol` declaration in a `TypedIr` into an executable MSR + Horn model.
@@ -3317,6 +3498,8 @@ pub fn analyze_ir_symbolic(ir: &TypedIr, budget: &MsrBudget) -> Vec<SymbolicProt
                 rule_count: model.rules.len(),
                 property_results,
                 overall_verdict: combined,
+                engine_id: default_msr_engine_id(),
+                trust_level: default_msr_trust_level(),
             }
         })
         .collect()
@@ -3339,13 +3522,24 @@ fn collect_protocol_decls<'a>(
 }
 
 #[derive(Debug, Default)]
+struct StructuralSecretInfo {
+    explicit_secret_vars: BTreeSet<String>,
+    key_slot_vars: BTreeSet<String>,
+    leaked_vars: BTreeSet<String>,
+    sent_bare_vars: BTreeSet<String>,
+    declassified_vars: BTreeSet<String>,
+}
+
+#[derive(Debug, Default)]
 struct LowerProtoState {
     parties: BTreeSet<String>,
     party_env: BTreeMap<String, BTreeMap<String, Term>>,
+    party_group_vars: BTreeMap<String, BTreeSet<String>>,
     party_step: BTreeMap<String, usize>,
     party_state_vars: BTreeMap<String, Vec<String>>,
-    /// Maps `(sender, receiver)` -> pending symbolic message expressions sent over the wire.
-    pending_in: BTreeMap<String, Vec<(String, Vec<String>, Term)>>,
+    /// Maps recipient -> pending `(sender, field_names, field_is_group, term)` messages.
+    pending_in: BTreeMap<String, Vec<(String, Vec<String>, Vec<bool>, Term)>>,
+    secret_info: StructuralSecretInfo,
     rules: Vec<MsrRule>,
     horn_clauses: Vec<HornClause>,
     secrets_emitted: Vec<Term>,
@@ -3369,8 +3563,9 @@ fn lower_single_protocol(
         }
     }
 
-    // First pass: gather all party names
+    // First pass: gather all party names and structural secret/key/declassification info
     gather_parties(body, &mut st.parties);
+    collect_structural_secret_info_proto(body, &mut st.secret_info);
     if st.parties.is_empty() {
         st.parties.insert("Alice".to_string());
         st.parties.insert("Bob".to_string());
@@ -3385,6 +3580,7 @@ fn lower_single_protocol(
         ));
         st.party_step.insert(p.clone(), 0);
         st.party_env.insert(p.clone(), BTreeMap::new());
+        st.party_group_vars.insert(p.clone(), BTreeSet::new());
     }
 
     // Second pass: lower rounds, party blocks, send arrows, and on_heal handlers
@@ -3664,6 +3860,11 @@ fn lower_party_block(
         .get(party)
         .cloned()
         .unwrap_or_default();
+    let mut group_vars: BTreeSet<String> = st
+        .party_group_vars
+        .get(party)
+        .cloned()
+        .unwrap_or_default();
     for v in &prev_vars {
         local_env.insert(v.clone(), Term::var(v));
     }
@@ -3673,16 +3874,21 @@ fn lower_party_block(
 
     // Consume any pending incoming network messages addressed to `party`
     if let Some(incoming) = st.pending_in.remove(party) {
-        for (_from, field_names, expected_shape) in incoming {
+        for (_from, field_names, field_is_group, expected_shape) in incoming {
             if field_names.is_empty() {
                 premises.push(MsrFact::inp(expected_shape));
             } else {
                 // Build a pattern with fresh pattern variables for each received field
                 let pat_vars: Vec<Term> = field_names
                     .iter()
-                    .map(|fname| {
+                    .enumerate()
+                    .map(|(idx, fname)| {
                         let vname = format!("in_{fname}");
                         local_env.insert(fname.clone(), Term::var(&vname));
+                        if field_is_group.get(idx).copied().unwrap_or(false) {
+                            group_vars.insert(fname.clone());
+                            group_vars.insert(vname.clone());
+                        }
                         if !new_state_vars.contains(&vname) {
                             new_state_vars.push(vname.clone());
                         }
@@ -3702,17 +3908,29 @@ fn lower_party_block(
     // Lower each statement in the party block
     for s in stmts {
         match &s.node {
-            Stmt::Sample { pattern, .. } => {
+            Stmt::Sample { pattern, dist } => {
+                let dist_is_group = expr_dist_is_group(&dist.node);
                 for ident in pattern_idents(pattern) {
-                    premises.push(MsrFact::fr(Term::var(&ident)));
-                    local_env.insert(ident.clone(), Term::var(&ident));
+                    let t = Term::var(&ident);
+                    premises.push(MsrFact::fr(t.clone()));
+                    local_env.insert(ident.clone(), t.clone());
+                    if dist_is_group {
+                        group_vars.insert(ident.clone());
+                    }
                     if !new_state_vars.contains(&ident) {
-                        new_state_vars.push(ident);
+                        new_state_vars.push(ident.clone());
+                    }
+                    if is_structural_secret(&ident, None, true, &st.secret_info) {
+                        actions.push(MsrFact::action("Secret", vec![t.clone()]));
+                        st.secrets_emitted.push(t);
                     }
                 }
             }
-            Stmt::Assign { pattern, value, .. } => {
+            Stmt::Assign { pattern, ty, value } => {
                 let idents = pattern_idents(pattern);
+                let ty_is_secret = ty.as_ref().is_some_and(type_expr_is_secret);
+                let ty_is_group = ty.as_ref().is_some_and(type_expr_is_group_elem);
+                let is_inline_samp = matches!(value.node, Expr::InlineSample(_));
                 // Detect keygen/encaps calls that introduce fresh secrets
                 let callee_lc = match &value.node {
                     Expr::Call { callee, .. } => expr_callee_name(&callee.node).to_lowercase(),
@@ -3727,12 +3945,16 @@ fn lower_party_block(
                     if !new_state_vars.contains(sk_name) {
                         new_state_vars.push(sk_name.clone());
                     }
+                    if is_structural_secret(sk_name, ty.as_ref(), true, &st.secret_info) {
+                        actions.push(MsrFact::action("Secret", vec![Term::var(sk_name)]));
+                        st.secrets_emitted.push(Term::var(sk_name));
+                    }
                 } else if callee_lc.contains("encaps") && idents.len() == 2 {
                     let ct_name = &idents[0];
                     let ss_name = &idents[1];
                     let pk_arg = match &value.node {
                         Expr::Call { args, .. } if !args.is_empty() => {
-                            lower_expr_to_term(&args[0].value.node, &local_env)
+                            lower_expr_to_term(&args[0].value.node, &local_env, &group_vars)
                         }
                         _ => Term::pk(Term::var(&ltk_var)),
                     };
@@ -3742,29 +3964,45 @@ fn lower_party_block(
                     if !new_state_vars.contains(ss_name) {
                         new_state_vars.push(ss_name.clone());
                     }
+                    if is_structural_secret(ss_name, ty.as_ref(), true, &st.secret_info) {
+                        actions.push(MsrFact::action("Secret", vec![Term::var(ss_name)]));
+                        st.secrets_emitted.push(Term::var(ss_name));
+                    }
                 } else if idents.len() == 1 {
                     let v = &idents[0];
-                    let t = lower_expr_to_term(&value.node, &local_env);
+                    let t = lower_expr_to_term(&value.node, &local_env, &group_vars);
+                    if ty_is_group || is_group_elem_term(&t, &group_vars) {
+                        group_vars.insert(v.clone());
+                    }
                     local_env.insert(v.clone(), t.clone());
-                    if is_secret_var_name(v) {
+                    if is_structural_secret(
+                        v,
+                        if ty_is_secret { ty.as_ref() } else { None },
+                        is_inline_samp,
+                        &st.secret_info,
+                    ) {
                         actions.push(MsrFact::action("Secret", vec![t.clone()]));
                         st.secrets_emitted.push(t);
                     }
                 } else {
-                    let t = lower_expr_to_term(&value.node, &local_env);
+                    let t = lower_expr_to_term(&value.node, &local_env, &group_vars);
+                    let total = idents.len();
                     for (idx, v) in idents.iter().enumerate() {
-                        let proj = if idx == 0 {
-                            Term::fst(t.clone()).normalize()
-                        } else {
-                            Term::snd(t.clone()).normalize()
-                        };
-                        local_env.insert(v.clone(), proj);
+                        let proj = tuple_project_term(t.clone(), idx, total);
+                        if is_group_elem_term(&proj, &group_vars) {
+                            group_vars.insert(v.clone());
+                        }
+                        local_env.insert(v.clone(), proj.clone());
+                        if is_structural_secret(v, ty.as_ref(), is_inline_samp, &st.secret_info) {
+                            actions.push(MsrFact::action("Secret", vec![proj.clone()]));
+                            st.secrets_emitted.push(proj);
+                        }
                     }
                 }
             }
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
                 st.has_verify = true;
-                let cond_term = lower_expr_to_term(&cond.node, &local_env);
+                let cond_term = lower_expr_to_term(&cond.node, &local_env, &group_vars);
                 actions.push(MsrFact::action(
                     "Verified",
                     vec![Term::pub_const(party), cond_term],
@@ -3772,21 +4010,22 @@ fn lower_party_block(
             }
             Stmt::Leak(args) => {
                 for a in args {
-                    let t = lower_expr_to_term(&a.value.node, &local_env);
+                    let t = lower_expr_to_term(&a.value.node, &local_env, &group_vars);
                     conclusions.push(MsrFact::out(t));
                 }
             }
             Stmt::Send { msg, to } => {
-                let t = lower_expr_to_term(&msg.node, &local_env);
+                let t = lower_expr_to_term(&msg.node, &local_env, &group_vars);
                 conclusions.push(MsrFact::out(t.clone()));
                 let fnames = extract_msg_field_names(&msg.node);
+                let fgroups = extract_msg_field_groups(&msg.node, &local_env, &group_vars);
                 st.pending_in
                     .entry(to.clone())
                     .or_default()
-                    .push((party.to_string(), fnames, t));
+                    .push((party.to_string(), fnames, fgroups, t));
             }
             Stmt::Output(expr) => {
-                let t = lower_expr_to_term(&expr.node, &local_env);
+                let t = lower_expr_to_term(&expr.node, &local_env, &group_vars);
                 actions.push(MsrFact::action(
                     "Output",
                     vec![Term::pub_const(party), t],
@@ -3798,17 +4037,18 @@ fn lower_party_block(
 
     // Lower outgoing `party -> recipient: msg` arrows
     for (to, msg) in outgoing {
-        let msg_term = lower_expr_to_term(&msg.node, &local_env);
+        let msg_term = lower_expr_to_term(&msg.node, &local_env, &group_vars);
         conclusions.push(MsrFact::out(msg_term.clone()));
         st.horn_clauses.push(HornClause::fact(
             format!("horn_{rule_name}_out"),
             HornFact::Attacker(msg_term.clone()),
         ));
         let fnames = extract_msg_field_names(&msg.node);
+        let fgroups = extract_msg_field_groups(&msg.node, &local_env, &group_vars);
         st.pending_in
             .entry(to.clone())
             .or_default()
-            .push((party.to_string(), fnames, msg_term));
+            .push((party.to_string(), fnames, fgroups, msg_term));
     }
 
     // Emit next linear state fact carrying state variables
@@ -3822,6 +4062,7 @@ fn lower_party_block(
     st.party_state_vars
         .insert(party.to_string(), new_state_vars);
     st.party_env.insert(party.to_string(), local_env);
+    st.party_group_vars.insert(party.to_string(), group_vars);
 
     // Only bind `Ltk` premise if this rule actually references `ltk_var`
     let ltk_used = actions
@@ -3877,6 +4118,388 @@ fn extract_msg_field_names(expr: &Expr) -> Vec<String> {
     }
 }
 
+fn tuple_project_term(base: Term, idx: usize, total: usize) -> Term {
+    let mut cur = base;
+    for _ in 0..idx {
+        cur = Term::snd(cur).normalize();
+    }
+    if idx + 1 < total {
+        cur = Term::fst(cur).normalize();
+    }
+    cur
+}
+
+fn hex_encode_bytes(bs: &[u8]) -> String {
+    let mut out = String::with_capacity(bs.len() * 2);
+    for b in bs {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn type_expr_is_secret(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { path, args } => {
+            let hit = path.iter().any(|seg| {
+                let lc = seg.to_lowercase();
+                matches!(
+                    lc.as_str(),
+                    "secret"
+                        | "secretkey"
+                        | "privatekey"
+                        | "signingkey"
+                        | "symkey"
+                        | "kemsecretkey"
+                        | "key"
+                )
+            });
+            let is_public = path.iter().any(|seg| {
+                let lc = seg.to_lowercase();
+                matches!(lc.as_str(), "publickey" | "verifyingkey" | "pubkey")
+            });
+            (hit && !is_public)
+                || args.iter().any(|a| match a {
+                    proofoven_syntax::TypeArg::Type(inner) => type_expr_is_secret(inner),
+                    proofoven_syntax::TypeArg::Expr(_)
+                    | proofoven_syntax::TypeArg::Named { .. }
+                    | proofoven_syntax::TypeArg::Star => false,
+                })
+        }
+        TypeExpr::Share { .. } => true,
+        TypeExpr::Array { elem, .. } => type_expr_is_secret(elem),
+        TypeExpr::Tuple(elems) => elems.iter().any(type_expr_is_secret),
+        _ => false,
+    }
+}
+
+fn type_expr_is_group_elem(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { path, .. } => {
+            if let Some(last) = path.last() {
+                let last_lc = last.to_lowercase();
+                if matches!(last_lc.as_str(), "groupelem" | "ecpoint" | "curvepoint" | "point") {
+                    return true;
+                }
+                if last == "Elem" && path.len() >= 2 {
+                    let g = &path[path.len() - 2];
+                    return g == "G" || g == "G1" || g == "G2" || g == "GT" || g.ends_with("Group");
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn expr_dist_is_group(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(id) => matches!(id.as_str(), "G" | "G1" | "G2" | "GT"),
+        Expr::Field { base, field } => {
+            field == "Elem"
+                && matches!(&base.node, Expr::Ident(id) if matches!(id.as_str(), "G" | "G1" | "G2" | "GT"))
+        }
+        _ => false,
+    }
+}
+
+fn is_group_elem_term(term: &Term, group_vars: &BTreeSet<String>) -> bool {
+    match term {
+        Term::Pub(s) => s == "G" || s == "g",
+        Term::DhExp(_, _) => true,
+        Term::App(name, _) if name == "pair_e" => true,
+        Term::Var(v) => group_vars.contains(v),
+        _ => false,
+    }
+}
+
+fn extract_msg_field_groups(
+    expr: &Expr,
+    env: &BTreeMap<String, Term>,
+    group_vars: &BTreeSet<String>,
+) -> Vec<bool> {
+    match expr {
+        Expr::Ident(id) => {
+            let is_g = group_vars.contains(id)
+                || env
+                    .get(id)
+                    .is_some_and(|t| is_group_elem_term(t, group_vars));
+            vec![is_g]
+        }
+        Expr::Tuple(elems) => elems
+            .iter()
+            .map(|e| {
+                let t = lower_expr_to_term(&e.node, env, group_vars);
+                is_group_elem_term(&t, group_vars)
+                    || matches!(&e.node, Expr::Ident(id) if group_vars.contains(id))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn collect_structural_secret_info_proto(
+    stmts: &[Spanned<ProtoStmt>],
+    info: &mut StructuralSecretInfo,
+) {
+    for item in stmts {
+        match &item.node {
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => collect_structural_secret_info_proto(body, info),
+            ProtoStmt::PartyBlock { body, .. } => collect_structural_secret_info_stmts(body, info),
+            ProtoStmt::SendArrow { msg, .. } => record_sent_bare(&msg.node, info),
+            ProtoStmt::OnHandler { body, .. } => collect_structural_secret_info_stmts(body, info),
+            ProtoStmt::Stmt(s) => collect_structural_secret_info_stmt(s, info),
+            ProtoStmt::State(binds) => {
+                for (_, e) in binds {
+                    collect_expr_key_and_declass(&e.node, info);
+                }
+            }
+        }
+    }
+}
+
+fn collect_structural_secret_info_stmts(
+    stmts: &[Spanned<Stmt>],
+    info: &mut StructuralSecretInfo,
+) {
+    for s in stmts {
+        collect_structural_secret_info_stmt(&s.node, info);
+    }
+}
+
+fn collect_structural_secret_info_stmt(stmt: &Stmt, info: &mut StructuralSecretInfo) {
+    match stmt {
+        Stmt::Assign { pattern, ty, value } => {
+            let idents = pattern_idents(pattern);
+            if ty.as_ref().is_some_and(type_expr_is_secret) {
+                info.explicit_secret_vars.extend(idents.iter().cloned());
+            }
+            if let Expr::Call { callee, .. } = &value.node {
+                let lc = expr_callee_name(&callee.node).to_lowercase();
+                if (lc.contains("keygen") || lc.contains("encaps")) && idents.len() == 2 {
+                    info.explicit_secret_vars.insert(idents[1].clone());
+                }
+            }
+            collect_expr_key_and_declass(&value.node, info);
+        }
+        Stmt::Send { msg, .. } | Stmt::Output(msg) => {
+            record_sent_bare(&msg.node, info);
+            collect_expr_key_and_declass(&msg.node, info);
+        }
+        Stmt::Leak(args) => {
+            for a in args {
+                collect_all_expr_idents(&a.value.node, &mut info.leaked_vars);
+                collect_expr_key_and_declass(&a.value.node, info);
+            }
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            collect_expr_key_and_declass(&cond.node, info);
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            collect_expr_key_and_declass(&cond.node, info);
+            collect_structural_secret_info_stmts(then_branch, info);
+            if let Some(eb) = else_branch {
+                collect_structural_secret_info_stmts(eb, info);
+            }
+        }
+        Stmt::For { iter, body, .. } => {
+            collect_expr_key_and_declass(&iter.node, info);
+            collect_structural_secret_info_stmts(body, info);
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_expr_key_and_declass(&cond.node, info);
+            collect_structural_secret_info_stmts(body, info);
+        }
+        Stmt::Loop { body } => collect_structural_secret_info_stmts(body, info),
+        Stmt::Match { scrutinee, arms } => {
+            collect_expr_key_and_declass(&scrutinee.node, info);
+            for (_, body) in arms {
+                collect_structural_secret_info_stmts(body, info);
+            }
+        }
+        Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::Yield(e) => {
+            collect_expr_key_and_declass(&e.node, info);
+        }
+        Stmt::Deliver { msg, .. } => collect_expr_key_and_declass(&msg.node, info),
+        _ => {}
+    }
+}
+
+fn record_sent_bare(expr: &Expr, info: &mut StructuralSecretInfo) {
+    match expr {
+        Expr::Ident(id) => {
+            info.sent_bare_vars.insert(id.clone());
+        }
+        Expr::Tuple(elems) => {
+            for e in elems {
+                if let Expr::Ident(id) = &e.node {
+                    info.sent_bare_vars.insert(id.clone());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_all_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(id) => {
+            out.insert(id.clone());
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_all_expr_idents(&x.node, out);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_all_expr_idents(&lhs.node, out);
+            collect_all_expr_idents(&rhs.node, out);
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) => {
+            collect_all_expr_idents(&expr.node, out);
+        }
+        Expr::Call { callee, args, .. } => {
+            collect_all_expr_idents(&callee.node, out);
+            for a in args {
+                collect_all_expr_idents(&a.value.node, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_all_expr_idents(&base.node, out),
+        Expr::Index { base, index } => {
+            collect_all_expr_idents(&base.node, out);
+            collect_all_expr_idents(&index.node, out);
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_all_expr_idents(&cond.node, out);
+            collect_all_expr_idents(&then_expr.node, out);
+            collect_all_expr_idents(&else_expr.node, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_expr_key_and_declass(expr: &Expr, info: &mut StructuralSecretInfo) {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            let lc = expr_callee_name(&callee.node).to_lowercase();
+            if lc == "declassify" {
+                for a in args {
+                    collect_all_expr_idents(&a.value.node, &mut info.declassified_vars);
+                }
+            } else {
+                let key_idx = if (lc == "senc" || lc == "sdec") && args.len() == 2 {
+                    Some(1)
+                } else if (lc == "encrypt"
+                    || lc == "decrypt"
+                    || lc == "aead_enc"
+                    || lc == "aead_dec"
+                    || lc == "aead_encrypt"
+                    || lc == "aead_decrypt"
+                    || lc == "senc"
+                    || lc == "sdec"
+                    || lc.ends_with(".encrypt")
+                    || lc.ends_with(".decrypt")
+                    || lc.ends_with(".aead_enc")
+                    || lc.ends_with(".aead_dec")
+                    || lc.ends_with(".aead_encrypt")
+                    || lc.ends_with(".aead_decrypt"))
+                    && !lc.contains("otp")
+                    && !lc.contains("xor")
+                    && args.len() >= 2
+                {
+                    Some(0)
+                } else if (lc == "sign" || lc.ends_with(".sign") || lc == "adec") && args.len() >= 2
+                {
+                    Some(1)
+                } else if lc.contains("decaps") && args.len() >= 2 {
+                    Some(0)
+                } else if (lc == "hmac"
+                    || lc.starts_with("hmac")
+                    || lc.ends_with(".hmac")
+                    || lc == "mac"
+                    || lc.ends_with(".mac")
+                    || lc == "kdf"
+                    || lc == "hkdf"
+                    || lc.ends_with(".kdf")
+                    || lc.ends_with(".hkdf"))
+                    && args.len() >= 2
+                {
+                    Some(0)
+                } else {
+                    None
+                };
+                if let Some(ki) = key_idx {
+                    if let Some(arg) = args.get(ki) {
+                        if let Expr::Ident(id) = &arg.value.node {
+                            info.key_slot_vars.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            for a in args {
+                collect_expr_key_and_declass(&a.value.node, info);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_key_and_declass(&lhs.node, info);
+            collect_expr_key_and_declass(&rhs.node, info);
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) => {
+            collect_expr_key_and_declass(&expr.node, info);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                collect_expr_key_and_declass(&x.node, info);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_key_and_declass(&cond.node, info);
+            collect_expr_key_and_declass(&then_expr.node, info);
+            collect_expr_key_and_declass(&else_expr.node, info);
+        }
+        Expr::Field { base, .. } => collect_expr_key_and_declass(&base.node, info),
+        Expr::Index { base, index } => {
+            collect_expr_key_and_declass(&base.node, info);
+            collect_expr_key_and_declass(&index.node, info);
+        }
+        _ => {}
+    }
+}
+
+fn is_structural_secret(
+    name: &str,
+    ty: Option<&TypeExpr>,
+    is_sampled: bool,
+    info: &StructuralSecretInfo,
+) -> bool {
+    let is_legacy = is_secret_var_name(name);
+    let is_typed_secret = ty.is_some_and(type_expr_is_secret);
+    let is_explicit = info.explicit_secret_vars.contains(name);
+    let is_key_slot = info.key_slot_vars.contains(name);
+    let is_leaked = info.leaked_vars.contains(name);
+    let is_sent_bare = info.sent_bare_vars.contains(name);
+    let is_declassified = info.declassified_vars.contains(name);
+    is_legacy
+        || is_typed_secret
+        || is_explicit
+        || is_key_slot
+        || (is_sampled && (!is_sent_bare || is_leaked) && !is_declassified)
+}
+
 fn is_secret_var_name(name: &str) -> bool {
     let lc = name.to_lowercase();
     lc.contains("k_sess")
@@ -3899,7 +4522,11 @@ fn expr_callee_name(expr: &Expr) -> String {
     }
 }
 
-fn lower_expr_to_term(expr: &Expr, env: &BTreeMap<String, Term>) -> Term {
+fn lower_expr_to_term(
+    expr: &Expr,
+    env: &BTreeMap<String, Term>,
+    group_vars: &BTreeSet<String>,
+) -> Term {
     match expr {
         Expr::Ident(id) => env
             .get(id)
@@ -3911,29 +4538,24 @@ fn lower_expr_to_term(expr: &Expr, env: &BTreeMap<String, Term>) -> Term {
         Expr::Bool(b) => Term::pub_const(b.to_string()),
         Expr::Str(s) => Term::pub_const(s.clone()),
         Expr::Bits { raw, .. } => Term::pub_const(raw.clone()),
-        Expr::HexBytes(bs) => Term::pub_const(format!("hex_{}", bs.len())),
+        Expr::HexBytes(bs) => Term::pub_const(format!("hex_{}", hex_encode_bytes(bs))),
         Expr::Tuple(elems) => Term::tuple(
             elems
                 .iter()
-                .map(|e| lower_expr_to_term(&e.node, env))
+                .map(|e| lower_expr_to_term(&e.node, env, group_vars))
                 .collect(),
         ),
         Expr::Binary { op, lhs, rhs } => {
-            let l = lower_expr_to_term(&lhs.node, env);
-            let r = lower_expr_to_term(&rhs.node, env);
+            let l = lower_expr_to_term(&lhs.node, env, group_vars);
+            let r = lower_expr_to_term(&rhs.node, env, group_vars);
             match op {
                 BinOp::Xor => Term::xor(l, r).normalize(),
                 BinOp::Pow => Term::dh_exp(l, r).normalize(),
                 BinOp::Mul => {
-                    // EC scalar multiplication `r * G` or `a * B_pub` => DH exponentiation
-                    if matches!(&r, Term::Pub(s) if s == "G" || s == "g")
-                        || matches!(&r, Term::DhExp(_, _))
-                        || matches!(&r, Term::Var(v) if v.starts_with("in_") || v.contains("pub") || v.contains('R') || v.contains('B'))
-                    {
+                    // Structural group-element check (no variable-name letter heuristics)
+                    if is_group_elem_term(&r, group_vars) {
                         Term::dh_exp(r, l).normalize()
-                    } else if matches!(&l, Term::Pub(s) if s == "G" || s == "g")
-                        || matches!(&l, Term::DhExp(_, _))
-                    {
+                    } else if is_group_elem_term(&l, group_vars) {
                         Term::dh_exp(l, r).normalize()
                     } else {
                         Term::app("mul", vec![l, r])
@@ -3949,22 +4571,66 @@ fn lower_expr_to_term(expr: &Expr, env: &BTreeMap<String, Term>) -> Term {
             let lc = name.to_lowercase();
             let lowered: Vec<Term> = args
                 .iter()
-                .map(|a| lower_expr_to_term(&a.value.node, env))
+                .map(|a| lower_expr_to_term(&a.value.node, env, group_vars))
                 .collect();
             if lc == "h" || lc.contains("sha256") || lc.contains("hash") || lc.contains("blake3") {
                 Term::hash(Term::tuple(lowered))
             } else if lc.contains("kdf") || lc.contains("hmac") {
                 Term::kdf(lowered)
-            } else if lc == "senc" || lc.ends_with(".encrypt") || lc == "encrypt" {
+            } else if lc == "senc" {
                 match lowered.as_slice() {
-                    [k, _nonce, _aad, pt] => Term::senc(pt.clone(), k.clone()),
                     [pt, k] => Term::senc(pt.clone(), k.clone()),
+                    [k, nonce, pt] => Term::senc(pt.clone(), Term::kdf(vec![k.clone(), nonce.clone()])),
+                    [k, nonce, aad, pt] => {
+                        Term::senc(pt.clone(), Term::kdf(vec![k.clone(), nonce.clone(), aad.clone()]))
+                    }
                     _ => Term::app(name, lowered),
                 }
-            } else if lc == "sdec" || lc.ends_with(".decrypt") || lc == "decrypt" {
+            } else if lc == "encrypt"
+                || lc == "aead_enc"
+                || lc == "aead_encrypt"
+                || lc.ends_with(".encrypt")
+                || lc.ends_with(".aead_enc")
+                || lc.ends_with(".aead_encrypt")
+            {
                 match lowered.as_slice() {
-                    [k, _nonce, _aad, ct, ..] => Term::sdec(ct.clone(), k.clone()).normalize(),
+                    [k, pt] => Term::senc(pt.clone(), k.clone()),
+                    [k, nonce, pt] => Term::senc(pt.clone(), Term::kdf(vec![k.clone(), nonce.clone()])),
+                    [k, nonce, aad, pt] => {
+                        Term::senc(pt.clone(), Term::kdf(vec![k.clone(), nonce.clone(), aad.clone()]))
+                    }
+                    _ => Term::app(name, lowered),
+                }
+            } else if lc == "sdec" {
+                match lowered.as_slice() {
                     [ct, k] => Term::sdec(ct.clone(), k.clone()).normalize(),
+                    [k, nonce, ct] => {
+                        Term::sdec(ct.clone(), Term::kdf(vec![k.clone(), nonce.clone()])).normalize()
+                    }
+                    [k, nonce, aad, ct, ..] => Term::sdec(
+                        ct.clone(),
+                        Term::kdf(vec![k.clone(), nonce.clone(), aad.clone()]),
+                    )
+                    .normalize(),
+                    _ => Term::app(name, lowered),
+                }
+            } else if lc == "decrypt"
+                || lc == "aead_dec"
+                || lc == "aead_decrypt"
+                || lc.ends_with(".decrypt")
+                || lc.ends_with(".aead_dec")
+                || lc.ends_with(".aead_decrypt")
+            {
+                match lowered.as_slice() {
+                    [k, ct] => Term::sdec(ct.clone(), k.clone()).normalize(),
+                    [k, nonce, ct] => {
+                        Term::sdec(ct.clone(), Term::kdf(vec![k.clone(), nonce.clone()])).normalize()
+                    }
+                    [k, nonce, aad, ct, ..] => Term::sdec(
+                        ct.clone(),
+                        Term::kdf(vec![k.clone(), nonce.clone(), aad.clone()]),
+                    )
+                    .normalize(),
                     _ => Term::app(name, lowered),
                 }
             } else if lc == "aenc" || lc.contains("pke_enc") {
@@ -4012,9 +4678,10 @@ fn lower_expr_to_term(expr: &Expr, env: &BTreeMap<String, Term>) -> Term {
                 Term::app(name, lowered)
             }
         }
-        Expr::Field { base, field } => {
-            Term::app(format!("field_{field}"), vec![lower_expr_to_term(&base.node, env)])
-        }
+        Expr::Field { base, field } => Term::app(
+            format!("field_{field}"),
+            vec![lower_expr_to_term(&base.node, env, group_vars)],
+        ),
         _ => Term::pub_const("expr"),
     }
 }

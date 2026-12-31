@@ -24,6 +24,11 @@ use proofoven_cryptanalysis::symmetric_trails::{
 use proofoven_cryptanalysis::trace_equiv::{
     verify_oven_trace_equiv, DistinguishKind, EquivBudget, EquivVerdict,
 };
+use proofoven_cryptanalysis::symbolic_msr::{analyze_ir_symbolic, MsrBudget, SymbolicProtocolReport};
+use proofoven_engines::{
+    lower_named_protocol, verify_symbolic_protocol, CombinedVerificationResult, EngineSelection,
+    EngineVerdictKind, SymbolicFragment, VerifyOptions,
+};
 use proofoven_cryptanalysis::targeted::{
     audit_targets, select_key, AttackBudget, AuditPolicy, CheckStatus, ConcreteAuditReport,
     ConcreteTarget, KeyCandidate, SelectionPolicy,
@@ -101,6 +106,465 @@ pub struct BakeOptions<'a> {
     pub no_certify: bool,
     pub emit_cert: Option<&'a Path>,
     pub cert_v2: bool,
+    pub engine: Option<&'a str>,
+    pub shadow: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct SymbolicEnginePassOutput {
+    engine_requested: String,
+    shadow_enabled: bool,
+    results: Vec<CombinedVerificationResult>,
+    native_reports: Vec<SymbolicProtocolReport>,
+    shadow_reports: Vec<SymbolicProtocolReport>,
+    shadow_notes: Vec<String>,
+    disagreement_or_replay_failed: bool,
+    unavailable: bool,
+    model_illformed: bool,
+}
+
+fn parse_engine_selection(raw: Option<&str>) -> Result<(EngineSelection, bool, String), String> {
+    let Some(s) = raw else {
+        return Ok((EngineSelection::Auto, false, "auto".to_string()));
+    };
+    let norm = s.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "auto" => Ok((EngineSelection::Auto, false, norm)),
+        "tamarin" => Ok((EngineSelection::Tamarin, true, norm)),
+        "proverif" => Ok((EngineSelection::ProVerif, true, norm)),
+        "both" => Ok((EngineSelection::Both, true, norm)),
+        "native" => Ok((EngineSelection::Native, true, norm)),
+        _ => Err(format!(
+            "invalid --engine value `{s}` (expected auto|tamarin|proverif|both|native)"
+        )),
+    }
+}
+
+fn collect_protocol_names_with_network(
+    items: &[proofoven_syntax::Spanned<proofoven_syntax::TopDecl>],
+    out: &mut Vec<String>,
+) {
+    use proofoven_syntax::{ProtoStmt, Stmt, TopDecl};
+    fn proto_has_send(body: &[proofoven_syntax::Spanned<ProtoStmt>]) -> bool {
+        body.iter().any(|ps| match &ps.node {
+            ProtoStmt::SendArrow { .. } => true,
+            ProtoStmt::ManualRound { body, .. }
+            | ProtoStmt::LoopRound { body, .. }
+            | ProtoStmt::Phase { body, .. } => proto_has_send(body),
+            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+                body.iter().any(|s| matches!(s.node, Stmt::Send { .. }))
+            }
+            ProtoStmt::Stmt(Stmt::Send { .. }) => true,
+            _ => false,
+        })
+    }
+    for item in items {
+        match &item.node {
+            TopDecl::Protocol { name, body, .. } if proto_has_send(body) => {
+                out.push(name.clone());
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => collect_protocol_names_with_network(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn protocol_covered_by_theorem(ast: &proofoven_syntax::SourceFile, proto_name: &str) -> bool {
+    use proofoven_syntax::{Expr, TopDecl};
+    fn claim_mentions(expr: &Expr, name: &str) -> bool {
+        match expr {
+            Expr::Ident(id) => id == name,
+            Expr::Realizes { proto, .. } => claim_mentions(&proto.node, name),
+            Expr::Binary { lhs, rhs, .. } => {
+                claim_mentions(&lhs.node, name) || claim_mentions(&rhs.node, name)
+            }
+            Expr::Call { callee, args, .. } => {
+                claim_mentions(&callee.node, name)
+                    || args.iter().any(|a| claim_mentions(&a.value.node, name))
+            }
+            Expr::Field { base, .. } => claim_mentions(&base.node, name),
+            _ => false,
+        }
+    }
+    fn walk(items: &[proofoven_syntax::Spanned<TopDecl>], proto_name: &str) -> bool {
+        items.iter().any(|it| match &it.node {
+            TopDecl::Theorem { headers, .. } | TopDecl::Lemma { headers, .. } => headers
+                .claim
+                .as_ref()
+                .is_some_and(|c| claim_mentions(&c.node, proto_name)),
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => walk(body, proto_name),
+            _ => false,
+        })
+    }
+    walk(&ast.items, proto_name)
+}
+
+fn run_symbolic_engines_for_file(
+    ast: &proofoven_syntax::SourceFile,
+    ir: &TypedIr,
+    selection: EngineSelection,
+    explicit: bool,
+    shadow: bool,
+    engine_label: &str,
+    claim_gated_auto: bool,
+) -> Option<SymbolicEnginePassOutput> {
+    let mut proto_names = Vec::new();
+    collect_protocol_names_with_network(&ast.items, &mut proto_names);
+    if proto_names.is_empty() && !explicit && !shadow {
+        return None;
+    }
+
+    if selection == EngineSelection::Native {
+        let native_reports = analyze_ir_symbolic(ir, &MsrBudget::default());
+        return Some(SymbolicEnginePassOutput {
+            engine_requested: engine_label.to_string(),
+            shadow_enabled: false,
+            results: Vec::new(),
+            native_reports,
+            shadow_reports: Vec::new(),
+            shadow_notes: vec![
+                "EXPERIMENTAL: native bounded MSR engine (not Tamarin/ProVerif); budget cutoffs fail closed as BudgetExhausted.".to_string(),
+            ],
+            disagreement_or_replay_failed: false,
+            unavailable: false,
+            model_illformed: false,
+        });
+    }
+
+    let mut results = Vec::new();
+    let mut disagreement_or_replay_failed = false;
+    let mut unavailable = false;
+    let mut model_illformed = false;
+
+    for pname in &proto_names {
+        if !explicit && protocol_covered_by_theorem(ast, pname) {
+            continue;
+        }
+        if claim_gated_auto && !explicit {
+            let has_security_header = ir
+                .proto_items
+                .iter()
+                .find(|p| p.name == *pname)
+                .is_some_and(|p| {
+                    p.threat.is_some()
+                        || p.realizes.is_some()
+                        || !p.assuming.is_empty()
+                        || !p.requires.is_empty()
+                });
+            if !has_security_header {
+                continue;
+            }
+        }
+        let lowered = lower_named_protocol(ast, ir, pname);
+        match lowered {
+            Ok(model) => {
+                if !explicit && matches!(model.fragment, SymbolicFragment::Unsupported(_)) {
+                    continue;
+                }
+                if !explicit && model.obligations.is_empty() {
+                    continue;
+                }
+                let mut opts = VerifyOptions::default();
+                opts.selection = selection;
+                opts.timeout = Duration::from_secs(30);
+                let res = if proto_names.len() == 1 {
+                    verify_symbolic_protocol(ast, ir, &opts)
+                } else {
+                    let filtered_items: Vec<_> = ast
+                        .items
+                        .iter()
+                        .filter(|it| match &it.node {
+                            proofoven_syntax::TopDecl::Protocol { name, .. } => name == pname,
+                            _ => true,
+                        })
+                        .cloned()
+                        .collect();
+                    let mut single_ast = ast.clone();
+                    single_ast.items = filtered_items;
+                    verify_symbolic_protocol(&single_ast, ir, &opts)
+                };
+                match res.verdict {
+                    EngineVerdictKind::EngineDisagreement | EngineVerdictKind::ReplayFailed => {
+                        disagreement_or_replay_failed = true;
+                    }
+                    EngineVerdictKind::EngineUnavailable => unavailable = true,
+                    EngineVerdictKind::ModelIllformed => model_illformed = true,
+                    _ => {}
+                }
+                results.push(res);
+            }
+            Err(err) => {
+                if explicit {
+                    model_illformed = true;
+                    results.push(CombinedVerificationResult {
+                        protocol_name: pname.clone(),
+                        verdict: EngineVerdictKind::ModelIllformed,
+                        fragment: SymbolicFragment::Unsupported(err.to_string()),
+                        model_digest: String::new(),
+                        tamarin_report: None,
+                        proverif_report: None,
+                        replay_verifications: Vec::new(),
+                        notes: vec![format!("lowering failed: {err}")],
+                        bug_bundle_dir: None,
+                        experimental_badge: false,
+                    });
+                }
+            }
+        }
+    }
+
+    if results.is_empty() && !explicit && !shadow {
+        return None;
+    }
+
+    let mut shadow_reports = Vec::new();
+    let mut shadow_notes = Vec::new();
+    if shadow {
+        shadow_reports = analyze_ir_symbolic(ir, &MsrBudget::default());
+        for sr in &shadow_reports {
+            let ref_verdict = results
+                .iter()
+                .find(|r| r.protocol_name == sr.protocol_name)
+                .map(|r| &r.verdict);
+            shadow_notes.push(format!(
+                "SHADOW [EXPERIMENTAL] native-symbolic-msr on `{}`: {:?} (ref={:?})",
+                sr.protocol_name, sr.overall_verdict, ref_verdict
+            ));
+        }
+    }
+
+    Some(SymbolicEnginePassOutput {
+        engine_requested: engine_label.to_string(),
+        shadow_enabled: shadow,
+        results,
+        native_reports: Vec::new(),
+        shadow_reports,
+        shadow_notes,
+        disagreement_or_replay_failed,
+        unavailable,
+        model_illformed,
+    })
+}
+
+fn symbolic_results_to_witnesses(
+    pass: &SymbolicEnginePassOutput,
+    sym_explicit: bool,
+) -> (Vec<AttackWitness>, Vec<DiagnosticEnvelope>) {
+    let mut witnesses = Vec::new();
+    let mut diags = Vec::new();
+    for res in &pass.results {
+        match res.verdict {
+            EngineVerdictKind::Burnt => {
+                for rv in res
+                    .replay_verifications
+                    .iter()
+                    .filter(|r| r.reexecuted_verified)
+                {
+                    let attack_id =
+                        format!("SYM-{}-{}", rv.engine.to_ascii_uppercase(), rv.property);
+                    let summary = format!(
+                        "Symbolic attack verified by {} and independently replayed on `{}` (property `{}`){}.",
+                        rv.engine,
+                        res.protocol_name,
+                        rv.property,
+                        rv.derived_term
+                            .as_deref()
+                            .map(|t| format!(": derived `{t}`"))
+                            .unwrap_or_default()
+                    );
+                    let diag = DiagnosticEnvelope::error(
+                        "E_CA_ATTACK_VERIFIED",
+                        OvenVerdict::Burnt,
+                        Span::default(),
+                        summary.clone(),
+                    )
+                    .with_cause(BurnCause::AttackWitness)
+                    .with_repair("Inspect the symbolic attack trace and strengthen peer authentication, freshness, or nonce uniqueness.");
+                    diags.push(diag.clone());
+                    witnesses.push(AttackWitness {
+                        attack_id,
+                        attack_class: "SymbolicProtocolAttack".to_string(),
+                        target_name: res.protocol_name.clone(),
+                        summary,
+                        reexecuted_verified: true,
+                        trace_steps: rv.replay_steps.clone(),
+                        recovered_secret: rv.derived_term.clone(),
+                        observed_advantage: Some(1.0),
+                        claimed_bound: Some(0.0),
+                        goal: Some(if rv.derived_term.is_some() {
+                            AttackGoal::MessageRecovery
+                        } else {
+                            AttackGoal::Forgery
+                        }),
+                        access_model: Some(AccessModel::ActiveProtocol),
+                        queries: None,
+                        data_bytes: None,
+                        repair_recipe: vec![
+                            "Ensure peer identity binding, freshness nonces/timestamps, and unique AEAD nonces.".to_string(),
+                        ],
+                        diagnostic: diag,
+                    });
+                }
+            }
+            EngineVerdictKind::EngineDisagreement => {
+                let bundle = res
+                    .bug_bundle_dir
+                    .as_ref()
+                    .map(|p| format!(" (bug bundle: {})", p.display()))
+                    .unwrap_or_default();
+                diags.push(DiagnosticEnvelope::error(
+                    "E_ENGINE_DISAGREEMENT",
+                    OvenVerdict::Burnt,
+                    Span::default(),
+                    format!(
+                        "ENGINE-DISAGREEMENT on protocol `{}`: reference engines produced conflicting definite verdicts{bundle}",
+                        res.protocol_name
+                    ),
+                ));
+            }
+            EngineVerdictKind::ReplayFailed => {
+                let bundle = res
+                    .bug_bundle_dir
+                    .as_ref()
+                    .map(|p| format!(" (bug bundle: {})", p.display()))
+                    .unwrap_or_default();
+                diags.push(DiagnosticEnvelope::error(
+                    "E_ENGINE_REPLAY_FAILED",
+                    OvenVerdict::Burnt,
+                    Span::default(),
+                    format!(
+                        "REPLAY-FAILED on protocol `{}`: candidate symbolic attack failed independent Dolev-Yao replay{bundle}",
+                        res.protocol_name
+                    ),
+                ));
+            }
+            EngineVerdictKind::EngineUnavailable => {
+                if sym_explicit {
+                    diags.push(DiagnosticEnvelope::error(
+                        "E_ENGINE_UNAVAILABLE",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        format!(
+                            "ENGINE-UNAVAILABLE on protocol `{}`: {}",
+                            res.protocol_name,
+                            res.notes.join("; ")
+                        ),
+                    ));
+                } else {
+                    diags.push(DiagnosticEnvelope::warning(
+                        "W_ATTACK_INCONCLUSIVE",
+                        Span::default(),
+                        format!(
+                            "ENGINE-UNAVAILABLE on protocol `{}`: {}",
+                            res.protocol_name,
+                            res.notes.join("; ")
+                        ),
+                    ));
+                }
+            }
+            EngineVerdictKind::ModelIllformed => {
+                if sym_explicit {
+                    diags.push(DiagnosticEnvelope::error(
+                        "E_SYN_UNEXPECTED_TOKEN",
+                        OvenVerdict::Raw,
+                        Span::default(),
+                        format!(
+                            "MODEL-ILLFORMED in symbolic engine on protocol `{}`: {}",
+                            res.protocol_name,
+                            res.notes.join("; ")
+                        ),
+                    ));
+                } else {
+                    diags.push(DiagnosticEnvelope::warning(
+                        "W_ATTACK_INCONCLUSIVE",
+                        Span::default(),
+                        format!(
+                            "MODEL-ILLFORMED in symbolic engine on protocol `{}`: {}",
+                            res.protocol_name,
+                            res.notes.join("; ")
+                        ),
+                    ));
+                }
+            }
+            EngineVerdictKind::Proved | EngineVerdictKind::Unknown => {}
+        }
+    }
+    (witnesses, diags)
+}
+
+fn format_symbolic_engine_lines(
+    pass: &SymbolicEnginePassOutput,
+    cfg: &RenderConfig,
+) -> Vec<String> {
+    let mut lines = vec![cfg.bold("Symbolic Protocol Engines")];
+    for res in &pass.results {
+        let eng_str = match (&res.tamarin_report, &res.proverif_report) {
+            (Some(t), Some(p)) => format!(
+                "{} ({}) + {} ({})",
+                t.engine,
+                t.version.as_deref().unwrap_or("unknown"),
+                p.engine,
+                p.version.as_deref().unwrap_or("unknown")
+            ),
+            (Some(t), None) => format!(
+                "{} ({})",
+                t.engine,
+                t.version.as_deref().unwrap_or("unknown")
+            ),
+            (None, Some(p)) => format!(
+                "{} ({})",
+                p.engine,
+                p.version.as_deref().unwrap_or("unknown")
+            ),
+            (None, None) => {
+                if res.experimental_badge {
+                    "native [EXPERIMENTAL]".to_string()
+                } else {
+                    "none".to_string()
+                }
+            }
+        };
+        let badge = match res.verdict {
+            EngineVerdictKind::Proved => cfg.emerald("PROVED"),
+            EngineVerdictKind::Burnt => cfg.crimson("BURNT (replayed)"),
+            EngineVerdictKind::Unknown => cfg.amber("UNKNOWN"),
+            EngineVerdictKind::ModelIllformed => cfg.crimson("MODEL-ILLFORMED"),
+            EngineVerdictKind::EngineUnavailable => cfg.amber("ENGINE-UNAVAILABLE"),
+            EngineVerdictKind::EngineDisagreement => cfg.crimson("ENGINE-DISAGREEMENT"),
+            EngineVerdictKind::ReplayFailed => cfg.crimson("REPLAY-FAILED"),
+        };
+        let digest = if res.model_digest.len() >= 12 {
+            &res.model_digest[..12]
+        } else {
+            &res.model_digest
+        };
+        lines.push(format!(
+            "  [{badge}] `{}` via {eng_str}  digest={digest}",
+            res.protocol_name
+        ));
+        if let Some(ref dir) = res.bug_bundle_dir {
+            lines.push(format!("    bug bundle: {}", dir.display()));
+        }
+        for n in &res.notes {
+            lines.push(format!("    note: {n}"));
+        }
+    }
+    for nr in &pass.native_reports {
+        lines.push(format!(
+            "  [EXPERIMENTAL] `{}` ({}, trust={}): {:?}",
+            nr.protocol_name, nr.engine_id, nr.trust_level, nr.overall_verdict
+        ));
+    }
+    for sn in &pass.shadow_notes {
+        lines.push(format!("  {sn}"));
+    }
+    lines
 }
 
 fn format_horizon_lines(horizon: &EpistemicHorizonReceipt, cfg: &RenderConfig) -> Vec<String> {
@@ -2557,6 +3021,7 @@ pub(crate) fn extract_security_claims(ast: &SourceFile, ir: &TypedIr) -> ClaimSe
 
 fn is_protocol_reduction_or_legacy_witness(w: &AttackWitness) -> bool {
     w.attack_id.starts_with("PROTO-")
+        || w.attack_id.starts_with("SYM-")
         || w.attack_id == "NONCE-REUSE"
         || w.attack_id.starts_with("RED-")
         || w.attack_id.starts_with("LEG-")
@@ -2566,6 +3031,7 @@ fn is_protocol_reduction_or_legacy_witness(w: &AttackWitness) -> bool {
         || matches!(
             w.attack_class.as_str(),
             "ReductionCounterexample"
+                | "SymbolicProtocolAttack"
                 | "BrokenPrimitive"
                 | "WeakLegacyPrimitive"
                 | "Replay"
@@ -5529,11 +5995,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 f.protocol, f.variable, f.sink, f.message, f.repair_hint
             );
             if f.code == "E_INFOFLOW_SECRET_LEAK" {
-                DiagnosticEnvelope::error(&f.code, OvenVerdict::Underbaked, Span::default(), msg)
+                DiagnosticEnvelope::error(&f.code, OvenVerdict::Underbaked, f.span, msg)
                     .with_cause(BurnCause::SecretEscape)
                     .with_repair(f.repair_hint.clone())
             } else {
-                DiagnosticEnvelope::warning(&f.code, Span::default(), msg)
+                DiagnosticEnvelope::warning(&f.code, f.span, msg)
             }
         })
         .collect();
@@ -5549,6 +6015,36 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     // Stage 2: L1 Falsifier & Cryptanalysis (Claim-Gated) with manifest wall-clock budget
     let mut analysis = run_l1_falsifier_with_budget(ir, attack_opts, falsify_budget_secs);
     inject_legacy_primitive_protocol_witnesses(&loaded.ast, ir, &mut analysis, opts.strict);
+    // Wave W5: Reference Symbolic Protocol Engines (`tamarin 1.12.0` + `proverif 2.05` + native replay).
+    let (sym_sel, sym_explicit, sym_label) = match parse_engine_selection(opts.engine) {
+        Ok(v) => v,
+        Err(e) => {
+            emit_io_error("bake", &e, cfg);
+            return 1;
+        }
+    };
+    let symbolic_pass = run_symbolic_engines_for_file(
+        &loaded.ast,
+        ir,
+        sym_sel,
+        sym_explicit,
+        opts.shadow,
+        &sym_label,
+        true,
+    );
+    if let Some(ref sp) = symbolic_pass {
+        let (sw, sd) = symbolic_results_to_witnesses(sp, sym_explicit);
+        if !sw.is_empty() {
+            analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
+            analysis.witnesses.extend(sw);
+        }
+        for d in &sd {
+            if d.severity == Severity::Error {
+                analysis.verdict = combine_verdict(analysis.verdict, d.verdict_impact);
+            }
+        }
+        analysis.diagnostics.extend(sd);
+    }
     // R3-BRG-09: Execute declared user `detector` / `attack_model` plugins during `bake`.
     run_user_plugins_for_bake(&loaded.ast, ir, attack_opts, &mut analysis);
     // DEEP-SLV-05: Execute AC4 / ZK circuit detectors on every `zk_tx` / `@circuit` in `bake`.
@@ -5706,10 +6202,18 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 && (d.code == "E_BROKEN_PRIMITIVE"
                     || d.code == "E_LEGACY_PRIMITIVE_WEAK"
                     || d.code == "E_SCHEME_ROUNDTRIP_FAILED"
+                    || matches!(
+                        d.code.as_str(),
+                        "E_ENGINE_DISAGREEMENT" | "E_ENGINE_REPLAY_FAILED"
+                    )
+                    || (d.code == "E_ENGINE_UNAVAILABLE" && sym_explicit)
                     || d.code
                         .strip_prefix("E_")
                         .is_some_and(|rest| rest.starts_with("ZK_") || rest.starts_with("POLICY_")))
         })
+        || symbolic_pass
+            .as_ref()
+            .is_some_and(|sp| sp.model_illformed && sym_explicit)
         || analysis.witnesses.iter().any(|w| {
             w.diagnostic.severity == Severity::Error && is_protocol_reduction_or_legacy_witness(w)
         });
@@ -5766,7 +6270,18 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             OvenVerdict::NoClaims
         };
         let final_verdict = fold_error_verdict(base_verdict, &all_diags);
-        let exit_code = final_verdict.exit_code(opts.strict);
+        let sym_exit_override = symbolic_pass.as_ref().and_then(|sp| {
+            if sp.disagreement_or_replay_failed {
+                Some(6)
+            } else if sp.unavailable && sym_explicit {
+                Some(3)
+            } else if sp.model_illformed && sym_explicit {
+                Some(1)
+            } else {
+                None
+            }
+        });
+        let exit_code = sym_exit_override.unwrap_or_else(|| final_verdict.exit_code(opts.strict));
         reconcile_horizon_label(
             &mut analysis.horizon,
             final_verdict,
@@ -5818,6 +6333,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "emitted_cert": nc_cert,
                 "diagnostics": all_diags,
                 "infoflow": infoflow_report,
+                "symbolic_engines": symbolic_pass,
                 "horizon": analysis.horizon,
                 "auto_resolved": auto_wiring.as_ref().map(|w| &w.bindings),
                 "suggested_primitives": suggested_primitives,
@@ -5885,6 +6401,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         if let Some(ref notice) = property_seed_notice {
             sections.push(vec![format!("Seed     {notice}")]);
         }
+        if let Some(ref sp) = symbolic_pass {
+            sections.push(format_symbolic_engine_lines(sp, cfg));
+        }
         sections.push(format_horizon_lines(&analysis.horizon, cfg));
         let card_title = if has_attack_inconclusive {
             "ProofOven Bake — UNKNOWN (INCONCLUSIVE)"
@@ -5949,7 +6468,18 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             analysis.verdict
         };
         let final_verdict = fold_error_verdict(final_verdict, &analysis.diagnostics);
-        let exit_code = final_verdict.exit_code(opts.strict);
+        let sym_exit_override = symbolic_pass.as_ref().and_then(|sp| {
+            if sp.disagreement_or_replay_failed {
+                Some(6)
+            } else if sp.unavailable && sym_explicit {
+                Some(3)
+            } else if sp.model_illformed && sym_explicit {
+                Some(1)
+            } else {
+                None
+            }
+        });
+        let exit_code = sym_exit_override.unwrap_or_else(|| final_verdict.exit_code(opts.strict));
         reconcile_horizon_label(
             &mut analysis.horizon,
             final_verdict,
@@ -5991,6 +6521,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "scheme_correctness": l3_correct.to_json(),
                 "diagnostics": all_diags,
                 "infoflow": infoflow_report,
+                "symbolic_engines": symbolic_pass,
                 "synthesized_simulators": synthesized_sims,
                 "report": analysis,
             }));
@@ -6013,17 +6544,53 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 )
             );
         }
+        let mut display_analysis = analysis.clone();
+        let mut merged_diags = loaded.diagnostics.clone();
+        merged_diags.extend(infoflow_diags.clone());
+        merged_diags.extend(analysis.diagnostics.clone());
+        display_analysis.diagnostics = dedup_diagnostics(merged_diags);
         print!(
             "{}",
             render_burnt_card(
                 "ProofOven Bake — Burnt Forensics",
                 &loaded.path,
                 &loaded.source,
-                &analysis,
+                &display_analysis,
                 elapsed_ms,
                 cfg,
             )
         );
+        if let Some(ref sp) = symbolic_pass {
+            let ssec = format_symbolic_engine_lines(sp, cfg);
+            let (sym_badge, sym_rgb) = if sp.disagreement_or_replay_failed {
+                (
+                    "DISAGREEMENT / REPLAY FAILED".to_string(),
+                    cfg.verdict_border_rgb(OvenVerdict::Burnt),
+                )
+            } else if sp.model_illformed {
+                (
+                    "MODEL ILLFORMED".to_string(),
+                    cfg.verdict_border_rgb(OvenVerdict::Raw),
+                )
+            } else if sp.unavailable {
+                ("ENGINE UNAVAILABLE".to_string(), (245, 194, 66))
+            } else {
+                (
+                    format!("{} result(s)", sp.results.len()),
+                    (125, 211, 252),
+                )
+            };
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Symbolic Protocol Engines",
+                    &sym_badge,
+                    &[ssec],
+                    cfg,
+                    Some(sym_rgb),
+                )
+            );
+        }
         if !synthesized_sims.is_empty() {
             let ssec = format_synthesized_sim_lines(&synthesized_sims, cfg);
             print!(
@@ -6085,6 +6652,22 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 || !proto.assuming.is_empty()
                 || !proto.requires.is_empty();
             if has_security_header {
+                let symbolically_proved = eff_level < Level::L3
+                    && proto.threat.is_some()
+                    && proto.assuming.is_empty()
+                    && proto.realizes.is_none()
+                    && proto.requires.is_empty()
+                    && symbolic_pass.as_ref().is_some_and(|sp| {
+                        sp.results.iter().any(|r| {
+                            r.protocol_name == proto.name
+                                && r.verdict == EngineVerdictKind::Proved
+                                && !r.experimental_badge
+                                && (r.tamarin_report.is_some() || r.proverif_report.is_some())
+                        })
+                    });
+                if symbolically_proved {
+                    continue;
+                }
                 all_diags.push(
                     DiagnosticEnvelope::error(
                         "E_PROVER_EMPTY_PROOF",
@@ -6416,7 +6999,18 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     };
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let exit_code = final_verdict.exit_code(opts.strict);
+    let sym_exit_override = symbolic_pass.as_ref().and_then(|sp| {
+        if sp.disagreement_or_replay_failed {
+            Some(6)
+        } else if sp.unavailable && sym_explicit {
+            Some(3)
+        } else if sp.model_illformed && sym_explicit {
+            Some(1)
+        } else {
+            None
+        }
+    });
+    let exit_code = sym_exit_override.unwrap_or_else(|| final_verdict.exit_code(opts.strict));
     reconcile_horizon_label(
         &mut analysis.horizon,
         final_verdict,
@@ -6478,6 +7072,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             "auto_resolved": auto_wiring.as_ref().map(|w| &w.bindings),
             "suggested_primitives": suggested_primitives,
             "property_seed_notice": property_seed_notice,
+            "symbolic_engines": symbolic_pass,
         }));
         return exit_code;
     }
@@ -6568,6 +7163,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         fine_print.push(format!("  • Certification: {certification_backend}"));
     }
 
+    if let Some(ref sp) = symbolic_pass {
+        fine_print.extend(format_symbolic_engine_lines(sp, cfg));
+    }
     if !prover_report.theorems.is_empty() {
         fine_print.push(cfg.bold("Proof & Bound Chain"));
         for thm in &prover_report.theorems {
@@ -8765,8 +9363,17 @@ pub fn cmd_attack(
     params_raw: &[String],
     select_key_requested: bool,
     seed: Option<&str>,
+    engine: Option<&str>,
+    shadow: bool,
     cfg: &RenderConfig,
 ) -> i32 {
+    let (sym_sel, sym_explicit, sym_label) = match parse_engine_selection(engine) {
+        Ok(v) => v,
+        Err(e) => {
+            emit_io_error("attack", &e, cfg);
+            return 1;
+        }
+    };
     let start = Instant::now();
     let attack_opts = match attack_options_for_seed(seed) {
         Ok(o) => o,
@@ -9278,6 +9885,53 @@ pub fn cmd_attack(
         None
     };
 
+    // Wave W5: Reference Symbolic Protocol Engines (`tamarin 1.12.0` + `proverif 2.05`).
+    let symbolic_pass = if let Some(ref l) = loaded
+        && (run_l1_proto || sym_explicit || shadow)
+    {
+        run_symbolic_engines_for_file(
+            &l.ast,
+            &l.ir,
+            sym_sel,
+            sym_explicit,
+            shadow,
+            &sym_label,
+            false,
+        )
+    } else {
+        None
+    };
+    if let (Some(sp), Some(r)) = (&symbolic_pass, &mut report) {
+        let (sw, sd) = symbolic_results_to_witnesses(sp, sym_explicit);
+        if !sw.is_empty() {
+            r.verdict = combine_verdict(r.verdict, OvenVerdict::Burnt);
+            r.witnesses.extend(sw);
+        }
+        r.diagnostics.extend(sd);
+    }
+    let sym_has_disagreement = symbolic_pass
+        .as_ref()
+        .is_some_and(|sp| sp.disagreement_or_replay_failed);
+    let sym_has_burnt = symbolic_pass
+        .as_ref()
+        .is_some_and(|sp| sp.results.iter().any(|r| r.verdict == EngineVerdictKind::Burnt));
+    let sym_has_unavailable = symbolic_pass
+        .as_ref()
+        .is_some_and(|sp| sp.unavailable && sym_explicit);
+    let sym_has_illformed = symbolic_pass
+        .as_ref()
+        .is_some_and(|sp| sp.model_illformed && sym_explicit);
+    let sym_has_unknown = symbolic_pass.as_ref().is_some_and(|sp| {
+        sym_explicit
+            && sp
+                .results
+                .iter()
+                .any(|r| r.verdict == EngineVerdictKind::Unknown)
+    });
+    let sym_has_proved = symbolic_pass
+        .as_ref()
+        .is_some_and(|sp| sp.results.iter().any(|r| r.verdict == EngineVerdictKind::Proved));
+
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let has_l1_burnt = report.as_ref().is_some_and(|r| {
         r.verdict == OvenVerdict::Burnt
@@ -9322,6 +9976,10 @@ pub fn cmd_attack(
     let has_equiv_distinguished = equiv_results
         .as_ref()
         .is_some_and(|evs| evs.iter().any(|e| e.status == "distinguished"));
+    let has_equiv_inconclusive = equiv_results.as_ref().is_some_and(|evs| {
+        evs.iter()
+            .any(|e| matches!(e.verdict, EquivVerdict::Inconclusive { .. }))
+    });
     let has_ac4_findings = ac4_reports
         .iter()
         .any(|r| r.status == "under_constrained" || r.status == "over_constrained_unsat");
@@ -9344,7 +10002,10 @@ pub fn cmd_attack(
             .iter()
             .any(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Burnt)
     });
-    let exit_code = if has_l1_burnt
+    let exit_code = if sym_has_disagreement {
+        6
+    } else if has_l1_burnt
+        || sym_has_burnt
         || has_stage1_burnt
         || has_plugin_errors
         || has_equiv_distinguished
@@ -9353,11 +10014,17 @@ pub fn cmd_attack(
         || has_concrete_burnt
     {
         OvenVerdict::Burnt.exit_code(false)
-    } else if has_ac4_invalid_prime {
+    } else if has_ac4_invalid_prime || sym_has_illformed {
         1
+    } else if sym_has_unavailable {
+        3
     } else if has_concrete_weak {
         OvenVerdict::BurntWeak.exit_code(false)
-    } else if has_ac4_unknown || has_l1_inconclusive {
+    } else if has_ac4_unknown
+        || has_l1_inconclusive
+        || has_equiv_inconclusive
+        || sym_has_unknown
+    {
         2
     } else {
         0
@@ -9380,6 +10047,9 @@ pub fn cmd_attack(
 
     // RT-W14-20: Reconcile all attack horizon receipts from one single source of truth.
     let attack_has_findings = has_l1_burnt
+        || sym_has_burnt
+        || sym_has_disagreement
+        || sym_has_illformed
         || has_stage1_burnt
         || has_plugin_errors
         || has_equiv_distinguished
@@ -9388,7 +10058,11 @@ pub fn cmd_attack(
         || has_concrete_burnt
         || has_concrete_weak
         || has_ac4_invalid_prime;
-    let attack_has_inconclusive = has_l1_inconclusive || has_ac4_unknown;
+    let attack_has_inconclusive = has_l1_inconclusive
+        || has_ac4_unknown
+        || sym_has_unavailable
+        || has_equiv_inconclusive
+        || sym_has_unknown;
     let attack_verdict = match exit_code {
         5 => OvenVerdict::Burnt,
         4 => OvenVerdict::BurntWeak,
@@ -9558,6 +10232,25 @@ pub fn cmd_attack(
                 "Bit-vector audit probe failed verification.".to_string(),
             ));
         }
+        if let Some(ref sp) = symbolic_pass {
+            let (_, sd) = symbolic_results_to_witnesses(sp, sym_explicit);
+            sarif_diags.extend(sd);
+            if sym_explicit {
+                for res in &sp.results {
+                    if res.verdict == EngineVerdictKind::Unknown {
+                        sarif_diags.push(DiagnosticEnvelope::warning(
+                            "W_ATTACK_INCONCLUSIVE",
+                            Span::default(),
+                            format!(
+                                "UNKNOWN on protocol `{}`: {}",
+                                res.protocol_name,
+                                res.notes.join("; ")
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
         let sarif_diags = dedup_diagnostics(sarif_diags);
         let (target_uri, target_src) = match &loaded {
             Some(l) => (l.path.as_str(), l.source.as_str()),
@@ -9576,6 +10269,25 @@ pub fn cmd_attack(
     }
 
     if cfg.is_json() {
+        let stage1_error_diags: Vec<DiagnosticEnvelope> = loaded
+            .as_ref()
+            .map(|l| {
+                dedup_diagnostics(
+                    l.diagnostics
+                        .iter()
+                        .filter(|d| d.severity == Severity::Error)
+                        .cloned()
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        if !stage1_error_diags.is_empty()
+            && let Some(ref mut r) = report
+        {
+            let mut merged = stage1_error_diags.clone();
+            merged.extend(r.diagnostics.clone());
+            r.diagnostics = dedup_diagnostics(merged);
+        }
         cfg.print_json(&serde_json::json!({
             "ok": exit_code == 0,
             "file": loaded.as_ref().map(|l| l.path.as_str()),
@@ -9588,6 +10300,7 @@ pub fn cmd_attack(
             "exit_code": exit_code,
             "seed": format!("0x{:016x}", attack_opts.seed),
             "seed_source": if attack_opts.deterministic { "deterministic" } else { "os" },
+            "stage1_diagnostics": stage1_error_diags,
             "report": report,
             "plugin_audit": plugin_report,
             "ac4_audit": if ac4_reports.is_empty() { serde_json::Value::Null } else { serde_json::to_value(&ac4_reports).unwrap_or(serde_json::Value::Null) },
@@ -9602,6 +10315,7 @@ pub fn cmd_attack(
             "sym_engines": sym_engines_report,
             "number_theory": nt_probe,
             "concrete_audit": file_concrete_audit,
+            "symbolic_engines": symbolic_pass,
             "horizon_notes": horizon_notes,
             "horizon": pillar_horizon,
         }));
@@ -9640,7 +10354,11 @@ pub fn cmd_attack(
             cfg.crimson(&proofoven_cryptanalysis::witness::ATTACK_FOUND_VERDICT_LABEL)
         } else if has_ac4_invalid_prime {
             cfg.crimson("INVALID FIELD MODULUS (MODEL-ILLFORMED)")
-        } else if has_l1_inconclusive || has_ac4_unknown {
+        } else if has_l1_inconclusive
+            || has_ac4_unknown
+            || has_equiv_inconclusive
+            || sym_has_unknown
+        {
             cfg.amber(&proofoven_cryptanalysis::witness::INCONCLUSIVE_VERDICT_LABEL)
         } else if let Some(ref r) = report
             && has_l1_warnings
@@ -9740,6 +10458,9 @@ pub fn cmd_attack(
     if let Some(ref ca) = file_concrete_audit {
         sections.push(render_concrete_report_lines(ca, cfg));
     }
+    if let Some(ref sp) = symbolic_pass {
+        sections.push(format_symbolic_engine_lines(sp, cfg));
+    }
     if !horizon_notes.is_empty() {
         let mut nsec = vec![cfg.bold("Horizon Notes")];
         for n in &horizon_notes {
@@ -9762,7 +10483,13 @@ pub fn cmd_attack(
         sections.push(format_horizon_lines(h, cfg));
     }
 
-    let (badge, border_rgb) = if has_l1_burnt
+    let (badge, border_rgb) = if sym_has_disagreement {
+        (
+            format!("ENGINE DISAGREEMENT [{:.0}ms]", elapsed_ms),
+            cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if has_l1_burnt
+        || sym_has_burnt
         || has_plugin_errors
         || has_equiv_distinguished
         || has_ac4_findings
@@ -9773,17 +10500,31 @@ pub fn cmd_attack(
             format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::Burnt),
         )
-    } else if has_ac4_invalid_prime {
+    } else if sym_has_unavailable {
         (
-            format!("INVALID MODULUS [{:.0}ms]", elapsed_ms),
+            format!("ENGINE UNAVAILABLE [{:.0}ms]", elapsed_ms),
+            (245, 194, 66),
+        )
+    } else if has_ac4_invalid_prime || sym_has_illformed {
+        (
+            format!("MODEL ILLFORMED [{:.0}ms]", elapsed_ms),
             (239, 68, 68),
+        )
+    } else if sym_has_proved && !has_l1_warnings && !has_plugin_warnings {
+        (
+            format!("SYMBOLIC PROVED [{:.0}ms]", elapsed_ms),
+            (52, 211, 153),
         )
     } else if has_concrete_weak {
         (
             format!("WEAK KEY / POLICY WARNING [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::BurntWeak),
         )
-    } else if has_l1_inconclusive || has_ac4_unknown {
+    } else if has_l1_inconclusive
+        || has_ac4_unknown
+        || has_equiv_inconclusive
+        || sym_has_unknown
+    {
         (
             format!("INCONCLUSIVE [{:.0}ms]", elapsed_ms),
             (245, 194, 66),

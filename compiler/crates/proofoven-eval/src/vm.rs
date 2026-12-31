@@ -4935,7 +4935,11 @@ fn exec_vm_inner(
                 match &mut locals[local_base + *slot as usize] {
                     VmVal::Shared(arc) => match Arc::make_mut(arc) {
                         Value::Map(m) => {
-                            m.insert(field.clone(), val);
+                            if let Err(e) =
+                                crate::eval::assign_map_field(m, field, val, &session.structs)
+                            {
+                                bail_err!(e);
+                            }
                         }
                         other => {
                             bail_err!(format!("cannot field-assign on {}", other.type_name()));

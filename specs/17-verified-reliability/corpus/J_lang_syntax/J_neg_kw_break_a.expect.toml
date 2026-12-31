@@ -4,8 +4,6 @@ rationale = "Break keyword used outside any loop."
 expected_verdict = "MODEL-ILLFORMED"
 primary_mode = "check"
 negative_features = ["kw.break"]
-tracked_bug = "W6-J-03"
-bug_notes = "`break` outside any loop inside a function is silently accepted by check."
 
 [modes.check]
 expect = "MODEL-ILLFORMED"

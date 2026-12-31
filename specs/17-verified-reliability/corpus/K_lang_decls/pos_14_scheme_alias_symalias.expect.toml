@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "OK"
 notes = "Manifest-matching top-level scheme alias `SymAlias = BaseSym`"
-tracked_bug = "W6-K-01"
-bug_notes = "Manifest pattern expects top-level `scheme Alias = Base`, but parser.rs only constructs TopDecl::SchemeAlias inside a scheme body (`decrypt = encrypt^-1`)."
 positive_features = ["decl.level", "decl.scheme", "decl.scheme_alias", "decl.fn", "stmt.return"]
 
 [modes.check]

@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "big_o() missing arguments"
-tracked_bug = "W6-K-15"
-bug_notes = "check accepts undefined `big_o()` call with zero arguments inside a `bench` block."
 negative_features = ["stmt.big_o"]
 
 [modes.check]

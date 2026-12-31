@@ -3060,7 +3060,7 @@ impl EvalSession {
             let mut root_val = self
                 .lookup_var(&root_name)
                 .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {root_name}")))?;
-            assign_nested_path(&mut root_val, &eval_steps, val.clone())
+            assign_nested_path(&mut root_val, &eval_steps, val.clone(), &self.structs)
                 .map_err(ControlFlow::Error)?;
             self.set_var(root_name, root_val);
         } else {
@@ -3670,7 +3670,8 @@ impl EvalSession {
                     .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {base}")))?;
                 match &mut obj {
                     Value::Map(m) => {
-                        m.insert(field.clone(), val);
+                        assign_map_field(m, field, val, &self.structs)
+                            .map_err(ControlFlow::Error)?;
                     }
                     other => {
                         return Err(ControlFlow::Error(format!(
@@ -5248,16 +5249,19 @@ impl EvalSession {
             .get(name)
             .cloned()
             .unwrap_or_default();
+        let display_name = display_from_any_internal(name);
         let mut m = BTreeMap::new();
         m.insert("__type".to_string(), Value::Str("Struct".to_string()));
-        m.insert(
-            "__name".to_string(),
-            Value::Str(display_from_any_internal(name)),
-        );
+        m.insert("__name".to_string(), Value::Str(display_name.clone()));
+        if name != display_name {
+            m.insert("__struct_key".to_string(), Value::Str(name.to_string()));
+        }
         if pos_args.len() == 1 && named_args.is_empty() {
             if let Value::Map(inner) = &pos_args[0] {
                 for (k, v) in inner {
-                    m.insert(k.clone(), v.clone());
+                    if !k.starts_with("__") {
+                        m.insert(k.clone(), v.clone());
+                    }
                 }
                 return Ok(Value::Map(m));
             }
@@ -8938,10 +8942,39 @@ pub(crate) fn extract_nested_lhs_path<'a>(
     }
 }
 
+pub(crate) fn assign_map_field(
+    m: &mut BTreeMap<String, Value>,
+    field: &str,
+    val: Value,
+    structs: &BTreeMap<String, Vec<String>>,
+) -> Result<(), String> {
+    if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Struct") {
+        let sname = m
+            .get("__name")
+            .and_then(|v| v.as_str().ok())
+            .unwrap_or("<struct>");
+        let struct_key = m
+            .get("__struct_key")
+            .and_then(|v| v.as_str().ok())
+            .unwrap_or(sname);
+        let allowed = if let Some(declared) = structs.get(struct_key) {
+            declared.iter().any(|d| d == field)
+        } else {
+            !field.starts_with("__") && m.contains_key(field)
+        };
+        if !allowed {
+            return Err(format!("struct '{sname}' has no field '{field}'"));
+        }
+    }
+    m.insert(field.to_string(), val);
+    Ok(())
+}
+
 fn assign_nested_path(
     target: &mut Value,
     steps: &[EvalLhsStep],
     val: Value,
+    structs: &BTreeMap<String, Vec<String>>,
 ) -> Result<(), String> {
     let (first, rest) = steps.split_first().ok_or("empty assignment path")?;
     if rest.is_empty() {
@@ -8994,10 +9027,7 @@ fn assign_nested_path(
                 }
             }
             EvalLhsStep::Field(field) => match target {
-                Value::Map(m) => {
-                    m.insert(field.clone(), val);
-                    Ok(())
-                }
+                Value::Map(m) => assign_map_field(m, field, val, structs),
                 other => Err(format!("cannot field-assign on {}", other.type_name())),
             },
         }
@@ -9015,7 +9045,7 @@ fn assign_nested_path(
                     let elem = xs
                         .get_mut(i)
                         .ok_or_else(|| format!("list index {idx} out of bounds (len {len})"))?;
-                    assign_nested_path(elem, rest, val)
+                    assign_nested_path(elem, rest, val, structs)
                 }
                 Value::Matrix {
                     field,
@@ -9061,7 +9091,7 @@ fn assign_nested_path(
                     let elem = m
                         .get_mut(&k)
                         .ok_or_else(|| format!("map key '{k}' not found"))?;
-                    assign_nested_path(elem, rest, val)
+                    assign_nested_path(elem, rest, val, structs)
                 }
                 other => Err(format!("cannot index into {}", other.type_name())),
             },
@@ -9070,7 +9100,7 @@ fn assign_nested_path(
                     let elem = m
                         .get_mut(field)
                         .ok_or_else(|| format!("field '{field}' not found on map"))?;
-                    assign_nested_path(elem, rest, val)
+                    assign_nested_path(elem, rest, val, structs)
                 }
                 other => Err(format!("cannot access field '{field}' on {}", other.type_name())),
             },

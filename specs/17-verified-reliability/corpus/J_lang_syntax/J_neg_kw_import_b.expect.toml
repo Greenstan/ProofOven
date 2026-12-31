@@ -4,8 +4,6 @@ rationale = "Import with malformed empty brace group."
 expected_verdict = "MODEL-ILLFORMED"
 primary_mode = "check"
 negative_features = ["kw.import"]
-tracked_bug = "W6-J-02"
-bug_notes = "Empty brace import group `import std.text.{}` is silently accepted by check with 0 errors/warnings."
 
 [modes.check]
 expect = "MODEL-ILLFORMED"

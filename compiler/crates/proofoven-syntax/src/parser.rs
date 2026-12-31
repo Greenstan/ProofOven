@@ -836,6 +836,8 @@ impl<'a> Parser<'a> {
             path.push(first.node);
             while self.eat(&TokenKind::Dot).is_some() {
                 if self.eat(&TokenKind::LBrace).is_some() {
+                    let open_span = self.prev_span();
+                    let errs_before = self.errors.len();
                     while !self.check(&TokenKind::RBrace) && !self.is_eof() {
                         if let Some(id) = self.expect_ident("imported item") {
                             group.push(id.node);
@@ -846,7 +848,20 @@ impl<'a> Parser<'a> {
                             break;
                         }
                     }
-                    self.expect(TokenKind::RBrace, "'}'");
+                    let close_span = self
+                        .expect(TokenKind::RBrace, "'}'")
+                        .map(|t| t.span)
+                        .unwrap_or_else(|| self.prev_span());
+                    if group.is_empty() && self.errors.len() == errs_before {
+                        self.error_at(
+                            open_span.merge(close_span),
+                            "empty import group `{}`".to_string(),
+                            Some(
+                                "List at least one symbol inside `{...}` or remove the brace group."
+                                    .to_string(),
+                            ),
+                        );
+                    }
                     break;
                 } else if let Some(seg) = self.eat_field_name() {
                     path.push(seg.node);
@@ -1104,6 +1119,7 @@ impl<'a> Parser<'a> {
             Some((vname, tys))
         };
 
+        let errs_before = self.errors.len();
         if self.eat(&TokenKind::LBrace).is_some() {
             while !self.check(&TokenKind::RBrace) && !self.is_eof() {
                 if let Some(v) = parse_variant(self) {
@@ -1129,6 +1145,13 @@ impl<'a> Parser<'a> {
                 self.eat(&TokenKind::Dedent);
             }
         }
+        if variants.is_empty() && self.errors.len() == errs_before {
+            self.error_at(
+                start.merge(self.prev_span()),
+                format!("enum `{name}` must declare at least one variant"),
+                Some(format!("Add at least one variant inside `enum {name}:`.")),
+            );
+        }
         Some(Spanned::new(
             TopDecl::Enum {
                 attrs,
@@ -1150,10 +1173,13 @@ impl<'a> Parser<'a> {
         let mut bounds = Vec::new();
         let mut alias = None;
         let mut body = Vec::new();
+        let mut had_colon_or_brace = false;
+        let errs_before = self.errors.len();
 
         if self.eat(&TokenKind::Eq).is_some() {
             alias = Some(self.parse_type());
         } else if self.check(&TokenKind::Colon) {
+            had_colon_or_brace = true;
             // Either `algebra G : PrimeOrderGroup(lambda)` (bound) or `algebra G:\n  ...` (body).
             if matches!(self.peek_at(1).kind, TokenKind::Newline) {
                 body = self.parse_top_decl_block();
@@ -1162,12 +1188,18 @@ impl<'a> Parser<'a> {
                 let bound_start = self.peek().span.start;
                 let _ = self.parse_type();
                 let bound_end = self.prev_span().end;
-                bounds.push(self.slice_tokens_text(bound_start, bound_end));
+                let bound_text = self.slice_tokens_text(bound_start, bound_end);
+                if !bound_text.trim().is_empty() && bound_end > bound_start {
+                    bounds.push(bound_text);
+                }
                 while self.eat(&TokenKind::Plus).is_some() || self.eat(&TokenKind::Comma).is_some() {
                     let bs = self.peek().span.start;
                     let _ = self.parse_type();
                     let be = self.prev_span().end;
-                    bounds.push(self.slice_tokens_text(bs, be));
+                    let bt = self.slice_tokens_text(bs, be);
+                    if !bt.trim().is_empty() && be > bs {
+                        bounds.push(bt);
+                    }
                 }
                 if self.eat(&TokenKind::Eq).is_some() {
                     alias = Some(self.parse_type());
@@ -1176,7 +1208,23 @@ impl<'a> Parser<'a> {
                 }
             }
         } else if self.check(&TokenKind::LBrace) {
+            had_colon_or_brace = true;
             body = self.parse_top_decl_block();
+        }
+
+        if had_colon_or_brace
+            && bounds.is_empty()
+            && alias.is_none()
+            && body.is_empty()
+            && self.errors.len() == errs_before
+        {
+            self.error_at(
+                start.merge(self.prev_span()),
+                format!("algebra `{name}` declaration requires a bound, alias, or non-empty body"),
+                Some(format!(
+                    "Write `algebra {name} : PrimeOrderGroup(lambda)` or `algebra {name} = Ristretto255`."
+                )),
+            );
         }
 
         Some(Spanned::new(
@@ -1285,6 +1333,25 @@ impl<'a> Parser<'a> {
     fn parse_scheme_decl(&mut self, attrs: Vec<Attr>, start: Span) -> Option<Spanned<TopDecl>> {
         self.advance(); // 'scheme'
         let name = self.expect_ident("scheme name")?.node;
+        if self.eat(&TokenKind::Eq).is_some() {
+            let value = self.parse_expr();
+            if !matches!(
+                value.node,
+                Expr::Ident(_) | Expr::Field { .. } | Expr::Call { .. }
+            ) {
+                self.error_at(
+                    value.span,
+                    format!(
+                        "scheme alias `{name}` must refer to a scheme name, path, or instantiation"
+                    ),
+                    Some(format!("Write `scheme {name} = BaseScheme`")),
+                );
+            }
+            return Some(Spanned::new(
+                TopDecl::SchemeAlias { attrs, name, value },
+                start.merge(self.prev_span()),
+            ));
+        }
         let params = if self.check(&TokenKind::LParen) {
             self.parse_param_list()
         } else {
@@ -2311,6 +2378,11 @@ impl<'a> Parser<'a> {
         let assumption = if self.eat(&TokenKind::For).is_some() {
             Some(self.parse_expr())
         } else {
+            self.error_at(
+                start.merge(self.prev_span()),
+                format!("reduction `{name}` requires a `for <Assumption>` clause"),
+                Some(format!("Write `reduction {name}(...) for <Assumption>:`")),
+            );
             None
         };
         let (body, methods) = if self.check(&TokenKind::Colon) || self.check(&TokenKind::LBrace) {
@@ -2646,7 +2718,18 @@ impl<'a> Parser<'a> {
                     self.parse_party_ident_list(&mut parties);
                 }
                 "realizes" => {
-                    realizes = Some(self.parse_expr());
+                    if self.at_line_end()
+                        || self.check(&TokenKind::Colon)
+                        || self.check(&TokenKind::LBrace)
+                    {
+                        self.error_at(
+                            clause_span,
+                            format!("`realizes` clause in protocol '{name}' requires a functionality name"),
+                            Some("Write `realizes <Functionality>` on the same line before `:`.".to_string()),
+                        );
+                    } else {
+                        realizes = Some(self.parse_expr());
+                    }
                 }
                 "requires" => loop {
                     requires.push(self.parse_expr());
@@ -2971,7 +3054,15 @@ impl<'a> Parser<'a> {
                 self.advance(); // 'round'
                 self.advance(); // int
                 let round_num = parse_int_u64(&raw, radix).unwrap_or(0);
+                let errs_before = self.errors.len();
                 let body = self.parse_proto_block();
+                if body.is_empty() && self.errors.len() == errs_before {
+                    self.error_at(
+                        start.merge(self.prev_span()),
+                        format!("protocol `round {round_num}` body cannot be empty"),
+                        Some(format!("Add at least one party block or message inside `round {round_num}:`.")),
+                    );
+                }
                 return Some(Spanned::new(
                     ProtoStmt::ManualRound { round_num, body },
                     start.merge(self.prev_span()),
@@ -2982,24 +3073,63 @@ impl<'a> Parser<'a> {
                 let var = self.expect_ident("round variable")?.node;
                 self.expect(TokenKind::In, "'in'");
                 let range = self.parse_expr();
+                let errs_before = self.errors.len();
                 let body = self.parse_proto_block();
+                if body.is_empty() && self.errors.len() == errs_before {
+                    self.error_at(
+                        start.merge(self.prev_span()),
+                        format!("protocol `round {var}` body cannot be empty"),
+                        Some(format!("Add at least one party block or message inside `round {var} in ...:`.")),
+                    );
+                }
                 return Some(Spanned::new(
                     ProtoStmt::LoopRound { var, range, body },
                     start.merge(self.prev_span()),
                 ));
             }
         }
-        if self.check_kw("phase") && matches!(self.peek_at(1).kind, TokenKind::Str(_)) {
+        if self.check_kw("phase")
+            && (matches!(self.peek_at(1).kind, TokenKind::Str(_))
+                || (self.is_ident_at(1)
+                    && matches!(self.peek_at(2).kind, TokenKind::Colon | TokenKind::LBrace)))
+        {
             self.advance();
             let name = match self.advance().kind {
                 TokenKind::Str(s) => s,
+                TokenKind::Ident(s) => s,
                 _ => unreachable!(),
             };
+            let errs_before = self.errors.len();
             let body = self.parse_proto_block();
+            if body.is_empty() && self.errors.len() == errs_before {
+                self.error_at(
+                    start.merge(self.prev_span()),
+                    format!("protocol `phase {name}` body cannot be empty"),
+                    Some(format!("Add at least one round, party block, or message inside `phase {name}:`.")),
+                );
+            }
             return Some(Spanned::new(
                 ProtoStmt::Phase { name, body },
                 start.merge(self.prev_span()),
             ));
+        }
+        if self.check_kw("realizes")
+            && matches!(
+                self.peek_at(1).kind,
+                TokenKind::Newline
+                    | TokenKind::Semicolon
+                    | TokenKind::Dedent
+                    | TokenKind::RBrace
+                    | TokenKind::Eof
+            )
+        {
+            let kw_tok = self.advance();
+            self.error_at(
+                kw_tok.span,
+                "`realizes` requires a functionality name and belongs in the protocol header".to_string(),
+                Some("Write `protocol P realizes <Functionality>:` in the protocol header.".to_string()),
+            );
+            return None;
         }
         if self.check_kw("party") && self.is_ident_at(1) {
             self.advance();
@@ -3013,7 +3143,15 @@ impl<'a> Parser<'a> {
                 );
                 let _ = self.parse_param_list();
             }
+            let errs_before = self.errors.len();
             let body = self.parse_stmt_block();
+            if body.is_empty() && self.errors.len() == errs_before {
+                self.error_at(
+                    start.merge(self.prev_span()),
+                    format!("party block `{party}` body cannot be empty"),
+                    Some(format!("Add at least one statement inside `party {party}:`.")),
+                );
+            }
             return Some(Spanned::new(
                 ProtoStmt::PartyBlock { party, body },
                 start.merge(self.prev_span()),
@@ -3070,7 +3208,15 @@ impl<'a> Parser<'a> {
             // Inline party block: `L: ...`
             if matches!(self.peek_at(1).kind, TokenKind::Colon) {
                 self.advance(); // party
+                let errs_before = self.errors.len();
                 let body = self.parse_party_block_after_colon();
+                if body.is_empty() && self.errors.len() == errs_before {
+                    self.error_at(
+                        start.merge(self.prev_span()),
+                        format!("party block `{from}` body cannot be empty"),
+                        Some(format!("Add at least one statement inside `{from}:`.")),
+                    );
+                }
                 return Some(Spanned::new(
                     ProtoStmt::PartyBlock { party: from, body },
                     start.merge(self.prev_span()),
@@ -3225,7 +3371,15 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let errs_before = self.errors.len();
         let body = self.parse_stmt_block();
+        if body.is_empty() && self.errors.len() == errs_before {
+            self.error_at(
+                trigger_span.merge(self.prev_span()),
+                format!("`on {trigger}` handler body cannot be empty"),
+                Some(format!("Add at least one statement inside the `on {trigger}` handler body.")),
+            );
+        }
         Some((trigger, args, guard, body))
     }
 
@@ -4971,13 +5125,31 @@ impl<'a> Parser<'a> {
                     indented = true;
                 }
                 while self.eat(&TokenKind::HopArrow).is_some() {
+                    let hop_span = self.prev_span();
                     let prev_by = self.stop_before_by;
                     self.stop_before_by = true;
-                    let target = self.parse_expr();
+                    let target = if self.at_line_end()
+                        || self.check_kw("by")
+                        || self.is_pipe_loss_at(0)
+                    {
+                        self.error_at(
+                            hop_span,
+                            "hop arrow `~>` requires a target game expression".to_string(),
+                            Some("Write `G0 ~> G1 by <strategy>`.".to_string()),
+                        );
+                        Spanned::new(Expr::Ident("<error>".to_string()), hop_span)
+                    } else {
+                        self.parse_expr()
+                    };
                     self.stop_before_by = prev_by;
                     let strategy = if self.eat_kw("by").is_some() {
                         self.parse_hop_strategy()
                     } else {
+                        self.error_at(
+                            hop_span.merge(target.span),
+                            "hop arrow `~>` requires a `by <strategy>` justification".to_string(),
+                            Some("Write `G0 ~> G1 by <strategy>` (e.g. `by eq`, `by reduction(R)`, `by assumption(DDH)`).".to_string()),
+                        );
                         HopStrategy {
                             kind: String::new(),
                             detail: String::new(),
@@ -5858,13 +6030,47 @@ impl<'a> Parser<'a> {
                 TypeExpr::Word(Box::new(w))
             } else if path.len() == 1 && head == "Circuit" && self.eat(&TokenKind::LParen).is_some()
             {
-                let input = self.parse_type();
-                self.expect(TokenKind::Arrow, "'->'");
-                let output = self.parse_type();
+                let first = self.parse_type();
+                let (input, output) = if let TypeExpr::Fn { params, ret } = first {
+                    let inp = if params.len() == 1 {
+                        params.into_iter().next().unwrap()
+                    } else {
+                        TypeExpr::Tuple(params)
+                    };
+                    (inp, *ret)
+                } else {
+                    self.expect(TokenKind::Arrow, "'->'");
+                    let out = self.parse_type();
+                    (first, out)
+                };
                 self.expect(TokenKind::RParen, "')'");
                 TypeExpr::Circuit {
                     input: Box::new(input),
                     output: Box::new(output),
+                }
+            } else if path.len() == 1 && head == "Fn" && self.eat(&TokenKind::LParen).is_some() {
+                let mut params = Vec::new();
+                while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                    params.push(self.parse_type());
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                }
+                self.expect(TokenKind::RParen, "')'");
+                let ret = if self
+                    .expect(TokenKind::Arrow, "'->' in Fn(...) -> Ret type")
+                    .is_some()
+                {
+                    self.parse_type()
+                } else {
+                    TypeExpr::Named {
+                        path: vec!["_".to_string()],
+                        args: Vec::new(),
+                    }
+                };
+                TypeExpr::Fn {
+                    params,
+                    ret: Box::new(ret),
                 }
             } else if path.len() == 1 && head == "Share" && self.eat(&TokenKind::LParen).is_some() {
                 let inner = self.parse_type();
@@ -6089,7 +6295,7 @@ impl<'a> Parser<'a> {
             | TokenKind::Abort
             | TokenKind::Send => true,
             TokenKind::Ident(s) => match s.as_str() {
-                "print" | "log" | "assert" | "deliver" | "leak" | "time" | "bigo" | "plot" => {
+                "print" | "log" | "assert" | "deliver" | "leak" | "time" | "bigo" | "big_o" | "plot" => {
                     matches!(self.peek_at(1).kind, TokenKind::LParen)
                 }
                 "step" => self.check_kw_at(1, "round"),
@@ -6171,7 +6377,15 @@ impl<'a> Parser<'a> {
             TokenKind::While => return Some(self.parse_while_stmt(start)),
             TokenKind::Loop => {
                 self.advance();
+                let errs_before = self.errors.len();
                 let body = self.parse_stmt_block();
+                if body.is_empty() && self.errors.len() == errs_before {
+                    self.error_at(
+                        start.merge(self.prev_span()),
+                        "`loop` body cannot be empty".to_string(),
+                        Some("Add at least one statement (e.g. `break`) inside the `loop` body.".to_string()),
+                    );
+                }
                 return Some(Spanned::new(
                     Stmt::Loop { body },
                     start.merge(self.prev_span()),
@@ -6350,6 +6564,24 @@ impl<'a> Parser<'a> {
                         start.merge(self.prev_span()),
                     ));
                 }
+                "output"
+                    if matches!(
+                        self.peek_at(1).kind,
+                        TokenKind::Newline
+                            | TokenKind::Semicolon
+                            | TokenKind::Dedent
+                            | TokenKind::RBrace
+                            | TokenKind::Eof
+                    ) =>
+                {
+                    let kw_tok = self.advance();
+                    self.error_at(
+                        kw_tok.span,
+                        "`output` statement requires a value expression".to_string(),
+                        Some("Write `output <expr>` (e.g. `output x`).".to_string()),
+                    );
+                    return None;
+                }
                 "yield"
                     if self.starts_expr_after_kw()
                         || matches!(self.peek_at(1).kind, TokenKind::LParen) =>
@@ -6378,7 +6610,7 @@ impl<'a> Parser<'a> {
                 "time" if matches!(self.peek_at(1).kind, TokenKind::LParen) => {
                     return Some(self.parse_time_stmt(start));
                 }
-                "bigo" if matches!(self.peek_at(1).kind, TokenKind::LParen) => {
+                "bigo" | "big_o" if matches!(self.peek_at(1).kind, TokenKind::LParen) => {
                     return Some(self.parse_bigo_stmt(start));
                 }
                 "plot" if matches!(self.peek_at(1).kind, TokenKind::LParen) => {
@@ -6796,8 +7028,27 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_bigo_stmt(&mut self, start: Span) -> Spanned<Stmt> {
-        self.advance(); // 'bigo'
+        let kw_tok = self.advance(); // 'bigo' or 'big_o'
         self.advance(); // '('
+        if self.check(&TokenKind::RParen) {
+            let close_span = self.advance().span;
+            let name = match kw_tok.kind {
+                TokenKind::Ident(s) => s,
+                _ => "big_o".to_string(),
+            };
+            self.error_at(
+                kw_tok.span.merge(close_span),
+                format!("`{name}()` requires a target expression"),
+                Some(format!("Write `{name}(f, vary = (n: 1..16))`.")),
+            );
+            return Spanned::new(
+                Stmt::BigO {
+                    target: Spanned::new(Expr::Ident("<error>".to_string()), kw_tok.span),
+                    vary: Vec::new(),
+                },
+                start.merge(close_span),
+            );
+        }
         let target = self.parse_expr();
         let mut vary = Vec::new();
         while self.eat(&TokenKind::Comma).is_some() {
@@ -7707,7 +7958,17 @@ impl<'a> Parser<'a> {
 
     fn parse_lambda_body(&mut self) -> LambdaBody {
         if self.check(&TokenKind::Colon) {
-            LambdaBody::Block(self.parse_stmt_block())
+            let colon_span = self.peek().span;
+            let errs_before = self.errors.len();
+            let body = self.parse_stmt_block();
+            if body.is_empty() && self.errors.len() == errs_before {
+                self.error_at(
+                    colon_span.merge(self.prev_span()),
+                    "lambda block body cannot be empty".to_string(),
+                    Some("Add at least one statement or expression to the lambda body.".to_string()),
+                );
+            }
+            LambdaBody::Block(body)
         } else if self.check(&TokenKind::LBrace) && self.looks_like_lambda_block() {
             LambdaBody::Block(self.parse_braced_stmt_block())
         } else {

@@ -3,6 +3,7 @@
 use proofoven_cryptanalysis::{
     attack_summary, run_l1_falsifier, verify_oven_trace_equiv, EquivBudget, EquivVerdict,
 };
+use proofoven_cryptanalysis::symbolic_msr::{analyze_ir_symbolic, MsrBudget, SymbolicProtocolReport};
 use proofoven_eval::{eval_expr, roast_file, run_tests, EvalOptions, EvalSession, Value};
 use proofoven_ir::{
     lookup_primitive, lower_and_check, resolve_primitive, resolve_program_stubs, BurnCause,
@@ -1316,6 +1317,71 @@ pub fn trace_equiv(src: &str) -> String {
             error: Some(err),
         }),
     }
+}
+
+// ===========================================================================
+// Native Symbolic MSR Engine (`symbolic_msr`, EXPERIMENTAL — Spec 17 W5 / S17-A-04)
+// ===========================================================================
+
+#[derive(Serialize)]
+struct SymbolicMsrResponse {
+    ok: bool,
+    engine_id: &'static str,
+    trust_level: &'static str,
+    experimental_warning: &'static str,
+    reports: Vec<SymbolicProtocolReport>,
+    diagnostics: Vec<WasmDiag>,
+    error: Option<String>,
+}
+
+/// Run the native bounded symbolic MSR engine (`proofoven-cryptanalysis::symbolic_msr`)
+/// on `.oven` protocol source. Always badged `EXPERIMENTAL` (not a replacement for
+/// reference Tamarin `1.12.0` / ProVerif `2.05`).
+#[wasm_bindgen]
+pub fn symbolic_msr(src: &str) -> String {
+    let ast = match parse(src) {
+        Ok(a) => a,
+        Err(errs) => {
+            return to_json(&SymbolicMsrResponse {
+                ok: false,
+                engine_id: "native-symbolic-msr",
+                trust_level: "EXPERIMENTAL",
+                experimental_warning:
+                    "EXPERIMENTAL native bounded MSR engine (not Tamarin/ProVerif); budget cutoffs fail closed as BudgetExhausted.",
+                reports: Vec::new(),
+                diagnostics: parse_errors_to_diags(src, &errs),
+                error: Some("Syntax error in .oven source".to_string()),
+            });
+        }
+    };
+
+    let compiled = lower_and_check(ast);
+    let (_, has_s1_err) = fold_error_diagnostics(OvenVerdict::NoClaims, &compiled.diagnostics);
+    let diagnostics = env_diags_to_wasm(src, &compiled.diagnostics);
+    if has_s1_err {
+        return to_json(&SymbolicMsrResponse {
+            ok: false,
+            engine_id: "native-symbolic-msr",
+            trust_level: "EXPERIMENTAL",
+            experimental_warning:
+                "EXPERIMENTAL native bounded MSR engine (not Tamarin/ProVerif); budget cutoffs fail closed as BudgetExhausted.",
+            reports: Vec::new(),
+            diagnostics,
+            error: Some("Stage 1 static/type check failed".to_string()),
+        });
+    }
+
+    let reports = analyze_ir_symbolic(&compiled.ir, &MsrBudget::default());
+    to_json(&SymbolicMsrResponse {
+        ok: true,
+        engine_id: "native-symbolic-msr",
+        trust_level: "EXPERIMENTAL",
+        experimental_warning:
+            "EXPERIMENTAL native bounded MSR engine (not Tamarin/ProVerif); budget cutoffs fail closed as BudgetExhausted.",
+        reports,
+        diagnostics,
+        error: None,
+    })
 }
 
 // ===========================================================================

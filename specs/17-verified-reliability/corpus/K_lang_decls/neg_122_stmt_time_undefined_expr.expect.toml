@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "time() referencing undefined function"
-tracked_bug = "W6-K-15"
-bug_notes = "check does not resolve undefined function calls inside bench `time(...)`."
 negative_features = ["stmt.time"]
 
 [modes.check]

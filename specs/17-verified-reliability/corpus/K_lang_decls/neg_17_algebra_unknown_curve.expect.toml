@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "algebra alias to unknown curve"
-tracked_bug = "W6-K-07"
-bug_notes = "check accepts algebra alias referencing unknown curve name."
 negative_features = ["decl.algebra"]
 
 [modes.check]

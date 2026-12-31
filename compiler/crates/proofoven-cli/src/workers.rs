@@ -179,6 +179,26 @@ pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
         })
         .collect();
 
+    let engine_registry = proofoven_engines::EngineRegistry::new();
+    let registry_entries: Vec<serde_json::Value> = engine_registry
+        .all()
+        .iter()
+        .map(|d| {
+            let avail = engine_registry.probe_tool(d.id);
+            serde_json::json!({
+                "id": d.id,
+                "version_pin": d.version_pin,
+                "model": d.model,
+                "fragment": d.fragment,
+                "trust_level": d.trust_level,
+                "license": d.license,
+                "invocation_mode": d.invocation_mode,
+                "role": d.role,
+                "availability": avail,
+            })
+        })
+        .collect();
+
     if cfg.is_json() {
         cfg.print_json(&serde_json::json!({
             "ok": true,
@@ -186,6 +206,7 @@ pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
             "in_process_engines": in_process,
             "external_toolchains": toolchains,
             "tier2_packs": tier2_packs,
+            "engine_registry": registry_entries,
         }));
         return 0;
     }
@@ -268,12 +289,71 @@ pub fn cmd_workers(action: &str, cfg: &RenderConfig) -> i32 {
     let mut s3 = vec![cfg.gold("Tier 2 `@pack/*` Workers")];
     s3.extend(p_table.to_string().lines().map(str::to_string));
 
+    let mut r_table = make_table(&["Engine ID", "Status", "Model / Trust / License"], cfg);
+    for d in engine_registry.all() {
+        let avail = engine_registry.probe_tool(d.id);
+        let (status_str, status_color) = match &avail {
+            proofoven_engines::EngineAvailability::Available {
+                detected_version, ..
+            } => (
+                format!("available ({detected_version})"),
+                Some(Color::Rgb {
+                    r: 52,
+                    g: 211,
+                    b: 153,
+                }),
+            ),
+            proofoven_engines::EngineAvailability::BuiltIn => (
+                "built-in".to_string(),
+                Some(Color::Rgb {
+                    r: 52,
+                    g: 211,
+                    b: 153,
+                }),
+            ),
+            proofoven_engines::EngineAvailability::VersionMismatch {
+                detected_version,
+                required_version,
+                ..
+            } => (
+                format!("mismatch ({detected_version} vs {required_version})"),
+                Some(Color::Rgb {
+                    r: 251,
+                    g: 191,
+                    b: 36,
+                }),
+            ),
+            proofoven_engines::EngineAvailability::Unavailable { .. } => (
+                "unavailable".to_string(),
+                Some(Color::Rgb {
+                    r: 148,
+                    g: 163,
+                    b: 184,
+                }),
+            ),
+        };
+        let st = match (cfg.use_color, status_color) {
+            (true, Some(c)) => Cell::new(status_str).fg(c),
+            _ => Cell::new(status_str),
+        };
+        let meta = format!(
+            "{:?} · {} · {} ({:?})",
+            d.model,
+            d.trust_level.label(),
+            d.license,
+            d.invocation_mode
+        );
+        r_table.add_row(vec![Cell::new(d.id), st, Cell::new(meta)]);
+    }
+    let mut s4 = vec![cfg.gold("Engine Registry (Unified)")];
+    s4.extend(r_table.to_string().lines().map(str::to_string));
+
     print!(
         "{}",
         render_card(
             "ProofOven Workers Status",
             &cfg.emerald("WORKERS"),
-            &[s1, s2, s3],
+            &[s1, s2, s3, s4],
             cfg,
             Some((125, 211, 252))
         )

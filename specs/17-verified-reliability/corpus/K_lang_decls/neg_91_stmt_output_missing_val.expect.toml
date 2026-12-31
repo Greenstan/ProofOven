@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "output missing value expression"
-tracked_bug = "W6-K-10"
-bug_notes = "check accepts bare `output` without a value expression inside a protocol round."
 negative_features = ["stmt.output"]
 
 [modes.check]

@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use proofoven_ir::TypedIr;
-use proofoven_syntax::{BinOp, Expr, Pattern, ProtoStmt, Spanned, Stmt, TopDecl};
+use proofoven_syntax::{BinOp, Expr, Pattern, ProtoStmt, Spanned, Stmt, TopDecl, UnaryOp};
 #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -986,20 +986,49 @@ fn compute_biframe_closure(
         // (b) Symmetric decryption SDec
         for ct in &snapshot {
             if matches!(ct.left, Term::SEnc(_, _)) || matches!(ct.right, Term::SEnc(_, _)) {
-                for key in &snapshot {
+                let mut candidate_keys: Vec<(Recipe, Term, Term)> = snapshot
+                    .iter()
+                    .map(|k| (k.recipe.clone(), k.left.clone(), k.right.clone()))
+                    .collect();
+                // Also synthesize derived encryption keys (e.g. `kdf(k, n, ad)`) from known
+                // frame entries and public constants so AEAD ciphertexts open when all key
+                // ingredients are attacker-computable.
+                if let Term::SEnc(_, k_l) = &ct.left {
+                    if !matches!(k_l.as_ref(), Term::Fresh(_, _) | Term::Var(_))
+                        && !snapshot.iter().any(|e| e.left == **k_l)
+                    {
+                        if let Some(rk) = synthesize_for_term(k_l, true, &snapshot, 0) {
+                            if let Ok(kr) = rk.eval(right_frame, max_term_size) {
+                                candidate_keys.push((rk, (**k_l).clone(), kr));
+                            }
+                        }
+                    }
+                }
+                if let Term::SEnc(_, k_r) = &ct.right {
+                    if !matches!(k_r.as_ref(), Term::Fresh(_, _) | Term::Var(_))
+                        && !snapshot.iter().any(|e| e.right == **k_r)
+                    {
+                        if let Some(rk) = synthesize_for_term(k_r, false, &snapshot, 0) {
+                            if let Ok(kl) = rk.eval(left_frame, max_term_size) {
+                                candidate_keys.push((rk, kl, (**k_r).clone()));
+                            }
+                        }
+                    }
+                }
+                for (k_recipe, k_left, k_right) in &candidate_keys {
                     let l_ok = match &ct.left {
-                        Term::SEnc(m, k) if k.eq_modulo(&key.left) => Some((**m).clone()),
+                        Term::SEnc(m, k) if k.eq_modulo(k_left) => Some((**m).clone()),
                         _ => None,
                     };
                     let r_ok = match &ct.right {
-                        Term::SEnc(m, k) if k.eq_modulo(&key.right) => Some((**m).clone()),
+                        Term::SEnc(m, k) if k.eq_modulo(k_right) => Some((**m).clone()),
                         _ => None,
                     };
                     match (l_ok, r_ok) {
                         (Some(_), None) | (None, Some(_)) => {
                             let test = RecipeTest::DestructorSuccess(Recipe::sdec(
                                 ct.recipe.clone(),
-                                key.recipe.clone(),
+                                k_recipe.clone(),
                             ));
                             if let Some(w) =
                                 test.verify_on_frames(left_frame, right_frame, max_term_size)
@@ -1011,7 +1040,7 @@ fn compute_biframe_closure(
                             push_entry(
                                 &mut entries,
                                 &mut seen,
-                                Recipe::sdec(ct.recipe.clone(), key.recipe.clone()),
+                                Recipe::sdec(ct.recipe.clone(), k_recipe.clone()),
                                 lm,
                                 rm,
                             );
@@ -1376,7 +1405,7 @@ fn synthesize_for_term(
 // ============================================================================
 
 /// A single sequential action in a bi-process thread.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BiAction {
     /// Sample a fresh secret nonce (same fresh identity on both sides).
     New { var: String },
@@ -1588,13 +1617,13 @@ struct SearchState {
 }
 
 impl SearchState {
-    fn canonical_key(&self) -> (Vec<(usize, bool, Subst, Subst)>, Vec<Term>, Vec<Term>) {
+    fn canonical_key(&self) -> (Vec<(Vec<BiAction>, bool, Subst, Subst)>, Vec<Term>, Vec<Term>) {
         let ts = self
             .threads
             .iter()
             .map(|t| {
                 (
-                    t.remaining.len(),
+                    t.remaining.clone(),
                     t.blocked,
                     t.left_env.clone(),
                     t.right_env.clone(),
@@ -1724,7 +1753,7 @@ pub fn verify_trace_equivalence(proc: &BiProcess, budget: &EquivBudget) -> Equiv
     };
 
     let mut frontier: Vec<SearchState> = vec![init_state];
-    let mut visited: BTreeSet<(Vec<(usize, bool, Subst, Subst)>, Vec<Term>, Vec<Term>)> =
+    let mut visited: BTreeSet<(Vec<(Vec<BiAction>, bool, Subst, Subst)>, Vec<Term>, Vec<Term>)> =
         BTreeSet::new();
     let mut nodes_explored = 0usize;
     let mut max_depth_reached = 0usize;
@@ -2156,53 +2185,73 @@ fn expand_state(
                 };
                 let cond_l = l_eval.left.eq_modulo(&r_eval.left);
                 let cond_r = l_eval.right.eq_modulo(&r_eval.right);
-                if cond_l != cond_r {
-                    let mut trace_steps = state.trace.clone();
-                    trace_steps.push(TraceStep {
-                        thread_id: thread_id.clone(),
-                        action_kind: "IfElse".to_string(),
-                        detail: format!("branch diverged: L={cond_l}, R={cond_r}"),
-                        input_recipe: None,
-                    });
-                    return (
-                        StepOutcome::Distinguished(DistinguishingTrace {
-                            protocol_name: proc.name.clone(),
-                            steps: trace_steps,
-                            kind: DistinguishKind::BranchDivergence {
-                                thread_id: thread_id.clone(),
-                                reason: format!(
-                                    "IfElse condition was `{cond_l}` on Left vs `{cond_r}` on Right"
-                                ),
-                                left_passed: cond_l,
-                                right_passed: cond_r,
-                            },
-                            left_frame: state.left_frame,
-                            right_frame: state.right_frame,
-                            nodes_explored: 0,
-                            reexecuted_verified: false,
-                            summary: format!(
-                                "[{}] Thread `{thread_id}` IfElse diverged (L={cond_l}, R={cond_r})",
-                                proc.name
-                            ),
-                        }),
-                        por_pruned,
-                        static_checks,
-                    );
-                }
                 let mut ns = state.clone();
                 ns.threads[tidx].remaining.remove(0);
-                let chosen = if cond_l { then_branch } else { else_branch };
                 let tail = ns.threads[tidx].remaining.clone();
-                ns.threads[tidx].remaining = chosen;
-                ns.threads[tidx].remaining.extend(tail);
-                ns.depth += 1;
-                ns.trace.push(TraceStep {
-                    thread_id,
-                    action_kind: "IfElse".to_string(),
-                    detail: format!("branch={}", if cond_l { "then" } else { "else" }),
-                    input_recipe: None,
-                });
-                next_states.push(ns);
+                if cond_l != cond_r {
+                    let chosen_l = if cond_l { &then_branch } else { &else_branch };
+                    let chosen_r = if cond_r { &then_branch } else { &else_branch };
+                    if let Some(zipped) = try_zip_divergent_branches(chosen_l, chosen_r) {
+                        ns.threads[tidx].remaining = zipped;
+                        ns.threads[tidx].remaining.extend(tail);
+                        ns.depth += 1;
+                        ns.trace.push(TraceStep {
+                            thread_id,
+                            action_kind: "IfElse".to_string(),
+                            detail: format!(
+                                "branch=zipped(L={}, R={})",
+                                if cond_l { "then" } else { "else" },
+                                if cond_r { "then" } else { "else" }
+                            ),
+                            input_recipe: None,
+                        });
+                        next_states.push(ns);
+                    } else {
+                        let mut trace_steps = state.trace.clone();
+                        trace_steps.push(TraceStep {
+                            thread_id: thread_id.clone(),
+                            action_kind: "IfElse".to_string(),
+                            detail: format!("branch diverged: L={cond_l}, R={cond_r}"),
+                            input_recipe: None,
+                        });
+                        return (
+                            StepOutcome::Distinguished(DistinguishingTrace {
+                                protocol_name: proc.name.clone(),
+                                steps: trace_steps,
+                                kind: DistinguishKind::BranchDivergence {
+                                    thread_id: thread_id.clone(),
+                                    reason: format!(
+                                        "IfElse condition was `{cond_l}` on Left vs `{cond_r}` on Right"
+                                    ),
+                                    left_passed: cond_l,
+                                    right_passed: cond_r,
+                                },
+                                left_frame: state.left_frame,
+                                right_frame: state.right_frame,
+                                nodes_explored: 0,
+                                reexecuted_verified: false,
+                                summary: format!(
+                                    "[{}] Thread `{thread_id}` IfElse diverged (L={cond_l}, R={cond_r})",
+                                    proc.name
+                                ),
+                            }),
+                            por_pruned,
+                            static_checks,
+                        );
+                    }
+                } else {
+                    let chosen = if cond_l { then_branch } else { else_branch };
+                    ns.threads[tidx].remaining = chosen;
+                    ns.threads[tidx].remaining.extend(tail);
+                    ns.depth += 1;
+                    ns.trace.push(TraceStep {
+                        thread_id,
+                        action_kind: "IfElse".to_string(),
+                        detail: format!("branch={}", if cond_l { "then" } else { "else" }),
+                        input_recipe: None,
+                    });
+                    next_states.push(ns);
+                }
             }
             BiAction::In {
                 channel,
@@ -2717,22 +2766,30 @@ pub fn reexecute_distinguishing_trace(
                 };
                 let cl = le.left.eq_modulo(&re.left);
                 let cr = le.right.eq_modulo(&re.right);
-                if cl != cr {
-                    return is_last
-                        && matches!(
-                            &trace.kind,
-                            DistinguishKind::BranchDivergence {
-                                left_passed,
-                                right_passed,
-                                ..
-                            } if *left_passed == cl && *right_passed == cr
-                        );
-                }
                 threads[tidx].remaining.remove(0);
-                let chosen = if cl { then_branch } else { else_branch };
                 let tail = threads[tidx].remaining.clone();
-                threads[tidx].remaining = chosen;
-                threads[tidx].remaining.extend(tail);
+                if cl != cr {
+                    let chosen_l = if cl { &then_branch } else { &else_branch };
+                    let chosen_r = if cr { &then_branch } else { &else_branch };
+                    if let Some(zipped) = try_zip_divergent_branches(chosen_l, chosen_r) {
+                        threads[tidx].remaining = zipped;
+                        threads[tidx].remaining.extend(tail);
+                    } else {
+                        return is_last
+                            && matches!(
+                                &trace.kind,
+                                DistinguishKind::BranchDivergence {
+                                    left_passed,
+                                    right_passed,
+                                    ..
+                                } if *left_passed == cl && *right_passed == cr
+                            );
+                    }
+                } else {
+                    let chosen = if cl { then_branch } else { else_branch };
+                    threads[tidx].remaining = chosen;
+                    threads[tidx].remaining.extend(tail);
+                }
             }
             BiAction::In { var, pattern, .. } => {
                 let Some(recipe) = &step.input_recipe else {
@@ -2794,6 +2851,124 @@ pub fn reexecute_distinguishing_trace(
 // 5. CCSA Shared `.oven` Protocol IR Lowering
 // ============================================================================
 
+/// Structurally zip two divergent `IfElse` branches into a single unified bi-action
+/// continuation so observationally identical (or statically comparable) branches are
+/// verified instead of triggering a spurious `BranchDivergence`.
+fn try_zip_divergent_branches(
+    left: &[BiAction],
+    right: &[BiAction],
+) -> Option<Vec<BiAction>> {
+    if left.len() != right.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(left.len());
+    for (la, ra) in left.iter().zip(right.iter()) {
+        if la == ra {
+            out.push(la.clone());
+            continue;
+        }
+        match (la, ra) {
+            (
+                BiAction::Out {
+                    channel: cl,
+                    msg: ml,
+                },
+                BiAction::Out {
+                    channel: cr,
+                    msg: mr,
+                },
+            ) if cl == cr => out.push(BiAction::Out {
+                channel: cl.clone(),
+                msg: BiTerm::diff(ml.left.clone(), mr.right.clone()),
+            }),
+            (
+                BiAction::Let { var: vl, expr: el },
+                BiAction::Let { var: vr, expr: er },
+            ) if vl == vr => out.push(BiAction::Let {
+                var: vl.clone(),
+                expr: BiTerm::diff(el.left.clone(), er.right.clone()),
+            }),
+            (BiAction::New { var: vl }, BiAction::New { var: vr }) if vl == vr => {
+                out.push(BiAction::New { var: vl.clone() })
+            }
+            (
+                BiAction::NewDiff {
+                    var: vl,
+                    left_name,
+                    ..
+                },
+                BiAction::NewDiff {
+                    var: vr,
+                    right_name,
+                    ..
+                },
+            ) if vl == vr => out.push(BiAction::NewDiff {
+                var: vl.clone(),
+                left_name: left_name.clone(),
+                right_name: right_name.clone(),
+            }),
+            (
+                BiAction::Event {
+                    label: ll,
+                    args: al,
+                },
+                BiAction::Event {
+                    label: lr,
+                    args: ar,
+                },
+            ) if ll == lr && al.len() == ar.len() => out.push(BiAction::Event {
+                label: ll.clone(),
+                args: al
+                    .iter()
+                    .zip(ar.iter())
+                    .map(|(a, b)| BiTerm::diff(a.left.clone(), b.right.clone()))
+                    .collect(),
+            }),
+            (
+                BiAction::Guard {
+                    lhs: l1,
+                    rhs: r1,
+                    negate: n1,
+                },
+                BiAction::Guard {
+                    lhs: l2,
+                    rhs: r2,
+                    negate: n2,
+                },
+            ) if n1 == n2 => out.push(BiAction::Guard {
+                lhs: BiTerm::diff(l1.left.clone(), l2.right.clone()),
+                rhs: BiTerm::diff(r1.left.clone(), r2.right.clone()),
+                negate: *n1,
+            }),
+            (
+                BiAction::IfElse {
+                    lhs: l1,
+                    rhs: r1,
+                    then_branch: t1,
+                    else_branch: e1,
+                },
+                BiAction::IfElse {
+                    lhs: l2,
+                    rhs: r2,
+                    then_branch: t2,
+                    else_branch: e2,
+                },
+            ) => {
+                let zt = try_zip_divergent_branches(t1, t2)?;
+                let ze = try_zip_divergent_branches(e1, e2)?;
+                out.push(BiAction::IfElse {
+                    lhs: BiTerm::diff(l1.left.clone(), l2.right.clone()),
+                    rhs: BiTerm::diff(r1.left.clone(), r2.right.clone()),
+                    then_branch: zt,
+                    else_branch: ze,
+                });
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 /// Unified CCSA bridge model extracted from a single `.oven` `TypedIr`, feeding BOTH
 /// symbolic trace-equivalence (`BiProcess`) AND MSR/computational models without divergence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2802,6 +2977,8 @@ pub struct CcsaProtocolModel {
     pub biprocess: BiProcess,
     pub msr_models: Vec<LoweredProtocolModel>,
     pub diff_sites: usize,
+    #[serde(default)]
+    pub lowering_incomplete: Vec<String>,
 }
 
 /// Lower every `TopDecl::Protocol` in a parsed/checked `.oven` `TypedIr` into a
@@ -2819,7 +2996,8 @@ pub fn lower_oven_to_biprocess(ir: &TypedIr) -> Result<Vec<CcsaProtocolModel>, S
 
     for decl in decls {
         if let TopDecl::Protocol { name, body, .. } = &decl.node {
-            let (bp, diff_sites) = lower_single_oven_protocol_to_biprocess(name, body);
+            let (bp, diff_sites, lowering_incomplete) =
+                lower_single_oven_protocol_to_biprocess(name, body);
             let msr_models: Vec<LoweredProtocolModel> = all_msr
                 .iter()
                 .filter(|m| m.protocol_name == *name)
@@ -2830,6 +3008,7 @@ pub fn lower_oven_to_biprocess(ir: &TypedIr) -> Result<Vec<CcsaProtocolModel>, S
                 biprocess: bp,
                 msr_models,
                 diff_sites,
+                lowering_incomplete,
             });
         }
     }
@@ -2863,8 +3042,12 @@ pub fn lower_oven_pair_to_biprocess(
         })
         .ok_or_else(|| format!("right protocol `{right_name}` not found in `.oven` IR"))?;
 
-    let (left_bp, _) = lower_single_oven_protocol_to_biprocess(left_name, left_body);
-    let (right_bp, _) = lower_single_oven_protocol_to_biprocess(right_name, right_body);
+    let (left_bp, _, left_incomplete) =
+        lower_single_oven_protocol_to_biprocess(left_name, left_body);
+    let (right_bp, _, right_incomplete) =
+        lower_single_oven_protocol_to_biprocess(right_name, right_body);
+    let mut lowering_incomplete = left_incomplete;
+    lowering_incomplete.extend(right_incomplete);
 
     let combined_name = format!("diff[{left_name}, {right_name}]");
     let mut public_names: BTreeSet<String> = BTreeSet::new();
@@ -2905,17 +3088,23 @@ pub fn lower_oven_pair_to_biprocess(
         let mut zipped = Vec::with_capacity(max_a);
         for j in 0..max_a {
             match (l_acts.get(j), r_acts.get(j)) {
-                (Some(la), Some(ra)) => {
-                    let za = zip_bi_actions(la, ra, &mut diff_sites);
-                    zipped.push(za);
-                }
-                (Some(la), None) => {
+                (Some(la), Some(ra)) => match zip_bi_actions(la, ra, &mut diff_sites) {
+                    Ok(za) => zipped.push(za),
+                    Err(reason) => {
+                        lowering_incomplete.push(format!("thread `{tid}` step {j}: {reason}"));
+                    }
+                },
+                (Some(_), None) => {
                     diff_sites += 1;
-                    zipped.push(la.clone());
+                    lowering_incomplete.push(format!(
+                        "thread `{tid}` step {j}: left protocol has extra action absent on right"
+                    ));
                 }
-                (None, Some(ra)) => {
+                (None, Some(_)) => {
                     diff_sites += 1;
-                    zipped.push(ra.clone());
+                    lowering_incomplete.push(format!(
+                        "thread `{tid}` step {j}: right protocol has extra action absent on left"
+                    ));
                 }
                 (None, None) => {}
             }
@@ -2939,6 +3128,7 @@ pub fn lower_oven_pair_to_biprocess(
         },
         msr_models: all_msr,
         diff_sites,
+        lowering_incomplete,
     })
 }
 
@@ -2951,7 +3141,17 @@ pub fn verify_oven_trace_equiv(
     Ok(models
         .into_iter()
         .map(|m| {
-            let v = verify_trace_equivalence(&m.biprocess, budget);
+            let v = if !m.lowering_incomplete.is_empty() {
+                EquivVerdict::Inconclusive {
+                    reason: format!(
+                        "incomplete `.oven` lowering: {}",
+                        m.lowering_incomplete.join("; ")
+                    ),
+                    nodes_explored: 0,
+                }
+            } else {
+                verify_trace_equivalence(&m.biprocess, budget)
+            };
             (m.protocol_name, v)
         })
         .collect())
@@ -2966,51 +3166,75 @@ pub fn verify_oven_pair_trace_equiv(
     budget: &EquivBudget,
 ) -> Result<EquivVerdict, String> {
     let model = lower_oven_pair_to_biprocess(ir, left_name, right_name)?;
+    if !model.lowering_incomplete.is_empty() {
+        return Ok(EquivVerdict::Inconclusive {
+            reason: format!(
+                "incomplete paired `.oven` lowering: {}",
+                model.lowering_incomplete.join("; ")
+            ),
+            nodes_explored: 0,
+        });
+    }
     Ok(verify_trace_equivalence(&model.biprocess, budget))
 }
 
-fn zip_bi_actions(la: &BiAction, ra: &BiAction, diff_sites: &mut usize) -> BiAction {
+fn zip_bi_actions(la: &BiAction, ra: &BiAction, diff_sites: &mut usize) -> Result<BiAction, String> {
     if la == ra {
-        return la.clone();
+        return Ok(la.clone());
     }
     *diff_sites += 1;
     match (la, ra) {
         (BiAction::New { var: vl }, BiAction::New { var: vr }) => {
             if vl == vr {
-                BiAction::New { var: vl.clone() }
+                Ok(BiAction::New { var: vl.clone() })
             } else {
-                BiAction::NewDiff {
+                Ok(BiAction::NewDiff {
                     var: vl.clone(),
                     left_name: vl.clone(),
                     right_name: vr.clone(),
-                }
+                })
             }
         }
-        (BiAction::Let { var: vl, expr: el }, BiAction::Let { expr: er, .. }) => BiAction::Let {
-            var: vl.clone(),
-            expr: BiTerm::diff(el.left.clone(), er.right.clone()),
-        },
-        (BiAction::Out { channel: cl, msg: ml }, BiAction::Out { msg: mr, .. }) => BiAction::Out {
-            channel: cl.clone(),
-            msg: BiTerm::diff(ml.left.clone(), mr.right.clone()),
-        },
+        (BiAction::Let { var: vl, expr: el }, BiAction::Let { var: vr, expr: er })
+            if vl == vr =>
+        {
+            Ok(BiAction::Let {
+                var: vl.clone(),
+                expr: BiTerm::diff(el.left.clone(), er.right.clone()),
+            })
+        }
+        (BiAction::Out { channel: cl, msg: ml }, BiAction::Out { channel: cr, msg: mr })
+            if cl == cr =>
+        {
+            Ok(BiAction::Out {
+                channel: cl.clone(),
+                msg: BiTerm::diff(ml.left.clone(), mr.right.clone()),
+            })
+        }
         (
             BiAction::In {
                 channel: cl,
                 var: vl,
                 pattern: pl,
             },
-            BiAction::In { pattern: pr, .. },
-        ) => {
+            BiAction::In {
+                channel: cr,
+                var: vr,
+                pattern: pr,
+            },
+        ) if cl == cr && vl == vr => {
             let pat = match (pl, pr) {
                 (Some(a), Some(b)) => Some(BiTerm::diff(a.left.clone(), b.right.clone())),
-                _ => None,
+                (None, None) => None,
+                _ => {
+                    return Err("mismatched input pattern presence between left and right".to_string());
+                }
             };
-            BiAction::In {
+            Ok(BiAction::In {
                 channel: cl.clone(),
                 var: vl.clone(),
                 pattern: pat,
-            }
+            })
         }
         (
             BiAction::Guard {
@@ -3019,14 +3243,60 @@ fn zip_bi_actions(la: &BiAction, ra: &BiAction, diff_sites: &mut usize) -> BiAct
                 negate: n1,
             },
             BiAction::Guard {
-                lhs: l2, rhs: r2, ..
+                lhs: l2,
+                rhs: r2,
+                negate: n2,
             },
-        ) => BiAction::Guard {
+        ) if n1 == n2 => Ok(BiAction::Guard {
             lhs: BiTerm::diff(l1.left.clone(), l2.right.clone()),
             rhs: BiTerm::diff(r1.left.clone(), r2.right.clone()),
             negate: *n1,
-        },
-        _ => la.clone(),
+        }),
+        (
+            BiAction::Event {
+                label: ll,
+                args: al,
+            },
+            BiAction::Event {
+                label: lr,
+                args: ar,
+            },
+        ) if ll == lr && al.len() == ar.len() => Ok(BiAction::Event {
+            label: ll.clone(),
+            args: al
+                .iter()
+                .zip(ar.iter())
+                .map(|(a, b)| BiTerm::diff(a.left.clone(), b.right.clone()))
+                .collect(),
+        }),
+        (
+            BiAction::IfElse {
+                lhs: l1,
+                rhs: r1,
+                then_branch: t1,
+                else_branch: e1,
+            },
+            BiAction::IfElse {
+                lhs: l2,
+                rhs: r2,
+                then_branch: t2,
+                else_branch: e2,
+            },
+        ) => {
+            let zt = try_zip_divergent_branches(t1, t2)
+                .ok_or_else(|| "mismatched IfElse then-branch actions".to_string())?;
+            let ze = try_zip_divergent_branches(e1, e2)
+                .ok_or_else(|| "mismatched IfElse else-branch actions".to_string())?;
+            Ok(BiAction::IfElse {
+                lhs: BiTerm::diff(l1.left.clone(), l2.right.clone()),
+                rhs: BiTerm::diff(r1.left.clone(), r2.right.clone()),
+                then_branch: zt,
+                else_branch: ze,
+            })
+        }
+        _ => Err(format!(
+            "incompatible action pair between left and right ({la:?} vs {ra:?})"
+        )),
     }
 }
 
@@ -3055,7 +3325,10 @@ struct OvenLowerCtx {
     public_names: BTreeSet<String>,
     enable_pairings: bool,
     diff_sites: usize,
+    lowering_incomplete: Vec<String>,
 }
+
+const MAX_FOR_UNROLL: usize = 32;
 
 impl OvenLowerCtx {
     fn ensure_party(&mut self, party: &str) {
@@ -3071,7 +3344,7 @@ impl OvenLowerCtx {
 fn lower_single_oven_protocol_to_biprocess(
     name: &str,
     body: &[Spanned<ProtoStmt>],
-) -> (BiProcess, usize) {
+) -> (BiProcess, usize, Vec<String>) {
     let mut ctx = OvenLowerCtx::default();
     lower_oven_proto_stmts(body, &mut ctx);
 
@@ -3091,16 +3364,28 @@ fn lower_single_oven_protocol_to_biprocess(
         threads,
         enable_pairings: ctx.enable_pairings,
     };
-    (bp, ctx.diff_sites)
+    (bp, ctx.diff_sites, ctx.lowering_incomplete)
 }
 
 fn lower_oven_proto_stmts(stmts: &[Spanned<ProtoStmt>], ctx: &mut OvenLowerCtx) {
     let mut i = 0;
     while i < stmts.len() {
         match &stmts[i].node {
-            ProtoStmt::ManualRound { body, .. }
-            | ProtoStmt::LoopRound { body, .. }
-            | ProtoStmt::Phase { body, .. } => lower_oven_proto_stmts(body, ctx),
+            ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                lower_oven_proto_stmts(body, ctx);
+            }
+            ProtoStmt::LoopRound { range, body, .. } => {
+                match eval_concrete_for_iter(&range.node) {
+                    Ok(items) => {
+                        for _ in items {
+                            lower_oven_proto_stmts(body, ctx);
+                        }
+                    }
+                    Err(reason) => ctx
+                        .lowering_incomplete
+                        .push(format!("unsupported LoopRound: {reason}")),
+                }
+            }
             ProtoStmt::PartyBlock { party, body } => {
                 ctx.ensure_party(party);
                 // Consume any pending incoming messages addressed to `party` before running block.
@@ -3178,9 +3463,140 @@ fn lower_oven_proto_stmts(stmts: &[Spanned<ProtoStmt>], ctx: &mut OvenLowerCtx) 
                     .or_default()
                     .push((from.clone(), fields));
             }
-            ProtoStmt::State(_) | ProtoStmt::OnHandler { .. } | ProtoStmt::Stmt(_) => {}
+            ProtoStmt::State(_) => {
+                ctx.lowering_incomplete
+                    .push("unsupported ProtoStmt::State".to_string());
+            }
+            ProtoStmt::OnHandler { trigger, .. } => {
+                ctx.lowering_incomplete
+                    .push(format!("unsupported ProtoStmt::OnHandler `{trigger}`"));
+            }
+            ProtoStmt::Stmt(s) => {
+                ctx.lowering_incomplete
+                    .push(format!("unsupported top-level ProtoStmt::Stmt ({s:?})"));
+            }
         }
         i += 1;
+    }
+}
+
+fn tuple_project_biterm(base: BiTerm, idx: usize, total: usize) -> BiTerm {
+    let mut cur = base;
+    for _ in 0..idx {
+        cur = BiTerm::snd(cur);
+    }
+    if idx + 1 < total {
+        cur = BiTerm::fst(cur);
+    }
+    cur
+}
+
+fn as_const_int(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Int(n) => Some(*n),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => as_const_int(&inner.node).and_then(|v| v.checked_neg()),
+        _ => None,
+    }
+}
+
+fn eval_concrete_for_iter(iter: &Expr) -> Result<Vec<Expr>, String> {
+    match iter {
+        Expr::List(elems) => {
+            if elems.len() > MAX_FOR_UNROLL {
+                return Err(format!(
+                    "for-loop list length ({}) exceeds unroll cap ({MAX_FOR_UNROLL})",
+                    elems.len()
+                ));
+            }
+            Ok(elems.iter().map(|e| e.node.clone()).collect())
+        }
+        Expr::Range {
+            start,
+            end,
+            inclusive,
+        } => {
+            let s = as_const_int(&start.node)
+                .ok_or_else(|| "for-loop range start is not a constant integer".to_string())?;
+            let e = as_const_int(&end.node)
+                .ok_or_else(|| "for-loop range end is not a constant integer".to_string())?;
+            let span = if *inclusive {
+                e.checked_sub(s).and_then(|d| d.checked_add(1))
+            } else {
+                e.checked_sub(s)
+            }
+            .ok_or_else(|| "for-loop range overflows integer bounds".to_string())?;
+            if span <= 0 {
+                return Ok(Vec::new());
+            }
+            if span > MAX_FOR_UNROLL as i128 {
+                return Err(format!(
+                    "for-loop range length ({span}) exceeds unroll cap ({MAX_FOR_UNROLL})"
+                ));
+            }
+            Ok((0..span).map(|offset| Expr::Int(s + offset)).collect())
+        }
+        _ => Err("for-loop iterator is not a concrete finite list or constant range".to_string()),
+    }
+}
+
+fn hex_encode_bytes(bs: &[u8]) -> String {
+    let mut out = String::with_capacity(bs.len() * 2);
+    for b in bs {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn bind_oven_pattern_value(
+    party: &str,
+    pattern: &Pattern,
+    bt: BiTerm,
+    ctx: &mut OvenLowerCtx,
+) {
+    match pattern {
+        Pattern::Ident(v) => {
+            ctx.party_bound.get_mut(party).unwrap().insert(v.clone());
+            ctx.party_actions.get_mut(party).unwrap().push(BiAction::Let {
+                var: v.clone(),
+                expr: bt,
+            });
+        }
+        Pattern::Tuple(ps) if ps.len() > 1 => {
+            let total = ps.len();
+            for (idx, subpat) in ps.iter().enumerate() {
+                let proj = tuple_project_biterm(bt.clone(), idx, total);
+                bind_oven_pattern_value(party, subpat, proj, ctx);
+            }
+        }
+        Pattern::Wildcard => {}
+        other => {
+            let idents = oven_pattern_idents(other);
+            if idents.len() == 1 {
+                let v = idents[0].clone();
+                ctx.party_bound.get_mut(party).unwrap().insert(v.clone());
+                ctx.party_actions
+                    .get_mut(party)
+                    .unwrap()
+                    .push(BiAction::Let { var: v, expr: bt });
+            } else if idents.len() > 1 {
+                let total = idents.len();
+                for (idx, v) in idents.into_iter().enumerate() {
+                    let proj = tuple_project_biterm(bt.clone(), idx, total);
+                    ctx.party_bound.get_mut(party).unwrap().insert(v.clone());
+                    ctx.party_actions
+                        .get_mut(party)
+                        .unwrap()
+                        .push(BiAction::Let { var: v, expr: proj });
+                }
+            } else {
+                ctx.lowering_incomplete
+                    .push(format!("unsupported binding pattern in `{party}`: {other:?}"));
+            }
+        }
     }
 }
 
@@ -3197,30 +3613,8 @@ fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx
                 }
             }
             Stmt::Assign { pattern, value, .. } => {
-                let idents = oven_pattern_idents(pattern);
-                if idents.len() == 1 {
-                    let v = idents[0].clone();
-                    let bt = lower_oven_expr_to_biterm(&value.node, party, ctx);
-                    ctx.party_bound.get_mut(party).unwrap().insert(v.clone());
-                    ctx.party_actions
-                        .get_mut(party)
-                        .unwrap()
-                        .push(BiAction::Let { var: v, expr: bt });
-                } else if idents.len() > 1 {
-                    let bt = lower_oven_expr_to_biterm(&value.node, party, ctx);
-                    for (idx, v) in idents.into_iter().enumerate() {
-                        let proj = if idx == 0 {
-                            BiTerm::fst(bt.clone())
-                        } else {
-                            BiTerm::snd(bt.clone())
-                        };
-                        ctx.party_bound.get_mut(party).unwrap().insert(v.clone());
-                        ctx.party_actions
-                            .get_mut(party)
-                            .unwrap()
-                            .push(BiAction::Let { var: v, expr: proj });
-                    }
-                }
+                let bt = lower_oven_expr_to_biterm(&value.node, party, ctx);
+                bind_oven_pattern_value(party, pattern, bt, ctx);
             }
             Stmt::Send { msg, to } => {
                 ctx.ensure_party(to);
@@ -3305,12 +3699,22 @@ fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx
                         });
                 }
             },
+            Stmt::For { var, iter, body } => match eval_concrete_for_iter(&iter.node) {
+                Ok(items) => {
+                    for item in items {
+                        let item_bt = lower_oven_expr_to_biterm(&item, party, ctx);
+                        bind_oven_pattern_value(party, var, item_bt, ctx);
+                        lower_oven_stmts(party, body, ctx);
+                    }
+                }
+                Err(reason) => ctx.lowering_incomplete.push(reason),
+            },
             Stmt::If {
                 cond,
                 then_branch,
                 else_branch,
             } => {
-                let (l, r) = match &cond.node {
+                let (l, r, swap) = match &cond.node {
                     Expr::Binary {
                         op: BinOp::Eq,
                         lhs,
@@ -3318,10 +3722,49 @@ fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx
                     } => (
                         lower_oven_expr_to_biterm(&lhs.node, party, ctx),
                         lower_oven_expr_to_biterm(&rhs.node, party, ctx),
+                        false,
                     ),
+                    Expr::Binary {
+                        op: BinOp::Ne,
+                        lhs,
+                        rhs,
+                    } => (
+                        lower_oven_expr_to_biterm(&lhs.node, party, ctx),
+                        lower_oven_expr_to_biterm(&rhs.node, party, ctx),
+                        true,
+                    ),
+                    Expr::Unary {
+                        op: UnaryOp::Not,
+                        expr,
+                    } => match &expr.node {
+                        Expr::Binary {
+                            op: BinOp::Eq,
+                            lhs,
+                            rhs,
+                        } => (
+                            lower_oven_expr_to_biterm(&lhs.node, party, ctx),
+                            lower_oven_expr_to_biterm(&rhs.node, party, ctx),
+                            true,
+                        ),
+                        Expr::Binary {
+                            op: BinOp::Ne,
+                            lhs,
+                            rhs,
+                        } => (
+                            lower_oven_expr_to_biterm(&lhs.node, party, ctx),
+                            lower_oven_expr_to_biterm(&rhs.node, party, ctx),
+                            false,
+                        ),
+                        inner => (
+                            lower_oven_expr_to_biterm(inner, party, ctx),
+                            BiTerm::pub_const("true"),
+                            true,
+                        ),
+                    },
                     other => (
                         lower_oven_expr_to_biterm(other, party, ctx),
                         BiTerm::pub_const("true"),
+                        false,
                     ),
                 };
                 let saved = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
@@ -3331,16 +3774,41 @@ fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx
                     lower_oven_stmts(party, eb, ctx);
                 }
                 let else_acts = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+                let (tb, eb) = if swap {
+                    (else_acts, then_acts)
+                } else {
+                    (then_acts, else_acts)
+                };
                 let acts = ctx.party_actions.get_mut(party).unwrap();
                 *acts = saved;
                 acts.push(BiAction::IfElse {
                     lhs: l,
                     rhs: r,
-                    then_branch: then_acts,
-                    else_branch: else_acts,
+                    then_branch: tb,
+                    else_branch: eb,
                 });
             }
-            _ => {}
+            Stmt::While { .. } => ctx
+                .lowering_incomplete
+                .push(format!("unsupported Stmt::While in `{party}`")),
+            Stmt::Loop { .. } => ctx
+                .lowering_incomplete
+                .push(format!("unsupported Stmt::Loop in `{party}`")),
+            Stmt::Match { .. } => ctx
+                .lowering_incomplete
+                .push(format!("unsupported Stmt::Match in `{party}`")),
+            Stmt::Return(_) => ctx
+                .lowering_incomplete
+                .push(format!("unsupported Stmt::Return in `{party}`")),
+            Stmt::Recv { .. } => ctx
+                .lowering_incomplete
+                .push(format!("unsupported Stmt::Recv in `{party}`")),
+            Stmt::Deliver { .. } => ctx
+                .lowering_incomplete
+                .push(format!("unsupported Stmt::Deliver in `{party}`")),
+            other => ctx
+                .lowering_incomplete
+                .push(format!("unsupported Stmt in `{party}`: {other:?}")),
         }
     }
 }
@@ -3368,8 +3836,22 @@ fn lower_oven_expr_to_biterm(expr: &Expr, party: &str, ctx: &mut OvenLowerCtx) -
             ctx.public_names.insert(s.clone());
             BiTerm::pub_const(s)
         }
+        Expr::Float(f) => {
+            let s = f.to_string();
+            ctx.public_names.insert(s.clone());
+            BiTerm::pub_const(s)
+        }
         Expr::Bool(b) => BiTerm::pub_const(b.to_string()),
         Expr::Str(s) => {
+            ctx.public_names.insert(s.clone());
+            BiTerm::pub_const(s)
+        }
+        Expr::Bits { raw, .. } => {
+            ctx.public_names.insert(raw.clone());
+            BiTerm::pub_const(raw)
+        }
+        Expr::HexBytes(bs) => {
+            let s = format!("hex_{}", hex_encode_bytes(bs));
             ctx.public_names.insert(s.clone());
             BiTerm::pub_const(s)
         }
@@ -3378,6 +3860,40 @@ fn lower_oven_expr_to_biterm(expr: &Expr, party: &str, ctx: &mut OvenLowerCtx) -
                 .iter()
                 .map(|e| lower_oven_expr_to_biterm(&e.node, party, ctx))
                 .collect(),
+        ),
+        Expr::List(elems) => BiTerm::app(
+            "list",
+            elems
+                .iter()
+                .map(|e| lower_oven_expr_to_biterm(&e.node, party, ctx))
+                .collect(),
+        ),
+        Expr::Field { base, field } => BiTerm::app(
+            format!("field_{field}"),
+            vec![lower_oven_expr_to_biterm(&base.node, party, ctx)],
+        ),
+        Expr::Index { base, index } => BiTerm::app(
+            "index",
+            vec![
+                lower_oven_expr_to_biterm(&base.node, party, ctx),
+                lower_oven_expr_to_biterm(&index.node, party, ctx),
+            ],
+        ),
+        Expr::Unary { op, expr: inner } => BiTerm::app(
+            format!("unary_{op:?}").to_lowercase(),
+            vec![lower_oven_expr_to_biterm(&inner.node, party, ctx)],
+        ),
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => BiTerm::app(
+            "if_expr",
+            vec![
+                lower_oven_expr_to_biterm(&cond.node, party, ctx),
+                lower_oven_expr_to_biterm(&then_expr.node, party, ctx),
+                lower_oven_expr_to_biterm(&else_expr.node, party, ctx),
+            ],
         ),
         Expr::Binary { op, lhs, rhs } => {
             let l = lower_oven_expr_to_biterm(&lhs.node, party, ctx);
@@ -3412,15 +3928,69 @@ fn lower_oven_expr_to_biterm(expr: &Expr, party: &str, ctx: &mut OvenLowerCtx) -
                 .iter()
                 .map(|a| lower_oven_expr_to_biterm(&a.value.node, party, ctx))
                 .collect();
+            let is_sym_enc = lc == "encrypt"
+                || lc == "aead_enc"
+                || lc == "aead_encrypt"
+                || lc.ends_with(".encrypt")
+                || lc.ends_with(".aead_enc")
+                || lc.ends_with(".aead_encrypt");
+            let is_sym_dec = lc == "decrypt"
+                || lc == "aead_dec"
+                || lc == "aead_decrypt"
+                || lc.ends_with(".decrypt")
+                || lc.ends_with(".aead_dec")
+                || lc.ends_with(".aead_decrypt");
+            if lc == "senc" {
+                return match lowered.as_slice() {
+                    [pt, k] => BiTerm::senc(pt.clone(), k.clone()),
+                    [k, n, pt] => BiTerm::senc(pt.clone(), BiTerm::kdf(vec![k.clone(), n.clone()])),
+                    [k, n, ad, pt] => BiTerm::senc(
+                        pt.clone(),
+                        BiTerm::kdf(vec![k.clone(), n.clone(), ad.clone()]),
+                    ),
+                    _ => BiTerm::app(name, lowered),
+                };
+            }
+            if is_sym_enc {
+                return match lowered.as_slice() {
+                    [k, pt] => BiTerm::senc(pt.clone(), k.clone()),
+                    [k, n, pt] => BiTerm::senc(pt.clone(), BiTerm::kdf(vec![k.clone(), n.clone()])),
+                    [k, n, ad, pt] => BiTerm::senc(
+                        pt.clone(),
+                        BiTerm::kdf(vec![k.clone(), n.clone(), ad.clone()]),
+                    ),
+                    _ => BiTerm::app(name, lowered),
+                };
+            }
+            if lc == "sdec" {
+                return match lowered.as_slice() {
+                    [ct, k] => BiTerm::sdec(ct.clone(), k.clone()).normalize(),
+                    [k, n, ct] => BiTerm::sdec(ct.clone(), BiTerm::kdf(vec![k.clone(), n.clone()]))
+                        .normalize(),
+                    [k, n, ad, ct, ..] => BiTerm::sdec(
+                        ct.clone(),
+                        BiTerm::kdf(vec![k.clone(), n.clone(), ad.clone()]),
+                    )
+                    .normalize(),
+                    _ => BiTerm::app(name, lowered),
+                };
+            }
+            if is_sym_dec {
+                return match lowered.as_slice() {
+                    [k, ct] => BiTerm::sdec(ct.clone(), k.clone()).normalize(),
+                    [k, n, ct] => BiTerm::sdec(ct.clone(), BiTerm::kdf(vec![k.clone(), n.clone()]))
+                        .normalize(),
+                    [k, n, ad, ct, ..] => BiTerm::sdec(
+                        ct.clone(),
+                        BiTerm::kdf(vec![k.clone(), n.clone(), ad.clone()]),
+                    )
+                    .normalize(),
+                    _ => BiTerm::app(name, lowered),
+                };
+            }
             match lc.as_str() {
                 "h" | "hash" | "sha256" | "blake3" => BiTerm::hash(BiTerm::tuple(lowered)),
                 "kdf" | "hkdf" | "hmac" => BiTerm::kdf(lowered),
-                "senc" | "encrypt" if lowered.len() >= 2 => {
-                    BiTerm::senc(lowered[0].clone(), lowered[1].clone())
-                }
-                "sdec" | "decrypt" if lowered.len() >= 2 => {
-                    BiTerm::sdec(lowered[0].clone(), lowered[1].clone())
-                }
                 "aenc" if lowered.len() >= 2 => {
                     BiTerm::aenc(lowered[0].clone(), lowered[1].clone())
                 }
@@ -3451,7 +4021,11 @@ fn lower_oven_expr_to_biterm(expr: &Expr, party: &str, ctx: &mut OvenLowerCtx) -
                 _ => BiTerm::app(name, lowered),
             }
         }
-        _ => BiTerm::pub_const("opaque"),
+        other => {
+            ctx.lowering_incomplete
+                .push(format!("unsupported Expr in `{party}`: {other:?}"));
+            BiTerm::pub_const("unsupported_expr")
+        }
     }
 }
 

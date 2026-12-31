@@ -4,8 +4,6 @@ rationale = "Circuit(Byte[4] -> Byte[4]) parameter type annotation."
 expected_verdict = "OK"
 primary_mode = "check"
 positive_features = ["ty.circuit", "ty.array", "op.arrow"]
-tracked_bug = "W6-J-01"
-bug_notes = "parser.rs:5859 calls parse_type() inside Circuit(...), which eagerly consumes '->' into TypeExpr::Fn and then fails expecting a second '->'."
 
 [modes.check]
 expect = "OK"

@@ -1,4 +1,4 @@
 level L1
 fn f(n: Int) -> Int: return n
 bench "b":
-  big_o(f, vary = (n: 1..8))
+  big_o(f, vary = (n: "bad"))

@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "on input handler with empty body"
-tracked_bug = "W6-K-17"
-bug_notes = "check accepts empty `on input(...)` handler body inside a functionality."
 negative_features = ["pstmt.on_handler"]
 
 [modes.check]

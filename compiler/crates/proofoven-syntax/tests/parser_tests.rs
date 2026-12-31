@@ -2119,7 +2119,7 @@ reduction Red_ElGamal_DDH(ch) for DDH(G):
 module ElGamalProof(G):
   reduction Red_Inner(ch) for DDH(G):
     return ch
-  reduction Red_Braced(ch) {
+  reduction Red_Braced(ch) for DDH(G) {
     return ch
   }
 
@@ -2187,7 +2187,7 @@ y = reduction(1)
         other => panic!("expected top-level Reduction, got {other:?}"),
     }
 
-    // 3. Module containing indented + braced reductions (with and without `for`)
+    // 3. Module containing indented + braced reductions (both with `for`)
     match &sf.items[2].node {
         TopDecl::Module { name, body, .. } => {
             assert_eq!(name, "ElGamalProof");
@@ -2213,7 +2213,7 @@ y = reduction(1)
                     ..
                 } => {
                     assert_eq!(name, "Red_Braced");
-                    assert!(assumption.is_none());
+                    assert!(assumption.is_some());
                     assert_eq!(body.len(), 1);
                 }
                 other => panic!("expected Red_Braced Reduction, got {other:?}"),

@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "output referencing undefined symbol"
-tracked_bug = "W6-K-10"
-bug_notes = "check does not reject undefined identifier in protocol `output` statement."
 negative_features = ["stmt.output"]
 
 [modes.check]

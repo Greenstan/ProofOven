@@ -9,7 +9,7 @@ module EX12_Path_ORAM(secparam lambda = 136, num_blocks = 32, bucket_Z = 4):
 
   functionality F_ORAM:
     parties: Client, Server
-    state:   mem = empty_map
+    state:   mem = {}
 
     on input(Client, Access(op, addr, data)):
       leak(access_count = 1)

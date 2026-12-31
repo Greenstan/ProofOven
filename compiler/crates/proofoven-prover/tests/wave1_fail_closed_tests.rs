@@ -555,7 +555,53 @@ module M:
     claim: G0 === G0
     bound: 0
 "#;
-    let rep = compile_and_prove_strict(missing_for);
+    // Wave W5 (W6-K-09): Parser now rejects `reduction` missing `for <Assumption>` upfront.
+    let parse_errs = proofoven_syntax::parse(missing_for)
+        .expect_err("expected parse error for reduction without `for <Assumption>`");
+    assert!(
+        parse_errs
+            .iter()
+            .any(|e| e.code == "E_SYN_UNEXPECTED_TOKEN" && e.message.contains("for <Assumption>")),
+        "unexpected parse errors: {parse_errs:?}"
+    );
+
+    // Defense-in-depth: even if an AST/IR node reaches the prover with `assumption: None`,
+    // `prove_ir` must still reject it with `E_PROVER_INVALID_REDUCTION`.
+    let valid_for = r#"
+level L3
+module M:
+  reduction NoAssumpRed(ch) for Placeholder(G):
+    return ch
+  game G0:
+    return 0
+  theorem t
+    claim: G0 === G0
+    bound: 0
+"#;
+    let mut ast = proofoven_syntax::parse(valid_for).expect("valid reduction parses");
+    fn clear_reduction_assumptions(items: &mut [proofoven_syntax::Spanned<proofoven_syntax::TopDecl>]) {
+        for item in items {
+            match &mut item.node {
+                proofoven_syntax::TopDecl::Reduction { assumption, .. } => {
+                    *assumption = None;
+                }
+                proofoven_syntax::TopDecl::Module { body, .. } => {
+                    clear_reduction_assumptions(body);
+                }
+                _ => {}
+            }
+        }
+    }
+    clear_reduction_assumptions(&mut ast.items);
+    let compiled = lower_and_check(ast);
+    let rep = prove_ir(
+        &compiled.ir,
+        &ProverConfig {
+            strict_l3: true,
+            cli_strict: true,
+            ..ProverConfig::default()
+        },
+    );
     assert_eq!(rep.verdict, OvenVerdict::Underbaked);
     assert!(
         has_diag(&rep, "E_PROVER_INVALID_REDUCTION"),

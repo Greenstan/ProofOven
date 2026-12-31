@@ -359,6 +359,12 @@ enum Commands {
         /// Use Phase 10 `ProofCertificateV2` (`schema_version = 2`, GameIr + pRHL kernel) for L3 certification and `--emit-cert`
         #[arg(long = "cert-v2")]
         cert_v2: bool,
+        /// Symbolic protocol engine (auto|tamarin|proverif|both|native)
+        #[arg(long = "engine")]
+        engine: Option<String>,
+        /// Run experimental native symbolic engine in shadow mode alongside reference engine(s)
+        #[arg(long = "shadow")]
+        shadow: bool,
     },
     /// Verify a standalone canonical `ProofCertificateV1` or `ProofCertificateV2` JSON file (auto-detected; pure-Rust + optional live Lean 4 parity)
     VerifyCert {
@@ -444,6 +450,12 @@ enum Commands {
         /// Deterministically select an eligible key from target candidates using policy + CRT/attack checks
         #[arg(long = "select-key")]
         select_key: bool,
+        /// Symbolic protocol engine (auto|tamarin|proverif|both|native)
+        #[arg(long = "engine")]
+        engine: Option<String>,
+        /// Run experimental native symbolic engine in shadow mode alongside reference engine(s)
+        #[arg(long = "shadow")]
+        shadow: bool,
     },
     /// Run mandatory soundness mutation operators and verify kill rate
     Mutate {
@@ -881,6 +893,8 @@ where
             certify_both,
             emit_cert,
             cert_v2,
+            engine,
+            shadow,
         } => {
             let path = match resolve_file_or_err(file.as_deref(), loaded_kitchen.as_ref(), &cfg) {
                 Ok(p) => p,
@@ -923,6 +937,8 @@ where
                 certify_both,
                 emit_cert: emit_cert.as_deref(),
                 cert_v2,
+                engine: engine.as_deref(),
+                shadow,
             };
             bake::cmd_bake(&path, &bake_opts, &cfg)
         }
@@ -1020,6 +1036,8 @@ where
             from_trace,
             params,
             select_key,
+            engine,
+            shadow,
         } => {
             let positional_is_concrete_file = file.as_deref().is_some_and(|p| {
                 matches!(
@@ -1060,6 +1078,8 @@ where
                 &params,
                 select_key,
                 seed,
+                engine.as_deref(),
+                shadow,
                 &cfg,
             )
         }

@@ -310,6 +310,8 @@ fn r5_vrd_03_inline_test_blocks_run_during_bake() {
 
 #[test]
 fn r2_ux_02_zero_theorem_protocol_with_threat_downgrades_to_underbaked() {
+    // Wave W5: `w2_09_proto_zero_theorems.oven` (`UnauthDH`) is genuinely broken by active
+    // MITM — live Tamarin 1.12.0 + independent Dolev-Yao replay now BURNS it (exit 5)!
     let fix = w2_fixture("w2_09_proto_zero_theorems.oven");
     let out = run_oven(&[
         "bake",
@@ -321,16 +323,60 @@ fn r2_ux_02_zero_theorem_protocol_with_threat_downgrades_to_underbaked() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         out.status.code(),
-        Some(3),
-        "0-theorem protocol with threat/assuming must exit 3 (Underbaked):\n{stdout}"
+        Some(5),
+        "broken UnauthDH 0-theorem protocol must BURN (exit 5) via verified symbolic MITM:\n{stdout}"
     );
     assert!(
         !stdout.contains("◌ PROOFED") && !stdout.contains("✓ BAKED"),
         "0-theorem protocol must NOT bake PROOFED or BAKED:\n{stdout}"
     );
     assert!(
-        stdout.contains("E_PROVER_EMPTY_PROOF"),
-        "expected E_PROVER_EMPTY_PROOF diagnostic:\n{stdout}"
+        stdout.contains("SYM-"),
+        "expected verified SYM- attack witness on UnauthDH:\n{stdout}"
+    );
+
+    // R2-UX-02 regression check: a 0-theorem protocol declaring computational `assuming`
+    // headers MUST still emit E_PROVER_EMPTY_PROOF and exit 3 (Underbaked).
+    let dir = make_temp_dir("r2_ux_02_empty_proof");
+    let _guard = DirGuard(dir.clone());
+    let f = write_temp_file(
+        &dir,
+        "unproved_proto.oven",
+        r#"level L2
+import std.assump.DDH
+
+protocol OpaqueAssumed(G: PrimeOrderGroup(lambda))
+  assuming DDH(G)
+  threat malicious (1-of-2, PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      x <-$ Bits(128)
+      y = H(x)
+    Alice -> Bob: y
+"#,
+    );
+    let out2 = run_oven(&[
+        "bake",
+        "--no-lean",
+        f.to_str().unwrap(),
+        "--format",
+        "plain",
+    ]);
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert_eq!(
+        out2.status.code(),
+        Some(3),
+        "0-theorem protocol with `assuming` must exit 3 (Underbaked):\n{stdout2}"
+    );
+    assert!(
+        !stdout2.contains("◌ PROOFED") && !stdout2.contains("✓ BAKED"),
+        "0-theorem protocol must NOT bake PROOFED or BAKED:\n{stdout2}"
+    );
+    assert!(
+        stdout2.contains("E_PROVER_EMPTY_PROOF"),
+        "expected E_PROVER_EMPTY_PROOF diagnostic:\n{stdout2}"
     );
 }
 

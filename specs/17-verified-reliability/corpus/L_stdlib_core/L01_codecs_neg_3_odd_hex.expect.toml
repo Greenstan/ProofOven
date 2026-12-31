@@ -4,8 +4,6 @@ rationale = "Odd-length hex strings should be rejected rather than silently zero
 expected_verdict = "FAIL"
 primary_mode = "test"
 negative_features = ["fn.Hex"]
-tracked_bug = "W7-L-02"
-bug_notes = "text_bytes.rs hex_decode silently prepends '0' to odd-length hex ('abc' -> hex'0abc') instead of returning an error."
 
 [modes.test]
 expect = "FAIL"

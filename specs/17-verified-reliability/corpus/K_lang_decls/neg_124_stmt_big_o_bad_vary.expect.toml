@@ -2,7 +2,7 @@ id = "K_neg_124_stmt_big_o_bad_vary"
 category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
-notes = "big_o() with underscore name rejected by parser (expects bigo)"
+notes = "big_o() with non-range string bound in vary rejected by checker (updated post W6-K-03 which enabled big_o alias)"
 negative_features = ["stmt.big_o"]
 
 [modes.check]

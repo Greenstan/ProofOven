@@ -1,5 +1,5 @@
 level L1
 protocol P:
-  phase bad_phase:
+  phase 123:
     round 1:
       A: output 1

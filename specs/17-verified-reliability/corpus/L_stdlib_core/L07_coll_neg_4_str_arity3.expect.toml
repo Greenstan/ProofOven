@@ -4,8 +4,6 @@ rationale = "str with 3 arguments should fail arity check."
 expected_verdict = "FAIL"
 primary_mode = "test"
 negative_features = ["fn.str"]
-tracked_bug = "W7-L-04"
-bug_notes = "math.rs str() ignores pos_args beyond index 0 and silently returns 'a' for str('a', 'b', 'c')."
 
 [modes.test]
 expect = "FAIL"

@@ -120,13 +120,14 @@ pub fn hex_decode(input: &str) -> Result<Vec<u8>, String> {
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '_')
         .collect();
-    let padded = if cleaned.len() % 2 == 1 {
-        format!("0{cleaned}")
-    } else {
-        cleaned
-    };
-    let mut out = Vec::with_capacity(padded.len() / 2);
-    let bs = padded.as_bytes();
+    if cleaned.len() % 2 == 1 {
+        return Err(format!(
+            "Hex.decode: odd-length hex string (got {} hex digits)",
+            cleaned.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 2);
+    let bs = cleaned.as_bytes();
     for i in (0..bs.len()).step_by(2) {
         let hi = hex_nibble(bs[i])?;
         let lo = hex_nibble(bs[i + 1])?;
@@ -166,8 +167,13 @@ pub fn alpha26_decode(v: &Value) -> Result<Value, String> {
     };
     let mut s = String::with_capacity(xs.len());
     for x in xs {
-        let n = x.as_i128()?.rem_euclid(26) as u8;
-        s.push((b'A' + n) as char);
+        let raw = x.as_i128()?;
+        if !(0..=25).contains(&raw) {
+            return Err(format!(
+                "Alpha26.decode: index {raw} out of range (expected 0..=25)"
+            ));
+        }
+        s.push((b'A' + raw as u8) as char);
     }
     Ok(Value::Str(s))
 }

@@ -34,31 +34,32 @@
   - `<lemma> (all-traces): falsified - found trace (<N> steps)` → **Candidate `BURNT`** (requires native replay; else `REPLAY-FAILED`)
   - `<lemma> (exists-trace): falsified - no trace found (<N> steps)` → **`MODEL-ILLFORMED`** (vacuous / unreachable protocol or antecedent)
   - `<lemma> (<quant>): analysis incomplete (<N> steps)` → **`UNKNOWN(INCONCLUSIVE(analysis incomplete))`**
-  - `Observational_equivalence : verified (<N> steps)` *(spacing `LIVE-CAPTURE-PENDING`)* → **`PROVED`** (gated by 0 warnings + O12 diff symmetry)
-  - `Observational_equivalence : falsified - found trace (<N> steps)` *(spacing `LIVE-CAPTURE-PENDING`)* → **Candidate `BURNT`** only if independent observational-distinguishability replay succeeds; else **`UNKNOWN(NO-PROOF)`** (diff-equivalence can produce false attacks)
-  - `Observational_equivalence : analysis incomplete (<N> steps)` → **`UNKNOWN(INCONCLUSIVE(analysis incomplete))`**
+  - `DiffLemma:  Observational_equivalence : verified (36 steps)` *(live-captured on Tamarin `1.12.0`: note `DiffLemma:  ` prefix and space before `:`)* → **`PROVED`** (gated by 0 warnings + O12 diff symmetry)
+  - `DiffLemma:  Observational_equivalence : falsified - found trace (7 steps)` *(live-captured on Tamarin `1.12.0`)* → **Candidate `BURNT`** only if independent observational-distinguishability replay succeeds; else **`UNKNOWN(NO-PROOF)`** (diff-equivalence can produce false attacks)
+  - `DiffLemma:  Observational_equivalence : analysis incomplete (<N> steps)` → **`UNKNOWN(INCONCLUSIVE(analysis incomplete))`**
 - **Warnings & diagnostics:**
-  - `WARNING: the following wellformedness checks failed!` → **`MODEL-ILLFORMED`**
+  - `/* All wellformedness checks were successful. */` *(live-captured clean marker — parsers MUST NOT trigger on bare `"wellformedness check"`!)*
+  - `WARNING: the following wellformedness checks failed!` *(with `--quit-on-warning`, exits **`1`** and prints `quit-on-warning mode selected - aborting on wellformedness errors.`)* → **`MODEL-ILLFORMED`**
   - `WARNING: <K> wellformedness check failed!` / `The analysis results might be wrong!` → **`MODEL-ILLFORMED`**
-  - `<N> partial deconstructions left` *(surrounding line `LIVE-CAPTURE-PENDING`)* → precomputation diagnostic (advisory; may precede non-termination)
-  - Parse error / non-zero exit (`exact code LIVE-CAPTURE-PENDING`) → **`MODEL-ILLFORMED`**
+  - `<N> partial deconstructions left` → precomputation diagnostic (advisory; may precede non-termination)
+  - Parse error *(live-captured: `"t_parse.spthy" (line 5, column 1):\nunexpected end of input\n...`, exits **`1`**)* → **`MODEL-ILLFORMED`**
   - External timeout / OOM → **`UNKNOWN(INCONCLUSIVE(timeout | budget))`**
 
 ### 2.2 ProVerif (`2.05`) — see `models/proverif.md`
 
 - **Summary block framing:** `Verification summary:` (preceded by per-query `RESULT ` lines).
 - **Per-query verbatim patterns:**
-  - `Query <formula> is true.` / `RESULT <formula> is true.` → **`PROVED`** (gated by 0 unverified `axiom`s + reachability sanity queries returning `is false.`)
-  - `Query <formula> is false.` / `RESULT <formula> is false.` → **Candidate `BURNT`** (concrete reconstructed trace; requires native replay; else `REPLAY-FAILED`)
+  - `Query not attacker(s_ok[]) is true.` / `Query not event(Never) is true.` / `RESULT <formula> is true.` *(live-captured on ProVerif `2.05`: adds `not ` and `[]` on free names, strips empty `()` on events)* → **`PROVED`** (gated by 0 unverified `axiom`s + reachability sanity queries returning `is false.`)
+  - `Query not attacker(s_leak[]) is false.` / `Query not event(Done) is false.` / `RESULT <formula> is false.` → **Candidate `BURNT`** (concrete reconstructed trace; requires native replay; else `REPLAY-FAILED`)
   - `Query <formula> cannot be proved.` / `RESULT <formula> cannot be proved.` → **`UNKNOWN(NO-PROOF)`** (**NEVER** `PROVED`, **NEVER** `BURNT`; ignore any non-reconstructed derivation trace)
-  - `Observational equivalence is true.` / `RESULT Observational equivalence is true.` → **`PROVED`** (gated by O12 `choice` symmetry)
-  - `Observational equivalence cannot be proved.` / `RESULT Observational equivalence cannot be proved.` → **`UNKNOWN(NO-PROOF)`**
+  - `Observational equivalence is true.` *(live-captured in `Verification summary:` without `Query`/`RESULT` prefix)* → **`PROVED`** (gated by O12 `choice` symmetry)
+  - `Observational equivalence cannot be proved.` *(live-captured in `Verification summary:` without `Query`/`RESULT` prefix)* → **`UNKNOWN(NO-PROOF)`**
+  - `Termination warning: ...` *(live-captured during normal biprocess equivalence completion — advisory only, NOT a fatal `Warning:`)*
   - `Non-interference <var> is true.` / `cannot be proved.` → **`PROVED`** / **`UNKNOWN(NO-PROOF)`**
   - `Weak secret <var> is true.` / `cannot be proved.` → **`PROVED`** / **`UNKNOWN(NO-PROOF)`**
 - **Warnings & errors:**
-  - `Syntax error`, `Error: ...` (exit non-zero, typically `2`; `LIVE-CAPTURE-PENDING`) → **`MODEL-ILLFORMED`**
+  - `Error: Syntax error.` / `Error: ...` *(live-captured on ProVerif `2.05`, exits **`2`**)* → **`MODEL-ILLFORMED`**
   - `Warning: ...` (non-terminating rewrite / equational issue) → fail closed to **`MODEL-ILLFORMED`** unless allowlisted
-  - Auxiliary `Lemma` / `Axiom` / `Restriction` summary line variants (`LIVE-CAPTURE-PENDING`).
 
 ### 2.3 CryptoVerif (`>= 2.10`) — see `models/cryptoverif.md`
 

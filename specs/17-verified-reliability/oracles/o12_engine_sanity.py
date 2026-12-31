@@ -55,7 +55,7 @@ RE_TAMARIN_LEMMA = re.compile(
     r"(?:\s+\(\d+\s+steps?\))?\s*$"
 )
 RE_TAMARIN_OBS = re.compile(
-    r"^\s*Observational_equivalence\s*:\s+"
+    r"^\s*(?:DiffLemma:\s+)?Observational_equivalence\s*:\s+"
     r"(verified|falsified - found trace|analysis incomplete)"
     r"(?:\s+\(\d+\s+steps?\))?\s*$"
 )
@@ -71,10 +71,16 @@ def parse_tamarin_status(
     sanity_lemmas = sanity_lemmas or []
     combined = stdout + "\n" + stderr
 
-    if "WARNING:" in combined or "wellformedness check" in combined or "The analysis results might be wrong!" in combined:
+    if (
+        "WARNING:" in combined
+        or "wellformedness checks failed" in combined
+        or "wellformedness check failed" in combined
+        or "The analysis results might be wrong!" in combined
+    ):
         return EngineVerdict("MODEL_ILLFORMED", "Tamarin wellformedness warning")
     if returncode != 0:
-        if "parse error" in combined.lower() or "syntax" in combined.lower():
+        low = combined.lower()
+        if "parse error" in low or "syntax" in low or "unexpected " in low or "line " in low:
             return EngineVerdict("MODEL_ILLFORMED", f"Tamarin parse error (rc={returncode})")
         return EngineVerdict("UNKNOWN", f"Tamarin non-zero exit rc={returncode}")
     if "summary of summaries:" not in stdout:
@@ -150,7 +156,7 @@ def parse_proverif_status(
 
     if "Syntax error" in combined or "Error:" in combined:
         return EngineVerdict("MODEL_ILLFORMED", "ProVerif syntax/model error")
-    if "Warning:" in combined:
+    if re.search(r"(?m)^Warning:", combined):
         return EngineVerdict("MODEL_ILLFORMED", "ProVerif non-allowlisted warning")
     if returncode != 0:
         return EngineVerdict("UNKNOWN", f"ProVerif non-zero exit rc={returncode}")
@@ -799,9 +805,133 @@ def run_live_z3_sanity() -> Tuple[int, int, List[str]]:
     return passed, failed, lines
 
 
+def find_local_tool(name: str) -> Optional[str]:
+    found = shutil.which(name)
+    if found:
+        return found
+    for sub in (".local/bin", ".opam/proverif-205/bin"):
+        cand = Path.home() / sub / name
+        if cand.exists() and cand.is_file():
+            return str(cand)
+    return None
+
+
+def run_live_symbolic_sanity() -> Tuple[int, int, List[str]]:
+    import os
+    import tempfile
+
+    passed = 0
+    failed = 0
+    lines: List[str] = []
+    tam_bin = find_local_tool("tamarin-prover")
+    pv_bin = find_local_tool("proverif")
+    env = dict(os.environ)
+    env["PATH"] = f"{Path.home() / '.local/bin'}:{Path.home() / '.opam/proverif-205/bin'}:{env.get('PATH', '')}"
+
+    def check(name: str, ok: bool, detail: str) -> None:
+        nonlocal passed, failed
+        if ok:
+            passed += 1
+        else:
+            failed += 1
+        lines.append(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
+
+    if not tam_bin or not pv_bin:
+        check("symbolic_tools_installed", False, f"tamarin={tam_bin}, proverif={pv_bin}")
+        return passed, failed, lines
+
+    with tempfile.TemporaryDirectory(prefix="po-o12-sym-") as td:
+        td_path = Path(td)
+
+        f_vac = td_path / "vac.spthy"
+        f_vac.write_text(
+            "theory Vac\nbegin\n"
+            "rule R: [ Fr(~s) ] --[ Secret(~s), Done() ]-> [ Out('ok') ]\n"
+            "lemma exec_ok: exists-trace \"Ex #i. Done()@i\"\n"
+            "lemma sec_ok: all-traces \"All s #i. Secret(s)@i ==> not (Ex #j. K(s)@j)\"\n"
+            "lemma vac_fail: exists-trace \"Ex #i. Never()@i\"\n"
+            "end\n",
+            encoding="utf-8",
+        )
+        p = subprocess.run([tam_bin, "--prove", "--quit-on-warning", "--derivcheck-timeout=60", str(f_vac)],
+                           capture_output=True, text=True, timeout=30, env=env)
+        v_ok = parse_tamarin_status(p.stdout, p.stderr, p.returncode, ["sec_ok"], ["exec_ok"])
+        v_vac = parse_tamarin_status(p.stdout, p.stderr, p.returncode, ["sec_ok"], ["vac_fail"])
+        check("tamarin_live/clean_with_wellformedness_banner", v_ok.status == "PROVED", f"{v_ok.status}: {v_ok.detail}")
+        check("tamarin_live/vacuity_rejected", v_vac.status == "MODEL_ILLFORMED", f"{v_vac.status}: {v_vac.detail}")
+
+        f_dl = td_path / "dl.spthy"
+        f_dr = td_path / "dr.spthy"
+        f_dl.write_text("theory DL\nbegin\nrule R: [ Fr(~a), Fr(~b) ] --[]-> [ Out(diff(~a, ~b)) ]\nend\n", encoding="utf-8")
+        f_dr.write_text("theory DR\nbegin\nrule R: [ Fr(~a), Fr(~b) ] --[]-> [ Out(diff(~b, ~a)) ]\nend\n", encoding="utf-8")
+        pl = subprocess.run([tam_bin, "--diff", "--prove", "--quit-on-warning", "--derivcheck-timeout=60", str(f_dl)],
+                            capture_output=True, text=True, timeout=30, env=env)
+        pr = subprocess.run([tam_bin, "--diff", "--prove", "--quit-on-warning", "--derivcheck-timeout=60", str(f_dr)],
+                            capture_output=True, text=True, timeout=30, env=env)
+        vl = parse_tamarin_status(pl.stdout, pl.stderr, pl.returncode, ["Observational_equivalence"])
+        vr = parse_tamarin_status(pr.stdout, pr.stderr, pr.returncode, ["Observational_equivalence"])
+        check("tamarin_live/diff_symmetry", vl.status == "PROVED" and vr.status == "PROVED", f"L={vl.status}, R={vr.status}")
+
+        heur_statuses = []
+        for h in ("S", "s", "C"):
+            ph = subprocess.run([tam_bin, "--prove", f"--heuristic={h}", "--quit-on-warning", "--derivcheck-timeout=60", str(f_vac)],
+                                capture_output=True, text=True, timeout=30, env=env)
+            heur_statuses.append(parse_tamarin_status(ph.stdout, ph.stderr, ph.returncode, ["sec_ok"], ["exec_ok"]).status)
+        check("tamarin_live/heuristic_invariance_SsC", heur_statuses == ["PROVED", "PROVED", "PROVED"], f"statuses={heur_statuses}")
+
+        f_leak = td_path / "leak.spthy"
+        f_leak.write_text(
+            "theory Leak\nbegin\nrule R: [ Fr(~s) ] --[ Secret(~s) ]-> [ Out(~s) ]\n"
+            "lemma sec: all-traces \"All s #i. Secret(s)@i ==> not (Ex #j. K(s)@j)\"\n"
+            "lemma neg_sec: exists-trace \"Ex s #i #j. Secret(s)@i & K(s)@j\"\n"
+            "end\n",
+            encoding="utf-8",
+        )
+        pleak = subprocess.run([tam_bin, "--prove", "--quit-on-warning", "--derivcheck-timeout=60", str(f_leak)],
+                               capture_output=True, text=True, timeout=30, env=env)
+        v_all = parse_tamarin_status(pleak.stdout, pleak.stderr, pleak.returncode, ["sec"])
+        v_ex = parse_tamarin_status(pleak.stdout, pleak.stderr, pleak.returncode, ["neg_sec"])
+        check("tamarin_live/duality_all_vs_exists", v_all.status == "CANDIDATE_BURNT" and v_ex.status == "PROVED", f"all={v_all.status}, exists={v_ex.status}")
+
+        f_pv = td_path / "pv.pv"
+        f_pv.write_text(
+            "free c: channel.\nfree s: bitstring [private].\nevent Done().\nevent Never().\n"
+            "query attacker(s).\nquery event(Done()).\nquery event(Never()).\n"
+            "process (event Done(); out(c, c))\n",
+            encoding="utf-8",
+        )
+        ppv = subprocess.run([pv_bin, str(f_pv)], capture_output=True, text=True, timeout=30, env=env)
+        vpv_ok = parse_proverif_status(ppv.stdout, ppv.stderr, ppv.returncode, ["not attacker(s[])"], ["not event(Done)"])
+        vpv_vac = parse_proverif_status(ppv.stdout, ppv.stderr, ppv.returncode, ["not attacker(s[])"], ["not event(Never)"])
+        check("proverif_live/clean_with_reachability", vpv_ok.status == "PROVED", f"{vpv_ok.status}: {vpv_ok.detail}")
+        check("proverif_live/vacuity_rejected", vpv_vac.status == "MODEL_ILLFORMED", f"{vpv_vac.status}: {vpv_vac.detail}")
+
+        f_pvc = td_path / "pvc.pv"
+        f_pvc.write_text("free c: channel.\nprocess new a: bitstring; new b: bitstring; out(c, choice[a, b])\n", encoding="utf-8")
+        f_pvc2 = td_path / "pvc2.pv"
+        f_pvc2.write_text("free c: channel.\nprocess new a: bitstring; new b: bitstring; out(c, choice[b, a])\n", encoding="utf-8")
+        p1 = subprocess.run([pv_bin, str(f_pvc)], capture_output=True, text=True, timeout=30, env=env)
+        p2 = subprocess.run([pv_bin, str(f_pvc2)], capture_output=True, text=True, timeout=30, env=env)
+        obs_ok = (
+            p1.returncode == 0 and p2.returncode == 0
+            and "Observational equivalence is true." in p1.stdout
+            and "Observational equivalence is true." in p2.stdout
+        )
+        check("proverif_live/choice_symmetry_and_term_warn", obs_ok, f"rc=({p1.returncode},{p2.returncode})")
+
+        f_pvs = td_path / "pvs.pv"
+        f_pvs.write_text("free c: channel\nprocess out(c\n", encoding="utf-8")
+        ps = subprocess.run([pv_bin, str(f_pvs)], capture_output=True, text=True, timeout=30, env=env)
+        vs = parse_proverif_status(ps.stdout, ps.stderr, ps.returncode, ["not attacker(s[])"])
+        check("proverif_live/syntax_error_exit2", vs.status == "MODEL_ILLFORMED" and ps.returncode == 2, f"{vs.status}, rc={ps.returncode}")
+
+    return passed, failed, lines
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Oracle O12 — Engine Status-Mapping & Sanity Suite")
     parser.add_argument("--skip-z3", action="store_true", help="Skip live Z3 sanity checks")
+    parser.add_argument("--skip-symbolic", action="store_true", help="Skip live Tamarin/ProVerif sanity checks")
     args = parser.parse_args(argv)
 
     total_pass = 0
@@ -822,6 +952,14 @@ def main(argv: List[str] | None = None) -> int:
         total_fail += f2
         print("\n".join(l2))
         print(f"Live Z3 sanity checks: {p2} PASS, {f2} FAIL")
+
+    if not args.skip_symbolic:
+        print("-- Live Tamarin 1.12.0 & ProVerif 2.05 Sanity Checks --")
+        p3, f3, l3 = run_live_symbolic_sanity()
+        total_pass += p3
+        total_fail += f3
+        print("\n".join(l3))
+        print(f"Live symbolic sanity checks: {p3} PASS, {f3} FAIL")
 
     print(f"O12 TOTAL: {total_pass} PASS, {total_fail} FAIL")
     return 0 if total_fail == 0 else 1

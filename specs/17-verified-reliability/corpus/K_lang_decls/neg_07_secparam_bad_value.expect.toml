@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "secparam assigned a string instead of integer"
-tracked_bug = "W6-K-04"
-bug_notes = "check accepts non-integer string value for secparam declaration."
 negative_features = ["decl.secparam"]
 
 [modes.check]

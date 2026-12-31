@@ -189,6 +189,42 @@ def main(argv: List[str] | None = None) -> int:
             p.unlink(missing_ok=True)
         tmpdir.rmdir()
 
+    print(f"O4 ESTIMATOR: {passed} PASS, {failed} FAIL")
+
+    sym_cases = [
+        ("C11_nspk_no_lowe", "specs/17-verified-reliability/corpus/C_structural/C11_nspk_no_lowe.oven", "BURNT", 5),
+        ("C12_unauth_dh_mitm", "specs/17-verified-reliability/corpus/C_structural/C12_unauth_dh_mitm.oven", "BURNT", 5),
+        ("C13_missing_replay_guard", "specs/17-verified-reliability/corpus/C_structural/C13_missing_replay_guard.oven", "BURNT", 5),
+        ("G05_nslpk_fixed_standing", "specs/17-verified-reliability/corpus/G_literature/G05_nslpk_fixed_standing.oven", "PROVED", 0),
+        ("G07_nspk_lowe_attack", "specs/17-verified-reliability/corpus/G_literature/G07_nspk_lowe_attack.oven", "BURNT", 5),
+        ("G11_krack_wpa2_nonce_reset", "specs/17-verified-reliability/corpus/G_literature/G11_krack_wpa2_nonce_reset.oven", "BURNT", 5),
+    ]
+    print(f"=== O4: Symbolic Cross-Check ({len(sym_cases)} cases via Tamarin 1.12.0 / ProVerif 2.05) ===")
+    for cid, rel_path, exp_verdict, exp_rc in sym_cases:
+        cmd = [str(oven_path), "--format", "json", "attack", "--engine", "auto", str(REPO_ROOT / rel_path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=str(REPO_ROOT))
+        ok = proc.returncode == exp_rc
+        detail = f"rc={proc.returncode} (exp={exp_rc})"
+        try:
+            payload = json.loads(proc.stdout)
+            sym = payload.get("symbolic_engines") or {}
+            res_list = sym.get("results") or []
+            if res_list:
+                got_v = res_list[0].get("verdict")
+                detail += f", sym_verdict={got_v}"
+                ok = ok and (got_v == exp_verdict)
+            else:
+                ok = False
+                detail += ", missing symbolic_engines.results"
+        except Exception as exc:
+            ok = False
+            detail += f", invalid JSON: {exc}"
+        if ok:
+            passed += 1
+        else:
+            failed += 1
+        print(f"  [{'PASS' if ok else 'FAIL'}] {cid}: {detail}")
+
     print(f"O4 TOTAL: {passed} PASS, {failed} FAIL")
     return 0 if failed == 0 else 1
 

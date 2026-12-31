@@ -2524,11 +2524,15 @@ pub fn call(
             )),
             _ => Err("values expects a map".to_string()),
         })(),
-        "str" => Ok(Value::Str(match pos_args.first() {
-            Some(Value::Str(s)) => s.clone(),
-            Some(v) => v.to_display_string(),
-            None => String::new(),
-        })),
+        "str" => (|| {
+            if pos_args.len() != 1 {
+                return Err(format!("str expects 1 argument, got {}", pos_args.len()));
+            }
+            Ok(Value::Str(match &pos_args[0] {
+                Value::Str(s) => s.clone(),
+                v => v.to_display_string(),
+            }))
+        })(),
         "int" => (|| match pos_args.first() {
             Some(v) => match v {
                 Value::Float(x) => Ok(Value::Int(*x as i128)),
@@ -2625,6 +2629,7 @@ pub fn call(
             Ok(Value::Bool(crate::stdlib::set_is_subset(b, a)))
         })(),
         "list" => (|| match pos_args.first() {
+            Some(v) if dist::is_range_value(v) => Ok(Value::List(dist::range_to_vec(v)?)),
             Some(Value::List(xs) | Value::Tuple(xs) | Value::Set(xs)) => Ok(Value::List(xs.clone())),
             Some(Value::Bytes(bs)) => Ok(Value::List(bs.iter().map(|b| Value::Byte(*b)).collect())),
             Some(Value::Matrix { rows, cols, data, .. }) => {

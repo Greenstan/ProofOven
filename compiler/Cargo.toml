@@ -9,6 +9,7 @@ members = [
     "crates/proofoven-certcheck",
     "crates/proofoven-lean-bridge",
     "crates/proofoven-cryptanalysis",
+    "crates/proofoven-engines",
     "crates/proofoven-estimators",
     "crates/proofoven-lattice",
     "crates/proofoven-solver",

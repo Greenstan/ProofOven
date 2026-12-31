@@ -3,8 +3,6 @@ category = "K"
 primary_mode = "check"
 expected_verdict = "MODEL-ILLFORMED"
 notes = "step round referencing undefined variable"
-tracked_bug = "W6-K-14"
-bug_notes = "check does not reject undefined variable in scenario `step round`."
 negative_features = ["stmt.step_round"]
 
 [modes.check]

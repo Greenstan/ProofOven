@@ -1957,6 +1957,9 @@ fn detect_nonce_reuse_in_fn(
                 }
                 for (n, sp) in &loop_sampled_outside {
                     if used.contains(n) && !resampled.contains(n) {
+                        if loop_var_only_in_reusable_key_slots(n, lb) {
+                            continue;
+                        }
                         let summary = format!(
                             "Sampled value `{n}` in function `{fn_name}` is defined outside the loop (line {}) and reused across loop iterations without resampling.",
                             sp.line
@@ -2119,6 +2122,347 @@ fn detect_nonce_reuse_in_fn(
                 vec!["Sample a fresh nonce per commitment/signature.".to_string()],
             ));
         }
+    }
+}
+
+fn loop_var_only_in_reusable_key_slots(var_name: &str, stmts: &[Spanned<Stmt>]) -> bool {
+    let mut usage = LoopVarUsage::default();
+    for s in stmts {
+        classify_var_usage_in_stmt(var_name, &s.node, &mut usage);
+    }
+    usage.used_in_reusable_key_slot && !usage.used_in_other_slot
+}
+
+fn proto_loop_var_only_in_reusable_key_slots(
+    var_name: &str,
+    stmts: &[Spanned<ProtoStmt>],
+) -> bool {
+    let mut usage = LoopVarUsage::default();
+    for s in stmts {
+        classify_var_usage_in_proto_stmt(var_name, &s.node, &mut usage);
+    }
+    usage.used_in_reusable_key_slot && !usage.used_in_other_slot
+}
+
+#[derive(Default)]
+struct LoopVarUsage {
+    used_in_reusable_key_slot: bool,
+    used_in_other_slot: bool,
+}
+
+fn call_callee_path_lc(expr: &Expr) -> String {
+    match expr {
+        Expr::Ident(s) => s.to_lowercase(),
+        Expr::Field { base, field } => {
+            format!("{}.{}", call_callee_path_lc(&base.node), field.to_lowercase())
+        }
+        _ => String::new(),
+    }
+}
+
+fn is_nonce_taking_cipher_callee(callee_lc: &str) -> bool {
+    let tail = callee_lc.rsplit('.').next().unwrap_or(callee_lc);
+    if tail != "encrypt" && tail != "decrypt" {
+        return false;
+    }
+    let Some((prefix, _)) = callee_lc.rsplit_once('.') else {
+        return false;
+    };
+    let scheme = prefix.rsplit('.').next().unwrap_or(prefix);
+    scheme.contains("gcm")
+        || scheme.contains("ctr")
+        || scheme.contains("poly1305")
+        || scheme.contains("chacha")
+        || scheme.contains("salsa")
+        || scheme.contains("aead")
+        || scheme.contains("ccm")
+        || scheme.contains("ocb")
+        || scheme.contains("eax")
+        || scheme.contains("siv")
+        || scheme.contains("cbc")
+        || scheme.contains("ofb")
+        || scheme.contains("cfb")
+}
+
+fn reusable_key_arg_index(callee_lc: &str, arg_count: usize) -> Option<usize> {
+    if callee_lc.contains("otp") || callee_lc.contains("onetime") || callee_lc.contains("xor") {
+        return None;
+    }
+    if (callee_lc == "senc" || callee_lc == "sdec") && arg_count == 2 {
+        return Some(1);
+    }
+    if is_nonce_taking_cipher_callee(callee_lc) {
+        return (arg_count >= 3).then_some(0);
+    }
+    if matches!(callee_lc, "kdf" | "hkdf" | "hmac" | "mac")
+        || callee_lc.starts_with("hmac")
+        || callee_lc.starts_with("hkdf")
+        || callee_lc.ends_with(".hmac")
+        || callee_lc.ends_with(".hkdf")
+        || callee_lc.ends_with(".kdf")
+        || callee_lc.ends_with(".mac")
+    {
+        return (arg_count >= 2).then_some(0);
+    }
+    if callee_lc.ends_with(".encrypt") || callee_lc.ends_with(".decrypt") {
+        return (arg_count >= 2).then_some(0);
+    }
+    if (callee_lc == "encrypt" || callee_lc == "decrypt" || callee_lc == "senc" || callee_lc == "sdec")
+        && arg_count >= 3
+    {
+        return Some(0);
+    }
+    None
+}
+
+fn classify_var_usage_in_proto_stmt(
+    var_name: &str,
+    stmt: &ProtoStmt,
+    usage: &mut LoopVarUsage,
+) {
+    match stmt {
+        ProtoStmt::ManualRound { body, .. }
+        | ProtoStmt::LoopRound { body, .. }
+        | ProtoStmt::Phase { body, .. } => {
+            for s in body {
+                classify_var_usage_in_proto_stmt(var_name, &s.node, usage);
+            }
+        }
+        ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+            for s in body {
+                classify_var_usage_in_stmt(var_name, &s.node, usage);
+            }
+        }
+        ProtoStmt::SendArrow { msg, .. } => classify_var_usage_in_expr(var_name, &msg.node, usage),
+        ProtoStmt::Stmt(s) => classify_var_usage_in_stmt(var_name, s, usage),
+        ProtoStmt::State(binds) => {
+            for (_, e) in binds {
+                classify_var_usage_in_expr(var_name, &e.node, usage);
+            }
+        }
+    }
+}
+
+fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUsage) {
+    match stmt {
+        Stmt::Assign { pattern, value, .. } => {
+            let mut ps = Vec::new();
+            collect_pattern_idents(pattern, &mut ps);
+            if ps.iter().any(|p| p == var_name) {
+                usage.used_in_other_slot = true;
+            }
+            classify_var_usage_in_expr(var_name, &value.node, usage);
+        }
+        Stmt::Sample { pattern, dist } => {
+            let mut ps = Vec::new();
+            collect_pattern_idents(pattern, &mut ps);
+            if ps.iter().any(|p| p == var_name) {
+                usage.used_in_other_slot = true;
+            }
+            classify_var_usage_in_expr(var_name, &dist.node, usage);
+        }
+        Stmt::Recv {
+            pattern, source, ..
+        } => {
+            let mut ps = Vec::new();
+            collect_pattern_idents(pattern, &mut ps);
+            if ps.iter().any(|p| p == var_name) {
+                usage.used_in_other_slot = true;
+            }
+            classify_var_usage_in_expr(var_name, &source.node, usage);
+        }
+        Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+            classify_var_usage_in_expr(var_name, &cond.node, usage);
+        }
+        Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
+            classify_var_usage_in_expr(var_name, &e.node, usage);
+        }
+        Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
+            classify_var_usage_in_expr(var_name, &msg.node, usage);
+        }
+        Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+            classify_var_usage_in_expr(var_name, &e.node, usage);
+        }
+        Stmt::Leak(args) => {
+            for a in args {
+                classify_var_usage_in_expr(var_name, &a.value.node, usage);
+            }
+        }
+        Stmt::For { var, iter, body } => {
+            let mut ps = Vec::new();
+            collect_pattern_idents(var, &mut ps);
+            if ps.iter().any(|p| p == var_name) {
+                usage.used_in_other_slot = true;
+            }
+            classify_var_usage_in_expr(var_name, &iter.node, usage);
+            for s in body {
+                classify_var_usage_in_stmt(var_name, &s.node, usage);
+            }
+        }
+        Stmt::While {
+            cond,
+            expected_iters,
+            body,
+        } => {
+            classify_var_usage_in_expr(var_name, &cond.node, usage);
+            if let Some(ei) = expected_iters {
+                classify_var_usage_in_expr(var_name, &ei.node, usage);
+            }
+            for s in body {
+                classify_var_usage_in_stmt(var_name, &s.node, usage);
+            }
+        }
+        Stmt::Loop { body } => {
+            for s in body {
+                classify_var_usage_in_stmt(var_name, &s.node, usage);
+            }
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            classify_var_usage_in_expr(var_name, &cond.node, usage);
+            for s in then_branch {
+                classify_var_usage_in_stmt(var_name, &s.node, usage);
+            }
+            if let Some(eb) = else_branch {
+                for s in eb {
+                    classify_var_usage_in_stmt(var_name, &s.node, usage);
+                }
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            classify_var_usage_in_expr(var_name, &scrutinee.node, usage);
+            for (_, body) in arms {
+                for s in body {
+                    classify_var_usage_in_stmt(var_name, &s.node, usage);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn classify_var_usage_in_expr(var_name: &str, expr: &Expr, usage: &mut LoopVarUsage) {
+    match expr {
+        Expr::Ident(id) => {
+            if id == var_name {
+                usage.used_in_other_slot = true;
+            }
+        }
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            classify_var_usage_in_expr(var_name, &callee.node, usage);
+            for (_, e) in using {
+                classify_var_usage_in_expr(var_name, &e.node, usage);
+            }
+            let callee_lc = call_callee_path_lc(&callee.node);
+            let key_idx = reusable_key_arg_index(&callee_lc, args.len());
+            let has_any_named_key = key_idx.is_some()
+                && args.iter().any(|a| {
+                    a.name.as_deref().is_some_and(|n| {
+                        matches!(n.to_lowercase().as_str(), "key" | "k" | "sk" | "ikm")
+                    })
+                });
+            for (idx, a) in args.iter().enumerate() {
+                let is_named_key = a
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| matches!(n.to_lowercase().as_str(), "key" | "k" | "sk" | "ikm"));
+                let is_named_nonce = a
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| matches!(n.to_lowercase().as_str(), "nonce" | "iv" | "n"));
+                let is_key_slot = key_idx.is_some_and(|ki| {
+                    if has_any_named_key {
+                        is_named_key
+                    } else {
+                        ki == idx && !is_named_nonce
+                    }
+                });
+                if is_key_slot {
+                    if let Expr::Ident(id) = &a.value.node {
+                        if id == var_name {
+                            usage.used_in_reusable_key_slot = true;
+                            continue;
+                        }
+                    }
+                }
+                classify_var_usage_in_expr(var_name, &a.value.node, usage);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            classify_var_usage_in_expr(var_name, &lhs.node, usage);
+            classify_var_usage_in_expr(var_name, &rhs.node, usage);
+        }
+        Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
+            classify_var_usage_in_expr(var_name, &expr.node, usage);
+        }
+        Expr::Field { base, .. } => classify_var_usage_in_expr(var_name, &base.node, usage),
+        Expr::Index { base, index } => {
+            classify_var_usage_in_expr(var_name, &base.node, usage);
+            classify_var_usage_in_expr(var_name, &index.node, usage);
+        }
+        Expr::Slice { base, start, end } => {
+            classify_var_usage_in_expr(var_name, &base.node, usage);
+            if let Some(s) = start {
+                classify_var_usage_in_expr(var_name, &s.node, usage);
+            }
+            if let Some(e) = end {
+                classify_var_usage_in_expr(var_name, &e.node, usage);
+            }
+        }
+        Expr::Range { start, end, .. } => {
+            classify_var_usage_in_expr(var_name, &start.node, usage);
+            classify_var_usage_in_expr(var_name, &end.node, usage);
+        }
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            for x in xs {
+                classify_var_usage_in_expr(var_name, &x.node, usage);
+            }
+        }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                classify_var_usage_in_expr(var_name, &k.node, usage);
+                classify_var_usage_in_expr(var_name, &v.node, usage);
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            classify_var_usage_in_expr(var_name, &cond.node, usage);
+            classify_var_usage_in_expr(var_name, &then_expr.node, usage);
+            classify_var_usage_in_expr(var_name, &else_expr.node, usage);
+        }
+        Expr::ListComp {
+            elem, iter, filter, ..
+        }
+        | Expr::SetComp {
+            elem, iter, filter, ..
+        } => {
+            classify_var_usage_in_expr(var_name, &elem.node, usage);
+            classify_var_usage_in_expr(var_name, &iter.node, usage);
+            if let Some(f) = filter {
+                classify_var_usage_in_expr(var_name, &f.node, usage);
+            }
+        }
+        Expr::Lambda { body, .. } => match body {
+            proofoven_syntax::LambdaBody::Expr(e) => {
+                classify_var_usage_in_expr(var_name, &e.node, usage);
+            }
+            proofoven_syntax::LambdaBody::Block(stmts) => {
+                for s in stmts {
+                    classify_var_usage_in_stmt(var_name, &s.node, usage);
+                }
+            }
+        },
+        _ => {}
     }
 }
 
@@ -2333,6 +2677,9 @@ fn detect_nonce_reuse_in_proto(
             collect_proto_idents_and_samples(lb, &mut used, &mut resampled_names);
             for (n, sp) in &outer_samples {
                 if used.contains(n) && !resampled_names.contains(n) {
+                    if proto_loop_var_only_in_reusable_key_slots(n, lb) {
+                        continue;
+                    }
                     let summary = format!(
                         "Sampled value `{n}` in protocol `{proto_name}` is defined outside the round loop (line {}) and reused across iterations.",
                         sp.line
