@@ -528,6 +528,7 @@ fn crypto_analysis_merge_obeys_semilattice_commutativity_associativity_idempoten
     let mk = |sym: Option<&str>,
               fvs: &[&str],
               esc: bool,
+              eff: bool,
               c: Option<i64>,
               conflict: bool,
               u: bool,
@@ -545,6 +546,7 @@ fn crypto_analysis_merge_obeys_semilattice_commutativity_associativity_idempoten
             free_vars,
             var_counts,
             has_secret_escape: esc,
+            has_effect: eff,
             domain_tags: BTreeSet::new(),
             constant: c,
             const_conflict: conflict,
@@ -555,13 +557,13 @@ fn crypto_analysis_merge_obeys_semilattice_commutativity_associativity_idempoten
     };
 
     let samples = vec![
-        mk(None, &[], false, None, false, false, Sort::Unknown),
-        mk(Some("a"), &["a", "b"], true, Some(1), false, false, Sort::BitVec),
-        mk(Some("b"), &["b", "c"], false, Some(2), false, true, Sort::Group),
-        mk(Some("a"), &["a"], false, Some(1), false, false, Sort::ZMod),
-        mk(None, &["b"], true, None, true, false, Sort::Pkg),
-        mk(Some("z"), &["a", "b", "c"], false, Some(0), false, false, Sort::Dist),
-        mk(None, &[], false, None, false, false, Sort::Conflict),
+        mk(None, &[], false, false, None, false, false, Sort::Unknown),
+        mk(Some("a"), &["a", "b"], true, false, Some(1), false, false, Sort::BitVec),
+        mk(Some("b"), &["b", "c"], false, true, Some(2), false, true, Sort::Group),
+        mk(Some("a"), &["a"], false, false, Some(1), false, false, Sort::ZMod),
+        mk(None, &["b"], true, true, None, true, false, Sort::Pkg),
+        mk(Some("z"), &["a", "b", "c"], false, false, Some(0), false, false, Sort::Dist),
+        mk(None, &[], false, true, None, false, false, Sort::Conflict),
     ];
 
     // Idempotence: merge(a, a) == a
@@ -590,8 +592,8 @@ fn crypto_analysis_merge_obeys_semilattice_commutativity_associativity_idempoten
     }
 
     // Constant conflict specifically: Some(1) ⊔ Some(2) => (None, const_conflict = true)
-    let c1 = mk(None, &[], false, Some(1), false, false, Sort::Unknown);
-    let c2 = mk(None, &[], false, Some(2), false, false, Sort::Unknown);
+    let c1 = mk(None, &[], false, false, Some(1), false, false, Sort::Unknown);
+    let c2 = mk(None, &[], false, false, Some(2), false, false, Sort::Unknown);
     let c12 = CryptoAnalysis::merge_data(&c1, &c2);
     assert_eq!(c12.constant, None);
     assert!(c12.const_conflict);

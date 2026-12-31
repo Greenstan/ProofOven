@@ -1341,18 +1341,23 @@ fn is_known_prime_order_group_instance(name: &str) -> bool {
     matches!(
         norm.as_str(),
         "p192"
+            | "curvep192"
             | "nistp192"
             | "secp192r1"
             | "p224"
+            | "curvep224"
             | "nistp224"
             | "secp224r1"
             | "p256"
+            | "curvep256"
             | "nistp256"
             | "secp256r1"
             | "p384"
+            | "curvep384"
             | "nistp384"
             | "secp384r1"
             | "p521"
+            | "curvep521"
             | "nistp521"
             | "secp521r1"
             | "secp256k1"
@@ -1362,6 +1367,7 @@ fn is_known_prime_order_group_instance(name: &str) -> bool {
             | "x25519"
             | "ed448"
             | "x448"
+            | "curve448"
             | "bls12381"
             | "bn254"
             | "pallas"
@@ -1429,10 +1435,12 @@ fn find_algebra_and_trusted_instance(
     let trusted_instance = match refine_stmts {
         Some(stmts) => {
             let profile = RefineProfile::from_refine_stmts(stmts, source);
+            let group_key = proofoven_ir::assumptions::normalize_ident_key(&group_name);
             let raw_val = profile
-                .explicit_params
-                .get(&group_name)
+                .explicit_algebraic_params
+                .get(&group_key)
                 .cloned()
+                .or_else(|| profile.explicit_params.get(&group_name).cloned())
                 .or_else(|| profile.group_param.clone());
             match raw_val {
                 Some(raw) if !raw.trim().is_empty() => {

@@ -65,6 +65,9 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_RANDOMIZED_CALL_NEEDS_ARROW`** | Error (`✗ RAW`) (Reserved) | At `L1`+, a randomized or stateful procedure (adversary, oracle, or probabilistic scheme method) is called with `=` instead of the effect arrow `<-` | Replace `x = f(...)` with `x <- f(...)` so randomness and stateful effects are explicit |
 | **`E_AMBIGUOUS_ARG_ORDER`** | Error (`✗ RAW`) | A stdlib primitive call uses positional arguments whose types cannot disambiguate between legacy and canonical argument orders | Pass explicit named arguments or migrate the call to the canonical argument order |
 | **`E_UNIMPLEMENTED`** | Error (`✗ RAW`) (Reserved) | A parsed language construct, clause, or tactic is recognized syntactically as planned or stubbed but not yet implemented | Remove the unimplemented construct or replace it with a supported feature |
+| **`E_TEST_CONFIG`** | Error (`RAW`) | `oven test` failed to configure test execution options (for example invalid seed or trial settings) | Check the `oven test` flags and kitchen manifest settings and rerun |
+| **`E_TEST_RUNTIME`** | Error (`RAW`) | `oven test` encountered a runtime execution error while running a test suite | Inspect the reported runtime error in the test body and fix the failing expression or resource limit |
+| **`E_TEST_FAILED`** | Error (`RAW`) | `oven test` recorded a failed assertion or property test outcome in SARIF output | Inspect the counterexample or assertion mismatch and fix the specification or test |
 
 ---
 
@@ -170,6 +173,8 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_PROVER_INVALID_GAME_PATCH`** | Error (`🔥 BURNT`) | `game G' = G with: ...` patch targets an unknown statement/variable or would silently insert dead/invalid code | Target an existing assignment/sample in the base game or define the patched game explicitly |
 | **`E_PROVER_INVALID_HYBRID_RANGE`** | Error (`🔥 BURNT`) | `hybrid` range has an invalid, reversed, negative, or non-parseable bound expression | Specify a well-formed hybrid range `lo..hi` or `lo..=hi` with `lo >= 0` and `hi >= lo` |
 | **`E_PROVER_LEMMA_ENDPOINT_MISMATCH`** | Error (`🔥 BURNT`) | `by lemma <name>` step endpoints do not match the referenced lemma's proved claim endpoints | Invoke a lemma whose `claim:` endpoints match the hop's `from_game` and `to_game` |
+| **`E_AUDIT_MISSING_LEAN_PROOF`** | Error (`🔥 BURNT`) | `oven audit-axioms` detected a Rust rewrite rule with no corresponding Lean 4 soundness proof in the bijection table | Add the matching Lean 4 rewrite rule and soundness proof so Rust and Lean maintain a 1-to-1 bijection |
+| **`E_AUDIT_EXTRA_LEAN_PROOF`** | Error (`🔥 BURNT`) | `oven audit-axioms` detected a Lean 4 rewrite proof with no matching Rust rewrite rule in the bijection table | Register the corresponding Rust rewrite rule or remove the stale Lean 4 rule entry |
 
 ---
 
@@ -301,6 +306,7 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`W_DEPRECATED_ARG_ORDER`** | Warning | A stdlib primitive method is called with a deprecated legacy argument order scheduled for migration | Reorder arguments to the canonical signature or run `python3 scripts/codemod_step8b.py --rule arg-order-8b` |
 | **`W_ASSUMPTION_ON_USER_DEFINED_PRIMITIVE`** | Warning | An assumption is stated about a user-defined primitive; its security estimate is generic and conditional, never catalogued, and cannot `MEET TARGET` unconditionally | Base the assumption on a catalogued stdlib primitive, or prove the user primitive secure by reduction |
 | **`W_SMALL_KEYSPACE`** | Warning | The type-derived keyspace `log2\|K\|` is below the security parameter `lambda` and exceeds the bounded generic brute-force budget (`\|K\| > 2^24` keys; wall-clock capped), so it is reported as a warning instead of an exhaustive-search witness | Use a key type with at least `lambda` bits of entropy (e.g. `Bits(128)` / `Byte[16]`) |
+| **`W_TEST_INCONCLUSIVE`** | Warning | `oven test` recorded an inconclusive property/statistical test outcome (exit code 2) | Increase trial count or inspect the inconclusive predicate so the test yields a decisive pass/fail result |
 
 ---
 
@@ -362,6 +368,7 @@ ProofOven emits structured, machine-readable diagnostics across CLI cards, `--fo
 | **`E_CERT_V2_HYBRID_TEMPLATE_FAILED`** | Error (`🔥 BURNT`) | A `HybridLiftV2` hop failed endpoint replay (`template[0]` vs `from_game` or `template[N]` vs `to_game`), failed inner `step_evidence` verification between adjacent hybrids, or violated `N * step_loss <= loss` | Fix the hybrid `template`, `start_steps` / `end_steps`, inner `step_evidence`, or raise the hop loss to at least `hybrid_count * step_loss` |
 | **`E_CERT_V2_TREE_FORKING_INVALID`** | Error (`🔥 BURNT`) | A `TreeForkingV2` hop has empty or invalid branching `arities`, zero `query_count` or `challenge_bits`, or an `extract_bound` that fails exact forking-lemma bound checks | Provide positive branching arities, query count, challenge bit-length, and a valid extraction bound |
 | **`E_CERT_V2_LEAN_WITNESS_UNVERIFIED`** | Error (`🔥 BURNT`) | A `LeanWitnessV2` hop has `live_verified: false` (cannot be accepted offline by pure-Rust `proofoven-certcheck` without live Lean 4 auditing) | Verify the certificate with `--certify-lean` / `--certify-both` (or `oven verify-cert --lean` / `--both`) so Lean 4 audits the theorem and its axiom cone |
+| **`E_CERT_MISSING`** | Error (`UNDERBAKED`) | L3 certification produced zero certificates and failed closed as `Underbaked` | Ensure the L3 specification contains at least one certifiable theorem or lower the rigor level |
 
 ## Further Reading
 

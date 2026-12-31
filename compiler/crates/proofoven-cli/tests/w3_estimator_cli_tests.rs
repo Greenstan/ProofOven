@@ -108,7 +108,23 @@ fn estimate_scheme_accepts_known_symmetric_rsa_curve_and_pqc_schemes() {
 
 #[test]
 fn estimate_scheme_rejects_non_symmetric_catalog_primitives() {
-    for scheme in ["caesar", "crc32", "shamir", "elgamal"] {
+    // Under RT-W14-34, broken catalog primitives (`caesar`, `crc32`) score 0.0 b / Broken (exit 4)
+    // rather than falling back to a symmetric estimate, while unmodeled non-symmetric primitives
+    // (`shamir`, `elgamal`) are rejected with exit 1.
+    for scheme in ["caesar", "crc32"] {
+        let out = run_oven(&["estimate", "--scheme", scheme, "--format", "json"]);
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "broken catalog primitive `{scheme}` must score 0.0 b Broken (exit 4):\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+        assert_eq!(v["ok"], false, "{scheme}: {v}");
+        assert_eq!(v["family"], "Broken", "{scheme}: {v}");
+        assert_eq!(v["estimate"]["classical_bits"].as_f64(), Some(0.0), "{scheme}: {v}");
+    }
+    for scheme in ["shamir", "elgamal"] {
         let out = run_oven(&["estimate", "--scheme", scheme, "--format", "json"]);
         assert_eq!(
             out.status.code(),

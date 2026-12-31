@@ -161,8 +161,28 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     assert_eq!(diffs[0]["agreed"], true);
     assert!(cert_path.is_file(), "emitted cert JSON must exist on disk");
 
-    // 2) `oven verify-cert <cert.json> --format json` (pure-Rust)
-    let v_rust = run_oven(&["verify-cert", cert_str, "--format", "json"]);
+    // 2a) Standalone V1 Reduction cert without `--source` MUST fail closed (RT-W14-15)
+    let v_unbound = run_oven(&["verify-cert", cert_str, "--format", "json"]);
+    assert_ne!(
+        v_unbound.status.code(),
+        Some(0),
+        "RT-W14-15: standalone V1 Reduction cert without --source must reject:\n{}",
+        String::from_utf8_lossy(&v_unbound.stdout)
+    );
+    let vuj = parse_json(&v_unbound);
+    assert_eq!(vuj["ok"], false);
+    assert_eq!(vuj["accepted"], false);
+    assert_eq!(vuj["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
+
+    // 2b) `oven verify-cert <cert.json> --source <file.oven> --format json` (pure-Rust)
+    let v_rust = run_oven(&[
+        "verify-cert",
+        cert_str,
+        "--source",
+        "tests/phase09/elgamal_ddh_verified_reduction.oven",
+        "--format",
+        "json",
+    ]);
     assert_eq!(
         v_rust.status.code(),
         Some(0),
@@ -173,10 +193,20 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     assert_eq!(vj["ok"], true);
     assert_eq!(vj["accepted"], true);
     assert_eq!(vj["both"], false);
+    assert_eq!(vj["source_bound"], true);
+    assert_eq!(vj["source_matched"], true);
     assert!(vj["cert_blake3"].as_str().unwrap().len() == 64);
 
-    // 3) `oven verify-cert <cert.json> --both --format json` (pure-Rust + live Lean 4 parity)
-    let v_both = run_oven(&["verify-cert", cert_str, "--both", "--format", "json"]);
+    // 3) `oven verify-cert <cert.json> --source <file.oven> --both --format json` (pure-Rust + live Lean 4 parity)
+    let v_both = run_oven(&[
+        "verify-cert",
+        cert_str,
+        "--source",
+        "tests/phase09/elgamal_ddh_verified_reduction.oven",
+        "--both",
+        "--format",
+        "json",
+    ]);
     assert_eq!(
         v_both.status.code(),
         Some(0),
@@ -188,6 +218,8 @@ fn bake_certify_both_and_emit_cert_then_verify_cert_positive_and_tampered() {
     assert_eq!(vbj["ok"], true);
     assert_eq!(vbj["accepted"], true);
     assert_eq!(vbj["both"], true);
+    assert_eq!(vbj["source_bound"], true);
+    assert_eq!(vbj["source_matched"], true);
     assert_eq!(vbj["rust_ok"], true);
     assert_eq!(vbj["lean_ok"], true);
     assert_eq!(vbj["agreed"], true);
@@ -332,13 +364,15 @@ fn verify_cert_source_binding_accepts_matching_and_rejects_tampered_source_or_we
     )
     .unwrap();
 
-    // Without `--source`, the resealed certificate is internally valid on its own:
+    // Without `--source`, a V1 Reduction certificate MUST fail closed (RT-W14-15):
     let standalone = run_oven(&[
         "verify-cert",
         weakened_bound_path.to_str().unwrap(),
         "--format", "json",
     ]);
-    assert_eq!(standalone.status.code(), Some(0));
+    assert_ne!(standalone.status.code(), Some(0));
+    let st_j = parse_json(&standalone);
+    assert_eq!(st_j["diagnostic_code"], "E_CERT_SOURCE_MISMATCH");
     // With `--source`, pre-checker boundary lock catches the weakened bound!
     let weak_bound_out = run_oven(&[
         "verify-cert",

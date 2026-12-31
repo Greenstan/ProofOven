@@ -46,10 +46,12 @@ def parse_bits(text: str) -> Tuple[Optional[float], Optional[float]]:
         q = float("inf") if m.group(2).lower() in ("inf", "∞") else float(m.group(2))
         return c, q
 
-    # For `.oven` estimate output, prefer the component row pair `C / Q` and fall back to Provable
-    m_row = RE_ROW_PAIR.search(text)
-    if m_row:
-        return float(m_row.group(1)), float(m_row.group(2))
+    # For `.oven` estimate output, prefer the bottleneck (minimum) component row pair `C / Q`
+    # because `Provable C/Q Bits` always prints both classical and quantum even under `--quantum`,
+    # whereas `Provable:` prints only the active regime. Fall back to `Provable:` when no rows exist.
+    row_pairs = [(float(m_r.group(1)), float(m_r.group(2))) for m_r in RE_ROW_PAIR.finditer(text)]
+    if row_pairs:
+        return min(c for c, _ in row_pairs), min(q for _, q in row_pairs)
 
     m_prov = RE_PROVABLE.search(text)
     if m_prov:

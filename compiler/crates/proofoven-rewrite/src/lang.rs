@@ -405,6 +405,8 @@ pub struct CryptoData {
     pub var_counts: BTreeMap<Symbol, usize>,
     /// Whether ANY term in this e-class contains an unguarded secret-like symbol escape (union-sound).
     pub has_secret_escape: bool,
+    /// Whether ANY term in this e-class contains an effectful/impure operator or known impure symbol (union-sound).
+    pub has_effect: bool,
     /// Domain tags observed inside oracle expressions in this e-class.
     pub domain_tags: BTreeSet<Symbol>,
     /// Constant integer value if uniquely known (flat lattice with `const_conflict` as top).
@@ -508,9 +510,10 @@ impl CryptoAnalysis {
         };
         let free_vars = Self::intersect_sets(&a.free_vars, &b.free_vars);
         let var_counts = Self::min_counts(&a.var_counts, &b.var_counts);
-        // Secret escape MUST use union (`||`) so merging an escaping term with an innocuous
-        // term never erases a secret escape!
+        // Secret escape and effectfulness MUST use union (`||`) so merging an escaping or
+        // impure term with a pure term never erases either property!
         let has_secret_escape = a.has_secret_escape || b.has_secret_escape;
+        let has_effect = a.has_effect || b.has_effect;
         let domain_tags = Self::union_sets(&a.domain_tags, &b.domain_tags);
         let (constant, const_conflict) = if a.const_conflict || b.const_conflict {
             (None, true)
@@ -532,6 +535,7 @@ impl CryptoAnalysis {
             free_vars,
             var_counts,
             has_secret_escape,
+            has_effect,
             domain_tags,
             constant,
             const_conflict,
@@ -857,28 +861,40 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
             _ => None,
         };
 
+        let has_effect = crate::relational::is_effectful_node(enode)
+            || enode.children().iter().any(|c| d(c).has_effect)
+            || matches!(
+                enode,
+                CryptoLang::Symbol(sym) if egraph.analysis.facts.impure_exprs.contains(sym.as_str())
+            );
+
         match enode {
             CryptoLang::Zero => CryptoData {
                 constant: Some(0),
+                has_effect,
                 sort,
                 ..CryptoData::default()
             },
             CryptoLang::One => CryptoData {
                 constant: Some(1),
+                has_effect,
                 sort,
                 ..CryptoData::default()
             },
             CryptoLang::Const(c) => CryptoData {
                 constant: Some(*c),
+                has_effect,
                 sort,
                 ..CryptoData::default()
             },
             CryptoLang::Gen | CryptoLang::GId | CryptoLang::IdPkg => CryptoData {
+                has_effect,
                 sort,
                 ..CryptoData::default()
             },
             CryptoLang::Uniform | CryptoLang::UniformZq | CryptoLang::UniformZqStar => CryptoData {
                 is_uniform: true,
+                has_effect,
                 sort,
                 ..CryptoData::default()
             },
@@ -893,6 +909,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     free_vars,
                     var_counts,
                     has_secret_escape,
+                    has_effect,
                     domain_tags: BTreeSet::new(),
                     constant: None,
                     const_conflict: false,
@@ -923,6 +940,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     free_vars,
                     var_counts,
                     has_secret_escape,
+                    has_effect,
                     domain_tags,
                     constant: None,
                     const_conflict: false,
@@ -933,6 +951,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
             }
             CryptoLang::DeadSample(body) => {
                 let mut out = d(body).clone();
+                out.has_effect = has_effect;
                 out.sort = sort;
                 out
             }
@@ -952,6 +971,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     free_vars: Self::union_sets(&td.free_vars, &xd.free_vars),
                     var_counts: Self::add_counts(&td.var_counts, &xd.var_counts),
                     has_secret_escape: td.has_secret_escape || xd.has_secret_escape,
+                    has_effect,
                     domain_tags,
                     constant: None,
                     const_conflict: false,
@@ -975,6 +995,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     free_vars: Self::union_sets(&d1.free_vars, &d2.free_vars),
                     var_counts: Self::add_counts(&d1.var_counts, &d2.var_counts),
                     has_secret_escape: d1.has_secret_escape || d2.has_secret_escape,
+                    has_effect,
                     domain_tags,
                     constant: None,
                     const_conflict: false,
@@ -994,6 +1015,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     free_vars: Self::union_sets(&bd.free_vars, &ed.free_vars),
                     var_counts: Self::add_counts(&bd.var_counts, &ed.var_counts),
                     has_secret_escape,
+                    has_effect,
                     domain_tags,
                     constant: None,
                     const_conflict: false,
@@ -1021,6 +1043,7 @@ impl Analysis<CryptoLang> for CryptoAnalysis {
                     free_vars,
                     var_counts,
                     has_secret_escape,
+                    has_effect,
                     domain_tags,
                     constant: None,
                     const_conflict: false,

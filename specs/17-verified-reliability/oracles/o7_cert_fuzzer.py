@@ -596,10 +596,10 @@ def run_adversarial_suite(oven_bin: Path, tmpdir: Path, use_lean: bool) -> Tuple
             "open ProofOven.Kernel\n"
             '#eval GameIr.exprPreservesDomain [] (.bits 128) "x" '
             '(.binOp .xor (.var "x") (.const (.nat (2^200))))\n'
-            'def g1 : GameIr := { name := "G1", params := ["bad"], privateState := [],\n'
-            "  stmts := [.ite (.var \"bad\") [.ret (.const (.nat 1))] [.ret (.const (.nat 0))], .setFlag \"bad\"] }\n"
-            'def g2 : GameIr := { name := "G2", params := ["bad"], privateState := [],\n'
-            "  stmts := [.ite (.var \"bad\") [.ret (.const (.nat 0))] [.ret (.const (.nat 0))], .setFlag \"bad\"] }\n"
+            'def g1 : GameIr := { name := "G1", params := ["bad"], privateState := [], '
+            'stmts := [.ite (.var "bad") [.ret (.const (.nat 1))] [.ret (.const (.nat 0))], .setFlag "bad"] }\n'
+            'def g2 : GameIr := { name := "G2", params := ["bad"], privateState := [], '
+            'stmts := [.ite (.var "bad") [.ret (.const (.nat 0))] [.ret (.const (.nat 0))], .setFlag "bad"] }\n'
             '#eval GameIr.isIdenticalUntilBad g1 g2 "bad"\n',
             encoding="utf-8",
         )

@@ -1622,3 +1622,72 @@ module ZpOverride(secparam lambda = 128):
     assert_eq!(rt33_t.complexity.as_ref().unwrap().overall_provable_bits, 0.0);
     assert!(!rt33_t.complexity.as_ref().unwrap().meets_target);
 }
+
+#[test]
+fn disjunctive_assumption_combiner_takes_max_security_and_fails_closed_on_unknown() {
+    let q_cfg = ProverConfig {
+        quantum: true,
+        target_bits: 128.0,
+        ..ProverConfig::default()
+    };
+
+    // A12: RSA(2048) | MLWE(768) under quantum 128b -> MLWE wins (>= 160b, meets target).
+    let (a12, a12_issues) = estimate_theorem_with_issues(
+        "a12_hybrid",
+        &parse_bound_str("Adv(RSA(2048) | MLWE(n=256, k=3, q=3329, eta=2))"),
+        &RefineProfile::default(),
+        &q_cfg,
+        false,
+    );
+    assert!(a12_issues.is_empty(), "{a12_issues:?}");
+    assert!(a12.overall_provable_bits >= 160.0, "{a12:?}");
+    assert!(a12.meets_target, "{a12:?}");
+    assert!(a12.components[0].estimator.starts_with("HybridOr("), "{a12:?}");
+
+    // G27: DDH(P256) | MLWE(768) under quantum 128b -> MLWE wins (>= 160b, meets target).
+    let (g27, g27_issues) = estimate_theorem_with_issues(
+        "g27_xwing",
+        &parse_bound_str("Adv(DDH(P256) | MLWE(n=256, k=3, q=3329, eta=2))"),
+        &RefineProfile::default(),
+        &q_cfg,
+        false,
+    );
+    assert!(g27_issues.is_empty(), "{g27_issues:?}");
+    assert!(g27.overall_provable_bits >= 160.0, "{g27:?}");
+    assert!(g27.meets_target, "{g27:?}");
+
+    // A13: RSA(2048) | PRP(DES) under classical 128b -> max(112, 0/56) = 112.0b < 128b.
+    let (a13, a13_issues) = estimate_theorem_with_issues(
+        "a13_broken",
+        &parse_bound_str("Adv(RSA(2048) | PRP(DES))"),
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert!(a13_issues.is_empty(), "{a13_issues:?}");
+    assert!((a13.overall_provable_bits - 112.0).abs() <= 0.5, "{a13:?}");
+    assert!(!a13.meets_target, "{a13:?}");
+
+    // B19: DDH(P256) | PRP(AES128) under quantum 128b -> max(0, 64) = 64.0b < 128b.
+    let (b19, b19_issues) = estimate_theorem_with_issues(
+        "b19_quantum",
+        &parse_bound_str("Adv(DDH(P256) | PRP(AES128))"),
+        &RefineProfile::default(),
+        &q_cfg,
+        false,
+    );
+    assert!(b19_issues.is_empty(), "{b19_issues:?}");
+    assert!((b19.overall_provable_bits - 64.0).abs() <= 0.5, "{b19:?}");
+    assert!(!b19.meets_target, "{b19:?}");
+
+    // Unknown disjunct fails closed even alongside strong MLWE.
+    let (unk, _) = estimate_theorem_with_issues(
+        "unk_hybrid",
+        &parse_bound_str("Adv(MLWE(n=256, k=3, q=3329, eta=2) | UnknownFooTypo)"),
+        &RefineProfile::default(),
+        &q_cfg,
+        false,
+    );
+    assert!(!unk.meets_target, "{unk:?}");
+    assert!(!unk.components[0].meets_target, "{unk:?}");
+}

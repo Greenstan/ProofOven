@@ -120,11 +120,11 @@
       "source": "fips_204",
       "mode": "scheme",
       "scheme": "ml-dsa-44",
-      "expected_classical_bits": 123.0,
-      "tol_classical": 4.0,
-      "expected_quantum_bits": 112.0,
+      "expected_classical_bits": 119.0,
+      "tol_classical": 4.5,
+      "expected_quantum_bits": 108.0,
       "tol_quantum": 6.0,
-      "notes": "FIPS 204 ML-DSA-44: min(MLWE=136, MSIS=123) = 123b classical / 112b quantum"
+      "notes": "FIPS 204 ML-DSA-44 SelfTargetMSIS with exact uniform-interval variance zeta^2/3 (RT-W14-27): Core-SVP RC.BDGL16 ~118.6b classical / ~107.6b quantum"
     },
     {
       "id": "fips204_ml_dsa_65",

@@ -82,7 +82,7 @@ pub struct RelationalFactStore {
     indep: BTreeSet<(Symbol, Symbol)>,
     dependent: BTreeSet<(Symbol, Symbol)>,
     pure_exprs: BTreeSet<String>,
-    impure_exprs: BTreeSet<String>,
+    pub(crate) impure_exprs: BTreeSet<String>,
     pure_eclasses: BTreeSet<Id>,
     impure_eclasses: BTreeSet<Id>,
     /// Number of Datalog saturation rounds executed.
@@ -332,13 +332,13 @@ impl RelationalFactStore {
     /// in the e-class is effectful, references an impure symbol, or has an impure child).
     pub fn is_pure_eclass(&self, egraph: &EGraph<CryptoLang, CryptoAnalysis>, id: Id) -> bool {
         let cid = egraph.find(id);
-        if self.impure_eclasses.contains(&cid) {
+        if egraph[cid].data.has_effect || self.impure_eclasses.contains(&cid) {
             return false;
         }
-        if self.pure_eclasses.contains(&cid) {
+        if self.impure_exprs.is_empty() || self.pure_eclasses.contains(&cid) {
             return true;
         }
-        // Fallback direct bounded check when not yet synced in current iteration.
+        // Only walk if `impure_exprs` was populated after e-graph construction and not yet synced.
         let mut visited = BTreeSet::new();
         self.check_eclass_pure_rec(egraph, cid, &mut visited)
     }

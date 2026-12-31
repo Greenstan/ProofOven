@@ -1,11 +1,18 @@
 level L1
 @max_concurrency(64)
 protocol BlindSchnorrStrTag(g: Field, sk: Field, pk: Field, msg: Field):
+  parties: [Signer, User]
   round 1:
-    Prover:
+    Signer:
       r <-$ Z_q
       R = g ^ r
+    Signer -> User: R
+  round 2:
+    User:
       b <-$ Z_q
       c = H("msg", R, pk, msg) + b
+    User -> Signer: c
+  round 3:
+    Signer:
       s = r + c * sk
-    Prover -> Verifier: (R, c, s)
+    Signer -> User: s

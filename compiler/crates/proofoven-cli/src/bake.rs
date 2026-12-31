@@ -12409,6 +12409,27 @@ fn cmd_verify_cert_v2(
     if all_accepted { 0 } else { 3 }
 }
 
+fn v1_evidence_has_reduction(ev: &proofoven_certcheck::HopEvidence) -> bool {
+    match ev {
+        proofoven_certcheck::HopEvidence::Reduction(_) => true,
+        proofoven_certcheck::HopEvidence::HybridLift { inner, .. } => {
+            v1_evidence_has_reduction(inner)
+        }
+        proofoven_certcheck::HopEvidence::CaseSplit { branches } => {
+            branches.iter().any(v1_evidence_has_reduction)
+        }
+        _ => false,
+    }
+}
+
+fn cert_v1_requires_source_binding(cert: &proofoven_certcheck::ProofCertificateV1) -> bool {
+    cert.hops
+        .iter()
+        .any(|h| v1_evidence_has_reduction(&h.evidence))
+}
+
+const V1_UNBOUND_REDUCTION_MSG: &str = "V1 certificate contains Reduction hop(s) whose endpoint traces are not bound to embedded games; pass --source <file.oven> (or emit a V2/V3 certificate) to bind claims to source";
+
 /// Standalone `oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--rust|--lean|--both]`:
 /// auto-detects `schema_version == 1` (`ProofCertificateV1`) or `schema_version == 2`
 /// (`ProofCertificateV2`), verifies using pure-Rust `proofoven-certcheck`, optionally
@@ -12692,6 +12713,64 @@ pub fn cmd_verify_cert(
         let first = &reports[0];
         let first_rust = &rust_results[0];
 
+        if all_agreed
+            && all_accepted
+            && source_path.is_none()
+            && certs.iter().any(cert_v1_requires_source_binding)
+        {
+            if cfg.is_sarif() {
+                emit_verify_cert_sarif(
+                    cert_path,
+                    E_CERT_SOURCE_MISMATCH,
+                    V1_UNBOUND_REDUCTION_MSG,
+                    false,
+                    cfg,
+                );
+            } else if as_json {
+                let payload = serde_json::json!({
+                    "ok": false,
+                    "accepted": false,
+                    "both": eff_both,
+                    "source_bound": false,
+                    "source_matched": false,
+                    "rust_ok": true,
+                    "lean_ok": true,
+                    "agreed": true,
+                    "parity_status": "PARITY_OK",
+                    "cert_blake3": first.cert_blake3,
+                    "rust_elapsed_us": total_rust_us,
+                    "lean_elapsed_ms": total_lean_ms,
+                    "diagnostic_code": E_CERT_SOURCE_MISMATCH,
+                    "reject_reason": V1_UNBOUND_REDUCTION_MSG,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                let lines = vec![
+                    format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                    format!("Digest   {}", cfg.cyan(&first.cert_blake3)),
+                    format!(
+                        "Verdict  {} ({E_CERT_SOURCE_MISMATCH})",
+                        cfg.crimson("✗ REJECTED")
+                    ),
+                    format!("Reason   {V1_UNBOUND_REDUCTION_MSG}"),
+                ];
+                print!(
+                    "{}",
+                    render_card(
+                        "ProofOven Verify-Cert — Unbound V1 Reduction Rejected",
+                        E_CERT_SOURCE_MISMATCH,
+                        &[lines],
+                        cfg,
+                        Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                    )
+                );
+            }
+            return 1;
+        }
+
         let exit_code = if !all_agreed {
             4
         } else if all_accepted {
@@ -12822,6 +12901,60 @@ pub fn cmd_verify_cert(
     let all_accepted = results.iter().all(|r| r.accepted);
     let total_us: u64 = latencies_us.iter().sum();
     let first = &results[0];
+
+    if all_accepted
+        && source_path.is_none()
+        && certs.iter().any(cert_v1_requires_source_binding)
+    {
+        if cfg.is_sarif() {
+            emit_verify_cert_sarif(
+                cert_path,
+                E_CERT_SOURCE_MISMATCH,
+                V1_UNBOUND_REDUCTION_MSG,
+                false,
+                cfg,
+            );
+        } else if as_json {
+            let payload = serde_json::json!({
+                "ok": false,
+                "accepted": false,
+                "both": false,
+                "source_bound": false,
+                "source_matched": false,
+                "cert_blake3": first.cert_blake3,
+                "rust_elapsed_us": total_us,
+                "hops_checked": results.iter().map(|r| r.hops_checked).sum::<usize>(),
+                "lrat_proofs_checked": results.iter().map(|r| r.lrat_proofs_checked).sum::<usize>(),
+                "diagnostic_code": E_CERT_SOURCE_MISMATCH,
+                "reject_reason": V1_UNBOUND_REDUCTION_MSG,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
+        } else {
+            let lines = vec![
+                format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                format!("Digest   {}", cfg.cyan(&first.cert_blake3)),
+                format!(
+                    "Verdict  {} ({E_CERT_SOURCE_MISMATCH})",
+                    cfg.crimson("✗ REJECTED")
+                ),
+                format!("Reason   {V1_UNBOUND_REDUCTION_MSG}"),
+            ];
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Verify-Cert — Unbound V1 Reduction Rejected",
+                    E_CERT_SOURCE_MISMATCH,
+                    &[lines],
+                    cfg,
+                    Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                )
+            );
+        }
+        return 1;
+    }
 
     if cfg.is_sarif() {
         let code = results
