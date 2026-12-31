@@ -1,0 +1,9 @@
+id = "J_neg_lit_bits_lit_b"
+category = "J"
+rationale = "Fixed-width bit literal with zero width."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["lit.bits_lit"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

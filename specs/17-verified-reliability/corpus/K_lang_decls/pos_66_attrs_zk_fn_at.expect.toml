@@ -1,0 +1,9 @@
+id = "K_pos_66_attrs_zk_fn_at"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "@ form r1cs and zk on fn"
+positive_features = ["decl.level", "decl.fn", "stmt.return", "attr.r1cs", "attr.zk"]
+
+[modes.check]
+expect = "OK"

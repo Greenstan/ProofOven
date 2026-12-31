@@ -1,0 +1,9 @@
+level L1
+
+test "ascon_aead128_empty_and_non_empty":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  n = hex"101112131415161718191a1b1c1d1e1f"
+  (ct0, tag0) = Ascon.encrypt(k, n, hex"", hex"")
+  assert(len(ct0) == 0)
+  assert(len(tag0) == 16)
+  assert(Ascon.decrypt(k, n, hex"", ct0, tag0) == hex"")

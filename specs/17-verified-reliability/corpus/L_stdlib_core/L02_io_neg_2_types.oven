@@ -1,0 +1,25 @@
+level L1
+
+test "io.read_json wrong type":
+  x = io.read_json(123)
+  assert(len(x) >= 0)
+
+test "io.read_csv wrong type":
+  x = io.read_csv(42)
+  assert(len(x) >= 0)
+
+test "io.read_hex_lines wrong type":
+  x = io.read_hex_lines(None)
+  assert(len(x) >= 0)
+
+test "io.read_json missing arg":
+  x = io.read_json()
+  assert(len(x) >= 0)
+
+test "io.read_csv missing arg":
+  x = io.read_csv()
+  assert(len(x) >= 0)
+
+test "io.read_hex_lines missing arg":
+  x = io.read_hex_lines()
+  assert(len(x) >= 0)

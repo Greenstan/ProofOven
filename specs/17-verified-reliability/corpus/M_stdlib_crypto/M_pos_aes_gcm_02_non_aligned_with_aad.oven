@@ -1,0 +1,11 @@
+level L1
+
+test "aes_gcm_non_aligned_and_aad":
+  k = hex"feffe9928665731c6d6a8f9467308308"
+  n = hex"cafebabefacedbaddecaf888"
+  aad = Utf8("hdr:v1:session=99")
+  pt = Utf8("non-block-aligned payload bytes!!")
+  (ct, tag) = AES_GCM.encrypt(k, n, aad, pt)
+  assert(len(ct) == len(pt))
+  assert(len(tag) == 16)
+  assert(AES_GCM.decrypt(k, n, aad, ct, tag) == pt)

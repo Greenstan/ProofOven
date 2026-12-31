@@ -1,0 +1,10 @@
+level L1
+import std.adv.TLP
+
+test "tlp_premature_and_wrong_phi_none":
+  p = 10000000000000000051
+  q = 10000000000000000099
+  (N, phi) = TLP.setup(p, q)
+  (a, c) = TLP.lock("future-reveal", 60, N)
+  assert(TLP.unlock(a, c, 59, N) == None)
+  assert(TLP.trapdoor_unlock(a, c, 60, N, phi - 2) == None)

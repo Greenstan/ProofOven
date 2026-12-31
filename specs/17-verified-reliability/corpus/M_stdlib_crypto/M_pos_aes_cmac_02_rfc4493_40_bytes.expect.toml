@@ -1,0 +1,8 @@
+id = "M_pos_aes_cmac_02_rfc4493_40_bytes"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES_CMAC"]
+
+[modes.test]
+expect = "PASS"

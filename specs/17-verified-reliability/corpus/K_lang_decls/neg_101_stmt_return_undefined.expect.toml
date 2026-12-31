@@ -1,0 +1,9 @@
+id = "K_neg_101_stmt_return_undefined"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "return referencing undefined variable"
+negative_features = ["stmt.return"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

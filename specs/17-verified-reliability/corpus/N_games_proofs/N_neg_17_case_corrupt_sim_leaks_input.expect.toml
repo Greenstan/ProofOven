@@ -1,0 +1,10 @@
+id = "N_neg_17_case_corrupt_sim_leaks_input"
+category = "N"
+rationale = "Corrupt-party simulator reads `honest.input`, violating simulator isolation."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["proof.case_corrupt"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["OK", "PROVED"]

@@ -1,0 +1,6 @@
+level L1
+
+test "gm_rejects_non_bit_message":
+  (pk, sk) = GoldwasserMicali.keygen(48)
+  c = GoldwasserMicali.encrypt(pk, 2)
+  assert(GoldwasserMicali.decrypt(sk, c) == 0)

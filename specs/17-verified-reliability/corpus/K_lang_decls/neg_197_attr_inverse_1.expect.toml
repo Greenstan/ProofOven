@@ -1,0 +1,9 @@
+id = "K_neg_197_attr_inverse_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@inverse: non-ident inverse arg"
+negative_features = ["attr.inverse"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

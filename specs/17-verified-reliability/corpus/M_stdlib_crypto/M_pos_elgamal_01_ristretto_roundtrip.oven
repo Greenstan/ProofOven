@@ -1,0 +1,8 @@
+level L1
+
+test "elgamal_ristretto255_roundtrip":
+  (pk, sk) = ElGamal.keygen("Ristretto255")
+  ct = ElGamal.encrypt(pk, 42)
+  assert(ElGamal.decrypt(sk, ct) == 42)
+  ct0 = ElGamal.encrypt(pk, 0)
+  assert(ElGamal.decrypt(sk, ct0) == 0)

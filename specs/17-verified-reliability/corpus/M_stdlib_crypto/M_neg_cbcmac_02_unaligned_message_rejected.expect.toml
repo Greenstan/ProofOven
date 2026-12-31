@@ -1,0 +1,9 @@
+id = "M_neg_cbcmac_02_unaligned_message_rejected"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.CBC_MAC"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

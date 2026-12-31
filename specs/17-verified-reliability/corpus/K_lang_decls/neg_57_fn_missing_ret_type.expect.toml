@@ -1,0 +1,9 @@
+id = "K_neg_57_fn_missing_ret_type"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "fn declaration missing return type after arrow"
+negative_features = ["decl.fn"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

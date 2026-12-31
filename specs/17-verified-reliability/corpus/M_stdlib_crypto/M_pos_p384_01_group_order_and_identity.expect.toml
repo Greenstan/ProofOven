@@ -1,0 +1,8 @@
+id = "M_pos_p384_01_group_order_and_identity"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.P384"]
+
+[modes.test]
+expect = "PASS"

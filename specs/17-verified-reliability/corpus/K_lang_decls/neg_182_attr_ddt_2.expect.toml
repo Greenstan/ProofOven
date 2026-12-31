@@ -1,0 +1,9 @@
+id = "K_neg_182_attr_ddt_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[ddt]: unexpected argument"
+negative_features = ["attr.ddt"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

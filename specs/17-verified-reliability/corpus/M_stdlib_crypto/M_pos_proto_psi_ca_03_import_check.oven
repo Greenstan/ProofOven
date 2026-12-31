@@ -1,0 +1,5 @@
+level L1
+import std.proto.PSI_CA
+
+test "proto_psi_ca_imported":
+  assert(std.proto.PSI_CA["name"] == "PSI_CA")

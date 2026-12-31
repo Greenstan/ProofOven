@@ -1,0 +1,9 @@
+id = "N_pos_20_lwe_flooding_renyi"
+category = "N"
+rationale = "Discrete Gaussian noise flooding via Renyi divergence under QPT in QROM(H)."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.renyi", "meta.threat_qpt", "meta.model_qrom", "meta.refine_profile", "meta.refine_params", "meta.refine_target", "meta.refine_metric"]
+
+[modes.check]
+expect = "OK"

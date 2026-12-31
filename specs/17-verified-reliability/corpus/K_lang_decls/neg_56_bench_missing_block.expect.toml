@@ -1,0 +1,9 @@
+id = "K_neg_56_bench_missing_block"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "bench missing body block"
+negative_features = ["decl.bench"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,9 @@
+id = "N_pos_01_elgamal_ddh_p256"
+category = "N"
+rationale = "Classic ElGamal IND-CPA reduction to DDH(G) on P-256; mechanically verified."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.egg", "tactic.reduce", "meta.refine_profile", "meta.refine_params", "meta.refine_target", "meta.refine_metric", "meta.threat_ppt"]
+
+[modes.bake]
+expect = "PROVED"

@@ -1,0 +1,9 @@
+id = "K_pos_18_impl_where_int"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Impl block with where clause"
+positive_features = ["decl.level", "decl.scheme", "decl.impl", "decl.fn", "stmt.return"]
+
+[modes.check]
+expect = "OK"

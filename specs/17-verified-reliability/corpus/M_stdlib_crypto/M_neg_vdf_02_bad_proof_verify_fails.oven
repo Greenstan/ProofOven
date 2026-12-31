@@ -1,0 +1,7 @@
+level L1
+import std.adv.VDF
+
+test "vdf_forged_proof_rejected":
+  N = 10000000000000000051 * 10000000000000000099
+  (y, pi) = VDF.eval(7, 50, N)
+  assert(VDF.verify(7, y, (pi + 1) % N, 50, N))

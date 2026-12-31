@@ -1,0 +1,8 @@
+id = "M_pos_aes256_02_zero_key_kat"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES256"]
+
+[modes.test]
+expect = "PASS"

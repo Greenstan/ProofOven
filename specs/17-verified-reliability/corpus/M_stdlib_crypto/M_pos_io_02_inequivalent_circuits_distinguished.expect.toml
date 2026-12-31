@@ -1,0 +1,8 @@
+id = "M_pos_io_02_inequivalent_circuits_distinguished"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.iO"]
+
+[modes.test]
+expect = "PASS"

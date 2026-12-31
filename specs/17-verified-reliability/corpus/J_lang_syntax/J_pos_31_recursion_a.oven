@@ -1,0 +1,26 @@
+level L1
+
+fn gcd(a: Nat, b: Nat) -> Nat decreases b:
+  if b == 0:
+    return a
+  else:
+    return gcd(b, a % b)
+
+fn is_even(n: Nat) -> Bool decreases n:
+  if n == 0:
+    return true
+  else:
+    return is_odd(n - 1)
+
+fn is_odd(n: Nat) -> Bool decreases n:
+  if n == 0:
+    return false
+  else:
+    return is_even(n - 1)
+
+test "gcd and even/odd recursion":
+  assert(gcd(252, 105) == 21)
+  assert(gcd(17, 13) == 1)
+  assert(is_even(12) == true)
+  assert(is_odd(13) == true)
+  assert(is_even(7) == false)

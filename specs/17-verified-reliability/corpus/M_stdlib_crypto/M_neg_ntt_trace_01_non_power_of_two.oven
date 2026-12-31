@@ -1,0 +1,5 @@
+level L1
+
+test "ntt_trace_length_3_rejected":
+  tr = NTT_trace([1, 2, 3])
+  assert(len(tr["result"]) == 3)

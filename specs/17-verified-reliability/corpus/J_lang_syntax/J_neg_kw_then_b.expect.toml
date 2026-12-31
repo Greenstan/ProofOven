@@ -1,0 +1,9 @@
+id = "J_neg_kw_then_b"
+category = "J"
+rationale = "Stray then keyword outside conditional expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.then"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

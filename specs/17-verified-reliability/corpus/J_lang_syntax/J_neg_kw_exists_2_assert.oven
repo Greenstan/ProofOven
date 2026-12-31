@@ -1,0 +1,3 @@
+level L1
+fn f():
+  assert(exists y: y > 0)

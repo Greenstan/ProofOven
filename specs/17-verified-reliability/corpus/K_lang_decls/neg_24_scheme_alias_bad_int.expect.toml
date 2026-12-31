@@ -1,0 +1,9 @@
+id = "K_neg_24_scheme_alias_bad_int"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Malformed scheme alias pointing to integer literal"
+negative_features = ["decl.scheme_alias"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+id = "M_pos_ntt_trace_01_size_8_stages"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.NTT_trace"]
+
+[modes.test]
+expect = "PASS"

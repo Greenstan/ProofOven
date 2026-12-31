@@ -1,0 +1,9 @@
+id = "K_pos_45_simulator_body_b"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Simulator with explicit body block"
+positive_features = ["decl.level", "decl.functionality", "decl.protocol", "decl.simulator", "pstmt.manual_round", "pstmt.party_block", "pstmt.send_arrow", "pstmt.on_handler", "stmt.assign", "stmt.deliver", "stmt.output"]
+
+[modes.check]
+expect = "OK"

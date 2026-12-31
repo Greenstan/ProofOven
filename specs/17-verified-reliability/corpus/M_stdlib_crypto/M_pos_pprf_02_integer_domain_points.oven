@@ -1,0 +1,9 @@
+level L1
+import std.adv.PuncturedPRF
+
+test "pprf_integer_inputs":
+  k = PuncturedPRF.keygen()
+  kp = PuncturedPRF.puncture(k, 7)
+  assert(PuncturedPRF.eval_punctured(kp, 7) == None)
+  for i in range(0, 6):
+    assert(PuncturedPRF.eval_punctured(kp, i) == PuncturedPRF.eval(k, i))

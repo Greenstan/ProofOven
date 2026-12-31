@@ -1,0 +1,9 @@
+id = "J_neg_expr_set_comp_a"
+category = "J"
+rationale = "Set comprehension with multiple generators rejected."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.set_comp"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

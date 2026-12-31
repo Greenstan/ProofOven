@@ -1,0 +1,9 @@
+id = "L_pos_11_numtheory_big"
+category = "L"
+rationale = "BigInts, Mersenne prime, Carmichael composites, composite moduli, zero edge cases."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.crt", "fn.egcd", "fn.mod_inv", "fn.mod_pow", "fn.is_prime", "fn.gcd", "fn.lcm", "fn.totient", "fn.is_primitive_root", "fn.find_generator"]
+
+[modes.test]
+expect = "PASS"

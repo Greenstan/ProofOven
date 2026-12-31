@@ -1,0 +1,9 @@
+id = "M_neg_sigmabullets_02_ipa_wrong_expected_commit"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.SigmaBullets"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "J_neg_kw_while_a"
+category = "J"
+rationale = "While loop missing body colon."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.while"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

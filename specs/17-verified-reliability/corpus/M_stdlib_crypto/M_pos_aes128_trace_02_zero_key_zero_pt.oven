@@ -1,0 +1,9 @@
+level L1
+
+test "aes128_trace_zero_vector":
+  k = hex"00000000000000000000000000000000"
+  pt = hex"00000000000000000000000000000000"
+  tr = AES128_trace(key = k, pt = pt)
+  assert(tr["ciphertext"] == hex"66e94bd4ef8a2c3b884cfa59ca342b2e")
+  assert(tr["initial_state"] == pt)
+  assert(tr["rounds"][9]["after_add_round_key"] == tr["ciphertext"])

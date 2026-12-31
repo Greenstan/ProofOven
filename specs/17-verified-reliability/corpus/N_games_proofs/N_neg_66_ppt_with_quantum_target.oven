@@ -1,0 +1,32 @@
+level L3
+import std.assump.DDH
+
+module N_Neg66_PptQuantumTarget(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_QT:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, m * g^(a * b))
+
+  game Ideal_QT:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, m * g^c)
+
+  reduction Red_QT(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  theorem ppt_claims_quantum_target
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_QT ~=_c Ideal_QT
+    bound: Adv(DDH(G))
+  proof:
+    Real_QT ~> Ideal_QT by reduce DDH(G) using Red_QT | loss: Adv(DDH(G))
+
+  refine ppt_claims_quantum_target:
+    target: quantum 128 bits
+    params: G = P256

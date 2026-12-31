@@ -1,0 +1,12 @@
+id = "L_pos_06_io_single"
+category = "L"
+rationale = "JSON array, single-column CSV, and single-line hex fixtures."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["io.read_json", "io.read_csv", "io.read_hex_lines"]
+tracked_bug = "W7-L-01"
+bug_notes = "Same relative allow_io_dirs double-join bug (common.rs:240-244 + text_bytes.rs:82-90). Verified 3/3 PASS with absolute --manifest."
+
+[modes.test]
+expect = "PASS"
+args = ["--manifest", "specs/17-verified-reliability/corpus/L_stdlib_core/ProofOven.kitchen"]

@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "rc4_rejects_empty_key":
+  ct = std.legacy.RC4.encrypt(hex"", Utf8("abc"))
+  assert(len(ct) == 3)

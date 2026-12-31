@@ -1,0 +1,8 @@
+id = "M_neg_sha1_01_warning"
+category = "M"
+primary_mode = "check"
+expected_verdict = "WARNING"
+negative_features = ["legacy.SHA1"]
+
+[modes.check]
+expect = "WARNING"

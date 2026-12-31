@@ -1,0 +1,9 @@
+id = "M_neg_merkle_02_tampered_leaf_changes_root"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.merkle_root"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

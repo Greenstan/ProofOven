@@ -1,0 +1,17 @@
+level L3
+
+module N_Neg37_RenyiNeg(secparam lambda = 128):
+  game G0:
+    x <-$ Z_q
+    return x
+
+  game G1:
+    y <-$ Z_q
+    return y
+
+  theorem renyi_neg_loss
+    threat passive distinguisher (PPT)
+    claim: G0 ~=_s G1
+    bound: -1 / 2^128
+  proof:
+    G0 ~> G1 by renyi (bad_div) | loss: -1 / 2^128

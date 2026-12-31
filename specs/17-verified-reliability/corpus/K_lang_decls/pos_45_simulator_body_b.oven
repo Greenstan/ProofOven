@@ -1,0 +1,16 @@
+level L2
+functionality F_Id:
+  parties: P, V
+  on input(P, Val(v)):
+    deliver(V, Out(v))
+
+protocol IdP
+  realizes F_Id
+:
+  round 1:
+    P -> V: v
+    V: output v
+
+simulator Sim_Id for IdP realizing F_Id:
+  msg = 42
+  output msg

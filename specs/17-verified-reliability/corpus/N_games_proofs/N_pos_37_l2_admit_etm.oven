@@ -1,0 +1,21 @@
+level L2
+import std.assump.PRF
+
+module N_Pos37_EtM_Outline(secparam lambda = 128):
+  game Real_EtM:
+    k <-$ Bits(lambda)
+    c = F(k, m)
+    return c
+
+  game Ideal_EtM:
+    c <-$ Bits(lambda)
+    return c
+
+  theorem etm_outline
+    assuming PRF
+    threat chosen-ciphertext adversary (PPT)
+    claim: Real_EtM ~=_c Ideal_EtM
+    bound: Adv(PRF)
+  proof:
+    Real_EtM
+      ~> Ideal_EtM by admit("outline: IND-CPA + INT-CTXT composition") | loss: Adv(PRF)

@@ -1,0 +1,9 @@
+id = "J_neg_kw_false_a"
+category = "J"
+rationale = "Reserved boolean literal false used as assignment target."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.false"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,10 @@
+level L3
+game G:
+  return 1
+theorem t
+  claim: G ~=_c G
+  bound: 0
+proof:
+  G ~> G by egg | loss: 0
+refine t:
+  target:

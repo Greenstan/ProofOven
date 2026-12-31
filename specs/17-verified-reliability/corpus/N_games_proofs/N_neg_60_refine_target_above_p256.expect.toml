@@ -1,0 +1,10 @@
+id = "N_neg_60_refine_target_above_p256"
+category = "N"
+rationale = "P-256 yields ~128 bits classical security, far below claimed target of 256 bits."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "estimate"
+negative_features = ["meta.refine_target"]
+
+[modes.estimate]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]

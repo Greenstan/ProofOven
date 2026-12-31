@@ -1,0 +1,21 @@
+level L3
+import std.assump.DDH
+
+module N_Neg11_RequiresOnPerf(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game G0:
+    k <-$ Bits(lambda)
+    return m xor k
+
+  game G1:
+    c <-$ Bits(lambda)
+    return c
+
+  theorem requires_breaks_perf
+    requires DDH(G)
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0

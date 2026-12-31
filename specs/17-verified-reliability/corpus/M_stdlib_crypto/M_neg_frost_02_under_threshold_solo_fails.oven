@@ -1,0 +1,10 @@
+level L1
+import std.adv.FROST
+
+test "frost_solo_signer_fails_2_of_3":
+  (gpk, shares) = FROST.keygen(2, 3)
+  msg = "solo-attempt"
+  (n1, c1) = FROST.nonce_commit(shares[0])
+  z1 = FROST.sign_share(shares[0], n1, [c1], msg)
+  sig = FROST.aggregate([c1], [z1], msg)
+  assert(FROST.verify(gpk, msg, sig))

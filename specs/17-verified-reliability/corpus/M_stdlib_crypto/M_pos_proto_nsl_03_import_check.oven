@@ -1,0 +1,5 @@
+level L1
+import std.proto.NSL
+
+test "proto_nsl_imported":
+  assert(std.proto.NSL["name"] == "NSL")

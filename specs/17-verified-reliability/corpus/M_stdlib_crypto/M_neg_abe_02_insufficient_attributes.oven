@@ -1,0 +1,8 @@
+level L1
+import std.adv.ABE
+
+test "abe_below_threshold_fails":
+  (pk, msk) = ABE.setup()
+  sk = ABE.keygen(msk, ["eng"])
+  ct = ABE.encrypt(pk, ["eng", "ts", "core"], 2, "secret")
+  assert(ABE.decrypt(sk, ct) == "secret")

@@ -1,0 +1,33 @@
+level L1
+
+const P25519 = 57896044618658097711785492504343953926634992332820282019728792003956564819949
+const BIG_MOD = 340282366920938463463374607431768211507
+
+fn bigint_fold(seed: Int) -> Int:
+  acc = seed + BIG_MOD
+  acc += 0x100
+  acc -= 0b1010
+  acc *= 0o7
+  acc /= 3
+  acc %= BIG_MOD
+  return acc
+
+fn shift_b(v: Byte) -> Byte:
+  return (v + 5) % 256
+
+test "bigint arithmetic clmul and inv":
+  x = bigint_fold(19)
+  assert(x >= 0 and x < BIG_MOD)
+  assert(x != 0 and x <= BIG_MOD and BIG_MOD >= x)
+  assert(P25519 > 1000000000000000000000000000)
+  assert((P25519 - P25519) == 0)
+  assert((3 clmul 5) == 15)
+  assert((0b1011 clmul 0b1101) == 0b1111111)
+  neg_b = -BIG_MOD
+  assert(neg_b < 0)
+  p = 2^8
+  assert(p == 256)
+  dec = shift_b^-1
+  assert(dec(12) == 7)
+  flag = if x > 0 then true else false
+  assert(flag == true or flag == false)

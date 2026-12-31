@@ -1,0 +1,9 @@
+level L1
+
+test "poseidon2_permute_and_inverse":
+  st = [1, 2, 3, 4, 5, 6, 7, 8]
+  out = Poseidon2.permute(st)
+  assert(len(out) == 8)
+  assert(out != st)
+  rec = Poseidon2.permute_inv(out)
+  assert(rec == st)

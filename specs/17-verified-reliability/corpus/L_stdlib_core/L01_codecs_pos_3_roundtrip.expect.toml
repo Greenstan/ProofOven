@@ -1,0 +1,9 @@
+id = "L_pos_03_codecs_roundtrip"
+category = "L"
+rationale = "Roundtrip and cross-codec compositions for Alpha26, Hex, and Utf8."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.Alpha26", "fn.Hex", "fn.Utf8"]
+
+[modes.test]
+expect = "PASS"

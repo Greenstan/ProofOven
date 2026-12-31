@@ -1,0 +1,10 @@
+id = "J_neg_bop_bitor_a"
+category = "J"
+rationale = "Bitwise OR applied to string."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.bitor"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

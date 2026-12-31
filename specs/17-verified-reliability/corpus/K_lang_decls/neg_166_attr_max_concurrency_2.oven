@@ -1,0 +1,3 @@
+level L1
+[max_concurrency(4)]
+fn f() -> Int: return 1

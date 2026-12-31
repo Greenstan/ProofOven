@@ -1,0 +1,9 @@
+id = "K_neg_76_fn_decreases_undefined_var"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "decreases clause referencing undefined variable"
+negative_features = ["decl.fn_decreases"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

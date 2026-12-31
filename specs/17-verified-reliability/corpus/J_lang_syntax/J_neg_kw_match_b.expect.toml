@@ -1,0 +1,9 @@
+id = "J_neg_kw_match_b"
+category = "J"
+rationale = "Match statement missing colon after scrutinee."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.match"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

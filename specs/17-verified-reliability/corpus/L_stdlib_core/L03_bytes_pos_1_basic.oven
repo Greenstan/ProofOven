@@ -1,0 +1,31 @@
+level L1
+
+test "endian conversions on small ints":
+  assert(to_bytes_be(0x0102, 4) == hex"00000102")
+  assert(to_bytes_le(0x0102, 4) == hex"02010000")
+  assert(from_bytes_be(hex"010203") == 0x010203)
+  assert(from_bytes_le(hex"010203") == 0x030201)
+
+test "bit conversions":
+  assert(to_bits(hex"a5") == [1, 0, 1, 0, 0, 1, 0, 1])
+  assert(from_bits([1, 0, 1, 0, 0, 1, 0, 1]) == hex"a5")
+
+test "chunks reshape flatten":
+  assert(chunks([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]])
+  assert(reshape([1, 2, 3, 4], 2, 2) == [[1, 2], [3, 4]])
+  assert(flatten([[1, 2], [3, [4]]]) == [1, 2, 3, 4])
+
+test "rotl rotr on Byte and Bytes":
+  assert(rotl(hex"01020304", 1) == hex"02030401")
+  assert(rotr(hex"01020304", 1) == hex"04010203")
+  assert(rotl(Byte(0x81), 1) == Byte(0x03))
+  assert(rotr(Byte(0x81), 1) == Byte(0xc0))
+
+test "padding transcript xor reversed":
+  assert(pad_pkcs7(hex"0102", 4) == hex"01020202")
+  assert(unpad_pkcs7(hex"01020202") == hex"0102")
+  assert(pad_10star(hex"01", 4) == hex"01800000")
+  t = transcript_encode(["a", "bc"])
+  assert(len(t) > 16)
+  assert(xor_bytes(hex"f0aa", hex"0f55") == hex"ffff")
+  assert(reversed([1, 2, 3]) == [3, 2, 1])

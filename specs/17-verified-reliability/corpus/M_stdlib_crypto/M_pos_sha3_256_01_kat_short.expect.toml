@@ -1,0 +1,8 @@
+id = "M_pos_sha3_256_01_kat_short"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.SHA3_256"]
+
+[modes.test]
+expect = "PASS"

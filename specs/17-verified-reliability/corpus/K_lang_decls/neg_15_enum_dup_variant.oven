@@ -1,0 +1,4 @@
+level L1
+enum Dup:
+  A
+  A

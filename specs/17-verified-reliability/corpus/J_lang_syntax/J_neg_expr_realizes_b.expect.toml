@@ -1,0 +1,11 @@
+id = "J_neg_expr_realizes_b"
+category = "J"
+rationale = "Protocol realizes declaration missing functionality name."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.realizes"]
+tracked_bug = "W6-J-07"
+bug_notes = "`protocol P:\\n  realizes\\n  parties: A, B` consumes `parties` as the functionality name and passes check."
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

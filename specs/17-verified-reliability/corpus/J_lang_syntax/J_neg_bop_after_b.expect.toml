@@ -1,0 +1,9 @@
+id = "J_neg_bop_after_b"
+category = "J"
+rationale = "After operator missing right-hand operand."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.after"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,9 @@
+id = "J_neg_op_arrow_a"
+category = "J"
+rationale = "Function return arrow -> missing return type."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.arrow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,10 @@
+id = "J_neg_bop_iff_a"
+category = "J"
+rationale = "Biconditional <==> applied to integer operand."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.iff"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+level L1
+
+test "mlkem_768_default_roundtrip":
+  (pk, sk) = MLKEM.keygen()
+  (ct, ss1) = MLKEM.encaps(pk)
+  ss2 = MLKEM.decaps(sk, ct)
+  assert(ss1 == ss2)
+  assert(len(pk) == 1184)
+  assert(len(ct) == 1088)

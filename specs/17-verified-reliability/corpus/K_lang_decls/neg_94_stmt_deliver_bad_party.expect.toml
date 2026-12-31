@@ -1,0 +1,9 @@
+id = "K_neg_94_stmt_deliver_bad_party"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "deliver with integer instead of party identifier"
+negative_features = ["stmt.deliver"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

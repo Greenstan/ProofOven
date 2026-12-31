@@ -1,0 +1,11 @@
+level L1
+
+test "sha256_multi_arg_and_avalanche":
+  d1 = SHA256(Utf8("partA"), Utf8("partB"))
+  d_concat = SHA256(Utf8("partApartB"))
+  assert(d1 == d_concat)
+  assert(len(d1) == 32)
+  b0 = SHA256(hex"0000000000000000")
+  b1 = SHA256(hex"0000000000000001")
+  assert(b0 != b1)
+  assert(d1 == hex"856f9abd45a5adf738076d1d93749feb4d4aa755ecb2afddb108029df64f6d4f")

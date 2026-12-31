@@ -1,0 +1,5 @@
+level L3
+theorem ts
+  claim: G0 ~=_s
+proof:
+  by eq

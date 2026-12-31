@@ -1,0 +1,8 @@
+id = "M_pos_proto_psi_sum_01_metadata"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["proto.PSI_SUM"]
+
+[modes.test]
+expect = "PASS"

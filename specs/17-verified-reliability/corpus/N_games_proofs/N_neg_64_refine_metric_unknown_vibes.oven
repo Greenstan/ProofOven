@@ -1,0 +1,33 @@
+level L3
+import std.assump.DDH
+
+module N_Neg64_BadMetric2(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_M2:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, m * g^(a * b))
+
+  game Ideal_M2:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, m * g^c)
+
+  reduction Red_M2(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  theorem bad_metric_thm2
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_M2 ~=_c Ideal_M2
+    bound: Adv(DDH(G))
+  proof:
+    Real_M2 ~> Ideal_M2 by reduce DDH(G) using Red_M2 | loss: Adv(DDH(G))
+
+  refine bad_metric_thm2:
+    profile: lambda = 128, metric = vibes_only
+    target: classical 128 bits
+    params: G = P256

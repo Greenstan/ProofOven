@@ -1,0 +1,9 @@
+id = "J_neg_kw_in_a"
+category = "J"
+rationale = "In operator missing right-hand collection operand."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.in"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

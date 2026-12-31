@@ -1,0 +1,5 @@
+level L1
+protocol PS:
+  parties: A, B
+  round 1:
+    A: send 42 B

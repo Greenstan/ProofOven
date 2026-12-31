@@ -1,0 +1,16 @@
+level L1
+
+test "packet header literals":
+  version = 3
+  ethertype = 0x0800
+  dscp = 0b001010
+  ttl_oct = 0o100
+  seq_mod = 18446744073709551615000001
+  jitter = 1.25
+  proto = "tls13-record"
+  hdr_byte = 255:8
+  err = None
+  replay_win = empty_set
+  assert(version == 3 and ethertype == 2048 and dscp == 10 and ttl_oct == 64)
+  assert(seq_mod > 100 and jitter > 1.0 and proto == "tls13-record")
+  assert(hdr_byte == 0xFF:8 and err == None and |replay_win| == 0)

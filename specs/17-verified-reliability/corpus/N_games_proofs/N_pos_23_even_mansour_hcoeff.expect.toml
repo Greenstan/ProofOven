@@ -1,0 +1,9 @@
+id = "N_pos_23_even_mansour_hcoeff"
+category = "N"
+rationale = "Single-key Even-Mansour cipher PRP security via Patarin's H-coefficient technique."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "tactic.h_coeff", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

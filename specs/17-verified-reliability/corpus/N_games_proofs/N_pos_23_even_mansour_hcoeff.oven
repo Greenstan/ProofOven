@@ -1,0 +1,19 @@
+level L3
+
+module N_Pos23_EvenMansour(secparam lambda = 256):
+  game Real_EM:
+    k <-$ Bits(256)
+    y = P(x xor k) xor k
+    return y
+
+  game Ideal_PRP:
+    y = Pi(x)
+    return y
+
+  theorem em_hcoeff
+    threat chosen-plaintext distinguisher (PPT)
+    claim: Real_EM ~= Ideal_PRP
+    bound: 2 * q_e * q_p / 2^256
+  proof:
+    Real_EM
+      ~> Ideal_PRP by h_coeff (bad: 2 * q_e * q_p / 2^256, ratio: 0) | loss: 2 * q_e * q_p / 2^256

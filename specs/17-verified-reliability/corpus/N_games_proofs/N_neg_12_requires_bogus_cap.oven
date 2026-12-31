@@ -1,0 +1,18 @@
+level L3
+
+module N_Neg12_RequiresBogus(secparam lambda = 128):
+  game G0:
+    x <-$ Z_q
+    return x
+
+  game G1:
+    y <-$ Z_q
+    return y
+
+  theorem bogus_requires
+    requires Nonsense.Capability
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0

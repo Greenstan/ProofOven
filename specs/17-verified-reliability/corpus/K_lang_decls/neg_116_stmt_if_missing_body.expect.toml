@@ -1,0 +1,9 @@
+id = "K_neg_116_stmt_if_missing_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "if statement missing colon and body"
+negative_features = ["stmt.if"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

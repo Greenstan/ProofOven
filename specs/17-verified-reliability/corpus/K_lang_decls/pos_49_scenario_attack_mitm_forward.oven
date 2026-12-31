@@ -1,0 +1,16 @@
+level L1
+protocol EchoMsg
+  parties: A, B
+:
+  round 1:
+    A -> B: m
+    B: output m
+
+scenario "relay_attack" for EchoMsg [seed = 0xBEEF]:
+  inputs:
+    A.m = 99
+  attack Relay:
+    on msg(from = A, round = 1) as cap:
+      forward(cap)
+  step round 1
+  expect: no_abort

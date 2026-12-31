@@ -1,0 +1,5 @@
+level L1
+
+test "sha256_trace_extra_arg_fails":
+  tr = SHA256_trace(Utf8("abc"), Utf8("extra"))
+  assert(len(tr["digest"]) == 32)

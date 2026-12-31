@@ -1,0 +1,5 @@
+level L1
+
+test "proto_tls13_bare_undefined":
+  x = TLS13
+  assert(x != None)

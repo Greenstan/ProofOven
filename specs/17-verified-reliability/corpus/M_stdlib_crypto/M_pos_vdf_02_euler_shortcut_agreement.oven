@@ -1,0 +1,11 @@
+level L1
+import std.adv.VDF
+
+test "vdf_matches_totient_shortcut":
+  p = 10000000000000000051
+  q = 10000000000000000099
+  N = p * q
+  phi = (p - 1) * (q - 1)
+  (y, pi) = VDF.eval(11, 150, N)
+  assert(y == mod_pow(11, mod_pow(2, 150, phi), N))
+  assert(VDF.verify(11, y, pi, 150, N))

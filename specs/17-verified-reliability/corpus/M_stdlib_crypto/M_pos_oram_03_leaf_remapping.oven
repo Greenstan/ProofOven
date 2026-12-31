@@ -1,0 +1,13 @@
+level L1
+import std.adv.PathORAM
+
+test "path_oram_randomized_path_remapping":
+  st = PathORAM.init(32, 4)
+  (st, _, _, _) = PathORAM.access(st, "write", 5, "payload-5")
+  leaves = []
+  for _ in range(0, 12):
+    (st, v, path, stash) = PathORAM.access(st, "read", 5, 0)
+    assert(v == "payload-5")
+    assert(stash < 32)
+    leaves = push(leaves, path[len(path) - 1])
+  assert(len(set(leaves)) >= 4)

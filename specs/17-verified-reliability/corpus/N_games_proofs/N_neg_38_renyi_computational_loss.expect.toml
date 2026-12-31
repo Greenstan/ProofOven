@@ -1,0 +1,10 @@
+id = "N_neg_38_renyi_computational_loss"
+category = "N"
+rationale = "`by renyi` illegally smuggles computational `Adv(MLWE)` term."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.renyi"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

@@ -1,0 +1,4 @@
+level L1
+@zk_circuit
+struct S:
+  x: Int

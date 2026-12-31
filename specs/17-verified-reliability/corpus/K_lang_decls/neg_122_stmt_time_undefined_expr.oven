@@ -1,0 +1,3 @@
+level L1
+bench "b":
+  time(no_such_time_fn())

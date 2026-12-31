@@ -1,0 +1,79 @@
+level L3
+import std.notions.EUF_CMA
+
+module ProofOpsB(secparam lambda = 128):
+  stub Perm : Bits(512) -> Bits(512) as IdealPermutation
+
+  scheme TagMac is MAC:
+    keygen() -> Bits(lambda):
+      k <-$ Bits(lambda)
+      return k
+    mac(k: Bits(lambda), m: Bits(lambda)) -> Bits(lambda):
+      return k xor m
+    verify(k: Bits(lambda), m: Bits(lambda), t: Bits(lambda)) -> Bool:
+      return (k xor m) == t
+
+  functionality F_Auth:
+    parties: S, R
+    on input(S, m):
+      deliver(R, m)
+
+  protocol P_Auth:
+    parties: S, R
+    realizes F_Auth
+    round 1:
+      S -> R: m
+      R: output m
+
+  game H0:
+    y <-$ Bits(lambda)
+    return y
+
+  game H1:
+    y <-$ Bits(lambda)
+    return y
+
+  game H_comp:
+    return (H0 tensor H1) after H1
+
+  theorem t_gen
+    claim: H0 ~= H1
+    bound: Pr[Forge] <= 0
+  proof:
+    H0 ~> H1 by eq | loss: 0
+
+  theorem t_comp
+    claim: H0 ~=_c H1
+    bound: Pr[Coll] <= 0
+  proof:
+    H0 ~> H1 by eq | loss: 0
+
+  theorem t_stat
+    claim: H0 ~=_s H1
+    bound: Pr[Bias] <= 0
+  proof:
+    H0 ~> H1 by eq | loss: 0
+
+  theorem t_perf
+    claim: H0 === H1
+    bound: 0
+  proof:
+    H0 ~> H1 by eq | loss: 0
+
+  theorem t_real
+    claim: P_Auth realizes F_Auth
+    bound: 0
+  proof:
+    H0 ~> H1 by eq | loss: 0
+
+  theorem t_indiff
+    claim: H0 indiff Perm using SimSponge
+    bound: q^2 / 2^512
+  proof:
+    H0 ~> Perm by indiff (SimSponge, c = 512, q = 1024) | loss: q^2 / 2^512
+
+  theorem t_mac_notion
+    claim: TagMac is EUF_CMA
+    bound: 0
+  proof:
+    by eq

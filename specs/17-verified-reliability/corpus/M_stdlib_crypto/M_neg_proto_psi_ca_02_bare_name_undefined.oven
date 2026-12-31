@@ -1,0 +1,5 @@
+level L1
+
+test "proto_psi_ca_bare_undefined":
+  x = PSI_CA
+  assert(x != None)

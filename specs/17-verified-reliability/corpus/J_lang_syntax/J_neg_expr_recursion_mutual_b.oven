@@ -1,0 +1,7 @@
+level L1
+fn ev(n: Int) -> Bool:
+  return od()
+fn od(n: Int) -> Bool:
+  return ev(n)
+test "mrec_arity":
+  assert(ev(2))

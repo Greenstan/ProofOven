@@ -1,0 +1,9 @@
+id = "J_neg_ty_array_b"
+category = "J"
+rationale = "Array type with malformed length expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.array"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

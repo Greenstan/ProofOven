@@ -1,0 +1,4 @@
+level L1
+test "idx_int":
+  x = 42
+  assert(x[0] == 4)

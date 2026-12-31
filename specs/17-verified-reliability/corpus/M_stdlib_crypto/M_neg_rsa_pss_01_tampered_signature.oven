@@ -1,0 +1,8 @@
+level L1
+
+test "rsa_pss_rejects_flipped_sig":
+  (pk, sk) = RSA_PSS.keygen(1024, true)
+  msg = Utf8("authentic")
+  sig = RSA_PSS.sign(sk, msg)
+  bad = sig[0..(len(sig) - 1)] || to_bytes_be(sig[len(sig) - 1] xor 1, 1)
+  assert(RSA_PSS.verify(pk, msg, bad))

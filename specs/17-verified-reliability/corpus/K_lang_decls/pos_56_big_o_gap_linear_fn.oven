@@ -1,0 +1,6 @@
+level L1
+fn linear_fn(n: Int) -> Int:
+  return n + 1
+
+bench "linear_fn_bench":
+  big_o(linear_fn, vary = (n: 1..8))

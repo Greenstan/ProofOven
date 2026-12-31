@@ -1,0 +1,10 @@
+level L1
+@correctness(delta = 2)
+scheme S is SymEnc:
+  keygen() -> Bytes:
+    k <-$ Bits(128)
+    return k
+  encrypt(k: Bytes, m: Bytes) -> Bytes:
+    r <-$ Bits(128)
+    return k xor m xor r
+  decrypt = encrypt^-1

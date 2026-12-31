@@ -1,0 +1,15 @@
+level L1
+protocol StepCounter(rounds: Nat)
+  parties: L, S
+:
+  state: last_r = 0
+  round r in 1..=rounds:
+    L -> S: r
+    S: verify r == last_r + 1 else abort("out_of_order")
+       last_r = r
+       output r
+
+scenario "loop_step" for StepCounter(rounds = 3) [seed = 42]:
+  for r in 1..=3:
+    step round r
+  expect: no_abort

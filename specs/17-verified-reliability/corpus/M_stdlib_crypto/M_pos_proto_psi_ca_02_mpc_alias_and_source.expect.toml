@@ -1,0 +1,8 @@
+id = "M_pos_proto_psi_ca_02_mpc_alias_and_source"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["proto.PSI_CA"]
+
+[modes.test]
+expect = "PASS"

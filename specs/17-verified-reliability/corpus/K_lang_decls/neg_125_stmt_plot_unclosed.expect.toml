@@ -1,0 +1,9 @@
+id = "K_neg_125_stmt_plot_unclosed"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "plot() missing closing paren"
+negative_features = ["stmt.plot"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

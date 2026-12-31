@@ -1,0 +1,9 @@
+id = "K_neg_196_attr_no_auto_test_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[no_auto_test]: unexpected argument"
+negative_features = ["attr.no_auto_test"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

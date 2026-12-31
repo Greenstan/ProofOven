@@ -1,0 +1,42 @@
+level L1
+
+fn inc(x: Int) -> Int:
+  return x + 1
+
+fn fact(n: Int) -> Int:
+  if n <= 1:
+    return 1
+  return n * fact(n - 1)
+
+test "named fn recursive fn and closure in map filter fold":
+  offset = 100
+  add_off = (x) => x + offset
+  assert(map([1, 2, 3], inc) == [2, 3, 4])
+  assert(map([1, 3, 4], fact) == [1, 6, 24])
+  assert(map([1, 2], add_off) == [101, 102])
+  assert(filter([1, 2, 3, 4], (x) => x >= 3) == [3, 4])
+  assert(fold(["a", "b", "c"], "", (acc, s) => acc + s) == "abc")
+
+test "floats bigints sets tuples maps and matrices":
+  assert(sum([1.5, 2.5, 3.0]) == 7.0)
+  assert(prod((2.0, 3.5)) == 7.0)
+  assert(sum(set([10, 20, 10])) == 30)
+  assert(prod(set([2, 3, 2])) == 6)
+  assert(abs(-3.5) == 3.5)
+  big_a = 1000000000000000000001
+  big_b = 1000000000000000000002
+  assert(min(big_a, big_b) == big_a)
+  assert(max(big_a, big_b) == big_b)
+  assert(len({"a": 1, "b": 2}) == 2)
+  assert(len(set([1, 2, 2, 3])) == 3)
+  assert(len((1, 2, 3, 4)) == 4)
+  m = Matrix([[1, 2], [3, 4]])
+  assert(len(m) == 2)
+  assert(map2d(m, (x) => x * 2) == [[2, 4], [6, 8]])
+  assert(map_deep(hex"0102", (b) => int(b) + 10) == [11, 12])
+  assert(zip((1, 2, 3), (4, 5)) == [(1, 4), (2, 5)])
+
+test "range 2-arg and 3-arg negative step":
+  assert(range(2, 6) == [2, 3, 4, 5])
+  assert(range(0, 10, 3) == [0, 3, 6, 9])
+  assert(range(5, 0, -2) == [5, 3, 1])

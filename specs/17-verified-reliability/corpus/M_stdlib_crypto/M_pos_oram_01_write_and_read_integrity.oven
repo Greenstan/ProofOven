@@ -1,0 +1,11 @@
+level L1
+import std.adv.PathORAM
+
+test "path_oram_write_read_blocks":
+  st = PathORAM.init(8, 4)
+  (st, wr, p1, s1) = PathORAM.access(st, "write", 3, "block-three")
+  assert(wr == "block-three")
+  assert(len(p1) == 4)
+  (st, rd, p2, s2) = PathORAM.access(st, "read", 3, 0)
+  assert(rd == "block-three")
+  assert(len(p2) == 4)

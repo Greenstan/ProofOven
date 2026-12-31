@@ -5,8 +5,8 @@ use proofoven_syntax::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assumptions::{
-    canonical_assumption_name, is_generic_metavariable_name, is_known_std_assumption,
-    is_known_std_notion, is_numeric_assumption_arg, is_resolved_assumption_base,
+    canonical_assumption_name, is_generic_metavariable_name, is_known_capability_name,
+    is_numeric_assumption_arg, is_precondition_expr, is_resolved_assumption_base,
     lookup_curve_name, lookup_stdlib_primitive_name, parse_assumption_parts,
     parse_rsa_modulus_bits, split_assumption_base,
 };
@@ -210,34 +210,6 @@ impl ScopeIndex {
     }
 }
 
-fn is_known_capability_name(name: &str) -> bool {
-    let low = name.trim().to_ascii_lowercase();
-    is_known_std_assumption(name)
-        || is_known_std_notion(name)
-        || matches!(
-            low.as_str(),
-            "hvzk"
-                | "zeroknowledge"
-                | "zk"
-                | "soundness"
-                | "knowledgesoundness"
-                | "special_soundness"
-                | "completeness"
-                | "extractability"
-                | "ind_cpa"
-                | "ind_cca"
-                | "ind_cca2"
-                | "euf_cma"
-                | "suf_cma"
-                | "prf"
-                | "prp"
-                | "sprp"
-                | "cr"
-                | "hiding"
-                | "binding"
-        )
-}
-
 fn compact_expr_text(expr: &Expr) -> String {
     canonical_assumption_name(&format_expr(expr))
 }
@@ -257,29 +229,8 @@ fn assumption_atoms<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     }
 }
 
-fn is_precondition_expr(expr: &Expr) -> bool {
-    match expr {
-        Expr::Binary { op, .. } => matches!(
-            op,
-            BinOp::Eq
-                | BinOp::Ne
-                | BinOp::Lt
-                | BinOp::Le
-                | BinOp::Gt
-                | BinOp::Ge
-                | BinOp::And
-                | BinOp::Or
-                | BinOp::Implies
-                | BinOp::Iff
-                | BinOp::In
-        ),
-        Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bits { .. } => true,
-        Expr::Unary { op: UnaryOp::Not, .. } => true,
-        _ => false,
-    }
-}
-
 fn check_assumption_like(
+    decl_kind: &str,
     kind_label: &str,
     owner: &str,
     expr: &Expr,
@@ -297,7 +248,7 @@ fn check_assumption_like(
     let (base, args) = parse_assumption_parts(&raw);
     if !idx.is_resolved_assumption(&base) {
         let message = format!(
-            "protocol '{owner}' {} unknown {} '{raw}' (not declared in scope or registered in std.assump)",
+            "{decl_kind} '{owner}' {} unknown {} '{raw}' (not declared in scope or registered in std.assump)",
             if kind_label == "assumes" { "assumes" } else { "requires" },
             if kind_label == "assumes" {
                 "assumption"
@@ -329,9 +280,9 @@ fn check_assumption_like(
                     OvenVerdict::Underbaked,
                     span,
                     format!(
-                        "protocol '{owner}' {} `{base}({arg})` with unresolved assumption argument '{arg}' (not a stdlib primitive, declared algebra/scheme/function, curve, or generic metavariable)"
-                    , if kind_label == "assumes" { "assumes" } else { "requires" }
-                ),
+                        "{decl_kind} '{owner}' {} `{base}({arg})` with unresolved assumption argument '{arg}' (not a stdlib primitive, declared algebra/scheme/function, curve, or generic metavariable)",
+                        if kind_label == "assumes" { "assumes" } else { "requires" }
+                    ),
                 )
                 .with_cause(BurnCause::CapabilityGap)
                 .with_repair(format!(
@@ -455,7 +406,7 @@ pub fn check_protocol_header_clauses(
                     let mut atoms = Vec::new();
                     assumption_atoms(&r.node, &mut atoms);
                     for atom in atoms {
-                        check_assumption_like("requires", name, atom, r.span, &idx, diags);
+                        check_assumption_like("protocol", "requires", name, atom, r.span, &idx, diags);
                     }
                 }
                 // PRO-03: validate `assuming` assumptions (same code/message as prover for dedup).
@@ -548,6 +499,22 @@ pub fn check_protocol_header_clauses(
                             .with_repair(format!(
                                 "List each party once in functionality '{name}' (remove the duplicate '{p}')."
                             )),
+                        );
+                    }
+                }
+            }
+            TopDecl::Theorem { name, headers, .. } | TopDecl::Lemma { name, headers, .. } => {
+                let decl_kind = if matches!(&decl.node, TopDecl::Lemma { .. }) {
+                    "lemma"
+                } else {
+                    "theorem"
+                };
+                for r in &headers.requires {
+                    let mut atoms = Vec::new();
+                    assumption_atoms(&r.node, &mut atoms);
+                    for atom in atoms {
+                        check_assumption_like(
+                            decl_kind, "requires", name, atom, r.span, &idx, diags,
                         );
                     }
                 }

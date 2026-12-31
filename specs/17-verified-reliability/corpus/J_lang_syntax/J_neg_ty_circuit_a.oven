@@ -1,0 +1,3 @@
+level L1
+fn f(c: Circuit(Bits(8))) -> Int:
+  return 0

@@ -1,0 +1,10 @@
+id = "J_neg_kw_or_b"
+category = "J"
+rationale = "Or operator applied to string instead of Bool."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.or"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

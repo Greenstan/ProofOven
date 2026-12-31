@@ -1,0 +1,4 @@
+level L1
+
+fn circuit_depth(g: Circuit(Bits(16) -> Bits(16))) -> Int:
+  return 1

@@ -1,0 +1,41 @@
+level L1
+
+test "crt wrong type":
+  x = crt("bad")
+  assert(x >= 0)
+
+test "egcd wrong arity":
+  x = egcd(10)
+  assert(x.0 >= 0)
+
+test "mod_inv wrong type":
+  x = mod_inv("a", 7)
+  assert(x >= 0)
+
+test "mod_pow wrong arity":
+  x = mod_pow(2, 3)
+  assert(x >= 0)
+
+test "is_prime wrong type":
+  x = is_prime("17")
+  assert(x == true)
+
+test "gcd wrong arity":
+  x = gcd(12)
+  assert(x >= 0)
+
+test "lcm wrong type":
+  x = lcm(None, 5)
+  assert(x >= 0)
+
+test "totient wrong type":
+  x = totient("10")
+  assert(x >= 0)
+
+test "is_primitive_root wrong arity":
+  x = is_primitive_root(2)
+  assert(x == true)
+
+test "find_generator wrong type":
+  x = find_generator("11")
+  assert(x >= 0)

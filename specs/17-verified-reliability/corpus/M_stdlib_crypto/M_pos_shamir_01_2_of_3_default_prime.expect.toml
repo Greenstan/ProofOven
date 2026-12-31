@@ -1,0 +1,8 @@
+id = "M_pos_shamir_01_2_of_3_default_prime"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.Shamir"]
+
+[modes.test]
+expect = "PASS"

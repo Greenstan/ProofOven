@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "sha1_boundary_55_56_64":
+  assert(std.legacy.SHA1(Utf8("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")) == hex"4d055f5334ac4bca50260deff4707cd8d4fc1454")
+  assert(std.legacy.SHA1(Utf8("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")) == hex"049adea016c8a8e3b7a9054aeeaa8643453bebd9")
+  assert(std.legacy.SHA1(Utf8("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")) == hex"9d682ff9a7018603023176b8c12926c6a15510ee")

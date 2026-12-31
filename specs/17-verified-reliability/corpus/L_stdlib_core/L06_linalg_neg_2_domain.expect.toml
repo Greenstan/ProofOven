@@ -1,0 +1,11 @@
+id = "L_neg_14_linalg_domain"
+category = "L"
+rationale = "Invalid algebraic/shape/length domains across all 14 linalg/poly/NTT/EC functions."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.GF", "fn.Z", "fn.Matrix", "fn.gf_mul", "fn.transpose", "fn.mat_mul", "fn.det", "fn.inv", "fn.rref", "fn.poly_eval", "fn.lagrange_interp", "fn.ntt", "fn.intt", "fn.batch_ec_mul"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 17

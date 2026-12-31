@@ -1,0 +1,9 @@
+id = "K_neg_35_functionality_unknown_deliver_party"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "functionality delivering to undeclared party"
+negative_features = ["decl.functionality"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

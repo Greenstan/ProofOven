@@ -1,0 +1,10 @@
+id = "K_neg_83_stmt_verify_fails"
+category = "K"
+primary_mode = "test"
+expected_verdict = "FAIL"
+notes = "verify fails at runtime triggering abort"
+negative_features = ["stmt.verify"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

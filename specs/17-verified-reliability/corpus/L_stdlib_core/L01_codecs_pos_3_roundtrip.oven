@@ -1,0 +1,15 @@
+level L1
+
+test "Alpha26 roundtrip composition":
+  assert(Alpha26.decode(Alpha26.encode("ProofOven")) == "PROOFOVEN")
+  assert(Alpha26.decode(Alpha26.lossy("Hi, Bob!")) == "HIBOB")
+
+test "Hex roundtrip composition":
+  h = "00112233445566778899aabbccddeeff"
+  assert(Hex.encode(Hex.decode(h)) == h)
+  assert(Hex.decode(Hex.encode(Utf8.encode("oven"))) == Utf8.encode("oven"))
+
+test "Utf8 roundtrip composition":
+  s = "key=value:256"
+  assert(Utf8.decode(Utf8.encode(s)) == s)
+  assert(Hex.encode(Utf8.encode("A")) == "41")

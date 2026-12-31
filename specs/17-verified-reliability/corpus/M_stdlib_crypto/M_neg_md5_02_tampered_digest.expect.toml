@@ -1,0 +1,9 @@
+id = "M_neg_md5_02_tampered_digest"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.MD5"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "K_neg_40_zk_tx_malformed_require"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "zk_tx with incomplete require constraint"
+negative_features = ["decl.zk_tx"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

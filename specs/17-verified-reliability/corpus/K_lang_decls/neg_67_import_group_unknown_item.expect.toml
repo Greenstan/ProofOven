@@ -1,0 +1,9 @@
+id = "K_neg_67_import_group_unknown_item"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "import group referencing nonexistent symbol"
+negative_features = ["decl.import_group"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,9 @@
+id = "K_neg_59_sketch_missing_ret_type"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "sketch missing return type after arrow"
+negative_features = ["decl.sketch"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,23 @@
+level L3
+import std.assump.MLWE
+
+module N_Pos21_FalconRenyi(secparam lambda = 128):
+  game Real_Sample:
+    z <-$ Z_q
+    return z
+
+  game Ideal_Sample:
+    z <-$ Z_q
+    return z
+
+  theorem falcon_renyi_bound
+    assuming MLWE
+    threat chosen-message adversary (QPT) in QROM(H)
+    claim: Real_Sample ~=_s Ideal_Sample
+    bound: q / 2^128
+  proof:
+    Real_Sample
+      ~> Ideal_Sample by renyi (discrete_gaussian_precision) | loss: q / 2^128
+
+  refine falcon_renyi_bound:
+    target: quantum 128 bits

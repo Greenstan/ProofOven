@@ -1,0 +1,9 @@
+id = "K_neg_115_stmt_if_missing_cond"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "if statement missing condition"
+negative_features = ["stmt.if"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

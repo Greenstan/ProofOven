@@ -1,0 +1,9 @@
+level L1
+
+test "aes_ctr_empty_and_partial":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  iv = hex"00000000000000000000000000000001"
+  assert(AES_CTR.encrypt(key = k, iv = iv, data = hex"") == hex"")
+  pt = Utf8("ctr-partial-19bytes")
+  ct = AES_CTR.encrypt(key = k, iv = iv, data = pt)
+  assert(AES_CTR.decrypt(key = k, iv = iv, data = ct) == pt)

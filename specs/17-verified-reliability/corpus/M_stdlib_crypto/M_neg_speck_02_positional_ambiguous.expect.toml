@@ -1,0 +1,9 @@
+id = "M_neg_speck_02_positional_ambiguous"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.SPECK"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

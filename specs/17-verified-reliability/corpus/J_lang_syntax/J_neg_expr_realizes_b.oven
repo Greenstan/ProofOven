@@ -1,0 +1,4 @@
+level L3
+protocol P:
+  realizes
+  parties: A, B

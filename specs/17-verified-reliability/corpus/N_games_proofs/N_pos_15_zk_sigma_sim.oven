@@ -1,0 +1,53 @@
+level L2
+import std.assump.DLOG
+
+module N_Pos15_SigmaZK(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  functionality F_ZK:
+    parties: P, V
+    on input(P, Witness(w)):
+      deliver(V, Accept(1))
+
+  protocol SigmaID
+    realizes F_ZK
+    assuming DLOG(G)
+    threat malicious static (1-of-2, PPT)
+    oracles H: RandomOracle("n_pos15/zk")
+  :
+    round 1:
+      P: r <-$ Z_q
+      P -> V: g^r
+      V: e <-$ Z_q
+      V -> P: e
+      P: output r + e
+
+  simulator Sim_ZK_P for SigmaID realizing F_ZK:
+    z <-$ Z_q
+    output z
+
+  simulator Sim_ZK_V for SigmaID realizing F_ZK:
+    s <-$ Z_q
+    output s
+
+  theorem sigma_zk_realizes
+    assuming DLOG(G)
+    threat malicious static (1-of-2, PPT) in ROM(H)
+    claim: SigmaID realizes F_ZK
+    bound: Adv(DLOG(G))
+  proof:
+    case honest(P, V):
+      by egg (group_exp_comm)
+
+    case corrupt(P) using Sim_ZK_P:
+      game H1 = Real(SigmaID) with:
+        replace H by LazyRO(H)
+      game H2 = H1 with:
+        on query H(m):
+          if m == 0: bad_q = true
+      Real(SigmaID)
+        ~> Ideal(Sim_ZK_P) by sim_synth (Sim_ZK_P) | loss: 0
+
+    case sim(V) using Sim_ZK_V:
+      Real(SigmaID)
+        ~> Ideal(Sim_ZK_V) by egg (bijective_reparam) | loss: 0

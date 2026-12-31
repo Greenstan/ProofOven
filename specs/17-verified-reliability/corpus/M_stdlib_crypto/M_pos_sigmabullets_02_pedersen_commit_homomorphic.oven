@@ -1,0 +1,8 @@
+level L1
+
+test "sigma_bullets_pedersen_commit":
+  c1 = SigmaBullets.pedersen_commit(10, 100)
+  c2 = SigmaBullets.pedersen_commit(20, 200)
+  c_sum = SigmaBullets.pedersen_commit(30, 300)
+  assert(c1 + c2 == c_sum)
+  assert(c1 != c2)

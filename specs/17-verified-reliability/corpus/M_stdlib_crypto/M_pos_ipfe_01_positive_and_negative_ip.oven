@@ -1,0 +1,11 @@
+level L1
+import std.adv.IPFE
+
+test "ipfe_signed_inner_product":
+  (pk, msk) = IPFE.setup(4)
+  x = [12, -35, 100, 7]
+  ct = IPFE.encrypt(pk, x)
+  sk1 = IPFE.keygen(msk, [3, 2, 5, -1])
+  sk2 = IPFE.keygen(msk, [-10, -20, -30, -40])
+  assert(IPFE.decrypt(sk1, ct) == 459)
+  assert(IPFE.decrypt(sk2, ct) == -2700)

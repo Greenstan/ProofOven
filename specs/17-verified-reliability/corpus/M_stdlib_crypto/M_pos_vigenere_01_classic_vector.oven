@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "vigenere_lemon_vector":
+  ct = std.classical.Vigenere.encrypt("ATTACKATDAWN", "LEMON")
+  assert(ct == "LXFOPVEFRNHR")
+  assert(std.classical.Vigenere.decrypt(ct, "LEMON") == "ATTACKATDAWN")

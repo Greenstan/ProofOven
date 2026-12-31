@@ -1,0 +1,4 @@
+level L1
+test "tensor_rt":
+  x = 1 tensor 2
+  assert(x == (1, 2))

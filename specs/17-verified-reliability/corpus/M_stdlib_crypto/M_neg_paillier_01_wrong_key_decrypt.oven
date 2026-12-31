@@ -1,0 +1,7 @@
+level L1
+
+test "paillier_wrong_sk_mismatch":
+  (pk1, sk1) = Paillier.keygen(64)
+  (pk2, sk2) = Paillier.keygen(64)
+  c = Paillier.encrypt(pk1, 1234)
+  assert(Paillier.decrypt(sk2, c) == 1234)

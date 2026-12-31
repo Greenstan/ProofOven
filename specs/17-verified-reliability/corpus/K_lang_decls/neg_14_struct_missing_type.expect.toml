@@ -1,0 +1,9 @@
+id = "K_neg_14_struct_missing_type"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "struct field missing type annotation"
+negative_features = ["decl.struct"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

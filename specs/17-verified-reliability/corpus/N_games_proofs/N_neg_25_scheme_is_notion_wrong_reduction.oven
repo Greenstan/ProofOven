@@ -1,0 +1,32 @@
+level L3
+import std.notions.IND_CPA
+import std.assump.DDH
+
+module N_Neg25_WrongSchemeRed(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  scheme BrokenEG is PKE:
+    keygen() -> (G.Elem, G.Scalar):
+      sk <-$ G.Scalar
+      return (G.g ^ sk, sk)
+    encrypt(pk: G.Elem, m: G.Elem) -> (G.Elem, G.Elem):
+      r <-$ G.Scalar
+      return (G.g ^ r, m * pk ^ 0)
+    decrypt(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:
+      (c1, c2) = c
+      return c2
+
+  reduction R_Bad(A) for DDH(G):
+    distinguish(X, Y, Z):
+      (m0, m1) <- A.choose(X)
+      b <-$ Bool
+      b2 <- A.guess((Y, (if b then m1 else m0) * Z))
+      return b2 == b
+
+  theorem broken_eg_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: BrokenEG is IND_CPA
+    bound: Adv(DDH(G))
+  proof:
+    by reduce DDH(G) using R_Bad

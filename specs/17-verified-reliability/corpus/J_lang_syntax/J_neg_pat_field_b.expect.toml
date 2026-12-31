@@ -1,0 +1,12 @@
+id = "J_neg_pat_field_b"
+category = "J"
+rationale = "Field assignment to non-existent struct field."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["pat.field"]
+tracked_bug = "W7-J-01"
+bug_notes = "Writing an undeclared struct field `s.b = 2` silently inserts key 'b' into the runtime map instead of failing."
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

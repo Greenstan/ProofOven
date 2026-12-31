@@ -1,0 +1,21 @@
+level L1
+
+test "Alpha26 encode rejects punctuation":
+  x = Alpha26.encode("HI!")
+  assert(len(x) == 2)
+
+test "Alpha26 encode rejects digits":
+  x = Alpha26.encode("A1")
+  assert(len(x) == 1)
+
+test "Hex decode rejects non-hex digit":
+  x = Hex.decode("zz00")
+  assert(len(x) == 2)
+
+test "Hex decode rejects invalid char after prefix":
+  x = Hex.decode("0x12g4")
+  assert(len(x) == 2)
+
+test "Utf8 decode rejects invalid byte sequence":
+  x = Utf8.decode(hex"fffe")
+  assert(len(x) >= 0)

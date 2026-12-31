@@ -1,0 +1,10 @@
+id = "N_neg_30_reduce_zero_loss"
+category = "N"
+rationale = "Reduction hop illegally claims `loss: 0` instead of `Adv(DDH(G))`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.reduce"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

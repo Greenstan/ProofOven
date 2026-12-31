@@ -1,0 +1,9 @@
+id = "K_neg_21_scheme_missing_decrypt"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "SymEnc scheme missing required decrypt method"
+negative_features = ["decl.scheme"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

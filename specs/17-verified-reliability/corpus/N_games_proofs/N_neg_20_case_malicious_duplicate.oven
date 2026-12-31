@@ -1,0 +1,32 @@
+level L2
+
+module N_Neg20_DupMalicious(secparam lambda = 128):
+  functionality F_Mal2:
+    parties: P1, P2
+    on input(P1, Send(x)):
+      deliver(P2, Out(x))
+
+  protocol Pi_Mal2
+    realizes F_Mal2
+    threat malicious static (1-of-2, unbounded)
+  :
+    parties: P1, P2
+    round 1:
+      P1 -> P2: x
+      P2: output x
+
+  simulator Sim_Mal2 for Pi_Mal2 realizing F_Mal2:
+    u <-$ Z(17)
+    output u
+
+  theorem dup_malicious
+    threat malicious static (1-of-2, unbounded)
+    claim: Pi_Mal2 realizes F_Mal2
+    bound: 0
+  proof:
+    case malicious(P1) using Sim_Mal2:
+      by stat_tvd (ok)
+    case malicious(P1) using Sim_Mal2:
+      by stat_tvd (ok)
+    case malicious(P2) using Sim_Mal2:
+      by stat_tvd (ok)

@@ -1,0 +1,3 @@
+level L1
+impl MyTrait for:
+  fn f() -> Int: return 1

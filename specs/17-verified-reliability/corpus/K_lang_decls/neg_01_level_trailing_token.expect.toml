@@ -1,0 +1,9 @@
+id = "K_neg_01_level_trailing_token"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Malformed trailing token after level L1"
+negative_features = ["decl.level"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

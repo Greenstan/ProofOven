@@ -1,0 +1,4 @@
+level L1
+
+test "list converts reversed range":
+  assert(list(reversed(1..4)) == [3, 2, 1])

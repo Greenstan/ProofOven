@@ -1,0 +1,10 @@
+id = "J_neg_kw_not_b"
+category = "J"
+rationale = "Not operator applied to integer scalar."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.not"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

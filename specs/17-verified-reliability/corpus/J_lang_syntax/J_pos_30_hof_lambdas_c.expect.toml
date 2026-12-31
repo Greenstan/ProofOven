@@ -1,0 +1,12 @@
+id = "J_pos_30_hof_lambdas_c"
+category = "J"
+rationale = "Curried closures, braced lambda blocks, higher-order composition, and modular inverse."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.return", "uop.inv", "op.fat_arrow", "op.arrow", "op.pipe_gt", "expr.lambda_expr", "expr.lambda_block", "expr.higher_order", "expr.call_named_args", "ty.fn"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

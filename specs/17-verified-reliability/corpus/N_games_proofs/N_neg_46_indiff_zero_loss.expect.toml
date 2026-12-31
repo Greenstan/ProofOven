@@ -1,0 +1,10 @@
+id = "N_neg_46_indiff_zero_loss"
+category = "N"
+rationale = "`by indiff` requires a strictly positive indifferentiability loss bound."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.indiff"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

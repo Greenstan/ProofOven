@@ -1,0 +1,34 @@
+level L3
+import std.assump.DDH
+
+module N_Neg62_EstMismatch(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_E2:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, m * g^(a * b))
+
+  game Ideal_E2:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, m * g^c)
+
+  reduction Red_E2(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  theorem mismatched_est_thm
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_E2 ~=_c Ideal_E2
+    bound: Adv(DDH(G))
+  proof:
+    Real_E2 ~> Ideal_E2 by reduce DDH(G) using Red_E2 | loss: Adv(DDH(G))
+
+  refine mismatched_est_thm:
+    target: classical 128 bits
+    params: G = P256
+    estimators:
+      DDH(G) = ML-KEM-1024

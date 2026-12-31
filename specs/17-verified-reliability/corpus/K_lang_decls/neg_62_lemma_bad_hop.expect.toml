@@ -1,0 +1,9 @@
+id = "K_neg_62_lemma_bad_hop"
+category = "K"
+primary_mode = "bake"
+expected_verdict = "BURNT"
+notes = "lemma with unprovable hop fails bake"
+negative_features = ["decl.lemma"]
+
+[modes.bake]
+expect = "BURNT"

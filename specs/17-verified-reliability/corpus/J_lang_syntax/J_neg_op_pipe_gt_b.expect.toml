@@ -1,0 +1,10 @@
+id = "J_neg_op_pipe_gt_b"
+category = "J"
+rationale = "Pipe operator |> into non-callable integer."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["op.pipe_gt"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,24 @@
+level L1
+
+fn affine_stats(x: Float, scale: Float, bias: Float) -> (Float, Float):
+  y = x
+  y += bias
+  y -= 0.25
+  y *= scale
+  y /= 2.0
+  rem = 17
+  rem %= 5
+  z = -y + (rem * 0.5)
+  return (y, z)
+
+test "float arithmetic and comparisons":
+  (lo, hi) = affine_stats(3.5, 4.0, 1.25)
+  assert(lo == 9.0)
+  assert(hi == -8.0)
+  assert(lo > hi and hi < lo and lo >= 9.0 and hi <= -8.0)
+  assert(lo != hi)
+  assert((2.0^3) == 8.0)
+  xs = [0.5, 1.5, 2.5]
+  pick = if xs[1] > 1.0 then true else false
+  assert(pick == true)
+  assert((xs[0] == 2.0) == false)

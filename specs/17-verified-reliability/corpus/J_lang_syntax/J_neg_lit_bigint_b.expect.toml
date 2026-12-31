@@ -1,0 +1,9 @@
+id = "J_neg_lit_bigint_b"
+category = "J"
+rationale = "BigInt literal used as assignment target."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["lit.bigint"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

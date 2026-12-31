@@ -1,0 +1,5 @@
+level L1
+test "pipeeq_str":
+  x = 1
+  x |= "a"
+  assert(x == 0)

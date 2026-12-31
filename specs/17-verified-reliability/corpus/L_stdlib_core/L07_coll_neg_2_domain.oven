@@ -1,0 +1,77 @@
+level L1
+
+test "push wrong arity":
+  x = push([1])
+  assert(len(x) > 0)
+
+test "append wrong arity":
+  x = append([1])
+  assert(len(x) > 0)
+
+test "reverse missing arg":
+  x = reverse()
+  assert(len(x) >= 0)
+
+test "sort unorderable mixed types":
+  x = sort([1, "a"])
+  assert(len(x) == 2)
+
+test "keys missing arg":
+  x = keys()
+  assert(len(x) >= 0)
+
+test "values missing arg":
+  x = values()
+  assert(len(x) >= 0)
+
+test "int missing arg":
+  x = int()
+  assert(x >= 0)
+
+test "float missing arg":
+  x = float()
+  assert(x >= 0.0)
+
+test "bytes missing arg":
+  x = bytes()
+  assert(len(x) >= 0)
+
+test "bits negative value":
+  x = bits(-1, 8)
+  assert(x >= 0)
+
+test "bits overflow width":
+  x = bits(256, 8)
+  assert(x >= 0)
+
+test "bits zero width":
+  x = bits(0, 0)
+  assert(len(x) >= 0)
+
+test "set rejects None":
+  x = set(None)
+  assert(len(x) >= 0)
+
+test "list rejects None":
+  x = list(None)
+  assert(len(x) >= 0)
+
+test "diff wrong arity":
+  x = diff(set([1]))
+  assert(len(x) >= 0)
+
+test "set_diff wrong arity":
+  x = set_diff(set([1]))
+  assert(len(x) >= 0)
+
+test "is_subset wrong arity":
+  x = is_subset(set([1]))
+  assert(x == true)
+
+test "is_superset wrong arity":
+  x = is_superset(set([1]))
+  assert(x == true)
+
+test "sym_diff wrong arity":
+  x = sym_diff(set([1]))
+  assert(len(x) >= 0)

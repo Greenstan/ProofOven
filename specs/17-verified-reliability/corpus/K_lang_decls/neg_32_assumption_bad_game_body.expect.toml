@@ -1,0 +1,9 @@
+id = "K_neg_32_assumption_bad_game_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "assumption containing malformed game body"
+negative_features = ["decl.assumption"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

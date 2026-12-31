@@ -1,0 +1,28 @@
+level L1
+
+test "crt pairs and egcd with negatives":
+  assert(crt([(2, 3), (3, 5), (2, 7)]) == 23)
+  (g, x, y) = egcd(-12, 18)
+  assert(g == 6)
+  assert((-12) * x + 18 * y == 6)
+
+test "mod_inv and mod_pow including negative exponent":
+  assert(mod_inv(3, 11) == 4)
+  assert(mod_pow(2, 10, 1000) == 24)
+  assert(mod_pow(3, -1, 11) == 4)
+
+test "is_prime gcd lcm totient":
+  assert(is_prime(2) == true)
+  assert(is_prime(97) == true)
+  assert(is_prime(1) == false)
+  assert(is_prime(0) == false)
+  assert(gcd(-12, 18) == 6)
+  assert(lcm(-4, 6) == 12)
+  assert(totient(1) == 1)
+  assert(totient(12) == 4)
+
+test "primitive roots and generator":
+  assert(is_primitive_root(2, 11) == true)
+  assert(is_primitive_root(3, 11) == false)
+  assert(find_generator(2) == 1)
+  assert(find_generator(11) == 2)

@@ -1,0 +1,37 @@
+level L1
+
+test "Lattice wrong type":
+  L = Lattice("not_a_matrix")
+  assert(L.rank > 0)
+
+test "from_generating_set wrong type":
+  L = Lattice.from_generating_set(42)
+  assert(L.rank > 0)
+
+test "q_ary_perp wrong type":
+  L = Lattice.q_ary_perp(42, 7)
+  assert(L.rank > 0)
+
+test "q_ary_image wrong type":
+  L = Lattice.q_ary_image("bad", 7)
+  assert(L.rank > 0)
+
+test "ntru wrong type":
+  L = Lattice.ntru("bad", 11)
+  assert(L.rank > 0)
+
+test "knapsack wrong type":
+  L = Lattice.knapsack("bad", 10)
+  assert(L.rank > 0)
+
+test "kannan wrong type":
+  L = Lattice.kannan(42, [1, 2])
+  assert(L.rank > 0)
+
+test "hnp wrong samples type":
+  L = Lattice.hnp(101, "not_samples")
+  assert(L.rank > 0)
+
+test "Lattice unknown named arg":
+  L = Lattice(bogus=[[1, 0], [0, 1]])
+  assert(L.rank > 0)

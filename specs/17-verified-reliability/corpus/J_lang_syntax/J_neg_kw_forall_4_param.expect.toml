@@ -1,0 +1,9 @@
+id = "J_neg_kw_forall_4_param"
+category = "J"
+rationale = "Reserved forall used as function parameter name."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.forall"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

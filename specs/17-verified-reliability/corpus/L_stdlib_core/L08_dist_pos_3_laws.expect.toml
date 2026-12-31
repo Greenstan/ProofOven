@@ -1,0 +1,9 @@
+id = "L_pos_24_dist_laws"
+category = "L"
+rationale = "Exact mathematical laws: TVD identity/symmetry, H_inf < H, choose uniqueness, hist mass conservation."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["dist.uniform", "dist.bernoulli", "dist.cbd", "dist.discrete_gauss", "dist.laplace", "dist.choose", "dist.tvd", "dist.shannon_entropy", "dist.entropy", "dist.min_entropy", "dist.hist"]
+
+[modes.test]
+expect = "PASS"

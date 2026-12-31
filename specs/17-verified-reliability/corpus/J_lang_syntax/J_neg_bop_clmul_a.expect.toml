@@ -1,0 +1,10 @@
+id = "J_neg_bop_clmul_a"
+category = "J"
+rationale = "Carry-less multiply applied to boolean."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.clmul"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

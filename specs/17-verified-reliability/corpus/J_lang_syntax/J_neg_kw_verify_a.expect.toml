@@ -1,0 +1,9 @@
+id = "J_neg_kw_verify_a"
+category = "J"
+rationale = "Verify statement missing else abort clause expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.verify"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

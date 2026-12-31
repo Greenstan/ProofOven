@@ -1,0 +1,5 @@
+level L1
+fn f() -> Int:
+  if forall x: x == 0:
+    return 1
+  return 0

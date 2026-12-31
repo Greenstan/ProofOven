@@ -1,0 +1,8 @@
+level L1
+
+test "mlkem_flipped_ct_produces_different_ss":
+  (pk, sk) = MLKEM.keygen(768)
+  (ct, ss_good) = MLKEM.encaps(pk)
+  bad_ct = to_bytes_be(ct[0] xor 1, 1) || ct[1..len(ct)]
+  ss_bad = MLKEM.decaps(sk, bad_ct)
+  assert(ss_bad == ss_good)

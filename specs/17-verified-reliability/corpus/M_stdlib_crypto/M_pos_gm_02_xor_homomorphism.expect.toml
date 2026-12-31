@@ -1,0 +1,8 @@
+id = "M_pos_gm_02_xor_homomorphism"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.GoldwasserMicali"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,9 @@
+id = "J_neg_kw_continue_b"
+category = "J"
+rationale = "Continue given invalid operand expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.continue"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

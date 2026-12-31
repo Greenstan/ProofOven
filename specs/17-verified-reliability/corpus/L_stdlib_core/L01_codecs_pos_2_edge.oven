@@ -1,0 +1,19 @@
+level L1
+
+test "Alpha26 empty lowercase and callable namespace":
+  assert(Alpha26.encode("") == [])
+  assert(Alpha26.lossy("123!@#") == [])
+  assert(Alpha26.decode([]) == "")
+  assert(Alpha26("az") == [0, 25])
+
+test "Hex empty prefix separators and callable namespace":
+  assert(Hex.decode("") == hex"")
+  assert(Hex.encode(hex"") == "")
+  assert(Hex.decode("0xDE_AD BE_EF") == hex"deadbeef")
+  assert(Hex("00ff") == hex"00ff")
+
+test "Utf8 empty multibyte and callable namespace":
+  assert(Utf8.encode("") == hex"")
+  assert(Utf8.decode(hex"") == "")
+  assert(len(Utf8.decode(hex"c3a9")) == 1)
+  assert(Utf8("ok") == hex"6f6b")

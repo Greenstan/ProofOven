@@ -1,0 +1,73 @@
+level L3
+import std.assump.MLWE
+
+module N_Pos19_FO_MLKEM(secparam lambda = 128):
+  assumption MLWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_FO:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    ct = enc_fo(A, b, m)
+    ss = H(m, ct)
+    return (A, b, ct, ss)
+
+  game H_NoFail:
+    s <-$ Z_q
+    e <-$ Z_q
+    b = A * s + e
+    ct = enc_fo(A, b, m)
+    ss = H(m, ct)
+    return (A, b, ct, ss)
+
+  game H_MLWE:
+    u <-$ Z_q
+    ct = enc_fo(A, u, m)
+    ss = H(m, ct)
+    return (A, u, ct, ss)
+
+  game Ideal_FO:
+    u <-$ Z_q
+    ct = enc_fo(A, u, m)
+    ss <-$ Bits(256)
+    return (A, u, ct, ss)
+
+  reduction Red_FO(ch) for MLWE:
+    (pk_A, pk_b) = ch
+    ct = enc_fo(pk_A, pk_b, m)
+    ss = H(m, ct)
+    return (pk_A, pk_b, ct, ss)
+
+  lemma decaps_fail_bound(q_D: Nat)
+    bound: Pr[DecapsFail(q_D)] <= q_D / 2^224
+  proof:
+    by stat_tvd (decaps_failure_union_bound)
+
+  lemma o2h_bound(q_H: Nat)
+    bound: Pr[QROM_O2H(q_H)] <= 2 * q_H / 2^256
+  proof:
+    by stat_tvd (qrom_o2h_reprogramming)
+
+  theorem fo_mlkem768_cca2
+    assuming MLWE
+    threat chosen-ciphertext adversary (QPT) in QROM(H)
+    claim: Real_FO ~=_c Ideal_FO
+    bound: Adv(MLWE) + q_D / 2^224 + 2 * q_H / 2^256
+  proof:
+    Real_FO
+      ~> H_NoFail by bad_event(bad_decaps_fail) using decaps_fail_bound | loss: q_D / 2^224
+      ~> H_MLWE   by reduce MLWE using Red_FO                           | loss: Adv(MLWE)
+      ~> Ideal_FO by bad_event(bad_o2h) using o2h_bound                 | loss: 2 * q_H / 2^256
+
+  refine fo_mlkem768_cca2:
+    profile: lambda = 128, q_D = 2^20, q_H = 2^50, metric = br-fixed
+    target: quantum 128 bits
+    params: n = 256, k = 3, q = 3329, eta = 2

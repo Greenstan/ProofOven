@@ -1,0 +1,9 @@
+id = "N_pos_03_elgamal_pke_notion"
+category = "N"
+rationale = "Typed PKE scheme ElGamalPKE satisfies IND_CPA from DDH(G)."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+positive_features = ["proof.scheme_is_notion", "proof.theorem_headers", "tactic.reduce", "meta.refine_params", "meta.refine_target", "meta.threat_ppt"]
+
+[modes.bake]
+expect = "PROVED"

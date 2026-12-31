@@ -1,0 +1,57 @@
+level L1
+
+test "GF wrong type":
+  x = GF("256")
+  assert(x != None)
+
+test "Z wrong type":
+  x = Z("17")
+  assert(x != None)
+
+test "Matrix wrong type":
+  x = Matrix(42)
+  assert(len(x) >= 0)
+
+test "gf_mul wrong type":
+  x = gf_mul("a", 2)
+  assert(x >= 0)
+
+test "transpose wrong type":
+  x = transpose(42)
+  assert(len(x) >= 0)
+
+test "mat_mul wrong type":
+  x = mat_mul(42, [[1]])
+  assert(len(x) >= 0)
+
+test "det wrong type":
+  x = det(42)
+  assert(x >= 0)
+
+test "inv wrong type":
+  x = inv(42)
+  assert(len(x) >= 0)
+
+test "rref wrong type":
+  x = rref(42)
+  assert(len(x) >= 0)
+
+test "poly_eval wrong type":
+  x = poly_eval(42, 1)
+  assert(x >= 0)
+
+test "lagrange_interp wrong type":
+  x = lagrange_interp(42)
+  assert(len(x) >= 0)
+
+test "ntt wrong type":
+  x = ntt("abcd")
+  assert(len(x) >= 0)
+
+test "intt wrong type":
+  x = intt(42)
+  assert(len(x) >= 0)
+
+test "batch_ec_mul wrong curve type":
+  x = batch_ec_mul(42, [1, 2])
+  assert(len(x) >= 0)

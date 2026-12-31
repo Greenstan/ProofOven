@@ -1,0 +1,9 @@
+level L1
+
+test "chacha20_poly1305_rejects_wrong_key":
+  k1 = hex"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+  k2 = hex"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9e"
+  n = hex"070000004041424344454647"
+  (ct, tag) = ChaCha20_Poly1305.encrypt(k1, n, hex"", Utf8("msg"))
+  pt = ChaCha20_Poly1305.decrypt(k2, n, hex"", ct, tag)
+  assert(pt == Utf8("msg"))

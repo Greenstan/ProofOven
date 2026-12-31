@@ -1,0 +1,8 @@
+level L1
+
+test "zkp_three_arg_sigma_proof":
+  w = 424242
+  stmt = w * Ristretto255.G
+  pf = ZKP.prove("dlog/v1", stmt, w)
+  assert(ZKP.verify("dlog/v1", stmt, pf))
+  assert(not ZKP.verify("dlog/v1", 424243 * Ristretto255.G, pf))

@@ -1,0 +1,9 @@
+id = "K_pos_21_stub_aead_laws"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Constrained AEAD stub with laws and threat profile"
+positive_features = ["decl.level", "decl.stub"]
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,8 @@
+level L1
+
+@allow(legacy_primitive)
+test "rc4_involution_empty":
+  assert(std.legacy.RC4.encrypt(Utf8("Secret"), hex"") == hex"")
+  pt = bytes(range(0, 64))
+  ct = std.legacy.RC4.encrypt(Utf8("Secret"), pt)
+  assert(std.legacy.RC4.encrypt(Utf8("Secret"), ct) == pt)

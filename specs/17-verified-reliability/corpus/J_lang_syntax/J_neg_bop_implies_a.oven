@@ -1,0 +1,3 @@
+level L1
+test "implies_int":
+  assert(1 ==> true)

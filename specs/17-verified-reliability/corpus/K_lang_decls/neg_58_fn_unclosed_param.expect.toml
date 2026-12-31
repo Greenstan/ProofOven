@@ -1,0 +1,9 @@
+id = "K_neg_58_fn_unclosed_param"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "fn declaration missing closing paren"
+negative_features = ["decl.fn"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

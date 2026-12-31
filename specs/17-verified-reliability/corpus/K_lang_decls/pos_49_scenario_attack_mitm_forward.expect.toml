@@ -1,0 +1,10 @@
+id = "K_pos_49_scenario_attack_mitm_forward"
+category = "K"
+primary_mode = "roast"
+expected_verdict = "PASS"
+notes = "Scenario with attack block `on msg(...) as cap: forward(cap)`"
+positive_features = ["decl.level", "decl.protocol", "decl.scenario", "pstmt.manual_round", "pstmt.party_block", "pstmt.send_arrow", "stmt.output", "stmt.step_round", "attr.seed"]
+
+[modes.roast]
+expect = "PASS"
+args = ["--scenario", "relay_attack"]

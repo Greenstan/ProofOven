@@ -1,0 +1,21 @@
+level L1
+
+test "io.read_json missing file":
+  x = io.read_json("fixtures/missing.json")
+  assert(len(x) >= 0)
+
+test "io.read_json malformed json":
+  x = io.read_json("fixtures/bad.json")
+  assert(len(x) >= 0)
+
+test "io.read_csv missing file":
+  x = io.read_csv("fixtures/missing.csv")
+  assert(len(x) >= 0)
+
+test "io.read_hex_lines missing file":
+  x = io.read_hex_lines("fixtures/missing.hex")
+  assert(len(x) >= 0)
+
+test "io.read_hex_lines invalid hex":
+  x = io.read_hex_lines("fixtures/bad.hex")
+  assert(len(x) >= 0)

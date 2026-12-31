@@ -1,0 +1,9 @@
+id = "K_neg_179_attr_expected_iters_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@expected_iters: wrong target (fn)"
+negative_features = ["attr.expected_iters"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "affine_z26_list":
+  pt = [0, 5, 10, 15, 20, 25]
+  ct = std.classical.Affine.encrypt(pt, 9, 4)
+  assert(std.classical.Affine.decrypt(ct, 9, 4) == pt)

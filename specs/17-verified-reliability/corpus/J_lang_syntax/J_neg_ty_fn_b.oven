@@ -1,0 +1,3 @@
+level L1
+fn f(cb: Fn()) -> Int:
+  return 0

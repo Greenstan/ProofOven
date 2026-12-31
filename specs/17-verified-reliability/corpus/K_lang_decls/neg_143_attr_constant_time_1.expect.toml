@@ -1,0 +1,9 @@
+id = "K_neg_143_attr_constant_time_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@constant_time: wrong target (protocol)"
+negative_features = ["attr.constant_time"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

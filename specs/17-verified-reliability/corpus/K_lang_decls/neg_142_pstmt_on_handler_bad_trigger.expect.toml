@@ -1,0 +1,9 @@
+id = "K_neg_142_pstmt_on_handler_bad_trigger"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "on handler with unsupported trigger name"
+negative_features = ["pstmt.on_handler"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+id = "M_pos_aes128_trace_02_zero_key_zero_pt"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES128_trace"]
+
+[modes.test]
+expect = "PASS"

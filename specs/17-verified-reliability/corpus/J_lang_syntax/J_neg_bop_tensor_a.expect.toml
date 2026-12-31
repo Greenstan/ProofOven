@@ -1,0 +1,10 @@
+id = "J_neg_bop_tensor_a"
+category = "J"
+rationale = "Proof-only tensor operator rejected at runtime."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.tensor"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

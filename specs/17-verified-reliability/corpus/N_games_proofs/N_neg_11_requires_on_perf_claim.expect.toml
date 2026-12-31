@@ -1,0 +1,10 @@
+id = "N_neg_11_requires_on_perf_claim"
+category = "N"
+rationale = "Perfect indistinguishability claim `===` cannot depend on computational `requires DDH(G)`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.theorem_requires"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

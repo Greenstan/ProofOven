@@ -1,0 +1,11 @@
+id = "K_pos_39_phase_ident_commit"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Manifest-matching identifier phase header `phase commit:`"
+tracked_bug = "W6-K-02"
+bug_notes = "Manifest pattern and keywords.rs specify `phase <Name>:`, but parser.rs line 2992 requires a string literal (`phase \"name\":`)."
+positive_features = ["decl.level", "decl.protocol", "pstmt.phase", "pstmt.manual_round", "pstmt.party_block", "pstmt.send_arrow", "stmt.assign"]
+
+[modes.check]
+expect = "OK"

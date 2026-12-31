@@ -1,0 +1,10 @@
+id = "J_neg_op_range_incl_b"
+category = "J"
+rationale = "Inclusive range ..= with boolean bound."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["op.range_incl"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

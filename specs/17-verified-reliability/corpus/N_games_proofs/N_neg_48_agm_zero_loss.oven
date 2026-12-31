@@ -1,0 +1,18 @@
+level L3
+
+module N_Neg48_AgmZeroLoss(secparam lambda = 256):
+  game Real_KZG2:
+    tau <-$ Z_q
+    return g^(poly(tau))
+
+  game Ideal_KZG2:
+    tau <-$ Z_q
+    return g^(poly(tau))
+
+  theorem agm_zero
+    assuming q_SDH(G)
+    threat malicious (PPT) in AGM(G)
+    claim: Real_KZG2 ~= Ideal_KZG2
+    bound: 0
+  proof:
+    Real_KZG2 ~> Ideal_KZG2 by agm (q_SDH(G), bits = 256, deg = 16) | loss: 0

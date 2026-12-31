@@ -1,0 +1,29 @@
+level L3
+
+module N_Pos30_BLS_AGM(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_BLS:
+    sk <-$ Z_q
+    pk = g^sk
+    return pk
+
+  game Ideal_BLS:
+    sk <-$ Z_q
+    pk = g^sk
+    return pk
+
+  theorem bls_pop_agm
+    assuming DLOG(G)
+    threat malicious (PPT) in AGM(G)
+    claim: Real_BLS ~= Ideal_BLS
+    bound: d / 2^256 + Adv(DLOG(G))
+  proof:
+    Real_BLS
+      ~> Ideal_BLS by agm (DLOG(G), bits = 256, deg = 4) | loss: d / 2^256 + Adv(DLOG(G))
+
+  refine bls_pop_agm:
+    target: classical 128 bits
+    params: G = P256
+    estimators:
+      DLOG(G) = PollardRho

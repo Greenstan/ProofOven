@@ -1,0 +1,9 @@
+id = "N_pos_27_chop_md_indiff"
+category = "N"
+rationale = "Output-truncated Chop-MD hash indifferentiability (Coron et al. 2005)."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "tactic.indiff", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

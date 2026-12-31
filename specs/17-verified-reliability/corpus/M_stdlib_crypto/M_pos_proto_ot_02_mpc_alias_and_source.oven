@@ -1,0 +1,7 @@
+level L1
+
+test "proto_ot_via_std_mpc_and_source":
+  t1 = std.proto.OT
+  t2 = std.mpc.OT
+  assert(t1["theorem"] == t2["theorem"])
+  assert(len(t1["source"]) > 500)

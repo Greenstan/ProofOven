@@ -1,0 +1,8 @@
+level L1
+scheme NoDec is SymEnc:
+  keygen() -> Bytes:
+    k <-$ Bits(128)
+    return k
+  encrypt(k: Bytes, m: Bytes) -> Bytes:
+    r <-$ Bits(128)
+    return k xor m xor r

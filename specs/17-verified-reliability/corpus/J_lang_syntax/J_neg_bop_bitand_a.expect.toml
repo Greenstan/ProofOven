@@ -1,0 +1,10 @@
+id = "J_neg_bop_bitand_a"
+category = "J"
+rationale = "Bitwise AND applied to string."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.bitand"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

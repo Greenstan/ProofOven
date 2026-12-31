@@ -1,0 +1,9 @@
+id = "J_neg_op_sample_arrow_b"
+category = "J"
+rationale = "Sample arrow <-$ missing distribution RHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.sample_arrow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

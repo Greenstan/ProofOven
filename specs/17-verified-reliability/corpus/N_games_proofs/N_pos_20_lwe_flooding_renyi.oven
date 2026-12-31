@@ -1,0 +1,36 @@
+level L3
+import std.assump.MLWE
+
+module N_Pos20_LWEFlood(secparam lambda = 128):
+  assumption MLWE:
+    game Real:
+      s <-$ Z_q
+      e <-$ Z_q
+      b = A * s + e
+      return (A, b)
+    game Ideal:
+      u <-$ Z_q
+      return (A, u)
+
+  game Real_Flood:
+    s <-$ Z_q
+    e <-$ Z_q
+    return A * s + e
+
+  game Ideal_Flood:
+    u <-$ Z_q
+    return u
+
+  theorem lwe_flood_renyi
+    assuming MLWE
+    threat chosen-ciphertext adversary (QPT) in QROM(H)
+    claim: Real_Flood ~=_c Ideal_Flood
+    bound: 2 / 2^128
+  proof:
+    Real_Flood
+      ~> Ideal_Flood by renyi (gaussian_flooding) | loss: 2 / 2^128
+
+  refine lwe_flood_renyi:
+    profile: lambda = 128, metric = br-fixed
+    target: quantum 128 bits
+    params: n = 256, k = 3, q = 3329, eta = 2

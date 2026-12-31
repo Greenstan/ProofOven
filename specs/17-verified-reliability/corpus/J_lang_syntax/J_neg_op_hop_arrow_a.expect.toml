@@ -1,0 +1,11 @@
+id = "J_neg_op_hop_arrow_a"
+category = "J"
+rationale = "Hop arrow ~> missing target game."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.hop_arrow"]
+tracked_bug = "W6-J-08"
+bug_notes = "Malformed hop arrow `G0 ~> by eq` (missing target game) is silently accepted by check."
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

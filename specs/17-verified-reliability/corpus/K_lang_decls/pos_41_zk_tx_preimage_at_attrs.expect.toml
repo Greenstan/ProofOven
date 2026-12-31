@@ -1,0 +1,9 @@
+id = "K_pos_41_zk_tx_preimage_at_attrs"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "zk_tx Preimage with @ ZK circuit attributes"
+positive_features = ["decl.level", "decl.zk_tx", "attr.circuit", "attr.zk", "attr.zk_circuit", "attr.r1cs", "attr.plonk"]
+
+[modes.check]
+expect = "OK"

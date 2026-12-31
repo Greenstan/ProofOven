@@ -1,0 +1,9 @@
+id = "M_neg_pairing_02_wrong_arity"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.pairing"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "J_neg_ty_tuple_b"
+category = "J"
+rationale = "Tuple parameter type containing malformed expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.tuple"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

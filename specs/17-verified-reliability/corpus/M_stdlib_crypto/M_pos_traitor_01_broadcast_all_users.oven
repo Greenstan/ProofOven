@@ -1,0 +1,12 @@
+level L1
+import std.adv.TraitorTracing
+
+test "traitor_tracing_broadcast_all":
+  (pk, msk) = TraitorTracing.setup(8)
+  sk1 = TraitorTracing.keygen(msk, 1)
+  sk5 = TraitorTracing.keygen(msk, 5)
+  sk8 = TraitorTracing.keygen(msk, 8)
+  ct = TraitorTracing.encrypt(pk, "content-key-2026")
+  assert(TraitorTracing.decrypt(sk1, ct) == "content-key-2026")
+  assert(TraitorTracing.decrypt(sk5, ct) == "content-key-2026")
+  assert(TraitorTracing.decrypt(sk8, ct) == "content-key-2026")

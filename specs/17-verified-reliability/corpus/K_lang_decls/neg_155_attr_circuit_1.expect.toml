@@ -1,0 +1,9 @@
+id = "K_neg_155_attr_circuit_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@circuit: wrong target (struct)"
+negative_features = ["attr.circuit"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

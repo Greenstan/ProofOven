@@ -1,0 +1,79 @@
+level L3
+import std.notions.IND_CPA
+
+module ProofOpsC(secparam lambda = 256):
+  stub IdealF : Bits(lambda) -> Bits(lambda) as IdealPRF
+
+  scheme Otp is SymEnc:
+    keygen() -> Bits(lambda):
+      k <-$ Bits(lambda)
+      return k
+    encrypt(k: Bits(lambda), m: Bits(lambda)) -> Bits(lambda):
+      return k xor m
+    decrypt(k: Bits(lambda), c: Bits(lambda)) -> Bits(lambda):
+      return k xor c
+
+  functionality F_Chan:
+    parties: Alice, Bob
+    on input(Alice, m):
+      deliver(Bob, m)
+
+  protocol P_Chan:
+    parties: Alice, Bob
+    realizes F_Chan
+    round 1:
+      Alice -> Bob: m
+      Bob: output m
+
+  game R0:
+    z <-$ Bits(lambda)
+    return z
+
+  game R1:
+    z <-$ Bits(lambda)
+    return z
+
+  game R_par:
+    return (R0 tensor R1) after R0
+
+  theorem th_eq_ind
+    claim: R0 ~= R1
+    bound: Pr[Dist] <= 0
+  proof:
+    R0 ~> R1 by eq | loss: 0
+
+  theorem th_eq_c
+    claim: R0 ~=_c R1
+    bound: Pr[AdvC] <= 0
+  proof:
+    R0 ~> R1 by eq | loss: 0
+
+  theorem th_eq_s
+    claim: R0 ~=_s R1
+    bound: Pr[AdvS] <= 0
+  proof:
+    R0 ~> R1 by eq | loss: 0
+
+  theorem th_eq_p
+    claim: R0 === R1
+    bound: 0
+  proof:
+    R0 ~> R1 by eq | loss: 0
+
+  theorem th_eq_real
+    claim: P_Chan realizes F_Chan
+    bound: 0
+  proof:
+    R0 ~> R1 by eq | loss: 0
+
+  theorem th_eq_indiff
+    claim: R0 indiff IdealF using SimChop
+    bound: q^2 / 2^256
+  proof:
+    R0 ~> IdealF by indiff (SimChop, c = 256, q = 1024) | loss: q^2 / 2^256
+
+  theorem th_otp_notion
+    claim: Otp is IND_CPA
+    bound: 0
+  proof:
+    by eq

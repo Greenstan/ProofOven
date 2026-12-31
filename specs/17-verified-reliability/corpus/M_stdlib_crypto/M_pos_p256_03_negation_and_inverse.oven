@@ -1,0 +1,10 @@
+level L1
+
+test "p256_negation_and_double":
+  G = P256.G
+  O = P256.O
+  P = 42 * G
+  negP = -P
+  assert(P + negP == O)
+  assert(P + P == 84 * G)
+  assert(P256.is_on_curve(negP))

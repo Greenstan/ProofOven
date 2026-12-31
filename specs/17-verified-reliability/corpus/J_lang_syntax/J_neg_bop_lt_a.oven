@@ -1,0 +1,3 @@
+level L1
+test "lt_mismatch":
+  assert(1 < "a")

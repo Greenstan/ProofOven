@@ -1,0 +1,8 @@
+id = "M_pos_chacha20_01_rfc8439_sunscreen"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.ChaCha20"]
+
+[modes.test]
+expect = "PASS"

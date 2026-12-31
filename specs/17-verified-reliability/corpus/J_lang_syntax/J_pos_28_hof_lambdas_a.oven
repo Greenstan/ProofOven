@@ -1,0 +1,21 @@
+level L1
+
+fn apply_twice(f: Fn(Int) -> Int, x: Int) -> Int:
+  return f(f(x))
+
+fn transform(val: Int, op: Fn(Int) -> Int) -> Int:
+  return val |> op
+
+fn inc_b(x: Byte) -> Byte:
+  return (x + 1) % 256
+
+test "braced lambda block HOF and inverse":
+  inc = (x) => x + 1
+  step = (x) => {
+    t = x * 2
+    return t + 3
+  }
+  assert(apply_twice(f = inc, x = 5) == 7)
+  assert(transform(val = 4, op = step) == 11)
+  dec = inc_b^-1
+  assert(dec(inc_b(9)) == 9)

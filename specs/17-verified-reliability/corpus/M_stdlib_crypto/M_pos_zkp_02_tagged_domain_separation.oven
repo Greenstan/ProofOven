@@ -1,0 +1,6 @@
+level L1
+
+test "zkp_tagged_prove_verify":
+  pf = ZKP.prove("zkp/auth/v1", 12345)
+  assert(ZKP.verify("zkp/auth/v1", pf))
+  assert(not ZKP.verify("zkp/auth/v2", pf))

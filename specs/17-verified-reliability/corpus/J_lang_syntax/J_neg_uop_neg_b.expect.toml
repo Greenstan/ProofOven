@@ -1,0 +1,10 @@
+id = "J_neg_uop_neg_b"
+category = "J"
+rationale = "Unary negation applied to boolean."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["uop.neg"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

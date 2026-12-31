@@ -1,0 +1,8 @@
+id = "M_pos_subst_01_atbash_involution"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.Substitution"]
+
+[modes.test]
+expect = "PASS"

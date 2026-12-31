@@ -1,0 +1,5 @@
+level L1
+
+test "poseidon2_bad_width_fails":
+  bad = Poseidon2.permute([1, 2, 3, 4])
+  assert(len(bad) == 8)

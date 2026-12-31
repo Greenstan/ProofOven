@@ -1,0 +1,8 @@
+level L1
+scheme TagTrait:
+  fn tag(x: Bytes) -> Bytes:
+    return SHA256(x)
+
+impl TagTrait for Bytes:
+  fn tag(x: Bytes) -> Bytes:
+    return SHA256(x)

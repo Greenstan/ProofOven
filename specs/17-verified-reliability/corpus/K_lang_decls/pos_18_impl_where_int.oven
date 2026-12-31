@@ -1,0 +1,8 @@
+level L1
+scheme ShiftTrait:
+  fn apply(x: Int) -> Int:
+    return x + 1
+
+impl ShiftTrait for Int where true:
+  fn apply(x: Int) -> Int:
+    return x + 1

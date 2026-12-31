@@ -1,0 +1,11 @@
+id = "K_neg_134_pstmt_loop_round_empty"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "loop round with empty body"
+tracked_bug = "W6-K-17"
+bug_notes = "check accepts empty protocol `round r in ...:` body."
+negative_features = ["pstmt.loop_round"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

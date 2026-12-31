@@ -1,0 +1,8 @@
+level L1
+import std.adv.iO
+
+test "io_sw_pke_wrong_sk_fails":
+  (pk1, sk1) = iO.sw_pke_keygen()
+  (pk2, sk2) = iO.sw_pke_keygen()
+  ct = iO.sw_pke_encrypt(pk1, "msg")
+  assert(iO.sw_pke_decrypt(sk2, ct) == "msg")

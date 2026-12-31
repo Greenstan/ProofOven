@@ -1,0 +1,8 @@
+id = "M_pos_pprf_01_eval_and_puncture_agreement"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.PuncturedPRF"]
+
+[modes.test]
+expect = "PASS"

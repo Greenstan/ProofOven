@@ -1,0 +1,12 @@
+id = "J_pos_06_bitwise_words"
+category = "J"
+rationale = "Word(n) and Bits(n) typed bitwise operations, rotations, concatenation, and compound bit updates."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.xor", "kw.return", "uop.bitnot", "bop.rotl", "bop.rotr", "bop.shl", "bop.shr", "bop.concat", "bop.bitand", "bop.xor", "bop.bitor", "assign.xor_eq", "assign.amp_eq", "assign.pipe_eq", "assign.shl_eq", "assign.shr_eq", "lit.int_hex", "lit.int_bin", "lit.int_oct", "lit.bits_lit", "ty.word", "ty.bits", "op.arrow"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

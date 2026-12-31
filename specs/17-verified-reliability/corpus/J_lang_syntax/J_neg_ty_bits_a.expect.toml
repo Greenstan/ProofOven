@@ -1,0 +1,9 @@
+id = "J_neg_ty_bits_a"
+category = "J"
+rationale = "Bits type missing closing parenthesis."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.bits"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,5 @@
+level L1
+import std.proto.PSI_SUM
+
+test "proto_psi_sum_imported":
+  assert(std.proto.PSI_SUM["name"] == "PSI_SUM")

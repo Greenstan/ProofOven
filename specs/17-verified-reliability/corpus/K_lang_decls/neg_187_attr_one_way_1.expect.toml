@@ -1,0 +1,9 @@
+id = "K_neg_187_attr_one_way_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@one_way: wrong target (struct)"
+negative_features = ["attr.one_way"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

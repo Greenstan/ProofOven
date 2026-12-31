@@ -1,0 +1,5 @@
+level L1
+
+test "aes128_rejects_15_byte_key":
+  ct = AES128.encrypt(key = hex"000102030405060708090a0b0c0d0e", pt = hex"00112233445566778899aabbccddeeff")
+  assert(len(ct) == 16)

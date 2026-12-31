@@ -1,0 +1,10 @@
+id = "N_neg_02_game_wrong_endpoint"
+category = "N"
+rationale = "Proof reaches Other_G instead of claimed endpoint Ideal_G."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.game_plain"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

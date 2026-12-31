@@ -1,0 +1,13 @@
+id = "L_neg_03_codecs_odd_hex"
+category = "L"
+rationale = "Odd-length hex strings should be rejected rather than silently zero-padded."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.Hex"]
+tracked_bug = "W7-L-02"
+bug_notes = "text_bytes.rs hex_decode silently prepends '0' to odd-length hex ('abc' -> hex'0abc') instead of returning an error."
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 1

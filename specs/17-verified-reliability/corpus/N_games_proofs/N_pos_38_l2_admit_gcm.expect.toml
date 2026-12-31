@@ -1,0 +1,13 @@
+id = "N_pos_38_l2_admit_gcm"
+category = "N"
+rationale = "Documented L2 AEAD outline combining `hybrid` and `admit`."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.admit", "tactic.hybrid", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"
+
+[modes.bake]
+expect = "UNKNOWN"
+forbid = ["PROVED"]

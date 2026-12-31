@@ -1,0 +1,33 @@
+level L3
+import std.assump.DDH
+
+module N_Neg58_DupParams(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_DP:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game Ideal_DP:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  reduction Red_DP(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, z)
+
+  theorem dup_params
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_DP ~=_c Ideal_DP
+    bound: Adv(DDH(G))
+  proof:
+    Real_DP ~> Ideal_DP by reduce DDH(G) using Red_DP | loss: Adv(DDH(G))
+
+  refine dup_params:
+    target: classical 128 bits
+    params: G = P256
+    params: G = P384

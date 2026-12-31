@@ -1,0 +1,9 @@
+id = "M_neg_des_02_wrong_key_len"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.DES"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

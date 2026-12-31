@@ -1,0 +1,9 @@
+id = "J_neg_ty_fn_a"
+category = "J"
+rationale = "Fn type missing closing parenthesis."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.fn"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

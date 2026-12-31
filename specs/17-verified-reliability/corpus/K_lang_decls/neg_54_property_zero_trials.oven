@@ -1,0 +1,3 @@
+level L1
+property "zero" (trials = 0):
+  assert(true)

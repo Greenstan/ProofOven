@@ -1,0 +1,57 @@
+level L3
+import std.assump.DDH
+
+module ElGamalProof(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * pk^b
+    return (pk, c1, c2)
+
+  game H_Blind:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_EG:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_EG(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  @latex(fig = "fig:eg-lem")
+  lemma eg_rewrite
+    claim: Real_EG ~=_c H_Blind
+    bound: 0
+  proof:
+    Real_EG ~> H_Blind by egg | loss: 0
+
+  theorem eg_ind_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_EG ~=_c Ideal_EG
+    bound: Adv(DDH(G))
+  proof:
+    Real_EG
+      ~> H_Blind  by egg                               | loss: 0
+      ~> Ideal_EG by reduce DDH(G) using Red_EG        | loss: Adv(DDH(G))
+
+  refine eg_ind_cpa:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

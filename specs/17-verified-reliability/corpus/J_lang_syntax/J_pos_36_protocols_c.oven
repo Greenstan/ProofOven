@@ -1,0 +1,33 @@
+level L1
+import std.text.Alpha26
+
+module CommitMod:
+  functionality F_Com:
+    parties: Sender, Recv
+    on input(Sender, secret):
+      deliver(Recv, secret)
+
+  protocol HashCommit
+    realizes F_Com
+    oracles H: RandomOracle("commit/v1")
+  :
+    round 1:
+      Sender: blind <-$ uniform(Bits(64))
+              com = H(secret || blind)
+              send com to Recv
+    round 2:
+      Recv: com_rx <- recv(Sender)
+      Sender: send (secret, blind) to Recv
+      Recv: (v, b) <- recv(Sender)
+            verify H(v || b) == com_rx else abort("bad_open")
+            output v
+
+  fn share_check(s: Share(Bits(64), 3)) -> Int:
+    return 2
+
+test "commit reveal protocol with using":
+  res = CommitMod.HashCommit(using H = SHA256)(Sender.secret = 0xCAFE:32)
+  assert(res.Recv.output == 0xCAFE:32)
+  assert(res.aborted == None)
+  assert(Alpha26.decode(Alpha26("ABC")) == "ABC")
+  assert(CommitMod.share_check(0x02:64) == 2)

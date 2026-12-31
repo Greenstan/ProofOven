@@ -1,0 +1,9 @@
+level L1
+
+fn noisy_add(x: Int) -> Int:
+  return x + (<-$ uniform(0..4))
+
+test "inline sampling in helper":
+  for i in 0..5:
+    v = noisy_add(10)
+    assert(v >= 10 and v <= 13)

@@ -1,0 +1,31 @@
+level L3
+import std.assump.PRF
+
+module N_Pos02_PRF_CPA(secparam lambda = 128):
+  game Real_PRF:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    pad = F(k, r)
+    ct = pad xor m
+    return (r, ct)
+
+  game Ideal_RF:
+    r <-$ Bits(lambda)
+    pad <-$ Bits(lambda)
+    ct = pad xor m
+    return (r, ct)
+
+  reduction Red_PRF(f) for PRF:
+    r <-$ Bits(lambda)
+    pad = f(r)
+    ct = pad xor m
+    return (r, ct)
+
+  theorem prf_cpa_bound
+    assuming PRF
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_PRF ~=_c Ideal_RF
+    bound: Adv(PRF)
+  proof:
+    Real_PRF
+      ~> Ideal_RF by reduce PRF using Red_PRF | loss: Adv(PRF)

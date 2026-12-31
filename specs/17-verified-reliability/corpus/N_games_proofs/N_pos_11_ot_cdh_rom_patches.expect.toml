@@ -1,0 +1,9 @@
+id = "N_pos_11_ot_cdh_rom_patches"
+category = "N"
+rationale = "Semi-honest 1-of-2 OT realizing F_OT using game replace/on patches, bad_event, and check_bound."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.proto_realizes", "proof.game_patch_replace", "proof.game_patch_on", "proof.lemma_proof", "proof.theorem_headers", "proof.check_bound", "proof.case_honest", "proof.case_corrupt", "tactic.egg", "tactic.bad_event", "tactic.stat_tvd", "tactic.reduce", "meta.model_rom", "meta.threat_ppt", "meta.refine_profile", "meta.refine_params", "meta.refine_target", "meta.refine_metric"]
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,5 @@
+level L1
+
+test "path_oram_missing_import":
+  st = PathORAM.init(8, 4)
+  assert(st != None)

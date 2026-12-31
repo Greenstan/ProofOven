@@ -1,0 +1,10 @@
+id = "J_neg_bop_xor_b"
+category = "J"
+rationale = "Bitwise XOR applied to incompatible list operand."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.xor"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+level L1
+
+test "goldreich_levin_bit_bytes":
+  // 0b1011 & 0b1101 = 0b1001 -> popcount 2 -> 0
+  assert(goldreich_levin_bit(hex"0b", hex"0d") == 0)
+  // 0xff & 0x07 = 0x07 -> popcount 3 -> 1
+  assert(goldreich_levin_bit(hex"ff", hex"07") == 1)
+  assert(goldreich_levin_bit(hex"0000", hex"ffff") == 0)
+  assert(goldreich_levin_bit(hex"0101", hex"0100") == 1)

@@ -1,0 +1,12 @@
+id = "J_pos_35_protocols_b"
+category = "J"
+rationale = "Two-round nonce echo protocol with import, module, send/recv, verify/abort, using, and realize."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.import", "kw.module", "kw.verify", "kw.abort", "kw.send", "kw.recv", "op.sample_arrow", "op.left_arrow", "expr.inline_sample", "expr.call_using", "expr.realizes", "lit.none", "ty.share"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

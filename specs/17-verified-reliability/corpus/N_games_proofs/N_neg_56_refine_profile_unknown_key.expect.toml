@@ -1,0 +1,10 @@
+id = "N_neg_56_refine_profile_unknown_key"
+category = "N"
+rationale = "Unknown key `bogus_param` inside `refine profile:` must be rejected statically."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["meta.refine_profile"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["PROVED"]

@@ -1,0 +1,10 @@
+id = "J_neg_bop_pow_b"
+category = "J"
+rationale = "Zero raised to negative exponent."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.pow"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

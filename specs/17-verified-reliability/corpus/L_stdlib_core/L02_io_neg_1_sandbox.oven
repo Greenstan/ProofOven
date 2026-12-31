@@ -1,0 +1,13 @@
+level L1
+
+test "io.read_json denied outside allow_io_dirs":
+  x = io.read_json("../ProofOven.kitchen")
+  assert(len(x) >= 0)
+
+test "io.read_csv denied outside allow_io_dirs":
+  x = io.read_csv("../ProofOven.kitchen")
+  assert(len(x) >= 0)
+
+test "io.read_hex_lines denied outside allow_io_dirs":
+  x = io.read_hex_lines("../ProofOven.kitchen")
+  assert(len(x) >= 0)

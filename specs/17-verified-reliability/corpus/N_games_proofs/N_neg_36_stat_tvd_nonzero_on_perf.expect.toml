@@ -1,0 +1,10 @@
+id = "N_neg_36_stat_tvd_nonzero_on_perf"
+category = "N"
+rationale = "Perfect secrecy claim `===` cannot use `stat_tvd` with non-zero loss `1 / 2^128`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.stat_tvd"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

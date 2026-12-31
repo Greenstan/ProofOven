@@ -1,0 +1,5 @@
+level L1
+@parallel_sessions(0)
+protocol P:
+  round 1:
+    A: output 1

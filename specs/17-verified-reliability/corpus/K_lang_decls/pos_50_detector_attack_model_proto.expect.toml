@@ -1,0 +1,9 @@
+id = "K_pos_50_detector_attack_model_proto"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "detector and attack_model targeting proto IR layer"
+positive_features = ["decl.level", "decl.secparam", "decl.detector", "decl.attack_model", "stmt.assign"]
+
+[modes.check]
+expect = "OK"

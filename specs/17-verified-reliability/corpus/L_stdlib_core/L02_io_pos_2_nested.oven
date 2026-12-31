@@ -1,0 +1,19 @@
+level L1
+
+test "io.read_json nested object and float":
+  doc = io.read_json("fixtures/nested.json")
+  assert(doc["meta"]["rounds"] == 10)
+  assert(doc["tags"] == ["a", "b"])
+  assert(doc["ratio"] == 3.5)
+
+test "io.read_csv trims spaces and skips blank lines":
+  rows = io.read_csv("fixtures/spaced.csv")
+  assert(len(rows) == 2)
+  assert(rows[0] == ["a", "b", "c"])
+  assert(rows[1] == ["1", "2", "3"])
+
+test "io.read_hex_lines skips comments and handles prefix":
+  vecs = io.read_hex_lines("fixtures/comments.hex")
+  assert(len(vecs) == 2)
+  assert(vecs[0] == hex"cafe")
+  assert(vecs[1] == hex"abcd")

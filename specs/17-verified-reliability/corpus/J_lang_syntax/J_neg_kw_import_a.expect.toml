@@ -1,0 +1,9 @@
+id = "J_neg_kw_import_a"
+category = "J"
+rationale = "Import missing module path."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.import"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

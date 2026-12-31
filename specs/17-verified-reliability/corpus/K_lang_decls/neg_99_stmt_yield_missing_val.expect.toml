@@ -1,0 +1,9 @@
+id = "K_neg_99_stmt_yield_missing_val"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "yield missing expression"
+negative_features = ["stmt.yield"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

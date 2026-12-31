@@ -1,0 +1,8 @@
+id = "M_pos_pairing_02_additivity_in_both_args"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.pairing"]
+
+[modes.test]
+expect = "PASS"

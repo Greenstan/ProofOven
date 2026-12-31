@@ -1,0 +1,9 @@
+level L1
+
+test "chacha20_poly1305_empty_msg":
+  k = hex"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+  n = hex"000000000000000000000000"
+  (ct, tag) = ChaCha20_Poly1305.encrypt(k, n, hex"", hex"")
+  assert(len(ct) == 0)
+  assert(len(tag) == 16)
+  assert(ChaCha20_Poly1305.decrypt(k, n, hex"", ct, tag) == hex"")

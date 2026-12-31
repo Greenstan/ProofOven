@@ -1,0 +1,8 @@
+id = "M_pos_affine_02_all_coprime_sample"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.Affine"]
+
+[modes.test]
+expect = "PASS"

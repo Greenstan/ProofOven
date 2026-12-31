@@ -1,0 +1,9 @@
+level L1
+
+test "random_oracle_default_tag":
+  H = RandomOracle()
+  d1 = H(Utf8("challenge-0"))
+  d2 = H(Utf8("challenge-0"))
+  d3 = H(Utf8("challenge-1"))
+  assert(d1 == d2)
+  assert(d1 != d3)

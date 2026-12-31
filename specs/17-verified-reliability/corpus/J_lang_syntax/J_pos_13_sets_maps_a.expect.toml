@@ -1,0 +1,12 @@
+id = "J_pos_13_sets_maps_a"
+category = "J"
+rationale = "Integer sets, maps, union/inter/in, cardinality, empty_set, and set/list comprehensions."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.in", "bop.inter", "bop.union", "bop.in", "op.range_excl", "op.range_incl", "op.card", "lit.empty_set", "expr.set", "expr.map", "expr.set_comp", "expr.list_comp", "expr.index", "pat.index"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

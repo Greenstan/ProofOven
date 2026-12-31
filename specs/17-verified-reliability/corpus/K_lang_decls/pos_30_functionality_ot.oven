@@ -1,0 +1,15 @@
+level L1
+
+@latex(fig = "fig:f-ot")
+functionality F_OT:
+  parties: S, R
+  state: stored = (0, 0)
+  leakage: chosen_flag: Nat
+
+  on input(S, Msgs(m0, m1)):
+    stored = (m0, m1)
+    leak(chosen_flag = 0)
+
+  on input(R, Choice(b)):
+    chosen = if b == 0 then stored.0 else stored.1
+    deliver(R, Output(chosen))

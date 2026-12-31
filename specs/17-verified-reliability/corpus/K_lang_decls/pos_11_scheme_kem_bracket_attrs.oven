@@ -1,0 +1,13 @@
+level L1
+import std.crypto.MLKEM
+
+[no_auto_test]
+[one_way]
+[circuit]
+scheme WrapKEM is KEM:
+  keygen() -> (Bytes, Bytes):
+    return MLKEM.keygen(768)
+  encaps(pk: Bytes) -> (Bytes, Bytes):
+    return MLKEM.encaps(pk)
+  decaps(sk: Bytes, ct: Bytes) -> Bytes:
+    return MLKEM.decaps(sk, ct)

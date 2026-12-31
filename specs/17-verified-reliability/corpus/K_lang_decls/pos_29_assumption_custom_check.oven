@@ -1,0 +1,8 @@
+level L2
+assumption ToyHardness:
+  game Real:
+    s <-$ Z_q
+    return g^s
+  game Ideal:
+    u <-$ Z_q
+    return g^u

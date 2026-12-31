@@ -1,0 +1,46 @@
+level L3
+
+module N_Pos24_CbcMac(secparam lambda = 256):
+  assumption PRP(E):
+    game Real:
+      k <-$ Bits(lambda)
+      y = E(k, x)
+      return y
+    game Ideal:
+      y = P(x)
+      return y
+
+  game Real_CBC:
+    k <-$ Bits(lambda)
+    t1 = E(k, x)
+    tag = E(k, t1 xor m2)
+    return tag
+
+  game H_Perm:
+    t1 = P(x)
+    tag = P(t1 xor m2)
+    return tag
+
+  game Ideal_PRF:
+    tag <-$ Bits(lambda)
+    return tag
+
+  reduction Red_CBC(perm) for PRP(E):
+    t1 = perm(x)
+    tag = perm(t1 xor m2)
+    return tag
+
+  theorem cbc_mac_prf
+    assuming PRP(E)
+    threat chosen-message distinguisher (PPT)
+    claim: Real_CBC ~=_c Ideal_PRF
+    bound: Adv(PRP(E)) + q^2 * ell^2 / 2^256
+  proof:
+    Real_CBC
+      ~> H_Perm    by reduce PRP(E) using Red_CBC                        | loss: Adv(PRP(E))
+      ~> Ideal_PRF by h_coeff (bad: q^2 * ell^2 / 2^256, ratio: 0)       | loss: q^2 * ell^2 / 2^256
+
+  refine cbc_mac_prf:
+    profile: lambda = 256, q = 2^40, ell = 16, metric = br-fixed
+    target: classical 128 bits
+    params: cipher = AES-256

@@ -1,0 +1,10 @@
+id = "J_neg_bop_le_a"
+category = "J"
+rationale = "Ordering less-or-equal on incompatible bool and list."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.le"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

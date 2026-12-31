@@ -1,0 +1,9 @@
+id = "J_neg_bop_indist_a"
+category = "J"
+rationale = "Indistinguishability ~= missing right-hand game."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.indist"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

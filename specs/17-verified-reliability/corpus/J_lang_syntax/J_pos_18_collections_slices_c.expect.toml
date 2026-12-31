@@ -1,0 +1,12 @@
+id = "J_pos_18_collections_slices_c"
+category = "J"
+rationale = "2D matrix comprehension, row slicing, tuple unpacking, wildcard discard, and field access."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["op.pipe_gt", "op.range_excl", "op.range_incl", "op.card", "expr.tuple", "expr.list", "expr.list_comp", "expr.index", "expr.slice", "expr.field_access", "pat.ident", "pat.wildcard", "pat.tuple", "pat.index", "ty.array"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

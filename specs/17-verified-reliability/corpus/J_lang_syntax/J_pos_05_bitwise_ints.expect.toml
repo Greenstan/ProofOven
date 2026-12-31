@@ -1,0 +1,12 @@
+id = "J_pos_05_bitwise_ints"
+category = "J"
+rationale = "Bitwise complement, shifts, rotations, clmul, and compound bitwise assignments on integers."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.xor", "kw.return", "uop.bitnot", "bop.rotl", "bop.rotr", "bop.shl", "bop.shr", "bop.concat", "bop.bitand", "bop.xor", "bop.bitor", "bop.clmul", "assign.xor_eq", "assign.amp_eq", "assign.pipe_eq", "assign.shl_eq", "assign.shr_eq", "lit.int_hex", "lit.int_bin", "lit.int_oct", "lit.bits_lit", "op.arrow"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

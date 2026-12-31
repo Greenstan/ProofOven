@@ -1,0 +1,10 @@
+id = "N_neg_15_case_honest_duplicate"
+category = "N"
+rationale = "Duplicate `case honest(A, B):` branch violates proof case uniqueness."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.case_honest"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

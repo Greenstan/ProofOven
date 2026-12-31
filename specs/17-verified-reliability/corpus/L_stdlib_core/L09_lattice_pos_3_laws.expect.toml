@@ -1,0 +1,9 @@
+id = "L_pos_27_lattice_laws"
+category = "L"
+rationale = "Determinant preservation, q-ary orthogonality, Kannan determinant scaling, and LLL reduction laws."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["lattice.Lattice", "lattice.from_generating_set", "lattice.hnp", "lattice.kannan", "lattice.knapsack", "lattice.ntru", "lattice.q_ary_image", "lattice.q_ary_perp"]
+
+[modes.test]
+expect = "PASS"

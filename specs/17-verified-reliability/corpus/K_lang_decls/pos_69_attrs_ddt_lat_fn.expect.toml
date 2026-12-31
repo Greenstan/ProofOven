@@ -1,0 +1,9 @@
+id = "K_pos_69_attrs_ddt_lat_fn"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "@ddt, @lat, and @one_way on fn"
+positive_features = ["decl.level", "decl.fn", "stmt.return", "attr.ddt", "attr.lat", "attr.one_way"]
+
+[modes.check]
+expect = "OK"

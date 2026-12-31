@@ -1,0 +1,5 @@
+level L3
+theorem th2
+  claim: G0 === G1
+proof:
+  G0 ~> G1

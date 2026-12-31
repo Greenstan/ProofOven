@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "md5_rfc1321_vectors":
+  assert(std.legacy.MD5(hex"") == hex"d41d8cd98f00b204e9800998ecf8427e")
+  assert(std.legacy.MD5(Utf8("abc")) == hex"900150983cd24fb0d6963f7d28e17f72")
+  assert(std.legacy.MD5(Utf8("message digest")) == hex"f96b697d7cb7938d525a2f31aaf161d0")

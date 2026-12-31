@@ -1,0 +1,67 @@
+level L3
+import std.assump.DDH
+
+module N_Pos09_MultiUserEG(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_SU:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_SU:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  reduction Red_SU(ch) for DDH(G):
+    (pk, c1, z) = ch
+    c2 = m * z
+    return (pk, c1, c2)
+
+  lemma su_eg_ddh
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_SU ~=_c Ideal_SU
+    bound: Adv(DDH(G))
+  proof:
+    Real_SU
+      ~> Ideal_SU by reduce DDH(G) using Red_SU | loss: Adv(DDH(G))
+
+  game Real_MU:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^(a * b)
+    return (pk, c1, c2)
+
+  game Ideal_MU:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 = m * g^c
+    return (pk, c1, c2)
+
+  theorem mu_eg_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_MU ~=_c Ideal_MU
+    bound: N * Adv(DDH(G))
+  proof:
+    Real_MU
+      ~> Ideal_MU by hybrid i in 1..=N using su_eg_ddh | loss: N * Adv(DDH(G))
+
+  refine mu_eg_cpa:
+    profile: N = 1024, metric = br-fixed
+    target: classical 128 bits
+    params: G = P384

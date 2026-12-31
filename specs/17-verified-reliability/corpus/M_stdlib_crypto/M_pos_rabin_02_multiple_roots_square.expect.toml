@@ -1,0 +1,8 @@
+id = "M_pos_rabin_02_multiple_roots_square"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.Rabin"]
+
+[modes.test]
+expect = "PASS"

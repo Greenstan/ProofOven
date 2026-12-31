@@ -1,0 +1,9 @@
+id = "K_pos_23_oracle_typed_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Oracle with function type signature and body"
+positive_features = ["decl.level", "decl.oracle", "stmt.return"]
+
+[modes.check]
+expect = "OK"

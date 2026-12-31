@@ -1,0 +1,8 @@
+level L1
+
+test "zkp_rejects_mismatched_statement":
+  w = 11111
+  stmt = w * Ristretto255.G
+  wrong_stmt = (w + 1) * Ristretto255.G
+  pf = ZKP.prove(stmt, w)
+  assert(ZKP.verify(wrong_stmt, pf))

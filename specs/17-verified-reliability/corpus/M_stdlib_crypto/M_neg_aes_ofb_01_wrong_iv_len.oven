@@ -1,0 +1,5 @@
+level L1
+
+test "aes_ofb_rejects_short_iv":
+  ct = AES_OFB.encrypt(key = hex"2b7e151628aed2a6abf7158809cf4f3c", iv = hex"00", data = Utf8("x"))
+  assert(len(ct) == 1)

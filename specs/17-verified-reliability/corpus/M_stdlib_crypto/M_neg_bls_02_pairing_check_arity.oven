@@ -1,0 +1,5 @@
+level L1
+
+test "bls12_381_pairing_check_wrong_arity":
+  ok = BLS12_381.pairing_check(BLS12_381.g1(), BLS12_381.g2())
+  assert(ok)

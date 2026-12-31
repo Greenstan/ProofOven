@@ -1,0 +1,9 @@
+level L1
+
+test "chacha20_trace_counter_independence":
+  k = hex"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  n = hex"000000000000000000000002"
+  t0 = ChaCha20_trace(k, n, 0)
+  t1 = ChaCha20_trace(k, n, 1)
+  assert(t0["keystream"] != t1["keystream"])
+  assert(t1["initial_state"][12] == 1)

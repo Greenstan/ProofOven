@@ -1,0 +1,9 @@
+id = "J_neg_lit_str_b"
+category = "J"
+rationale = "String literal used as assignment target."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["lit.str"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

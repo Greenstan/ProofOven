@@ -1,0 +1,3 @@
+level L1
+@single_session
+fn f() -> Int: return 1

@@ -1,0 +1,9 @@
+id = "L_pos_16_linalg_basic"
+category = "L"
+rationale = "Basic finite fields, matrices mod p, polynomials, NTT/INTT, and P256 batch_ec_mul."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.GF", "fn.Z", "fn.Matrix", "fn.gf_mul", "fn.transpose", "fn.mat_mul", "fn.det", "fn.inv", "fn.rref", "fn.poly_eval", "fn.lagrange_interp", "fn.ntt", "fn.intt", "fn.batch_ec_mul"]
+
+[modes.test]
+expect = "PASS"

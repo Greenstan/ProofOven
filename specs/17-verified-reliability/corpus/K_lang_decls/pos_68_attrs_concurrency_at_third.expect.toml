@@ -1,0 +1,9 @@
+id = "K_pos_68_attrs_concurrency_at_third"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Third file for concurrency, parallel_sessions, concurrent, ros_exposed, sequential, single_session"
+positive_features = ["decl.level", "decl.protocol", "pstmt.manual_round", "pstmt.party_block", "stmt.output", "attr.concurrency", "attr.parallel_sessions", "attr.concurrent", "attr.ros_exposed", "attr.sequential", "attr.single_session"]
+
+[modes.check]
+expect = "OK"

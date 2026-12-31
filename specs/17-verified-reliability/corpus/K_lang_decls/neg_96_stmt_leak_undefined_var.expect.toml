@@ -1,0 +1,11 @@
+id = "K_neg_96_stmt_leak_undefined_var"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "leak referencing undefined symbol"
+tracked_bug = "W6-K-11"
+bug_notes = "check does not resolve undefined identifiers inside functionality `leak(...)`."
+negative_features = ["stmt.leak"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

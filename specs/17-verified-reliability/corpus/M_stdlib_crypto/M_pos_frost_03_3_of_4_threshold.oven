@@ -1,0 +1,15 @@
+level L1
+import std.adv.FROST
+
+test "frost_3_of_4_sign":
+  (gpk, shares) = FROST.keygen(3, 4)
+  msg = "frost-3of4"
+  (n0, c0) = FROST.nonce_commit(shares[0])
+  (n2, c2) = FROST.nonce_commit(shares[2])
+  (n3, c3) = FROST.nonce_commit(shares[3])
+  comms = [c0, c2, c3]
+  z0 = FROST.sign_share(shares[0], n0, comms, msg)
+  z2 = FROST.sign_share(shares[2], n2, comms, msg)
+  z3 = FROST.sign_share(shares[3], n3, comms, msg)
+  sig = FROST.aggregate(comms, [z0, z2, z3], msg)
+  assert(FROST.verify(gpk, msg, sig))

@@ -1,0 +1,9 @@
+id = "J_neg_op_pipe_gt_a"
+category = "J"
+rationale = "Pipe operator |> missing right-hand callable."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.pipe_gt"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

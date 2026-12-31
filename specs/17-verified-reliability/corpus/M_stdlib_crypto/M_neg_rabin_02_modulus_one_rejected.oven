@@ -1,0 +1,5 @@
+level L1
+
+test "rabin_eval_rejects_n_one":
+  y = Rabin.eval(1, 5)
+  assert(y == 0)

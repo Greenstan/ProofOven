@@ -1,0 +1,10 @@
+id = "J_neg_expr_recursion_direct_b"
+category = "J"
+rationale = "Direct recursion called with missing argument."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.recursion_direct"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

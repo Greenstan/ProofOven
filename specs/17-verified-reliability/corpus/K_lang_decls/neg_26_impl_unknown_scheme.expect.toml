@@ -1,0 +1,10 @@
+id = "K_neg_26_impl_unknown_scheme"
+category = "K"
+primary_mode = "check"
+expected_verdict = "WARNING"
+notes = "impl block triggers W_IMPL_IGNORED warning"
+negative_features = ["decl.impl"]
+
+[modes.check]
+expect = "WARNING"
+forbid = "OK"

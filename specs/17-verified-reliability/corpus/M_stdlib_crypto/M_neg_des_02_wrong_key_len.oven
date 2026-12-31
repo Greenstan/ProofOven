@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "des_rejects_7byte_key":
+  ct = std.legacy.DES.encrypt(hex"0123456789abcdef", hex"133457799bbcdf")
+  assert(len(ct) == 8)

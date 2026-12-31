@@ -1,0 +1,53 @@
+level L1
+
+enum Op:
+  Inc
+  Dbl
+
+fn apply_op(op: Op, n: Nat) -> Nat @ Cost { time: O(1) }:
+  match op:
+    Op.Inc => n + 1
+    Op.Dbl => n * 2
+
+fn gcd_rec(a: Nat, b: Nat) -> Nat decreases b:
+  if b == 0:
+    return a
+  else:
+    return gcd_rec(b, a % b)
+
+fn gen_vals(count: Nat):
+  for i in 1..=count:
+    yield i * 2
+
+fn first_odd_gt(start: Nat, div: Nat) -> Nat:
+  cur = start
+  loop:
+    cur = cur + 1
+    if cur % 2 == 0:
+      continue
+    if cur % div == 0:
+      break cur
+
+fn rej_sample(q: Nat, bound: Nat) -> Nat:
+  x <-$ uniform(0..q)
+  while x >= bound @expected_iters(q / bound):
+    x <-$ uniform(0..q)
+  return x
+
+test "control flow and output helpers":
+  print("testing apply_op")
+  log("gcd", gcd_rec(24, 18))
+  assert(apply_op(Op.Inc, 4) == 5)
+  assert(apply_op(Op.Dbl, 4) == 8)
+  assert(gcd_rec(24, 18) == 6)
+  assert(first_odd_gt(4, 3) == 9)
+  assert(rej_sample(16, 11) < 11)
+
+property "apply_op dbl is even" (trials = 20):
+  x <-$ uniform(0..100)
+  assert(apply_op(Op.Dbl, x) % 2 == 0)
+
+bench "op scaling":
+  time(apply_op(Op.Inc, 10), iters = 10, device = cpu)
+  bigo(apply_op, vary = (n: 1..8))
+  plot(xs = [1, 2, 4], ys = [1, 2, 4])

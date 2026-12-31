@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "aes_ecb_empty":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  assert(std.legacy.AES_ECB.encrypt(hex"", k) == hex"")
+  assert(std.legacy.AES_ECB.decrypt(hex"", k) == hex"")

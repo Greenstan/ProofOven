@@ -1,0 +1,11 @@
+id = "J_pos_40_circuit_type_a"
+category = "J"
+rationale = "Circuit(Bits(8) -> Bits(8)) parameter type annotation."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["ty.circuit", "ty.bits", "op.arrow"]
+tracked_bug = "W6-J-01"
+bug_notes = "parser.rs:5859 calls parse_type() inside Circuit(...), which eagerly consumes '->' into TypeExpr::Fn and then fails expecting a second '->'."
+
+[modes.check]
+expect = "OK"

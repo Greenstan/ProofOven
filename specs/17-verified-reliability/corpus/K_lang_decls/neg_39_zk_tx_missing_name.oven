@@ -1,0 +1,4 @@
+level L1
+zk_tx (x: F_p)
+  require:
+    x == 1

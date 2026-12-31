@@ -1,0 +1,9 @@
+id = "K_neg_167_attr_concurrency_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@concurrency: negative concurrency(-2)"
+negative_features = ["attr.concurrency"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

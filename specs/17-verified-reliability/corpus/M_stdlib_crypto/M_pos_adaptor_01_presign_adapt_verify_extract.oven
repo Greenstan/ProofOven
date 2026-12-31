@@ -1,0 +1,13 @@
+level L1
+import std.adv.AdaptorSig
+
+test "adaptor_sig_full_lifecycle":
+  (sk, pk) = AdaptorSig.keygen()
+  (witness_t, stmt_T) = AdaptorSig.gen_statement()
+  msg = "atomic-swap-tx-01"
+  pre = AdaptorSig.pre_sign(sk, stmt_T, msg)
+  assert(AdaptorSig.pre_verify(pk, stmt_T, msg, pre))
+  sig = AdaptorSig.adapt(pre, witness_t)
+  assert(AdaptorSig.verify(pk, msg, sig))
+  ext = AdaptorSig.extract(pre, sig)
+  assert(ext == witness_t)

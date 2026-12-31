@@ -1,0 +1,8 @@
+level L1
+
+test "aes128_fips197_appendix_c1":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  pt = hex"00112233445566778899aabbccddeeff"
+  ct = AES128.encrypt(key = k, pt = pt)
+  assert(ct == hex"69c4e0d86a7b0430d8cdb78070b4c55a")
+  assert(AES128.decrypt(key = k, ct = ct) == pt)

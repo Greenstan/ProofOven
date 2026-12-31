@@ -1,0 +1,11 @@
+level L1
+import std.adv.TraitorTracing
+
+test "traitor_tracing_trace_keys":
+  (pk, msk) = TraitorTracing.setup(10)
+  sk2 = TraitorTracing.keygen(msk, 2)
+  sk7 = TraitorTracing.keygen(msk, 7)
+  assert(TraitorTracing.trace_keys(pk, msk, [sk7]) == 7)
+  caught = TraitorTracing.trace_keys(pk, msk, [sk2, sk7])
+  assert(caught in {2, 7})
+  assert(TraitorTracing.trace_keys(pk, msk, []) == None)

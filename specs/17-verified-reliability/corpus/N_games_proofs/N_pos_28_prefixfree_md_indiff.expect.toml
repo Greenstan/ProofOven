@@ -1,0 +1,9 @@
+id = "N_pos_28_prefixfree_md_indiff"
+category = "N"
+rationale = "Prefix-free Merkle-Damgard indifferentiability from an ideal random oracle."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "tactic.indiff", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

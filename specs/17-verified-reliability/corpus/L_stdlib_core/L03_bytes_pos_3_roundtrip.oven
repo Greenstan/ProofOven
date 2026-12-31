@@ -1,0 +1,27 @@
+level L1
+
+test "roundtrip endian and bits":
+  x = 0xdeadbeefcafebabe
+  assert(from_bytes_be(to_bytes_be(x, 8)) == x)
+  assert(from_bytes_le(to_bytes_le(x, 8)) == x)
+  bs = hex"0123456789abcdef"
+  assert(from_bits(to_bits(bs)) == bs)
+
+test "roundtrip chunks reshape flatten and reversed":
+  xs = [1, 2, 3, 4, 5, 6]
+  assert(flatten(chunks(xs, 2)) == xs)
+  assert(reshape(flatten(reshape(xs, 2, 3)), 3, 2) == [[1, 2], [3, 4], [5, 6]])
+  assert(reversed(reversed(xs)) == xs)
+
+test "rotl rotr inverse and xor self-inverse":
+  ys = [10, 20, 30, 40, 50]
+  assert(rotr(rotl(ys, 3), 3) == ys)
+  a = hex"0011223344"
+  b = hex"aabbccdde0"
+  assert(xor_bytes(xor_bytes(a, b), b) == a)
+
+test "padding roundtrip and transcript injectivity":
+  m = hex"0102030405"
+  assert(unpad_pkcs7(pad_pkcs7(m, 16)) == m)
+  assert(len(pad_10star(m, 8)) == 8)
+  assert(transcript_encode(["ab", "c"]) != transcript_encode(["a", "bc"]))

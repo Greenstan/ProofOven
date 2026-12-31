@@ -1,0 +1,9 @@
+id = "K_neg_117_stmt_match_missing_colon"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "match statement missing colon"
+negative_features = ["stmt.match"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,19 @@
+level L2
+
+module N_Pos35_OTP(secparam lambda = 256):
+  game Real_OTP:
+    k <-$ Bits(lambda)
+    c = m xor k
+    return c
+
+  game Ideal_OTP:
+    c <-$ Bits(lambda)
+    return c
+
+  theorem otp_perfect
+    threat unbounded passive adversary
+    claim: Real_OTP === Ideal_OTP
+    bound: 0
+  proof:
+    Real_OTP
+      ~> Ideal_OTP by egg (otp_perfect) | loss: 0

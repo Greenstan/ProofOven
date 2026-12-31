@@ -1,0 +1,10 @@
+id = "J_neg_expr_call_named_args_b"
+category = "J"
+rationale = "Unknown named argument name passed to function."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.call_named_args"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

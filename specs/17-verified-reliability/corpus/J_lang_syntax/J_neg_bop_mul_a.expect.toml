@@ -1,0 +1,10 @@
+id = "J_neg_bop_mul_a"
+category = "J"
+rationale = "Multiplication of boolean and integer."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.mul"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

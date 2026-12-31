@@ -1,0 +1,14 @@
+level L1
+import std.adv.FROST
+
+test "frost_alternate_quorum_same_gpk":
+  (gpk, shares) = FROST.keygen(2, 3)
+  msg = "alt-quorum-msg"
+  (n2, c2) = FROST.nonce_commit(shares[1])
+  (n3, c3) = FROST.nonce_commit(shares[2])
+  comms = [c3, c2]
+  z2 = FROST.sign_share(shares[1], n2, comms, msg)
+  z3 = FROST.sign_share(shares[2], n3, comms, msg)
+  sig = FROST.aggregate(comms, [z2, z3], msg)
+  assert(FROST.verify(gpk, msg, sig))
+  assert(not FROST.verify(gpk, "forged-msg", sig))

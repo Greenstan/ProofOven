@@ -1,0 +1,9 @@
+id = "K_neg_25_impl_missing_for_ty"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "impl missing target type after for"
+negative_features = ["decl.impl"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

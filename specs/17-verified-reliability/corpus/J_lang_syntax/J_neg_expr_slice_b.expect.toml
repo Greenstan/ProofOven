@@ -1,0 +1,10 @@
+id = "J_neg_expr_slice_b"
+category = "J"
+rationale = "Slice bounds given non-integer string start."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.slice"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

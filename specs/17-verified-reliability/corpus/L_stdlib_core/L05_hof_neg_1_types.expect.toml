@@ -1,0 +1,11 @@
+id = "L_neg_11_hof_types"
+category = "L"
+rationale = "Wrong argument types across all 13 HOF, aggregation, and range functions."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.sum", "fn.prod", "fn.zip", "fn.len", "fn.map", "fn.map2d", "fn.map_deep", "fn.filter", "fn.fold", "fn.range", "fn.abs", "fn.min", "fn.max"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 13

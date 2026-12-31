@@ -1,0 +1,10 @@
+id = "J_neg_expr_set_comp_b"
+category = "J"
+rationale = "Set comprehension iterating over non-iterable int."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.set_comp"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

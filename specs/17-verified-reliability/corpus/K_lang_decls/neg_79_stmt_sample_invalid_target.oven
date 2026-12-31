@@ -1,0 +1,4 @@
+level L1
+fn f() -> Int:
+  5 <-$ Z_q
+  return 0

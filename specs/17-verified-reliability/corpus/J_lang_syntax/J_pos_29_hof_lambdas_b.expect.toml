@@ -1,0 +1,12 @@
+id = "J_pos_29_hof_lambdas_b"
+category = "J"
+rationale = "Indented colon lambda block, expression lambdas, HOF predicate filtering, and inverse."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.return", "uop.inv", "op.fat_arrow", "op.arrow", "op.pipe_gt", "expr.lambda_expr", "expr.lambda_block", "expr.higher_order", "expr.call_named_args", "ty.fn"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

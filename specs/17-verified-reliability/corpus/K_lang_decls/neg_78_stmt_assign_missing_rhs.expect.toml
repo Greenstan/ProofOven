@@ -1,0 +1,9 @@
+id = "K_neg_78_stmt_assign_missing_rhs"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "assignment missing RHS expression"
+negative_features = ["stmt.assign"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

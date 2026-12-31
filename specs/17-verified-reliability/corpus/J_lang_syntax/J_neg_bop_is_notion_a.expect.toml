@@ -1,0 +1,9 @@
+id = "J_neg_bop_is_notion_a"
+category = "J"
+rationale = "Scheme notion 'is' missing notion identifier on RHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.is_notion"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

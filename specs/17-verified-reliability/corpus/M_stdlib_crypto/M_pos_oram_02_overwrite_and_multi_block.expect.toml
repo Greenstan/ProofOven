@@ -1,0 +1,8 @@
+id = "M_pos_oram_02_overwrite_and_multi_block"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.PathORAM"]
+
+[modes.test]
+expect = "PASS"

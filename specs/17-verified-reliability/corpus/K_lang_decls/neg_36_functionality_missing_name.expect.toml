@@ -1,0 +1,9 @@
+id = "K_neg_36_functionality_missing_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "functionality missing name"
+negative_features = ["decl.functionality"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

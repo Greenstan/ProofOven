@@ -1,0 +1,8 @@
+id = "M_pos_mlkem_01_512_roundtrip"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.MLKEM"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,10 @@
+id = "J_neg_kw_and_b"
+category = "J"
+rationale = "And operator applied to integer instead of Bool."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.and"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

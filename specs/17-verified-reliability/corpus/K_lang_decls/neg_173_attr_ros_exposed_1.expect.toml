@@ -1,0 +1,9 @@
+id = "K_neg_173_attr_ros_exposed_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@ros_exposed: wrong target (fn)"
+negative_features = ["attr.ros_exposed"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+id = "M_pos_otp_01_roundtrip_and_involution"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.OTP"]
+
+[modes.test]
+expect = "PASS"

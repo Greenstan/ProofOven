@@ -1,0 +1,20 @@
+level L2
+import std.assump.DDH
+
+module N_Neg03_ReplaceUnknownBase(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Base:
+    a <-$ Z_q
+    return g^a
+
+  game H1 = NonExistentGame with:
+    replace a by 0
+
+  theorem bad_patch_base
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Base ~=_c H1
+    bound: 0
+  proof:
+    Real_Base ~> H1 by egg | loss: 0

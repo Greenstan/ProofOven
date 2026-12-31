@@ -1,0 +1,10 @@
+id = "N_neg_66_ppt_with_quantum_target"
+category = "N"
+rationale = "DDH(P256) cannot meet `target: quantum 128 bits`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "estimate"
+negative_features = ["meta.threat_ppt"]
+
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

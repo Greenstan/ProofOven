@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "sha1_fips180_vectors":
+  assert(std.legacy.SHA1(hex"") == hex"da39a3ee5e6b4b0d3255bfef95601890afd80709")
+  assert(std.legacy.SHA1(Utf8("abc")) == hex"a9993e364706816aba3e25717850c26c9cd0d89d")
+  assert(std.legacy.SHA1(Utf8("hello")) == hex"aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d")

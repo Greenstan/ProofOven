@@ -1,0 +1,9 @@
+id = "K_neg_02_level_dup_conflict"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Duplicate conflicting level declarations"
+negative_features = ["decl.level"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

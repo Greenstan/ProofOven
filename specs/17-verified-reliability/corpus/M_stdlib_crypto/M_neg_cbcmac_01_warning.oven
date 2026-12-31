@@ -1,0 +1,5 @@
+level L1
+
+test "cbc_mac_emits_warning":
+  t = std.legacy.CBC_MAC.mac(hex"000102030405060708090a0b0c0d0e0f", hex"00112233445566778899aabbccddeeff")
+  assert(len(t) == 16)

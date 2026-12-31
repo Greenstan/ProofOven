@@ -1,0 +1,12 @@
+id = "J_pos_45_sampling_inline_c"
+category = "J"
+rationale = "Inline <-$ sampling inside helper function returning masked integer values."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["op.sample_arrow", "expr.inline_sample", "kw.fn", "kw.return", "op.range_excl"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,10 @@
+id = "N_neg_32_hybrid_missing_using_lemma"
+category = "N"
+rationale = "Hybrid hop references non-existent lemma `NonExistentLemma`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.hybrid"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

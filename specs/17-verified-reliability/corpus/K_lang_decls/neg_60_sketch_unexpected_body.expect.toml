@@ -1,0 +1,9 @@
+id = "K_neg_60_sketch_unexpected_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "sketch should not have an implementation body"
+negative_features = ["decl.sketch"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

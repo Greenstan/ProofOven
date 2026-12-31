@@ -1,0 +1,8 @@
+id = "M_pos_2des_02_non_commutative_keys"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.DoubleDES"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,9 @@
+id = "K_neg_86_stmt_assert_unclosed"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "assert missing closing paren"
+negative_features = ["stmt.assert"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

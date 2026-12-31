@@ -1,0 +1,9 @@
+id = "M_neg_aes_ctr_01_wrong_key_len"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.AES_CTR"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

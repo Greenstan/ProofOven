@@ -1,0 +1,12 @@
+id = "J_pos_21_structs_fields_c"
+category = "J"
+rationale = "Ledger state struct mutation with Share/Array/Word/Bits types and named call arguments."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.return", "expr.field_access", "expr.call_named_args", "pat.field", "ty.named", "ty.bits", "ty.word", "ty.share", "ty.array"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,10 @@
+level L1
+
+test "p384_arithmetic_laws":
+  G = P384.generator()
+  O = P384.identity()
+  P = P384.scalar_mul(19, G)
+  Q = P384.mul(23, G)
+  assert(P384.add(P, Q) == P384.mul(42, G))
+  assert(P384.add(P, P384.neg(P)) == O)
+  assert(P384.mul(23, P) == P384.mul(19, Q))

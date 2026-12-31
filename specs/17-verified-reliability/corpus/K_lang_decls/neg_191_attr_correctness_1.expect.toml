@@ -1,0 +1,9 @@
+id = "K_neg_191_attr_correctness_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@correctness: delta >= 1 out of (0,1)"
+negative_features = ["attr.correctness"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

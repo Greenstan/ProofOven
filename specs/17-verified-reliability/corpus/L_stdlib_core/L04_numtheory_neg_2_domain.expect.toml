@@ -1,0 +1,11 @@
+id = "L_neg_10_numtheory_domain"
+category = "L"
+rationale = "Invalid mathematical domains across all 10 number theory functions."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.crt", "fn.egcd", "fn.mod_inv", "fn.mod_pow", "fn.is_prime", "fn.gcd", "fn.lcm", "fn.totient", "fn.is_primitive_root", "fn.find_generator"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 15

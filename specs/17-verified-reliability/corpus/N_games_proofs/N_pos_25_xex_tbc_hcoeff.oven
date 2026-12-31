@@ -1,0 +1,20 @@
+level L3
+
+module N_Pos25_XEX(secparam lambda = 256):
+  game Real_XEX:
+    k <-$ Bits(256)
+    mask = E(k, tw)
+    y = E(k, x xor mask) xor mask
+    return y
+
+  game Ideal_TPRP:
+    y = TPi(tw, x)
+    return y
+
+  theorem xex_hcoeff
+    threat chosen-plaintext distinguisher (PPT)
+    claim: Real_XEX ~= Ideal_TPRP
+    bound: q^2 / 2^256
+  proof:
+    Real_XEX
+      ~> Ideal_TPRP by h_coeff (bad: q^2 / 2^256, ratio: 0) | loss: q^2 / 2^256

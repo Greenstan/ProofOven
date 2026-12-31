@@ -1,0 +1,10 @@
+id = "N_neg_51_bijective_reparam_non_equiv"
+category = "N"
+rationale = "Squaring `a * a` is 2-to-1, not a bijective reparameterization to uniform `b`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+negative_features = ["tactic.bijective_reparam"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

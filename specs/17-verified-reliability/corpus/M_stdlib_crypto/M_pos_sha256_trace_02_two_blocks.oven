@@ -1,0 +1,9 @@
+level L1
+
+test "sha256_trace_two_blocks_64b":
+  msg = Utf8("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+  tr = SHA256_trace(msg)
+  assert(tr["digest"] == hex"7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c")
+  assert(len(tr["padded_blocks"]) == 2)
+  assert(len(tr["schedule"]) == 2)
+  assert(len(tr["rounds"]) == 2)

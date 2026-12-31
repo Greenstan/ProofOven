@@ -1,0 +1,9 @@
+id = "J_neg_kw_else_a"
+category = "J"
+rationale = "Orphan else branch without preceding if."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.else"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

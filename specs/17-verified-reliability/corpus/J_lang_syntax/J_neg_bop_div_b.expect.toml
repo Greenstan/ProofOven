@@ -1,0 +1,10 @@
+id = "J_neg_bop_div_b"
+category = "J"
+rationale = "Division applied to string operands."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.div"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

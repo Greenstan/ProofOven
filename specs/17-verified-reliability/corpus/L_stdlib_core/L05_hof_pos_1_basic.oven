@@ -1,0 +1,22 @@
+level L1
+
+test "sum prod zip len on lists strings bytes":
+  assert(sum([1, 2, 3, 4]) == 10)
+  assert(prod([1, 2, 3, 4]) == 24)
+  assert(zip([1, 2], [3, 4]) == [(1, 3), (2, 4)])
+  assert(len([10, 20, 30]) == 3)
+  assert(len("hello") == 5)
+  assert(len(hex"01020304") == 4)
+
+test "map map2d map_deep filter fold with lambdas":
+  assert(map([1, 2, 3], (x) => x * 2) == [2, 4, 6])
+  assert(map2d([[1, 2], [3, 4]], (x) => x + 10) == [[11, 12], [13, 14]])
+  assert(map_deep([[1, [2]], 3], (x) => x * 3) == [[3, [6]], 9])
+  assert(filter([1, 2, 3, 4, 5], (x) => (x % 2) == 0) == [2, 4])
+  assert(fold([1, 2, 3, 4], 0, (acc, x) => acc + x) == 10)
+
+test "range abs min max on Int":
+  assert(range(5) == [0, 1, 2, 3, 4])
+  assert(abs(-42) == 42)
+  assert(min(7, 2, 9) == 2)
+  assert(max(7, 2, 9) == 9)

@@ -1,0 +1,7 @@
+level L1
+
+test "blake3_empty_and_abc":
+  d_empty = BLAKE3(hex"")
+  assert(d_empty == hex"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")
+  d_abc = BLAKE3(Utf8("abc"))
+  assert(d_abc == hex"6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85")

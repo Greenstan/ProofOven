@@ -1,0 +1,9 @@
+id = "K_neg_109_stmt_for_missing_in"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "for loop missing `in` keyword"
+negative_features = ["stmt.for"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

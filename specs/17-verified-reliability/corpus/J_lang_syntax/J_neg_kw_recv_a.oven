@@ -1,0 +1,5 @@
+level L1
+protocol PR:
+  parties: A, B
+  round 1:
+    B: <- recv(A)

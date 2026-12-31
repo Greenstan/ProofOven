@@ -1,0 +1,9 @@
+level L1
+
+test "otp_empty_and_longer_key":
+  k = hex"0102030405060708"
+  assert(std.classical.OTP.encrypt(hex"", k) == hex"")
+  pt = hex"aabbcc"
+  ct = std.classical.OTP.encrypt(pt, k)
+  assert(ct == hex"abb9cf")
+  assert(std.classical.OTP.decrypt(ct, k) == pt)

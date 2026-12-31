@@ -1,0 +1,9 @@
+id = "K_neg_54_property_zero_trials"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "property with invalid zero trials"
+negative_features = ["decl.property"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

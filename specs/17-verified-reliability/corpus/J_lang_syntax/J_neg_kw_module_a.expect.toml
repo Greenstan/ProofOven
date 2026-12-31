@@ -1,0 +1,9 @@
+id = "J_neg_kw_module_a"
+category = "J"
+rationale = "Module declaration missing identifier name."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.module"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

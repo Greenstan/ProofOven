@@ -1,0 +1,8 @@
+id = "M_pos_crc32_03_multi_arg"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.CRC32"]
+
+[modes.test]
+expect = "PASS"

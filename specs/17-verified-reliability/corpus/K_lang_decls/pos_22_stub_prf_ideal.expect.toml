@@ -1,0 +1,9 @@
+id = "K_pos_22_stub_prf_ideal"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Ideal PRF stub"
+positive_features = ["decl.level", "decl.stub"]
+
+[modes.check]
+expect = "OK"

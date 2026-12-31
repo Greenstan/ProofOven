@@ -1,0 +1,6 @@
+level L1
+fn log_fn(n: Int) -> Int:
+  return n + 1
+
+bench "log_fn_bench":
+  big_o(log_fn, vary = (n: 4..32))

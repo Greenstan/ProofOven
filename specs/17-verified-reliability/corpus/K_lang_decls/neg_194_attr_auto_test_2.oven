@@ -1,0 +1,3 @@
+level L1
+[auto_test(trials = 8)]
+fn f() -> Int: return 1

@@ -1,0 +1,3 @@
+level L1
+@allow(not_a_real_tag_xyz)
+fn f() -> Int: return 1

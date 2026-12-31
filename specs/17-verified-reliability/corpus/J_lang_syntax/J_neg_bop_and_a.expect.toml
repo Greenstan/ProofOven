@@ -1,0 +1,10 @@
+id = "J_neg_bop_and_a"
+category = "J"
+rationale = "Symbolic && applied to integer operands."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.and"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

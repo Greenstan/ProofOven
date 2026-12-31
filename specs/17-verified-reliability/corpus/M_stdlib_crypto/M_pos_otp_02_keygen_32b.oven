@@ -1,0 +1,8 @@
+level L1
+
+test "otp_keygen_roundtrip":
+  k = std.classical.OTP.keygen()
+  assert(len(k) == 32)
+  pt = bytes(range(0, 32))
+  ct = std.classical.OTP.encrypt(pt, k)
+  assert(std.classical.OTP.decrypt(ct, k) == pt)

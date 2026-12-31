@@ -1,0 +1,9 @@
+level L1
+
+test "ntt_trace_size_8_and_stages":
+  poly = [1, 2, 3, 4, 5, 6, 7, 8]
+  tr = NTT_trace(poly)
+  assert(len(tr["result"]) == 8)
+  assert(len(tr["bit_reversed"]) == 8)
+  assert(len(tr["stages"]) == 3)
+  assert(tr["result"] == tr["stages"][2])

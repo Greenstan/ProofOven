@@ -1,0 +1,34 @@
+level L1
+
+test "HNF and LLL preserve determinant":
+  L = Lattice([[1, 2], [3, 4]])
+  assert(L.det_sq() == 4)
+  assert(L.hnf().det_sq() == 4)
+  Lr = L.lll(0.99)
+  assert(Lr.det_sq() == 4)
+  assert(Lr.is_lll_reduced(0.99) == true)
+
+test "from_generating_set matches full-rank det and q_ary orthogonality":
+  Lg = Lattice.from_generating_set([[1, 2], [3, 4], [4, 6]])
+  assert(Lg.det_sq() == 4)
+  A = [[1, 2, 3]]
+  q = 13
+  Lp = Lattice.q_ary_perp(A, q)
+  B = list(Lp.basis)
+  for row in B:
+    dot = row[0] * 1 + row[1] * 2 + row[2] * 3
+    assert((dot % q) == 0)
+  Li = Lattice.q_ary_image([[1, 2], [0, 3]], q)
+  assert(Li.dim == 2)
+  assert(Li.det_sq() > 0)
+
+test "ntru knapsack kannan hnp structural checks":
+  Ln = Lattice.ntru([3, 1], 19)
+  assert(Ln.lll().det_sq() == Ln.det_sq())
+  Lk = Lattice.knapsack([1, 2, 4, 8], 11)
+  assert(Lk.lll().is_lll_reduced() == true)
+  Lkan = Lattice.kannan([[5, 0], [0, 5]], [2, 2], 3)
+  assert(Lkan.det_sq() == 25 * 25 * 9)
+  Lh = Lattice.hnp(1009, [(17, 50), (29, 80)])
+  assert(Lh.modulus == 1009)
+  assert(Lh.det_sq() > 0)

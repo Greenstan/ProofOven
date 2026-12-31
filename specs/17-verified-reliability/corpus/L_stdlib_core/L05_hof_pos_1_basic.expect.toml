@@ -1,0 +1,9 @@
+id = "L_pos_13_hof_basic"
+category = "L"
+rationale = "Basic list/int/lambda operations for all 13 HOF, aggregation, and range functions."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.sum", "fn.prod", "fn.zip", "fn.len", "fn.map", "fn.map2d", "fn.map_deep", "fn.filter", "fn.fold", "fn.range", "fn.abs", "fn.min", "fn.max"]
+
+[modes.test]
+expect = "PASS"

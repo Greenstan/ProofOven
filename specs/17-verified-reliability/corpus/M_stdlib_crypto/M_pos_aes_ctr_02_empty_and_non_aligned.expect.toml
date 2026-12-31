@@ -1,0 +1,8 @@
+id = "M_pos_aes_ctr_02_empty_and_non_aligned"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES_CTR"]
+
+[modes.test]
+expect = "PASS"

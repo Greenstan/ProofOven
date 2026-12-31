@@ -1,0 +1,11 @@
+id = "L_neg_01_codecs_types"
+category = "L"
+rationale = "Wrong argument types for Alpha26, Hex, and Utf8."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.Alpha26", "fn.Hex", "fn.Utf8"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 7

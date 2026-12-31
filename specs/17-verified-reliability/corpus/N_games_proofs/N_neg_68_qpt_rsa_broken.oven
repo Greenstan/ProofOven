@@ -1,0 +1,19 @@
+level L2
+import std.assump.RSA
+
+module N_Neg68_QptRSA(secparam lambda = 128):
+  game G0:
+    x <-$ Z_q
+    return x
+
+  game G1:
+    y <-$ Z_q
+    return y
+
+  theorem qpt_rsa
+    assuming RSA(3072)
+    threat chosen-plaintext adversary (QPT)
+    claim: G0 ~=_c G1
+    bound: Adv(RSA(3072))
+  proof:
+    G0 ~> G1 by admit("stub") | loss: Adv(RSA(3072))

@@ -1,0 +1,9 @@
+level L1
+import std.adv.VDF
+
+test "vdf_soundness_rejects_bad_inputs":
+  N = 10000000000000000051 * 10000000000000000099
+  (y, pi) = VDF.eval(5, 100, N)
+  assert(not VDF.verify(5, y, (pi + 1) % N, 100, N))
+  assert(not VDF.verify(5, (y + 1) % N, pi, 100, N))
+  assert(not VDF.verify(5, y, pi, 101, N))

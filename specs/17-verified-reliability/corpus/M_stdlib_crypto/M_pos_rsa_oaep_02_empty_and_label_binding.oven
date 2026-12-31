@@ -1,0 +1,8 @@
+level L1
+
+test "rsa_oaep_empty_msg_and_label":
+  (pk, sk) = RSA_OAEP.keygen(1024, true)
+  lbl = Utf8("context:oaep-v2")
+  ct_empty = RSA_OAEP.encrypt(pk, hex"", lbl)
+  assert(RSA_OAEP.decrypt(sk, ct_empty, lbl) == hex"")
+  assert(RSA_OAEP.decrypt(sk, ct_empty, Utf8("context:wrong")) == None)

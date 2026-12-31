@@ -1,0 +1,22 @@
+level L3
+import std.assump.DDH
+
+module N_Neg71_RomQptDDH(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_RQ:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, H(g^(a * b)))
+
+  game Ideal_RQ:
+    r <-$ Bits(lambda)
+    return (g^0, g^0, r)
+
+  theorem rom_qpt_ddh
+    assuming DDH(G)
+    threat chosen-plaintext adversary (QPT) in ROM(H)
+    claim: Real_RQ ~=_c Ideal_RQ
+    bound: Adv(DDH(G))
+  proof:
+    Real_RQ ~> Ideal_RQ by egg | loss: 0

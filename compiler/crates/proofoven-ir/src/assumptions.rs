@@ -639,3 +639,60 @@ pub fn is_resolved_assumption_base(
     }
     false
 }
+
+/// Canonical check for known cryptographic capability / security-property names
+/// accepted after a `<Scheme|Primitive|ZKP>.` prefix in `requires` clauses.
+pub fn is_known_capability_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    is_known_std_assumption(name)
+        || is_known_std_notion(name)
+        || matches!(
+            low.as_str(),
+            "hvzk"
+                | "zeroknowledge"
+                | "zk"
+                | "soundness"
+                | "knowledgesoundness"
+                | "special_soundness"
+                | "completeness"
+                | "extractability"
+                | "ind_cpa"
+                | "ind_cca"
+                | "ind_cca2"
+                | "euf_cma"
+                | "suf_cma"
+                | "prf"
+                | "prp"
+                | "sprp"
+                | "cr"
+                | "hiding"
+                | "binding"
+        )
+}
+
+/// Returns true when a `requires` expression is an arithmetic/boolean precondition
+/// (e.g. `delta >= 1`) rather than a cryptographic assumption or capability reference.
+pub fn is_precondition_expr(expr: &proofoven_syntax::Expr) -> bool {
+    use proofoven_syntax::{BinOp, Expr, UnaryOp};
+    match expr {
+        Expr::Binary { op, .. } => matches!(
+            op,
+            BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::Implies
+                | BinOp::Iff
+                | BinOp::In
+        ),
+        Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bits { .. } => true,
+        Expr::Unary {
+            op: UnaryOp::Not, ..
+        } => true,
+        _ => false,
+    }
+}

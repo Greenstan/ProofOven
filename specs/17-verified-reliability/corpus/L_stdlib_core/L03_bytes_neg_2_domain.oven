@@ -1,0 +1,93 @@
+level L1
+
+test "to_bytes_be negative value":
+  x = to_bytes_be(-1, 4)
+  assert(len(x) == 4)
+
+test "to_bytes_be overflow length":
+  x = to_bytes_be(256, 1)
+  assert(len(x) == 1)
+
+test "to_bytes_le zero length":
+  x = to_bytes_le(0, 0)
+  assert(len(x) == 0)
+
+test "to_bytes_le overflow length":
+  x = to_bytes_le(65536, 2)
+  assert(len(x) == 2)
+
+test "from_bits rejects non-bit":
+  x = from_bits([0, 2, 1])
+  assert(len(x) > 0)
+
+test "from_bytes_be missing arg":
+  x = from_bytes_be()
+  assert(x >= 0)
+
+test "from_bytes_le missing arg":
+  x = from_bytes_le()
+  assert(x >= 0)
+
+test "to_bits missing arg":
+  x = to_bits()
+  assert(len(x) >= 0)
+
+test "chunks zero size":
+  x = chunks([1, 2, 3], 0)
+  assert(len(x) > 0)
+
+test "reshape count mismatch":
+  x = reshape([1, 2, 3], 2, 2)
+  assert(len(x) == 2)
+
+test "reshape negative dimension":
+  x = reshape([1, 2], -1, -2)
+  assert(len(x) > 0)
+
+test "flatten missing arg":
+  x = flatten()
+  assert(len(x) >= 0)
+
+test "rotl missing shift":
+  x = rotl([1, 2])
+  assert(len(x) == 2)
+
+test "rotr missing shift":
+  x = rotr([1, 2])
+  assert(len(x) == 2)
+
+test "pad_pkcs7 zero block size":
+  x = pad_pkcs7(hex"01", 0)
+  assert(len(x) > 0)
+
+test "pad_pkcs7 block size > 255":
+  x = pad_pkcs7(hex"01", 256)
+  assert(len(x) > 0)
+
+test "unpad_pkcs7 empty":
+  x = unpad_pkcs7(hex"")
+  assert(len(x) >= 0)
+
+test "unpad_pkcs7 corrupt pad bytes":
+  x = unpad_pkcs7(hex"01020302")
+  assert(len(x) >= 0)
+
+test "unpad_pkcs7 zero pad byte":
+  x = unpad_pkcs7(hex"010200")
+  assert(len(x) >= 0)
+
+test "pad_10star zero block size":
+  x = pad_10star(hex"01", 0)
+  assert(len(x) > 0)
+
+test "transcript_encode missing arg":
+  x = transcript_encode()
+  assert(len(x) > 0)
+
+test "xor_bytes unequal lengths":
+  x = xor_bytes(hex"0102", hex"01")
+  assert(len(x) > 0)
+
+test "reversed missing arg":
+  x = reversed()
+  assert(len(x) >= 0)

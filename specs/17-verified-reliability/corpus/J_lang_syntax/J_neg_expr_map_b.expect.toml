@@ -1,0 +1,10 @@
+id = "J_neg_expr_map_b"
+category = "J"
+rationale = "Map lookup for missing key fails at runtime."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.map"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

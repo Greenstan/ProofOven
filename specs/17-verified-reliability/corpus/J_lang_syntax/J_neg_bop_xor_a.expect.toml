@@ -1,0 +1,9 @@
+id = "J_neg_bop_xor_a"
+category = "J"
+rationale = "Deprecated '^^' rejected or missing RHS for xor."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.xor"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,9 @@
+id = "K_pos_09_scheme_aead_correctness_autotest"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "AEAD scheme with @correctness, @auto_test, and @latex"
+positive_features = ["decl.level", "decl.import", "decl.scheme", "stmt.sample", "stmt.return", "attr.correctness", "attr.auto_test", "attr.latex"]
+
+[modes.check]
+expect = "OK"

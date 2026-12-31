@@ -1,0 +1,9 @@
+id = "J_neg_pat_ident_b"
+category = "J"
+rationale = "Match missing scrutinee expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["pat.ident"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,10 @@
+level L1
+
+@allow(legacy_primitive)
+test "double_des_matches_composed_des":
+  k1 = hex"0123456789abcdef"
+  k2 = hex"f1e0d3c2b5a49786"
+  pt = hex"1122334455667788"
+  ct = std.legacy.DoubleDES.encrypt(pt, k1, k2)
+  assert(ct == std.legacy.DES.encrypt(std.legacy.DES.encrypt(pt, k1), k2))
+  assert(std.legacy.DoubleDES.decrypt(ct, k1, k2) == pt)

@@ -1,0 +1,8 @@
+id = "M_pos_blake3_03_single_bit_avalanche"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.BLAKE3"]
+
+[modes.test]
+expect = "PASS"

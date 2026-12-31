@@ -1,0 +1,10 @@
+id = "N_neg_27_egg_non_equivalent_exp"
+category = "N"
+rationale = "Non-equivalent algebraic hop: `g^(a * b) != g^(a + b)` under `by egg`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+negative_features = ["tactic.egg"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,5 @@
+level L1
+@max_concurrency(0)
+protocol P:
+  round 1:
+    A: output 1

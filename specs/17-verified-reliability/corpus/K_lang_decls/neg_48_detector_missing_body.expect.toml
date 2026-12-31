@@ -1,0 +1,9 @@
+id = "K_neg_48_detector_missing_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "detector missing body block"
+negative_features = ["decl.detector"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

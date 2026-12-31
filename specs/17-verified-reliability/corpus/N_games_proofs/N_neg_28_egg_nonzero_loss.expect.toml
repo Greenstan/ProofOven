@@ -1,0 +1,10 @@
+id = "N_neg_28_egg_nonzero_loss"
+category = "N"
+rationale = "`by egg` proves exact 0-loss equivalences only; claiming non-zero loss fails."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.egg"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

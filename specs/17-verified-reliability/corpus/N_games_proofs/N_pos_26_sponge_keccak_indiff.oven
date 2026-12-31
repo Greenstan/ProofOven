@@ -1,0 +1,9 @@
+level L3
+
+module N_Pos26_SpongeIndiff(secparam lambda = 256):
+  theorem sponge_keccak_indiff
+    threat distinguisher (PPT)
+    claim: Sponge(P) indiff IdealRO using Sim_Sponge
+    bound: q^2 / 2^256
+  proof:
+    Sponge(P) ~> IdealRO by indiff (Sim_Sponge, c = 256, q = 1024) | loss: q^2 / 2^256

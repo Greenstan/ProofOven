@@ -1,0 +1,53 @@
+level L1
+
+test "sum wrong type":
+  x = sum(42)
+  assert(x >= 0)
+
+test "prod wrong type":
+  x = prod("abc")
+  assert(x >= 0)
+
+test "zip wrong type":
+  x = zip(1, 2)
+  assert(len(x) >= 0)
+
+test "len wrong type":
+  x = len(42)
+  assert(x >= 0)
+
+test "map non-callable":
+  x = map([1, 2], 42)
+  assert(len(x) == 2)
+
+test "map2d non-callable":
+  x = map2d([[1]], "nope")
+  assert(len(x) == 1)
+
+test "map_deep non-callable":
+  x = map_deep([1, 2], None)
+  assert(len(x) == 2)
+
+test "filter non-callable":
+  x = filter([1, 2], 42)
+  assert(len(x) >= 0)
+
+test "fold wrong first arg":
+  x = fold(42, 0, (a, b) => a + b)
+  assert(x >= 0)
+
+test "range wrong type":
+  x = range("5")
+  assert(len(x) >= 0)
+
+test "abs wrong type":
+  x = abs("abc")
+  assert(x >= 0)
+
+test "min wrong type":
+  x = min(42)
+  assert(x >= 0)
+
+test "max wrong type":
+  x = max("a")
+  assert(x >= 0)

@@ -1,0 +1,9 @@
+level L1
+
+test "aes_gcm_empty_plaintext_and_aad":
+  k = hex"00000000000000000000000000000000"
+  n = hex"000000000000000000000000"
+  (ct, tag) = AES_GCM.encrypt(k, n, hex"", hex"")
+  assert(len(ct) == 0)
+  assert(tag == hex"58e2fccefa7e3061367f1d57a4e7455a")
+  assert(AES_GCM.decrypt(k, n, hex"", ct, tag) == hex"")

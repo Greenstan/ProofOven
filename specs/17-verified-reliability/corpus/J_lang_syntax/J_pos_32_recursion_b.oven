@@ -1,0 +1,26 @@
+level L1
+
+fn mod_pow(base: Nat, exp: Nat, m: Nat) -> Nat decreases exp:
+  if exp == 0:
+    return 1 % m
+  half = mod_pow(base, exp / 2, m)
+  sq = (half * half) % m
+  if exp % 2 == 1:
+    return (sq * base) % m
+  return sq
+
+fn alt_pos(n: Nat) -> Int decreases n:
+  if n == 0:
+    return 0
+  return n + alt_neg(n - 1)
+
+fn alt_neg(n: Nat) -> Int decreases n:
+  if n == 0:
+    return 0
+  return -n + alt_pos(n - 1)
+
+test "mod_pow and alternating mutual recursion":
+  assert(mod_pow(3, 13, 100) == 23)
+  assert(mod_pow(2, 10, 1000) == 24)
+  assert(alt_pos(4) == 2)
+  assert(alt_pos(5) == 3)

@@ -1,0 +1,9 @@
+level L1
+import std.adv.TLP
+
+test "tlp_wrong_T_cannot_unlock":
+  p = 10000000000000000051
+  q = 10000000000000000099
+  (N, _) = TLP.setup(p, q)
+  (a, c) = TLP.lock("locked", 40, N)
+  assert(TLP.unlock(a, c, 39, N) == "locked")

@@ -1,0 +1,9 @@
+id = "J_neg_kw_loop_a"
+category = "J"
+rationale = "Loop statement missing body colon."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.loop"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

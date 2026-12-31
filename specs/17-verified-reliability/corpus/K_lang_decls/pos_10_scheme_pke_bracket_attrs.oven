@@ -1,0 +1,17 @@
+level L1
+
+[correctness(delta = 1 / 1024)]
+[auto_test(trials = 8)]
+[latex(fig = "fig:pke-demo", caption = "Demo PKE")]
+[device(auto)]
+scheme DemoPKE is PKE:
+  keygen() -> (Nat, Nat):
+    sk <-$ Z_q
+    pk = Ristretto255.G * sk
+    return (pk, sk)
+  encrypt(pk, m):
+    r <-$ Z_q
+    return (Ristretto255.G * r, pk * r + m)
+  decrypt(sk, c):
+    (c1, c2) = c
+    return c2 - c1 * sk

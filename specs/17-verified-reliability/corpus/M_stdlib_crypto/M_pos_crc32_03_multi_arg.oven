@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "crc32_multi_arg":
+  assert(std.legacy.CRC32(Utf8("hel"), Utf8("lo")) == 0x3610a686)
+  assert(std.legacy.CRC32(Utf8("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")) == 0x3ad2ac12)

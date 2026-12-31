@@ -1,0 +1,9 @@
+id = "K_neg_183_attr_lat_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@lat: wrong target (protocol)"
+negative_features = ["attr.lat"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,69 @@
+level L1
+
+test "to_bytes_be wrong type":
+  x = to_bytes_be("nope", 4)
+  assert(len(x) == 4)
+
+test "to_bytes_le wrong type":
+  x = to_bytes_le(None, 4)
+  assert(len(x) == 4)
+
+test "from_bytes_be wrong type":
+  x = from_bytes_be(123)
+  assert(x >= 0)
+
+test "from_bytes_le wrong type":
+  x = from_bytes_le(None)
+  assert(x >= 0)
+
+test "to_bits wrong type":
+  x = to_bits(42)
+  assert(len(x) > 0)
+
+test "from_bits wrong type":
+  x = from_bits("1010")
+  assert(len(x) > 0)
+
+test "chunks wrong type":
+  x = chunks(42, 2)
+  assert(len(x) > 0)
+
+test "reshape wrong arity":
+  x = reshape([1, 2, 3, 4])
+  assert(len(x) > 0)
+
+test "flatten missing arg":
+  x = flatten()
+  assert(len(x) >= 0)
+
+test "rotl wrong type":
+  x = rotl("abc", 1)
+  assert(len(x) > 0)
+
+test "rotr wrong type":
+  x = rotr(None, 1)
+  assert(len(x) > 0)
+
+test "pad_pkcs7 wrong type":
+  x = pad_pkcs7(123, 8)
+  assert(len(x) > 0)
+
+test "unpad_pkcs7 wrong type":
+  x = unpad_pkcs7(123)
+  assert(len(x) >= 0)
+
+test "pad_10star wrong type":
+  x = pad_10star(123, 8)
+  assert(len(x) > 0)
+
+test "transcript_encode wrong type":
+  x = transcript_encode("not_a_list")
+  assert(len(x) > 0)
+
+test "xor_bytes wrong arity":
+  x = xor_bytes(hex"01")
+  assert(len(x) > 0)
+
+test "reversed wrong type":
+  x = reversed(42)
+  assert(x >= 0)

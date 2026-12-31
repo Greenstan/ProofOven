@@ -1,0 +1,9 @@
+id = "K_pos_70_stmt_send_extra"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Third distinct file for stmt.send and stmt.recv"
+positive_features = ["decl.level", "decl.protocol", "pstmt.manual_round", "pstmt.party_block", "stmt.assign", "stmt.send", "stmt.recv", "stmt.output"]
+
+[modes.check]
+expect = "OK"

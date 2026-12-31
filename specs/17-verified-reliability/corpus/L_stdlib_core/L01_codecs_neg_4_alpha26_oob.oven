@@ -1,0 +1,5 @@
+level L1
+
+test "Alpha26 decode rejects out of range index":
+  x = Alpha26.decode([-1, 26])
+  assert(len(x) == 2)

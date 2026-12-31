@@ -1,0 +1,9 @@
+id = "K_neg_150_attr_allow_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[allow]: empty allow args"
+negative_features = ["attr.allow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+id = "M_pos_zkp_02_tagged_domain_separation"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.ZKP"]
+
+[modes.test]
+expect = "PASS"

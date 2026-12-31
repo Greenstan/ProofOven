@@ -1,0 +1,9 @@
+level L1
+import std.adv.iO
+
+test "io_sahai_waters_pke_roundtrip":
+  (pk, sk) = iO.sw_pke_keygen()
+  (pk2, sk2) = iO.sw_pke_keygen()
+  ct = iO.sw_pke_encrypt(pk, "sw-secret-message")
+  assert(iO.sw_pke_decrypt(sk, ct) == "sw-secret-message")
+  assert(iO.sw_pke_decrypt(sk2, ct) == None)

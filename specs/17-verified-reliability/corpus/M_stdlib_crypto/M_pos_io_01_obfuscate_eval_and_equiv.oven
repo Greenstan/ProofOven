@@ -1,0 +1,11 @@
+level L1
+import std.adv.iO
+
+test "io_obfuscate_and_check_equiv":
+  c0 = [(0, 1), (1, 0), (2, 1), (3, 0)]
+  c1 = [1, 0, 1, 0]
+  obf0 = iO.obfuscate("ckt-a", c0)
+  obf1 = iO.obfuscate("ckt-b", c1)
+  assert(iO.eval(obf0, 0) == 1)
+  assert(iO.eval(obf0, 3) == 0)
+  assert(iO.check_equiv(obf0, obf1, [0, 1, 2, 3]))

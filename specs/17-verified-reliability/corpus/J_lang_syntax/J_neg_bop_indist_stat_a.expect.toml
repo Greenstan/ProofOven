@@ -1,0 +1,9 @@
+id = "J_neg_bop_indist_stat_a"
+category = "J"
+rationale = "Statistical indistinguishability ~=_s missing RHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.indist_stat"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

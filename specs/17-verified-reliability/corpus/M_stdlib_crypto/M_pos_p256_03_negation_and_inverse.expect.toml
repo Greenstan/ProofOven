@@ -1,0 +1,8 @@
+id = "M_pos_p256_03_negation_and_inverse"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.P256"]
+
+[modes.test]
+expect = "PASS"

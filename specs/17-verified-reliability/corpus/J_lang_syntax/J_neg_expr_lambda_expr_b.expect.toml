@@ -1,0 +1,9 @@
+id = "J_neg_expr_lambda_expr_b"
+category = "J"
+rationale = "Expression lambda with duplicate or invalid parameter."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.lambda_expr"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

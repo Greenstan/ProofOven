@@ -1,0 +1,22 @@
+level L0
+import std.math.{gcd, lcm}
+import std.math as mathlib
+
+secparam lambda = 128
+const ROUNDS = 4
+type Word = Bits(32)
+
+struct Block:
+  left: Word
+  right: Word
+
+enum Mode:
+  Ecb
+  Ctr
+
+algebra G_Plain = Ristretto255
+
+module PlainMod:
+  const INNER = 7
+  fn helper(a: Nat, b: Nat) -> Nat:
+    return gcd(a, b) + lcm(a, b) + INNER

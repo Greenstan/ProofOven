@@ -1,0 +1,9 @@
+level L1
+
+test "ristretto255_negation":
+  G = Ristretto255.G
+  O = Ristretto255.O
+  P = 55 * G
+  assert(P + (-P) == O)
+  assert(P - (20 * G) == 35 * G)
+  assert(Ristretto255.is_on_curve(-P))

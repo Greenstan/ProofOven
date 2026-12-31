@@ -1,0 +1,9 @@
+id = "K_neg_157_attr_zk_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@zk: wrong target (struct)"
+negative_features = ["attr.zk"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

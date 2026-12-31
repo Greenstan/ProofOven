@@ -1,0 +1,8 @@
+id = "M_pos_traitor_01_broadcast_all_users"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.TraitorTracing"]
+
+[modes.test]
+expect = "PASS"

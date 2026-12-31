@@ -1,0 +1,9 @@
+id = "K_pos_61_sketch_mac_fn"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Unimplemented batch verification sketch"
+positive_features = ["decl.level", "decl.sketch"]
+
+[modes.check]
+expect = "OK"

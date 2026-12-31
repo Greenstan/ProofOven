@@ -1,0 +1,77 @@
+level L1
+
+test "uniform empty range sample":
+  x <-$ uniform(5..5)
+  assert(x >= 0)
+
+test "uniform unbounded Int sample":
+  x <-$ uniform(Int)
+  assert(x >= 0)
+
+test "bernoulli negative p":
+  x = bernoulli(-0.1)
+  assert(x == false)
+
+test "bernoulli p > 1":
+  x = bernoulli(1.1)
+  assert(x == true)
+
+test "cbd negative eta":
+  x = cbd(-1)
+  assert(x >= 0)
+
+test "cbd eta above limit":
+  x = cbd(10001)
+  assert(x >= 0)
+
+test "discrete_gauss zero sigma":
+  x = discrete_gauss(0.0)
+  assert(x >= 0)
+
+test "discrete_gauss negative sigma":
+  x = discrete_gauss(-2.0)
+  assert(x >= 0)
+
+test "laplace zero scale":
+  x = laplace(0.0)
+  assert(x >= 0.0)
+
+test "laplace negative scale":
+  x = laplace(-1.0)
+  assert(x >= 0.0)
+
+test "choose empty list":
+  x = choose([], 1)
+  assert(len(x) == 1)
+
+test "choose k exceeds len":
+  x = choose([1, 2], 3)
+  assert(len(x) == 3)
+
+test "tvd empty lists":
+  x = tvd([], [])
+  assert(x >= 0.0)
+
+test "tvd invalid confidence":
+  x = tvd([0, 1], [1, 0], confidence=1.5)
+  assert(x >= 0.0)
+
+test "tvd unknown named arg":
+  x = tvd({"a": 1.0}, {"a": 1.0}, bogus=1)
+  assert(x >= 0.0)
+
+test "shannon_entropy empty":
+  x = shannon_entropy([])
+  assert(x >= 0.0)
+
+test "entropy empty":
+  x = entropy([])
+  assert(x >= 0.0)
+
+test "min_entropy empty":
+  x = min_entropy([])
+  assert(x >= 0.0)
+
+test "hist missing arg":
+  x = hist()
+  assert(len(x) >= 0)

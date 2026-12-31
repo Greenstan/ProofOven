@@ -1,0 +1,10 @@
+level L1
+
+@allow(legacy_primitive)
+test "aes_cbc_nomac_exact_block":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  iv = hex"000102030405060708090a0b0c0d0e0f"
+  pt = hex"6bc1bee22e409f96e93d7e117393172a"
+  ct = std.legacy.AES_CBC_NoMAC.encrypt(pt, k, iv)
+  assert(len(ct) == 32)
+  assert(std.legacy.AES_CBC_NoMAC.decrypt(ct, k, iv) == pt)

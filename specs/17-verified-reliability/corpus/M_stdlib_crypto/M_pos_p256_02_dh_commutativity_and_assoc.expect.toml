@@ -1,0 +1,8 @@
+id = "M_pos_p256_02_dh_commutativity_and_assoc"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.P256"]
+
+[modes.test]
+expect = "PASS"

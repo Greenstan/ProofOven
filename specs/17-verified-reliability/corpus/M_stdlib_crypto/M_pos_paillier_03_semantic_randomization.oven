@@ -1,0 +1,9 @@
+level L1
+
+test "paillier_randomized_encryption":
+  (pk, sk) = Paillier.keygen(64)
+  ca = Paillier.encrypt(pk, 99)
+  cb = Paillier.encrypt(pk, 99)
+  assert(ca != cb)
+  assert(Paillier.decrypt(sk, ca) == 99)
+  assert(Paillier.decrypt(sk, cb) == 99)

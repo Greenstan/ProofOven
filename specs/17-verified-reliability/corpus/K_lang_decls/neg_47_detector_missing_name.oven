@@ -1,0 +1,3 @@
+level L1
+detector on proto:
+  code = "E_X"

@@ -1,0 +1,8 @@
+id = "M_neg_hill_01_legacy_warning"
+category = "M"
+primary_mode = "check"
+expected_verdict = "WARNING"
+negative_features = ["classical.Hill"]
+
+[modes.check]
+expect = "WARNING"

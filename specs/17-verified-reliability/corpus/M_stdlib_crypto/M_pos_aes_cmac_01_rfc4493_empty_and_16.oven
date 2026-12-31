@@ -1,0 +1,11 @@
+level L1
+
+test "aes_cmac_rfc4493_examples_1_2":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  t0 = AES_CMAC.mac(key = k, msg = hex"")
+  assert(t0 == hex"bb1d6929e95937287fa37d129b756746")
+  assert(AES_CMAC.verify(key = k, msg = hex"", tag = t0))
+  m16 = hex"6bc1bee22e409f96e93d7e117393172a"
+  t16 = AES_CMAC.mac(key = k, msg = m16)
+  assert(t16 == hex"070a16b46b4d4144f79bdd9dd04a287c")
+  assert(AES_CMAC.verify(key = k, msg = m16, tag = t16))

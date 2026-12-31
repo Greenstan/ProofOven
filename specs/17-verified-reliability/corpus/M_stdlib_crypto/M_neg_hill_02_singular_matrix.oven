@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "hill_rejects_singular_key":
+  bad = [[2, 4], [1, 2]]
+  ct = std.classical.Hill.encrypt("HELP", bad)
+  assert(len(ct) == 4)

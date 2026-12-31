@@ -1,0 +1,10 @@
+id = "K_neg_51_test_assert_fail"
+category = "K"
+primary_mode = "test"
+expected_verdict = "FAIL"
+notes = "test block failing assertion"
+negative_features = ["decl.test"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

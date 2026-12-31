@@ -1,0 +1,4 @@
+level L1
+
+fn gate_count(c: Circuit(Byte[4] -> Byte[4])) -> Int:
+  return 4

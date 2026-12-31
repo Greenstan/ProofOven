@@ -1,0 +1,9 @@
+id = "K_neg_192_attr_correctness_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[correctness]: wrong target (fn)"
+negative_features = ["attr.correctness"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

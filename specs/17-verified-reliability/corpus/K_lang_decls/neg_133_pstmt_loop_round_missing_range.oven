@@ -1,0 +1,4 @@
+level L1
+protocol P:
+  round r in:
+    A: output r

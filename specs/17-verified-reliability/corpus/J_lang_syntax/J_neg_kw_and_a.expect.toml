@@ -1,0 +1,9 @@
+id = "J_neg_kw_and_a"
+category = "J"
+rationale = "And operator missing right-hand operand."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.and"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

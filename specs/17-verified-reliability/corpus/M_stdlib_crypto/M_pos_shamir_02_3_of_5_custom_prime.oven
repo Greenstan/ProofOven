@@ -1,0 +1,9 @@
+level L1
+
+test "shamir_3_of_5_custom_prime":
+  p = 65537
+  secret = 42424
+  shares = Shamir.split(secret, 3, 5, p)
+  assert(len(shares) == 5)
+  assert(Shamir.reconstruct([shares[0], shares[2], shares[4]], p) == secret)
+  assert(Shamir.reconstruct([shares[1], shares[3], shares[4]], p) == secret)

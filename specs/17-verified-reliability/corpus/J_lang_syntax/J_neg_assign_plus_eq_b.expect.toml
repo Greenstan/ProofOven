@@ -1,0 +1,10 @@
+id = "J_neg_assign_plus_eq_b"
+category = "J"
+rationale = "Compound += mixing integer with boolean."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["assign.plus_eq"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "J_neg_pat_constructor_b"
+category = "J"
+rationale = "Constructor match arm missing body after fat arrow."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["pat.constructor"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

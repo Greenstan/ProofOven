@@ -1,0 +1,2 @@
+level L1
+fn broken(x: Int -> Int: return x

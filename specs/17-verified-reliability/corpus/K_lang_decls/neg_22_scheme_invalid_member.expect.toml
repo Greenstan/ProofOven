@@ -1,0 +1,9 @@
+id = "K_neg_22_scheme_invalid_member"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "scheme containing invalid member declaration"
+negative_features = ["decl.scheme"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

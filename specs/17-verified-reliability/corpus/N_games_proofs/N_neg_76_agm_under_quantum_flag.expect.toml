@@ -1,0 +1,11 @@
+id = "N_neg_76_agm_under_quantum_flag"
+category = "N"
+rationale = "`AGM(G)` under `--quantum` must fail closed (`E_ADEQ_QUANTUM_BROKEN_ASSUMP`)."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.model_agm"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]
+args = ["--quantum"]

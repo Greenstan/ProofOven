@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "aes_ecb_rejects_unaligned_input":
+  ct = std.legacy.AES_ECB.encrypt(Utf8("15bytes-message"), hex"000102030405060708090a0b0c0d0e0f")
+  assert(len(ct) == 16)

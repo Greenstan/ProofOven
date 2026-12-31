@@ -1,0 +1,9 @@
+id = "J_neg_expr_indiff_a"
+category = "J"
+rationale = "Indiff infix missing ideal primitive target."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.indiff"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

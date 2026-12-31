@@ -1,0 +1,9 @@
+id = "M_neg_sha1_02_tampered_digest"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.SHA1"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "J_neg_kw_exists_4_param"
+category = "J"
+rationale = "Reserved exists used as function parameter name."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.exists"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

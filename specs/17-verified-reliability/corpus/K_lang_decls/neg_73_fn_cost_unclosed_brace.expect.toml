@@ -1,0 +1,9 @@
+id = "K_neg_73_fn_cost_unclosed_brace"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Cost block missing closing brace"
+negative_features = ["decl.fn_cost"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

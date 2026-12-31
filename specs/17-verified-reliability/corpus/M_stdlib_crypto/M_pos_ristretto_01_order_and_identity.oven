@@ -1,0 +1,10 @@
+level L1
+
+test "ristretto255_order_and_identity":
+  G = Ristretto255.generator()
+  O = Ristretto255.identity()
+  q = Ristretto255.order()
+  assert(Ristretto255.is_on_curve(G))
+  assert(Ristretto255.is_on_curve(O))
+  assert(q * G == O)
+  assert(G + O == G)

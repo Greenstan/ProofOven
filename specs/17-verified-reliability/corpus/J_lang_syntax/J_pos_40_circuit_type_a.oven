@@ -1,0 +1,4 @@
+level L1
+
+fn eval_sbox_circ(c: Circuit(Bits(8) -> Bits(8))) -> Int:
+  return 0

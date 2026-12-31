@@ -1,0 +1,32 @@
+level L3
+import std.assump.DDH
+
+module N_Neg60_Target256OnP256(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_T2:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, m * g^(a * b))
+
+  game Ideal_T2:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, m * g^c)
+
+  reduction Red_T2(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  theorem overclaimed_256
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_T2 ~=_c Ideal_T2
+    bound: Adv(DDH(G))
+  proof:
+    Real_T2 ~> Ideal_T2 by reduce DDH(G) using Red_T2 | loss: Adv(DDH(G))
+
+  refine overclaimed_256:
+    target: classical 256 bits
+    params: G = P256

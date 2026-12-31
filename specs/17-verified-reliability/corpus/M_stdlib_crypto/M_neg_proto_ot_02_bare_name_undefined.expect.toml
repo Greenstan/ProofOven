@@ -1,0 +1,8 @@
+id = "M_neg_proto_ot_02_bare_name_undefined"
+category = "M"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+negative_features = ["proto.OT"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

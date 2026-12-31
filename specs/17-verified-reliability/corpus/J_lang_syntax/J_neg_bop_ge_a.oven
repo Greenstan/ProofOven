@@ -1,0 +1,3 @@
+level L1
+test "ge_mismatch":
+  assert({"a": 1} >= 1)

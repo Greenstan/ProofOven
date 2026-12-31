@@ -1,0 +1,10 @@
+id = "J_neg_pat_literal_b"
+category = "J"
+rationale = "Non-exhaustive literal match misses value at runtime."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["pat.literal"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

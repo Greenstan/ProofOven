@@ -1,0 +1,8 @@
+level L1
+
+test "sigma_bullets_inner_product_arg":
+  a = [1, 2, 3, 4]
+  b = [5, 6, 7, 8]
+  pf = SigmaBullets.prove_ipa(a, b)
+  assert(SigmaBullets.verify_ipa(pf))
+  assert(pf["inner_product"] == 70)

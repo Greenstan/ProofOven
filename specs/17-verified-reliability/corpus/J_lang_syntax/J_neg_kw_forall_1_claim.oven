@@ -1,0 +1,5 @@
+level L3
+theorem q1
+  claim: forall x: x == x
+proof:
+  by egg (refl)

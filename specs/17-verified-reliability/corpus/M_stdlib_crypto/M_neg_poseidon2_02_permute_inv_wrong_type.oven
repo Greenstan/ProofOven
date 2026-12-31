@@ -1,0 +1,5 @@
+level L1
+
+test "poseidon2_permute_inv_non_list":
+  bad = Poseidon2.permute_inv(42)
+  assert(len(bad) == 8)

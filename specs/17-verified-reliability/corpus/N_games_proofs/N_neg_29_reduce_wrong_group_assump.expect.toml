@@ -1,0 +1,10 @@
+id = "N_neg_29_reduce_wrong_group_assump"
+category = "N"
+rationale = "Hop reduces to DDH(G) using a reduction declared for CDH(G)."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.reduce"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

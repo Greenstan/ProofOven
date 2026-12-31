@@ -1,0 +1,26 @@
+level L1
+import std.crypto.Shamir
+
+[sequential]
+[single_session]
+protocol ThresholdBeacon(epoch: Nat)
+  requires epoch >= 1
+  parties: Leader, Verifier
+:
+  cohort Committee(5, threshold: 3)
+  state: count = 0
+
+  round 1:
+    Leader:
+      r <-$ Z_q
+      send (r) to Verifier
+    Leader -> Verifier: r
+    Verifier:
+      val <- recv Leader
+      verify val != 0 else abort("zero_beacon")
+      count = count + 1
+      output count
+
+  on_heal(member):
+    delta <-$ Z_q
+    refreshed = SHA256(delta || member)

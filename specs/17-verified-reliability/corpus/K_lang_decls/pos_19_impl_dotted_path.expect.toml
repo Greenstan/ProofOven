@@ -1,0 +1,9 @@
+id = "K_pos_19_impl_dotted_path"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Impl block targeting dotted module path"
+positive_features = ["decl.level", "decl.module", "decl.scheme", "decl.impl", "decl.fn", "stmt.return"]
+
+[modes.check]
+expect = "OK"

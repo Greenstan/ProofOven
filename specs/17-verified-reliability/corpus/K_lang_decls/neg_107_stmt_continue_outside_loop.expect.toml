@@ -1,0 +1,11 @@
+id = "K_neg_107_stmt_continue_outside_loop"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "continue used outside any loop"
+tracked_bug = "W6-K-12"
+bug_notes = "check does not reject `continue` outside of any loop construct."
+negative_features = ["stmt.continue"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

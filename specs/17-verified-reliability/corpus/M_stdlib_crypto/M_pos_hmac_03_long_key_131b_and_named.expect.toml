@@ -1,0 +1,8 @@
+id = "M_pos_hmac_03_long_key_131b_and_named"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.HMAC_SHA256"]
+
+[modes.test]
+expect = "PASS"

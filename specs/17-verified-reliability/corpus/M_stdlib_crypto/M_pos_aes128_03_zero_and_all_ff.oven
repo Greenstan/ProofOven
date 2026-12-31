@@ -1,0 +1,12 @@
+level L1
+
+test "aes128_zero_and_ff_blocks":
+  k0 = hex"00000000000000000000000000000000"
+  p0 = hex"00000000000000000000000000000000"
+  c0 = AES128.encrypt(key = k0, pt = p0)
+  assert(c0 == hex"66e94bd4ef8a2c3b884cfa59ca342b2e")
+  kf = hex"ffffffffffffffffffffffffffffffff"
+  pf = hex"ffffffffffffffffffffffffffffffff"
+  cf = AES128.encrypt(key = kf, pt = pf)
+  assert(AES128.decrypt(key = kf, ct = cf) == pf)
+  assert(c0 != cf)

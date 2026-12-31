@@ -1,0 +1,5 @@
+level L1
+
+test "des_emits_broken_warning":
+  ct = std.legacy.DES.encrypt(hex"0123456789abcdef", hex"133457799bbcdff1")
+  assert(len(ct) == 8)

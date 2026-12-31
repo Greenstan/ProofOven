@@ -1,0 +1,9 @@
+id = "K_pos_65_attrs_zk_fn_bracket"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Bracket ZK attrs on fn"
+positive_features = ["decl.level", "decl.fn", "stmt.return", "attr.circuit", "attr.zk", "attr.zk_circuit", "attr.r1cs", "attr.plonk"]
+
+[modes.check]
+expect = "OK"

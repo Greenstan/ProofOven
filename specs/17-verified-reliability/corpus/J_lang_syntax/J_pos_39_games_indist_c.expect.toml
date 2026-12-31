@@ -1,0 +1,9 @@
+id = "J_pos_39_games_indist_c"
+category = "J"
+rationale = "L3 OTP/PRF games exercising ~=, ~=_c, ~=_s, ===, is, ~>, Pr[...], tensor, after, indiff, realizes, and using."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["kw.import", "kw.module", "bop.indist", "bop.indist_comp", "bop.indist_stat", "bop.indist_perf", "bop.is_notion", "bop.tensor", "bop.after", "op.hop_arrow", "expr.prob", "expr.realizes", "expr.indiff", "expr.call_using"]
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,9 @@
+id = "K_neg_106_stmt_break_bad_expr"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "break with incomplete expression"
+negative_features = ["stmt.break"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

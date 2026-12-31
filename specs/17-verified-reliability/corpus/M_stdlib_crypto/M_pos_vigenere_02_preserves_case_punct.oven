@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "vigenere_case_and_punct":
+  pt = "Hello, ProofOven 2026!"
+  ct = std.classical.Vigenere.encrypt(pt, "KEY")
+  assert(std.classical.Vigenere.decrypt(ct, "KEY") == pt)

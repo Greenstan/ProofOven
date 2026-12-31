@@ -1,0 +1,8 @@
+id = "M_pos_sha256_02_block_boundaries"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.SHA256"]
+
+[modes.test]
+expect = "PASS"

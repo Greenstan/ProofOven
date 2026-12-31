@@ -1,0 +1,5 @@
+level L1
+test "fld_set_int":
+  x = 5
+  x.f = 2
+  assert(x == 5)

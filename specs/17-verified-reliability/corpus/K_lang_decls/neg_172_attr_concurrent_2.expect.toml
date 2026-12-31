@@ -1,0 +1,9 @@
+id = "K_neg_172_attr_concurrent_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[concurrent]: unexpected argument"
+negative_features = ["attr.concurrent"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

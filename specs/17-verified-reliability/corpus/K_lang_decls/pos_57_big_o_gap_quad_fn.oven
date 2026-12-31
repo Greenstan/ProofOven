@@ -1,0 +1,6 @@
+level L1
+fn quad_fn(n: Int) -> Int:
+  return n + 1
+
+bench "quad_fn_bench":
+  big_o(quad_fn, vary = (n: 2..16))

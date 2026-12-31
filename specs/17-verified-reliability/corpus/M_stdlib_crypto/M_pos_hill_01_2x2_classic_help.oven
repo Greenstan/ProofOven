@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "hill_2x2_roundtrip":
+  // det = 3*5 - 3*2 = 9, gcd(9, 26) == 1
+  key = [[3, 3], [2, 5]]
+  ct = std.classical.Hill.encrypt("HELP", key)
+  assert(ct == "HIAT")
+  assert(std.classical.Hill.decrypt(ct, key) == "HELP")

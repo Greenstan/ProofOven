@@ -1,0 +1,9 @@
+id = "J_neg_expr_map_a"
+category = "J"
+rationale = "Map literal missing value after colon."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.map"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

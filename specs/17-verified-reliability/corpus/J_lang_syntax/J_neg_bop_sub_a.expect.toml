@@ -1,0 +1,10 @@
+id = "J_neg_bop_sub_a"
+category = "J"
+rationale = "Subtraction of string from integer."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.sub"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

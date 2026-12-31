@@ -1,0 +1,10 @@
+level L1
+import std.adv.IPFE
+
+test "ipfe_basis_extraction_and_zero":
+  (pk, msk) = IPFE.setup(3)
+  ct = IPFE.encrypt(pk, [17, 23, 31])
+  sk0 = IPFE.keygen(msk, [0, 0, 0])
+  ske1 = IPFE.keygen(msk, [0, 1, 0])
+  assert(IPFE.decrypt(sk0, ct) == 0)
+  assert(IPFE.decrypt(ske1, ct) == 23)

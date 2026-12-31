@@ -1,0 +1,6 @@
+level L1
+import std.adv.TraitorTracing
+
+test "traitor_tracing_rejects_n_zero":
+  kp = TraitorTracing.setup(0)
+  assert(len(kp) == 2)

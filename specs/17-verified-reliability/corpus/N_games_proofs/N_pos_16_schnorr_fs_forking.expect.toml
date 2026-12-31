@@ -1,0 +1,9 @@
+id = "N_pos_16_schnorr_fs_forking"
+category = "N"
+rationale = "Schnorr Fiat-Shamir EUF-CMA proof with canonicalize, birthday bad_event, and forking lemma."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.lemma_proof", "proof.theorem_headers", "tactic.egg", "tactic.bad_event", "tactic.forking", "tactic.stat_tvd", "meta.model_rom", "meta.threat_ppt", "meta.refine_profile", "meta.refine_params", "meta.refine_target", "meta.refine_metric"]
+
+[modes.check]
+expect = "OK"

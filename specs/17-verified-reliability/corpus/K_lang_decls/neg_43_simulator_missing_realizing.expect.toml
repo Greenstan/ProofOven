@@ -1,0 +1,9 @@
+id = "K_neg_43_simulator_missing_realizing"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "simulator missing `realizing` clause"
+negative_features = ["decl.simulator"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

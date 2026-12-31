@@ -1,0 +1,11 @@
+id = "K_neg_105_stmt_break_outside_loop"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "break used outside any loop"
+tracked_bug = "W6-K-12"
+bug_notes = "check does not reject `break` outside of any loop construct."
+negative_features = ["stmt.break"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

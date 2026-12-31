@@ -1,0 +1,8 @@
+id = "M_neg_ecb_01_warning"
+category = "M"
+primary_mode = "check"
+expected_verdict = "WARNING"
+negative_features = ["legacy.AES_ECB"]
+
+[modes.check]
+expect = "WARNING"

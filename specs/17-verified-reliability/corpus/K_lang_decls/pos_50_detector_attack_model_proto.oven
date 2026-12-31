@@ -1,0 +1,15 @@
+level L1
+secparam lambda = 128
+
+detector ProtoVerifyPolicy on proto:
+  code = "E_POLICY_VERIFY"
+  severity = "error"
+  min_secparam = 128
+  require_verify = true
+  repair_hint = "Add verify."
+
+attack_model ProtoReplayModel on proto:
+  code = "E_POLICY_REPLAY"
+  severity = "warning"
+  forbid = ["skip_verify"]
+  repair_hint = "Check round counters."

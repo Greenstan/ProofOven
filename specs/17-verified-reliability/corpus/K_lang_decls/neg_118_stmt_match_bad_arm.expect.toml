@@ -1,0 +1,9 @@
+id = "K_neg_118_stmt_match_bad_arm"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "match arm missing `=>`"
+negative_features = ["stmt.match"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

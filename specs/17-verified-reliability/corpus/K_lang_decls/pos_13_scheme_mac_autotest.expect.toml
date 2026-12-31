@@ -1,0 +1,9 @@
+id = "K_pos_13_scheme_mac_autotest"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "MAC scheme variant with bracket attrs"
+positive_features = ["decl.level", "decl.scheme", "stmt.sample", "stmt.return", "attr.auto_test", "attr.one_way", "attr.device"]
+
+[modes.check]
+expect = "OK"

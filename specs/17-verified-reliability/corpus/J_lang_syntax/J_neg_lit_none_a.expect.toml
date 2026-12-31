@@ -1,0 +1,10 @@
+id = "J_neg_lit_none_a"
+category = "J"
+rationale = "Arithmetic addition on None."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["lit.none"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

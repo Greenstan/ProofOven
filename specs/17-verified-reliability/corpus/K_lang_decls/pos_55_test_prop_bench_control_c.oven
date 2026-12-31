@@ -1,0 +1,56 @@
+level L1
+
+enum Parity:
+  Even
+  Odd
+
+fn parity_of(n: Nat) -> Parity @ Cost { time: O(1) }:
+  if n % 2 == 0:
+    return Parity.Even
+  return Parity.Odd
+
+fn fact_dec(n: Nat) -> Nat decreases n:
+  if n <= 1:
+    return 1
+  return n * fact_dec(n - 1)
+
+fn gen_range(m: Nat):
+  for j in 0..m:
+    yield j + 1
+
+fn first_ge_five() -> Nat:
+  k = 0
+  loop:
+    k = k + 1
+    if k < 3:
+      continue
+    if k >= 5:
+      break k
+
+fn sample_small(q: Nat) -> Nat:
+  r <-$ uniform(0..q)
+  while r >= 5 @expected_iters(q / 5):
+    r <-$ uniform(0..q)
+  return r
+
+fn is_even_parity(p: Parity) -> Bool:
+  match p:
+    Parity.Even => true
+    Parity.Odd => false
+
+test "parity and factorial":
+  print("parity check")
+  log("fact", fact_dec(4))
+  assert(is_even_parity(parity_of(4)))
+  assert(fact_dec(4) == 24)
+  assert(first_ge_five() == 5)
+  assert(sample_small(10) < 5)
+
+property "fact_dec positive" (trials = 10):
+  n <-$ uniform(0..6)
+  assert(fact_dec(n) >= 1)
+
+bench "fact_dec bench":
+  time(fact_dec(5), iters = 5, device = cpu)
+  bigo(fact_dec, vary = (n: 1..6))
+  plot(xs = [2, 4, 6], ys = [2, 24, 720])

@@ -1,0 +1,5 @@
+level L1
+
+test "sha3_256_tampered_digest_fails":
+  bad = hex"00985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+  assert(SHA3_256(Utf8("abc")) == bad)

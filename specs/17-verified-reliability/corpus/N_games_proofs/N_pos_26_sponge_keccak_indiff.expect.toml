@@ -1,0 +1,9 @@
+id = "N_pos_26_sponge_keccak_indiff"
+category = "N"
+rationale = "Sponge/Keccak indifferentiability from an ideal random oracle (Bertoni et al.)."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["tactic.indiff", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

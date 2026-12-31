@@ -1,0 +1,8 @@
+id = "M_pos_vigenere_02_preserves_case_punct"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.Vigenere"]
+
+[modes.test]
+expect = "PASS"

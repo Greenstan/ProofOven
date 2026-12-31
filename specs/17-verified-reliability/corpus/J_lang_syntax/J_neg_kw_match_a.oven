@@ -1,0 +1,6 @@
+level L1
+fn f(x: Int) -> Int:
+  r = match x:
+    0 => 1
+    _ => 2
+  return r

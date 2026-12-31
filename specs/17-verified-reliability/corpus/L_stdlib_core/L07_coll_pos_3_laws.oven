@@ -1,0 +1,28 @@
+level L1
+
+test "immutability and involution":
+  xs = [1, 2]
+  ys = push(xs, 3)
+  zs = append(xs, 4)
+  assert(xs == [1, 2])
+  assert(ys == [1, 2, 3])
+  assert(zs == [1, 2, 4])
+  assert(reverse(reverse(ys)) == ys)
+  m = {"k1": 10, "k2": 20, "k3": 30}
+  assert(len(keys(m)) == len(values(m)))
+
+test "conversion roundtrips and dedup sort":
+  assert(sort(list(set([4, 2, 4, 1, 2, 3]))) == [1, 2, 3, 4])
+  assert(str(int("42")) == "42")
+  assert(float(int("7")) == 7.0)
+  assert(to_bits(bytes([0xff])) == [1, 1, 1, 1, 1, 1, 1, 1])
+  assert(bits(255, 8) == 255)
+
+test "set algebra laws":
+  A = set([1, 2, 3])
+  B = set([2, 3, 4])
+  assert(diff(A, A) == empty_set)
+  assert(set_diff(A, B) == diff(A, B))
+  assert(sym_diff(A, B) == sym_diff(B, A))
+  assert(is_subset(diff(A, B), A) == true)
+  assert(is_superset(A, diff(A, B)) == true)

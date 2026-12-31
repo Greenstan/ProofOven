@@ -1,0 +1,9 @@
+id = "M_neg_rsa_oaep_02_message_too_long"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.RSA_OAEP"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,10 @@
+id = "N_neg_13_check_bound_exceeds_claim"
+category = "N"
+rationale = "Unsound `check_bound 2 * Adv(DDH(G)) <= Adv(DDH(G))` must fail closed."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.check_bound"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

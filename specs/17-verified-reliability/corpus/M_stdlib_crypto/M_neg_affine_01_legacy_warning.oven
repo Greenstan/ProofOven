@@ -1,0 +1,5 @@
+level L1
+
+test "affine_warns_without_allow":
+  ct = std.classical.Affine.encrypt("ABC", 5, 8)
+  assert(len(ct) == 3)

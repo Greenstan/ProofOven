@@ -1,0 +1,8 @@
+level L1
+import std.adv.LatticeTLP
+
+test "lattice_tlp_with_trapdoor":
+  (pp, td) = LatticeTLP.setup(16, 3329)
+  pz = LatticeTLP.lock(pp, "pq-fast-open", 30, td)
+  assert(LatticeTLP.trapdoor_unlock(pp, td, pz) == "pq-fast-open")
+  assert(LatticeTLP.unlock(pp, pz) == "pq-fast-open")

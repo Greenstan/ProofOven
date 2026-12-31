@@ -1,0 +1,9 @@
+level L1
+
+test "aes_ctr_counter_carry_and_involution":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  iv = hex"fffffffffffffffffffffffffffffffe"
+  pt = bytes(range(0, 50))
+  ct = AES_CTR.encrypt(key = k, iv = iv, data = pt)
+  assert(AES_CTR.encrypt(key = k, iv = iv, data = ct) == pt)
+  assert(AES_CTR.decrypt(key = k, iv = iv, data = ct) == pt)

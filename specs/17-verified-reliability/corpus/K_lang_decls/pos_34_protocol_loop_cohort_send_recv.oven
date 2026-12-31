@@ -1,0 +1,26 @@
+level L1
+import std.assump.DLOG
+
+@concurrent
+@ros_exposed
+protocol LoopCohort(G: PrimeOrderGroup(lambda), n: Nat)
+  assuming DLOG(G)
+  threat malicious static (1-of-2, PPT)
+  parties: P, V
+:
+  cohort Auditors(3, threshold: 2)
+  state: last_r = 0, digest = 0x00:256
+
+  round r in 1..=n:
+    P: k <-$ Z_q
+       R = g^k
+       log("P.round", r)
+       send (r) to V
+    P -> V: (r, R)
+    V: tag <- recv P
+       verify r == last_r + 1 else abort("replay")
+       last_r = r
+       digest = SHA256(digest || R.to_hex())
+       output r
+    on recv(P, msg):
+      log("audit", msg)

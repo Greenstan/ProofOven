@@ -1,0 +1,10 @@
+level L1
+protocol P
+  parties: A
+:
+  round 1:
+    A:
+      abort("forced_abort")
+test "abort triggers":
+  r = P()
+  assert(r.aborted == None)

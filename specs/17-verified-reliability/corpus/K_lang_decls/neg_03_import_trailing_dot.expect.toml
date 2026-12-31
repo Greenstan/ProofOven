@@ -1,0 +1,9 @@
+id = "K_neg_03_import_trailing_dot"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Malformed import with trailing dot"
+negative_features = ["decl.import"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,9 @@
+id = "K_neg_06_module_bad_param"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Module with integer literal instead of param name"
+negative_features = ["decl.module"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,10 @@
+id = "N_neg_70_unbounded_with_ddh"
+category = "N"
+rationale = "Perfect secrecy against `unbounded` adversary cannot assume computational `DDH(G)`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.threat_unbounded"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

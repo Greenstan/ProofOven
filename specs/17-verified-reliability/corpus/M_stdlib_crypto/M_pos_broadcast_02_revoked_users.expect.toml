@@ -1,0 +1,8 @@
+id = "M_pos_broadcast_02_revoked_users"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.BroadcastEnc"]
+
+[modes.test]
+expect = "PASS"

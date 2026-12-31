@@ -1,0 +1,10 @@
+id = "J_neg_expr_higher_order_b"
+category = "J"
+rationale = "Higher-order function invoked with wrong arity."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.higher_order"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

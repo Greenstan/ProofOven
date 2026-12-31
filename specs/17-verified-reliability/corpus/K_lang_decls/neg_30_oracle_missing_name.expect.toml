@@ -1,0 +1,9 @@
+id = "K_neg_30_oracle_missing_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "oracle missing name"
+negative_features = ["decl.oracle"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

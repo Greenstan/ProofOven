@@ -1,0 +1,12 @@
+level L1
+
+test "aes_cfb_multiblock_distinct_iv":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  iv1 = hex"000102030405060708090a0b0c0d0e0f"
+  iv2 = hex"000102030405060708090a0b0c0d0e0e"
+  pt = bytes(range(0, 48))
+  c1 = AES_CFB.encrypt(key = k, iv = iv1, data = pt)
+  c2 = AES_CFB.encrypt(key = k, iv = iv2, data = pt)
+  assert(c1 != c2)
+  assert(AES_CFB.decrypt(key = k, iv = iv1, data = c1) == pt)
+  assert(AES_CFB.decrypt(key = k, iv = iv2, data = c2) == pt)

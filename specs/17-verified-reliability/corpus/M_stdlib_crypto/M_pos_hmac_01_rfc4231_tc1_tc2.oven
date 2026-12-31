@@ -1,0 +1,6 @@
+level L1
+
+test "hmac_sha256_rfc4231_vectors":
+  k1 = hex"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+  assert(HMAC_SHA256(k1, Utf8("Hi There")) == hex"b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+  assert(HMAC_SHA256(Utf8("Jefe"), Utf8("what do ya want for nothing?")) == hex"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")

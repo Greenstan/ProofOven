@@ -1,0 +1,9 @@
+id = "K_neg_152_attr_device_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[device]: wrong target (struct)"
+negative_features = ["attr.device"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

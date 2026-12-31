@@ -1,0 +1,14 @@
+id = "N_neg_12_requires_bogus_cap"
+category = "N"
+rationale = "Theorem `requires` declares an unknown/unverified capability `Nonsense.Capability` (rejected statically by `check` with E_PROVER_UNKNOWN_ASSUMPTION and blocked at Stage 1 by `bake`)."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["proof.theorem_requires"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["OK", "PASS", "PROVED"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

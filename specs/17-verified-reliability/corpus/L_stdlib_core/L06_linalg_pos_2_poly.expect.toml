@@ -1,0 +1,9 @@
+id = "L_pos_17_linalg_poly"
+category = "L"
+rationale = "Explicit GF polys, typed Matrix over GF/Z/Bytes, exact det, default-prime polys, NTT 16/256, Ristretto255."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.GF", "fn.Z", "fn.Matrix", "fn.gf_mul", "fn.transpose", "fn.mat_mul", "fn.det", "fn.inv", "fn.rref", "fn.poly_eval", "fn.lagrange_interp", "fn.ntt", "fn.intt", "fn.batch_ec_mul"]
+
+[modes.test]
+expect = "PASS"

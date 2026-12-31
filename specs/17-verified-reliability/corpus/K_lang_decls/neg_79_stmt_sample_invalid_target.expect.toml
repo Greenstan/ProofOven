@@ -1,0 +1,9 @@
+id = "K_neg_79_stmt_sample_invalid_target"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "sampling into literal target"
+negative_features = ["stmt.sample"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

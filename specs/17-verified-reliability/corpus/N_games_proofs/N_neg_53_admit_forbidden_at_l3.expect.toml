@@ -1,0 +1,10 @@
+id = "N_neg_53_admit_forbidden_at_l3"
+category = "N"
+rationale = "`by admit` at L3 must never be PROVED (fail closed with E_PROVER_ADMIT_FORBIDDEN / UNDERBAKED or BURNT)."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+negative_features = ["tactic.admit"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

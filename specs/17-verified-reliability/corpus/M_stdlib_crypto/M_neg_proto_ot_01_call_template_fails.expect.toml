@@ -1,0 +1,9 @@
+id = "M_neg_proto_ot_01_call_template_fails"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["proto.OT"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

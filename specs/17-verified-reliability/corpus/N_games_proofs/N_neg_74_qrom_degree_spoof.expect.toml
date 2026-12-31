@@ -1,0 +1,10 @@
+id = "N_neg_74_qrom_degree_spoof"
+category = "N"
+rationale = "QROM degree spoofing via zero-multiplied denominator must be rejected."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "estimate"
+negative_features = ["meta.model_qrom"]
+
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

@@ -1,0 +1,9 @@
+id = "K_neg_188_attr_one_way_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[one_way]: unexpected argument"
+negative_features = ["attr.one_way"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

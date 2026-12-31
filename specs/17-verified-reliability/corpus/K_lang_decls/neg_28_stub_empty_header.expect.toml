@@ -1,0 +1,9 @@
+id = "K_neg_28_stub_empty_header"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "stub missing identifier name"
+negative_features = ["decl.stub"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

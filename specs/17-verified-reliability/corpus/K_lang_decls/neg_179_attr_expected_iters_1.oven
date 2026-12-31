@@ -1,0 +1,3 @@
+level L1
+@expected_iters(4)
+fn f() -> Int: return 1

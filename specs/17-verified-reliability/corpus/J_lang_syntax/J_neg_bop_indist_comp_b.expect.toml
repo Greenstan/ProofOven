@@ -1,0 +1,9 @@
+id = "J_neg_bop_indist_comp_b"
+category = "J"
+rationale = "Computational indistinguishability ~=_c missing LHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.indist_comp"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

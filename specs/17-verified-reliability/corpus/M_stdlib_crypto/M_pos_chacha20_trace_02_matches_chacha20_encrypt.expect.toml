@@ -1,0 +1,8 @@
+id = "M_pos_chacha20_trace_02_matches_chacha20_encrypt"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.ChaCha20_trace"]
+
+[modes.test]
+expect = "PASS"

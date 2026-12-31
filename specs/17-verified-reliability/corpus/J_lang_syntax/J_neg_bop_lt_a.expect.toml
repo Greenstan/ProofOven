@@ -1,0 +1,10 @@
+id = "J_neg_bop_lt_a"
+category = "J"
+rationale = "Ordering less-than on incompatible int and string."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.lt"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

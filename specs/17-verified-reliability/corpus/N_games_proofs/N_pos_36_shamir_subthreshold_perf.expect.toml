@@ -1,0 +1,9 @@
+id = "N_pos_36_shamir_subthreshold_perf"
+category = "N"
+rationale = "Any 2 shares of a 3-of-5 Shamir sharing are perfectly uniform."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "tactic.stat_tvd", "meta.threat_unbounded"]
+
+[modes.check]
+expect = "OK"

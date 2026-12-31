@@ -1,0 +1,8 @@
+level L1
+
+test "aes128_fips197_appendix_b_roundtrip":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  pt = hex"3243f6a8885a308d313198a2e0370734"
+  ct = AES128.encrypt(key = k, pt = pt)
+  assert(ct == hex"3925841d02dc09fbdc118597196a0b32")
+  assert(AES128.decrypt(key = k, ct = ct) == pt)

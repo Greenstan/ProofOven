@@ -1,0 +1,9 @@
+id = "N_pos_34_cdh_lower_ggm"
+category = "N"
+rationale = "CDH lower bound in GGM(G) exercising deprecated alias `by ggm_extract`."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.ggm", "meta.model_ggm", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

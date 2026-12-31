@@ -1,0 +1,8 @@
+id = "M_pos_rabin_01_keygen_eval_invert"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.Rabin"]
+
+[modes.test]
+expect = "PASS"

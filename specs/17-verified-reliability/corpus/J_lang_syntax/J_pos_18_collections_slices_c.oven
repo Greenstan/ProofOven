@@ -1,0 +1,22 @@
+level L1
+
+struct Dim:
+  rows: Int
+  cols: Int
+
+fn shift_row(row: Int[*]) -> Int[*]:
+  return [ row[(i + 1) % |row|] | i in 0..|row| ]
+
+test "matrix slicing and field metadata":
+  grid = [ [ r * 3 + c | c in 0..3 ] | r in 0..3 ]
+  top = grid[0..2]
+  assert(|top| == 2)
+  r0 = top[0] |> shift_row
+  r0[2] = 77
+  assert(r0 == [1, 2, 77])
+  d = Dim { rows: |grid|, cols: |grid[0]| }
+  (nr, nc) = (d.rows, d.cols)
+  _ = nr
+  assert(nc == 3)
+  idxs = [ k | k in 0..=2 ]
+  assert(idxs == [0, 1, 2])

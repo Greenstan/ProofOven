@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "md5_boundary_55_56_64":
+  assert(std.legacy.MD5(Utf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) == hex"ef1772b6dff9a122358552954ad0df65")
+  assert(std.legacy.MD5(Utf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) == hex"3b0c8ac703f828b04c6c197006d17218")
+  assert(std.legacy.MD5(Utf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) == hex"014842d480b571495a4a0363793f7367")

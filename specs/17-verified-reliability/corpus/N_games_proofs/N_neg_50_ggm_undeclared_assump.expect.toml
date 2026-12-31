@@ -1,0 +1,10 @@
+id = "N_neg_50_ggm_undeclared_assump"
+category = "N"
+rationale = "`by ggm (DLOG(G))` cites an undeclared assumption `DLOG(G)`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.ggm"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

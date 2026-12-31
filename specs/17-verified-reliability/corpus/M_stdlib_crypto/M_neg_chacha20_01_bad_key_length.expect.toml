@@ -1,0 +1,9 @@
+id = "M_neg_chacha20_01_bad_key_length"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.ChaCha20"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

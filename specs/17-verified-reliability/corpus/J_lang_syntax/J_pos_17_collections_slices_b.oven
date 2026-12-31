@@ -1,0 +1,26 @@
+level L1
+
+struct SliceInfo:
+  count: Int
+  first: Int
+
+fn add_one(n: Int) -> Int:
+  return n + 1
+
+fn triple(n: Int) -> Int:
+  return n * 3
+
+test "slice metadata and pipe chains":
+  data = [ i * 3 | i in 0..6 ]
+  sub = data[2..5]
+  assert(sub == [6, 9, 12])
+  sub[1] = 100
+  info = SliceInfo { count: |sub|, first: sub[0] }
+  assert(info.count == 3 and info.first == 6)
+  (a, b) = (sub[1], sub[2])
+  _ = b
+  assert(a == 100)
+  res = 4 |> add_one |> triple
+  assert(res == 15)
+  rng = [ k | k in 1..=3 ]
+  assert(rng == [1, 2, 3])

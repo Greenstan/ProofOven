@@ -1,0 +1,14 @@
+level L1
+
+fn filter_flags(xs: Int[*], blocked: Set) -> Int[*]:
+  [ x | x in xs if (not (x in blocked)) and (x > 0 or x == 0) ]
+
+test "logical predicates over collections":
+  blocked = {2, 4, 6}
+  kept = filter_flags([0, 1, 2, 3, 4, 5, 6], blocked)
+  assert(kept == [0, 1, 3, 5])
+  s = { x | x in 0..6 if (!((x % 2) == 0)) xor (x == 0) }
+  assert(s == {0, 1, 3, 5})
+  assert((true ==> true) == true)
+  assert((false ==> true) == true)
+  assert((false <==> false) == true)

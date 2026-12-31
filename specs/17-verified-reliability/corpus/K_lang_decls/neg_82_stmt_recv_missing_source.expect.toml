@@ -1,0 +1,9 @@
+id = "K_neg_82_stmt_recv_missing_source"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "recv missing source expression"
+negative_features = ["stmt.recv"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

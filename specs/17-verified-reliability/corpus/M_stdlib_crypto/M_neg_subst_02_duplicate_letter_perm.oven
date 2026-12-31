@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "substitution_rejects_dup_perm":
+  bad = "AAAAAAAAAAAAAAAAAAAAAAAAAA"
+  ct = std.classical.Substitution.encrypt("ABC", bad)
+  assert(len(ct) == 3)

@@ -1,0 +1,9 @@
+id = "J_neg_bop_lt_b"
+category = "J"
+rationale = "Less-than operator missing right-hand operand."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.lt"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

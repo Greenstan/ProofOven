@@ -1,0 +1,3 @@
+level L1
+fn f():
+  print(no_such_var_xyz)

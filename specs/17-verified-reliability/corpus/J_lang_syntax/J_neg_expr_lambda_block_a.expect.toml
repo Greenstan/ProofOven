@@ -1,0 +1,9 @@
+id = "J_neg_expr_lambda_block_a"
+category = "J"
+rationale = "Braced lambda block missing closing brace."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.lambda_block"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

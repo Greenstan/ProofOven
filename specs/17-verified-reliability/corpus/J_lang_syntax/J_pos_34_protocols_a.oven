@@ -1,0 +1,26 @@
+level L1
+import std.text.Hex
+
+module RelayMod:
+  functionality F_Relay:
+    parties: A, B
+    on input(A, msg):
+      deliver(B, msg)
+
+  protocol SecureRelay
+    realizes F_Relay
+    oracles H: RandomOracle("relay/v1")
+  :
+    round 1:
+      A: r <-$ uniform(Bits(32))
+         tag = H(msg || r)
+         send (msg, r, tag) to B
+      B: (m, nonce, t) <- recv(A)
+         verify H(m || nonce) == t else abort("bad_tag")
+         output m
+
+test "relay protocol with using and realize":
+  res = RelayMod.SecureRelay(using H = SHA256)(A.msg = 0x1234:32)
+  assert(res.B.output == 0x1234:32)
+  assert(res.aborted == None)
+  assert(Hex.encode(Hex("AB")) == "ab")

@@ -1,0 +1,9 @@
+id = "J_neg_kw_return_a"
+category = "J"
+rationale = "Return statement with malformed trailing expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.return"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,5 @@
+level L1
+
+test "proto_psi_sum_not_directly_callable":
+  res = std.proto.PSI_SUM()
+  assert(res != None)

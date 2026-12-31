@@ -1,0 +1,9 @@
+id = "M_neg_sigmabullets_01_ipa_length_mismatch"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.SigmaBullets"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,30 @@
+level L1
+
+enum Token:
+  Lit(Int)
+  Pair(Int, Int)
+  Zero
+
+fn eval_tok(t: Token) -> Int:
+  match t:
+    Lit(n) => n
+    Pair(a, b) => a + b
+    Zero => 0
+
+fn eval_code(c: Int) -> Str:
+  match c:
+    0 => "zero"
+    1 => "one"
+    _ => "many"
+
+fn sum_pair(p: (Int, Int)) -> Int:
+  match p:
+    (x, y) => x + y
+
+test "enum and literal pattern matching":
+  assert(eval_tok(Token.Lit(7)) == 7)
+  assert(eval_tok(Token.Pair(3, 5)) == 8)
+  assert(eval_tok(Token.Zero) == 0)
+  assert(eval_code(0) == "zero")
+  assert(eval_code(9) == "many")
+  assert(sum_pair((4, 6)) == 10)

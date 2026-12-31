@@ -1,0 +1,35 @@
+level L3
+
+module N_Neg24_RealizesWrongOutput(secparam lambda = 128):
+  functionality F_Secure:
+    parties: Sender, Receiver
+    leakage: msg_len: Nat
+    on input(Sender, Send(msg)):
+      leak(msg_len = len(msg))
+      deliver(Receiver, Recv(msg))
+
+  protocol PlaintextChannel
+    realizes F_Secure
+    threat unbounded passive
+  :
+    parties: Sender, Receiver
+    round 1:
+      Sender:
+        ct = msg
+      Sender -> Receiver: ct
+    round 2:
+      Receiver:
+        output Recv(ct)
+
+  simulator Sim_Plain for PlaintextChannel realizing F_Secure:
+    output (msg_len, honest.input)
+
+  theorem plain_realizes_secure
+    threat unbounded passive
+    claim: PlaintextChannel realizes F_Secure
+    bound: 0
+  proof:
+    case corrupt(Sender) using Sim_Plain:
+      by stat_tvd (plain)
+    case corrupt(Receiver) using Sim_Plain:
+      by stat_tvd (plain)

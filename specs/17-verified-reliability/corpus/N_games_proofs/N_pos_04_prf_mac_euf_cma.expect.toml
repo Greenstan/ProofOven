@@ -1,0 +1,9 @@
+id = "N_pos_04_prf_mac_euf_cma"
+category = "N"
+rationale = "PRF-MAC EUF-CMA proof combining PRF reduction and forgery guessing bound."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+positive_features = ["proof.scheme_is_notion", "proof.theorem_headers", "tactic.reduce", "tactic.bad_event", "meta.refine_profile", "meta.refine_target", "meta.threat_ppt"]
+
+[modes.bake]
+expect = "PROVED"

@@ -1,0 +1,11 @@
+level L1
+protocol SimpleSend
+  parties: S, R
+:
+  round 1:
+    S:
+      v = 11
+      send (v) to R
+    R:
+      w <- recv S
+      output w

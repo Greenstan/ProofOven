@@ -1,0 +1,9 @@
+id = "J_neg_op_left_arrow_b"
+category = "J"
+rationale = "Unsupported quantum binding x <- measure q."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.left_arrow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

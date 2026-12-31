@@ -1,0 +1,3 @@
+level L1
+fn f(c: Bool) -> Int:
+  return if c then 1 else

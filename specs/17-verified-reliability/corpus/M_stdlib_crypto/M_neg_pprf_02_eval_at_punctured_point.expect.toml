@@ -1,0 +1,9 @@
+id = "M_neg_pprf_02_eval_at_punctured_point"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.PuncturedPRF"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

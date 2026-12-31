@@ -1,0 +1,8 @@
+id = "M_pos_bls_03_hash_to_g1_and_gt_ops"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.BLS12_381"]
+
+[modes.test]
+expect = "PASS"

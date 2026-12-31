@@ -1,0 +1,9 @@
+id = "K_neg_100_stmt_yield_undefined"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "yield referencing undefined variable"
+negative_features = ["stmt.yield"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

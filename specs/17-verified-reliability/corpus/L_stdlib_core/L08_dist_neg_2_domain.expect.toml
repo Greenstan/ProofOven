@@ -1,0 +1,11 @@
+id = "L_neg_20_dist_domain"
+category = "L"
+rationale = "Invalid probability/scale/bounds/empty domains across all 11 distribution functions."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["dist.uniform", "dist.bernoulli", "dist.cbd", "dist.discrete_gauss", "dist.laplace", "dist.choose", "dist.tvd", "dist.shannon_entropy", "dist.entropy", "dist.min_entropy", "dist.hist"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 19

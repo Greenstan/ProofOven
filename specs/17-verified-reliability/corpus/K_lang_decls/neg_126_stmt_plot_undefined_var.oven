@@ -1,0 +1,3 @@
+level L1
+bench "b":
+  plot(xs = no_such_xs, ys = [1, 2])

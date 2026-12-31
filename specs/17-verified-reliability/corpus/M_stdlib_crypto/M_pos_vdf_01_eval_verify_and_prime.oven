@@ -1,0 +1,11 @@
+level L1
+import std.adv.VDF
+
+test "vdf_wesolowski_eval_verify":
+  N = 10000000000000000051 * 10000000000000000099
+  g = 7
+  T = 200
+  (y, pi) = VDF.eval(g, T, N)
+  assert(VDF.verify(g, y, pi, T, N))
+  l = VDF.challenge_prime(g, y, T)
+  assert(is_prime(l))

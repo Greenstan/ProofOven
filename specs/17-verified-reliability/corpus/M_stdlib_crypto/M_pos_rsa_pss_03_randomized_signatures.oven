@@ -1,0 +1,10 @@
+level L1
+
+test "rsa_pss_probabilistic_signing":
+  (pk, sk) = RSA_PSS.keygen(1024, true)
+  msg = Utf8("repeat-sign-me")
+  sig1 = RSA_PSS.sign(sk, msg)
+  sig2 = RSA_PSS.sign(sk, msg)
+  assert(sig1 != sig2)
+  assert(RSA_PSS.verify(pk, msg, sig1))
+  assert(RSA_PSS.verify(pk, msg, sig2))

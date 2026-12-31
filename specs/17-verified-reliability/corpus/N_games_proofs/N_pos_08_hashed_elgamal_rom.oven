@@ -1,0 +1,71 @@
+level L3
+import std.assump.DDH
+
+module N_Pos08_HashedEG(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_HEG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    mask = H(g^(a * b))
+    c2 = m xor mask
+    return (pk, c1, c2)
+
+  game H_DDH:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    mask = H(g^c)
+    c2 = m xor mask
+    return (pk, c1, c2)
+
+  game H_Lazy:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    mask <-$ Bits(lambda)
+    c2 = m xor mask
+    return (pk, c1, c2)
+
+  game Ideal_HEG:
+    a <-$ Z_q
+    b <-$ Z_q
+    pk = g^a
+    c1 = g^b
+    c2 <-$ Bits(lambda)
+    return (pk, c1, c2)
+
+  reduction Red_HEG(ch) for DDH(G):
+    (pk, c1, z) = ch
+    mask = H(z)
+    c2 = m xor mask
+    return (pk, c1, c2)
+
+  lemma ro_dh_bound(q_H: Nat)
+    bound: Pr[RO_DH_Query(q_H)] <= q_H / 2^lambda
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem hashed_eg_cpa
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT) in ROM(H)
+    claim: Real_HEG ~=_c Ideal_HEG
+    bound: Adv(DDH(G)) + q_H / 2^lambda
+  proof:
+    Real_HEG
+      ~> H_DDH     by reduce DDH(G) using Red_HEG                       | loss: Adv(DDH(G))
+      ~> H_Lazy    by bad_event(bad_ro_dh_query) using ro_dh_bound      | loss: q_H / 2^lambda
+      ~> Ideal_HEG by egg (otp_perfect)                                 | loss: 0
+
+  refine hashed_eg_cpa:
+    profile: lambda = 128, q_H = 2^40, metric = br-fixed
+    target: classical 80 bits
+    params: G = P256
+    estimators:
+      DDH(G) = PollardRho

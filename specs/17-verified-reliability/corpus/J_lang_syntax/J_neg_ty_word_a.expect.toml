@@ -1,0 +1,9 @@
+id = "J_neg_ty_word_a"
+category = "J"
+rationale = "Word type missing width argument."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.word"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

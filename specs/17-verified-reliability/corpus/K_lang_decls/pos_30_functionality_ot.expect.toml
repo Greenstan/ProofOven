@@ -1,0 +1,9 @@
+id = "K_pos_30_functionality_ot"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "F_OT functionality with state, leakage, leak, and deliver"
+positive_features = ["decl.level", "decl.functionality", "pstmt.state", "pstmt.on_handler", "stmt.assign", "stmt.leak", "stmt.deliver", "attr.latex"]
+
+[modes.check]
+expect = "OK"

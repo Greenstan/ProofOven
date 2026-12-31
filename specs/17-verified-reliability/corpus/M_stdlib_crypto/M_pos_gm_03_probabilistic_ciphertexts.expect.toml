@@ -1,0 +1,8 @@
+id = "M_pos_gm_03_probabilistic_ciphertexts"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.GoldwasserMicali"]
+
+[modes.test]
+expect = "PASS"

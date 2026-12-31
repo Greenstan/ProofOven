@@ -1,0 +1,12 @@
+id = "L_pos_04_io_basic"
+category = "L"
+rationale = "Sandboxed reads of basic JSON, CSV, and hex-line fixtures."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["io.read_json", "io.read_csv", "io.read_hex_lines"]
+tracked_bug = "W7-L-01"
+bug_notes = "common.rs:240-244 resolves allow_io_dirs against relative manifest_dir, and text_bytes.rs:82-90 joins opts.base_dir a second time, rejecting valid fixtures/ paths under relative --manifest (or auto-discovered ProofOven.kitchen). Verified 3/3 PASS with absolute --manifest."
+
+[modes.test]
+expect = "PASS"
+args = ["--manifest", "specs/17-verified-reliability/corpus/L_stdlib_core/ProofOven.kitchen"]

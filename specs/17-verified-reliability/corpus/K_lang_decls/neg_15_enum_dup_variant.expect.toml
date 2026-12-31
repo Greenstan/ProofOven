@@ -1,0 +1,9 @@
+id = "K_neg_15_enum_dup_variant"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "enum with duplicate variant name"
+negative_features = ["decl.enum"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+id = "M_pos_proto_tls13_01_metadata"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["proto.TLS13"]
+
+[modes.test]
+expect = "PASS"

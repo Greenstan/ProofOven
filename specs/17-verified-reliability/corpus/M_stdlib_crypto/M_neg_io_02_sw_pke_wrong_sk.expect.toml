@@ -1,0 +1,9 @@
+id = "M_neg_io_02_sw_pke_wrong_sk"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.iO"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

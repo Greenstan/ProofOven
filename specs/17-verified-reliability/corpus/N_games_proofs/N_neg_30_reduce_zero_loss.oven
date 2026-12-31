@@ -1,0 +1,28 @@
+level L3
+import std.assump.DDH
+
+module N_Neg30_ReduceZeroLoss(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Z:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, m * g^(a * b))
+
+  game Ideal_Z:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, m * g^c)
+
+  reduction Red_Z(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  theorem reduce_zero_loss
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Z ~=_c Ideal_Z
+    bound: 0
+  proof:
+    Real_Z ~> Ideal_Z by reduce DDH(G) using Red_Z | loss: 0

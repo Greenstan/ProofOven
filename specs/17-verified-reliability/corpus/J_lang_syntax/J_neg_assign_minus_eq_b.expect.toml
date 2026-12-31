@@ -1,0 +1,10 @@
+id = "J_neg_assign_minus_eq_b"
+category = "J"
+rationale = "Compound -= subtracting string from integer."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["assign.minus_eq"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

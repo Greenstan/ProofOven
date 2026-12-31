@@ -1,0 +1,9 @@
+level L1
+
+test "otp_encrypt_decrypt_roundtrip":
+  pt = Utf8("information-theoretic-secret")
+  k = bytes(range(10, 10 + len(pt)))
+  ct = std.classical.OTP.encrypt(pt, k)
+  assert(ct != pt)
+  assert(std.classical.OTP.decrypt(ct, k) == pt)
+  assert(std.classical.OTP.encrypt(ct, k) == pt)

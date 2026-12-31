@@ -1,0 +1,5 @@
+level L1
+
+test "goldreich_levin_bit_len_mismatch_bytes":
+  b = goldreich_levin_bit(hex"0102", hex"01")
+  assert(b == 0)

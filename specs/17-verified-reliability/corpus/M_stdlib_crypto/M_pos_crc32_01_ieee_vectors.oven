@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "crc32_ieee_check_values":
+  assert(std.legacy.CRC32(hex"") == 0)
+  assert(std.legacy.CRC32(Utf8("123456789")) == 0xcbf43926)
+  assert(std.legacy.CRC32(Utf8("abc")) == 0x352441c2)

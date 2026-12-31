@@ -1,0 +1,17 @@
+level L3
+
+module N_Neg72_RomPerfNonzero(secparam lambda = 128):
+  game G0:
+    k <-$ Bits(128)
+    return H(k)
+
+  game G1:
+    r <-$ Bits(128)
+    return r
+
+  theorem rom_perf_nonzero
+    threat unbounded passive adversary in ROM(H)
+    claim: G0 === G1
+    bound: q_H / 2^128
+  proof:
+    G0 ~> G1 by stat_tvd (ro_bound) | loss: q_H / 2^128

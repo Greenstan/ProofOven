@@ -1,0 +1,8 @@
+level L1
+
+test "aes_cmac_rfc4493_example_4_64b":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  m64 = hex"6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
+  t64 = AES_CMAC.mac(key = k, msg = m64)
+  assert(t64 == hex"51f0bebf7e3b9d92fc49741779363cfe")
+  assert(not AES_CMAC.verify(key = k, msg = m64, tag = xor_bytes(t64, hex"00000000000000000000000000000001")))

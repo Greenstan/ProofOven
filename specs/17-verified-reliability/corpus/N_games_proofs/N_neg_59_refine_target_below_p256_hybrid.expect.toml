@@ -1,0 +1,10 @@
+id = "N_neg_59_refine_target_below_p256_hybrid"
+category = "N"
+rationale = "P-256 (128b) minus log2(2^30) = 98b < 128b target -> BURNT (WEAK)."
+expected_verdict = "BURNT-WEAK|BURNT"
+primary_mode = "bake"
+negative_features = ["meta.refine_target"]
+
+[modes.bake]
+expect = "BURNT-WEAK|BURNT"
+forbid = ["PROVED"]

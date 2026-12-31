@@ -1,0 +1,9 @@
+id = "L_pos_12_numtheory_laws"
+category = "L"
+rationale = "Algebraic identities verifying Bezout, Euler, gcd*lcm, non-coprime CRT, and generators."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.crt", "fn.egcd", "fn.mod_inv", "fn.mod_pow", "fn.is_prime", "fn.gcd", "fn.lcm", "fn.totient", "fn.is_primitive_root", "fn.find_generator"]
+
+[modes.test]
+expect = "PASS"

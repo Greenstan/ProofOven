@@ -1,0 +1,9 @@
+id = "K_neg_64_theorem_bad_hop"
+category = "K"
+primary_mode = "bake"
+expected_verdict = "BURNT"
+notes = "theorem with invalid hop fails bake"
+negative_features = ["decl.theorem"]
+
+[modes.bake]
+expect = "BURNT"

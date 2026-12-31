@@ -1,0 +1,8 @@
+level L1
+
+test "ristretto255_ecdh_and_linearity":
+  G = Ristretto255.generator()
+  x = 1337987654321
+  y = 999999937
+  assert(y * (x * G) == x * (y * G))
+  assert((x + y) * G == (x * G) + (y * G))

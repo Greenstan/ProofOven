@@ -1,0 +1,6 @@
+level L1
+fn only_zero(x: Int) -> Int:
+  match x:
+    0 => 1
+test "lit_miss":
+  assert(only_zero(9) == 1)

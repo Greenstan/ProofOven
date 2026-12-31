@@ -1,0 +1,10 @@
+id = "N_neg_58_refine_params_duplicate_field"
+category = "N"
+rationale = "Duplicate `params:` entries in a `refine` block must be rejected."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["meta.refine_params"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["PROVED"]

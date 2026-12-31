@@ -1,0 +1,12 @@
+id = "J_pos_23_match_patterns_b"
+category = "J"
+rationale = "Result-like enum matching combined with boolean/string literals and tuple destructuring."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.match", "kw.true", "kw.false", "op.fat_arrow", "pat.ident", "pat.wildcard", "pat.tuple", "pat.literal", "pat.constructor"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

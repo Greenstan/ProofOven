@@ -1,0 +1,8 @@
+level L1
+import std.adv.iO
+
+test "io_check_equiv_false_on_diff":
+  obf_a = iO.obfuscate("c-a", [1, 0, 1, 0])
+  obf_b = iO.obfuscate("c-b", [1, 0, 0, 0])
+  assert(not iO.check_equiv(obf_a, obf_b, [0, 1, 2, 3]))
+  assert(iO.check_equiv(obf_a, obf_b, [0, 1, 3]))

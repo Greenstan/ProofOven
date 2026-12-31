@@ -1,0 +1,9 @@
+id = "K_neg_154_attr_latex_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[latex]: positional latex arg"
+negative_features = ["attr.latex"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

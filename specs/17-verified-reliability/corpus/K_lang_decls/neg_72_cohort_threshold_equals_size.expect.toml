@@ -1,0 +1,9 @@
+id = "K_neg_72_cohort_threshold_equals_size"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "cohort threshold equals size (must be < size)"
+negative_features = ["decl.cohort"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

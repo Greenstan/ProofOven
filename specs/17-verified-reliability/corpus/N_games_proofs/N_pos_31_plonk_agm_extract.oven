@@ -1,0 +1,21 @@
+level L3
+
+module N_Pos31_PLONK_AGM(secparam lambda = 256):
+  game Real_PLONK:
+    tau <-$ Z_q
+    c = g^(poly(tau))
+    return c
+
+  game Ideal_PLONK:
+    tau <-$ Z_q
+    c = g^(poly(tau))
+    return c
+
+  theorem plonk_open_agm
+    assuming q_SDH(G)
+    threat malicious (PPT) in AGM(G)
+    claim: Real_PLONK ~= Ideal_PLONK
+    bound: d / 2^256 + Adv(q_SDH(G))
+  proof:
+    Real_PLONK
+      ~> Ideal_PLONK by agm_extract (q_SDH(G), bits = 256, deg = 32) | loss: d / 2^256 + Adv(q_SDH(G))

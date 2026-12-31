@@ -1,0 +1,10 @@
+id = "N_neg_77_ggm_under_qpt"
+category = "N"
+rationale = "`GGM(G)` combined with `QPT` without PQ hybrid must fail closed."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.model_ggm"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

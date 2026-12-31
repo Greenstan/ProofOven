@@ -1,0 +1,11 @@
+level L1
+
+test "random_oracle_consistency_and_domain_sep":
+  H1 = RandomOracle("domain/alpha")
+  H2 = RandomOracle("domain/beta")
+  y1a = H1(Utf8("msg-42"))
+  y1b = H1(Utf8("msg-42"))
+  y2 = H2(Utf8("msg-42"))
+  assert(y1a == y1b)
+  assert(y1a != y2)
+  assert(len(y1a) == 32)

@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "rc4_known_vector_key":
+  ct = std.legacy.RC4.encrypt(Utf8("Key"), Utf8("Plaintext"))
+  assert(ct == hex"bbf316e8d940af0ad3")
+  assert(std.legacy.RC4.decrypt(Utf8("Key"), ct) == Utf8("Plaintext"))

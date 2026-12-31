@@ -1,0 +1,6 @@
+level L1
+protocol PhaseProto_init:
+  phase init:
+    round 1:
+      A: x = 1
+      A -> B: x

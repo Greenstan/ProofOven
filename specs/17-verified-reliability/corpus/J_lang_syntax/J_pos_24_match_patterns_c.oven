@@ -1,0 +1,28 @@
+level L1
+
+enum Cmd:
+  Shift(Int, Int)
+  Scale(Int, Int)
+  Halt
+
+fn run_cmd(c: Cmd) -> Int:
+  match c:
+    Shift(x, s) => x << s
+    Scale(x, k) => x * k
+    Halt => -1
+
+fn tag_weight(tag: Str) -> Int:
+  match tag:
+    "low" => 1
+    "high" => 10
+    _ => 0
+
+test "cmd enum and string literal matching":
+  assert(run_cmd(Cmd.Shift(3, 2)) == 12)
+  assert(run_cmd(Cmd.Scale(4, 5)) == 20)
+  assert(run_cmd(Cmd.Halt) == -1)
+  assert(tag_weight("low") == 1)
+  assert(tag_weight("high") == 10)
+  assert(tag_weight("mid") == 0)
+  (p, q) = (5, 9)
+  assert(p + q == 14)

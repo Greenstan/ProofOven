@@ -1,0 +1,9 @@
+id = "K_pos_31_functionality_psica_cohort"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "F_PSI_CA functionality with cohort, state, leakage, leak, deliver"
+positive_features = ["decl.level", "decl.functionality", "decl.cohort", "pstmt.state", "pstmt.on_handler", "stmt.assign", "stmt.leak", "stmt.deliver", "attr.sequential"]
+
+[modes.check]
+expect = "OK"

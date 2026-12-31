@@ -1,0 +1,3 @@
+level L1
+[correctness(delta = 2^-128)]
+fn f() -> Int: return 1

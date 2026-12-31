@@ -1,0 +1,30 @@
+level L2
+
+module N_Neg42_SimSynthArgLeak(secparam lambda = 128):
+  functionality F_SS2:
+    parties: S, R
+    on input(S, Send(m)):
+      deliver(R, Out(m))
+
+  protocol Pi_SS2
+    realizes F_SS2
+    threat semi-honest static (1-of-2, unbounded)
+  :
+    parties: S, R
+    round 1:
+      S -> R: m
+      R: output m
+
+  simulator Sim_Ok for Pi_SS2 realizing F_SS2:
+    u <-$ Z(17)
+    output u
+
+  theorem sim_synth_arg_leak
+    threat semi-honest static (1-of-2, unbounded)
+    claim: Pi_SS2 realizes F_SS2
+    bound: 0
+  proof:
+    case corrupt(S) using Sim_Ok:
+      Real(Pi_SS2) ~> Ideal(Sim_Ok) by sim_synth (honest.input) | loss: 0
+    case corrupt(R) using Sim_Ok:
+      by stat_tvd (ok)

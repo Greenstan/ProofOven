@@ -1,0 +1,13 @@
+level L1
+
+detector SymKeyPolicy on sym:
+  code = "E_POLICY_KEY"
+  severity = "error"
+  min_secparam = 128
+  repair_hint = "Use 128-bit keys."
+
+attack_model NoLegacyCiphers on sym:
+  code = "E_POLICY_LEGACY"
+  severity = "error"
+  forbid = ["ECB_encrypt", "MD5", "RC4"]
+  repair_hint = "Use AES_GCM and SHA256."

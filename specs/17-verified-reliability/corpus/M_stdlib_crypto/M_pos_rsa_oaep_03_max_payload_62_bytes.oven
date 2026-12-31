@@ -1,0 +1,8 @@
+level L1
+
+test "rsa_oaep_max_message_len_1024":
+  (pk, sk) = RSA_OAEP.keygen(1024, true)
+  // For 1024-bit modulus (k=128) and SHA-256 (hLen=32): max = 128 - 64 - 2 = 62 bytes
+  msg = bytes(range(0, 62))
+  ct = RSA_OAEP.encrypt(pk, msg)
+  assert(RSA_OAEP.decrypt(sk, ct) == msg)

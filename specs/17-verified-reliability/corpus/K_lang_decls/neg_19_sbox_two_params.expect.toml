@@ -1,0 +1,9 @@
+id = "K_neg_19_sbox_two_params"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "sbox with more than one parameter"
+negative_features = ["decl.sbox"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

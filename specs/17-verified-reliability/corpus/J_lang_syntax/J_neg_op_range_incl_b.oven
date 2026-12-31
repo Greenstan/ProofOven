@@ -1,0 +1,4 @@
+level L1
+test "rangei_bool":
+  for i in 1..=true:
+    assert(true)

@@ -1,0 +1,9 @@
+id = "K_neg_128_stmt_expr_unclosed_call"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "expression statement with unclosed call"
+negative_features = ["stmt.expr"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

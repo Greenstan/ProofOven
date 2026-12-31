@@ -1,0 +1,9 @@
+id = "M_neg_ntt_trace_02_length_1_or_512"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.NTT_trace"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

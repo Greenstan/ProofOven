@@ -1,0 +1,10 @@
+id = "J_neg_lit_empty_set_b"
+category = "J"
+rationale = "Arithmetic addition on empty_set."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["lit.empty_set"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

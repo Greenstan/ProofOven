@@ -1,0 +1,8 @@
+level L1
+
+test "pairing_additivity":
+  g1 = BLS12_381.g1()
+  g2 = BLS12_381.g2()
+  p1 = BLS12_381.scalar_mul_g1(g1, 3)
+  p2 = BLS12_381.scalar_mul_g1(g1, 5)
+  assert(pairing(BLS12_381.add_g1(p1, p2), g2) == BLS12_381.gt_mul(pairing(p1, g2), pairing(p2, g2)))

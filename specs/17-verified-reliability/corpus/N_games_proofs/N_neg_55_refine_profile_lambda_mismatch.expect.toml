@@ -1,0 +1,10 @@
+id = "N_neg_55_refine_profile_lambda_mismatch"
+category = "N"
+rationale = "`refine profile: lambda = 128` disagrees with module `secparam lambda = 256`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "estimate"
+negative_features = ["meta.refine_profile"]
+
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

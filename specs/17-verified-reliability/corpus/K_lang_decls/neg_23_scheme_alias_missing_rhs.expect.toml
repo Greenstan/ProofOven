@@ -1,0 +1,9 @@
+id = "K_neg_23_scheme_alias_missing_rhs"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Malformed scheme alias missing RHS"
+negative_features = ["decl.scheme_alias"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

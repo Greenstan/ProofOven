@@ -1,0 +1,8 @@
+id = "M_pos_p256_01_generator_order_identity"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.P256"]
+
+[modes.test]
+expect = "PASS"

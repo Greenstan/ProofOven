@@ -1,0 +1,9 @@
+id = "N_pos_24_cbc_mac_hcoeff"
+category = "N"
+rationale = "Fixed-length CBC-MAC PRF proof combining PRP reduction and H-coefficient bound."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.reduce", "tactic.h_coeff", "meta.threat_ppt", "meta.refine_profile", "meta.refine_params", "meta.refine_target", "meta.refine_metric"]
+
+[modes.check]
+expect = "OK"

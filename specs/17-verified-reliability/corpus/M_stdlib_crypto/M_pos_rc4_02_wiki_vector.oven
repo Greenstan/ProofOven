@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "rc4_known_vector_wiki":
+  ct = std.legacy.RC4.encrypt(Utf8("Wiki"), Utf8("pedia"))
+  assert(ct == hex"1021bf0420")
+  assert(std.legacy.RC4.decrypt(Utf8("Wiki"), ct) == Utf8("pedia"))

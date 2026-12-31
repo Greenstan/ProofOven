@@ -1,0 +1,9 @@
+id = "M_neg_shamir_01_threshold_exceeds_n"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.Shamir"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

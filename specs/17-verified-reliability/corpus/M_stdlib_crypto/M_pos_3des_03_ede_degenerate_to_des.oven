@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "triple_des_equal_keys_equals_des":
+  k8 = hex"133457799bbcdff1"
+  k24 = k8 || k8 || k8
+  pt = hex"0123456789abcdef"
+  assert(std.legacy.TripleDES.encrypt(pt, k24) == hex"85e813540f0ab405")
+  assert(std.legacy.TripleDES.decrypt(hex"85e813540f0ab405", k24) == pt)

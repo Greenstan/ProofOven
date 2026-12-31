@@ -1,0 +1,9 @@
+id = "K_neg_104_stmt_abort_unclosed"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "abort message missing closing paren"
+negative_features = ["stmt.abort"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

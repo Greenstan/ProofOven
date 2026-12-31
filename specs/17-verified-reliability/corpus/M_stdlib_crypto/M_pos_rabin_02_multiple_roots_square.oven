@@ -1,0 +1,9 @@
+level L1
+
+test "rabin_invert_small_blum_primes":
+  p = 43
+  q = 47
+  n = p * q
+  y = Rabin.eval(n, 17)
+  r = Rabin.invert(p, q, y)
+  assert((r * r) % n == y)

@@ -1,0 +1,2 @@
+level L1
+xs = [x + y | x in 0..2 | y in 0..2]

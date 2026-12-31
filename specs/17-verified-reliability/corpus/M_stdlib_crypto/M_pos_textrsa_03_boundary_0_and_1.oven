@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "textbook_rsa_zero_and_one":
+  assert(std.legacy.TextbookRSA.encrypt(0, 17, 3233) == 0)
+  assert(std.legacy.TextbookRSA.encrypt(1, 17, 3233) == 1)
+  assert(std.legacy.TextbookRSA.decrypt(1, 2753, 3233) == 1)

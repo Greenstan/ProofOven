@@ -1,0 +1,9 @@
+id = "K_neg_178_attr_single_session_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[single_session]: unexpected argument"
+negative_features = ["attr.single_session"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

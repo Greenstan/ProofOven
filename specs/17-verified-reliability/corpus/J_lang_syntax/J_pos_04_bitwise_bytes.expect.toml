@@ -1,0 +1,12 @@
+id = "J_pos_04_bitwise_bytes"
+category = "J"
+rationale = "Bitwise operations, rotations, shifts, concatenation, and compound bit assignments on byte strings."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.xor", "kw.return", "uop.bitnot", "bop.rotl", "bop.rotr", "bop.shl", "bop.shr", "bop.concat", "bop.bitand", "bop.xor", "bop.bitor", "bop.clmul", "assign.xor_eq", "assign.amp_eq", "assign.pipe_eq", "assign.shl_eq", "assign.shr_eq", "lit.int_hex", "lit.int_bin", "lit.int_oct", "lit.bits_lit", "op.arrow", "ty.bits"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,11 @@
+id = "L_neg_22_lattice_domain"
+category = "L"
+rationale = "Empty, rank-deficient, jagged, zero-modulus, and dimension-mismatch errors across all 8 Lattice builtins."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["lattice.Lattice", "lattice.from_generating_set", "lattice.hnp", "lattice.kannan", "lattice.knapsack", "lattice.ntru", "lattice.q_ary_image", "lattice.q_ary_perp"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 12

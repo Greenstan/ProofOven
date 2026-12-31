@@ -1,0 +1,9 @@
+id = "M_neg_gm_02_wrong_pk_shape"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.GoldwasserMicali"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

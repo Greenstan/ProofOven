@@ -1,0 +1,10 @@
+level L1
+
+test "aes_cfb_empty_and_partial_block":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  iv = hex"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+  assert(AES_CFB.encrypt(key = k, iv = iv, data = hex"") == hex"")
+  pt = Utf8("cfb-non-aligned-23bytes")
+  ct = AES_CFB.encrypt(key = k, iv = iv, data = pt)
+  assert(len(ct) == len(pt))
+  assert(AES_CFB.decrypt(key = k, iv = iv, data = ct) == pt)

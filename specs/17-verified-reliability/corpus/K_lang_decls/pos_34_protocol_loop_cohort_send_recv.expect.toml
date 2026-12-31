@@ -1,0 +1,9 @@
+id = "K_pos_34_protocol_loop_cohort_send_recv"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Loop round protocol with cohort, persistent state, send/recv, on recv"
+positive_features = ["decl.level", "decl.import", "decl.protocol", "decl.cohort", "pstmt.state", "pstmt.loop_round", "pstmt.party_block", "pstmt.send_arrow", "pstmt.on_handler", "stmt.assign", "stmt.sample", "stmt.log", "stmt.send", "stmt.recv", "stmt.verify", "stmt.abort", "stmt.output", "attr.concurrent", "attr.ros_exposed"]
+
+[modes.check]
+expect = "OK"

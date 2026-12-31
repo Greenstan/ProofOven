@@ -1,0 +1,7 @@
+level L1
+fn countdown(n: Int) -> Int:
+  if n == 0:
+    return 0
+  return countdown()
+test "rec_arity":
+  assert(countdown(3) == 0)

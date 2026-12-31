@@ -1,0 +1,9 @@
+level L1
+
+test "sha3_256_distinct_from_sha256_and_multi_arg":
+  msg = Utf8("proofoven-sha3-domain-check")
+  d3 = SHA3_256(msg)
+  assert(len(d3) == 32)
+  assert(d3 == hex"91838dfb3367493320b17d96a13f12c6a942ee95232e651d1f6aea211d367dba")
+  assert(d3 != hex"7e5e1776a1e20bed0af79d84176ada299ae9b08b06e2577f446150416506cfc1")
+  assert(SHA3_256(Utf8("foo"), Utf8("bar")) == SHA3_256(Utf8("foobar")))

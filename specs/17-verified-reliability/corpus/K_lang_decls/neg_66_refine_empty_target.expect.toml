@@ -1,0 +1,9 @@
+id = "K_neg_66_refine_empty_target"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "refine with missing target specification"
+negative_features = ["decl.refine"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

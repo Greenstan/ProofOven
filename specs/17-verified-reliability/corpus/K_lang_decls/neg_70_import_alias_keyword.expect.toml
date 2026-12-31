@@ -1,0 +1,9 @@
+id = "K_neg_70_import_alias_keyword"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "import alias using reserved keyword"
+negative_features = ["decl.import_alias"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

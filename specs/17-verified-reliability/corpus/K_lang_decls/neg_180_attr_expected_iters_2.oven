@@ -1,0 +1,6 @@
+level L1
+fn f(q: Nat) -> Nat:
+  x <-$ uniform(0..q)
+  while x >= 5 @expected_iters():
+    x <-$ uniform(0..q)
+  return x

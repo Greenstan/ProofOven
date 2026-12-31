@@ -1,0 +1,9 @@
+id = "M_neg_cc20p1305_02_wrong_key"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.ChaCha20_Poly1305"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "M_neg_textrsa_02_modulus_one_rejected"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.TextbookRSA"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

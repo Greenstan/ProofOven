@@ -1,0 +1,21 @@
+level L1
+import std.math.{mod_inv, mod_pow}
+import std.bytes.xor_bytes as bxor
+
+module ParamMod(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  const TAG_BITS = 128
+  type Nonce = Bits(96)
+
+  struct Packet:
+    nonce: Nonce
+    body: Bytes
+
+  enum Dir:
+    ClientToServer
+    ServerToClient
+
+  fn derive(a: Nat, b: Nat) -> Nat:
+    x = mod_pow(a, b, 1000000007)
+    y = mod_inv(x, 1000000007)
+    return y

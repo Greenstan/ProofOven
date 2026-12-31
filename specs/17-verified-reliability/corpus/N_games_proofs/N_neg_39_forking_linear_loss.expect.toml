@@ -1,0 +1,10 @@
+id = "N_neg_39_forking_linear_loss"
+category = "N"
+rationale = "Forking lemma requires `sqrt(Adv(DLOG(G)))` loss; linear `Adv(DLOG(G))` is invalid."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.forking"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

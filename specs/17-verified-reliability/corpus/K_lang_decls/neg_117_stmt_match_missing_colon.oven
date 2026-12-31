@@ -1,0 +1,4 @@
+level L1
+fn f(x: Int):
+  match x
+    1 => 2

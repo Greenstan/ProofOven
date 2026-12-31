@@ -1,0 +1,9 @@
+id = "K_neg_158_attr_zk_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[zk]: unexpected argument"
+negative_features = ["attr.zk"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

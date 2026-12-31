@@ -1,0 +1,9 @@
+id = "K_pos_67_attrs_concurrency_bracket"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Bracket concurrency/ROS attributes on protocol"
+positive_features = ["decl.level", "decl.protocol", "pstmt.manual_round", "pstmt.party_block", "stmt.output", "attr.max_concurrency", "attr.concurrency", "attr.parallel_sessions", "attr.concurrent", "attr.ros_exposed"]
+
+[modes.check]
+expect = "OK"

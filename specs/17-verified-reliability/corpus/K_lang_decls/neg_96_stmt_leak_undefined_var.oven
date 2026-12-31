@@ -1,0 +1,5 @@
+level L1
+functionality F:
+  parties: A
+  on input(A, Go(x)):
+    leak(no_such_leak_sym)

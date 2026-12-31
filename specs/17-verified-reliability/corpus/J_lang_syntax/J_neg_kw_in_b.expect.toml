@@ -1,0 +1,10 @@
+id = "J_neg_kw_in_b"
+category = "J"
+rationale = "In operator applied to non-collection integer RHS."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.in"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,10 @@
+level L1
+
+test "merkle_root_order_sensitivity_and_bytes":
+  r_ab = merkle_root([Utf8("tx1"), Utf8("tx2")])
+  r_ba = merkle_root([Utf8("tx2"), Utf8("tx1")])
+  assert(r_ab != r_ba)
+  assert(len(r_ab) == 32)
+  ints_r = merkle_root([1, 2, 3, 4, 5])
+  assert(len(ints_r) == 32)
+  assert(ints_r != merkle_root([1, 2, 3, 4, 6]))

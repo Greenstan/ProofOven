@@ -1,0 +1,10 @@
+level L1
+
+test "chacha20_poly1305_rfc8439_vector":
+  k = hex"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+  n = hex"070000004041424344454647"
+  aad = hex"50515253c0c1c2c3c4c5c6c7"
+  pt = Utf8("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+  (ct, tag) = ChaCha20_Poly1305.encrypt(k, n, aad, pt)
+  assert(tag == hex"1ae10b594f09e26a7e902ecbd0600691")
+  assert(ChaCha20_Poly1305.decrypt(k, n, aad, ct, tag) == pt)

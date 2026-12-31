@@ -1,0 +1,6 @@
+level L3
+theorem t
+  claim: G0 === G1
+  bound: Pr[] <= 0
+proof:
+  by eq

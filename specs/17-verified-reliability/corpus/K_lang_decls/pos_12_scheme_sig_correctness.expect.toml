@@ -1,0 +1,9 @@
+id = "K_pos_12_scheme_sig_correctness"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Sig scheme variant"
+positive_features = ["decl.level", "decl.scheme", "stmt.sample", "stmt.assign", "stmt.return", "attr.correctness", "attr.no_auto_test"]
+
+[modes.check]
+expect = "OK"

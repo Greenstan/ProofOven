@@ -1,0 +1,3 @@
+level L1
+[one_way(true)]
+fn f() -> Int: return 1

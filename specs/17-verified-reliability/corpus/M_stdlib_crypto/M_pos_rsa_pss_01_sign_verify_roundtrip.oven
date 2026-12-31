@@ -1,0 +1,9 @@
+level L1
+
+test "rsa_pss_1024_sign_verify":
+  (pk, sk) = RSA_PSS.keygen(1024, true)
+  msg = Utf8("pss-signed-firmware-manifest")
+  sig = RSA_PSS.sign(sk, msg)
+  assert(len(sig) == 128)
+  assert(RSA_PSS.verify(pk, msg, sig))
+  assert(not RSA_PSS.verify(pk, Utf8("pss-tampered-manifest"), sig))

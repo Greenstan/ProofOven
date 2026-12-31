@@ -1,0 +1,10 @@
+id = "N_neg_52_bijective_reparam_nonzero_loss"
+category = "N"
+rationale = "`by egg (bijective_reparam)` is exact 0-loss; non-zero loss must fail."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.bijective_reparam"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

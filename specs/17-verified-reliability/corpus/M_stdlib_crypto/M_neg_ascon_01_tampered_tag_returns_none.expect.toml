@@ -1,0 +1,9 @@
+id = "M_neg_ascon_01_tampered_tag_returns_none"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.Ascon"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

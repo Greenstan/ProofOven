@@ -1,0 +1,8 @@
+id = "M_pos_proto_nsl_03_import_check"
+category = "M"
+primary_mode = "check"
+expected_verdict = "OK"
+positive_features = ["proto.NSL"]
+
+[modes.check]
+expect = "OK"

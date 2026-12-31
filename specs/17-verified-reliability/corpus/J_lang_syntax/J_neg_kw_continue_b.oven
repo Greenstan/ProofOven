@@ -1,0 +1,4 @@
+level L1
+fn f():
+  for i in 0..3:
+    continue 1 2

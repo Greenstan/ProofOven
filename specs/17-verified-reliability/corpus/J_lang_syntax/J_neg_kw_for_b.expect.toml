@@ -1,0 +1,10 @@
+id = "J_neg_kw_for_b"
+category = "J"
+rationale = "For loop iterating over non-iterable integer scalar."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.for"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

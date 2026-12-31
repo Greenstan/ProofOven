@@ -1,0 +1,5 @@
+level L1
+test "idx_set_int":
+  x = 5
+  x[0] = 1
+  assert(x == 5)

@@ -1,0 +1,18 @@
+level L1
+
+fn compose_apply(f: Fn(Int) -> Int, g: Fn(Int) -> Int, x: Int) -> Int:
+  return x |> g |> f
+
+fn add10_b(x: Byte) -> Byte:
+  return (x + 10) % 256
+
+test "curried closures and HOF composition":
+  make_affine = (k) => (x) => x + k
+  add10 = make_affine(10)
+  dbl = (v) => {
+    r = v + v
+    return r
+  }
+  assert(compose_apply(f = dbl, g = add10, x = 5) == 30)
+  undo10 = add10_b^-1
+  assert(undo10(25) == 15)

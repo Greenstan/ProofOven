@@ -1,0 +1,10 @@
+level L1
+import std.adv.LatticeTLP
+
+test "lattice_tlp_wrong_trapdoor_none":
+  (pp1, td1) = LatticeTLP.setup(8, 3329)
+  (pp2, td2) = LatticeTLP.setup(8, 3329)
+  pz = LatticeTLP.lock(pp1, "secret-v", 15, td1)
+  assert(LatticeTLP.trapdoor_unlock(pp1, td2, pz) == None)
+  pz_no_td = LatticeTLP.lock(pp1, "no-td", 15)
+  assert(LatticeTLP.trapdoor_unlock(pp1, td1, pz_no_td) == None)

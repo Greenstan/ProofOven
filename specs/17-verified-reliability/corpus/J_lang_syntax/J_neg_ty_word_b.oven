@@ -1,0 +1,3 @@
+level L1
+fn f(w: Word(32) -> Int:
+  return 0

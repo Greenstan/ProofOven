@@ -1,0 +1,8 @@
+id = "M_pos_rc4_02_wiki_vector"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.RC4"]
+
+[modes.test]
+expect = "PASS"

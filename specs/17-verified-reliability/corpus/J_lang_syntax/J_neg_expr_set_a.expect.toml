@@ -1,0 +1,10 @@
+id = "J_neg_expr_set_a"
+category = "J"
+rationale = "Indexing into a set value fails at runtime."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.set"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

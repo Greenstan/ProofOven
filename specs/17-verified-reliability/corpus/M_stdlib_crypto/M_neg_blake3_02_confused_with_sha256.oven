@@ -1,0 +1,4 @@
+level L1
+
+test "blake3_differs_from_sha256":
+  assert(BLAKE3(Utf8("abc")) == hex"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")

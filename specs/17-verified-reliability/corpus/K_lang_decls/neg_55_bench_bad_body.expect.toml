@@ -1,0 +1,9 @@
+id = "K_neg_55_bench_bad_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "bench block with malformed time() call"
+negative_features = ["decl.bench"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

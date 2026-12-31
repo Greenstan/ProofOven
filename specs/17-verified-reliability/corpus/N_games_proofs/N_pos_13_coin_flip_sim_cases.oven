@@ -1,0 +1,57 @@
+level L2
+import std.assump.DLOG
+
+module N_Pos13_CoinFlip(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  functionality F_Flip:
+    parties: A, B
+    on input(A, Start(x)):
+      coin <-$ Z_q
+      deliver(B, Coin(coin))
+
+  protocol BlumFlip
+    realizes F_Flip
+    requires DLOG(G)
+    assuming DLOG(G)
+    threat malicious static (1-of-2, PPT)
+  :
+    round 1:
+      A: r1 <-$ Z_q
+      A -> B: g^r1
+      B: r2 <-$ Z_q
+      B -> A: r2
+      A: output (r1 + r2)
+
+  simulator Sim_Flip_A for BlumFlip realizing F_Flip:
+    s <-$ Z_q
+    output s
+
+  simulator Sim_Flip_B for BlumFlip realizing F_Flip:
+    t <-$ Z_q
+    output t
+
+  theorem blum_flip_sec
+    requires DLOG(G)
+    assuming DLOG(G)
+    threat malicious static (1-of-2, PPT)
+    claim: BlumFlip realizes F_Flip
+    bound: Adv(DLOG(G))
+  proof:
+    case honest(A, B):
+      by egg (bijective_reparam)
+
+    case malicious(A) using Sim_Flip_A:
+      game H1 = Real(BlumFlip) with:
+        replace B.send by g^0
+      game H2 = H1 with:
+        on recv B(y):
+          if y == 0: bad_abort = true
+      Real(BlumFlip)
+        ~> Ideal(Sim_Flip_A) by sim_synth (Sim_Flip_A) | loss: 0
+
+    case sim(B) using Sim_Flip_B:
+      Real(BlumFlip)
+        ~> Ideal(Sim_Flip_B) by sim_synth (Sim_Flip_B) | loss: 0
+
+    check_bound max(case malicious(A), case sim(B)) <= claimed_bound

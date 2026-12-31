@@ -1,0 +1,10 @@
+id = "J_neg_kw_if_b"
+category = "J"
+rationale = "If condition given non-boolean string value."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.if"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

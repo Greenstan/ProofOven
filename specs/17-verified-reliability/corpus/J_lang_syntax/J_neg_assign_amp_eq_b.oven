@@ -1,0 +1,5 @@
+level L1
+test "ampeq_str":
+  x = 7
+  x &= "a"
+  assert(x == 0)

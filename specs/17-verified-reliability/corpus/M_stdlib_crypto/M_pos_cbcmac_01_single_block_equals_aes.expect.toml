@@ -1,0 +1,8 @@
+id = "M_pos_cbcmac_01_single_block_equals_aes"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.CBC_MAC"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,9 @@
+id = "N_pos_07_shamir_2of3_realizes"
+category = "N"
+rationale = "Shamir 2-of-3 linear sharing realizes F_Share for any single corrupt party."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+positive_features = ["proof.proto_realizes", "proof.case_corrupt", "tactic.stat_tvd", "meta.threat_unbounded"]
+
+[modes.bake]
+expect = "PROVED"

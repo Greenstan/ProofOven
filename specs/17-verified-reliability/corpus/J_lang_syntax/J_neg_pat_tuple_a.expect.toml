@@ -1,0 +1,9 @@
+id = "J_neg_pat_tuple_a"
+category = "J"
+rationale = "Unsupported quantum binding into tuple pattern."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["pat.tuple"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

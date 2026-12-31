@@ -1,0 +1,9 @@
+id = "J_neg_expr_prob_b"
+category = "J"
+rationale = "Empty probability event Pr[]."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.prob"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

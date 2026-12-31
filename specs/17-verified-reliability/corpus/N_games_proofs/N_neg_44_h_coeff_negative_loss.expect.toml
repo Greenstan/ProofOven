@@ -1,0 +1,10 @@
+id = "N_neg_44_h_coeff_negative_loss"
+category = "N"
+rationale = "`by h_coeff` with negative loss bound `-1 / 2^256` must be rejected."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.h_coeff"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

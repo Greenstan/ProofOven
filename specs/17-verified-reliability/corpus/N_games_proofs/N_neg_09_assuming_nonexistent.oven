@@ -1,0 +1,18 @@
+level L3
+
+module N_Neg09_FakeAssump(secparam lambda = 128):
+  game G0:
+    x <-$ Z_q
+    return x
+
+  game G1:
+    y <-$ Z_q
+    return y
+
+  theorem fake_assump_thm
+    assuming UnicornHardness(128)
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: Adv(UnicornHardness(128))
+  proof:
+    G0 ~> G1 by reduce UnicornHardness(128) using Red_U | loss: Adv(UnicornHardness(128))

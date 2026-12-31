@@ -1,0 +1,11 @@
+id = "N_neg_65_ppt_ddh_under_quantum_flag"
+category = "N"
+rationale = "PPT ElGamal/DDH theorem evaluated under `--quantum` is Shor-broken."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.threat_ppt"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]
+args = ["--quantum"]

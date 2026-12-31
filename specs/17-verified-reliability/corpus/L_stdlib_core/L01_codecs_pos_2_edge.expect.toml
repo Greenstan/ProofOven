@@ -1,0 +1,9 @@
+id = "L_pos_02_codecs_edge"
+category = "L"
+rationale = "Edge values (empty, mixed case, 0x prefix, separators, multibyte UTF-8, callable namespace)."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.Alpha26", "fn.Hex", "fn.Utf8"]
+
+[modes.test]
+expect = "PASS"

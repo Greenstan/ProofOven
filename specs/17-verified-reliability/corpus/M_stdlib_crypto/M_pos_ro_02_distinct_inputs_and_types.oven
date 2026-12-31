@@ -1,0 +1,10 @@
+level L1
+
+test "random_oracle_distinct_inputs":
+  H = RandomOracle("fiat-shamir/v1")
+  a = H(Utf8("x"), 1)
+  b = H(Utf8("x"), 2)
+  c = H(hex"deadbeef")
+  assert(a != b)
+  assert(a != c)
+  assert(b != c)

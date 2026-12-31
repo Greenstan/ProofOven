@@ -1,0 +1,9 @@
+id = "J_neg_lit_int_oct_b"
+category = "J"
+rationale = "Octal literal used as function parameter name."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["lit.int_oct"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

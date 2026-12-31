@@ -1,0 +1,9 @@
+id = "K_pos_26_proof_elgamal_ddh_bake"
+category = "K"
+primary_mode = "bake"
+expected_verdict = "PROVED"
+notes = "Full ElGamal IND-CPA game proof via egg + DDH reduction + refine"
+positive_features = ["decl.level", "decl.import", "decl.module", "decl.secparam", "decl.algebra", "decl.game", "decl.reduction", "decl.lemma", "decl.theorem", "decl.refine", "stmt.assign", "stmt.sample", "stmt.return", "attr.latex"]
+
+[modes.bake]
+expect = "PROVED"

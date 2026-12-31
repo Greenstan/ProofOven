@@ -1,0 +1,10 @@
+id = "J_neg_bop_after_a"
+category = "J"
+rationale = "Proof-only after operator rejected at runtime."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.after"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

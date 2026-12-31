@@ -1,0 +1,11 @@
+id = "L_pos_28_list_reversed_range"
+category = "L"
+rationale = "list() should accept Range values including reversed(range)."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.reversed", "fn.list"]
+tracked_bug = "W7-L-05"
+bug_notes = "math.rs list() rejects Range values ('list expects an iterable') even though reversed() supports Range."
+
+[modes.test]
+expect = "PASS"

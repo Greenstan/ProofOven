@@ -1,0 +1,9 @@
+id = "M_neg_ristretto_02_wrong_point_cross_curve"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.Ristretto255"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

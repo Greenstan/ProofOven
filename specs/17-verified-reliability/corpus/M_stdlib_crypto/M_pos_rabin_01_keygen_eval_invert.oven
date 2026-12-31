@@ -1,0 +1,12 @@
+level L1
+
+test "rabin_eval_and_invert_consistency":
+  (n, (p, q)) = Rabin.keygen(64)
+  assert(n == p * q)
+  assert(p % 4 == 3)
+  assert(q % 4 == 3)
+  x = 1234567
+  y = Rabin.eval(n, x)
+  assert(y == (x * x) % n)
+  root = Rabin.invert(p, q, y)
+  assert(Rabin.eval(n, root) == y)

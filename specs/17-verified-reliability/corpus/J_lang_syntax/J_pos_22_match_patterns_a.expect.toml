@@ -1,0 +1,12 @@
+id = "J_pos_22_match_patterns_a"
+category = "J"
+rationale = "Enum constructor, tuple, literal, identifier, and wildcard match patterns."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.match", "op.fat_arrow", "pat.ident", "pat.wildcard", "pat.tuple", "pat.literal", "pat.constructor"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

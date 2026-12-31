@@ -1,0 +1,8 @@
+id = "M_pos_railfence_02_bytes_and_rails_2_5"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.RailFence"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,9 @@
+id = "J_neg_kw_if_a"
+category = "J"
+rationale = "If statement missing colon after condition."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.if"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

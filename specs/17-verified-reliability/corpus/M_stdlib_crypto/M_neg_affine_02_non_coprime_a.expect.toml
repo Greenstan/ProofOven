@@ -1,0 +1,9 @@
+id = "M_neg_affine_02_non_coprime_a"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["classical.Affine"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

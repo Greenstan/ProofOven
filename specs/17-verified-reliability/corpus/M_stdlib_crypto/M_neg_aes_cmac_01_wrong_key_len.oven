@@ -1,0 +1,5 @@
+level L1
+
+test "aes_cmac_rejects_short_key":
+  t = AES_CMAC.mac(key = hex"01020304", msg = Utf8("abc"))
+  assert(len(t) == 16)

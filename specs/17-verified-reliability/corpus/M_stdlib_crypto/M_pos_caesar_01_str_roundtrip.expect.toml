@@ -1,0 +1,8 @@
+id = "M_pos_caesar_01_str_roundtrip"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.Caesar"]
+
+[modes.test]
+expect = "PASS"

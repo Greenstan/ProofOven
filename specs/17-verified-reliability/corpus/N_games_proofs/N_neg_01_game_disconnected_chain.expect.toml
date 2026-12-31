@@ -1,0 +1,10 @@
+id = "N_neg_01_game_disconnected_chain"
+category = "N"
+rationale = "Disconnected hop chain: theorem claims G0 ~=_c G2 but proof stops at G1 (missing hop G1 ~> G2)."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.game_plain"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

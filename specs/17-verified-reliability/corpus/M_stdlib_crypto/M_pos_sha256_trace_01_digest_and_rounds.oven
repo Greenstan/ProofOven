@@ -1,0 +1,10 @@
+level L1
+
+test "sha256_trace_abc":
+  tr = SHA256_trace(Utf8("abc"))
+  assert(tr["digest"] == hex"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  assert(len(tr["padded_blocks"]) == 1)
+  assert(len(tr["padded_blocks"][0]) == 64)
+  assert(len(tr["schedule"][0]) == 64)
+  assert(len(tr["rounds"][0]) == 64)
+  assert(len(tr["initial_h"]) == 8)

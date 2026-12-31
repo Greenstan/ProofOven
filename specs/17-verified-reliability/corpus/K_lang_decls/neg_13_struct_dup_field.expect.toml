@@ -1,0 +1,9 @@
+id = "K_neg_13_struct_dup_field"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "struct with duplicate field name"
+negative_features = ["decl.struct"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

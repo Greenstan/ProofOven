@@ -1,0 +1,9 @@
+id = "J_neg_assign_star_eq_a"
+category = "J"
+rationale = "Compound *= on call expression LHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["assign.star_eq"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

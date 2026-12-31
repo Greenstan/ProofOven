@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "substitution_qwerty":
+  perm = "QWERTYUIOPASDFGHJKLZXCVBNM"
+  ct = std.classical.Substitution.encrypt("PROOFOVEN", perm)
+  assert(std.classical.Substitution.decrypt(ct, perm) == "PROOFOVEN")

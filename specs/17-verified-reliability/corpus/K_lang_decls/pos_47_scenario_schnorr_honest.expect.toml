@@ -1,0 +1,10 @@
+id = "K_pos_47_scenario_schnorr_honest"
+category = "K"
+primary_mode = "roast"
+expected_verdict = "PASS"
+notes = "Honest Schnorr scenario with hex bracket seed and explicit step round"
+positive_features = ["decl.level", "decl.import", "decl.protocol", "decl.scenario", "pstmt.manual_round", "pstmt.party_block", "pstmt.send_arrow", "stmt.assign", "stmt.sample", "stmt.verify", "stmt.abort", "stmt.output", "stmt.step_round", "attr.seed"]
+
+[modes.roast]
+expect = "PASS"
+args = ["--scenario", "honest_run"]

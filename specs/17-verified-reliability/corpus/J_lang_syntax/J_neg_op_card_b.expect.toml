@@ -1,0 +1,10 @@
+id = "J_neg_op_card_b"
+category = "J"
+rationale = "Cardinality |x| applied to boolean value."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["op.card"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,10 @@
+id = "N_neg_31_hybrid_undercounted_loss"
+category = "N"
+rationale = "Hybrid over `i in 1..=q` illegally claims `Adv(DDH(G))` instead of `q * Adv(DDH(G))`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.hybrid"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

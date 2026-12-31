@@ -1,0 +1,5 @@
+level L1
+
+test "otp_rejects_short_key":
+  ct = std.classical.OTP.encrypt(Utf8("too-long-message"), hex"01020304")
+  assert(len(ct) == 16)

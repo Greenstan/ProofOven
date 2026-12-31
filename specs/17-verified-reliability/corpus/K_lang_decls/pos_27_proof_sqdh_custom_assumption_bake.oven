@@ -1,0 +1,49 @@
+level L3
+
+module SqDH_Demo(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  assumption SqDH:
+    game Real:
+      a <-$ Z_q
+      return (g^a, g^(a * a))
+    game Ideal:
+      a <-$ Z_q
+      c <-$ Z_q
+      return (g^a, g^c)
+
+  game Real_Sq:
+    a <-$ Z_q
+    A = g^a
+    ct = m * g^(a * a)
+    return (A, ct)
+
+  game Ideal_Sq:
+    a <-$ Z_q
+    c <-$ Z_q
+    A = g^a
+    ct = m * g^c
+    return (A, ct)
+
+  reduction Red_Sq(ch) for SqDH:
+    (A, z) = ch
+    return (A, m * z)
+
+  lemma sq_refl
+    claim: Real_Sq ~=_c Real_Sq
+    bound: 0
+  proof:
+    Real_Sq ~> Real_Sq by canonicalize | loss: 0
+
+  theorem sqdh_hides
+    assuming SqDH
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Sq ~=_c Ideal_Sq
+    bound: Adv(SqDH)
+  proof:
+    Real_Sq ~> Ideal_Sq by reduce SqDH using Red_Sq | loss: Adv(SqDH)
+
+  refine sqdh_hides:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

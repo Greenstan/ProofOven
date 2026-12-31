@@ -1,0 +1,9 @@
+id = "K_neg_81_stmt_recv_invalid_target"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "recv binding into integer literal"
+negative_features = ["stmt.recv"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

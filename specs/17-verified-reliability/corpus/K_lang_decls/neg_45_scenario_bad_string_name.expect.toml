@@ -1,0 +1,9 @@
+id = "K_neg_45_scenario_bad_string_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "scenario name not quoted"
+negative_features = ["decl.scenario"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,5 @@
+level L1
+
+test "broadcast_enc_missing_import":
+  kp = BroadcastEnc.setup(8)
+  assert(len(kp) == 2)

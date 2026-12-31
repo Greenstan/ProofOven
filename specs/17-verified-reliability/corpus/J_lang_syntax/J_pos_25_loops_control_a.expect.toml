@@ -1,0 +1,12 @@
+id = "J_pos_25_loops_control_a"
+category = "J"
+rationale = "for (exclusive/inclusive), while, loop, break with value, continue, and early return."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.for", "kw.while", "kw.loop", "kw.break", "kw.continue", "kw.in", "kw.return", "op.range_excl", "op.range_incl"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

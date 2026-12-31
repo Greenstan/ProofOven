@@ -1,0 +1,9 @@
+id = "N_pos_35_otp_perfect_secrecy"
+category = "N"
+rationale = "Shannon one-time pad perfect secrecy against unbounded adversary."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "tactic.egg", "meta.threat_unbounded"]
+
+[modes.check]
+expect = "OK"

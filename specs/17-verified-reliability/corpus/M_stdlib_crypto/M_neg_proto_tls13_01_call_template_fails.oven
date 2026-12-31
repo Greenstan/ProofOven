@@ -1,0 +1,5 @@
+level L1
+
+test "proto_tls13_not_directly_callable":
+  res = std.proto.TLS13()
+  assert(res != None)

@@ -1,0 +1,9 @@
+id = "M_neg_ecb_02_non_block_aligned"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.AES_ECB"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

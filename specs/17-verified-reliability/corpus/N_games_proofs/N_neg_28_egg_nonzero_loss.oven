@@ -1,0 +1,19 @@
+level L3
+
+module N_Neg28_EggNonzeroLoss(secparam lambda = 128):
+  game G0:
+    a <-$ Z_q
+    b <-$ Z_q
+    return g^(a * b)
+
+  game G1:
+    a <-$ Z_q
+    b <-$ Z_q
+    return g^(b * a)
+
+  theorem egg_claims_loss
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: 1 / 2^128
+  proof:
+    G0 ~> G1 by egg | loss: 1 / 2^128

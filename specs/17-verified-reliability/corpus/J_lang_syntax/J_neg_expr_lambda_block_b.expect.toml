@@ -1,0 +1,11 @@
+id = "J_neg_expr_lambda_block_b"
+category = "J"
+rationale = "Indented colon lambda block with missing body."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.lambda_block"]
+tracked_bug = "W6-J-06"
+bug_notes = "Empty indented lambda block `(x) =>:` is silently accepted by check."
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

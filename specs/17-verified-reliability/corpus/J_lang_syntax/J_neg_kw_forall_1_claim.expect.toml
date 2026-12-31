@@ -1,0 +1,9 @@
+id = "J_neg_kw_forall_1_claim"
+category = "J"
+rationale = "Reserved forall in theorem claim expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.forall"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,9 @@
+level L1
+protocol P
+  parties: A
+:
+  round 1:
+    A: abort("boom")
+scenario "must_fail" for P [seed = 1]:
+  step round 1
+  expect: no_abort

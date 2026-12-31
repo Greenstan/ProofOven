@@ -1,0 +1,9 @@
+id = "N_pos_05_hybrid_kem_dem"
+category = "N"
+rationale = "Generic KEM-DEM composition satisfies IND_CPA under IND_CPA(K) and OT_IND(D)."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+positive_features = ["proof.scheme_is_notion", "proof.theorem_headers", "tactic.reduce", "meta.refine_target", "meta.threat_ppt"]
+
+[modes.bake]
+expect = "PROVED"

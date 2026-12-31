@@ -1,0 +1,9 @@
+id = "K_pos_32_functionality_ratelimited_pake"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Rate-limited PAKE functionality with `when` guard and bracket attrs"
+positive_features = ["decl.level", "decl.functionality", "pstmt.state", "pstmt.on_handler", "stmt.assign", "stmt.leak", "stmt.deliver", "attr.single_session", "attr.max_concurrency"]
+
+[modes.check]
+expect = "OK"

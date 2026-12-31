@@ -1,0 +1,9 @@
+id = "J_neg_expr_list_b"
+category = "J"
+rationale = "List literal with consecutive commas missing element."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.list"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

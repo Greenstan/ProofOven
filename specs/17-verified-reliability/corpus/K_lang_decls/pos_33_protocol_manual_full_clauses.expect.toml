@@ -1,0 +1,9 @@
+id = "K_pos_33_protocol_manual_full_clauses"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Protocol exercising all header clauses, phase string, send (x) to, recv, verify/abort"
+positive_features = ["decl.level", "decl.import", "decl.functionality", "decl.protocol", "pstmt.state", "pstmt.manual_round", "pstmt.party_block", "pstmt.send_arrow", "pstmt.on_handler", "stmt.assign", "stmt.sample", "stmt.log", "stmt.send", "stmt.recv", "stmt.verify", "stmt.abort", "stmt.output", "stmt.deliver", "attr.max_concurrency", "attr.concurrency", "attr.parallel_sessions"]
+
+[modes.check]
+expect = "OK"

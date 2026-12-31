@@ -1,0 +1,9 @@
+id = "K_pos_52_detector_attack_model_zk"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "detector and attack_model targeting zk IR layer"
+positive_features = ["decl.level", "decl.detector", "decl.attack_model", "stmt.assign"]
+
+[modes.check]
+expect = "OK"

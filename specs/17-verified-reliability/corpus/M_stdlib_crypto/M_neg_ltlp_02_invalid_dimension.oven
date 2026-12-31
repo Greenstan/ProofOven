@@ -1,0 +1,6 @@
+level L1
+import std.adv.LatticeTLP
+
+test "lattice_tlp_rejects_small_n":
+  kp = LatticeTLP.setup(2, 3329)
+  assert(len(kp) == 2)

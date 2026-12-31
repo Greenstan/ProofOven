@@ -1,0 +1,8 @@
+id = "M_pos_sha3_256_02_rate_boundary_136"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.SHA3_256"]
+
+[modes.test]
+expect = "PASS"

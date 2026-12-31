@@ -1,0 +1,9 @@
+id = "J_neg_assign_xor_eq_a"
+category = "J"
+rationale = "Compound xor= on tuple LHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["assign.xor_eq"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

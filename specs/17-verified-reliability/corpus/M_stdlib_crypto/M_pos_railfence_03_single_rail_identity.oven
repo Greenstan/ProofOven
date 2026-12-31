@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "railfence_rail_1_identity":
+  assert(std.classical.RailFence.encrypt("PROOFOVEN", 1) == "PROOFOVEN")
+  assert(std.classical.RailFence.decrypt("PROOFOVEN", 1) == "PROOFOVEN")

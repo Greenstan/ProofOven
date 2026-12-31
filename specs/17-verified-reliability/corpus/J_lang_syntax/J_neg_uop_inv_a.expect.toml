@@ -1,0 +1,10 @@
+id = "J_neg_uop_inv_a"
+category = "J"
+rationale = "Inverse of undefined identifier fails with E_INVERSE_NOT_FOUND."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["uop.inv"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

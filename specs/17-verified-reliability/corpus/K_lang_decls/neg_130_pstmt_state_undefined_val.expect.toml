@@ -1,0 +1,11 @@
+id = "K_neg_130_pstmt_state_undefined_val"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "protocol state initialized from undefined variable"
+tracked_bug = "W6-K-16"
+bug_notes = "check does not resolve undefined variables in protocol `state:` initializers."
+negative_features = ["pstmt.state"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

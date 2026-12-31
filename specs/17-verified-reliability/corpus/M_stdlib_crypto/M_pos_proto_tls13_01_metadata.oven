@@ -1,0 +1,9 @@
+level L1
+
+test "proto_tls13_template_metadata":
+  tmpl = std.proto.TLS13
+  assert(tmpl["__type"] == "StdProtoTemplate")
+  assert(tmpl["name"] == "TLS13")
+  assert(tmpl["module"] == "protocols.oven")
+  assert(tmpl["theorem"] == "std_proto_tls13_security")
+  assert(tmpl["assumptions"] == "DDH(G), PRF(SHA256)")

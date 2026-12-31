@@ -756,8 +756,22 @@ impl<'a> ProofContext<'a> {
                         }
                     }
                     let mut lem_assumps = Vec::new();
-                    for a in headers.assuming.iter().chain(headers.requires.iter()) {
-                        lem_assumps.push(canonical_assump_name(&format_expr_compact(&a.node)));
+                    for a in &headers.assuming {
+                        let mut branches = Vec::new();
+                        flatten_assumption_disjunction(&a.node, &mut branches);
+                        for branch in branches {
+                            lem_assumps.push(canonical_assump_name(&format_expr_compact(branch)));
+                        }
+                    }
+                    for a in &headers.requires {
+                        let mut branches = Vec::new();
+                        flatten_assumption_disjunction(&a.node, &mut branches);
+                        for branch in branches {
+                            if proofoven_ir::assumptions::is_precondition_expr(branch) {
+                                continue;
+                            }
+                            lem_assumps.push(canonical_assump_name(&format_expr_compact(branch)));
+                        }
                     }
                     lemma_assumptions.insert(name.clone(), lem_assumps);
                 }
@@ -821,8 +835,22 @@ impl<'a> ProofContext<'a> {
                         protocol_threats.insert(name.clone(), t.clone());
                     }
                     let mut p_assumps = Vec::new();
-                    for a in assuming.iter().chain(requires.iter()) {
-                        p_assumps.push(canonical_assump_name(&format_expr_compact(&a.node)));
+                    for a in assuming {
+                        let mut branches = Vec::new();
+                        flatten_assumption_disjunction(&a.node, &mut branches);
+                        for branch in branches {
+                            p_assumps.push(canonical_assump_name(&format_expr_compact(branch)));
+                        }
+                    }
+                    for a in requires {
+                        let mut branches = Vec::new();
+                        flatten_assumption_disjunction(&a.node, &mut branches);
+                        for branch in branches {
+                            if proofoven_ir::assumptions::is_precondition_expr(branch) {
+                                continue;
+                            }
+                            p_assumps.push(canonical_assump_name(&format_expr_compact(branch)));
+                        }
                     }
                     protocol_assumptions.insert(name.clone(), p_assumps);
                     let realizes_name = realizes.as_ref().map(|r| {
@@ -1269,7 +1297,37 @@ impl<'a> ProofContext<'a> {
             }
         }
         for r in &headers.requires {
-            assumption_cone.push(canonical_assump_name(&format_expr_compact(&r.node)));
+            let mut branches = Vec::new();
+            flatten_assumption_disjunction(&r.node, &mut branches);
+            for branch in branches {
+                if proofoven_ir::assumptions::is_precondition_expr(branch) {
+                    continue;
+                }
+                let cname = canonical_assump_name(&format_expr_compact(branch));
+                if cname.is_empty() {
+                    continue;
+                }
+                assumption_cone.push(cname.clone());
+                if !self.is_resolved_assumption(&cname) {
+                    has_underbaked = true;
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_UNKNOWN_ASSUMPTION",
+                            OvenVerdict::Underbaked,
+                            r.span,
+                            format!(
+                                "{} '{name}' requires unknown capability or assumption '{cname}' (not declared in scope or registered in std.assump)",
+                                if is_lemma { "lemma" } else { "theorem" }
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(format!(
+                            "Declare `assumption {}:` in scope, use a standard assumption from `std.assump.*`, or use a declared capability `<Scheme>.<Capability>`.",
+                            split_assump_base_and_params(&cname).0
+                        )),
+                    );
+                }
+            }
         }
 
         // Pillar 6.5 — Enforce quantum adequacy for `in AGM(G)` / `in GGM(G)`:
@@ -2115,8 +2173,32 @@ impl<'a> ProofContext<'a> {
                         let summed_nonzero = !summed_bound.is_zero();
                         let bad_perf_tactics =
                             collect_non_exact_perfect_tactics(proof, claim.span, is_l3);
-                        if claimed_nonzero || summed_nonzero || has_reduce || !bad_perf_tactics.is_empty() {
+                        let comp_assumps = self.collect_computational_assumptions_for_claim(
+                            &assumption_cone,
+                            &claim.node,
+                        );
+                        if claimed_nonzero
+                            || summed_nonzero
+                            || has_reduce
+                            || !bad_perf_tactics.is_empty()
+                            || !comp_assumps.is_empty()
+                        {
                             has_failure = true;
+                            if !comp_assumps.is_empty() {
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_STAT_COMPUTATIONAL_ASSUMP",
+                                        OvenVerdict::Burnt,
+                                        claim.span,
+                                        format!(
+                                            "perfect indistinguishability claim (`===`) in '{name}' forbids computational assumption(s): {}",
+                                            comp_assumps.join(", ")
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::BoundFalsified)
+                                    .with_repair("Remove computational assumptions for `===` (perfect indistinguishability must hold unconditionally against unbounded adversaries), or switch the claim operator to `~=_c`."),
+                                );
+                            }
                             if has_reduce {
                                 diags.push(
                                     DiagnosticEnvelope::error(
@@ -2167,18 +2249,10 @@ impl<'a> ProofContext<'a> {
                     BinOp::IndistStat => {
                         // Spec 14 PRF-03: Check BOTH `headers.assuming` AND `headers.requires`,
                         // plus `requires`/`assuming` of any protocol linked by the claim!
-                        let mut all_stat_assumps: Vec<String> = assumption_cone.clone();
-                        let mut claim_idents = BTreeSet::new();
-                        collect_expr_idents(&claim.node, &mut claim_idents);
-                        for cid in claim_idents {
-                            if let Some(passumps) = self.protocol_assumptions.get(&cid) {
-                                all_stat_assumps.extend(passumps.iter().cloned());
-                            }
-                        }
-                        let comp_assumps: Vec<String> = all_stat_assumps
-                            .into_iter()
-                            .filter(|a| !is_it_assumption_name(a))
-                            .collect();
+                        let comp_assumps = self.collect_computational_assumptions_for_claim(
+                            &assumption_cone,
+                            &claim.node,
+                        );
                         let claimed_has_adv =
                             claimed_expr.as_ref().is_some_and(|b| !b.adv_terms.is_empty());
                         let summed_has_adv = !summed_bound.adv_terms.is_empty();
@@ -6249,6 +6323,25 @@ impl<'a> ProofContext<'a> {
         }
     }
 
+    fn collect_computational_assumptions_for_claim(
+        &self,
+        assumption_cone: &[String],
+        claim: &Expr,
+    ) -> Vec<String> {
+        let mut all_assumps: Vec<String> = assumption_cone.to_vec();
+        let mut claim_idents = BTreeSet::new();
+        collect_expr_idents(claim, &mut claim_idents);
+        for cid in claim_idents {
+            if let Some(passumps) = self.protocol_assumptions.get(&cid) {
+                all_assumps.extend(passumps.iter().cloned());
+            }
+        }
+        all_assumps
+            .into_iter()
+            .filter(|a| !is_it_assumption_name(a))
+            .collect()
+    }
+
     fn is_resolved_assumption(&self, raw: &str) -> bool {
         let base = split_assump_base_and_params(raw).0;
         if base.is_empty() {
@@ -6274,7 +6367,9 @@ impl<'a> ProofContext<'a> {
                 || self.declared_scheme_params.contains(prefix)
                 || self.defined_stubs.contains(prefix)
                 || self.defined_modules.contains(prefix)
-                || prefix.eq_ignore_ascii_case("ZKP");
+                || proofoven_ir::assumptions::lookup_stdlib_primitive_name(prefix).is_some()
+                || prefix.eq_ignore_ascii_case("ZKP")
+                || prefix.eq_ignore_ascii_case("SigmaBullets");
             if prefix_in_scope {
                 let suf_key = proofoven_ir::assumptions::normalize_ident_key(suffix);
                 let suf_in_set = |set: &BTreeSet<String>| {
@@ -6286,6 +6381,7 @@ impl<'a> ProofContext<'a> {
                     || suf_in_set(&self.imported_notions)
                     || is_known_std_assumption(suffix)
                     || crate::notions_lib::lookup_std_notion(suffix).is_some()
+                    || proofoven_ir::assumptions::is_known_capability_name(suffix)
                 {
                     return true;
                 }

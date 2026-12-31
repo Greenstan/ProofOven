@@ -1,0 +1,8 @@
+id = "M_pos_ipfe_02_zero_and_basis_vectors"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.IPFE"]
+
+[modes.test]
+expect = "PASS"

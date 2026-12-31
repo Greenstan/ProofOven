@@ -1,0 +1,11 @@
+id = "K_neg_16_enum_empty"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "enum with empty body"
+tracked_bug = "W6-K-06"
+bug_notes = "check accepts empty enum declaration with zero variants."
+negative_features = ["decl.enum"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,5 @@
+level L1
+
+test "vdf_missing_import":
+  l = VDF.challenge_prime(7, 13, 100)
+  assert(l > 1)

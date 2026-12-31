@@ -1,0 +1,29 @@
+level L3
+import std.assump.DDH
+
+module N_Neg02_WrongEndpoint(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_G:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game Other_G:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(b * a))
+
+  game Ideal_G:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  theorem wrong_endpoint
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_G ~=_c Ideal_G
+    bound: 0
+  proof:
+    Real_G ~> Other_G by egg | loss: 0

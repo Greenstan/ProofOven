@@ -1,0 +1,5 @@
+level L1
+
+test "gm_rejects_scalar_pk":
+  c = GoldwasserMicali.encrypt(12345, 0)
+  assert(c >= 0)

@@ -1,0 +1,8 @@
+id = "M_neg_oram_01_unimported_check"
+category = "M"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+negative_features = ["adv.PathORAM"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

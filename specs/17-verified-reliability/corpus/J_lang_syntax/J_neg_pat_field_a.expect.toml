@@ -1,0 +1,10 @@
+id = "J_neg_pat_field_a"
+category = "J"
+rationale = "Field assignment target on integer scalar."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["pat.field"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

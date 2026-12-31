@@ -1,0 +1,9 @@
+id = "J_neg_expr_list_comp_a"
+category = "J"
+rationale = "List comprehension with multiple generators rejected."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.list_comp"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

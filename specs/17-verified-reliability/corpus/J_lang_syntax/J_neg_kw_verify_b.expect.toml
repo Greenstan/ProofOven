@@ -1,0 +1,10 @@
+id = "J_neg_kw_verify_b"
+category = "J"
+rationale = "Verify fails at runtime when condition evaluates false."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.verify"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

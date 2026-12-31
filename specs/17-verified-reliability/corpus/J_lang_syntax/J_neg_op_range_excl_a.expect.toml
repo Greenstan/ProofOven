@@ -1,0 +1,9 @@
+id = "J_neg_op_range_excl_a"
+category = "J"
+rationale = "Exclusive range .. missing upper bound."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.range_excl"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

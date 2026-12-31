@@ -1,0 +1,9 @@
+id = "J_neg_bop_rotr_b"
+category = "J"
+rationale = "Right rotation missing shift count."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.rotr"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

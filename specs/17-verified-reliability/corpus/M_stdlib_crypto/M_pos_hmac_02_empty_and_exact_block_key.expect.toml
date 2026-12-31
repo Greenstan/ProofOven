@@ -1,0 +1,8 @@
+id = "M_pos_hmac_02_empty_and_exact_block_key"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.HMAC_SHA256"]
+
+[modes.test]
+expect = "PASS"

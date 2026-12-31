@@ -1,0 +1,9 @@
+id = "K_neg_97_stmt_send_missing_to"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "send missing `to <party>` clause"
+negative_features = ["stmt.send"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

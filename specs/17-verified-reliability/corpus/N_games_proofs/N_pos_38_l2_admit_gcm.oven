@@ -1,0 +1,26 @@
+level L2
+import std.assump.PRF
+
+module N_Pos38_GCM_Outline(secparam lambda = 128):
+  game Real_GCM:
+    k <-$ Bits(lambda)
+    c = F(k, nonce)
+    return c
+
+  game H_CTR:
+    c <-$ Bits(lambda)
+    return c
+
+  game Ideal_GCM:
+    c <-$ Bits(lambda)
+    return c
+
+  theorem gcm_outline
+    assuming PRF
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_GCM ~=_c Ideal_GCM
+    bound: q * Adv(PRF) + q / 2^128
+  proof:
+    Real_GCM
+      ~> H_CTR     by hybrid i in 1..=q using prf_lem                 | loss: q * Adv(PRF)
+      ~> Ideal_GCM by admit("outline: GHASH universal hash bound")   | loss: q / 2^128

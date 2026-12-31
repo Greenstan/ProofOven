@@ -1,0 +1,28 @@
+level L1
+import std.assump.DLOG
+
+protocol SchnorrRun(G: PrimeOrderGroup(lambda))
+  assuming DLOG(G)
+  threat malicious static (1-of-2, PPT)
+:
+  round 1:
+    P: r <-$ Z_q
+       A = g^r
+    P -> V: A
+  round 2:
+    V: c <-$ Z_q
+    V -> P: c
+  round 3:
+    P: z = r + c * sk
+    P -> V: z
+    V: verify g^z == A * pk^c else abort("bad_sig")
+       output true
+
+scenario "honest_run" for SchnorrRun(G = Ristretto255) [seed = 0x5C40]:
+  inputs:
+    P.sk = 0x123456
+    V.pk = Ristretto255.G * 0x123456
+  step round 1
+  step round 2
+  step round 3
+  expect: no_abort

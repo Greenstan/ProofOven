@@ -1,0 +1,10 @@
+id = "N_neg_49_ggm_missing_model"
+category = "N"
+rationale = "`by ggm` requires `in GGM(G)` in theorem threat header."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.ggm"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

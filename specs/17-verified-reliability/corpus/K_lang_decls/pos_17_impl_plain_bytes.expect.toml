@@ -1,0 +1,9 @@
+id = "K_pos_17_impl_plain_bytes"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Plain impl block for Bytes"
+positive_features = ["decl.level", "decl.scheme", "decl.impl", "decl.fn", "stmt.return"]
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,8 @@
+level L1
+
+@allow(legacy_primitive)
+test "cbc_mac_single_block":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  m = hex"3243f6a8885a308d313198a2e0370734"
+  t = std.legacy.CBC_MAC.mac(k, m)
+  assert(t == hex"3925841d02dc09fbdc118597196a0b32")

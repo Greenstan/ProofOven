@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "affine_5_8_roundtrip":
+  ct = std.classical.Affine.encrypt("AFFINE CIPHER", 5, 8)
+  assert(ct == "IHHWVC SWFRCP")
+  assert(std.classical.Affine.decrypt(ct, 5, 8) == "AFFINE CIPHER")

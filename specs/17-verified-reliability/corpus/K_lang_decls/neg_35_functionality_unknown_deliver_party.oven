@@ -1,0 +1,5 @@
+level L1
+functionality F_Bad:
+  parties: A, B
+  on input(A, Go(x)):
+    deliver(Ghost, Out(x))

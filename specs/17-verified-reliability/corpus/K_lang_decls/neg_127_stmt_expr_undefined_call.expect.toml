@@ -1,0 +1,9 @@
+id = "K_neg_127_stmt_expr_undefined_call"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "expression statement calling undefined function"
+negative_features = ["stmt.expr"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

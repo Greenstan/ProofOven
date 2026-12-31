@@ -1,0 +1,9 @@
+id = "K_pos_07_sbox_body_inv_rot"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Bijective rotation+XOR 256-entry S-box with @ct and @secret"
+positive_features = ["decl.level", "decl.sbox", "attr.ct", "attr.secret"]
+
+[modes.check]
+expect = "OK"

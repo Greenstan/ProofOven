@@ -1,0 +1,7 @@
+level L1
+
+test "bls12_381_forged_signature_rejected":
+  sk = 1234567
+  pk = BLS12_381.scalar_mul_g2(BLS12_381.g2(), sk)
+  sig = BLS12_381.sign(sk + 1, Utf8("msg"))
+  assert(BLS12_381.verify(pk, Utf8("msg"), sig))

@@ -1,0 +1,9 @@
+id = "M_neg_frost_02_under_threshold_solo_fails"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.FROST"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

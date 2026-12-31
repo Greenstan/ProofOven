@@ -1,0 +1,10 @@
+id = "J_neg_uop_inv_b"
+category = "J"
+rationale = "Inverse of zero fails at runtime."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["uop.inv"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

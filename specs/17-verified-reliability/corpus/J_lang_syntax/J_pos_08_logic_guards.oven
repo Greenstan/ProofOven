@@ -1,0 +1,19 @@
+level L1
+
+fn auth_policy(is_admin: Bool, has_sig: Bool, revoked: Bool) -> Bool:
+  valid = (is_admin ==> has_sig) and (not revoked)
+  strict = (!revoked) and (has_sig or (not is_admin))
+  assert((valid <==> strict) == true)
+  match valid:
+    true => true
+    false => false
+
+fn parity_bit(a: Bool, b: Bool) -> Int:
+  return if a xor b then 1 else 0
+
+test "logic guard policies":
+  assert(auth_policy(true, true, false) == true)
+  assert(auth_policy(true, false, false) == false)
+  assert(auth_policy(false, false, true) == false)
+  assert(parity_bit(true, false) == 1)
+  assert(parity_bit(true, true) == 0)

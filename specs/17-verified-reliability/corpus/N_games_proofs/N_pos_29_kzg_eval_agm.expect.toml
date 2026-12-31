@@ -1,0 +1,9 @@
+id = "N_pos_29_kzg_eval_agm"
+category = "N"
+rationale = "KZG polynomial evaluation binding in the Algebraic Group Model under q-SDH."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.agm", "meta.model_agm", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

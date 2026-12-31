@@ -1,0 +1,3 @@
+level L1
+fn f(s: Share(Bits(64), 2) -> Int:
+  return 0

@@ -1,0 +1,11 @@
+id = "L_neg_16_coll_domain"
+category = "L"
+rationale = "Arity, overflow, negative, and unorderable domain errors across 17 collection/conversion/set functions."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.push", "fn.append", "fn.reverse", "fn.sort", "fn.keys", "fn.values", "fn.int", "fn.float", "fn.bytes", "fn.bits", "fn.set", "fn.list", "fn.diff", "fn.set_diff", "fn.is_subset", "fn.is_superset", "fn.sym_diff"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 19

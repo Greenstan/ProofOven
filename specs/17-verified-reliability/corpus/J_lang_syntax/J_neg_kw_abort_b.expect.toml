@@ -1,0 +1,10 @@
+id = "J_neg_kw_abort_b"
+category = "J"
+rationale = "Unconditional abort terminates test execution."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.abort"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

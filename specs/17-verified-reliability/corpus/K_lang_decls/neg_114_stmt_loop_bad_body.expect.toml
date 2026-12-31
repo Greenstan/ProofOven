@@ -1,0 +1,9 @@
+id = "K_neg_114_stmt_loop_bad_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "loop statement with incomplete body expression"
+negative_features = ["stmt.loop"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+level L1
+
+test "aes_gcm_rejects_modified_aad":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  n = hex"0102030405060708090a0b0c"
+  (ct, tag) = AES_GCM.encrypt(k, n, Utf8("aad-good"), Utf8("secret"))
+  pt = AES_GCM.decrypt(k, n, Utf8("aad-evil"), ct, tag)
+  assert(pt == Utf8("secret"))

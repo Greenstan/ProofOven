@@ -1,0 +1,8 @@
+level L1
+
+test "aes256_zero_key_roundtrip":
+  k = hex"0000000000000000000000000000000000000000000000000000000000000000"
+  pt = hex"00000000000000000000000000000000"
+  ct = AES256.encrypt(key = k, pt = pt)
+  assert(ct == hex"dc95c078a2408989ad48a21492842087")
+  assert(AES256.decrypt(key = k, ct = ct) == pt)

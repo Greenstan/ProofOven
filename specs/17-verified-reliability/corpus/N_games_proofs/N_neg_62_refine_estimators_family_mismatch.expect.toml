@@ -1,0 +1,10 @@
+id = "N_neg_62_refine_estimators_family_mismatch"
+category = "N"
+rationale = "Overriding classical group assumption `DDH(G)` with lattice preset `ML-KEM-1024` must fail."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+negative_features = ["meta.refine_estimators"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

@@ -1,0 +1,5 @@
+level L1
+
+test "merkle_root_rejects_scalar":
+  r = merkle_root(Utf8("not-a-list"))
+  assert(len(r) == 32)

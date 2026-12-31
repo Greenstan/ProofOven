@@ -1,0 +1,10 @@
+id = "J_neg_bop_shr_b"
+category = "J"
+rationale = "Right shift with negative shift amount."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.shr"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

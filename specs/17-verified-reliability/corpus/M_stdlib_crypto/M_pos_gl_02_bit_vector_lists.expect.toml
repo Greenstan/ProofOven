@@ -1,0 +1,8 @@
+id = "M_pos_gl_02_bit_vector_lists"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.goldreich_levin_bit"]
+
+[modes.test]
+expect = "PASS"

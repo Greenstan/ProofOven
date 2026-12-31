@@ -1,0 +1,12 @@
+id = "J_pos_02_arith_bigints"
+category = "J"
+rationale = "256-bit and 384-bit BigInt arithmetic, modular inverse, carry-less multiply, and compound updates."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.then", "kw.else", "kw.return", "kw.true", "kw.false", "uop.neg", "uop.inv", "bop.pow", "bop.mul", "bop.div", "bop.mod", "bop.clmul", "bop.add", "bop.sub", "bop.eq", "bop.ne", "bop.lt", "bop.le", "bop.gt", "bop.ge", "assign.plus_eq", "assign.minus_eq", "assign.star_eq", "assign.slash_eq", "assign.percent_eq", "lit.int_dec", "lit.int_hex", "lit.int_bin", "lit.int_oct", "lit.bigint", "op.arrow", "expr.if_expr", "pat.ident", "ty.named"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

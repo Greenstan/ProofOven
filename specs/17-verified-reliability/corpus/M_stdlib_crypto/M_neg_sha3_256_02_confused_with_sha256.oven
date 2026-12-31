@@ -1,0 +1,4 @@
+level L1
+
+test "sha3_256_not_equal_to_sha256_digest":
+  assert(SHA3_256(hex"") == hex"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")

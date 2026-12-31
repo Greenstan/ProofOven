@@ -1,0 +1,11 @@
+level L1
+
+@no_auto_test
+@device(cpu)
+scheme ToySym is SymEnc:
+  keygen() -> Int:
+    k <-$ uniform(0..256)
+    return k
+  encrypt(k: Int, m: Int) -> Int:
+    return (m + k) % 256
+  decrypt = encrypt^-1

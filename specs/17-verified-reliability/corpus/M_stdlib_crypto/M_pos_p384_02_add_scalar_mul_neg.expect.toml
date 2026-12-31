@@ -1,0 +1,8 @@
+id = "M_pos_p384_02_add_scalar_mul_neg"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.P384"]
+
+[modes.test]
+expect = "PASS"

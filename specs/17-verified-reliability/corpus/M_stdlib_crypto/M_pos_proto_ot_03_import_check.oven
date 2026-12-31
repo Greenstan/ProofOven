@@ -1,0 +1,5 @@
+level L1
+import std.proto.OT
+
+test "proto_ot_imported":
+  assert(std.proto.OT["name"] == "OT")

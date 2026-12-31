@@ -1,0 +1,10 @@
+id = "N_neg_34_bad_event_zero_loss"
+category = "N"
+rationale = "`by bad_event` requires a strictly positive loss, not `loss: 0`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.bad_event"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

@@ -1,0 +1,3 @@
+level L1
+bench "b":
+  time(1 + 1

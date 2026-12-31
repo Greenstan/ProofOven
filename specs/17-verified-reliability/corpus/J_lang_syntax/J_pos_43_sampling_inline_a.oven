@@ -1,0 +1,9 @@
+level L1
+
+test "inline sampling arithmetic":
+  a = (<-$ uniform(0..10)) + 1
+  b = (<-$ uniform(1..5)) * 2
+  flag = (<-$ Bool)
+  assert(a >= 1 and a <= 10)
+  assert(b >= 2 and b <= 8)
+  assert(flag == true or flag == false)

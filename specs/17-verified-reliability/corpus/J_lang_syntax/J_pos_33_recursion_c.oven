@@ -1,0 +1,22 @@
+level L1
+
+fn fib(n: Nat) -> Nat decreases n:
+  if n <= 1:
+    return n
+  return fib(n - 1) + fib(n - 2)
+
+fn hop_a(n: Nat) -> Nat decreases n:
+  if n == 0:
+    return 1
+  return hop_b(n - 1) + 2
+
+fn hop_b(n: Nat) -> Nat decreases n:
+  if n == 0:
+    return 3
+  return hop_a(n - 1) + 1
+
+test "fib and hop mutual recursion":
+  assert(fib(0) == 0 and fib(1) == 1 and fib(8) == 21)
+  assert(hop_a(0) == 1)
+  assert(hop_a(2) == 4)
+  assert(hop_b(3) == 5)

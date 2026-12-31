@@ -1,0 +1,10 @@
+id = "N_neg_63_refine_metric_invalid"
+category = "N"
+rationale = "Invalid `metric = bogus-metric` must be rejected by the parser/checker."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["meta.refine_metric"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["PROVED"]

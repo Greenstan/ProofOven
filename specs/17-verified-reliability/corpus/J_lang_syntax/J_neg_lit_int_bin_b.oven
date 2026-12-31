@@ -1,0 +1,3 @@
+level L1
+fn f(0b11) -> Int:
+  return 0

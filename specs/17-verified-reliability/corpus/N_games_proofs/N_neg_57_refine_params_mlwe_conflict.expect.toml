@@ -1,0 +1,10 @@
+id = "N_neg_57_refine_params_mlwe_conflict"
+category = "N"
+rationale = "`refine params: q = 3329` conflicts with `assuming MLWE(..., q = 4294967297)`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "estimate"
+negative_features = ["meta.refine_params"]
+
+[modes.estimate]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

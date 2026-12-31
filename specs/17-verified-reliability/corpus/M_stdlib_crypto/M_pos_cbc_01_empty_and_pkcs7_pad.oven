@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "aes_cbc_nomac_empty":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  iv = hex"101112131415161718191a1b1c1d1e1f"
+  ct = std.legacy.AES_CBC_NoMAC.encrypt(hex"", k, iv)
+  assert(len(ct) == 16)
+  assert(std.legacy.AES_CBC_NoMAC.decrypt(ct, k, iv) == hex"")

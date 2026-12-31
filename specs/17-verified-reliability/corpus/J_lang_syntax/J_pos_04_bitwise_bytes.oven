@@ -1,0 +1,24 @@
+level L1
+
+fn mix_words(a: Bits(16), b: Bits(16)) -> Bits(32):
+  w = a xor b
+  w xor= 0x00FF
+  w &= 0xFFFF
+  w |= 0x0001
+  w <<= 2
+  w >>= 1
+  r1 = (w <<< 3) xor (w >>> 5)
+  return (a || b) xor (r1 & 0xFFFF)
+
+test "bitwise byte and word mixing":
+  assert((~hex"0f") == hex"f0")
+  assert((~hex"a55a") == hex"5aa5")
+  m = mix_words(0x1234:16, 0x0F0F:16)
+  assert(m != 0)
+  cat = 0xAA:8 || 0x55:8
+  assert(cat == 0xAA55:16)
+  assert((0b1100 & 0b1010) == 0b1000)
+  assert((0b1100 | 0b1010) == 0b1110)
+  assert((0o12 << 2) == 0o50)
+  assert((0o50 >> 2) == 0o12)
+  assert((0x57 clmul 0x83) != 0)

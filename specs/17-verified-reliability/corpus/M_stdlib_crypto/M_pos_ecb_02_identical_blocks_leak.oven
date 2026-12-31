@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "aes_ecb_repeated_block_equality":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  blk = hex"deadbeefcafebabe0123456789abcdef"
+  ct = std.legacy.AES_ECB.encrypt(blk || blk, k)
+  assert(ct[0..16] == ct[16..32])
+  assert(std.legacy.AES_ECB.decrypt(ct, k) == blk || blk)

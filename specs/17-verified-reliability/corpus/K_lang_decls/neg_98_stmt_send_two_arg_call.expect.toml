@@ -1,0 +1,9 @@
+id = "K_neg_98_stmt_send_two_arg_call"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "send called with comma-separated args instead of `send expr to party`"
+negative_features = ["stmt.send"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,19 @@
+level L3
+import std.assump.MLWE
+
+module N_Neg74_QromSpoof(secparam lambda = 128):
+  game G0:
+    x <-$ Z_q
+    return x
+
+  game G1:
+    y <-$ Z_q
+    return y
+
+  theorem qrom_degree_spoof
+    assuming MLWE
+    threat chosen-ciphertext adversary (QPT) in QROM(H)
+    claim: G0 ~=_c G1
+    bound: (q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda
+  proof:
+    G0 ~> G1 by admit("stat") | loss: (q_H^2 / (q_H^2 * 0 + 1)) / 2^lambda

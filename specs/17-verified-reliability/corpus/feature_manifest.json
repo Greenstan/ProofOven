@@ -1,0 +1,4547 @@
+{
+  "schema_version": 1,
+  "baseline_min_pos": 3,
+  "baseline_min_neg": 2,
+  "features": [
+    {
+      "id": "kw.import",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bimport\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Import"
+      ]
+    },
+    {
+      "id": "kw.module",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bmodule\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Module"
+      ]
+    },
+    {
+      "id": "kw.fn",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bfn\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Fn"
+      ]
+    },
+    {
+      "id": "kw.if",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bif\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:If"
+      ]
+    },
+    {
+      "id": "kw.then",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bthen\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Then"
+      ]
+    },
+    {
+      "id": "kw.else",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\belse\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Else"
+      ]
+    },
+    {
+      "id": "kw.match",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bmatch\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Match"
+      ]
+    },
+    {
+      "id": "kw.for",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bfor\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:For"
+      ]
+    },
+    {
+      "id": "kw.while",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bwhile\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:While"
+      ]
+    },
+    {
+      "id": "kw.loop",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bloop\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Loop"
+      ]
+    },
+    {
+      "id": "kw.break",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bbreak\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Break"
+      ]
+    },
+    {
+      "id": "kw.continue",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bcontinue\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Continue"
+      ]
+    },
+    {
+      "id": "kw.in",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bin\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:In"
+      ]
+    },
+    {
+      "id": "kw.return",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\breturn\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Return"
+      ]
+    },
+    {
+      "id": "kw.verify",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bverify\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Verify"
+      ]
+    },
+    {
+      "id": "kw.abort",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\babort\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Abort"
+      ]
+    },
+    {
+      "id": "kw.send",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bsend\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Send"
+      ]
+    },
+    {
+      "id": "kw.recv",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\brecv\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Recv"
+      ]
+    },
+    {
+      "id": "kw.and",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\band\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:And"
+      ]
+    },
+    {
+      "id": "kw.or",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bor\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Or"
+      ]
+    },
+    {
+      "id": "kw.not",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bnot\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Not"
+      ]
+    },
+    {
+      "id": "kw.xor",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bxor\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:Xor"
+      ]
+    },
+    {
+      "id": "kw.true",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\btrue\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:True"
+      ]
+    },
+    {
+      "id": "kw.false",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bfalse\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "HardKeyword:False"
+      ]
+    },
+    {
+      "id": "kw.forall",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bforall\\b",
+      "min_pos": 0,
+      "min_neg": 5,
+      "compiler_refs": [
+        "HardKeyword:Forall"
+      ],
+      "desc": "Reserved quantifier keyword rejected with E_SYN_UNSUPPORTED_QUANTIFIER"
+    },
+    {
+      "id": "kw.exists",
+      "track": "J",
+      "group": "hard_keyword",
+      "pattern": "\\bexists\\b",
+      "min_pos": 0,
+      "min_neg": 5,
+      "compiler_refs": [
+        "HardKeyword:Exists"
+      ],
+      "desc": "Reserved quantifier keyword rejected with E_SYN_UNSUPPORTED_QUANTIFIER"
+    },
+    {
+      "id": "uop.neg",
+      "track": "J",
+      "group": "unary_op",
+      "pattern": "(?<![0-9A-Za-z_])-[0-9A-Za-z_(]",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "UnaryOp:Neg"
+      ]
+    },
+    {
+      "id": "uop.bitnot",
+      "track": "J",
+      "group": "unary_op",
+      "pattern": "~(?!=)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "UnaryOp:BitNot"
+      ]
+    },
+    {
+      "id": "uop.not",
+      "track": "J",
+      "group": "unary_op",
+      "pattern": "(?:\\bnot\\b|!(?!=))",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "UnaryOp:Not"
+      ]
+    },
+    {
+      "id": "uop.inv",
+      "track": "J",
+      "group": "unary_op",
+      "pattern": "\\^-1\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "UnaryOp:Inv"
+      ]
+    },
+    {
+      "id": "bop.pow",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\^",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Pow"
+      ]
+    },
+    {
+      "id": "bop.mul",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\*",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Mul"
+      ]
+    },
+    {
+      "id": "bop.div",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "/",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Div"
+      ]
+    },
+    {
+      "id": "bop.mod",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "%",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Mod"
+      ]
+    },
+    {
+      "id": "bop.clmul",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\bclmul\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:ClMul"
+      ]
+    },
+    {
+      "id": "bop.add",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Add"
+      ]
+    },
+    {
+      "id": "bop.sub",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "-",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Sub"
+      ]
+    },
+    {
+      "id": "bop.rotl",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "<<<",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:RotL"
+      ]
+    },
+    {
+      "id": "bop.rotr",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": ">>>",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:RotR"
+      ]
+    },
+    {
+      "id": "bop.shl",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "<<(?!<|=)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Shl"
+      ]
+    },
+    {
+      "id": "bop.shr",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": ">>(?!>|=)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Shr"
+      ]
+    },
+    {
+      "id": "bop.concat",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\|\\|",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Concat"
+      ]
+    },
+    {
+      "id": "bop.inter",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\binter\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Inter"
+      ]
+    },
+    {
+      "id": "bop.union",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\bunion\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Union"
+      ]
+    },
+    {
+      "id": "bop.bitand",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "&(?!&|=)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:BitAnd"
+      ]
+    },
+    {
+      "id": "bop.xor",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\bxor\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Xor"
+      ]
+    },
+    {
+      "id": "bop.bitor",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\|(?!\\||>|=)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:BitOr"
+      ]
+    },
+    {
+      "id": "bop.eq",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "==(?!=|>)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Eq"
+      ]
+    },
+    {
+      "id": "bop.ne",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "!=",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Ne"
+      ]
+    },
+    {
+      "id": "bop.lt",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "<(?!=|<|-)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Lt"
+      ]
+    },
+    {
+      "id": "bop.le",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "<=(?!=)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Le"
+      ]
+    },
+    {
+      "id": "bop.gt",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": ">(?!=|>)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Gt"
+      ]
+    },
+    {
+      "id": "bop.ge",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": ">=",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Ge"
+      ]
+    },
+    {
+      "id": "bop.in",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\bin\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:In"
+      ]
+    },
+    {
+      "id": "bop.indist",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "~=(?!_)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Indist"
+      ]
+    },
+    {
+      "id": "bop.indist_comp",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "~=_c\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:IndistComp"
+      ]
+    },
+    {
+      "id": "bop.indist_stat",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "~=_s\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:IndistStat"
+      ]
+    },
+    {
+      "id": "bop.indist_perf",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "===",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:IndistPerf"
+      ]
+    },
+    {
+      "id": "bop.is_notion",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\bis\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:IsNotion"
+      ]
+    },
+    {
+      "id": "bop.and",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "(?:\\band\\b|&&)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:And"
+      ]
+    },
+    {
+      "id": "bop.or",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "(?:\\bor\\b|\\|\\|)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Or"
+      ]
+    },
+    {
+      "id": "bop.implies",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "==>",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Implies"
+      ]
+    },
+    {
+      "id": "bop.iff",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "<==>",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Iff"
+      ]
+    },
+    {
+      "id": "bop.tensor",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\btensor\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:Tensor"
+      ]
+    },
+    {
+      "id": "bop.after",
+      "track": "J",
+      "group": "binary_op",
+      "pattern": "\\bafter\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "BinOp:After"
+      ]
+    },
+    {
+      "id": "assign.plus_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "\\+=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.minus_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "-=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.star_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "\\*=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.slash_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "/=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.percent_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "%=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.xor_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "\\bxor=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.amp_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "&=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.pipe_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "\\|=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.shl_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": "<<=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "assign.shr_eq",
+      "track": "J",
+      "group": "compound_assign",
+      "pattern": ">>=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.sample_arrow",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "<-\\$",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.left_arrow",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "<-(?!\\$)",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.arrow",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "->",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.fat_arrow",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "=>",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.hop_arrow",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "~>",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.pipe_gt",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "\\|>",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.range_excl",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "\\.\\.(?!=)",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.range_incl",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "\\.\\.=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "op.card",
+      "track": "J",
+      "group": "structural_op",
+      "pattern": "\\|[^|\\n]+\\|",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.int_dec",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\b[0-9]+\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.int_hex",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\b0[xX][0-9a-fA-F_]+\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.int_bin",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\b0[bB][01_]+\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.int_oct",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\b0[oO][0-7_]+\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.bigint",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\b[0-9]{20,}\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.float",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\b[0-9]+\\.[0-9]+\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.str",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\"[^\"]*\"",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.bits_lit",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\b(?:0[xXbB][0-9a-fA-F_]+|[0-9]+):[0-9]+\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.none",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\bNone\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "lit.empty_set",
+      "track": "J",
+      "group": "literal",
+      "pattern": "\\bempty_set\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.tuple",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\([^,\\n()]+,\\s*[^)\\n]+\\)",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.list",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\[[^\\]\\n]*\\]",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.set",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\{[^{}\\n:]+\\}",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.map",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\{[^{}\\n]*:[^{}\\n]*\\}",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.list_comp",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\[[^\\]\\n]+\\|[^\\]\\n]+\\bin\\b[^\\]\\n]+\\]",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.set_comp",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\{[^{}\\n]+\\|[^{}\\n]+\\bin\\b[^{}\\n]+\\}",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.lambda_expr",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\([^)]*\\)\\s*=>\\s*[^\\s{:]",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.lambda_block",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\([^)]*\\)\\s*=>\\s*(?:\\{|:)",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.higher_order",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\bfn\\s+\\w+\\([^)]*(?:Fn|f\\b|g\\b|op\\b|pred\\b|cb\\b)[^)]*\\)",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.recursion_direct",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\bfn\\s+(\\w+)\\(.*?\\n(?:[ \\t]+.*\\n)*?[ \\t]+.*\\b\\1\\(",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.recursion_mutual",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\bfn\\s+([a-z]\\w*)\\(.*\\n(?:.*\\n){0,15}\\s*fn\\s+([a-z]\\w*)\\(",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.inline_sample",
+      "track": "J",
+      "group": "expr",
+      "pattern": "<-\\$",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.if_expr",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\bif\\b.+\\bthen\\b.+\\belse\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.index",
+      "track": "J",
+      "group": "expr",
+      "pattern": "[A-Za-z_]\\w*\\[[^:\\]\\n.]+\\]",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.slice",
+      "track": "J",
+      "group": "expr",
+      "pattern": "[A-Za-z_]\\w*\\[[^\\]]*\\.\\.[^\\]]*\\]",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.field_access",
+      "track": "J",
+      "group": "expr",
+      "pattern": "[A-Za-z_]\\w*\\.(?:len|to_hex|rows|cols|[a-z_]\\w*)",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.call_named_args",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\w+\\([^)\\n]*[a-z_]\\w*\\s*=\\s*[^=][^)\\n]*\\)",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.call_using",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\busing\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.prob",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\bPr\\[",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.realizes",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\brealizes\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "expr.indiff",
+      "track": "J",
+      "group": "expr",
+      "pattern": "\\bindiff\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "pat.ident",
+      "track": "J",
+      "group": "pattern",
+      "pattern": "(?:^\\s*[a-z_]\\w*\\s*=|match\\s)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Pattern:Ident"
+      ]
+    },
+    {
+      "id": "pat.wildcard",
+      "track": "J",
+      "group": "pattern",
+      "pattern": "(?:^\\s*_\\s*(?:=|<-|=>)|match\\s+[^:\\n]+:\\s*\\n(?:\\s*.*\\n)*?\\s*_)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Pattern:Wildcard"
+      ]
+    },
+    {
+      "id": "pat.tuple",
+      "track": "J",
+      "group": "pattern",
+      "pattern": "\\(\\s*[a-zA-Z_]\\w*\\s*,\\s*[a-zA-Z_]\\w*\\s*\\)\\s*(?:=|<-|=>|<-\\\\$)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Pattern:Tuple"
+      ]
+    },
+    {
+      "id": "pat.index",
+      "track": "J",
+      "group": "pattern",
+      "pattern": "[a-zA-Z_]\\w*\\[[^\\]\\n]+\\]\\s*=",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Pattern:Index"
+      ]
+    },
+    {
+      "id": "pat.field",
+      "track": "J",
+      "group": "pattern",
+      "pattern": "[a-zA-Z_]\\w*\\.[a-zA-Z_]\\w*\\s*=",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Pattern:Field"
+      ]
+    },
+    {
+      "id": "pat.literal",
+      "track": "J",
+      "group": "pattern",
+      "pattern": "(?:=>|case)\\s*[0-9\\\"']|\\n\\s+(?:0|1|2|true|false|\\\"[a-z]+\\\")\\s*=>",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Pattern:Literal"
+      ]
+    },
+    {
+      "id": "pat.constructor",
+      "track": "J",
+      "group": "pattern",
+      "pattern": "[A-Z]\\w*\\([a-zA-Z0-9_,\\s]+\\)\\s*=>",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Pattern:Constructor"
+      ]
+    },
+    {
+      "id": "ty.named",
+      "track": "J",
+      "group": "type",
+      "pattern": ":\\s*(?:Int|Nat|Bool|Str|Byte|Float|Field|[A-Z]\\w*)\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TypeExpr:Named"
+      ]
+    },
+    {
+      "id": "ty.bits",
+      "track": "J",
+      "group": "type",
+      "pattern": "\\bBits(?:\\([0-9A-Za-z_+\\-* ]+\\))?",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TypeExpr:Bits"
+      ]
+    },
+    {
+      "id": "ty.word",
+      "track": "J",
+      "group": "type",
+      "pattern": "\\bWord\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TypeExpr:Word"
+      ]
+    },
+    {
+      "id": "ty.array",
+      "track": "J",
+      "group": "type",
+      "pattern": "\\[[^\\]]+\\]",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TypeExpr:Array"
+      ]
+    },
+    {
+      "id": "ty.tuple",
+      "track": "J",
+      "group": "type",
+      "pattern": "->\\s*\\([^,\\n]+,[^)\\n]+\\)|:\\s*\\([^,\\n]+,[^)\\n]+\\)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TypeExpr:Tuple"
+      ]
+    },
+    {
+      "id": "ty.fn",
+      "track": "J",
+      "group": "type",
+      "pattern": "\\bFn\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TypeExpr:Fn"
+      ]
+    },
+    {
+      "id": "ty.circuit",
+      "track": "J",
+      "group": "type",
+      "pattern": "\\bCircuit\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TypeExpr:Circuit"
+      ]
+    },
+    {
+      "id": "ty.share",
+      "track": "J",
+      "group": "type",
+      "pattern": "\\bShare\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TypeExpr:Share"
+      ]
+    },
+    {
+      "id": "decl.level",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^level\\s+L[0-3]\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Level"
+      ]
+    },
+    {
+      "id": "decl.import",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*import\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Import"
+      ]
+    },
+    {
+      "id": "decl.module",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*module\\s+[A-Z]\\w*",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Module"
+      ]
+    },
+    {
+      "id": "decl.secparam",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "\\bsecparam\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:SecParam"
+      ]
+    },
+    {
+      "id": "decl.const",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*const\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Const"
+      ]
+    },
+    {
+      "id": "decl.type_alias",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*type\\s+[A-Z]\\w*",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:TypeAlias"
+      ]
+    },
+    {
+      "id": "decl.struct",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*struct\\s+[A-Z]\\w*",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Struct"
+      ]
+    },
+    {
+      "id": "decl.enum",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*enum\\s+[A-Z]\\w*",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Enum"
+      ]
+    },
+    {
+      "id": "decl.algebra",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*algebra\\s+[A-Z]\\w*",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Algebra"
+      ]
+    },
+    {
+      "id": "decl.sbox",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*sbox\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:SBox"
+      ]
+    },
+    {
+      "id": "decl.scheme",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*scheme\\s+[A-Z]\\w*[^=]*:",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Scheme"
+      ]
+    },
+    {
+      "id": "decl.scheme_alias",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*scheme\\s+[A-Z]\\w*\\s*=",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:SchemeAlias"
+      ]
+    },
+    {
+      "id": "decl.impl",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*impl\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Impl"
+      ]
+    },
+    {
+      "id": "decl.stub",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*stub\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Stub"
+      ]
+    },
+    {
+      "id": "decl.oracle",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*oracle\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Oracle"
+      ]
+    },
+    {
+      "id": "decl.assumption",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*assumption\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Assumption"
+      ]
+    },
+    {
+      "id": "decl.reduction",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*reduction\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Reduction"
+      ]
+    },
+    {
+      "id": "decl.functionality",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*functionality\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Functionality"
+      ]
+    },
+    {
+      "id": "decl.protocol",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*protocol\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Protocol"
+      ]
+    },
+    {
+      "id": "decl.zk_tx",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*zk_tx\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:ZkTx"
+      ]
+    },
+    {
+      "id": "decl.game",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*game\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Game"
+      ]
+    },
+    {
+      "id": "decl.simulator",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*simulator\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Simulator"
+      ]
+    },
+    {
+      "id": "decl.scenario",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*scenario\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Scenario"
+      ]
+    },
+    {
+      "id": "decl.detector",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*detector\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Detector"
+      ]
+    },
+    {
+      "id": "decl.attack_model",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*attack_model\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:AttackModel"
+      ]
+    },
+    {
+      "id": "decl.test",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*test\\s+\\\"",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Test"
+      ]
+    },
+    {
+      "id": "decl.property",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*property\\s+\\\"",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Property"
+      ]
+    },
+    {
+      "id": "decl.bench",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*bench\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Bench"
+      ]
+    },
+    {
+      "id": "decl.fn",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*fn\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Fn"
+      ]
+    },
+    {
+      "id": "decl.sketch",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*sketch\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Sketch"
+      ]
+    },
+    {
+      "id": "decl.lemma",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*lemma\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Lemma"
+      ]
+    },
+    {
+      "id": "decl.theorem",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*theorem\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Theorem"
+      ]
+    },
+    {
+      "id": "decl.refine",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "(?m)^\\s*refine\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "TopDecl:Refine"
+      ]
+    },
+    {
+      "id": "decl.import_group",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "import\\s+[a-z0-9_.]+\\.\\{[^}]+\\}",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "decl.import_alias",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "import\\s+[a-z0-9_.]+\\s+as\\s+[A-Za-z_]\\w*",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "decl.cohort",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "\\bcohort\\s+[A-Z]\\w*",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "decl.fn_cost",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "\\bCost\\s*\\{",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "decl.fn_decreases",
+      "track": "K",
+      "group": "top_decl",
+      "pattern": "\\bdecreases\\s+",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "stmt.assign",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "^\\s*[a-zA-Z_(]\\w*[^=\\n]*=(?!=|>)",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Assign"
+      ]
+    },
+    {
+      "id": "stmt.sample",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "<-\\$",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Sample"
+      ]
+    },
+    {
+      "id": "stmt.recv",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\brecv\\b|<-",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Recv"
+      ]
+    },
+    {
+      "id": "stmt.verify",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bverify\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Verify"
+      ]
+    },
+    {
+      "id": "stmt.assert",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bassert\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Assert"
+      ]
+    },
+    {
+      "id": "stmt.print",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bprint\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Print"
+      ]
+    },
+    {
+      "id": "stmt.log",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\blog\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Log"
+      ]
+    },
+    {
+      "id": "stmt.output",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\boutput\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Output"
+      ]
+    },
+    {
+      "id": "stmt.deliver",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bdeliver\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Deliver"
+      ]
+    },
+    {
+      "id": "stmt.leak",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bleak\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Leak"
+      ]
+    },
+    {
+      "id": "stmt.send",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bsend\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Send"
+      ]
+    },
+    {
+      "id": "stmt.yield",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\byield\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Yield"
+      ]
+    },
+    {
+      "id": "stmt.return",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\breturn\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Return"
+      ]
+    },
+    {
+      "id": "stmt.abort",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\babort\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Abort"
+      ]
+    },
+    {
+      "id": "stmt.break",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bbreak\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Break"
+      ]
+    },
+    {
+      "id": "stmt.continue",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bcontinue\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Continue"
+      ]
+    },
+    {
+      "id": "stmt.for",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "(?m)^\\s*for\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:For"
+      ]
+    },
+    {
+      "id": "stmt.while",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "(?m)^\\s*while\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:While"
+      ]
+    },
+    {
+      "id": "stmt.loop",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "(?m)^\\s*loop\\s*:",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Loop"
+      ]
+    },
+    {
+      "id": "stmt.if",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "(?m)^\\s*if\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:If"
+      ]
+    },
+    {
+      "id": "stmt.match",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "(?m)^\\s*match\\s+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Match"
+      ]
+    },
+    {
+      "id": "stmt.step_round",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "(?m)^\\s*step\\s+round\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:StepRound"
+      ]
+    },
+    {
+      "id": "stmt.time",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\btime\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Time"
+      ]
+    },
+    {
+      "id": "stmt.big_o",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bbig_o\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:BigO"
+      ]
+    },
+    {
+      "id": "stmt.plot",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "\\bplot\\s*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Plot"
+      ]
+    },
+    {
+      "id": "stmt.expr",
+      "track": "K",
+      "group": "stmt",
+      "pattern": "(?m)^\\s*[a-zA-Z_]\\w*\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stmt:Expr"
+      ]
+    },
+    {
+      "id": "pstmt.state",
+      "track": "K",
+      "group": "proto_stmt",
+      "pattern": "(?m)^\\s*state\\s*:",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "ProtoStmt:State"
+      ]
+    },
+    {
+      "id": "pstmt.manual_round",
+      "track": "K",
+      "group": "proto_stmt",
+      "pattern": "(?m)^\\s*round\\s+[0-9]+\\s*:",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "ProtoStmt:ManualRound"
+      ]
+    },
+    {
+      "id": "pstmt.loop_round",
+      "track": "K",
+      "group": "proto_stmt",
+      "pattern": "(?m)^\\s*round\\s+[a-z_]\\w*\\s+in\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "ProtoStmt:LoopRound"
+      ]
+    },
+    {
+      "id": "pstmt.phase",
+      "track": "K",
+      "group": "proto_stmt",
+      "pattern": "(?m)^\\s*phase\\s+\\w+\\s*:",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "ProtoStmt:Phase"
+      ]
+    },
+    {
+      "id": "pstmt.party_block",
+      "track": "K",
+      "group": "proto_stmt",
+      "pattern": "(?m)^\\s*[A-Z][a-zA-Z0-9_]*\\s*:",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "ProtoStmt:PartyBlock"
+      ]
+    },
+    {
+      "id": "pstmt.send_arrow",
+      "track": "K",
+      "group": "proto_stmt",
+      "pattern": "[A-Z][a-zA-Z0-9_]*\\s*->\\s*[A-Z][a-zA-Z0-9_]*\\s*:",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "ProtoStmt:SendArrow"
+      ]
+    },
+    {
+      "id": "pstmt.on_handler",
+      "track": "K",
+      "group": "proto_stmt",
+      "pattern": "(?m)^\\s*on\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "ProtoStmt:OnHandler"
+      ]
+    },
+    {
+      "id": "attr.constant_time",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@constant_time\\b|\\[[^\\]\\n]*\\bconstant_time\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:constant_time"
+      ]
+    },
+    {
+      "id": "attr.ct",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@ct\\b|\\[[^\\]\\n]*\\bct\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:ct"
+      ]
+    },
+    {
+      "id": "attr.secret",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@secret\\b|\\[[^\\]\\n]*\\bsecret\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:secret"
+      ]
+    },
+    {
+      "id": "attr.allow",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@allow\\b|\\[[^\\]\\n]*\\ballow\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:allow"
+      ]
+    },
+    {
+      "id": "attr.device",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@device\\b|\\[[^\\]\\n]*\\bdevice\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:device"
+      ]
+    },
+    {
+      "id": "attr.latex",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@latex\\b|\\[[^\\]\\n]*\\blatex\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:latex"
+      ]
+    },
+    {
+      "id": "attr.circuit",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@circuit\\b|\\[[^\\]\\n]*\\bcircuit\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:circuit"
+      ]
+    },
+    {
+      "id": "attr.zk",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@zk\\b|\\[[^\\]\\n]*\\bzk\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:zk"
+      ]
+    },
+    {
+      "id": "attr.zk_circuit",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@zk_circuit\\b|\\[[^\\]\\n]*\\bzk_circuit\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:zk_circuit"
+      ]
+    },
+    {
+      "id": "attr.r1cs",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@r1cs\\b|\\[[^\\]\\n]*\\br1cs\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:r1cs"
+      ]
+    },
+    {
+      "id": "attr.plonk",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@plonk\\b|\\[[^\\]\\n]*\\bplonk\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:plonk"
+      ]
+    },
+    {
+      "id": "attr.max_concurrency",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@max_concurrency\\b|\\[[^\\]\\n]*\\bmax_concurrency\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:max_concurrency"
+      ]
+    },
+    {
+      "id": "attr.concurrency",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@concurrency\\b|\\[[^\\]\\n]*\\bconcurrency\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:concurrency"
+      ]
+    },
+    {
+      "id": "attr.parallel_sessions",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@parallel_sessions\\b|\\[[^\\]\\n]*\\bparallel_sessions\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:parallel_sessions"
+      ]
+    },
+    {
+      "id": "attr.concurrent",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@concurrent\\b|\\[[^\\]\\n]*\\bconcurrent\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:concurrent"
+      ]
+    },
+    {
+      "id": "attr.ros_exposed",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@ros_exposed\\b|\\[[^\\]\\n]*\\bros_exposed\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:ros_exposed"
+      ]
+    },
+    {
+      "id": "attr.sequential",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@sequential\\b|\\[[^\\]\\n]*\\bsequential\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:sequential"
+      ]
+    },
+    {
+      "id": "attr.single_session",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@single_session\\b|\\[[^\\]\\n]*\\bsingle_session\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:single_session"
+      ]
+    },
+    {
+      "id": "attr.expected_iters",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@expected_iters\\b|\\[[^\\]\\n]*\\bexpected_iters\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:expected_iters"
+      ]
+    },
+    {
+      "id": "attr.ddt",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@ddt\\b|\\[[^\\]\\n]*\\bddt\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:ddt"
+      ]
+    },
+    {
+      "id": "attr.lat",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@lat\\b|\\[[^\\]\\n]*\\blat\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:lat"
+      ]
+    },
+    {
+      "id": "attr.seed",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@seed\\b|\\[[^\\]\\n]*\\bseed\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:seed"
+      ]
+    },
+    {
+      "id": "attr.one_way",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@one_way\\b|\\[[^\\]\\n]*\\bone_way\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:one_way"
+      ]
+    },
+    {
+      "id": "attr.roles",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@roles\\b|\\[[^\\]\\n]*\\broles\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:roles"
+      ]
+    },
+    {
+      "id": "attr.correctness",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@correctness\\b|\\[[^\\]\\n]*\\bcorrectness\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:correctness"
+      ]
+    },
+    {
+      "id": "attr.auto_test",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@auto_test\\b|\\[[^\\]\\n]*\\bauto_test\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:auto_test"
+      ]
+    },
+    {
+      "id": "attr.no_auto_test",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@no_auto_test\\b|\\[[^\\]\\n]*\\bno_auto_test\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:no_auto_test"
+      ]
+    },
+    {
+      "id": "attr.inverse",
+      "track": "K",
+      "group": "attribute",
+      "pattern": "(?:@inverse\\b|\\[[^\\]\\n]*\\binverse\\b[^\\]\\n]*\\])",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Attr:inverse"
+      ]
+    },
+    {
+      "id": "fn.Alpha26",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bAlpha26\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Alpha26"
+      ]
+    },
+    {
+      "id": "fn.Hex",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bHex\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Hex"
+      ]
+    },
+    {
+      "id": "fn.Utf8",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bUtf8\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Utf8"
+      ]
+    },
+    {
+      "id": "fn.to_bytes_be",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bto_bytes_be\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:to_bytes_be"
+      ]
+    },
+    {
+      "id": "fn.to_bytes_le",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bto_bytes_le\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:to_bytes_le"
+      ]
+    },
+    {
+      "id": "fn.from_bytes_be",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bfrom_bytes_be\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:from_bytes_be"
+      ]
+    },
+    {
+      "id": "fn.from_bytes_le",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bfrom_bytes_le\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:from_bytes_le"
+      ]
+    },
+    {
+      "id": "fn.to_bits",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bto_bits\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:to_bits"
+      ]
+    },
+    {
+      "id": "fn.from_bits",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bfrom_bits\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:from_bits"
+      ]
+    },
+    {
+      "id": "fn.chunks",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bchunks\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:chunks"
+      ]
+    },
+    {
+      "id": "fn.reshape",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\breshape\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:reshape"
+      ]
+    },
+    {
+      "id": "fn.flatten",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bflatten\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:flatten"
+      ]
+    },
+    {
+      "id": "fn.rotl",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\brotl\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:rotl"
+      ]
+    },
+    {
+      "id": "fn.rotr",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\brotr\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:rotr"
+      ]
+    },
+    {
+      "id": "fn.pad_pkcs7",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bpad_pkcs7\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:pad_pkcs7"
+      ]
+    },
+    {
+      "id": "fn.unpad_pkcs7",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bunpad_pkcs7\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:unpad_pkcs7"
+      ]
+    },
+    {
+      "id": "fn.pad_10star",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bpad_10star\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:pad_10star"
+      ]
+    },
+    {
+      "id": "fn.transcript_encode",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\btranscript_encode\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:transcript_encode"
+      ]
+    },
+    {
+      "id": "fn.xor_bytes",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\bxor_bytes\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:xor_bytes"
+      ]
+    },
+    {
+      "id": "fn.reversed",
+      "track": "L",
+      "group": "stdlib_text_bytes",
+      "pattern": "\\breversed\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:reversed"
+      ]
+    },
+    {
+      "id": "io.read_json",
+      "track": "L",
+      "group": "stdlib_io",
+      "pattern": "\\bio\\.read_json\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "io.read_csv",
+      "track": "L",
+      "group": "stdlib_io",
+      "pattern": "\\bio\\.read_csv\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "io.read_hex_lines",
+      "track": "L",
+      "group": "stdlib_io",
+      "pattern": "\\bio\\.read_hex_lines\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "fn.crt",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bcrt\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:crt"
+      ]
+    },
+    {
+      "id": "fn.egcd",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\begcd\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:egcd"
+      ]
+    },
+    {
+      "id": "fn.mod_inv",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bmod_inv\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:mod_inv"
+      ]
+    },
+    {
+      "id": "fn.mod_pow",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bmod_pow\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:mod_pow"
+      ]
+    },
+    {
+      "id": "fn.is_prime",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bis_prime\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:is_prime"
+      ]
+    },
+    {
+      "id": "fn.gcd",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bgcd\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:gcd"
+      ]
+    },
+    {
+      "id": "fn.lcm",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\blcm\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:lcm"
+      ]
+    },
+    {
+      "id": "fn.totient",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\btotient\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:totient"
+      ]
+    },
+    {
+      "id": "fn.is_primitive_root",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bis_primitive_root\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:is_primitive_root"
+      ]
+    },
+    {
+      "id": "fn.find_generator",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bfind_generator\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:find_generator"
+      ]
+    },
+    {
+      "id": "fn.sum",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bsum\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:sum"
+      ]
+    },
+    {
+      "id": "fn.prod",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bprod\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:prod"
+      ]
+    },
+    {
+      "id": "fn.zip",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bzip\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:zip"
+      ]
+    },
+    {
+      "id": "fn.len",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\blen\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:len"
+      ]
+    },
+    {
+      "id": "fn.map",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bmap\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:map"
+      ]
+    },
+    {
+      "id": "fn.map2d",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bmap2d\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:map2d"
+      ]
+    },
+    {
+      "id": "fn.map_deep",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bmap_deep\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:map_deep"
+      ]
+    },
+    {
+      "id": "fn.filter",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bfilter\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:filter"
+      ]
+    },
+    {
+      "id": "fn.fold",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bfold\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:fold"
+      ]
+    },
+    {
+      "id": "fn.range",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\brange\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:range"
+      ]
+    },
+    {
+      "id": "fn.abs",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\babs\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:abs"
+      ]
+    },
+    {
+      "id": "fn.min",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bmin\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:min"
+      ]
+    },
+    {
+      "id": "fn.max",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bmax\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:max"
+      ]
+    },
+    {
+      "id": "fn.GF",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bGF\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:GF"
+      ]
+    },
+    {
+      "id": "fn.Z",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bZ\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Z"
+      ]
+    },
+    {
+      "id": "fn.Matrix",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bMatrix\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Matrix"
+      ]
+    },
+    {
+      "id": "fn.gf_mul",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bgf_mul\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:gf_mul"
+      ]
+    },
+    {
+      "id": "fn.transpose",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\btranspose\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:transpose"
+      ]
+    },
+    {
+      "id": "fn.mat_mul",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bmat_mul\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:mat_mul"
+      ]
+    },
+    {
+      "id": "fn.det",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bdet\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:det"
+      ]
+    },
+    {
+      "id": "fn.inv",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\binv\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:inv"
+      ]
+    },
+    {
+      "id": "fn.rref",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\brref\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:rref"
+      ]
+    },
+    {
+      "id": "fn.poly_eval",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bpoly_eval\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:poly_eval"
+      ]
+    },
+    {
+      "id": "fn.lagrange_interp",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\blagrange_interp\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:lagrange_interp"
+      ]
+    },
+    {
+      "id": "fn.ntt",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bntt\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:ntt"
+      ]
+    },
+    {
+      "id": "fn.intt",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bintt\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:intt"
+      ]
+    },
+    {
+      "id": "fn.batch_ec_mul",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bbatch_ec_mul\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:batch_ec_mul"
+      ]
+    },
+    {
+      "id": "fn.push",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bpush\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:push"
+      ]
+    },
+    {
+      "id": "fn.append",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bappend\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:append"
+      ]
+    },
+    {
+      "id": "fn.reverse",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\breverse\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:reverse"
+      ]
+    },
+    {
+      "id": "fn.sort",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bsort\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:sort"
+      ]
+    },
+    {
+      "id": "fn.keys",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bkeys\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:keys"
+      ]
+    },
+    {
+      "id": "fn.values",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bvalues\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:values"
+      ]
+    },
+    {
+      "id": "fn.str",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bstr\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:str"
+      ]
+    },
+    {
+      "id": "fn.int",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bint\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:int"
+      ]
+    },
+    {
+      "id": "fn.float",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bfloat\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:float"
+      ]
+    },
+    {
+      "id": "fn.bytes",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bbytes\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:bytes"
+      ]
+    },
+    {
+      "id": "fn.bits",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bbits\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:bits"
+      ]
+    },
+    {
+      "id": "fn.set",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bset\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:set"
+      ]
+    },
+    {
+      "id": "fn.list",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\blist\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:list"
+      ]
+    },
+    {
+      "id": "fn.diff",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bdiff\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:diff"
+      ]
+    },
+    {
+      "id": "fn.set_diff",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bset_diff\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:set_diff"
+      ]
+    },
+    {
+      "id": "fn.is_subset",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bis_subset\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:is_subset"
+      ]
+    },
+    {
+      "id": "fn.is_superset",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bis_superset\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:is_superset"
+      ]
+    },
+    {
+      "id": "fn.sym_diff",
+      "track": "L",
+      "group": "stdlib_math_linalg",
+      "pattern": "\\bsym_diff\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:sym_diff"
+      ]
+    },
+    {
+      "id": "dist.uniform",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\buniform\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:uniform"
+      ]
+    },
+    {
+      "id": "dist.bernoulli",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\bbernoulli\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:bernoulli"
+      ]
+    },
+    {
+      "id": "dist.cbd",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\bcbd\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:cbd"
+      ]
+    },
+    {
+      "id": "dist.discrete_gauss",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\bdiscrete_gauss\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:discrete_gauss"
+      ]
+    },
+    {
+      "id": "dist.laplace",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\blaplace\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:laplace"
+      ]
+    },
+    {
+      "id": "dist.choose",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\bchoose\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:choose"
+      ]
+    },
+    {
+      "id": "dist.tvd",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\btvd\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:tvd"
+      ]
+    },
+    {
+      "id": "dist.shannon_entropy",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\bshannon_entropy\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:shannon_entropy"
+      ]
+    },
+    {
+      "id": "dist.entropy",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\bentropy\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:entropy"
+      ]
+    },
+    {
+      "id": "dist.min_entropy",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\bmin_entropy\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:min_entropy"
+      ]
+    },
+    {
+      "id": "dist.hist",
+      "track": "L",
+      "group": "stdlib_dist",
+      "pattern": "\\bhist\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:hist"
+      ]
+    },
+    {
+      "id": "lattice.Lattice",
+      "track": "L",
+      "group": "stdlib_lattice",
+      "pattern": "\\bLattice\\(",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Lattice"
+      ]
+    },
+    {
+      "id": "lattice.from_generating_set",
+      "track": "L",
+      "group": "stdlib_lattice",
+      "pattern": "\\bLattice\\.from_generating_set\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Lattice:Lattice.from_generating_set"
+      ]
+    },
+    {
+      "id": "lattice.hnp",
+      "track": "L",
+      "group": "stdlib_lattice",
+      "pattern": "\\bLattice\\.hnp\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Lattice:Lattice.hnp"
+      ]
+    },
+    {
+      "id": "lattice.kannan",
+      "track": "L",
+      "group": "stdlib_lattice",
+      "pattern": "\\bLattice\\.kannan\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Lattice:Lattice.kannan"
+      ]
+    },
+    {
+      "id": "lattice.knapsack",
+      "track": "L",
+      "group": "stdlib_lattice",
+      "pattern": "\\bLattice\\.knapsack\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Lattice:Lattice.knapsack"
+      ]
+    },
+    {
+      "id": "lattice.ntru",
+      "track": "L",
+      "group": "stdlib_lattice",
+      "pattern": "\\bLattice\\.ntru\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Lattice:Lattice.ntru"
+      ]
+    },
+    {
+      "id": "lattice.q_ary_image",
+      "track": "L",
+      "group": "stdlib_lattice",
+      "pattern": "\\bLattice\\.q_ary_image\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Lattice:Lattice.q_ary_image"
+      ]
+    },
+    {
+      "id": "lattice.q_ary_perp",
+      "track": "L",
+      "group": "stdlib_lattice",
+      "pattern": "\\bLattice\\.q_ary_perp\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Lattice:Lattice.q_ary_perp"
+      ]
+    },
+    {
+      "id": "crypto.SHA256",
+      "track": "M",
+      "group": "crypto_hash_ro",
+      "pattern": "\\bSHA256\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:SHA256"
+      ]
+    },
+    {
+      "id": "crypto.SHA3_256",
+      "track": "M",
+      "group": "crypto_hash_ro",
+      "pattern": "\\bSHA3_256\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:SHA3_256"
+      ]
+    },
+    {
+      "id": "crypto.HMAC_SHA256",
+      "track": "M",
+      "group": "crypto_hash_ro",
+      "pattern": "\\bHMAC_SHA256\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:HMAC_SHA256"
+      ]
+    },
+    {
+      "id": "crypto.BLAKE3",
+      "track": "M",
+      "group": "crypto_hash_ro",
+      "pattern": "\\bBLAKE3\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:BLAKE3"
+      ]
+    },
+    {
+      "id": "crypto.Poseidon2",
+      "track": "M",
+      "group": "crypto_hash_ro",
+      "pattern": "\\bPoseidon2\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Poseidon2"
+      ]
+    },
+    {
+      "id": "crypto.RandomOracle",
+      "track": "M",
+      "group": "crypto_hash_ro",
+      "pattern": "\\bRandomOracle\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:RandomOracle"
+      ]
+    },
+    {
+      "id": "crypto.merkle_root",
+      "track": "M",
+      "group": "crypto_hash_ro",
+      "pattern": "\\bmerkle_root\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:merkle_root"
+      ]
+    },
+    {
+      "id": "crypto.goldreich_levin_bit",
+      "track": "M",
+      "group": "crypto_hash_ro",
+      "pattern": "\\bgoldreich_levin_bit\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:goldreich_levin_bit"
+      ]
+    },
+    {
+      "id": "crypto.SHA256_trace",
+      "track": "M",
+      "group": "crypto_trace",
+      "pattern": "\\bSHA256_trace\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:SHA256_trace"
+      ]
+    },
+    {
+      "id": "crypto.AES128_trace",
+      "track": "M",
+      "group": "crypto_trace",
+      "pattern": "\\bAES128_trace\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:AES128_trace"
+      ]
+    },
+    {
+      "id": "crypto.ChaCha20_trace",
+      "track": "M",
+      "group": "crypto_trace",
+      "pattern": "\\bChaCha20_trace\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:ChaCha20_trace"
+      ]
+    },
+    {
+      "id": "crypto.NTT_trace",
+      "track": "M",
+      "group": "crypto_trace",
+      "pattern": "\\bNTT_trace\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:NTT_trace"
+      ]
+    },
+    {
+      "id": "crypto.AES128",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bAES128\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:AES128"
+      ]
+    },
+    {
+      "id": "crypto.AES256",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bAES256\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:AES256"
+      ]
+    },
+    {
+      "id": "crypto.AES_GCM",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bAES_GCM\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:AES_GCM"
+      ]
+    },
+    {
+      "id": "crypto.ChaCha20",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bChaCha20\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:ChaCha20"
+      ]
+    },
+    {
+      "id": "crypto.ChaCha20_Poly1305",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bChaCha20_Poly1305\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:ChaCha20_Poly1305"
+      ]
+    },
+    {
+      "id": "crypto.AES_CMAC",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bAES_CMAC\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:AES_CMAC"
+      ]
+    },
+    {
+      "id": "crypto.AES_CFB",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bAES_CFB\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:AES_CFB"
+      ]
+    },
+    {
+      "id": "crypto.AES_OFB",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bAES_OFB\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:AES_OFB"
+      ]
+    },
+    {
+      "id": "crypto.AES_CTR",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bAES_CTR\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:AES_CTR"
+      ]
+    },
+    {
+      "id": "crypto.SPECK",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bSPECK\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:SPECK"
+      ]
+    },
+    {
+      "id": "crypto.Ascon",
+      "track": "M",
+      "group": "crypto_sym_aead",
+      "pattern": "\\bAscon\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Ascon"
+      ]
+    },
+    {
+      "id": "crypto.P256",
+      "track": "M",
+      "group": "crypto_curve_pairing",
+      "pattern": "\\bP256\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:P256"
+      ]
+    },
+    {
+      "id": "crypto.P384",
+      "track": "M",
+      "group": "crypto_curve_pairing",
+      "pattern": "\\bP384\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:P384"
+      ]
+    },
+    {
+      "id": "crypto.Ristretto255",
+      "track": "M",
+      "group": "crypto_curve_pairing",
+      "pattern": "\\bRistretto255\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Ristretto255"
+      ]
+    },
+    {
+      "id": "crypto.BLS12_381",
+      "track": "M",
+      "group": "crypto_curve_pairing",
+      "pattern": "\\bBLS12_381\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:BLS12_381"
+      ]
+    },
+    {
+      "id": "crypto.pairing",
+      "track": "M",
+      "group": "crypto_curve_pairing",
+      "pattern": "\\bpairing\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:pairing"
+      ]
+    },
+    {
+      "id": "crypto.MLKEM",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bMLKEM\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:MLKEM"
+      ]
+    },
+    {
+      "id": "crypto.Shamir",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bShamir\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Shamir"
+      ]
+    },
+    {
+      "id": "crypto.ElGamal",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bElGamal\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:ElGamal"
+      ]
+    },
+    {
+      "id": "crypto.Rabin",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bRabin\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Rabin"
+      ]
+    },
+    {
+      "id": "crypto.GoldwasserMicali",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bGoldwasserMicali\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:GoldwasserMicali"
+      ]
+    },
+    {
+      "id": "crypto.Paillier",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bPaillier\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:Paillier"
+      ]
+    },
+    {
+      "id": "crypto.RSA_OAEP",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bRSA_OAEP\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:RSA_OAEP"
+      ]
+    },
+    {
+      "id": "crypto.RSA_PSS",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bRSA_PSS\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:RSA_PSS"
+      ]
+    },
+    {
+      "id": "crypto.ZKP",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bZKP\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:ZKP"
+      ]
+    },
+    {
+      "id": "crypto.SigmaBullets",
+      "track": "M",
+      "group": "crypto_pk_pqc_zkp",
+      "pattern": "\\bSigmaBullets\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:SigmaBullets"
+      ]
+    },
+    {
+      "id": "adv.TraitorTracing",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bTraitorTracing\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:TraitorTracing"
+      ]
+    },
+    {
+      "id": "adv.BroadcastEnc",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bBroadcastEnc\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:BroadcastEnc"
+      ]
+    },
+    {
+      "id": "adv.IPFE",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bIPFE\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:IPFE"
+      ]
+    },
+    {
+      "id": "adv.ABE",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bABE\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:ABE"
+      ]
+    },
+    {
+      "id": "adv.PuncturedPRF",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bPuncturedPRF\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:PuncturedPRF"
+      ]
+    },
+    {
+      "id": "adv.iO",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\biO\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:iO"
+      ]
+    },
+    {
+      "id": "adv.VDF",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bVDF\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:VDF"
+      ]
+    },
+    {
+      "id": "adv.TLP",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bTLP\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:TLP"
+      ]
+    },
+    {
+      "id": "adv.LatticeTLP",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bLatticeTLP\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:LatticeTLP"
+      ]
+    },
+    {
+      "id": "adv.FROST",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bFROST\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:FROST"
+      ]
+    },
+    {
+      "id": "adv.AdaptorSig",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bAdaptorSig\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:AdaptorSig"
+      ]
+    },
+    {
+      "id": "adv.PathORAM",
+      "track": "M",
+      "group": "crypto_adv",
+      "pattern": "\\bPathORAM\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdAdv:PathORAM"
+      ]
+    },
+    {
+      "id": "proto.PSI",
+      "track": "M",
+      "group": "crypto_proto",
+      "pattern": "\\bPSI\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:PSI"
+      ]
+    },
+    {
+      "id": "proto.PSI_CA",
+      "track": "M",
+      "group": "crypto_proto",
+      "pattern": "\\bPSI_CA\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:PSI_CA"
+      ]
+    },
+    {
+      "id": "proto.PSI_SUM",
+      "track": "M",
+      "group": "crypto_proto",
+      "pattern": "\\bPSI_SUM\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:PSI_SUM"
+      ]
+    },
+    {
+      "id": "proto.OT",
+      "track": "M",
+      "group": "crypto_proto",
+      "pattern": "\\bOT\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:OT"
+      ]
+    },
+    {
+      "id": "proto.NSL",
+      "track": "M",
+      "group": "crypto_proto",
+      "pattern": "\\bNSL\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:NSL"
+      ]
+    },
+    {
+      "id": "proto.TLS13",
+      "track": "M",
+      "group": "crypto_proto",
+      "pattern": "\\bTLS13\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "Stdlib:TLS13"
+      ]
+    },
+    {
+      "id": "classical.Caesar",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bCaesar\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdClassical:Caesar"
+      ]
+    },
+    {
+      "id": "classical.Vigenere",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bVigenere\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdClassical:Vigenere"
+      ]
+    },
+    {
+      "id": "classical.Affine",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bAffine\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdClassical:Affine"
+      ]
+    },
+    {
+      "id": "classical.Substitution",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bSubstitution\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdClassical:Substitution"
+      ]
+    },
+    {
+      "id": "classical.Hill",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bHill\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdClassical:Hill"
+      ]
+    },
+    {
+      "id": "classical.RailFence",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bRailFence\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdClassical:RailFence"
+      ]
+    },
+    {
+      "id": "classical.OTP",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bOTP\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdClassical:OTP"
+      ]
+    },
+    {
+      "id": "legacy.DES",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bDES\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:DES"
+      ]
+    },
+    {
+      "id": "legacy.DoubleDES",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bDoubleDES\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:DoubleDES"
+      ]
+    },
+    {
+      "id": "legacy.TripleDES",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bTripleDES\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:TripleDES"
+      ]
+    },
+    {
+      "id": "legacy.RC4",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bRC4\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:RC4"
+      ]
+    },
+    {
+      "id": "legacy.AES_ECB",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bAES_ECB\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:AES_ECB"
+      ]
+    },
+    {
+      "id": "legacy.AES_CBC_NoMAC",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bAES_CBC_NoMAC\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:AES_CBC_NoMAC"
+      ]
+    },
+    {
+      "id": "legacy.CBC_MAC",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bCBC_MAC\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:CBC_MAC"
+      ]
+    },
+    {
+      "id": "legacy.MD5",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bMD5\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:MD5"
+      ]
+    },
+    {
+      "id": "legacy.SHA1",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bSHA1\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:SHA1"
+      ]
+    },
+    {
+      "id": "legacy.CRC32",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bCRC32\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:CRC32"
+      ]
+    },
+    {
+      "id": "legacy.TextbookRSA",
+      "track": "M",
+      "group": "crypto_classical_legacy",
+      "pattern": "\\bTextbookRSA\\b",
+      "min_pos": 3,
+      "min_neg": 2,
+      "compiler_refs": [
+        "StdLegacy:TextbookRSA"
+      ]
+    },
+    {
+      "id": "proof.game_plain",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "(?m)^\\s*game\\s+[A-Z]\\w*",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.game_patch_replace",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\breplace\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.game_patch_on",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "(?m)^\\s*on\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.lemma_proof",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "(?m)^\\s*lemma\\s+\\w+",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.theorem_headers",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\bassuming\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.theorem_requires",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\brequires\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.check_bound",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\bcheck_bound\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.case_honest",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\bcase\\s+honest\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.case_corrupt",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\bcase\\s+corrupt\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.case_malicious",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\bcase\\s+malicious\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.case_sim",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\bcase\\s+sim\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.proto_realizes",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\brealizes\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "proof.scheme_is_notion",
+      "track": "N",
+      "group": "proof_construct",
+      "pattern": "\\bclaim:\\s*[A-Z]\\w*\\s+is\\s+",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.egg",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+(?:egg|rewrite|canonicalize)\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.reduce",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+reduce\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.hybrid",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+hybrid\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.bad_event",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+bad_event\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.stat_tvd",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+stat_tvd\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.renyi",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+renyi\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.forking",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+forking\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.sim_synth",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+sim_synth\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.h_coeff",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+h_coeff\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.indiff",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+indiff\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.agm",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+(?:agm|agm_extract)\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.ggm",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+(?:ggm|ggm_extract)\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.bijective_reparam",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bbijective_reparam\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "tactic.admit",
+      "track": "N",
+      "group": "proof_tactic",
+      "pattern": "\\bby\\s+admit\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.refine_profile",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bprofile:",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.refine_params",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bparams:",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.refine_target",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\btarget:",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.refine_estimators",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bestimators:",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.refine_metric",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bmetric\\s*=",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.threat_ppt",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bPPT\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.threat_qpt",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bQPT\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.threat_unbounded",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bunbounded\\b",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.model_rom",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bROM\\(",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.model_qrom",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bQROM\\(",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.model_agm",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bAGM\\(",
+      "min_pos": 3,
+      "min_neg": 2
+    },
+    {
+      "id": "meta.model_ggm",
+      "track": "N",
+      "group": "refine_threat",
+      "pattern": "\\bGGM\\(",
+      "min_pos": 3,
+      "min_neg": 2
+    }
+  ]
+}

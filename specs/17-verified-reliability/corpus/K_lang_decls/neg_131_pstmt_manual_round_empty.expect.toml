@@ -1,0 +1,11 @@
+id = "K_neg_131_pstmt_manual_round_empty"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "manual round with empty body"
+tracked_bug = "W6-K-17"
+bug_notes = "check accepts empty protocol `round N:` body."
+negative_features = ["pstmt.manual_round"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

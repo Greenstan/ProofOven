@@ -1,0 +1,10 @@
+id = "N_neg_64_refine_metric_unknown_vibes"
+category = "N"
+rationale = "Unknown `metric = vibes_only` must never be accepted."
+expected_verdict = "MODEL-ILLFORMED|BURNT|BURNT-WEAK"
+primary_mode = "bake"
+negative_features = ["meta.refine_metric"]
+
+[modes.bake]
+expect = "MODEL-ILLFORMED|BURNT|BURNT-WEAK"
+forbid = ["PROVED"]

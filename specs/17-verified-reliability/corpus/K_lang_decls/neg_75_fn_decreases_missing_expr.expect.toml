@@ -1,0 +1,9 @@
+id = "K_neg_75_fn_decreases_missing_expr"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "decreases clause missing measure expression"
+negative_features = ["decl.fn_decreases"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

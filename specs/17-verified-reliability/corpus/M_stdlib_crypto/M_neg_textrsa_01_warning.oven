@@ -1,0 +1,5 @@
+level L1
+
+test "textbook_rsa_emits_broken_warning":
+  c = std.legacy.TextbookRSA.encrypt(65, 17, 3233)
+  assert(c == 2790)

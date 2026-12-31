@@ -1,0 +1,8 @@
+level L1
+
+test "inline sampling bits and tuples":
+  pair = ((<-$ uniform(0..=3)), (<-$ uniform(10..=12)))
+  assert(pair.0 >= 0 and pair.0 <= 3)
+  assert(pair.1 >= 10 and pair.1 <= 12)
+  xs = [(<-$ uniform(0..8)), (<-$ uniform(0..8))]
+  assert(|xs| == 2)

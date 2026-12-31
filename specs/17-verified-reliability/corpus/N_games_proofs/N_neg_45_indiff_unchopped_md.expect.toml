@@ -1,0 +1,10 @@
+id = "N_neg_45_indiff_unchopped_md"
+category = "N"
+rationale = "Plain un-chopped Merkle-Damgard fails indifferentiability via length-extension."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.indiff"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

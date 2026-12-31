@@ -1,0 +1,5 @@
+level L1
+
+test "io_missing_import":
+  obf = iO.obfuscate("c", [0, 1])
+  assert(obf != None)

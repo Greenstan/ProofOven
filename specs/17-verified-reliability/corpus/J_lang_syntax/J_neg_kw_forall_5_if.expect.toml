@@ -1,0 +1,9 @@
+id = "J_neg_kw_forall_5_if"
+category = "J"
+rationale = "Reserved forall inside if condition."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.forall"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,24 @@
+level L3
+
+module N_Neg23_RealizesUnknown(secparam lambda = 128):
+  protocol Pi_Ghost
+    realizes F_DoesNotExist
+    threat unbounded passive
+  :
+    parties: A, B
+    round 1:
+      A -> B: 1
+      B: output 1
+
+  simulator Sim_Ghost for Pi_Ghost realizing F_DoesNotExist:
+    output 0
+
+  theorem ghost_thm
+    threat unbounded passive
+    claim: Pi_Ghost realizes F_DoesNotExist
+    bound: 0
+  proof:
+    case corrupt(A) using Sim_Ghost:
+      by stat_tvd (fake)
+    case corrupt(B) using Sim_Ghost:
+      by stat_tvd (fake)

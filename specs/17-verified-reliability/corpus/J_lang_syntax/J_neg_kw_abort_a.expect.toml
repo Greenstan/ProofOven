@@ -1,0 +1,9 @@
+id = "J_neg_kw_abort_a"
+category = "J"
+rationale = "Abort given unclosed string argument."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.abort"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

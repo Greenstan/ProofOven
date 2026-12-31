@@ -1,0 +1,5 @@
+level L3
+theorem t
+  claim: MyProto realizes
+proof:
+  by eq

@@ -1,0 +1,9 @@
+id = "J_neg_bop_inter_b"
+category = "J"
+rationale = "Set intersection missing right-hand set."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.inter"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

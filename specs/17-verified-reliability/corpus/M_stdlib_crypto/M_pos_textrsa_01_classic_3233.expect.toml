@@ -1,0 +1,8 @@
+id = "M_pos_textrsa_01_classic_3233"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.TextbookRSA"]
+
+[modes.test]
+expect = "PASS"

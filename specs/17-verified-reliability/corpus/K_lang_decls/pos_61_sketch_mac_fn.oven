@@ -1,0 +1,2 @@
+level L2
+sketch verify_batch(tags: Bytes) -> Bool

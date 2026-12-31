@@ -1,0 +1,5 @@
+level L1
+
+test "p384_rejects_bad_bytes":
+  P = P384.from_bytes(hex"01020304")
+  assert(P384.is_on_curve(P))

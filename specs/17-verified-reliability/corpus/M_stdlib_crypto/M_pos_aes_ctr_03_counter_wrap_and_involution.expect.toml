@@ -1,0 +1,8 @@
+id = "M_pos_aes_ctr_03_counter_wrap_and_involution"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES_CTR"]
+
+[modes.test]
+expect = "PASS"

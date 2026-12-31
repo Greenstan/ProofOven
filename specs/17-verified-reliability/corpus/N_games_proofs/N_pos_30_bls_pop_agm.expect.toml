@@ -1,0 +1,9 @@
+id = "N_pos_30_bls_pop_agm"
+category = "N"
+rationale = "BLS proof-of-possession binding in AGM(G) reducing to DLOG(G)."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.agm", "meta.model_agm", "meta.threat_ppt", "meta.refine_estimators", "meta.refine_params", "meta.refine_target"]
+
+[modes.check]
+expect = "OK"

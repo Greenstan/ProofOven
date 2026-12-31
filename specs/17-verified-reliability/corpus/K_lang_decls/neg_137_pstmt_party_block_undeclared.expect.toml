@@ -1,0 +1,9 @@
+id = "K_neg_137_pstmt_party_block_undeclared"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "party block for undeclared party"
+negative_features = ["pstmt.party_block"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

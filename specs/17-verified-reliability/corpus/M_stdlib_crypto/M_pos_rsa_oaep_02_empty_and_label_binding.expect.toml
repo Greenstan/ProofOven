@@ -1,0 +1,8 @@
+id = "M_pos_rsa_oaep_02_empty_and_label_binding"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.RSA_OAEP"]
+
+[modes.test]
+expect = "PASS"

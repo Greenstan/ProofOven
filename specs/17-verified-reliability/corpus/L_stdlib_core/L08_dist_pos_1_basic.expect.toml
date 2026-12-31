@@ -1,0 +1,9 @@
+id = "L_pos_22_dist_basic"
+category = "L"
+rationale = "Basic samplers, TVD, entropies, and histogram across all 11 distribution functions."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["dist.uniform", "dist.bernoulli", "dist.cbd", "dist.discrete_gauss", "dist.laplace", "dist.choose", "dist.tvd", "dist.shannon_entropy", "dist.entropy", "dist.min_entropy", "dist.hist"]
+
+[modes.test]
+expect = "PASS"

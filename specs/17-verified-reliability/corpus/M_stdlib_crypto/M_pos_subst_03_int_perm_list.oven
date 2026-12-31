@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "substitution_list_mode":
+  perm = reversed(range(0, 26))
+  pt = [0, 1, 2, 24, 25]
+  ct = std.classical.Substitution.encrypt(pt, perm)
+  assert(ct == [25, 24, 23, 1, 0])
+  assert(std.classical.Substitution.decrypt(ct, perm) == pt)

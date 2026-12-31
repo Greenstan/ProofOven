@@ -1,0 +1,10 @@
+level L1
+
+test "ascon_hash256_properties":
+  h0 = Ascon.hash(hex"")
+  h1 = Ascon.hash(Utf8("ascon"))
+  h2 = Ascon.hash(Utf8("ascon!"))
+  assert(len(h0) == 32)
+  assert(h0 == Ascon.hash(hex""))
+  assert(h0 != h1)
+  assert(h1 != h2)

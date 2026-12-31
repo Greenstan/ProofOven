@@ -1,0 +1,10 @@
+id = "J_neg_expr_recursion_direct_a"
+category = "J"
+rationale = "Unbounded direct recursion hits recursion guard."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.recursion_direct"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

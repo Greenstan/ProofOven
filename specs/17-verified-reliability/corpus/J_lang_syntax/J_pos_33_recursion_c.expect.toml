@@ -1,0 +1,12 @@
+id = "J_pos_33_recursion_c"
+category = "J"
+rationale = "Direct recursive Fibonacci and mutual recursive state machine parity accumulator."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.return", "expr.recursion_direct", "expr.recursion_mutual", "op.arrow", "ty.named"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

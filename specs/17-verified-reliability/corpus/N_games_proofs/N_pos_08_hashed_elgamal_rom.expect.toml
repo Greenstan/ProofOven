@@ -1,0 +1,9 @@
+id = "N_pos_08_hashed_elgamal_rom"
+category = "N"
+rationale = "Hashed ElGamal IND-CPA in ROM(H) with DDH reduction, RO bad_event, and PollardRho estimator."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.lemma_proof", "proof.theorem_headers", "tactic.egg", "tactic.reduce", "tactic.bad_event", "tactic.stat_tvd", "meta.model_rom", "meta.threat_ppt", "meta.refine_profile", "meta.refine_params", "meta.refine_target", "meta.refine_metric", "meta.refine_estimators"]
+
+[modes.check]
+expect = "OK"

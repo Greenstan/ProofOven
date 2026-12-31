@@ -1,0 +1,9 @@
+id = "K_neg_09_const_type_mismatch"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "const initializer type mismatch"
+negative_features = ["decl.const"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

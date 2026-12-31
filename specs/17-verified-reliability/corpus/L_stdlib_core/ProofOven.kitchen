@@ -1,0 +1,7 @@
+[project]
+name = "L_stdlib_core"
+version = "0.1.0"
+edition = "2026"
+
+[exec]
+allow_io_dirs = ["fixtures"]

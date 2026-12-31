@@ -1,0 +1,8 @@
+id = "M_pos_aes128_trace_03_round_snapshots"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES128_trace"]
+
+[modes.test]
+expect = "PASS"

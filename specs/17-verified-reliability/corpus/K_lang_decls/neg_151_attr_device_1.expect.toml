@@ -1,0 +1,9 @@
+id = "K_neg_151_attr_device_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@device: invalid device target tpu"
+negative_features = ["attr.device"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

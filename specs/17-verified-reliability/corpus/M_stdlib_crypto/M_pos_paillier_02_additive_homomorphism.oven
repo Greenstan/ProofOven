@@ -1,0 +1,12 @@
+level L1
+
+test "paillier_additive_homomorphism":
+  (pk, sk) = Paillier.keygen(64)
+  (n, g) = pk
+  n2 = n * n
+  c1 = Paillier.encrypt(pk, 170)
+  c2 = Paillier.encrypt(pk, 255)
+  c_sum = (c1 * c2) % n2
+  assert(Paillier.decrypt(sk, c_sum) == 425)
+  c_scaled = mod_pow(c1, 3, n2)
+  assert(Paillier.decrypt(sk, c_scaled) == 510)

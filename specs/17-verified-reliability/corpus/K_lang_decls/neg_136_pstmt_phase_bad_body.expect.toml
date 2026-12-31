@@ -1,0 +1,9 @@
+id = "K_neg_136_pstmt_phase_bad_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "phase block with malformed round statement"
+negative_features = ["pstmt.phase"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+id = "M_pos_aes_ofb_01_nist_single_block"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES_OFB"]
+
+[modes.test]
+expect = "PASS"

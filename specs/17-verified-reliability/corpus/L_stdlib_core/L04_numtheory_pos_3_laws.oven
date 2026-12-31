@@ -1,0 +1,26 @@
+level L1
+
+test "Bezout and gcd*lcm identities":
+  a = 252
+  b = 105
+  (g, x, y) = egcd(a, b)
+  assert(g == gcd(a, b))
+  assert(a * x + b * y == g)
+  assert(gcd(a, b) * lcm(a, b) == abs(a * b))
+
+test "Euler theorem and modular inverse identity":
+  n = 35
+  a = 12
+  assert(mod_pow(a, totient(n), n) == 1)
+  assert((a * mod_inv(a, n)) % n == 1)
+  assert(mod_pow(a, -2, n) == (mod_inv(a, n) * mod_inv(a, n)) % n)
+
+test "non-coprime compatible crt and generator verification":
+  x = crt([(2, 6), (5, 9)])
+  assert(x % 6 == 2)
+  assert(x % 9 == 5)
+  p = 47
+  assert(is_prime(p) == true)
+  gen = find_generator(p)
+  assert(is_primitive_root(gen, p) == true)
+  assert(mod_pow(gen, p - 1, p) == 1)

@@ -1,0 +1,5 @@
+level L1
+
+test "aes_ctr_rejects_short_key":
+  ct = AES_CTR.encrypt(key = hex"00010203", iv = hex"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", data = Utf8("hi"))
+  assert(len(ct) == 2)

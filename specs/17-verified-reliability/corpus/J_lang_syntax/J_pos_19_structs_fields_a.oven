@@ -1,0 +1,25 @@
+level L1
+
+struct Point:
+  x: Int
+  y: Int
+  label: Str
+
+fn move_point(p: Point, dx: Int, dy: Int) -> (Int, Int):
+  p.x = p.x + dx
+  p.y = p.y + dy
+  return (p.x, p.y)
+
+fn sum_arr(xs: Int[*]) -> Int:
+  total = 0
+  for v in xs:
+    total = total + v
+  return total
+
+test "struct fields named args and array types":
+  pt = Point { x: 2, y: 5, label: "origin" }
+  assert(pt.label == "origin")
+  res = move_point(p = pt, dx = 3, dy = 4)
+  assert(res == (5, 9))
+  assert(sum_arr([1, 2, 3]) == 6)
+  assert(None == None)

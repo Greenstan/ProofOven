@@ -1,0 +1,5 @@
+level L1
+
+@allow(legacy_primitive)
+test "md5_tampered_digest_fails":
+  assert(std.legacy.MD5(Utf8("abc")) == hex"000150983cd24fb0d6963f7d28e17f72")

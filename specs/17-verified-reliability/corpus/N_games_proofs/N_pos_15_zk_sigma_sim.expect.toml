@@ -1,0 +1,9 @@
+id = "N_pos_15_zk_sigma_sim"
+category = "N"
+rationale = "Sigma ZK protocol realizing F_ZK with game patches, case sim, and sim_synth."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.proto_realizes", "proof.game_patch_replace", "proof.game_patch_on", "proof.theorem_headers", "proof.case_honest", "proof.case_corrupt", "proof.case_sim", "tactic.egg", "tactic.sim_synth", "tactic.bijective_reparam", "meta.model_rom", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

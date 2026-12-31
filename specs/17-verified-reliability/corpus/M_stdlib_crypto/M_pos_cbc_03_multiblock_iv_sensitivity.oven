@@ -1,0 +1,13 @@
+level L1
+
+@allow(legacy_primitive)
+test "aes_cbc_nomac_multiblock_iv":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  iv1 = hex"000102030405060708090a0b0c0d0e0f"
+  iv2 = hex"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+  pt = Utf8("unauthenticated-cbc-plaintext-payload")
+  c1 = std.legacy.AES_CBC_NoMAC.encrypt(pt, k, iv1)
+  c2 = std.legacy.AES_CBC_NoMAC.encrypt(pt, k, iv2)
+  assert(c1 != c2)
+  assert(std.legacy.AES_CBC_NoMAC.decrypt(c1, k, iv1) == pt)
+  assert(std.legacy.AES_CBC_NoMAC.decrypt(c2, k, iv2) == pt)

@@ -1,0 +1,9 @@
+id = "K_neg_10_const_missing_val"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "const missing initializer expression"
+negative_features = ["decl.const"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

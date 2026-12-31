@@ -1,0 +1,21 @@
+level L3
+import std.assump.DDH
+
+module N_Neg70_UnboundedDDH(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_UD:
+    a <-$ Z_q
+    return g^a
+
+  game Ideal_UD:
+    b <-$ Z_q
+    return g^b
+
+  theorem unbounded_ddh
+    assuming DDH(G)
+    threat unbounded passive adversary
+    claim: Real_UD === Ideal_UD
+    bound: 0
+  proof:
+    Real_UD ~> Ideal_UD by egg | loss: 0

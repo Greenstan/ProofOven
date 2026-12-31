@@ -1,0 +1,9 @@
+id = "M_neg_sha3_256_01_bitflip_digest"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.SHA3_256"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

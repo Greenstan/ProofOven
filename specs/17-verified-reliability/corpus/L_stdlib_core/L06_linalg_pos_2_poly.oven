@@ -1,0 +1,37 @@
+level L1
+
+test "explicit GF polys and typed Matrix det":
+  F16 = GF(16, 0x13)
+  F256 = GF(256, 0x11d)
+  assert(int(F16(0x9) * F16(0x2)) == 1)
+  assert(int(F256(0x80) * F256(0x2)) == 0x1d)
+  Mgf = Matrix(GF(256), [[0x02, 0x03], [0x01, 0x01]])
+  assert(int(det(Mgf)) == (gf_mul(0x02, 0x01) xor gf_mul(0x03, 0x01)))
+  Z13 = Z(13)
+  Mz = Matrix(Z13, [[3, 2], [1, 4]])
+  assert(int(det(Mz)) == 10)
+  Mb = Matrix([hex"0102", hex"0304"])
+  assert(len(transpose(Mb)) == 2)
+
+test "unmodular mat_mul and exact det":
+  assert(mat_mul([[1, 2], [3, 4]], [[2, 0], [1, 2]]) == [[4, 4], [10, 8]])
+  assert(det([[6, 1, 1], [4, -2, 5], [2, 8, 7]]) == -306)
+  assert(len(rref([[1, 2], [2, 4]])) == 2)
+  I2 = inv(Matrix([[1, 0], [0, 1]]))
+  assert(I2 == [[1, 0], [0, 1]])
+
+test "default-prime poly_eval lagrange_interp coeffs ntt 16/256 ristretto":
+  c = [5, 7, 11]
+  y0 = poly_eval(c, 1)
+  y1 = poly_eval(c, 2)
+  y2 = poly_eval(c, 3)
+  rec = lagrange_interp([(1, y0), (2, y1), (3, y2)])
+  assert(rec[0] == 5)
+  assert(lagrange_interp([(1, y0), (2, y1), (3, y2)], 4) == poly_eval(c, 4))
+  a16 = range(16)
+  assert(intt(ntt(a16)) == a16)
+  a256 = range(256)
+  assert(intt(ntt(a256)) == a256)
+  rs = batch_ec_mul(Ristretto255, [5, 11])
+  assert(rs[0] == 5 * Ristretto255.G)
+  assert(rs[1] == 11 * Ristretto255.G)

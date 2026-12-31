@@ -1,0 +1,8 @@
+id = "M_pos_merkle_01_single_and_power_of_two"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.merkle_root"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,40 @@
+level L2
+import std.assump.DDH
+
+module N_Neg59_TargetWeak(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_T:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, m * g^(a * b))
+
+  game Ideal_T:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, m * g^c)
+
+  reduction Red_T(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  lemma su_t
+    assuming DDH(G)
+    claim: Real_T ~=_c Ideal_T
+    bound: Adv(DDH(G))
+  proof:
+    Real_T ~> Ideal_T by reduce DDH(G) using Red_T | loss: Adv(DDH(G))
+
+  theorem p256_loses_30_bits
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_T ~=_c Ideal_T
+    bound: U * Adv(DDH(G))
+  proof:
+    Real_T ~> Ideal_T by hybrid u in 1..=U using su_t | loss: U * Adv(DDH(G))
+
+  refine p256_loses_30_bits:
+    profile: U = 2^30, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

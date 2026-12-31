@@ -1,0 +1,5 @@
+level L1
+
+test "md5_emits_broken_warning":
+  d = std.legacy.MD5(Utf8("abc"))
+  assert(len(d) == 16)

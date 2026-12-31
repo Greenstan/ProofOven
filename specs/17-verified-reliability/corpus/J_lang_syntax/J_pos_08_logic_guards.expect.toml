@@ -1,0 +1,12 @@
+id = "J_pos_08_logic_guards"
+category = "J"
+rationale = "Boolean guards using implies/iff/xor/not inside conditional branches and match arms."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.then", "kw.else", "kw.match", "kw.and", "kw.or", "kw.not", "kw.xor", "kw.true", "kw.false", "uop.not", "bop.and", "bop.or", "bop.xor", "bop.implies", "bop.iff", "expr.if_expr", "pat.literal", "op.fat_arrow"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

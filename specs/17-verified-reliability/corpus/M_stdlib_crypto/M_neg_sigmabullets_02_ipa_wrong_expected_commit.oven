@@ -1,0 +1,6 @@
+level L1
+
+test "sigma_bullets_ipa_wrong_commit":
+  pf = SigmaBullets.prove_ipa([2, 3, 5, 7], [1, 1, 1, 1])
+  bad_commit = hex"0000000000000000000000000000000000000000000000000000000000000000"
+  assert(SigmaBullets.verify_ipa(bad_commit, pf))

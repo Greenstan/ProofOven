@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "caesar_ascii_roundtrip":
+  ct = std.classical.Caesar.encrypt("HELLO, World!", 3)
+  assert(ct == "KHOOR, Zruog!")
+  assert(std.classical.Caesar.decrypt(ct, 3) == "HELLO, World!")

@@ -1,0 +1,9 @@
+id = "J_neg_op_fat_arrow_a"
+category = "J"
+rationale = "Lambda => missing body expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.fat_arrow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

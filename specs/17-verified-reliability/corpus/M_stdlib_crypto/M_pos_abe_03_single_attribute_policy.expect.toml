@@ -1,0 +1,8 @@
+id = "M_pos_abe_03_single_attribute_policy"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.ABE"]
+
+[modes.test]
+expect = "PASS"

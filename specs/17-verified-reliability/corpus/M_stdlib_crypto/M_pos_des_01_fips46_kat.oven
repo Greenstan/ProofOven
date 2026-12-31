@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "des_fips46_standard_vector":
+  k = hex"133457799bbcdff1"
+  pt = hex"0123456789abcdef"
+  ct = std.legacy.DES.encrypt(pt, k)
+  assert(ct == hex"85e813540f0ab405")
+  assert(std.legacy.DES.decrypt(ct, k) == pt)

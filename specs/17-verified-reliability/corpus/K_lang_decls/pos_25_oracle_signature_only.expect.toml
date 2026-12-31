@@ -1,0 +1,9 @@
+id = "K_pos_25_oracle_signature_only"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Signature-only oracle declaration"
+positive_features = ["decl.level", "decl.oracle"]
+
+[modes.check]
+expect = "OK"

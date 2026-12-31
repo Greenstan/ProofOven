@@ -1,0 +1,2 @@
+level L2
+simulator BadSim2 realizing F_X by synthesize

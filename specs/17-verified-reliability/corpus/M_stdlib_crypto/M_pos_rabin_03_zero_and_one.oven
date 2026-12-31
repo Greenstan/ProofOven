@@ -1,0 +1,8 @@
+level L1
+
+test "rabin_boundary_values":
+  (n, (p, q)) = Rabin.keygen(32)
+  assert(Rabin.eval(n, 0) == 0)
+  assert(Rabin.eval(n, 1) == 1)
+  r1 = Rabin.invert(p, q, 1)
+  assert(Rabin.eval(n, r1) == 1)

@@ -1,0 +1,5 @@
+level L1
+fn apply(f: Fn(Int) -> Int, x: Int) -> Int:
+  return f(x)
+test "hof_noncall":
+  assert(apply(5, 1) == 5)

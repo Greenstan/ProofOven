@@ -1,0 +1,8 @@
+level L1
+
+@zk_circuit
+@plonk
+zk_tx CommitEq(c: F_p)
+  private: (v: F_p, r: F_p)
+  require:
+    c == Poseidon2(v || r)

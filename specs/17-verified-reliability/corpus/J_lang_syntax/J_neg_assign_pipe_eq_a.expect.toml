@@ -1,0 +1,9 @@
+id = "J_neg_assign_pipe_eq_a"
+category = "J"
+rationale = "Compound |= on literal LHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["assign.pipe_eq"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

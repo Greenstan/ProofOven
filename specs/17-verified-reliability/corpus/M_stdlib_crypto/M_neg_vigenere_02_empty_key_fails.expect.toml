@@ -1,0 +1,9 @@
+id = "M_neg_vigenere_02_empty_key_fails"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["classical.Vigenere"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

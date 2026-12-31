@@ -1,0 +1,22 @@
+level L1
+
+fn arx_mix(a: Word(32), b: Word(32), c: Bits(16)) -> Word(32):
+  v = a
+  v xor= b
+  v &= 0xFFFFFFFF
+  v |= 0o17
+  v <<= 1
+  v >>= 1
+  rl = v <<< 7
+  rr = v >>> 11
+  return (rl xor rr) xor (c & 0x00FF)
+
+test "Word and Bits typed bitwise ops":
+  out = arx_mix(0x13579BDF:32, 0x2468ACE0:32, 0xCAFE:16)
+  assert(out != 0)
+  assert((~hex"00ff") == hex"ff00")
+  assert((0x05:8 || 0x0A:8) == 0x050A:16)
+  assert((0b0101_0000:8 || 0b1010_0000:8) == 0x50A0:16)
+  assert((0x0F << 4) == 0xF0)
+  assert((0xF0 >> 4) == 0x0F)
+  assert((0x01 | 0x10) == 0x11)

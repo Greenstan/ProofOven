@@ -1,0 +1,12 @@
+id = "L_neg_05_io_sandbox"
+category = "L"
+rationale = "Sandbox rejects io.* paths outside allow_io_dirs."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["io.read_json", "io.read_csv", "io.read_hex_lines"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 3
+args = ["--manifest", "specs/17-verified-reliability/corpus/L_stdlib_core/ProofOven.kitchen"]

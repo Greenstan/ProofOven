@@ -1,0 +1,12 @@
+level L1
+
+@allow(legacy_primitive)
+test "crc32_xor_linearity":
+  a = hex"01020304"
+  b = hex"0a0b0c0d"
+  z = hex"00000000"
+  ca = std.legacy.CRC32(a)
+  cb = std.legacy.CRC32(b)
+  cz = std.legacy.CRC32(z)
+  cab = std.legacy.CRC32(xor_bytes(a, b))
+  assert(cab == (ca xor cb xor cz))

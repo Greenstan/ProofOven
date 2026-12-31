@@ -1,0 +1,9 @@
+id = "K_neg_194_attr_auto_test_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[auto_test]: wrong target (fn)"
+negative_features = ["attr.auto_test"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

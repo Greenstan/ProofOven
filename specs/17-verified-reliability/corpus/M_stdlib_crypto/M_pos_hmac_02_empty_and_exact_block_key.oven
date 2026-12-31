@@ -1,0 +1,6 @@
+level L1
+
+test "hmac_sha256_empty_and_64b_key":
+  assert(HMAC_SHA256(hex"", hex"") == hex"b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad")
+  k64 = Utf8("KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK")
+  assert(HMAC_SHA256(k64, Utf8("exact-block-key-msg")) == hex"3df5907ad78c9e085545d543c0185c2b9e59490ef1ae832405ece24aaf6f08d2")

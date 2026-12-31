@@ -1,0 +1,10 @@
+id = "J_neg_assign_pipe_eq_b"
+category = "J"
+rationale = "Compound |= with string operand."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["assign.pipe_eq"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

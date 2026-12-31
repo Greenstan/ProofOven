@@ -1,0 +1,2 @@
+level L1
+stub H_ideal : Bits(*) -> Bits(256) as RandomOracle

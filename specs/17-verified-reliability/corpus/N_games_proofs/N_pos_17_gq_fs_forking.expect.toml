@@ -1,0 +1,9 @@
+id = "N_pos_17_gq_fs_forking"
+category = "N"
+rationale = "Okamoto-style Fiat-Shamir EUF-CMA using deprecated alias `by rewrite` + `by forking`."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.egg", "tactic.forking", "meta.model_rom", "meta.threat_ppt", "meta.refine_profile", "meta.refine_params", "meta.refine_target", "meta.refine_estimators"]
+
+[modes.check]
+expect = "OK"

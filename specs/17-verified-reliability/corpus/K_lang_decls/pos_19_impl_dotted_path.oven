@@ -1,0 +1,9 @@
+level L1
+module MyPkg:
+  scheme Checkable:
+    fn ok(x: Nat) -> Bool:
+      return x >= 0
+
+impl MyPkg.Checkable for Nat:
+  fn ok(x: Nat) -> Bool:
+    return x >= 0

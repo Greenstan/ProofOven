@@ -1,0 +1,9 @@
+id = "K_neg_77_stmt_assign_invalid_target"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "assignment to function call target"
+negative_features = ["stmt.assign"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

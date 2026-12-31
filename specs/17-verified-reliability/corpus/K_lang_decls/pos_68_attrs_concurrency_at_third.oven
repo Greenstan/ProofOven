@@ -1,0 +1,11 @@
+level L1
+
+@concurrency(32)
+@parallel_sessions(32)
+@concurrent
+@ros_exposed
+@sequential
+@single_session
+protocol ConcAllThird:
+  round 1:
+    A: output 2

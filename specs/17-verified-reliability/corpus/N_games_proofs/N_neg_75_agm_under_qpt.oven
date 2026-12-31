@@ -1,0 +1,18 @@
+level L3
+
+module N_Neg75_AgmQpt(secparam lambda = 256):
+  game Real_KZG:
+    tau <-$ Z_q
+    return g^(poly(tau))
+
+  game Ideal_KZG:
+    tau <-$ Z_q
+    return g^(poly(tau))
+
+  theorem kzg_agm_qpt
+    assuming q_SDH(G)
+    threat malicious (QPT) in AGM(G)
+    claim: Real_KZG ~= Ideal_KZG
+    bound: d / 2^256 + Adv(q_SDH(G))
+  proof:
+    Real_KZG ~> Ideal_KZG by agm (q_SDH(G), bits = 256, deg = 16) | loss: d / 2^256 + Adv(q_SDH(G))

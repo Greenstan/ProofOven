@@ -1,0 +1,12 @@
+level L1
+import std.adv.TraitorTracing
+
+test "traitor_tracing_encrypt_index_cutoff":
+  (pk, msk) = TraitorTracing.setup(10)
+  sk3 = TraitorTracing.keygen(msk, 3)
+  sk6 = TraitorTracing.keygen(msk, 6)
+  sk9 = TraitorTracing.keygen(msk, 9)
+  ct = TraitorTracing.encrypt_index(pk, "probe-msg", 6)
+  assert(TraitorTracing.decrypt(sk3, ct) == None)
+  assert(TraitorTracing.decrypt(sk6, ct) == "probe-msg")
+  assert(TraitorTracing.decrypt(sk9, ct) == "probe-msg")

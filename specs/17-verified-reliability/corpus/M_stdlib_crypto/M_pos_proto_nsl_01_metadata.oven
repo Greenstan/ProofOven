@@ -1,0 +1,9 @@
+level L1
+
+test "proto_nsl_template_metadata":
+  tmpl = std.proto.NSL
+  assert(tmpl["__type"] == "StdProtoTemplate")
+  assert(tmpl["name"] == "NSL")
+  assert(tmpl["module"] == "protocols.oven")
+  assert(tmpl["theorem"] == "std_proto_nsl_security")
+  assert(tmpl["assumptions"] == "IND_CCA2(PKE)")

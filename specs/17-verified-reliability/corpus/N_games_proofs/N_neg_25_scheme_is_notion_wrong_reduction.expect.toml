@@ -1,0 +1,10 @@
+id = "N_neg_25_scheme_is_notion_wrong_reduction"
+category = "N"
+rationale = "BrokenEG outputs plaintext directly (`m * pk^0`); claimed reduction does not match scheme."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+negative_features = ["proof.scheme_is_notion"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

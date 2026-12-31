@@ -1,0 +1,8 @@
+id = "M_pos_hill_03_z26_list_and_flat_key"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.Hill"]
+
+[modes.test]
+expect = "PASS"

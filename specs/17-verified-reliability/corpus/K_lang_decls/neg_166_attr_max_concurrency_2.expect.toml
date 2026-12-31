@@ -1,0 +1,9 @@
+id = "K_neg_166_attr_max_concurrency_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[max_concurrency]: wrong target (fn)"
+negative_features = ["attr.max_concurrency"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

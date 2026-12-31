@@ -1,0 +1,8 @@
+level L1
+
+@allow(legacy_primitive)
+test "railfence_3_rails":
+  pt = "WEAREDISCOVEREDFLEEATONCE"
+  ct = std.classical.RailFence.encrypt(pt, 3)
+  assert(ct == "WECRLTEERDSOEEFEAOCAIVDEN")
+  assert(std.classical.RailFence.decrypt(ct, 3) == pt)

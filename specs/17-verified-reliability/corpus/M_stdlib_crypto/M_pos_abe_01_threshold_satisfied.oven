@@ -1,0 +1,10 @@
+level L1
+import std.adv.ABE
+
+test "abe_threshold_2_of_3":
+  (pk, msk) = ABE.setup()
+  sk_a = ABE.keygen(msk, ["eng", "ts", "core"])
+  sk_b = ABE.keygen(msk, ["eng", "core"])
+  ct = ABE.encrypt(pk, ["eng", "ts", "core"], 2, "launch-key-42")
+  assert(ABE.decrypt(sk_a, ct) == "launch-key-42")
+  assert(ABE.decrypt(sk_b, ct) == "launch-key-42")

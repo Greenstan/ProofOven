@@ -1,0 +1,29 @@
+level L1
+
+test "tvd metric and entropy ordering laws":
+  d1 = {"a": 0.25, "b": 0.25, "c": 0.25, "d": 0.25}
+  d2 = {"a": 0.5, "b": 0.25, "c": 0.125, "d": 0.125}
+  assert(tvd(d1, d1) == 0.0)
+  assert(tvd(d1, d2) == tvd(d2, d1))
+  assert(shannon_entropy(d1) == 2.0)
+  assert(entropy(d1) == 2.0)
+  assert(min_entropy(d1) == 2.0)
+  assert(min_entropy(d2) == 1.0)
+  assert(min_entropy(d2) < shannon_entropy(d2))
+
+test "sampler bounds choose uniqueness and hist mass conservation":
+  u <-$ uniform(10..20)
+  assert(u >= 10 and u < 20)
+  assert(bernoulli(1.0) == true)
+  c = cbd(3)
+  assert(c >= -3 and c <= 3)
+  g = discrete_gauss(2.0)
+  assert(g >= -200 and g <= 200)
+  l = laplace(0.5)
+  assert(l > -1000.0 and l < 1000.0)
+  xs = [1, 2, 3, 4, 5]
+  sub = choose(xs, 3)
+  assert(len(set(sub)) == 3)
+  assert(is_subset(sub, xs) == true)
+  h = hist([1, 2, 2, 3, 3, 3])
+  assert(sum(values(h)) == 6)

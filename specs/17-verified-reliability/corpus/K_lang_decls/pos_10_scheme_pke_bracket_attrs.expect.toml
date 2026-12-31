@@ -1,0 +1,9 @@
+id = "K_pos_10_scheme_pke_bracket_attrs"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "PKE scheme with bracket [correctness], [auto_test], [latex], [device]"
+positive_features = ["decl.level", "decl.scheme", "stmt.sample", "stmt.assign", "stmt.return", "attr.correctness", "attr.auto_test", "attr.latex", "attr.device"]
+
+[modes.check]
+expect = "OK"

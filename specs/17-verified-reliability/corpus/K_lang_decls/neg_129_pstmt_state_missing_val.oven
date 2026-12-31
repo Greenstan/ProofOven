@@ -1,0 +1,5 @@
+level L1
+protocol P:
+  state: x =
+  round 1:
+    A: output 1

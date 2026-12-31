@@ -1,0 +1,23 @@
+level L3
+
+module N_Pos29_KZG_AGM(secparam lambda = 256):
+  game Real_KZG:
+    tau <-$ Z_q
+    c = g^(poly(tau))
+    w = g^(quot(tau, z))
+    return (c, y, w)
+
+  game Ideal_KZG:
+    tau <-$ Z_q
+    c = g^(poly(tau))
+    w = g^(quot(tau, z))
+    return (c, eval_poly(z), w)
+
+  theorem kzg_eval_agm
+    assuming q_SDH(G)
+    threat malicious (PPT) in AGM(G)
+    claim: Real_KZG ~= Ideal_KZG
+    bound: d / 2^256 + Adv(q_SDH(G))
+  proof:
+    Real_KZG
+      ~> Ideal_KZG by agm (q_SDH(G), bits = 256, deg = 16) | loss: d / 2^256 + Adv(q_SDH(G))

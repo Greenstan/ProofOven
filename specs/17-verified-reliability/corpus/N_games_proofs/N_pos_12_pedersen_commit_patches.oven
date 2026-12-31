@@ -1,0 +1,67 @@
+level L2
+import std.assump.DLOG
+
+module N_Pos12_PedersenCommit(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  functionality F_Com:
+    parties: C, V
+    state: val = 0
+    on input(C, Commit(v)):
+      val = v
+      deliver(V, Receipt(1))
+
+  protocol PedCom
+    realizes F_Com
+    requires DLOG(G)
+    assuming DLOG(G)
+    threat malicious static (1-of-2, PPT)
+    oracles H: RandomOracle("n_pos12/com")
+  :
+    round 1:
+      C: r <-$ Z_q
+         com = g^v * h^r
+      C -> V: com
+      V: output 1
+
+  simulator Sim_C for PedCom realizing F_Com:
+    r <-$ Z_q
+    output g^r
+
+  simulator Sim_V for PedCom realizing F_Com:
+    com <-$ G
+    output com
+
+  lemma ped_hiding_step
+    assuming DLOG(G)
+    claim: Real_H ~= Ideal_H
+    bound: Adv(DLOG(G))
+  proof:
+    Real_H
+      ~> Ideal_H by egg (bijective_reparam) | loss: 0
+
+  theorem ped_com_security
+    requires DLOG(G)
+    assuming DLOG(G)
+    threat malicious static (1-of-2, PPT) in ROM(H)
+    claim: PedCom realizes F_Com
+    bound: Adv(DLOG(G))
+  proof:
+    case honest(C, V):
+      by egg (group_exp_comm)
+
+    case corrupt(C) using Sim_C:
+      game H1 = Real(PedCom) with:
+        replace H by LazyRO(H)
+      game H2 = H1 with:
+        on query H(x):
+          if x == 0: bad_open = true
+      Real(PedCom)
+        ~> H1           by egg (bijective_reparam)                  | loss: 0
+        ~> Ideal(Sim_C) by hybrid i in 1..=1 using ped_hiding_step  | loss: Adv(DLOG(G))
+
+    case malicious(V) using Sim_V:
+      Real(PedCom)
+        ~> Ideal(Sim_V) by egg (bijective_reparam) | loss: 0
+
+    check_bound max(case corrupt(C), case malicious(V)) <= claimed_bound

@@ -1,0 +1,10 @@
+id = "K_neg_103_stmt_abort_triggered"
+category = "K"
+primary_mode = "test"
+expected_verdict = "FAIL"
+notes = "abort triggered at runtime"
+negative_features = ["stmt.abort"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+level L1
+
+[circuit]
+[zk]
+[zk_circuit]
+[r1cs]
+[plonk]
+fn check_mul(a: Int, b: Int, c: Int) -> Bool:
+  return a * b == c

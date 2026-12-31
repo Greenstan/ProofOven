@@ -1,0 +1,17 @@
+level L2
+
+module N_Neg54_AdmitPerfNonzero(secparam lambda = 128):
+  game G0:
+    k <-$ Bits(128)
+    return m xor k
+
+  game G1:
+    c <-$ Bits(128)
+    return c
+
+  theorem admit_perf_nonzero
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 1 / 2^64
+  proof:
+    G0 ~> G1 by admit("handwave") | loss: 1 / 2^64

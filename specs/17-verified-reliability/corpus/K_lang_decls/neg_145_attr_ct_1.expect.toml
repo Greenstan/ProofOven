@@ -1,0 +1,9 @@
+id = "K_neg_145_attr_ct_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@ct: wrong target (struct)"
+negative_features = ["attr.ct"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

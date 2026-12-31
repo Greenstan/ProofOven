@@ -1,0 +1,14 @@
+level L1
+
+test "Alpha26 encode lossy decode basic":
+  assert(Alpha26.encode("HELLO") == [7, 4, 11, 11, 14])
+  assert(Alpha26.lossy("A-B 1 C!") == [0, 1, 2])
+  assert(Alpha26.decode([0, 25]) == "AZ")
+
+test "Hex encode decode basic":
+  assert(Hex.decode("deadbeef") == hex"deadbeef")
+  assert(Hex.encode(hex"0102ff") == "0102ff")
+
+test "Utf8 encode decode basic":
+  assert(Utf8.encode("abc") == hex"616263")
+  assert(Utf8.decode(hex"6869") == "hi")

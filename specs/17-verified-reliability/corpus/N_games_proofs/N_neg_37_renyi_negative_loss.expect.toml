@@ -1,0 +1,10 @@
+id = "N_neg_37_renyi_negative_loss"
+category = "N"
+rationale = "`by renyi` with negative loss `-1 / 2^128` must be rejected as BURNT."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.renyi"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

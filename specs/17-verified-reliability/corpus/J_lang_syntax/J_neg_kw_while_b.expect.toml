@@ -1,0 +1,10 @@
+id = "J_neg_kw_while_b"
+category = "J"
+rationale = "While loop condition given integer instead of Bool."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["kw.while"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

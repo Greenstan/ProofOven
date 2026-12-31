@@ -1,0 +1,9 @@
+id = "M_neg_poseidon2_02_permute_inv_wrong_type"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.Poseidon2"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

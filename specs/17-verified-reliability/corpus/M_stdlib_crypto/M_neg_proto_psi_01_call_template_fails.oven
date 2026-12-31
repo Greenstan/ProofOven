@@ -1,0 +1,5 @@
+level L1
+
+test "proto_psi_not_directly_callable":
+  res = std.proto.PSI()
+  assert(res != None)

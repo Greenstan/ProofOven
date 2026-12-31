@@ -1,0 +1,9 @@
+id = "M_neg_zkp_01_wrong_statement_rejected"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.ZKP"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

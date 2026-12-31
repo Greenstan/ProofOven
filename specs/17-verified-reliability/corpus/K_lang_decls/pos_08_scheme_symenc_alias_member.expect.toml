@@ -1,0 +1,9 @@
+id = "K_pos_08_scheme_symenc_alias_member"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "SymEnc scheme with SchemeAlias member `decrypt = encrypt^-1` and @ attrs"
+positive_features = ["decl.level", "decl.scheme", "stmt.sample", "stmt.return", "attr.no_auto_test", "attr.device"]
+
+[modes.check]
+expect = "OK"

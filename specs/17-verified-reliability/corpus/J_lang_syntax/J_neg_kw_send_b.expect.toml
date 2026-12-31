@@ -1,0 +1,9 @@
+id = "J_neg_kw_send_b"
+category = "J"
+rationale = "Send statement missing recipient identifier after 'to'."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.send"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

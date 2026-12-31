@@ -1,0 +1,5 @@
+level L3
+theorem tn
+  claim: MyScheme is
+proof:
+  by eq

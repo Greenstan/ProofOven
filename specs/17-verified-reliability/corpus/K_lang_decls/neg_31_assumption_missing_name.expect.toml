@@ -1,0 +1,9 @@
+id = "K_neg_31_assumption_missing_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "assumption missing name"
+negative_features = ["decl.assumption"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

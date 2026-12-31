@@ -1,0 +1,5 @@
+level L1
+import std.proto.TLS13
+
+test "proto_tls13_imported":
+  assert(std.proto.TLS13["name"] == "TLS13")

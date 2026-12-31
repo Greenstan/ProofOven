@@ -1,0 +1,9 @@
+id = "J_neg_bop_indist_b"
+category = "J"
+rationale = "Indistinguishability ~= used in L1 expression without game RHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.indist"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

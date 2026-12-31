@@ -1,0 +1,8 @@
+id = "M_pos_gl_03_integer_linearity_mod2"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.goldreich_levin_bit"]
+
+[modes.test]
+expect = "PASS"

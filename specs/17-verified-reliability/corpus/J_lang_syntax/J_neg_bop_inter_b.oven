@@ -1,0 +1,3 @@
+level L1
+fn f(s: Set) -> Set:
+  return s inter

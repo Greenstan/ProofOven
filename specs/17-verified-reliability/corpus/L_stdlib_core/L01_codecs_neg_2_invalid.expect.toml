@@ -1,0 +1,11 @@
+id = "L_neg_02_codecs_invalid"
+category = "L"
+rationale = "Invalid encoded payloads rejected by Alpha26, Hex, and Utf8."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.Alpha26", "fn.Hex", "fn.Utf8"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 5

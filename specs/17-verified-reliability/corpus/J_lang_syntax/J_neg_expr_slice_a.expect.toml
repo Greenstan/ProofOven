@@ -1,0 +1,10 @@
+id = "J_neg_expr_slice_a"
+category = "J"
+rationale = "Slice applied to integer scalar."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.slice"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,8 @@
+level L1
+
+test "otp_wrong_key_decrypt_fails":
+  pt = hex"deadbeef"
+  k1 = hex"01020304"
+  k2 = hex"01020305"
+  ct = std.classical.OTP.encrypt(pt, k1)
+  assert(std.classical.OTP.decrypt(ct, k2) == pt)

@@ -1,0 +1,14 @@
+level L1
+import std.crypto.AES_GCM
+
+@correctness(delta = 2^-128)
+@auto_test(trials = 16)
+@latex(fig = "fig:aead-wrap", style = "cryptocode")
+scheme WrapAEAD is AEAD:
+  keygen() -> Bytes:
+    k <-$ Bits(128)
+    return k
+  encrypt(k: Bytes, n: Bytes, ad: Bytes, m: Bytes) -> (Bytes, Bytes):
+    return AES_GCM.encrypt(k, n, ad, m)
+  decrypt(k: Bytes, n: Bytes, ad: Bytes, c: Bytes, tag: Bytes) -> Bytes:
+    return AES_GCM.decrypt(k, n, ad, c, tag)

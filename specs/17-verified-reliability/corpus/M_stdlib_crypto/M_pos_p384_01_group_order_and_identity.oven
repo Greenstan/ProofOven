@@ -1,0 +1,12 @@
+level L1
+
+test "p384_order_prime_and_identity":
+  G = P384.generator()
+  O = P384.identity()
+  q = P384.order()
+  p = P384.prime()
+  assert(p > q)
+  assert(P384.is_on_curve(G))
+  assert(P384.is_on_curve(O))
+  assert(P384.mul(q, G) == O)
+  assert(P384.add(G, O) == G)

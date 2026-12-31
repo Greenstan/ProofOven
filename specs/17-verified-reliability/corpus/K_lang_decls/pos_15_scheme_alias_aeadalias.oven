@@ -1,0 +1,6 @@
+level L1
+scheme BaseAead:
+  fn id(x: Int) -> Int:
+    return x
+
+scheme AeadAlias = BaseAead

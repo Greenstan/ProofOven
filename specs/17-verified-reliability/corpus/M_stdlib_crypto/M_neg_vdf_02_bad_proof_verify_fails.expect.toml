@@ -1,0 +1,9 @@
+id = "M_neg_vdf_02_bad_proof_verify_fails"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.VDF"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,18 @@
+level L3
+
+module N_Neg49_GgmNoModel(secparam lambda = 256):
+  game Real_D:
+    x <-$ Z_q
+    return g^x
+
+  game Ideal_D:
+    u <-$ Z_q
+    return g^u
+
+  theorem ggm_no_model_hdr
+    assuming DLOG(G)
+    threat generic adversary (PPT)
+    claim: Real_D ~= Ideal_D
+    bound: q^2 / 2^256 + Adv(DLOG(G))
+  proof:
+    Real_D ~> Ideal_D by ggm (DLOG(G), bits = 256, deg = 1) | loss: q^2 / 2^256 + Adv(DLOG(G))

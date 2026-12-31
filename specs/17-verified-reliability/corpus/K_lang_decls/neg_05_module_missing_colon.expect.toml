@@ -1,0 +1,9 @@
+id = "K_neg_05_module_missing_colon"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Module missing colon before body"
+negative_features = ["decl.module"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

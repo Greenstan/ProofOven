@@ -1,0 +1,17 @@
+level L3
+
+module N_Neg51_BijBad(secparam lambda = 128):
+  game G0:
+    a <-$ Z_q
+    return g^(a * a)
+
+  game G1:
+    b <-$ Z_q
+    return g^b
+
+  theorem non_bijective_square
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg (bijective_reparam) | loss: 0

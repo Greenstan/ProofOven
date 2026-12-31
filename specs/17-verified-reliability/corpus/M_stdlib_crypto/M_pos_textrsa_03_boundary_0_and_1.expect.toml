@@ -1,0 +1,8 @@
+id = "M_pos_textrsa_03_boundary_0_and_1"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.TextbookRSA"]
+
+[modes.test]
+expect = "PASS"

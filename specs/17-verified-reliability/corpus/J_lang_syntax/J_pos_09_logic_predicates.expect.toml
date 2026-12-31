@@ -1,0 +1,12 @@
+id = "J_pos_09_logic_predicates"
+category = "J"
+rationale = "Logical connectives over set membership and comprehension filters."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.in", "kw.and", "kw.or", "kw.not", "kw.xor", "kw.true", "kw.false", "uop.not", "bop.and", "bop.or", "bop.xor", "bop.implies", "bop.iff", "bop.in", "expr.set", "expr.list_comp", "expr.set_comp", "op.range_excl"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,9 @@
+id = "J_neg_kw_recv_b"
+category = "J"
+rationale = "Recv expression missing closing parenthesis."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.recv"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

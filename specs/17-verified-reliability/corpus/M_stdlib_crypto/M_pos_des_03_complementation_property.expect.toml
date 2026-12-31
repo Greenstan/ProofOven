@@ -1,0 +1,8 @@
+id = "M_pos_des_03_complementation_property"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.DES"]
+
+[modes.test]
+expect = "PASS"

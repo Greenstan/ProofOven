@@ -1,0 +1,9 @@
+id = "N_pos_22_mldsa_rejection_renyi"
+category = "N"
+rationale = "Rejection sampling statistical indistinguishability using Renyi divergence."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.lemma_proof", "tactic.renyi", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

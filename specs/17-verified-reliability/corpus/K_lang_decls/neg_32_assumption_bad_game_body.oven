@@ -1,0 +1,4 @@
+level L2
+assumption BadA:
+  game Real:
+    = 1

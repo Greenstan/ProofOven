@@ -1,0 +1,9 @@
+id = "K_neg_132_pstmt_manual_round_bad_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "manual round containing incomplete statement"
+negative_features = ["pstmt.manual_round"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

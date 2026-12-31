@@ -1,0 +1,5 @@
+level L1
+
+test "ristretto255_scalar_mul_equality_fails":
+  G = Ristretto255.generator()
+  assert(11 * G == 12 * G)

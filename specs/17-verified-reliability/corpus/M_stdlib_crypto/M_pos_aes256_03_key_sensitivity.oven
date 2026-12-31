@@ -1,0 +1,9 @@
+level L1
+
+test "aes256_wrong_key_decrypt_differs":
+  k1 = hex"010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  k2 = hex"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  pt = hex"deadbeefcafebabe0123456789abcdef"
+  ct = AES256.encrypt(key = k1, pt = pt)
+  assert(AES256.decrypt(key = k1, ct = ct) == pt)
+  assert(AES256.decrypt(key = k2, ct = ct) != pt)

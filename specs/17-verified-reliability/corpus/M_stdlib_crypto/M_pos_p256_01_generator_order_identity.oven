@@ -1,0 +1,10 @@
+level L1
+
+test "p256_generator_and_order_annihilation":
+  G = P256.generator()
+  O = P256.identity()
+  q = P256.order()
+  assert(P256.is_on_curve(G))
+  assert(P256.is_on_curve(O))
+  assert(q * G == O)
+  assert(G + O == G)

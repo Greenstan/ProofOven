@@ -1,0 +1,5 @@
+level L1
+
+test "elgamal_rejects_bad_curve":
+  kp = ElGamal.keygen("SECP112R1")
+  assert(len(kp) == 2)

@@ -1,0 +1,9 @@
+id = "K_neg_160_attr_zk_circuit_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[zk_circuit]: unexpected argument"
+negative_features = ["attr.zk_circuit"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

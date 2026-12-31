@@ -1,0 +1,10 @@
+level L1
+
+test "goldreich_levin_bit_linearity":
+  x = 0x5a3c
+  r1 = 0x0f0f
+  r2 = 0x33cc
+  b1 = goldreich_levin_bit(x, r1)
+  b2 = goldreich_levin_bit(x, r2)
+  b_xor = goldreich_levin_bit(x, r1 xor r2)
+  assert(b_xor == (b1 xor b2))

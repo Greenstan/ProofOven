@@ -1,0 +1,8 @@
+id = "M_neg_proto_tls13_02_bare_name_undefined"
+category = "M"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+negative_features = ["proto.TLS13"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

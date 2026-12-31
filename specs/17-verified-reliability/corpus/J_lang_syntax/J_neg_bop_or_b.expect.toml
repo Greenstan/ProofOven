@@ -1,0 +1,9 @@
+id = "J_neg_bop_or_b"
+category = "J"
+rationale = "Keyword or missing right-hand operand."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.or"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+level L3
+
+module N_Neg45_UnchoppedMD(secparam lambda = 256):
+  theorem md_unchopped_broken
+    claim: MerkleDamgard(f) indiff IdealRO using Sim_MD
+    bound: q^2 / 2^256
+  proof:
+    MerkleDamgard(f) ~> IdealRO by indiff (Sim_MD) | loss: q^2 / 2^256

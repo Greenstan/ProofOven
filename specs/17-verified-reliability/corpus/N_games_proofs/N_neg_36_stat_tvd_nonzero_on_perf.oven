@@ -1,0 +1,17 @@
+level L3
+
+module N_Neg36_StatTvdPerfNonzero(secparam lambda = 128):
+  game G0:
+    k <-$ Bits(128)
+    return m xor k
+
+  game G1:
+    c <-$ Bits(128)
+    return c
+
+  theorem perf_nonzero_tvd
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 1 / 2^128
+  proof:
+    G0 ~> G1 by stat_tvd (otp_approx) | loss: 1 / 2^128

@@ -1,0 +1,18 @@
+level L3
+
+module N_Neg47_AgmNoModel(secparam lambda = 256):
+  game Real_KZG:
+    tau <-$ Z_q
+    return g^(poly(tau))
+
+  game Ideal_KZG:
+    tau <-$ Z_q
+    return g^(poly(tau))
+
+  theorem agm_no_model_hdr
+    assuming q_SDH(G)
+    threat malicious (PPT)
+    claim: Real_KZG ~= Ideal_KZG
+    bound: d / 2^256 + Adv(q_SDH(G))
+  proof:
+    Real_KZG ~> Ideal_KZG by agm (q_SDH(G), bits = 256, deg = 16) | loss: d / 2^256 + Adv(q_SDH(G))

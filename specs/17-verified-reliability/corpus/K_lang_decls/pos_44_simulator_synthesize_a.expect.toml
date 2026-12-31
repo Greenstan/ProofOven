@@ -1,0 +1,9 @@
+id = "K_pos_44_simulator_synthesize_a"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Simulator declared with `by synthesize`"
+positive_features = ["decl.level", "decl.functionality", "decl.protocol", "decl.simulator", "pstmt.manual_round", "pstmt.party_block", "pstmt.send_arrow", "pstmt.on_handler", "stmt.deliver", "stmt.output"]
+
+[modes.check]
+expect = "OK"

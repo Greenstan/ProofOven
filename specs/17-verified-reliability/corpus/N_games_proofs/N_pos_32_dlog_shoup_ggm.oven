@@ -1,0 +1,19 @@
+level L3
+
+module N_Pos32_DLOG_GGM(secparam lambda = 256):
+  game Real_DLOG:
+    x <-$ Z_q
+    return g^x
+
+  game Ideal_DLOG:
+    u <-$ Z_q
+    return g^u
+
+  theorem shoup_dlog_ggm
+    assuming DLOG(G)
+    threat adversary (PPT) in GGM(G)
+    claim: Real_DLOG ~= Ideal_DLOG
+    bound: q^2 / 2^256 + Adv(DLOG(G))
+  proof:
+    Real_DLOG
+      ~> Ideal_DLOG by ggm (DLOG(G), bits = 256, deg = 1) | loss: q^2 / 2^256 + Adv(DLOG(G))

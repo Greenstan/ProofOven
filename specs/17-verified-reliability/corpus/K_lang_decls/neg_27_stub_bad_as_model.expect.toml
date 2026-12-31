@@ -1,0 +1,9 @@
+id = "K_neg_27_stub_bad_as_model"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "stub missing ideal model after `as`"
+negative_features = ["decl.stub"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

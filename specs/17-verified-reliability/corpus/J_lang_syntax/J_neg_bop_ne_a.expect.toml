@@ -1,0 +1,9 @@
+id = "J_neg_bop_ne_a"
+category = "J"
+rationale = "Inequality operator missing right-hand operand."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.ne"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

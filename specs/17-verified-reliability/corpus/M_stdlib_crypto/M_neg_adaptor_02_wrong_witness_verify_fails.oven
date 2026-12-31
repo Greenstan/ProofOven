@@ -1,0 +1,9 @@
+level L1
+import std.adv.AdaptorSig
+
+test "adaptor_sig_wrong_witness_fails":
+  (sk, pk) = AdaptorSig.keygen()
+  (witness_t, stmt_T) = AdaptorSig.gen_statement()
+  pre = AdaptorSig.pre_sign(sk, stmt_T, "tx")
+  bad_sig = AdaptorSig.adapt(pre, witness_t + 7)
+  assert(AdaptorSig.verify(pk, "tx", bad_sig))

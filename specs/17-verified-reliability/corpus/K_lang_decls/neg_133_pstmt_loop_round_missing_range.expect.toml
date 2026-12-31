@@ -1,0 +1,9 @@
+id = "K_neg_133_pstmt_loop_round_missing_range"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "loop round missing range expression"
+negative_features = ["pstmt.loop_round"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

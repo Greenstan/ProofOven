@@ -1,0 +1,30 @@
+level L1
+
+test "uniform over Z(q) list Bits(32) and default":
+  z <-$ uniform(Z(17))
+  assert(int(z) >= 0 and int(z) < 17)
+  s <-$ uniform(["x", "y", "z"])
+  assert(s == "x" or s == "y" or s == "z")
+  b <-$ uniform(Bits(32))
+  assert(len(b) == 4)
+  d = uniform()
+  assert(d["kind"] == "uniform")
+
+test "choose on tuple and set, k=0 and k=len, multi-scale samplers":
+  assert(choose((1, 2, 3), 0) == [])
+  assert(len(choose(set([10, 20, 30]), 3)) == 3)
+  b5 = bernoulli(0.5)
+  assert(b5 == true or b5 == false)
+  assert(cbd(5) >= -5 and cbd(5) <= 5)
+  assert(discrete_gauss(4.0) >= -200 and discrete_gauss(4.0) <= 200)
+  assert(laplace(0.25) > -1000.0 and laplace(0.25) < 1000.0)
+
+test "tvd on sample lists with confidence, entropy on collections, hist strings":
+  t = tvd([0, 0, 1, 1], [0, 1, 1, 1], confidence=0.99)
+  assert(t["estimate"] == 0.25)
+  assert(shannon_entropy([0, 0, 1, 1]) == 1.0)
+  assert(entropy((0, 0, 1, 1)) == 1.0)
+  assert(min_entropy(set([0, 1, 2, 3])) == 2.0)
+  hs = hist(["red", "blue", "red"])
+  assert(hs["red"] == 2)
+  assert(hs["blue"] == 1)

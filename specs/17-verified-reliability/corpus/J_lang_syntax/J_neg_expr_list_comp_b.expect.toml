@@ -1,0 +1,10 @@
+id = "J_neg_expr_list_comp_b"
+category = "J"
+rationale = "List comprehension iterating over non-iterable int."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.list_comp"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

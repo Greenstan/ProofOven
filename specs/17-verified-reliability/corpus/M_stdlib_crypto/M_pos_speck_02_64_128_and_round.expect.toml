@@ -1,0 +1,8 @@
+id = "M_pos_speck_02_64_128_and_round"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.SPECK"]
+
+[modes.test]
+expect = "PASS"

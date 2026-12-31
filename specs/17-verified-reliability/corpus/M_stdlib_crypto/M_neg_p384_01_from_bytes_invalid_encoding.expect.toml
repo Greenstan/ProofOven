@@ -1,0 +1,9 @@
+id = "M_neg_p384_01_from_bytes_invalid_encoding"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.P384"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "M_neg_subst_02_duplicate_letter_perm"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["classical.Substitution"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

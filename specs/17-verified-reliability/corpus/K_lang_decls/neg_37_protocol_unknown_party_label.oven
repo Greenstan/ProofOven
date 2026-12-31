@@ -1,0 +1,6 @@
+level L1
+protocol P_Bad
+  parties: Alice, Bob
+:
+  round 1:
+    Mallory: output 1

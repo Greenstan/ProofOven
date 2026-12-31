@@ -1,0 +1,5 @@
+level L1
+fn spin(n: Int) -> Int:
+  return spin(n + 1)
+test "rec_inf":
+  assert(spin(0) == 0)

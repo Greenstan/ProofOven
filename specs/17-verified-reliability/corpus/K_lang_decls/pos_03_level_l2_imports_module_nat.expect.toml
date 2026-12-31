@@ -1,0 +1,9 @@
+id = "K_pos_03_level_l2_imports_module_nat"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "L2 with Nat-parameterized module, group/alias imports, and for loop"
+positive_features = ["decl.level", "decl.import", "decl.import_group", "decl.import_alias", "decl.secparam", "decl.const", "decl.type_alias", "decl.struct", "decl.enum", "decl.algebra", "decl.module", "decl.fn", "stmt.assign", "stmt.for", "stmt.return"]
+
+[modes.check]
+expect = "OK"

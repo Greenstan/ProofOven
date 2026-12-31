@@ -1,0 +1,9 @@
+id = "L_pos_25_lattice_basic"
+category = "L"
+rationale = "Basic constructors and properties across all 8 Lattice builtins."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["lattice.Lattice", "lattice.from_generating_set", "lattice.hnp", "lattice.kannan", "lattice.knapsack", "lattice.ntru", "lattice.q_ary_image", "lattice.q_ary_perp"]
+
+[modes.test]
+expect = "PASS"

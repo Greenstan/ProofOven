@@ -1,0 +1,20 @@
+level L1
+
+fn combine(cb: Fn(Int, Int) -> Int, a: Int, b: Int) -> Int:
+  return cb(a, b)
+
+fn run_pipe(x: Int, g: Fn(Int) -> Int) -> Int:
+  return x |> g
+
+sbox shift_sb(k: Byte) -> Byte:
+  return (k + 11) % 256
+
+test "colon lambda block and binary Fn type":
+  add = (a, b) => a + b
+  quad = (n) =>:
+    y = n + 2
+    return y * 4
+  assert(combine(cb = add, a = 6, b = 7) == 13)
+  assert(run_pipe(x = 3, g = quad) == 20)
+  unshift = shift_sb^-1
+  assert(unshift(20) == 9)

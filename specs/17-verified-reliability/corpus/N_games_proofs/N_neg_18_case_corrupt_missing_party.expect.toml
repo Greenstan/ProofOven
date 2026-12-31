@@ -1,0 +1,10 @@
+id = "N_neg_18_case_corrupt_missing_party"
+category = "N"
+rationale = "Protocol realizes F_M under semi-honest 1-of-2 corruption, but `case corrupt(Bob)` is missing."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+negative_features = ["proof.case_corrupt"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

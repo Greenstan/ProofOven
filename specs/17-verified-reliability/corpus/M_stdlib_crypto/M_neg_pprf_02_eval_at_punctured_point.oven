@@ -1,0 +1,8 @@
+level L1
+import std.adv.PuncturedPRF
+
+test "pprf_cannot_eval_punctured_point":
+  k = PuncturedPRF.keygen()
+  kp = PuncturedPRF.puncture(k, "target")
+  y_full = PuncturedPRF.eval(k, "target")
+  assert(PuncturedPRF.eval_punctured(kp, "target") == y_full)

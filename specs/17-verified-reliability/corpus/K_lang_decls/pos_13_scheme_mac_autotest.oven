@@ -1,0 +1,13 @@
+level L1
+
+[auto_test(trials = 12)]
+[one_way]
+[device(simd)]
+scheme HashMAC is MAC:
+  keygen() -> Bytes:
+    k <-$ Bits(256)
+    return k
+  mac(k: Bytes, m: Bytes) -> Bytes:
+    return SHA256(k || m)
+  verify(k: Bytes, m: Bytes, tag: Bytes) -> Bool:
+    return SHA256(k || m) == tag

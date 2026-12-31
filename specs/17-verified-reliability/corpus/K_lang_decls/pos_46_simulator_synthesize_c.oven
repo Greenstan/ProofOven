@@ -1,0 +1,14 @@
+level L2
+functionality F_Ping:
+  parties: C, S
+  on input(C, Ping(n)):
+    deliver(S, Pong(n))
+
+protocol PingP
+  realizes F_Ping
+:
+  round 1:
+    C -> S: n
+    S: output n
+
+simulator Sim_Ping for PingP realizing F_Ping by synthesize

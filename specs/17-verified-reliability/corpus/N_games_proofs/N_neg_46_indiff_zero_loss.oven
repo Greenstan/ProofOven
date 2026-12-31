@@ -1,0 +1,8 @@
+level L3
+
+module N_Neg46_IndiffZeroLoss(secparam lambda = 256):
+  theorem sponge_zero_loss
+    claim: Sponge(P) indiff IdealRO using Sim_Sponge
+    bound: 0
+  proof:
+    Sponge(P) ~> IdealRO by indiff (Sim_Sponge, c = 256, q = 1024) | loss: 0

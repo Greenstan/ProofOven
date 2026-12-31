@@ -1,0 +1,9 @@
+id = "M_neg_ltlp_02_invalid_dimension"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.LatticeTLP"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

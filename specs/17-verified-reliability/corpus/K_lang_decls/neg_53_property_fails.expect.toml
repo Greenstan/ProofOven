@@ -1,0 +1,10 @@
+id = "K_neg_53_property_fails"
+category = "K"
+primary_mode = "test"
+expected_verdict = "FAIL"
+notes = "property falsified on first trial"
+negative_features = ["decl.property"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

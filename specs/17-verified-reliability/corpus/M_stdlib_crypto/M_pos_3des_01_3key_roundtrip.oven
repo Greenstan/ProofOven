@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "triple_des_24byte_key":
+  k = hex"0123456789abcdef23456789abcdef01456789abcdef0123"
+  pt = hex"1122334455667788"
+  ct = std.legacy.TripleDES.encrypt(pt, k)
+  assert(len(ct) == 8)
+  assert(std.legacy.TripleDES.decrypt(ct, k) == pt)

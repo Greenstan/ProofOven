@@ -1,0 +1,22 @@
+level L2
+
+module N_Pos36_ShamirPerf(secparam lambda = 256):
+  game Real_TwoShares:
+    a1 <-$ Z_q
+    a2 <-$ Z_q
+    s1 = secret + a1 + a2
+    s2 = secret + 2 * a1 + 4 * a2
+    return (s1, s2)
+
+  game Ideal_TwoShares:
+    u1 <-$ Z_q
+    u2 <-$ Z_q
+    return (u1, u2)
+
+  theorem shamir_two_shares_perf
+    threat unbounded passive (t_corr < 3)
+    claim: Real_TwoShares === Ideal_TwoShares
+    bound: 0
+  proof:
+    Real_TwoShares
+      ~> Ideal_TwoShares by stat_tvd (vandermonde_uniform_poly) | loss: 0

@@ -1,0 +1,18 @@
+level L3
+
+module N_Neg78_GgmQuantum(secparam lambda = 256):
+  game Real_GQ:
+    x <-$ Z_q
+    return g^x
+
+  game Ideal_GQ:
+    u <-$ Z_q
+    return g^u
+
+  theorem ggm_quantum
+    assuming DLOG(G)
+    threat generic adversary (PPT) in GGM(G)
+    claim: Real_GQ ~= Ideal_GQ
+    bound: q^2 / 2^256 + Adv(DLOG(G))
+  proof:
+    Real_GQ ~> Ideal_GQ by ggm (DLOG(G), bits = 256, deg = 1) | loss: q^2 / 2^256 + Adv(DLOG(G))

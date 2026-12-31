@@ -1,0 +1,9 @@
+id = "J_neg_ty_named_a"
+category = "J"
+rationale = "Named type annotation missing value after equals."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.named"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,9 @@
+id = "M_neg_paillier_01_wrong_key_decrypt"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.Paillier"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

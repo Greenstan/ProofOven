@@ -1,0 +1,8 @@
+id = "M_pos_merkle_02_odd_leaf_duplication"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.merkle_root"]
+
+[modes.test]
+expect = "PASS"

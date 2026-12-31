@@ -1,0 +1,9 @@
+id = "N_pos_25_xex_tbc_hcoeff"
+category = "N"
+rationale = "XEX tweakable block cipher indistinguishability via H-coefficient method."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "tactic.h_coeff", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

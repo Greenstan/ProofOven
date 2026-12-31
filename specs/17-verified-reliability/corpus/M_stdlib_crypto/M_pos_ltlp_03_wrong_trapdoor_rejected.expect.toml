@@ -1,0 +1,8 @@
+id = "M_pos_ltlp_03_wrong_trapdoor_rejected"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.LatticeTLP"]
+
+[modes.test]
+expect = "PASS"

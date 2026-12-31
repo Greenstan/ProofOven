@@ -1,0 +1,22 @@
+level L3
+import std.assump.DLOG
+
+module N_Neg39_ForkingLinear(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_S:
+    x <-$ Z_q
+    r <-$ Z_q
+    e = H(g^x, g^r, msg)
+    return (g^x, g^r, r + e * x)
+
+  game Ideal_S:
+    return 0
+
+  theorem forking_no_sqrt
+    assuming DLOG(G)
+    threat chosen-message forger (PPT) in ROM(H)
+    claim: Real_S ~=_c Ideal_S
+    bound: Adv(DLOG(G))
+  proof:
+    Real_S ~> Ideal_S by forking(DLOG(G)) | loss: Adv(DLOG(G))

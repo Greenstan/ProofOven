@@ -795,3 +795,174 @@ fn test_lam() -> Int:
     }
     assert!(found_lam, "expected to lower a block lambda");
 }
+
+// ============================================================================
+// Track N Corpus Blockers: `===` Computational-Assumption Check & `requires` Validation
+// ============================================================================
+
+#[test]
+fn track_n_indist_perf_rejects_computational_assumptions_and_requires_validates() {
+    let cfg = strict_cfg();
+
+    // 1. `===` with `requires DDH(G)` and `bound: 0` MUST be Burnt.
+    let perf_requires_ddh = r#"
+level L3
+import std.assump.DDH
+
+module M1(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  game G0:
+    k <-$ Bits(lambda)
+    return m xor k
+  game G1:
+    c <-$ Bits(lambda)
+    return c
+  theorem perf_req_ddh
+    requires DDH(G)
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0
+"#;
+    let rep1 = compile_and_prove(perf_requires_ddh, &cfg);
+    assert_eq!(rep1.verdict, OvenVerdict::Burnt, "diags: {:?}", all_diags(&rep1));
+    assert!(
+        has_code(&rep1, "E_PROVER_STAT_COMPUTATIONAL_ASSUMP"),
+        "expected E_PROVER_STAT_COMPUTATIONAL_ASSUMP: {:?}",
+        all_diags(&rep1)
+    );
+
+    // 2. `===` with `assuming DDH(G)` + `unbounded` threat and `bound: 0` MUST be Burnt.
+    let perf_assuming_ddh = r#"
+level L3
+import std.assump.DDH
+
+module M2(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  game Real_UD:
+    a <-$ Z_q
+    return g^a
+  game Ideal_UD:
+    b <-$ Z_q
+    return g^b
+  theorem unbounded_ddh
+    assuming DDH(G)
+    threat unbounded passive adversary
+    claim: Real_UD === Ideal_UD
+    bound: 0
+  proof:
+    Real_UD ~> Ideal_UD by egg | loss: 0
+"#;
+    let rep2 = compile_and_prove(perf_assuming_ddh, &cfg);
+    assert_eq!(rep2.verdict, OvenVerdict::Burnt, "diags: {:?}", all_diags(&rep2));
+    assert!(
+        has_code(&rep2, "E_PROVER_STAT_COMPUTATIONAL_ASSUMP"),
+        "expected E_PROVER_STAT_COMPUTATIONAL_ASSUMP: {:?}",
+        all_diags(&rep2)
+    );
+
+    // 3. `theorem` with `requires Nonsense.Capability` MUST fail closed (never Proofed/Baked).
+    let bogus_req = r#"
+level L3
+module M3(secparam lambda = 128):
+  game G0:
+    x <-$ Z_q
+    return x
+  game G1:
+    y <-$ Z_q
+    return y
+  theorem bogus_requires
+    requires Nonsense.Capability
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0
+"#;
+    let ast3 = parse(bogus_req).expect("parse bogus_requires");
+    let compiled3 = lower_and_check(ast3);
+    assert!(
+        compiled3
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION"),
+        "IR check must emit E_PROVER_UNKNOWN_ASSUMPTION for bogus requires: {:?}",
+        compiled3.diagnostics
+    );
+    let rep3 = prove_ir(&compiled3.ir, &cfg);
+    assert_ne!(rep3.verdict, OvenVerdict::Proofed, "diags: {:?}", all_diags(&rep3));
+    assert_ne!(rep3.verdict, OvenVerdict::Baked, "diags: {:?}", all_diags(&rep3));
+    assert!(
+        has_code(&rep3, "E_PROVER_UNKNOWN_ASSUMPTION"),
+        "prover must emit E_PROVER_UNKNOWN_ASSUMPTION for bogus requires: {:?}",
+        all_diags(&rep3)
+    );
+
+    // 4. Positive controls: arithmetic precondition `requires delta >= 1` on `===` succeeds,
+    //    and `ZKP.KnowledgeSoundness, SigmaBullets.HVZK` emits no E_PROVER_UNKNOWN_ASSUMPTION.
+    let arith_req = r#"
+level L3
+module M4(secparam lambda = 128, delta = 4):
+  game G0:
+    x <-$ Z_q
+    return x
+  game G1:
+    x <-$ Z_q
+    return x
+  theorem perf_arith_req
+    requires delta >= 1
+    threat unbounded passive adversary
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0
+"#;
+    let ast4 = parse(arith_req).expect("parse arith_req");
+    let compiled4 = lower_and_check(ast4);
+    assert!(
+        !compiled4
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION"),
+        "arithmetic precondition must not fail requires check: {:?}",
+        compiled4.diagnostics
+    );
+    let rep4 = prove_ir(&compiled4.ir, &cfg);
+    assert_eq!(rep4.verdict, OvenVerdict::Baked, "diags: {:?}", all_diags(&rep4));
+
+    let zkp_req = r#"
+level L3
+import std.zk.SigmaBullets
+module M5(secparam lambda = 128):
+  game G0:
+    x <-$ Z_q
+    return x
+  game G1:
+    x <-$ Z_q
+    return x
+  theorem zkp_cap_req
+    requires ZKP.KnowledgeSoundness, SigmaBullets.HVZK
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: 0
+  proof:
+    G0 ~> G1 by egg | loss: 0
+"#;
+    let ast5 = parse(zkp_req).expect("parse zkp_req");
+    let compiled5 = lower_and_check(ast5);
+    assert!(
+        !compiled5
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_PROVER_UNKNOWN_ASSUMPTION"),
+        "ZKP/SigmaBullets capabilities must resolve cleanly in IR: {:?}",
+        compiled5.diagnostics
+    );
+    let rep5 = prove_ir(&compiled5.ir, &cfg);
+    assert!(
+        !has_code(&rep5, "E_PROVER_UNKNOWN_ASSUMPTION"),
+        "ZKP/SigmaBullets capabilities must resolve cleanly in prover: {:?}",
+        all_diags(&rep5)
+    );
+}

@@ -1,0 +1,7 @@
+level L1
+
+test "proto_psi_ca_via_std_mpc_and_source":
+  t1 = std.proto.PSI_CA
+  t2 = std.mpc.PSI_CA
+  assert(t1["theorem"] == t2["theorem"])
+  assert(len(t1["source"]) > 500)

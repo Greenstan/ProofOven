@@ -1,0 +1,8 @@
+id = "M_neg_rc4_01_warning"
+category = "M"
+primary_mode = "check"
+expected_verdict = "WARNING"
+negative_features = ["legacy.RC4"]
+
+[modes.check]
+expect = "WARNING"

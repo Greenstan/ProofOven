@@ -1,0 +1,9 @@
+id = "M_neg_ro_02_distinct_input_equality_fails"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.RandomOracle"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

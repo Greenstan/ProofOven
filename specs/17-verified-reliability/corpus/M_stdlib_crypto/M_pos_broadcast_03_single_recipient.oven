@@ -1,0 +1,10 @@
+level L1
+import std.adv.BroadcastEnc
+
+test "broadcast_enc_single_user":
+  (pk, msk) = BroadcastEnc.setup(8)
+  sk3 = BroadcastEnc.keygen(msk, 3)
+  sk4 = BroadcastEnc.keygen(msk, 4)
+  ct = BroadcastEnc.encrypt(pk, [3], "unicast-only")
+  assert(BroadcastEnc.decrypt(sk3, [3], ct) == "unicast-only")
+  assert(BroadcastEnc.decrypt(sk4, [3], ct) == None)

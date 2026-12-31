@@ -1,0 +1,9 @@
+id = "J_neg_expr_call_using_a"
+category = "J"
+rationale = "Duplicate using override rejected by SYN-20."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.call_using"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

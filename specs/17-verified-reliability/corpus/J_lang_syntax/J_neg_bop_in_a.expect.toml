@@ -1,0 +1,10 @@
+id = "J_neg_bop_in_a"
+category = "J"
+rationale = "Membership operator on integer instead of collection."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.in"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

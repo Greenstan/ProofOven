@@ -1,0 +1,10 @@
+id = "N_neg_42_sim_synth_direct_honest_arg"
+category = "N"
+rationale = "`by sim_synth (honest.input)` directly leaks honest party input."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.sim_synth"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

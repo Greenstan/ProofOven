@@ -1,0 +1,12 @@
+id = "J_pos_01_arith_ints"
+category = "J"
+rationale = "Signed integer arithmetic, radix literals, compound assignment, and relational operators."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.then", "kw.else", "kw.return", "kw.true", "kw.false", "uop.neg", "bop.pow", "bop.mul", "bop.div", "bop.mod", "bop.add", "bop.sub", "bop.eq", "bop.ne", "bop.lt", "bop.le", "bop.gt", "bop.ge", "assign.plus_eq", "assign.minus_eq", "assign.star_eq", "assign.slash_eq", "assign.percent_eq", "lit.int_dec", "lit.int_hex", "lit.int_bin", "lit.int_oct", "op.arrow", "expr.if_expr", "pat.ident", "ty.named"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

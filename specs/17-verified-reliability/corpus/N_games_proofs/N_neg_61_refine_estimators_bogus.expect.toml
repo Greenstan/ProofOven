@@ -1,0 +1,10 @@
+id = "N_neg_61_refine_estimators_bogus"
+category = "N"
+rationale = "Bogus `estimators:` override `MagicInfiniteOracle` must be rejected."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+negative_features = ["meta.refine_estimators"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

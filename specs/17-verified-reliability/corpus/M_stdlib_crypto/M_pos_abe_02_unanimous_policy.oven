@@ -1,0 +1,10 @@
+level L1
+import std.adv.ABE
+
+test "abe_threshold_all_required":
+  (pk, msk) = ABE.setup()
+  sk_full = ABE.keygen(msk, ["finance", "audit", "cfo"])
+  sk_part = ABE.keygen(msk, ["finance", "audit"])
+  ct = ABE.encrypt(pk, ["finance", "audit", "cfo"], 3, "wire-approve")
+  assert(ABE.decrypt(sk_full, ct) == "wire-approve")
+  assert(ABE.decrypt(sk_part, ct) == None)

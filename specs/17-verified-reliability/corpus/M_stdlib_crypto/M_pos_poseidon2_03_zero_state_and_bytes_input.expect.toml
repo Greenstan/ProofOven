@@ -1,0 +1,8 @@
+id = "M_pos_poseidon2_03_zero_state_and_bytes_input"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.Poseidon2"]
+
+[modes.test]
+expect = "PASS"

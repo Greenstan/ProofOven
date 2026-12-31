@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "vigenere_rejects_empty_key":
+  ct = std.classical.Vigenere.encrypt("HELLO", "")
+  assert(ct == "HELLO")

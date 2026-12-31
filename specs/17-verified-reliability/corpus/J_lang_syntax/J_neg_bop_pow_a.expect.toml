@@ -1,0 +1,10 @@
+id = "J_neg_bop_pow_a"
+category = "J"
+rationale = "Exponentiation with string operand."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.pow"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

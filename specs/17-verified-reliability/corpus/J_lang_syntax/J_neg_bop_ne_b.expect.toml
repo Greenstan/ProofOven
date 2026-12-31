@@ -1,0 +1,10 @@
+id = "J_neg_bop_ne_b"
+category = "J"
+rationale = "Inequality assertion fails on equal values."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.ne"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

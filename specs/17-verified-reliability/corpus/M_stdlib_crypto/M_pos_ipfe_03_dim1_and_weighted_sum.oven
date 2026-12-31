@@ -1,0 +1,8 @@
+level L1
+import std.adv.IPFE
+
+test "ipfe_dim1_and_sum":
+  (pk1, msk1) = IPFE.setup(1)
+  ct1 = IPFE.encrypt(pk1, [42])
+  sk1 = IPFE.keygen(msk1, [3])
+  assert(IPFE.decrypt(sk1, ct1) == 126)

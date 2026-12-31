@@ -1,0 +1,5 @@
+level L1
+fn g(x: Int) -> Int: return x
+fn f() -> Int:
+  g(1) = 4
+  return 0

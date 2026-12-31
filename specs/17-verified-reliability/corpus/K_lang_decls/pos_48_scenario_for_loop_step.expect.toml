@@ -1,0 +1,10 @@
+id = "K_pos_48_scenario_for_loop_step"
+category = "K"
+primary_mode = "roast"
+expected_verdict = "PASS"
+notes = "Scenario stepping looped rounds via for loop and decimal seed"
+positive_features = ["decl.level", "decl.protocol", "decl.scenario", "pstmt.state", "pstmt.loop_round", "pstmt.party_block", "pstmt.send_arrow", "stmt.assign", "stmt.verify", "stmt.abort", "stmt.output", "stmt.for", "stmt.step_round", "attr.seed"]
+
+[modes.roast]
+expect = "PASS"
+args = ["--scenario", "loop_step"]

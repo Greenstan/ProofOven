@@ -1,0 +1,11 @@
+level L1
+
+@allow(legacy_primitive)
+test "textbook_rsa_3233_roundtrip":
+  n = 3233
+  e = 17
+  d = 2753
+  m = 65
+  c = std.legacy.TextbookRSA.encrypt(m, e, n)
+  assert(c == 2790)
+  assert(std.legacy.TextbookRSA.decrypt(c, d, n) == m)

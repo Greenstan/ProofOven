@@ -1,0 +1,8 @@
+id = "M_pos_ecb_03_empty_plaintext"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.AES_ECB"]
+
+[modes.test]
+expect = "PASS"

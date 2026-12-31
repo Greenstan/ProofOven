@@ -1,0 +1,11 @@
+level L1
+
+@circuit
+@zk
+@zk_circuit
+@r1cs
+@plonk
+zk_tx PreimageProof(digest: F_p)
+  private: (x: F_p)
+  require:
+    digest == Poseidon2(x)

@@ -1,0 +1,13 @@
+level L1
+
+test "aes128_trace_round_structure":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  pt = hex"00112233445566778899aabbccddeeff"
+  tr = AES128_trace(key = k, pt = pt)
+  assert(tr["ciphertext"] == hex"69c4e0d86a7b0430d8cdb78070b4c55a")
+  r1 = tr["rounds"][0]
+  assert(r1["round"] == 1)
+  assert(len(r1["after_sub_bytes"]) == 16)
+  assert(len(r1["after_shift_rows"]) == 16)
+  assert(len(r1["after_mix_columns"]) == 16)
+  assert(len(r1["after_add_round_key"]) == 16)

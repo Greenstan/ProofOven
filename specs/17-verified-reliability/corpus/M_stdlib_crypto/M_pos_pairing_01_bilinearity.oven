@@ -1,0 +1,12 @@
+level L1
+
+test "pairing_bilinearity":
+  g1 = BLS12_381.g1()
+  g2 = BLS12_381.g2()
+  a = 17
+  b = 29
+  lhs = pairing(BLS12_381.scalar_mul_g1(g1, a), BLS12_381.scalar_mul_g2(g2, b))
+  rhs = pairing(BLS12_381.scalar_mul_g1(g1, a * b), g2)
+  rhs2 = BLS12_381.gt_pow(pairing(g1, g2), a * b)
+  assert(lhs == rhs)
+  assert(lhs == rhs2)

@@ -1,0 +1,5 @@
+level L1
+
+test "sigma_bullets_ipa_unequal_vecs":
+  pf = SigmaBullets.prove_ipa([1, 2, 3, 4], [1, 2])
+  assert(SigmaBullets.verify_ipa(pf))

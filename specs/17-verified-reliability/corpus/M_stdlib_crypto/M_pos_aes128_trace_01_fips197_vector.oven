@@ -1,0 +1,10 @@
+level L1
+
+test "aes128_trace_fips197_appendix_b":
+  k = hex"2b7e151628aed2a6abf7158809cf4f3c"
+  pt = hex"3243f6a8885a308d313198a2e0370734"
+  tr = AES128_trace(key = k, pt = pt)
+  assert(tr["ciphertext"] == hex"3925841d02dc09fbdc118597196a0b32")
+  assert(len(tr["round_keys"]) == 11)
+  assert(len(tr["rounds"]) == 10)
+  assert(tr["round_keys"][0] == k)

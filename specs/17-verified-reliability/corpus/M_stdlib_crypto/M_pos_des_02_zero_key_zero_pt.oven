@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "des_zero_vector":
+  k = hex"0000000000000000"
+  pt = hex"0000000000000000"
+  ct = std.legacy.DES.encrypt(pt, k)
+  assert(ct == hex"8ca64de9c1b123a7")
+  assert(std.legacy.DES.decrypt(ct, k) == pt)

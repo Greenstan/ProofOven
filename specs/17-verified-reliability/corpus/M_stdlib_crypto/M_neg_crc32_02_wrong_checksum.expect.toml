@@ -1,0 +1,9 @@
+id = "M_neg_crc32_02_wrong_checksum"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.CRC32"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,7 @@
+level L1
+
+test "proto_nsl_via_std_mpc_and_source":
+  t1 = std.proto.NSL
+  t2 = std.mpc.NSL
+  assert(t1["theorem"] == t2["theorem"])
+  assert(len(t1["source"]) > 500)

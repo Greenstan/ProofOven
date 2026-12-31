@@ -1,0 +1,61 @@
+level L1
+
+test "crt incompatible moduli":
+  x = crt([(1, 4), (2, 6)])
+  assert(x >= 0)
+
+test "crt empty":
+  x = crt([])
+  assert(x >= 0)
+
+test "egcd non-numeric":
+  x = egcd(12, "x")
+  assert(x.0 >= 0)
+
+test "mod_inv non-invertible":
+  x = mod_inv(6, 12)
+  assert(x >= 0)
+
+test "mod_inv zero modulus":
+  x = mod_inv(3, 0)
+  assert(x >= 0)
+
+test "mod_pow negative modulus":
+  x = mod_pow(2, 3, -5)
+  assert(x >= 0)
+
+test "mod_pow negative exp non-invertible":
+  x = mod_pow(2, -1, 4)
+  assert(x >= 0)
+
+test "is_prime missing arg":
+  x = is_prime()
+  assert(x == false)
+
+test "gcd non-numeric":
+  x = gcd("x", 4)
+  assert(x >= 0)
+
+test "lcm non-numeric":
+  x = lcm(4, "y")
+  assert(x >= 0)
+
+test "totient zero":
+  x = totient(0)
+  assert(x >= 0)
+
+test "totient negative":
+  x = totient(-12)
+  assert(x >= 0)
+
+test "is_primitive_root modulus 1":
+  x = is_primitive_root(1, 1)
+  assert(x == false)
+
+test "find_generator composite":
+  x = find_generator(15)
+  assert(x >= 0)
+
+test "find_generator less than 2":
+  x = find_generator(1)
+  assert(x >= 0)

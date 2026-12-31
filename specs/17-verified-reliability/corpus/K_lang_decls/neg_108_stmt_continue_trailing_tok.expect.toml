@@ -1,0 +1,9 @@
+id = "K_neg_108_stmt_continue_trailing_tok"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "continue followed by unexpected expression"
+negative_features = ["stmt.continue"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,28 @@
+level L2
+
+module N_Neg15_DupHonest(secparam lambda = 128):
+  functionality F_H:
+    parties: A, B
+    on input(A, Send(m)):
+      deliver(B, Out(m))
+
+  protocol Pi_H
+    realizes F_H
+    threat unbounded passive
+  :
+    round 1:
+      A -> B: m
+      B: output m
+
+  simulator Sim_H for Pi_H realizing F_H:
+    output 0
+
+  theorem dup_honest
+    threat unbounded passive
+    claim: Pi_H realizes F_H
+    bound: 0
+  proof:
+    case honest(A, B):
+      by egg
+    case honest(A, B):
+      by egg

@@ -1,0 +1,4 @@
+level L1
+property "always false" (trials = 5):
+  x <-$ uniform(0..10)
+  assert(x < 0)

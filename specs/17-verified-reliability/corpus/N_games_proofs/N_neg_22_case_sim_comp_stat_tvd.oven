@@ -1,0 +1,35 @@
+level L3
+import std.assump.DDH
+
+module N_Neg22_SimCaseComp(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  functionality F_Sc2:
+    parties: P1, P2
+    on input(P1, Send(x)):
+      deliver(P2, Out(x))
+
+  protocol Pi_Sc2
+    realizes F_Sc2
+    assuming DDH(G)
+    threat passive (1-of-2, PPT)
+  :
+    parties: P1, P2
+    round 1:
+      P1 -> P2: x
+      P2: output x
+
+  simulator Sim_Sc2 for Pi_Sc2 realizing F_Sc2:
+    u <-$ Z_q
+    output u
+
+  theorem sim_case_smuggle
+    assuming DDH(G)
+    threat passive (1-of-2, PPT)
+    claim: Pi_Sc2 realizes F_Sc2
+    bound: Adv(DDH(G))
+  proof:
+    case sim(P1) using Sim_Sc2:
+      by stat_tvd (DDH(G)) | loss: Adv(DDH(G))
+    case sim(P2) using Sim_Sc2:
+      by stat_tvd (DDH(G)) | loss: Adv(DDH(G))

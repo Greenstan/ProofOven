@@ -1,0 +1,8 @@
+id = "M_pos_pprf_02_integer_domain_points"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.PuncturedPRF"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,45 @@
+level L1
+
+test "uniform sampling unsupported string":
+  x <-$ uniform("bad")
+  assert(x != None)
+
+test "bernoulli wrong type":
+  x = bernoulli("half")
+  assert(x == true)
+
+test "cbd wrong type":
+  x = cbd("2")
+  assert(x >= 0)
+
+test "discrete_gauss wrong type":
+  x = discrete_gauss("1.0")
+  assert(x >= 0)
+
+test "laplace wrong type":
+  x = laplace("1.0")
+  assert(x >= 0.0)
+
+test "choose wrong collection type":
+  x = choose(42, 1)
+  assert(len(x) == 1)
+
+test "tvd wrong type":
+  x = tvd(1, 2)
+  assert(x >= 0.0)
+
+test "shannon_entropy wrong type":
+  x = shannon_entropy(42)
+  assert(x >= 0.0)
+
+test "entropy wrong type":
+  x = entropy("abc")
+  assert(x >= 0.0)
+
+test "min_entropy wrong type":
+  x = min_entropy(None)
+  assert(x >= 0.0)
+
+test "hist wrong type":
+  x = hist(42)
+  assert(len(x) >= 0)

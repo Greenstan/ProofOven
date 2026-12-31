@@ -1,0 +1,9 @@
+id = "M_neg_rsa_pss_01_tampered_signature"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.RSA_PSS"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

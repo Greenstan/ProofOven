@@ -1,0 +1,57 @@
+level L3
+import std.assump.DLOG
+
+module N_Pos16_SchnorrFS(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Schnorr:
+    unused_tag = 0
+    x <-$ Z_q
+    r <-$ Z_q
+    pk = g^x
+    R = g^r
+    e = H(pk, R, msg)
+    s = r + e * x
+    return (pk, R, s)
+
+  game H_Canon:
+    sk <-$ Z_q
+    k <-$ Z_q
+    pk = g^sk
+    R = g^k
+    e = H(pk, R, msg)
+    s = k + e * sk
+    return (pk, R, s)
+
+  game H_NoColl:
+    sk <-$ Z_q
+    k <-$ Z_q
+    pk = g^sk
+    R = g^k
+    e = H(pk, R, msg)
+    s = k + e * sk
+    return (pk, R, s)
+
+  game Ideal_NoForge:
+    return 0
+
+  lemma ro_coll_bound(q_H: Nat)
+    bound: Pr[RO_Transcript_Collision(q_H)] <= q_H^2 / 2^lambda
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem schnorr_fs_euf
+    assuming DLOG(G)
+    threat chosen-message forger (PPT) in ROM(H)
+    claim: Real_Schnorr ~=_c Ideal_NoForge
+    bound: q_H * sqrt(Adv(DLOG(G))) + q_H^2 / 2^lambda
+  proof:
+    Real_Schnorr
+      ~> H_Canon       by canonicalize
+      ~> H_NoColl      by bad_event(bad_ro_coll) using ro_coll_bound | loss: q_H^2 / 2^lambda
+      ~> Ideal_NoForge by forking(DLOG(G))                           | loss: q_H * sqrt(Adv(DLOG(G)))
+
+  refine schnorr_fs_euf:
+    profile: lambda = 256, q_H = 4, metric = br-fixed
+    target: classical 128 bits
+    params: G = Curve.P521

@@ -1,0 +1,9 @@
+id = "K_neg_190_attr_roles_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[roles]: empty roles args"
+negative_features = ["attr.roles"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

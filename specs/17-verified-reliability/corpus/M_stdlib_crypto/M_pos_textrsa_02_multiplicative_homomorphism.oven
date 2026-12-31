@@ -1,0 +1,10 @@
+level L1
+
+@allow(legacy_primitive)
+test "textbook_rsa_malleability":
+  n = 3233
+  e = 17
+  d = 2753
+  c1 = std.legacy.TextbookRSA.encrypt(12, e, n)
+  c2 = std.legacy.TextbookRSA.encrypt(15, e, n)
+  assert(std.legacy.TextbookRSA.decrypt((c1 * c2) % n, d, n) == 180)

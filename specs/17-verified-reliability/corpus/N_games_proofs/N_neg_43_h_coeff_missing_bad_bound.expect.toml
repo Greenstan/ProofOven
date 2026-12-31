@@ -1,0 +1,10 @@
+id = "N_neg_43_h_coeff_missing_bad_bound"
+category = "N"
+rationale = "`by h_coeff (ratio: 0)` omits the bad-transcript probability bound."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.h_coeff"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

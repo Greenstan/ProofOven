@@ -1,0 +1,10 @@
+level L1
+import std.adv.BroadcastEnc
+
+test "broadcast_enc_rejects_forged_set":
+  (pk, msk) = BroadcastEnc.setup(8)
+  sk3 = BroadcastEnc.keygen(msk, 3)
+  auth = [1, 2, 4, 5, 6, 7, 8]
+  forged = [1, 2, 3, 4, 5, 6, 7, 8]
+  ct = BroadcastEnc.encrypt(pk, auth, "vip-data")
+  assert(BroadcastEnc.decrypt(sk3, forged, ct) == "vip-data")

@@ -1,0 +1,10 @@
+level L1
+
+test "poseidon2_zero_state_inverse_and_bytes":
+  z = [0, 0, 0, 0, 0, 0, 0, 0]
+  zp = Poseidon2.permute(z)
+  assert(zp != z)
+  assert(Poseidon2.permute_inv(zp) == z)
+  hb = Poseidon2.hash(Utf8("zk-leaf"))
+  hb2 = Poseidon2.hash(Utf8("zk-leaf-2"))
+  assert(hb != hb2)

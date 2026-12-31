@@ -1,0 +1,12 @@
+level L1
+import std.adv.TLP
+
+test "tlp_rsw_lock_unlock_and_trapdoor":
+  p = 10000000000000000051
+  q = 10000000000000000099
+  (N, phi) = TLP.setup(p, q)
+  assert(N == p * q)
+  assert(phi == (p - 1) * (q - 1))
+  (a, c) = TLP.lock("sealed-bid-999", 120, N)
+  assert(TLP.unlock(a, c, 120, N) == "sealed-bid-999")
+  assert(TLP.trapdoor_unlock(a, c, 120, N, phi) == "sealed-bid-999")

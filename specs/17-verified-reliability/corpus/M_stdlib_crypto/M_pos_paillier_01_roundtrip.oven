@@ -1,0 +1,8 @@
+level L1
+
+test "paillier_encrypt_decrypt_roundtrip":
+  (pk, sk) = Paillier.keygen(64)
+  c = Paillier.encrypt(pk, 12345)
+  assert(Paillier.decrypt(sk, c) == 12345)
+  c0 = Paillier.encrypt(pk, 0)
+  assert(Paillier.decrypt(sk, c0) == 0)

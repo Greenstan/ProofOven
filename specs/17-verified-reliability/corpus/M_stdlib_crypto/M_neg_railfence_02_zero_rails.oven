@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "railfence_rejects_zero_rails":
+  ct = std.classical.RailFence.encrypt("HELLO", 0)
+  assert(len(ct) == 5)

@@ -1,0 +1,9 @@
+id = "N_pos_21_falcon_sampler_renyi"
+category = "N"
+rationale = "Falcon-style discrete Gaussian sampler precision bound via Renyi divergence in QROM(H)."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.renyi", "meta.threat_qpt", "meta.model_qrom", "meta.refine_target"]
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,9 @@
+id = "J_neg_pat_ident_a"
+category = "J"
+rationale = "Missing statement separator after assignment."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["pat.ident"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

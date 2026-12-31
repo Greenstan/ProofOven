@@ -1,0 +1,5 @@
+level L1
+[ros_exposed(1)]
+protocol P:
+  round 1:
+    A: output 1

@@ -1,0 +1,10 @@
+id = "N_neg_09_assuming_nonexistent"
+category = "N"
+rationale = "Theorem `assuming` cites non-existent assumption `UnicornHardness(128)`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+primary_mode = "bake"
+negative_features = ["proof.theorem_headers"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED|UNKNOWN"
+forbid = ["PROVED"]

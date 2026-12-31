@@ -1,0 +1,9 @@
+id = "K_pos_28_proof_triple_dh_assumption_bake"
+category = "K"
+primary_mode = "bake"
+expected_verdict = "PROVED"
+notes = "Custom ShiftDDH with dead-code canonicalization, reduction, lemma, refine"
+positive_features = ["decl.level", "decl.module", "decl.secparam", "decl.algebra", "decl.assumption", "decl.game", "decl.reduction", "decl.lemma", "decl.theorem", "decl.refine", "stmt.assign", "stmt.sample", "stmt.return"]
+
+[modes.bake]
+expect = "PROVED"

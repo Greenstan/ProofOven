@@ -1,0 +1,5 @@
+level L1
+
+test "adaptor_sig_missing_import":
+  kp = AdaptorSig.keygen()
+  assert(len(kp) == 2)

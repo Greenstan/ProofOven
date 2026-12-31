@@ -1,0 +1,8 @@
+id = "M_pos_affine_01_classic_5_8"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.Affine"]
+
+[modes.test]
+expect = "PASS"

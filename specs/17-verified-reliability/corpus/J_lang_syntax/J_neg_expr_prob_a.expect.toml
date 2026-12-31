@@ -1,0 +1,9 @@
+id = "J_neg_expr_prob_a"
+category = "J"
+rationale = "Probability Pr[...] missing closing bracket."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.prob"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

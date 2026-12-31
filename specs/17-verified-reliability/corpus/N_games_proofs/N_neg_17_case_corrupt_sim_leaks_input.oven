@@ -1,0 +1,29 @@
+level L3
+
+module N_Neg17_SimLeaksInput(secparam lambda = 128):
+  functionality F_S:
+    parties: S, R
+    on input(S, Send(m)):
+      deliver(R, Out(m))
+
+  protocol Pi_S
+    realizes F_S
+    threat semi-honest static (1-of-2, unbounded)
+  :
+    parties: S, R
+    round 1:
+      S -> R: m
+      R: output m
+
+  simulator Sim_Bad for Pi_S realizing F_S:
+    output honest.input
+
+  theorem sim_leaks
+    threat semi-honest static (1-of-2, unbounded)
+    claim: Pi_S realizes F_S
+    bound: 0
+  proof:
+    case corrupt(S) using Sim_Bad:
+      by stat_tvd (leak)
+    case corrupt(R) using Sim_Bad:
+      by stat_tvd (leak)

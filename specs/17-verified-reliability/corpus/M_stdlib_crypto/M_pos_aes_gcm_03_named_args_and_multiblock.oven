@@ -1,0 +1,9 @@
+level L1
+
+test "aes_gcm_multiblock_named_args":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  n = hex"112233445566778899aabbcc"
+  aad = hex"aabbccddeeff00112233"
+  pt = bytes(range(0, 80))
+  (ct, tag) = AES_GCM.encrypt(key = k, nonce = n, aad = aad, pt = pt)
+  assert(AES_GCM.decrypt(key = k, nonce = n, aad = aad, ct = ct, tag = tag) == pt)

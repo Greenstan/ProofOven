@@ -1,0 +1,4 @@
+level L1
+[inverse(enc)]
+struct S:
+  x: Int

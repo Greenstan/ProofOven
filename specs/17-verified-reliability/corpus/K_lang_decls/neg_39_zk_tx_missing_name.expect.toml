@@ -1,0 +1,9 @@
+id = "K_neg_39_zk_tx_missing_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "zk_tx missing identifier name"
+negative_features = ["decl.zk_tx"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

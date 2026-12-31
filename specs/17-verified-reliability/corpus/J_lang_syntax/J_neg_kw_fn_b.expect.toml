@@ -1,0 +1,9 @@
+id = "J_neg_kw_fn_b"
+category = "J"
+rationale = "Function declaration missing body colon or braces."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.fn"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

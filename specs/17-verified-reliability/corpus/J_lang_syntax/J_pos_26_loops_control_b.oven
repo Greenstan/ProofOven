@@ -1,0 +1,37 @@
+level L1
+
+fn collatz_steps(n: Int) -> Int:
+  x = n
+  steps = 0
+  while x > 1:
+    if x % 2 == 0:
+      x = x / 2
+    else:
+      x = 3 * x + 1
+    steps = steps + 1
+  return steps
+
+fn next_prime(start: Int) -> Int:
+  cand = start
+  loop:
+    cand = cand + 1
+    is_p = true
+    for d in 2..cand:
+      if d * d > cand:
+        break
+      if cand % d == 0:
+        is_p = false
+        break
+    if not is_p:
+      continue
+    return cand
+
+test "collatz and prime search loops":
+  assert(collatz_steps(6) == 8)
+  assert(collatz_steps(1) == 0)
+  assert(next_prime(10) == 11)
+  assert(next_prime(14) == 17)
+  s = 0
+  for k in 1..=5:
+    s = s + k
+  assert(s == 15)

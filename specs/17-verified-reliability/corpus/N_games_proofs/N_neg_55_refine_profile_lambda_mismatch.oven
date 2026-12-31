@@ -1,0 +1,33 @@
+level L3
+import std.assump.DDH
+
+module N_Neg55_LambdaMismatch(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_P:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game Ideal_P:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  reduction Red_P(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, z)
+
+  theorem lambda_mismatch
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_P ~=_c Ideal_P
+    bound: Adv(DDH(G))
+  proof:
+    Real_P ~> Ideal_P by reduce DDH(G) using Red_P | loss: Adv(DDH(G))
+
+  refine lambda_mismatch:
+    profile: lambda = 128, metric = br-fixed
+    target: classical 128 bits
+    params: G = P256

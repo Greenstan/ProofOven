@@ -1,0 +1,12 @@
+level L1
+protocol PingLoop(rounds: Nat)
+  parties: Client, Server
+:
+  state: seq = 0
+
+  round i in 1..=rounds:
+    Client -> Server: i
+    Server:
+      verify i == seq + 1 else abort("bad_seq")
+      seq = i
+      output seq

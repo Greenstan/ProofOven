@@ -1,0 +1,9 @@
+id = "N_pos_13_coin_flip_sim_cases"
+category = "N"
+rationale = "Blum coin-flipping protocol exercising case malicious, case sim, sim_synth, and game patches."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.proto_realizes", "proof.game_patch_replace", "proof.game_patch_on", "proof.theorem_headers", "proof.theorem_requires", "proof.check_bound", "proof.case_honest", "proof.case_malicious", "proof.case_sim", "tactic.egg", "tactic.sim_synth", "tactic.bijective_reparam", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

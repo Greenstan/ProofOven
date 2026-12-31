@@ -1,0 +1,10 @@
+id = "K_neg_85_stmt_assert_fails"
+category = "K"
+primary_mode = "test"
+expected_verdict = "FAIL"
+notes = "assert(3 == 4) fails at runtime"
+negative_features = ["stmt.assert"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

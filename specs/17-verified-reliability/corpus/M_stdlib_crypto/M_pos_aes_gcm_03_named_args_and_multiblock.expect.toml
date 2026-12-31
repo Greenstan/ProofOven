@@ -1,0 +1,8 @@
+id = "M_pos_aes_gcm_03_named_args_and_multiblock"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES_GCM"]
+
+[modes.test]
+expect = "PASS"

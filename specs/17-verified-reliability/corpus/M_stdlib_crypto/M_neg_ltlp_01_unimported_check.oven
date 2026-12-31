@@ -1,0 +1,5 @@
+level L1
+
+test "lattice_tlp_missing_import":
+  kp = LatticeTLP.setup(16, 3329)
+  assert(len(kp) == 2)

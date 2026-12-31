@@ -1,0 +1,10 @@
+id = "N_neg_67_qpt_ddh_broken"
+category = "N"
+rationale = "DDH(G) is broken against `QPT` adversary by Shor's algorithm."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.threat_qpt"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

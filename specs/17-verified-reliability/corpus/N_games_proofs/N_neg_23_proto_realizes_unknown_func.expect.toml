@@ -1,0 +1,10 @@
+id = "N_neg_23_proto_realizes_unknown_func"
+category = "N"
+rationale = "Protocol claims to realize an undefined functionality `F_DoesNotExist`."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["proof.proto_realizes"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["OK", "PROVED"]

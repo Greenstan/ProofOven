@@ -1,0 +1,10 @@
+id = "N_neg_24_proto_realizes_no_sim_leak_guard"
+category = "N"
+rationale = "Plaintext channel cannot realize F_Secure without simulator peeking at `honest.input`."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["proof.proto_realizes"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["OK", "PROVED"]

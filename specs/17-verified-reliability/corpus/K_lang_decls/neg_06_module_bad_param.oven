@@ -1,0 +1,3 @@
+level L1
+module BadMod(123):
+  const X = 1

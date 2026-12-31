@@ -1,0 +1,8 @@
+level L1
+
+test "gm_encrypt_decrypt_zero_and_one":
+  (pk, sk) = GoldwasserMicali.keygen(64)
+  c0 = GoldwasserMicali.encrypt(pk, 0)
+  c1 = GoldwasserMicali.encrypt(pk, 1)
+  assert(GoldwasserMicali.decrypt(sk, c0) == 0)
+  assert(GoldwasserMicali.decrypt(sk, c1) == 1)

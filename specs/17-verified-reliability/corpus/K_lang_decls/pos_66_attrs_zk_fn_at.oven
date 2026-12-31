@@ -1,0 +1,6 @@
+level L1
+
+@r1cs
+@zk
+fn check_add(a: Int, b: Int, c: Int) -> Bool:
+  return a + b == c

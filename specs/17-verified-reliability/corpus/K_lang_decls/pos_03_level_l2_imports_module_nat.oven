@@ -1,0 +1,25 @@
+level L2
+import std.text.{Utf8, Hex}
+import std.bytes as byteslib
+
+secparam k_bits = 256
+const MAX_TRIES = 16
+type Digest = Bits(256)
+
+struct Record:
+  id: Nat
+  tag: Digest
+
+enum State:
+  Init
+  Ready
+  Done
+
+algebra H : PrimeOrderGroup(secparam = k_bits)
+
+module CounterMod(n: Nat):
+  fn count_up(limit: Nat) -> Nat:
+    acc = 0
+    for i in 0..limit:
+      acc = acc + i
+    return acc

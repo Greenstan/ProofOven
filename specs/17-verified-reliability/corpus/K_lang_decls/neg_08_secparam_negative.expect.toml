@@ -1,0 +1,11 @@
+id = "K_neg_08_secparam_negative"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "secparam with negative value"
+tracked_bug = "W6-K-04"
+bug_notes = "check accepts negative integer value for secparam declaration."
+negative_features = ["decl.secparam"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,10 @@
+id = "J_neg_expr_if_expr_b"
+category = "J"
+rationale = "If-then-else condition given non-boolean integer."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.if_expr"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

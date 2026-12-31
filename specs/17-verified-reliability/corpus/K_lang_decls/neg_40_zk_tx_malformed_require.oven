@@ -1,0 +1,5 @@
+level L1
+zk_tx BadTx(x: F_p)
+  private: (w: F_p)
+  require:
+    x ==

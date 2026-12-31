@@ -1,0 +1,9 @@
+id = "K_neg_63_theorem_missing_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "theorem missing name"
+negative_features = ["decl.theorem"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

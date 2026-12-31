@@ -1,0 +1,34 @@
+level L3
+import std.assump.DDH
+
+module N_Neg61_BogusEst(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_E:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, m * g^(a * b))
+
+  game Ideal_E:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, m * g^c)
+
+  reduction Red_E(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, m * z)
+
+  theorem bogus_est_thm
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_E ~=_c Ideal_E
+    bound: Adv(DDH(G))
+  proof:
+    Real_E ~> Ideal_E by reduce DDH(G) using Red_E | loss: Adv(DDH(G))
+
+  refine bogus_est_thm:
+    target: classical 128 bits
+    params: G = P256
+    estimators:
+      DDH(G) = MagicInfiniteOracle

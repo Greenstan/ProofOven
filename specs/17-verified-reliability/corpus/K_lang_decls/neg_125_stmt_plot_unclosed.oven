@@ -1,0 +1,3 @@
+level L1
+bench "b":
+  plot(xs = [1, 2]

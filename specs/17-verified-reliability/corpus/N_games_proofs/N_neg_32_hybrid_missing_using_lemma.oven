@@ -1,0 +1,21 @@
+level L3
+import std.assump.DDH
+
+module N_Neg32_HybridNoLemma(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_HL:
+    a <-$ Z_q
+    return g^a
+
+  game Ideal_HL:
+    b <-$ Z_q
+    return g^b
+
+  theorem hybrid_no_lemma
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_HL ~=_c Ideal_HL
+    bound: q * Adv(DDH(G))
+  proof:
+    Real_HL ~> Ideal_HL by hybrid i in 1..=q using NonExistentLemma | loss: q * Adv(DDH(G))

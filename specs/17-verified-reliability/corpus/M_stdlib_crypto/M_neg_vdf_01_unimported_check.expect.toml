@@ -1,0 +1,8 @@
+id = "M_neg_vdf_01_unimported_check"
+category = "M"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+negative_features = ["adv.VDF"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

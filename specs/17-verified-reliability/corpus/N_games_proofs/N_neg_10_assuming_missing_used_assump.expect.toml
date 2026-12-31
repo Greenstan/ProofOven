@@ -1,0 +1,10 @@
+id = "N_neg_10_assuming_missing_used_assump"
+category = "N"
+rationale = "Theorem declares `assuming PRF` but reduces to undeclared `DDH(G)`."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["proof.theorem_headers"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["OK", "PROVED"]

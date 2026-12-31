@@ -1,0 +1,14 @@
+level L1
+
+[circuit]
+[zk]
+[zk_circuit]
+[r1cs]
+[plonk]
+zk_tx NoteSpend(root: F_p, nf: F_p)
+  private: (sk: F_p, nonce: F_p)
+  state: spent = empty_set
+  require:
+    nf == Poseidon2(sk || nonce)
+    not (nf in spent)
+    root == Poseidon2(nf || sk)

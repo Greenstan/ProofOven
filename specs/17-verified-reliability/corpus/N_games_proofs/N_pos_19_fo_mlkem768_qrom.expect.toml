@@ -1,0 +1,9 @@
+id = "N_pos_19_fo_mlkem768_qrom"
+category = "N"
+rationale = "Fujisaki-Okamoto ML-KEM-768 IND-CCA2 proof under QPT in QROM(H)."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.game_plain", "proof.lemma_proof", "proof.theorem_headers", "tactic.bad_event", "tactic.reduce", "tactic.stat_tvd", "meta.threat_qpt", "meta.model_qrom", "meta.refine_profile", "meta.refine_params", "meta.refine_target", "meta.refine_metric"]
+
+[modes.check]
+expect = "OK"

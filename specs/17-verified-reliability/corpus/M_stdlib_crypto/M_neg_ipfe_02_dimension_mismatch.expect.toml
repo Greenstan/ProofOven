@@ -1,0 +1,9 @@
+id = "M_neg_ipfe_02_dimension_mismatch"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.IPFE"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "K_pos_20_stub_random_oracle"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Ideal RandomOracle stub"
+positive_features = ["decl.level", "decl.stub"]
+
+[modes.check]
+expect = "OK"

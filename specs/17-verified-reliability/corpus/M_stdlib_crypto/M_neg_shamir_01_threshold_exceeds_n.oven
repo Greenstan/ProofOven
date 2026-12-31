@@ -1,0 +1,5 @@
+level L1
+
+test "shamir_rejects_t_gt_n":
+  shares = Shamir.split(123, 5, 3)
+  assert(len(shares) == 3)

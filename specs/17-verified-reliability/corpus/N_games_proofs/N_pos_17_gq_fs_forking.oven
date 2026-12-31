@@ -1,0 +1,43 @@
+level L3
+import std.assump.DLOG
+
+module N_Pos17_OkamotoFS(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Okamoto:
+    x <-$ Z_q
+    r <-$ Z_q
+    pk = g^x
+    R = g^r
+    e = H(pk, R, msg)
+    s = r + e * x
+    return (pk, R, s)
+
+  game H_Okamoto_Rewrite:
+    x <-$ Z_q
+    r <-$ Z_q
+    pk = g^x
+    R = g^r
+    e = H(pk, R, msg)
+    s = r + x * e
+    return (pk, R, s)
+
+  game Ideal_Okamoto:
+    return 0
+
+  theorem okamoto_fs_euf
+    assuming DLOG(G)
+    threat chosen-message forger (PPT) in ROM(H)
+    claim: Real_Okamoto ~=_c Ideal_Okamoto
+    bound: q_H * sqrt(Adv(DLOG(G)))
+  proof:
+    Real_Okamoto
+      ~> H_Okamoto_Rewrite by rewrite
+      ~> Ideal_Okamoto     by forking(DLOG(G)) | loss: q_H * sqrt(Adv(DLOG(G)))
+
+  refine okamoto_fs_euf:
+    profile: lambda = 256, q_H = 4
+    target: classical 128 bits
+    params: G = Curve.P521
+    estimators:
+      DLOG(G) = PollardRho

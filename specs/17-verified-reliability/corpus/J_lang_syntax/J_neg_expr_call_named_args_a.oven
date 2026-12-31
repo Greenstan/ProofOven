@@ -1,0 +1,4 @@
+level L1
+fn f(a: Int) -> Int:
+  return a
+x = f(a = 1, a = 2)

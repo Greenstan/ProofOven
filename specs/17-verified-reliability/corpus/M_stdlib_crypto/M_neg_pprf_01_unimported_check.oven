@@ -1,0 +1,5 @@
+level L1
+
+test "pprf_missing_import":
+  k = PuncturedPRF.keygen()
+  assert(k != None)

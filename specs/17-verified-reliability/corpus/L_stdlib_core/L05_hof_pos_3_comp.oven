@@ -1,0 +1,28 @@
+level L1
+
+test "empty inputs and callable-first order":
+  assert(sum([]) == 0)
+  assert(prod([]) == 1)
+  assert(zip([], [1, 2]) == [])
+  assert(filter([], (x) => true) == [])
+  assert(fold([], 99, (a, x) => a + x) == 99)
+  assert(range(0) == [])
+  assert(range(5, 2) == [])
+  assert(map((x) => x + 1, [1, 2, 3]) == [2, 3, 4])
+  assert(filter((x) => x > 1, [1, 2, 3]) == [2, 3])
+
+test "min max single-list and bigint abs":
+  assert(min([9, 3, 5, 1, 7]) == 1)
+  assert(max([9, 3, 5, 1, 7]) == 9)
+  assert(abs(-1000000000000000000000000) == 1000000000000000000000000)
+  assert(abs(0) == 0)
+
+test "dot product and map2d/map_deep composition":
+  pairs = zip(range(1, 5), range(5, 9))
+  dot = sum(map(pairs, (p) => p.0 * p.1))
+  assert(dot == 1*5 + 2*6 + 3*7 + 4*8)
+  grid = map2d([[1, 2], [3, 4]], (x) => x * x)
+  assert(sum(map_deep(grid, (x) => x)[0]) == 5)
+  assert(len(grid) == 2)
+  assert(prod(range(1, 6)) == 120)
+  assert(fold([1, 2, 3], [], (acc, x) => [x] + acc) == [3, 2, 1])

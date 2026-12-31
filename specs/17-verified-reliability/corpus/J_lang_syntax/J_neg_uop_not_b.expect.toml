@@ -1,0 +1,10 @@
+id = "J_neg_uop_not_b"
+category = "J"
+rationale = "Keyword logical NOT applied to string."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["uop.not"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

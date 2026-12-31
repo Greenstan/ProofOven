@@ -1,0 +1,5 @@
+level L1
+
+test "random_oracle_distinct_inputs_must_differ":
+  H = RandomOracle("ro-collision-check")
+  assert(H(Utf8("m0")) == H(Utf8("m1")))

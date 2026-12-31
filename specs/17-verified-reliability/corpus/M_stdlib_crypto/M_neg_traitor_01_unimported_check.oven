@@ -1,0 +1,5 @@
+level L1
+
+test "traitor_tracing_missing_import":
+  kp = TraitorTracing.setup(4)
+  assert(len(kp) == 2)

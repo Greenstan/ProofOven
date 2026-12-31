@@ -1,0 +1,8 @@
+id = "M_pos_traitor_03_trace_single_and_coalition"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.TraitorTracing"]
+
+[modes.test]
+expect = "PASS"

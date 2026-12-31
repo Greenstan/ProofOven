@@ -1,0 +1,5 @@
+level L1
+
+test "substitution_warns_without_allow":
+  ct = std.classical.Substitution.encrypt("ABC", "ZYXWVUTSRQPONMLKJIHGFEDCBA")
+  assert(len(ct) == 3)

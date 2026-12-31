@@ -1,0 +1,3 @@
+level L1
+level L2
+fn f() -> Int: return 1

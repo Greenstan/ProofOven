@@ -1,0 +1,9 @@
+id = "M_neg_hill_02_singular_matrix"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["classical.Hill"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

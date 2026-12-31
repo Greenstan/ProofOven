@@ -1,0 +1,13 @@
+id = "L_neg_04_codecs_alpha26_oob"
+category = "L"
+rationale = "Alpha26.decode should reject indices outside 0..25 instead of silently wrapping mod 26."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.Alpha26"]
+tracked_bug = "W7-L-03"
+bug_notes = "text_bytes.rs alpha26_decode silently wraps values via rem_euclid(26) ([-1, 26] -> 'ZA') instead of rejecting out-of-range indices."
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 1

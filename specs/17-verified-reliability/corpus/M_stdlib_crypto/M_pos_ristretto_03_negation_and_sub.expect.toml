@@ -1,0 +1,8 @@
+id = "M_pos_ristretto_03_negation_and_sub"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.Ristretto255"]
+
+[modes.test]
+expect = "PASS"

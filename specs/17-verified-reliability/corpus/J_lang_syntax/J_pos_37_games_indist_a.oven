@@ -1,0 +1,83 @@
+level L3
+import std.notions.IND_CPA
+import std.assump.DDH
+
+module ProofOpsA(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+  stub RO : Bits(*) -> Bits(256) as RandomOracle
+
+  scheme EG is PKE:
+    keygen() -> (G.Elem, G.Scalar):
+      sk <-$ G.Scalar
+      return (G.g ^ sk, sk)
+    encrypt(pk: G.Elem, m: G.Elem) -> (G.Elem, G.Elem):
+      r <-$ G.Scalar
+      return (G.g ^ r, m * pk ^ r)
+    decrypt(sk: G.Scalar, c: (G.Elem, G.Elem)) -> G.Elem:
+      (c1, c2) = c
+      return c2 * (c1 ^ sk)^-1
+
+  functionality F_Box:
+    parties: A, B
+    on input(A, v):
+      deliver(B, v)
+
+  protocol P_Box:
+    parties: A, B
+    realizes F_Box
+    round 1:
+      A -> B: v
+      B: output v
+
+  game G0:
+    k <-$ G.Scalar
+    return k
+
+  game G1:
+    k <-$ G.Scalar
+    return k
+
+  game G_seq:
+    return (G0 tensor G1) after G0
+
+  theorem th_ind
+    claim: G0 ~= G1
+    bound: Pr[BadA] <= 0
+  proof:
+    G0 ~> G1 by eq | loss: 0
+
+  theorem th_c
+    claim: G0 ~=_c G1
+    bound: Pr[BadC] <= 0
+  proof:
+    G0 ~> G1 by eq | loss: 0
+
+  theorem th_s
+    claim: G0 ~=_s G1
+    bound: Pr[BadS] <= 0
+  proof:
+    G0 ~> G1 by eq | loss: 0
+
+  theorem th_p
+    claim: G0 === G1
+    bound: 0
+  proof:
+    G0 ~> G1 by eq | loss: 0
+
+  theorem th_real
+    claim: P_Box realizes F_Box
+    bound: 0
+  proof:
+    G0 ~> G1 by eq | loss: 0
+
+  theorem th_indiff
+    claim: G0 indiff RO using SimA
+    bound: q^2 / 2^256
+  proof:
+    G0 ~> RO by indiff (SimA, c = 256, q = 1024) | loss: q^2 / 2^256
+
+  theorem th_notion
+    claim: EG is IND_CPA
+    bound: 0
+  proof:
+    by eq

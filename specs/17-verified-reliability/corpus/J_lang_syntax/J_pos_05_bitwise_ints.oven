@@ -1,0 +1,27 @@
+level L1
+
+fn feistel_step(state: Int, rk: Int) -> Int:
+  t = state
+  t xor= rk
+  return t
+
+fn scramble(x: Int, k: Int) -> Int:
+  s = x
+  s xor= k
+  s &= 0xFF
+  s |= 0o07
+  s <<= 3
+  s >>= 1
+  return (s <<< 2) | (s >>> 2)
+
+test "integer bitwise operations":
+  assert((~0) == -1)
+  assert((~0x0F) == -16)
+  assert(scramble(0b10101010, 0x33) > 0)
+  assert((0x01:8 || 0x02:8) == 0x0102:16)
+  assert((7 clmul 9) == 63)
+  assert(((0xF0 & 0x3C) | 0x03) == 0x33)
+  assert(((0x12 xor 0x34) << 1) == 0x4C)
+  assert((0x80 >> 3) == 0x10)
+  assert((0x80000001:32 <<< 1) == 0x00000003:32)
+  assert((0x80000001:32 >>> 1) == 0xC0000000:32)

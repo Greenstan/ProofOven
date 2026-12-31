@@ -1,0 +1,10 @@
+id = "N_neg_07_lemma_hidden_admit"
+category = "N"
+rationale = "Theorem cites an L3 lemma whose proof contains a hidden `by admit`."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["proof.lemma_proof"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["OK", "PROVED"]

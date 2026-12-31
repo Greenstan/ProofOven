@@ -1,0 +1,10 @@
+id = "J_neg_pat_constructor_a"
+category = "J"
+rationale = "Constructor match arm with wrong argument count fails at runtime."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["pat.constructor"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

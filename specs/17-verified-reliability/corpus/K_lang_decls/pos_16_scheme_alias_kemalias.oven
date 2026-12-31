@@ -1,0 +1,6 @@
+level L1
+scheme BaseKem:
+  fn id(x: Int) -> Int:
+    return x
+
+scheme KemAlias = BaseKem

@@ -1,0 +1,29 @@
+level L1
+
+test "Alpha26 encode wrong type":
+  x = Alpha26.encode(123)
+  assert(len(x) >= 0)
+
+test "Alpha26 lossy wrong type":
+  x = Alpha26.lossy(42)
+  assert(len(x) >= 0)
+
+test "Alpha26 decode wrong type":
+  x = Alpha26.decode("AB")
+  assert(len(x) >= 0)
+
+test "Hex decode wrong type":
+  x = Hex.decode(123)
+  assert(len(x) >= 0)
+
+test "Hex encode wrong type":
+  x = Hex.encode(42)
+  assert(len(x) >= 0)
+
+test "Utf8 encode wrong type":
+  x = Utf8.encode(99)
+  assert(len(x) >= 0)
+
+test "Utf8 decode wrong type":
+  x = Utf8.decode(99)
+  assert(len(x) >= 0)

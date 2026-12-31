@@ -1,0 +1,10 @@
+level L1
+
+test "p384_bytes_roundtrip":
+  G = P384.generator()
+  P = P384.mul(314159, G)
+  raw = P384.to_bytes(P)
+  assert(len(raw) > 0)
+  P2 = P384.from_bytes(raw)
+  assert(P2 == P)
+  assert(P384.is_on_curve(P2))

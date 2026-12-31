@@ -1,0 +1,35 @@
+level L1
+import std.assump.DDH
+
+functionality F_Key:
+  parties: Alice, Bob
+  state: key = 0
+  on input(Alice, Start(v)):
+    key = v
+    deliver(Bob, KeyOut(v))
+
+@max_concurrency(8)
+@concurrency(8)
+@parallel_sessions(8)
+protocol DH_Full(G: PrimeOrderGroup(lambda))
+  realizes F_Key
+  requires lambda >= 128
+  assuming DDH(G)
+  threat semi-honest (1-of-2, PPT)
+  parties: Alice, Bob
+  oracles H: RandomOracle("k/dh-full")
+:
+  state: round_ok = 0
+  phase "handshake":
+    round 1:
+      Alice: a <-$ Z_q
+             A = g^a
+             log("Alice.A", A)
+             send (A) to Bob
+      Bob:   A_in <- recv Alice
+             b <-$ Z_q
+             B = g^b
+             verify A_in != 0 else abort("zero_key")
+             round_ok = 1
+             output B
+      Bob -> Alice: B

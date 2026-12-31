@@ -1,0 +1,9 @@
+level L1
+
+test "gm_randomized_encryptions":
+  (pk, sk) = GoldwasserMicali.keygen(48)
+  c_a = GoldwasserMicali.encrypt(pk, 1)
+  c_b = GoldwasserMicali.encrypt(pk, 1)
+  assert(GoldwasserMicali.decrypt(sk, c_a) == 1)
+  assert(GoldwasserMicali.decrypt(sk, c_b) == 1)
+  assert(c_a != c_b)

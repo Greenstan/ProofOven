@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "double_des_rejects_short_block":
+  ct = std.legacy.DoubleDES.encrypt(hex"01234567", hex"133457799bbcdff1", hex"0e329232ea6d0d73")
+  assert(len(ct) == 8)

@@ -1,0 +1,57 @@
+level L3
+
+module DDH_Canonical(secparam lambda = 192):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  assumption ShiftDDH:
+    game Real:
+      x <-$ Z_q
+      y <-$ Z_q
+      return (g^x, g^y, g^(x * y))
+    game Ideal:
+      x <-$ Z_q
+      y <-$ Z_q
+      z <-$ Z_q
+      return (g^x, g^y, g^z)
+
+  game Real_Mask:
+    unused = 0
+    x <-$ Z_q
+    y <-$ Z_q
+    return (g^x, g^y, m * g^(x * y))
+
+  game Clean_Mask:
+    x <-$ Z_q
+    y <-$ Z_q
+    return (g^x, g^y, m * g^(x * y))
+
+  game Ideal_Mask:
+    x <-$ Z_q
+    y <-$ Z_q
+    z <-$ Z_q
+    return (g^x, g^y, m * g^z)
+
+  reduction Red_Shift(ch) for ShiftDDH:
+    (gx, gy, w) = ch
+    return (gx, gy, m * w)
+
+  lemma mask_dce
+    claim: Real_Mask ~=_c Clean_Mask
+    bound: 0
+  proof:
+    Real_Mask ~> Clean_Mask by canonicalize | loss: 0
+
+  theorem mask_secure
+    assuming ShiftDDH
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_Mask ~=_c Ideal_Mask
+    bound: Adv(ShiftDDH)
+  proof:
+    Real_Mask
+      ~> Clean_Mask by canonicalize                        | loss: 0
+      ~> Ideal_Mask by reduce ShiftDDH using Red_Shift     | loss: Adv(ShiftDDH)
+
+  refine mask_secure:
+    profile: lambda = 192, metric = br-fixed
+    target: classical 128 bits
+    params: G = P384

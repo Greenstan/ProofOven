@@ -1,0 +1,8 @@
+id = "M_pos_aes_gcm_02_non_aligned_with_aad"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES_GCM"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,9 @@
+id = "K_pos_05_sbox_affine_where_table"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "256-entry affine S-box table with where clause and @ attrs"
+positive_features = ["decl.level", "decl.sbox", "attr.constant_time", "attr.ddt", "attr.lat"]
+
+[modes.check]
+expect = "OK"

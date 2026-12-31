@@ -1,0 +1,5 @@
+level L1
+protocol P:
+  state: x = no_such_init_xyz
+  round 1:
+    A: output 1

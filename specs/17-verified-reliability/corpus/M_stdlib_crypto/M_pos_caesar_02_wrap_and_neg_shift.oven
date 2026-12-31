@@ -1,0 +1,8 @@
+level L1
+
+@allow(legacy_primitive)
+test "caesar_wrap_and_negative_shift":
+  ct = std.classical.Caesar.encrypt("XYZabc", 29)
+  assert(ct == "ABCdef")
+  assert(std.classical.Caesar.decrypt(ct, 29) == "XYZabc")
+  assert(std.classical.Caesar.encrypt("DEF", -3) == "ABC")

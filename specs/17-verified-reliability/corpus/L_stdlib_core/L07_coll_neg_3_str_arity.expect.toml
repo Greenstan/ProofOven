@@ -1,0 +1,13 @@
+id = "L_neg_17_str_arity_extra"
+category = "L"
+rationale = "str(1, 2) should reject extra arguments instead of silently ignoring them."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["fn.str"]
+tracked_bug = "W7-L-04"
+bug_notes = "math.rs str() ignores pos_args beyond index 0 and silently returns '1' for str(1, 2)."
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true
+min_fail = 1

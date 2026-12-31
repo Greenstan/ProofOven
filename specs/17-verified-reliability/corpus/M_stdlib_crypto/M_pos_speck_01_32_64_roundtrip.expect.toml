@@ -1,0 +1,8 @@
+id = "M_pos_speck_01_32_64_roundtrip"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.SPECK"]
+
+[modes.test]
+expect = "PASS"

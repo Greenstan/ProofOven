@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "triple_des_rejects_8byte_key":
+  ct = std.legacy.TripleDES.encrypt(hex"0123456789abcdef", hex"133457799bbcdff1")
+  assert(len(ct) == 8)

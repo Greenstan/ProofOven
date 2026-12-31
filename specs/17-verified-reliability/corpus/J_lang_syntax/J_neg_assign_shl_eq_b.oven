@@ -1,0 +1,5 @@
+level L1
+test "shleq_neg":
+  x = 1
+  x <<= -2
+  assert(x == 0)

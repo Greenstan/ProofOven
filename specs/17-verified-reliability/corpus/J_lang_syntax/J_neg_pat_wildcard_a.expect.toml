@@ -1,0 +1,9 @@
+id = "J_neg_pat_wildcard_a"
+category = "J"
+rationale = "Unsupported quantum binding into wildcard target."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["pat.wildcard"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,57 @@
+level L1
+
+test "sum non-numeric element":
+  x = sum(["a", "b"])
+  assert(x >= 0)
+
+test "prod non-numeric element":
+  x = prod(["a"])
+  assert(x >= 0)
+
+test "zip wrong arity":
+  x = zip([1, 2])
+  assert(len(x) >= 0)
+
+test "len missing arg":
+  x = len()
+  assert(x >= 0)
+
+test "map unsupported base":
+  x = map(42, (y) => y + 1)
+  assert(len(x) >= 0)
+
+test "map2d wrong arity":
+  x = map2d([[1]])
+  assert(len(x) >= 0)
+
+test "map_deep wrong arity":
+  x = map_deep([1])
+  assert(len(x) >= 0)
+
+test "filter non-bool predicate":
+  x = filter([1, 2], (y) => y + 1)
+  assert(len(x) >= 0)
+
+test "fold wrong arity":
+  x = fold([1, 2], 0)
+  assert(x >= 0)
+
+test "range zero step":
+  x = range(0, 10, 0)
+  assert(len(x) >= 0)
+
+test "range exceeds limit":
+  x = range(2000000)
+  assert(len(x) >= 0)
+
+test "abs missing arg":
+  x = abs()
+  assert(x >= 0)
+
+test "min empty list":
+  x = min([])
+  assert(x >= 0)
+
+test "max empty list":
+  x = max([])
+  assert(x >= 0)

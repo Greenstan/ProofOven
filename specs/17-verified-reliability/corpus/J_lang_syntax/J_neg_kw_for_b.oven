@@ -1,0 +1,4 @@
+level L1
+test "for_scalar":
+  for i in 42:
+    assert(true)

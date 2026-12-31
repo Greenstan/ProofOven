@@ -1,0 +1,8 @@
+id = "M_pos_paillier_02_additive_homomorphism"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.Paillier"]
+
+[modes.test]
+expect = "PASS"

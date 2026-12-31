@@ -1,0 +1,9 @@
+id = "J_neg_kw_match_a"
+category = "J"
+rationale = "Match statement used in expression position."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.match"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

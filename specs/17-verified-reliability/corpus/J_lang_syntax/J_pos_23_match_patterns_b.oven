@@ -1,0 +1,24 @@
+level L1
+
+enum Outcome:
+  Ok(Int)
+  Err(Int)
+
+fn unwrap_or(o: Outcome, fallback: Int) -> Int:
+  match o:
+    Ok(v) => v
+    Err(code) => fallback + code
+
+fn flag_name(b: Bool) -> Str:
+  match b:
+    true => "yes"
+    false => "no"
+
+test "outcome enum and bool literal matching":
+  assert(unwrap_or(Outcome.Ok(42), 0) == 42)
+  assert(unwrap_or(Outcome.Err(3), 10) == 13)
+  assert(flag_name(true) == "yes")
+  assert(flag_name(false) == "no")
+  (u, v) = (11, 22)
+  _ = u
+  assert(v == 22)

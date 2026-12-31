@@ -1,0 +1,9 @@
+id = "J_neg_op_fat_arrow_b"
+category = "J"
+rationale = "Lambda => with malformed parameter literal."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.fat_arrow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

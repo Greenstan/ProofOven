@@ -1,0 +1,3 @@
+level L1
+fn f(x: Bits()) -> Int:
+  return 0

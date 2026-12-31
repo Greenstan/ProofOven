@@ -1,0 +1,9 @@
+id = "K_neg_84_stmt_verify_missing_abort"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "verify else missing abort keyword"
+negative_features = ["stmt.verify"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,10 @@
+id = "J_neg_expr_inline_sample_b"
+category = "J"
+rationale = "Inline sample from non-distribution integer."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.inline_sample"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

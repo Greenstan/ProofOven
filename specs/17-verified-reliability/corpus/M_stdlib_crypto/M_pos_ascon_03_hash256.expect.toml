@@ -1,0 +1,8 @@
+id = "M_pos_ascon_03_hash256"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.Ascon"]
+
+[modes.test]
+expect = "PASS"

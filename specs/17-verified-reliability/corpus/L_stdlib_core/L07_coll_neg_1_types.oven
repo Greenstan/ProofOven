@@ -1,0 +1,69 @@
+level L1
+
+test "push wrong type":
+  x = push(42, 1)
+  assert(len(x) > 0)
+
+test "append wrong type":
+  x = append("ab", 1)
+  assert(len(x) > 0)
+
+test "reverse wrong type":
+  x = reverse(42)
+  assert(x >= 0)
+
+test "sort wrong type":
+  x = sort(42)
+  assert(len(x) > 0)
+
+test "keys wrong type":
+  x = keys([1, 2])
+  assert(len(x) > 0)
+
+test "values wrong type":
+  x = values(42)
+  assert(len(x) > 0)
+
+test "int wrong type":
+  x = int("not_an_int")
+  assert(x >= 0)
+
+test "float wrong type":
+  x = float("not_a_float")
+  assert(x >= 0.0)
+
+test "bytes wrong type":
+  x = bytes(123)
+  assert(len(x) > 0)
+
+test "bits wrong type":
+  x = bits("abc", 8)
+  assert(x >= 0)
+
+test "set wrong type":
+  x = set(42)
+  assert(len(x) > 0)
+
+test "list wrong type":
+  x = list(42)
+  assert(len(x) > 0)
+
+test "diff wrong type":
+  x = diff(1, 2)
+  assert(len(x) >= 0)
+
+test "set_diff wrong type":
+  x = set_diff(1, 2)
+  assert(len(x) >= 0)
+
+test "is_subset wrong type":
+  x = is_subset(1, 2)
+  assert(x == true)
+
+test "is_superset wrong type":
+  x = is_superset(1, 2)
+  assert(x == true)
+
+test "sym_diff wrong type":
+  x = sym_diff(1, 2)
+  assert(len(x) >= 0)

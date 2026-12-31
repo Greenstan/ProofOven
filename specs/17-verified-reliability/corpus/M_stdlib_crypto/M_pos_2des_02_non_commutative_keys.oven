@@ -1,0 +1,11 @@
+level L1
+
+@allow(legacy_primitive)
+test "double_des_key_order_matters":
+  k1 = hex"133457799bbcdff1"
+  k2 = hex"0e329232ea6d0d73"
+  pt = hex"0123456789abcdef"
+  c12 = std.legacy.DoubleDES.encrypt(pt, k1, k2)
+  c21 = std.legacy.DoubleDES.encrypt(pt, k2, k1)
+  assert(c12 != c21)
+  assert(std.legacy.DoubleDES.decrypt(c21, k2, k1) == pt)

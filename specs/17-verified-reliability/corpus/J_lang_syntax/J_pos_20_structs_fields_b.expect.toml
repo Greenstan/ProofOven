@@ -1,0 +1,12 @@
+id = "J_pos_20_structs_fields_b"
+category = "J"
+rationale = "Network packet struct mutation with Bits/Word/Named types and named call arguments."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.return", "expr.field_access", "expr.call_named_args", "pat.field", "ty.named", "ty.bits", "ty.word", "ty.array", "ty.tuple"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

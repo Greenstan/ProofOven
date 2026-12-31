@@ -1,0 +1,10 @@
+id = "N_neg_40_forking_without_rom"
+category = "N"
+rationale = "`by forking` requires `ROM(H)` in scope; missing random oracle must be rejected."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.forking"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

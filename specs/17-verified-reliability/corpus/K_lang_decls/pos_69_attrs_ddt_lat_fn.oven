@@ -1,0 +1,7 @@
+level L1
+
+@ddt
+@lat
+@one_way
+fn mini_perm(x: Byte) -> Byte:
+  return x xor 0x0F

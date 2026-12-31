@@ -1,0 +1,9 @@
+level L1
+
+@allow(legacy_primitive)
+test "double_des_zero_block":
+  k1 = hex"0000000000000000"
+  k2 = hex"ffffffffffffffff"
+  pt = hex"0000000000000000"
+  ct = std.legacy.DoubleDES.encrypt(pt, k1, k2)
+  assert(std.legacy.DoubleDES.decrypt(ct, k1, k2) == pt)

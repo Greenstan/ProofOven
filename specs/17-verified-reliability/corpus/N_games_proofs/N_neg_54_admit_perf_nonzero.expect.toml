@@ -1,0 +1,10 @@
+id = "N_neg_54_admit_perf_nonzero"
+category = "N"
+rationale = "Perfect secrecy claim `===` with `by admit` and non-zero bound must be rejected."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.admit"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

@@ -1,0 +1,10 @@
+level L1
+
+test "speck_128_128_dispatch":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  pt = hex"6c617669757165207469206564616d20"
+  ct = SPECK.encrypt_128_128(key = k, pt = pt)
+  assert(len(ct) == 16)
+  assert(SPECK.decrypt_128_128(key = k, ct = ct) == pt)
+  assert(SPECK.encrypt(key = k, pt = pt) == ct)
+  assert(SPECK.decrypt(key = k, ct = ct) == pt)

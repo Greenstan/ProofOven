@@ -1,0 +1,9 @@
+id = "J_neg_ty_share_a"
+category = "J"
+rationale = "Share type missing threshold parameter."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.share"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

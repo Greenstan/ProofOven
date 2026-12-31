@@ -1,0 +1,17 @@
+level L3
+
+module N_Neg50_GgmUndeclared(secparam lambda = 256):
+  game Real_D2:
+    x <-$ Z_q
+    return g^x
+
+  game Ideal_D2:
+    u <-$ Z_q
+    return g^u
+
+  theorem ggm_undeclared
+    threat generic adversary (PPT) in GGM(G)
+    claim: Real_D2 ~= Ideal_D2
+    bound: q^2 / 2^256 + Adv(DLOG(G))
+  proof:
+    Real_D2 ~> Ideal_D2 by ggm (DLOG(G), bits = 256, deg = 1) | loss: q^2 / 2^256 + Adv(DLOG(G))

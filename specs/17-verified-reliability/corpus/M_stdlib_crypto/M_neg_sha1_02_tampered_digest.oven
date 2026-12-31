@@ -1,0 +1,5 @@
+level L1
+
+@allow(legacy_primitive)
+test "sha1_tampered_digest_fails":
+  assert(std.legacy.SHA1(Utf8("abc")) == hex"ff993e364706816aba3e25717850c26c9cd0d89d")

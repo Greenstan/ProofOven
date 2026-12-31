@@ -1,0 +1,10 @@
+level L1
+import std.adv.AdaptorSig
+
+test "adaptor_sig_statement_and_msg_binding":
+  (sk, pk) = AdaptorSig.keygen()
+  (witness_t, stmt_T) = AdaptorSig.gen_statement()
+  (_, wrong_T) = AdaptorSig.gen_statement()
+  pre = AdaptorSig.pre_sign(sk, stmt_T, "tx-A")
+  assert(not AdaptorSig.pre_verify(pk, wrong_T, "tx-A", pre))
+  assert(not AdaptorSig.pre_verify(pk, stmt_T, "tx-B", pre))

@@ -1,0 +1,37 @@
+level L3
+import std.assump.DLOG
+
+module N_Pos18_MuSigFS(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_MuSig:
+    x <-$ Z_q
+    r <-$ Z_q
+    e = H(g^x, g^r, msg)
+    s = r + e * x
+    return (g^x, g^r, s)
+
+  game H_NoAggColl:
+    x <-$ Z_q
+    r <-$ Z_q
+    e = H(g^x, g^r, msg)
+    s = r + e * x
+    return (g^x, g^r, s)
+
+  game Ideal_MuSig:
+    return 0
+
+  lemma agg_coll_bound(q_H: Nat)
+    bound: Pr[AggROColl(q_H)] <= q_H^2 / 2^lambda
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem musig_euf_cma
+    assuming DLOG(G)
+    threat chosen-message forger (PPT) in ROM(H)
+    claim: Real_MuSig ~=_c Ideal_MuSig
+    bound: q_H * sqrt(Adv(DLOG(G))) + q_H^2 / 2^lambda
+  proof:
+    Real_MuSig
+      ~> H_NoAggColl by bad_event(bad_agg_coll) using agg_coll_bound | loss: q_H^2 / 2^lambda
+      ~> Ideal_MuSig by forking(DLOG(G))                              | loss: q_H * sqrt(Adv(DLOG(G)))

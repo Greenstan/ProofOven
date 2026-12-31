@@ -1,0 +1,9 @@
+id = "J_neg_expr_tuple_a"
+category = "J"
+rationale = "Tuple literal used as assignment target."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.tuple"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

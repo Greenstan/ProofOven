@@ -1,0 +1,5 @@
+level L1
+fn run(cb: Fn(Int) -> Int) -> Int:
+  return cb(1)
+test "hof_arity":
+  assert(run() == 1)

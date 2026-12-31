@@ -1,0 +1,6 @@
+level L1
+protocol P
+  parties: A, B
+:
+  round 1:
+    Mallory -> B: 1

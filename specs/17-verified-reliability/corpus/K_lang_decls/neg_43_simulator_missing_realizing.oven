@@ -1,0 +1,5 @@
+level L2
+protocol P:
+  round 1:
+    A: output 1
+simulator BadSim for P by synthesize

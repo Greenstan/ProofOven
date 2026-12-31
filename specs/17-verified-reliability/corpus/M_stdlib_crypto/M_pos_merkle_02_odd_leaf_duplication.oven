@@ -1,0 +1,11 @@
+level L1
+
+test "merkle_root_odd_count_duplication":
+  l0 = BLAKE3(hex"00" || Utf8("x"))
+  l1 = BLAKE3(hex"00" || Utf8("y"))
+  l2 = BLAKE3(hex"00" || Utf8("z"))
+  n01 = BLAKE3(hex"01" || l0 || l1)
+  n22 = BLAKE3(hex"01" || l2 || l2)
+  expected = BLAKE3(hex"01" || n01 || n22)
+  assert(merkle_root([Utf8("x"), Utf8("y"), Utf8("z")]) == expected)
+  assert(merkle_root([Utf8("x"), Utf8("y"), Utf8("z")]) == merkle_root([Utf8("x"), Utf8("y"), Utf8("z"), Utf8("z")]))

@@ -1,0 +1,10 @@
+id = "J_neg_expr_recursion_mutual_b"
+category = "J"
+rationale = "Mutual recursion calling partner with wrong arity."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.recursion_mutual"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "K_neg_47_detector_missing_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "detector missing name"
+negative_features = ["decl.detector"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

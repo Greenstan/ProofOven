@@ -1,0 +1,4 @@
+level L1
+fn f():
+  for i 0..3:
+    x = i

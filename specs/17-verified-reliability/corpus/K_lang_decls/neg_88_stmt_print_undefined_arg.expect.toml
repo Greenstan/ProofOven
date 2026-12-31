@@ -1,0 +1,9 @@
+id = "K_neg_88_stmt_print_undefined_arg"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "print referencing undefined variable"
+negative_features = ["stmt.print"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

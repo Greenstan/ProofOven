@@ -1,0 +1,10 @@
+id = "N_neg_73_qrom_with_dlog"
+category = "N"
+rationale = "QROM(H) theorem assuming Shor-broken `DLOG(G)` must fail under `QPT`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.model_qrom"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

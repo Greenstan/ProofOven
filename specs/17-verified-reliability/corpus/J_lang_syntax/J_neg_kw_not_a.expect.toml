@@ -1,0 +1,9 @@
+id = "J_neg_kw_not_a"
+category = "J"
+rationale = "Not operator missing operand expression."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.not"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

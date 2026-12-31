@@ -1,0 +1,9 @@
+id = "K_pos_04_sbox_aes_table_bracket_attrs"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "256-entry AES S-box table with @secret and bracket [constant_time, ddt, lat] attrs"
+positive_features = ["decl.level", "decl.sbox", "attr.constant_time", "attr.ddt", "attr.lat", "attr.secret"]
+
+[modes.check]
+expect = "OK"

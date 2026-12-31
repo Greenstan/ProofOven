@@ -1,0 +1,8 @@
+id = "M_pos_sigmabullets_02_pedersen_commit_homomorphic"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.SigmaBullets"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,9 @@
+id = "K_neg_112_stmt_while_missing_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "while loop missing colon and body"
+negative_features = ["stmt.while"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

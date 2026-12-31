@@ -1,0 +1,12 @@
+id = "J_pos_26_loops_control_b"
+category = "J"
+rationale = "Collatz step counter and prime search using for, while, loop, break, continue, and return."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.else", "kw.for", "kw.while", "kw.loop", "kw.break", "kw.continue", "kw.in", "kw.return", "op.range_excl", "op.range_incl"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

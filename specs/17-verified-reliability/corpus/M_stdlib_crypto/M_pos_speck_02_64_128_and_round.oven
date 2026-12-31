@@ -1,0 +1,10 @@
+level L1
+
+test "speck_64_128_and_single_round":
+  k = hex"0001020308090a0b1011121318191a1b"
+  pt = hex"74614620736e6165"
+  ct = SPECK.encrypt_64_128(key = k, pt = pt)
+  assert(SPECK.decrypt_64_128(key = k, ct = ct) == pt)
+  assert(SPECK.encrypt(key = k, pt = pt) == ct)
+  (nx, ny) = SPECK.encrypt_round(1, 2, 3)
+  assert(nx != 1 or ny != 2)

@@ -1,0 +1,4 @@
+level L1
+test "pipe_int":
+  x = 5 |> 123
+  assert(x == 5)

@@ -1,0 +1,7 @@
+level L1
+fn ping(n: Int) -> Int:
+  return pong(n + 1)
+fn pong(n: Int) -> Int:
+  return ping(n + 1)
+test "mrec_inf":
+  assert(ping(0) == 0)

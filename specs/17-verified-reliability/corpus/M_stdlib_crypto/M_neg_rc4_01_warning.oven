@@ -1,0 +1,5 @@
+level L1
+
+test "rc4_emits_broken_warning":
+  ct = std.legacy.RC4.encrypt(Utf8("Key"), Utf8("Plaintext"))
+  assert(len(ct) == 9)

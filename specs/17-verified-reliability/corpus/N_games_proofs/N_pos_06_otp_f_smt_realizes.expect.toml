@@ -1,0 +1,9 @@
+id = "N_pos_06_otp_f_smt_realizes"
+category = "N"
+rationale = "One-time-pad channel realizes secure message transmission F_SMT with 0 loss."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+positive_features = ["proof.proto_realizes", "proof.case_corrupt", "tactic.stat_tvd", "meta.threat_unbounded"]
+
+[modes.bake]
+expect = "PROVED"

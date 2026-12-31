@@ -1,0 +1,15 @@
+level L1
+
+test "merkle_root_empty_single_and_four_leaves":
+  r_empty = merkle_root([])
+  assert(r_empty == BLAKE3(hex""))
+  r1 = merkle_root([Utf8("leaf0")])
+  assert(r1 == BLAKE3(hex"00" || Utf8("leaf0")))
+  l0 = BLAKE3(hex"00" || Utf8("a"))
+  l1 = BLAKE3(hex"00" || Utf8("b"))
+  l2 = BLAKE3(hex"00" || Utf8("c"))
+  l3 = BLAKE3(hex"00" || Utf8("d"))
+  n01 = BLAKE3(hex"01" || l0 || l1)
+  n23 = BLAKE3(hex"01" || l2 || l3)
+  expected = BLAKE3(hex"01" || n01 || n23)
+  assert(merkle_root([Utf8("a"), Utf8("b"), Utf8("c"), Utf8("d")]) == expected)

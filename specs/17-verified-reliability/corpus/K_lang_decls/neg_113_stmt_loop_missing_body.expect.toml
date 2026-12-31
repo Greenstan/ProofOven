@@ -1,0 +1,11 @@
+id = "K_neg_113_stmt_loop_missing_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "loop statement with empty body"
+tracked_bug = "W6-K-13"
+bug_notes = "check accepts empty `loop:` body with no statements."
+negative_features = ["stmt.loop"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

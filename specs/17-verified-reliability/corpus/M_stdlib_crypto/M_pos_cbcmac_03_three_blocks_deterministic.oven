@@ -1,0 +1,10 @@
+level L1
+
+@allow(legacy_primitive)
+test "cbc_mac_three_blocks":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  m = bytes(range(0, 48))
+  t1 = std.legacy.CBC_MAC.mac(k, m)
+  t2 = std.legacy.CBC_MAC.mac(k, m)
+  assert(len(t1) == 16)
+  assert(t1 == t2)

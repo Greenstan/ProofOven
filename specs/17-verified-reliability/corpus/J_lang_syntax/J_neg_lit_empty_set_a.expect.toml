@@ -1,0 +1,10 @@
+id = "J_neg_lit_empty_set_a"
+category = "J"
+rationale = "Indexing into empty_set."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["lit.empty_set"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,11 @@
+level L1
+import std.adv.PuncturedPRF
+
+test "pprf_puncture_preserves_other_points":
+  k = PuncturedPRF.keygen()
+  x_star = "challenge-pt"
+  kp = PuncturedPRF.puncture(k, x_star)
+  assert(len(PuncturedPRF.eval(k, x_star)) == 32)
+  assert(PuncturedPRF.eval_punctured(kp, x_star) == None)
+  assert(PuncturedPRF.eval_punctured(kp, "other-a") == PuncturedPRF.eval(k, "other-a"))
+  assert(PuncturedPRF.eval_punctured(kp, "other-b") == PuncturedPRF.eval(k, "other-b"))

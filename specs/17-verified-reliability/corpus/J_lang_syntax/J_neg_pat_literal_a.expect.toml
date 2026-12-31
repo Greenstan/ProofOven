@@ -1,0 +1,9 @@
+id = "J_neg_pat_literal_a"
+category = "J"
+rationale = "Match literal arm missing body after fat arrow."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["pat.literal"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

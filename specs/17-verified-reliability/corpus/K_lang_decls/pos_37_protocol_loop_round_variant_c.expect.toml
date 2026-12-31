@@ -1,0 +1,9 @@
+id = "K_pos_37_protocol_loop_round_variant_c"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Third looped-round protocol variant"
+positive_features = ["decl.level", "decl.protocol", "pstmt.state", "pstmt.loop_round", "pstmt.party_block", "pstmt.send_arrow", "stmt.assign", "stmt.sample", "stmt.verify", "stmt.abort", "stmt.output"]
+
+[modes.check]
+expect = "OK"

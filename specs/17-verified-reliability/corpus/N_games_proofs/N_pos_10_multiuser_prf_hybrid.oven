@@ -1,0 +1,52 @@
+level L3
+import std.assump.PRF
+
+module N_Pos10_MultiUserPRF(secparam lambda = 128):
+  game Real_PRF1:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    y = F(k, r)
+    return (r, y xor m)
+
+  game Ideal_PRF1:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    return (r, y xor m)
+
+  reduction Red_PRF1(f) for PRF:
+    r <-$ Bits(lambda)
+    y = f(r)
+    return (r, y xor m)
+
+  lemma single_prf_cpa
+    assuming PRF
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_PRF1 ~=_c Ideal_PRF1
+    bound: Adv(PRF)
+  proof:
+    Real_PRF1
+      ~> Ideal_PRF1 by reduce PRF using Red_PRF1 | loss: Adv(PRF)
+
+  game Real_PRFU:
+    k <-$ Bits(lambda)
+    r <-$ Bits(lambda)
+    y = F(k, r)
+    return (r, y xor m)
+
+  game Ideal_PRFU:
+    r <-$ Bits(lambda)
+    y <-$ Bits(lambda)
+    return (r, y xor m)
+
+  theorem multi_prf_cpa
+    assuming PRF
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_PRFU ~=_c Ideal_PRFU
+    bound: U * Adv(PRF)
+  proof:
+    Real_PRFU
+      ~> Ideal_PRFU by hybrid u in 1..=U using single_prf_cpa | loss: U * Adv(PRF)
+
+  refine multi_prf_cpa:
+    profile: U = 256
+    target: classical 112 bits

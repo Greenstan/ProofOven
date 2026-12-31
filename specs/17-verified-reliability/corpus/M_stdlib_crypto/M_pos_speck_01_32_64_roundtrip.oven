@@ -1,0 +1,9 @@
+level L1
+
+test "speck_32_64_nsa_vector":
+  k = hex"0001080910111819"
+  pt = hex"4c697465"
+  ct = SPECK.encrypt_32_64(key = k, pt = pt)
+  assert(SPECK.decrypt_32_64(key = k, ct = ct) == pt)
+  assert(SPECK.encrypt(key = k, pt = pt) == ct)
+  assert(SPECK.decrypt(key = k, ct = ct) == pt)

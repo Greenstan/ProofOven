@@ -1,0 +1,9 @@
+id = "K_neg_80_stmt_sample_missing_dist"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "sampling missing distribution"
+negative_features = ["stmt.sample"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

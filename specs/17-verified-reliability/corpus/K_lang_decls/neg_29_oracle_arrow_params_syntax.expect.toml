@@ -1,0 +1,9 @@
+id = "K_neg_29_oracle_arrow_params_syntax"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "oracle using unsupported `(x: T) -> U` instead of `: T -> U`"
+negative_features = ["decl.oracle"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,30 @@
+level L1
+
+test "multiplicativity of det and transpose involution":
+  p = 97
+  A = Matrix([[3, 5], [7, 11]])
+  B = Matrix([[2, 9], [4, 6]])
+  AB = mat_mul(A, B, p)
+  assert(det(AB, p) == (det(A, p) * det(B, p)) % p)
+  assert(transpose(transpose(A)) == A)
+  assert(mat_mul(inv(A, p), A, p) == [[1, 0], [0, 1]])
+  assert(rref(A, p) == [[1, 0], [0, 1]])
+
+test "GF Z Matrix coercion and lagrange reconstruction":
+  F = GF(256)
+  assert(gf_mul(0x53, 0xca) == 1)
+  assert(int(F(0x53) * F(0xca)) == 1)
+  A_raw = [[1, 2], [3, 4]]
+  M = Matrix(Z(97), A_raw)
+  assert(int(det(M)) == 95)
+  coeffs = [42, 13, 7, 1]
+  pts = map([1, 2, 3, 4], (x) => (x, poly_eval(coeffs, x, 257)))
+  assert(lagrange_interp(pts, 0, 257) == 42)
+
+test "NTT length 8 and batch_ec_mul consistency":
+  v = [10, 20, 30, 40, 50, 60, 70, 80]
+  assert(intt(ntt(v)) == v)
+  pts = batch_ec_mul(P256, [1, 2, 10])
+  assert(pts[0] == P256.G)
+  assert(pts[1] == 2 * P256.G)
+  assert(pts[2] == 10 * P256.G)

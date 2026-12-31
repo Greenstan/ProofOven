@@ -1,0 +1,18 @@
+level L1
+
+struct LedgerState:
+  nonce: Int
+  bal: Int
+
+fn bump_state(st: LedgerState, delta: Int) -> Int:
+  st.nonce = st.nonce + 1
+  st.bal = st.bal + delta
+  return st.nonce + st.bal
+
+fn dummy_share_id(s: Share(Bits(64), 2), w: Word(64), xs: Int[*]) -> Int:
+  return |xs|
+
+test "ledger state mutation and share type annotation":
+  s = LedgerState { nonce: 10, bal: 200 }
+  assert(bump_state(st = s, delta = 50) == 261)
+  assert(dummy_share_id(0x11:64, 0x22:64, [7, 8]) == 2)

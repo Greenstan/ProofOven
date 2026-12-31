@@ -1,0 +1,9 @@
+id = "K_neg_87_stmt_print_unclosed"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "print missing closing paren"
+negative_features = ["stmt.print"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

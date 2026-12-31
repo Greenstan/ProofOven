@@ -1,0 +1,9 @@
+id = "K_neg_181_attr_ddt_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@ddt: wrong target (protocol)"
+negative_features = ["attr.ddt"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

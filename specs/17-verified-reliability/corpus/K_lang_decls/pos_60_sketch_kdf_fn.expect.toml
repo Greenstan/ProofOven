@@ -1,0 +1,9 @@
+id = "K_pos_60_sketch_kdf_fn"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Unimplemented KDF sketch"
+positive_features = ["decl.level", "decl.sketch"]
+
+[modes.check]
+expect = "OK"

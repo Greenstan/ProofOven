@@ -1,0 +1,9 @@
+id = "K_neg_71_cohort_threshold_exceeds_size"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "cohort threshold strictly exceeds size"
+negative_features = ["decl.cohort"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

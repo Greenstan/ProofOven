@@ -1,0 +1,10 @@
+id = "J_neg_pat_tuple_b"
+category = "J"
+rationale = "Tuple pattern destructuring wrong-length tuple."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["pat.tuple"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

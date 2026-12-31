@@ -1,0 +1,9 @@
+id = "K_neg_121_stmt_time_unclosed"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "time() missing closing paren"
+negative_features = ["stmt.time"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

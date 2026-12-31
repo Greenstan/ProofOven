@@ -1,0 +1,9 @@
+id = "M_neg_otp_01_key_shorter_than_msg"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["classical.OTP"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

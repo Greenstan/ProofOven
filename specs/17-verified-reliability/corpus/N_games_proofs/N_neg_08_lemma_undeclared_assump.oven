@@ -1,0 +1,32 @@
+level L3
+import std.assump.DDH
+import std.assump.CDH
+
+module N_Neg08_LemmaAssump(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game G0:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game G1:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  lemma cdh_lem
+    assuming CDH(G)
+    claim: G0 ~=_c G1
+    bound: Adv(CDH(G))
+  proof:
+    G0 ~> G1 by reduce CDH(G) using Red_C | loss: Adv(CDH(G))
+
+  theorem thm_only_ddh
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: Adv(DDH(G))
+  proof:
+    G0 ~> G1 by hybrid i in 1..=1 using cdh_lem | loss: Adv(DDH(G))

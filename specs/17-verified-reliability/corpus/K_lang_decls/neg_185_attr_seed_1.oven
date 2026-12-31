@@ -1,0 +1,6 @@
+level L1
+protocol P:
+  round 1:
+    A: output 1
+scenario "s" for P [seed = -1]:
+  step round 1

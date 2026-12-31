@@ -1,0 +1,10 @@
+id = "J_neg_assign_slash_eq_a"
+category = "J"
+rationale = "Compound /= dividing by zero."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["assign.slash_eq"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

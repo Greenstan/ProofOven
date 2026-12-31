@@ -1,0 +1,10 @@
+level L1
+
+test "gm_multiplicative_xor_homomorphism":
+  (pk, sk) = GoldwasserMicali.keygen(64)
+  (n, _) = pk
+  c1 = GoldwasserMicali.encrypt(pk, 1)
+  c1b = GoldwasserMicali.encrypt(pk, 1)
+  c0 = GoldwasserMicali.encrypt(pk, 0)
+  assert(GoldwasserMicali.decrypt(sk, (c1 * c1b) % n) == 0)
+  assert(GoldwasserMicali.decrypt(sk, (c1 * c0) % n) == 1)

@@ -1,0 +1,9 @@
+id = "K_neg_41_game_missing_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "game missing identifier name"
+negative_features = ["decl.game"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

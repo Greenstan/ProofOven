@@ -1,0 +1,9 @@
+id = "K_neg_69_import_alias_unknown_module"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "import alias referencing nonexistent module"
+negative_features = ["decl.import_alias"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

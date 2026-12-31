@@ -1,0 +1,11 @@
+id = "K_neg_18_algebra_bad_colon_eof"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "algebra declaration missing bound/body"
+tracked_bug = "W6-K-07"
+bug_notes = "check accepts algebra declaration with empty bound/body after colon."
+negative_features = ["decl.algebra"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

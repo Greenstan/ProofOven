@@ -1,0 +1,5 @@
+level L1
+
+test "hmac_sha256_missing_arg":
+  t = HMAC_SHA256(Utf8("only-key"))
+  assert(len(t) == 32)

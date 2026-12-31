@@ -1,0 +1,6 @@
+level L1
+struct P:
+  x: Int
+test "field_missing":
+  p = P { x: 1 }
+  assert(p.nope == 1)

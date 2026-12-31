@@ -1,0 +1,10 @@
+id = "N_neg_03_replace_unknown_base_game"
+category = "N"
+rationale = "Game patch `replace` extends an undefined base game `NonExistentGame`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.game_patch_replace"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

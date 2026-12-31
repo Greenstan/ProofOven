@@ -1,0 +1,36 @@
+level L1
+
+test "Lattice constructor and methods":
+  L = Lattice([[1, 1], [0, 2]])
+  assert(L.rank == 2)
+  assert(L.dim == 2)
+  assert(L.det_sq() == 4)
+  assert(L.covolume() == 2.0)
+  Lr = L.lll()
+  assert(Lr.is_lll_reduced() == true)
+  assert(len(L.cvp([1, 3])) == 2)
+
+test "from_generating_set q_ary_perp q_ary_image":
+  Lg = Lattice.from_generating_set([[2, 0], [0, 3], [2, 3]])
+  assert(Lg.rank == 2)
+  assert(Lg.det_sq() == 36)
+  Lp = Lattice.q_ary_perp([[1, 2, 3]], 7)
+  assert(Lp.modulus == 7)
+  assert(Lp.dim == 3)
+  Li = Lattice.q_ary_image([[1, 2], [3, 4]], 7)
+  assert(Li.modulus == 7)
+  assert(Li.dim == 2)
+
+test "ntru knapsack kannan hnp":
+  Ln = Lattice.ntru([1, 2], 11)
+  assert(Ln.rank == 4)
+  assert(Ln.dim == 4)
+  assert(Ln.modulus == 11)
+  Lk = Lattice.knapsack([2, 3, 5], 7)
+  assert(Lk.dim == 4)
+  Lkan = Lattice.kannan([[2, 0], [0, 2]], [1, 1])
+  assert(Lkan.rank == 3)
+  assert(Lkan.dim == 3)
+  Lh = Lattice.hnp(101, [(3, 10), (7, 20)])
+  assert(Lh.modulus == 101)
+  assert(Lh.rank == 4)

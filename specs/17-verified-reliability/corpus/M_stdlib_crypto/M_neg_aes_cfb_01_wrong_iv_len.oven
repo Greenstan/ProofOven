@@ -1,0 +1,5 @@
+level L1
+
+test "aes_cfb_rejects_short_iv":
+  ct = AES_CFB.encrypt(key = hex"2b7e151628aed2a6abf7158809cf4f3c", iv = hex"00010203", data = Utf8("abc"))
+  assert(len(ct) == 3)

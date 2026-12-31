@@ -1,0 +1,8 @@
+level L1
+
+@allow(legacy_primitive)
+test "vigenere_int_list_mode":
+  pt = [0, 1, 2, 3, 4, 5]
+  k = [3, 1, 4]
+  ct = std.classical.Vigenere.encrypt(pt, k)
+  assert(std.classical.Vigenere.decrypt(ct, k) == pt)

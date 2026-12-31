@@ -1,0 +1,9 @@
+id = "M_neg_tlp_02_wrong_delay_fails"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.TLP"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

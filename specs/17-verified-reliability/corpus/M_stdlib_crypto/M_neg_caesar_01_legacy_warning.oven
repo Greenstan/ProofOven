@@ -1,0 +1,5 @@
+level L1
+
+test "caesar_warns_without_allow":
+  ct = std.classical.Caesar.encrypt("ABC", 3)
+  assert(ct == "DEF")

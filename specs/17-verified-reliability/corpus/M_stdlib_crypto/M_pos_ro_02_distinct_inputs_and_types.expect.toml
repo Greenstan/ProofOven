@@ -1,0 +1,8 @@
+id = "M_pos_ro_02_distinct_inputs_and_types"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.RandomOracle"]
+
+[modes.test]
+expect = "PASS"

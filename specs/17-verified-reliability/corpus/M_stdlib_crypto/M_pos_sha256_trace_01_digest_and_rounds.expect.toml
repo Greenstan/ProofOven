@@ -1,0 +1,8 @@
+id = "M_pos_sha256_trace_01_digest_and_rounds"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.SHA256_trace"]
+
+[modes.test]
+expect = "PASS"

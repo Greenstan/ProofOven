@@ -1,0 +1,9 @@
+id = "L_pos_18_linalg_laws"
+category = "L"
+rationale = "Algebraic laws: det(AB)=det(A)det(B), transpose^2=id, inv(A)A=I, GF inverse 0x53*0xca=1, NTT-8, EC mul."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.GF", "fn.Z", "fn.Matrix", "fn.gf_mul", "fn.transpose", "fn.mat_mul", "fn.det", "fn.inv", "fn.rref", "fn.poly_eval", "fn.lagrange_interp", "fn.ntt", "fn.intt", "fn.batch_ec_mul"]
+
+[modes.test]
+expect = "PASS"

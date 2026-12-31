@@ -1,0 +1,9 @@
+id = "M_neg_oram_02_invalid_op_or_size"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.PathORAM"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

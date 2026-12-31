@@ -1,0 +1,5 @@
+level L1
+functionality F:
+  parties: A
+  on bogus_evt(A):
+    deliver(A, 1)

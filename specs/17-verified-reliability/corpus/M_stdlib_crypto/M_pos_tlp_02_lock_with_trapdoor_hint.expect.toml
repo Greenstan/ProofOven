@@ -1,0 +1,8 @@
+id = "M_pos_tlp_02_lock_with_trapdoor_hint"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.TLP"]
+
+[modes.test]
+expect = "PASS"

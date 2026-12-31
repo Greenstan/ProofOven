@@ -1,0 +1,9 @@
+id = "J_neg_kw_forall_2_assert"
+category = "J"
+rationale = "Reserved forall inside assert call."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.forall"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

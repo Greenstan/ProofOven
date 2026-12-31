@@ -1,0 +1,11 @@
+level L1
+
+test "p256_ecdh_and_group_laws":
+  G = P256.generator()
+  a = 1234567890123456789
+  b = 9876543210987654321
+  A = a * G
+  B = b * G
+  assert(b * A == a * B)
+  assert((a + b) * G == A + B)
+  assert(P256.is_on_curve(A + B))

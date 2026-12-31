@@ -1,0 +1,14 @@
+level L1
+import std.adv.BroadcastEnc
+
+test "broadcast_enc_revocation":
+  (pk, msk) = BroadcastEnc.setup(16)
+  sk2 = BroadcastEnc.keygen(msk, 2)
+  sk5 = BroadcastEnc.keygen(msk, 5)
+  sk14 = BroadcastEnc.keygen(msk, 14)
+  auth = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16]
+  ct = BroadcastEnc.encrypt(pk, auth, "secret-broadcast")
+  assert(ct.cover_size < len(auth))
+  assert(BroadcastEnc.decrypt(sk2, auth, ct) == "secret-broadcast")
+  assert(BroadcastEnc.decrypt(sk5, auth, ct) == None)
+  assert(BroadcastEnc.decrypt(sk14, auth, ct) == None)

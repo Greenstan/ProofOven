@@ -1,0 +1,22 @@
+level L3
+
+module N_Pos33_DDH_GGM(secparam lambda = 256):
+  game Real_DDH:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game Ideal_DDH:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  theorem ddh_ggm_bound
+    assuming DDH(G)
+    threat adversary (PPT) in GGM(G)
+    claim: Real_DDH ~= Ideal_DDH
+    bound: q^2 / 2^256 + Adv(DDH(G))
+  proof:
+    Real_DDH
+      ~> Ideal_DDH by ggm (DDH(G), bits = 256, deg = 2) | loss: q^2 / 2^256 + Adv(DDH(G))

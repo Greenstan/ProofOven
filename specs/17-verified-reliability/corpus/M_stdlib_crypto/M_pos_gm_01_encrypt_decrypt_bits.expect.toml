@@ -1,0 +1,8 @@
+id = "M_pos_gm_01_encrypt_decrypt_bits"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.GoldwasserMicali"]
+
+[modes.test]
+expect = "PASS"

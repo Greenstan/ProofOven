@@ -1,0 +1,10 @@
+id = "N_neg_75_agm_under_qpt"
+category = "N"
+rationale = "`AGM(G)` is classically valid only; combining with `QPT` without PQ hybrid must fail."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.model_agm"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

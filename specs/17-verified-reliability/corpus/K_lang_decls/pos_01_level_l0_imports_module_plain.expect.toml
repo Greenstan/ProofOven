@@ -1,0 +1,9 @@
+id = "K_pos_01_level_l0_imports_module_plain"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "L0 with group/alias imports, plain module, algebra alias, struct, enum"
+positive_features = ["decl.level", "decl.import", "decl.import_group", "decl.import_alias", "decl.secparam", "decl.const", "decl.type_alias", "decl.struct", "decl.enum", "decl.algebra", "decl.module", "decl.fn", "stmt.return"]
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,14 @@
+level L1
+
+@correctness(delta = 2^-80)
+@no_auto_test
+scheme ToySig is Sig:
+  keygen() -> (Nat, Nat):
+    sk <-$ Z_q
+    pk = Ristretto255.G * sk
+    return (pk, sk)
+  sign(sk: Nat, m: Bytes) -> Bytes:
+    r <-$ Z_q
+    return SHA256(sk || r || m)
+  verify(pk: Nat, m: Bytes, sig: Bytes) -> Bool:
+    return len(sig) == 32

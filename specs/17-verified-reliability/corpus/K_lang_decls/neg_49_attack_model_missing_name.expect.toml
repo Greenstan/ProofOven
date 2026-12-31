@@ -1,0 +1,9 @@
+id = "K_neg_49_attack_model_missing_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "attack_model missing name"
+negative_features = ["decl.attack_model"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

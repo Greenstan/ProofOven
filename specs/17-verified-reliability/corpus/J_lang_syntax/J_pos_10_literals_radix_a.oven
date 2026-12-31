@@ -1,0 +1,16 @@
+level L1
+
+test "parameter descriptor literals":
+  rounds = 14
+  magic = 0xDEADBEEF
+  mask = 0b1101_0011
+  perms = 0o644
+  prime = 115792089237316195423570985008687907853269984665640564039457584007908834671663
+  eps = 0.0001
+  label = "secp256k1"
+  iv = 0x01020304:32
+  missing = None
+  seen = empty_set
+  assert(rounds == 14 and magic > 0 and mask == 211 and perms == 420)
+  assert(prime > 0 and eps > 0.0 and label == "secp256k1")
+  assert(iv == 0x01020304:32 and missing == None and |seen| == 0)

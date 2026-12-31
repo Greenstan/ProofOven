@@ -1,0 +1,10 @@
+id = "N_neg_26_scheme_is_notion_no_proof"
+category = "N"
+rationale = "MAC EUF_CMA proof cites undefined reduction `R_Missing` with zero bound."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.scheme_is_notion"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

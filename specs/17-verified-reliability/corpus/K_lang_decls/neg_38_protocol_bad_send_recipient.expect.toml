@@ -1,0 +1,9 @@
+id = "K_neg_38_protocol_bad_send_recipient"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "protocol sending to undeclared party"
+negative_features = ["decl.protocol"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

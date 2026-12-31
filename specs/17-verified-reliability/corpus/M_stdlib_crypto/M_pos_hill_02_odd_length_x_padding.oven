@@ -1,0 +1,8 @@
+level L1
+
+@allow(legacy_primitive)
+test "hill_odd_length_padding":
+  key = [[5, 8], [17, 3]]
+  ct = std.classical.Hill.encrypt("CAT", key)
+  assert(len(ct) == 4)
+  assert(std.classical.Hill.decrypt(ct, key) == "CATX")

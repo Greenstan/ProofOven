@@ -1,0 +1,9 @@
+id = "K_neg_52_test_missing_body"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "test declaration missing body"
+negative_features = ["decl.test"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

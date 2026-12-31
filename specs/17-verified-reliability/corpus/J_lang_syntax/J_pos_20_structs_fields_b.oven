@@ -1,0 +1,21 @@
+level L1
+
+struct Packet:
+  hdr: Word(32)
+  tag: Bits(16)
+  seq: Int
+
+fn retag(pkt: Packet, new_tag: Bits(16), inc: Int) -> (Bits(16), Int):
+  pkt.tag = new_tag
+  pkt.seq = pkt.seq + inc
+  return (pkt.tag, pkt.seq)
+
+fn count_words(ws: Word(32)[*]) -> Int:
+  return |ws|
+
+test "packet struct field updates":
+  p = Packet { hdr: 0x01020304:32, tag: 0xAAAA:16, seq: 1 }
+  assert(p.hdr == 0x01020304:32)
+  out = retag(pkt = p, new_tag = 0x5555:16, inc = 4)
+  assert(out == (0x5555:16, 5))
+  assert(count_words([1, 2, 3, 4]) == 4)

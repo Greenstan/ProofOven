@@ -1,0 +1,6 @@
+level L1
+
+test "rsa_oaep_rejects_63_byte_msg_for_1024":
+  (pk, sk) = RSA_OAEP.keygen(1024, true)
+  ct = RSA_OAEP.encrypt(pk, bytes(range(0, 63)))
+  assert(len(ct) == 128)

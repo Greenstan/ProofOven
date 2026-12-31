@@ -1,0 +1,10 @@
+id = "N_neg_69_unbounded_with_prf"
+category = "N"
+rationale = "Computational assumption `PRF` cannot hold against an `unbounded` adversary."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.threat_unbounded"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

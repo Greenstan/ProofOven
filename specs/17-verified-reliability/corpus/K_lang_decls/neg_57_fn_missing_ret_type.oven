@@ -1,0 +1,3 @@
+level L1
+fn bad_ret(x: Int) -> :
+  return x

@@ -1,0 +1,9 @@
+id = "L_pos_10_numtheory_small"
+category = "L"
+rationale = "Small integers, negatives, and base cases across number theory functions."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.crt", "fn.egcd", "fn.mod_inv", "fn.mod_pow", "fn.is_prime", "fn.gcd", "fn.lcm", "fn.totient", "fn.is_primitive_root", "fn.find_generator"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,8 @@
+level L1
+stub SessionCipher : AEAD:
+  properties: [AEAD, IND_CCA2, CONSTANT_TIME]
+  view: [stateless, public_nonce, associated_data]
+  forbid: [QUANTUM_BROKEN]
+  threat: QPT
+  min_bits: classical 128, quantum 128
+  law roundtrip(k, n, m, ad): dec(k, n, enc(k, n, m, ad), ad) == m

@@ -1,0 +1,16 @@
+level L3
+
+module N_Neg44_HCoeffNegLoss(secparam lambda = 256):
+  game Real_EM2:
+    k <-$ Bits(256)
+    return P(x xor k) xor k
+
+  game Ideal_PRP2:
+    return Pi(x)
+
+  theorem hcoeff_neg
+    threat chosen-plaintext distinguisher (PPT)
+    claim: Real_EM2 ~= Ideal_PRP2
+    bound: -1 / 2^256
+  proof:
+    Real_EM2 ~> Ideal_PRP2 by h_coeff (bad: 1 / 2^256, ratio: 0) | loss: -1 / 2^256

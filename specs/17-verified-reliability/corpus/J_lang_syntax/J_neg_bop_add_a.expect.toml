@@ -1,0 +1,10 @@
+id = "J_neg_bop_add_a"
+category = "J"
+rationale = "Addition of integer and boolean."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.add"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

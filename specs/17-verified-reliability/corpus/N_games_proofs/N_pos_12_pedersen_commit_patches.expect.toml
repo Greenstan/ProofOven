@@ -1,0 +1,9 @@
+id = "N_pos_12_pedersen_commit_patches"
+category = "N"
+rationale = "Pedersen commitment protocol with requires, replace/on patches, malicious case, and bijective_reparam."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.proto_realizes", "proof.game_patch_replace", "proof.game_patch_on", "proof.theorem_headers", "proof.theorem_requires", "proof.check_bound", "proof.case_honest", "proof.case_corrupt", "proof.case_malicious", "tactic.egg", "tactic.bijective_reparam", "tactic.hybrid", "meta.model_rom", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

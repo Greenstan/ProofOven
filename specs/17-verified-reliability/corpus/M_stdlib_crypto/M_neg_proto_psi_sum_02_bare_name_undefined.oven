@@ -1,0 +1,5 @@
+level L1
+
+test "proto_psi_sum_bare_undefined":
+  x = PSI_SUM
+  assert(x != None)

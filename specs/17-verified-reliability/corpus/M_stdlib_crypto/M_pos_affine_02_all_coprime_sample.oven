@@ -1,0 +1,7 @@
+level L1
+
+@allow(legacy_primitive)
+test "affine_coprime_keys":
+  for a in [1, 3, 7, 11, 25]:
+    ct = std.classical.Affine.encrypt("ProofOven", a, 13)
+    assert(std.classical.Affine.decrypt(ct, a, 13) == "ProofOven")

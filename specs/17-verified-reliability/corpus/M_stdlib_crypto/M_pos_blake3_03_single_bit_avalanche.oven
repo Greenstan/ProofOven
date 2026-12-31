@@ -1,0 +1,11 @@
+level L1
+
+test "blake3_avalanche_and_long_input":
+  a = hex"000102030405060708090a0b0c0d0e0f"
+  b = hex"000102030405060708090a0b0c0d0e0e"
+  assert(BLAKE3(a) != BLAKE3(b))
+  acc = hex""
+  for _ in range(0, 10):
+    acc = acc || a || b
+  assert(len(acc) == 320)
+  assert(len(BLAKE3(acc)) == 32)

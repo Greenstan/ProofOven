@@ -1,0 +1,10 @@
+id = "J_neg_expr_field_access_a"
+category = "J"
+rationale = "Accessing non-existent struct field."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.field_access"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

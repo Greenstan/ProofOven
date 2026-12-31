@@ -1,0 +1,22 @@
+level L3
+import std.assump.DLOG
+
+module N_Neg73_QromDlog(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_Q:
+    x <-$ Z_q
+    r <-$ Z_q
+    e = H(g^x, g^r, msg)
+    return (g^x, g^r, r + e * x)
+
+  game Ideal_Q:
+    return 0
+
+  theorem qrom_dlog
+    assuming DLOG(G)
+    threat chosen-message forger (QPT) in QROM(H)
+    claim: Real_Q ~=_c Ideal_Q
+    bound: q_H * sqrt(Adv(DLOG(G)))
+  proof:
+    Real_Q ~> Ideal_Q by forking(DLOG(G)) | loss: q_H * sqrt(Adv(DLOG(G)))

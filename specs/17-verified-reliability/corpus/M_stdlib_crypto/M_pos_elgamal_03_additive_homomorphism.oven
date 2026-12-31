@@ -1,0 +1,7 @@
+level L1
+
+test "elgamal_exponential_homomorphism":
+  (pk, sk) = ElGamal.keygen()
+  (c1a, c2a) = ElGamal.encrypt(pk, 13)
+  (c1b, c2b) = ElGamal.encrypt(pk, 29)
+  assert(ElGamal.decrypt(sk, (c1a + c1b, c2a + c2b)) == 42)

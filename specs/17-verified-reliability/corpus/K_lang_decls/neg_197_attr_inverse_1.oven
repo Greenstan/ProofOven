@@ -1,0 +1,3 @@
+level L1
+@inverse(123)
+fn f(x: Int) -> Int: return x

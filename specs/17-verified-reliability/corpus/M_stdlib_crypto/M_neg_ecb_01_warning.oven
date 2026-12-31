@@ -1,0 +1,5 @@
+level L1
+
+test "aes_ecb_emits_broken_warning":
+  ct = std.legacy.AES_ECB.encrypt(hex"00112233445566778899aabbccddeeff", hex"000102030405060708090a0b0c0d0e0f")
+  assert(len(ct) == 16)

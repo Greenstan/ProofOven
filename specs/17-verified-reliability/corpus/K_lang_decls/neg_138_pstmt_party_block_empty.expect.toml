@@ -1,0 +1,11 @@
+id = "K_neg_138_pstmt_party_block_empty"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "party block with empty body"
+tracked_bug = "W6-K-17"
+bug_notes = "check accepts empty party block `A:` inside a protocol round."
+negative_features = ["pstmt.party_block"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

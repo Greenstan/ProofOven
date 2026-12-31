@@ -1,0 +1,26 @@
+level L3
+
+module N_Neg16_HonestNonzeroLoss(secparam lambda = 128):
+  functionality F_H2:
+    parties: A, B
+    on input(A, Send(m)):
+      deliver(B, Out(m))
+
+  protocol Pi_H2
+    realizes F_H2
+    threat unbounded passive
+  :
+    round 1:
+      A -> B: m
+      B: output m
+
+  simulator Sim_H2 for Pi_H2 realizing F_H2:
+    output 0
+
+  theorem honest_nonzero
+    threat unbounded passive
+    claim: Pi_H2 realizes F_H2
+    bound: 0
+  proof:
+    case honest(A, B):
+      Real(Pi_H2) ~> Ideal(F_H2) by egg | loss: 1 / 2^128

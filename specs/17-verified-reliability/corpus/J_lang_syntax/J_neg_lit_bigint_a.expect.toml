@@ -1,0 +1,9 @@
+id = "J_neg_lit_bigint_a"
+category = "J"
+rationale = "BigInt literal overflowing 128-bit Bits width suffix."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["lit.bigint"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

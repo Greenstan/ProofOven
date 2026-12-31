@@ -1,0 +1,9 @@
+id = "K_neg_04_import_missing_path"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "Malformed empty import statement"
+negative_features = ["decl.import"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

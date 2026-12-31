@@ -1,0 +1,9 @@
+id = "J_neg_expr_call_named_args_a"
+category = "J"
+rationale = "Duplicate named argument rejected by SYN-20."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["expr.call_named_args"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

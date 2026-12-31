@@ -1,0 +1,42 @@
+level L3
+
+module N_Pos06_OtpSmt(secparam lambda = 128):
+  functionality F_SMT:
+    parties: Alice, Bob
+    leakage: msg_len: Nat
+
+    on input(Alice, Send(msg)):
+      leak(msg_len = len(msg))
+      deliver(Bob, Recv(msg))
+
+  protocol OtpWire
+    realizes F_SMT
+    threat unbounded passive
+  :
+    parties: Alice, Bob
+    pad <-$ Z(257)
+
+    round 1:
+      Alice:
+        ct = (msg + pad) % 257
+      Alice -> Bob: ct
+
+    round 2:
+      Bob:
+        pt = (ct + 257 - pad) % 257
+        output Recv(pt)
+
+  simulator Sim_Wire for OtpWire realizing F_SMT:
+    sim_ct <-$ Z(257)
+    output (msg_len, sim_ct)
+
+  theorem otp_wire_realizes_smt
+    threat unbounded passive
+    claim: OtpWire realizes F_SMT
+    bound: 0
+  proof:
+    case corrupt(Alice) using Sim_Wire:
+      by stat_tvd (otp_uniform_mask)
+
+    case corrupt(Bob) using Sim_Wire:
+      by stat_tvd (otp_uniform_mask)

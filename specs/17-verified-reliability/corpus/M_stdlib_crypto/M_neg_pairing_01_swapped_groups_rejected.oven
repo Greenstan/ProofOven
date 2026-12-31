@@ -1,0 +1,5 @@
+level L1
+
+test "pairing_swapped_g2_g1_fails":
+  gt = pairing(BLS12_381.g2(), BLS12_381.g1())
+  assert(not BLS12_381.is_gt_identity(gt))

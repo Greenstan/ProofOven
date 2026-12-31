@@ -1,0 +1,10 @@
+level L1
+
+@allow(admit)
+@roles(msg = "x", key = "k")
+fn enc_c(k: Int, x: Int) -> Int:
+  return (x + k) % 64
+
+@inverse(enc_c)
+fn dec_c(k: Int, y: Int) -> Int:
+  return (y - k + 64) % 64

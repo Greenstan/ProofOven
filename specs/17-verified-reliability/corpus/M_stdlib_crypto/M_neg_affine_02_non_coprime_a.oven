@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "affine_rejects_even_a":
+  ct = std.classical.Affine.encrypt("HELLO", 2, 5)
+  assert(len(ct) == 5)

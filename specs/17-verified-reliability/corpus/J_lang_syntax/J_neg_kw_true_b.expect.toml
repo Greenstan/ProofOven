@@ -1,0 +1,9 @@
+id = "J_neg_kw_true_b"
+category = "J"
+rationale = "Reserved boolean literal true used as function parameter name."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.true"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

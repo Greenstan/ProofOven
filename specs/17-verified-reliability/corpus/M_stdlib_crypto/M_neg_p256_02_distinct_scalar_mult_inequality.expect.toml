@@ -1,0 +1,9 @@
+id = "M_neg_p256_02_distinct_scalar_mult_inequality"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.P256"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "J_neg_op_sample_arrow_a"
+category = "J"
+rationale = "Sample arrow <-$ on literal target."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["op.sample_arrow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

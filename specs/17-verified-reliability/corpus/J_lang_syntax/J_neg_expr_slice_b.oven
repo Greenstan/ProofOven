@@ -1,0 +1,4 @@
+level L1
+test "slice_str_bound":
+  xs = [1, 2, 3, 4]
+  assert(xs["a"..2] == [])

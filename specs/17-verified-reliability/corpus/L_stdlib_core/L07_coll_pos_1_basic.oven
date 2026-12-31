@@ -1,0 +1,30 @@
+level L1
+
+test "push append reverse sort":
+  assert(push([1, 2], 3) == [1, 2, 3])
+  assert(append([1, 2], 3) == [1, 2, 3])
+  assert(reverse([1, 2, 3]) == [3, 2, 1])
+  assert(sort([3, 1, 2]) == [1, 2, 3])
+
+test "keys values on map":
+  m = {"a": 1, "b": 2}
+  assert(keys(m) == ["a", "b"])
+  assert(values(m) == [1, 2])
+
+test "conversions str int float bytes bits set list":
+  assert(str(42) == "42")
+  assert(int("42") == 42)
+  assert(float(3) == 3.0)
+  assert(bytes("hi") == hex"6869")
+  assert(bits(0xab, 8) == 0xab)
+  assert(len(set([1, 2, 2, 3])) == 3)
+  assert(list((1, 2, 3)) == [1, 2, 3])
+
+test "set operations":
+  A = set([1, 2, 3])
+  B = set([2, 3, 4])
+  assert(diff(A, B) == set([1]))
+  assert(set_diff(A, B) == set([1]))
+  assert(is_subset(set([1, 2]), A) == true)
+  assert(is_superset(A, set([1, 2])) == true)
+  assert(sym_diff(A, B) == set([1, 4]))

@@ -1,0 +1,9 @@
+id = "J_neg_kw_exists_2_assert"
+category = "J"
+rationale = "Reserved exists inside assert call."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.exists"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

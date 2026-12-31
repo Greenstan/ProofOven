@@ -1,0 +1,3 @@
+level L1
+test "ne_fail":
+  assert(5 != 5)

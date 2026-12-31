@@ -1,0 +1,10 @@
+id = "N_neg_35_stat_tvd_smuggles_adv"
+category = "N"
+rationale = "`by stat_tvd` illegally carries computational `Adv(DDH(G))` loss."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.stat_tvd"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

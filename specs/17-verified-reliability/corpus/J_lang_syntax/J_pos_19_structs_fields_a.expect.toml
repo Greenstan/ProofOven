@@ -1,0 +1,12 @@
+id = "J_pos_19_structs_fields_a"
+category = "J"
+rationale = "Struct field read/write with named, tuple, and array type annotations."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.return", "lit.none", "expr.field_access", "expr.call_named_args", "pat.field", "ty.named", "ty.tuple", "ty.array"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

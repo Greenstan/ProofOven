@@ -1,0 +1,8 @@
+level L1
+import std.adv.IPFE
+
+test "ipfe_vector_dim_mismatch":
+  (pk, msk) = IPFE.setup(4)
+  ct = IPFE.encrypt(pk, [1, 2])
+  sk = IPFE.keygen(msk, [1, 2, 3, 4])
+  assert(IPFE.decrypt(sk, ct) == 3)

@@ -1,0 +1,8 @@
+level L1
+
+test "pairing_identity_degeneracy":
+  g1 = BLS12_381.g1()
+  g2 = BLS12_381.g2()
+  assert(BLS12_381.is_gt_identity(pairing(BLS12_381.identity_g1(), g2)))
+  assert(BLS12_381.is_gt_identity(pairing(g1, BLS12_381.identity_g2())))
+  assert(not BLS12_381.is_gt_identity(pairing(g1, g2)))

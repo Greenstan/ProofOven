@@ -1,0 +1,5 @@
+level L1
+
+test "vigenere_warns_without_allow":
+  ct = std.classical.Vigenere.encrypt("ABC", "KEY")
+  assert(len(ct) == 3)

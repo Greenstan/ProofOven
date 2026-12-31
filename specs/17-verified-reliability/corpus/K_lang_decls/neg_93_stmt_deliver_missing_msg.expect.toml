@@ -1,0 +1,9 @@
+id = "K_neg_93_stmt_deliver_missing_msg"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "deliver missing message argument"
+negative_features = ["stmt.deliver"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

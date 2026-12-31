@@ -1,0 +1,9 @@
+id = "J_neg_ty_circuit_b"
+category = "J"
+rationale = "Circuit type missing output type after arrow."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.circuit"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

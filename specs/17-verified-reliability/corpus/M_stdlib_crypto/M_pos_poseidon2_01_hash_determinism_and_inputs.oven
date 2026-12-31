@@ -1,0 +1,11 @@
+level L1
+
+test "poseidon2_hash_determinism":
+  h0 = Poseidon2.hash(0)
+  h1 = Poseidon2.hash(1, 2, 3)
+  h1_again = Poseidon2.hash(1, 2, 3)
+  h2 = Poseidon2.hash(1, 2, 4)
+  assert(h1 == h1_again)
+  assert(h0 != h1)
+  assert(h1 != h2)
+  assert(Poseidon2(1, 2, 3) == h1)

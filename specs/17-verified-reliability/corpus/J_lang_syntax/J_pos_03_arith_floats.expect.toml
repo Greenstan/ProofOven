@@ -1,0 +1,12 @@
+id = "J_pos_03_arith_floats"
+category = "J"
+rationale = "Floating-point arithmetic, unary negation, ordering comparisons, and compound assignments."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.then", "kw.else", "kw.return", "kw.true", "kw.false", "uop.neg", "bop.pow", "bop.mul", "bop.div", "bop.mod", "bop.add", "bop.sub", "bop.eq", "bop.ne", "bop.lt", "bop.le", "bop.gt", "bop.ge", "assign.plus_eq", "assign.minus_eq", "assign.star_eq", "assign.slash_eq", "assign.percent_eq", "lit.int_dec", "lit.float", "op.arrow", "expr.if_expr", "expr.tuple", "expr.list", "pat.ident", "ty.named", "ty.tuple"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

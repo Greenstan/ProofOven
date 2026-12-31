@@ -1,0 +1,16 @@
+level L1
+
+test "ed25519 domain literals":
+  cofactor = 8
+  domain_id = 0xCAFE_BABE
+  flags = 0b1010_1010
+  mode = 0o755
+  order = 7237005577332262213973186563042994240857116359379907606001950938285454250989
+  rate = 0.75
+  suite = "ed25519-ctx"
+  tag = 0b11110000:8
+  opt = None
+  revoked = empty_set
+  assert(cofactor == 8 and domain_id > 0 and flags == 170 and mode == 493)
+  assert(order > 0 and rate == 0.75 and suite == "ed25519-ctx")
+  assert(tag == 240:8 and opt == None and |revoked| == 0)

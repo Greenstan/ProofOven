@@ -1,0 +1,9 @@
+id = "M_neg_ro_01_cross_domain_collision_assumption"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.RandomOracle"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

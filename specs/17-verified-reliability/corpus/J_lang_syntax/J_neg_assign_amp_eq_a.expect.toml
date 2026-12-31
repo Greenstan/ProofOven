@@ -1,0 +1,9 @@
+id = "J_neg_assign_amp_eq_a"
+category = "J"
+rationale = "Compound &= on literal LHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["assign.amp_eq"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

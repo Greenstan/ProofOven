@@ -1,0 +1,5 @@
+level L1
+
+test "crc32_emits_broken_warning":
+  c = std.legacy.CRC32(Utf8("123456789"))
+  assert(c == 0xcbf43926)

@@ -1,0 +1,3 @@
+level L1
+fn f(q):
+  (a, b) <- measure q

@@ -1,0 +1,10 @@
+level L3
+game A:
+  return 1
+game B:
+  return 2
+theorem bad_thm
+  claim: A ~=_c B
+  bound: 0
+proof:
+  A ~> B by egg | loss: 0

@@ -1,0 +1,5 @@
+level L1
+@lat
+protocol P:
+  round 1:
+    A: output 1

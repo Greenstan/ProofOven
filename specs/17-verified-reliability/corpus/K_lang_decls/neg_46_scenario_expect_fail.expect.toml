@@ -1,0 +1,10 @@
+id = "K_neg_46_scenario_expect_fail"
+category = "K"
+primary_mode = "roast"
+expected_verdict = "FAIL"
+notes = "scenario expecting no_abort when protocol aborts"
+negative_features = ["decl.scenario"]
+
+[modes.roast]
+expect = "FAIL"
+args = ["--scenario", "must_fail"]

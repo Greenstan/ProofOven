@@ -1,0 +1,19 @@
+level L1
+
+fn de_morgan(p: Bool, q: Bool) -> Bool:
+  lhs = not (p and q)
+  rhs = (!p) or (!q)
+  return lhs <==> rhs
+
+fn xor_as_equiv(p: Bool, q: Bool) -> Bool:
+  return (p xor q) == (not (p <==> q))
+
+test "boolean truth tables and implications":
+  for p in [false, true]:
+    for q in [false, true]:
+      assert(de_morgan(p, q) == true)
+      assert(xor_as_equiv(p, q) == true)
+      assert((p ==> q) == ((!p) or q))
+      assert((p != q) == (p xor q))
+  tag = if true and not false then 1 else 0
+  assert(tag == 1)

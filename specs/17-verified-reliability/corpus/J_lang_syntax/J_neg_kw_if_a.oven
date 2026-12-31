@@ -1,0 +1,4 @@
+level L1
+fn f(x: Int):
+  if x > 0
+    return 1

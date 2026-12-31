@@ -1,0 +1,9 @@
+id = "K_neg_135_pstmt_phase_unquoted_ident"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "unquoted identifier phase rejected by parser (requires string)"
+negative_features = ["pstmt.phase"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

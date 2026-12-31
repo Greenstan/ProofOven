@@ -1,0 +1,9 @@
+id = "K_neg_42_game_bad_sample"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "game with incomplete sample statement"
+negative_features = ["decl.game"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,8 @@
+id = "M_pos_3des_03_ede_degenerate_to_des"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.TripleDES"]
+
+[modes.test]
+expect = "PASS"

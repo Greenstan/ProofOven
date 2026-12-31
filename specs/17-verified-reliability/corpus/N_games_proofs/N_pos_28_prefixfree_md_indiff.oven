@@ -1,0 +1,19 @@
+level L3
+
+module N_Pos28_PrefixFreeMD(secparam lambda = 256):
+  game PrefixFreeMD:
+    h1 = compress(iv, len_tag)
+    h2 = compress(h1, m1)
+    return h2
+
+  game IdealRO:
+    out <-$ Bits(lambda)
+    return out
+
+  theorem prefixfree_md_indiff
+    threat distinguisher (PPT)
+    claim: PrefixFreeMD indiff IdealRO using Sim_PFMD
+    bound: q^2 / 2^256
+  proof:
+    PrefixFreeMD
+      ~> IdealRO by indiff (Sim_PFMD, c = 256, q = 512) | loss: q^2 / 2^256

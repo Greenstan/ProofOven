@@ -1,0 +1,9 @@
+id = "K_neg_144_attr_constant_time_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[constant_time]: unexpected argument"
+negative_features = ["attr.constant_time"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

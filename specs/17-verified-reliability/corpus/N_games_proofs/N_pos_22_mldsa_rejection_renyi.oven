@@ -1,0 +1,23 @@
+level L3
+
+module N_Pos22_RejRenyi(secparam lambda = 128):
+  game Real_Rej:
+    y <-$ Z_q
+    return y
+
+  game Ideal_Rej:
+    y <-$ Z_q
+    return y
+
+  lemma rej_step_renyi(q: Nat)
+    bound: Pr[RejBias(q)] <= q / 2^128
+  proof:
+    by renyi (rejection_mask) | loss: q / 2^128
+
+  theorem rej_renyi_sec
+    threat passive distinguisher (PPT)
+    claim: Real_Rej ~=_s Ideal_Rej
+    bound: q / 2^128
+  proof:
+    Real_Rej
+      ~> Ideal_Rej by renyi (rejection_mask) | loss: q / 2^128

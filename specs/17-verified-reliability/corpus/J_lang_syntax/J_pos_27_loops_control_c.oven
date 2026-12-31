@@ -1,0 +1,21 @@
+level L1
+
+fn sample_below(q: Int, bound: Int) -> Int:
+  x <-$ uniform(0..q)
+  while x >= bound:
+    x <-$ uniform(0..q)
+  return x
+
+fn sample_nonzero(q: Int) -> Int:
+  loop:
+    r <-$ uniform(0..q)
+    if r == 0:
+      continue
+    break r
+
+test "rejection sampling loops":
+  for i in 1..=5:
+    v = sample_below(16, 11)
+    assert(v >= 0 and v < 11)
+    nz = sample_nonzero(17)
+    assert(nz >= 1 and nz < 17)

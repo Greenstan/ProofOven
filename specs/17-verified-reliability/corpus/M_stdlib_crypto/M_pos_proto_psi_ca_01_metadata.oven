@@ -1,0 +1,9 @@
+level L1
+
+test "proto_psi_ca_template_metadata":
+  tmpl = std.proto.PSI_CA
+  assert(tmpl["__type"] == "StdProtoTemplate")
+  assert(tmpl["name"] == "PSI_CA")
+  assert(tmpl["module"] == "protocols.oven")
+  assert(tmpl["theorem"] == "std_proto_psi_ca_security")
+  assert(tmpl["assumptions"] == "DDH(G)")

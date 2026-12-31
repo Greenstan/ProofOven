@@ -1,0 +1,6 @@
+level L1
+
+@allow(legacy_primitive)
+test "caesar_wrong_shift_fails":
+  ct = std.classical.Caesar.encrypt("ATTACKATDAWN", 7)
+  assert(std.classical.Caesar.decrypt(ct, 8) == "ATTACKATDAWN")

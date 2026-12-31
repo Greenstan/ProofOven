@@ -1,0 +1,9 @@
+id = "J_neg_kw_else_b"
+category = "J"
+rationale = "If-then-else expression missing value after else."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.else"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

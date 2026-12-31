@@ -1,0 +1,10 @@
+id = "N_neg_68_qpt_rsa_broken"
+category = "N"
+rationale = "RSA(3072) is broken against `QPT` adversary by Shor's algorithm."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.threat_qpt"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

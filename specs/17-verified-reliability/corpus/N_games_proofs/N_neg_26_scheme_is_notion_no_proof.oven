@@ -1,0 +1,23 @@
+level L3
+import std.notions.EUF_CMA
+import std.assump.PRF
+
+module N_Neg26_BadMacNotion(secparam lambda = 128):
+  stub F: (Bits(128), Bytes) -> Bits(128)
+
+  scheme WeakMac is MAC:
+    keygen() -> Bits(128):
+      k <-$ Bits(128)
+      return k
+    tag(k: Bits(128), m: Bytes) -> Bits(128):
+      return F(k, m)
+    verify(k: Bits(128), m: Bytes, t: Bits(128)) -> Bool:
+      return t == F(k, m)
+
+  theorem weak_mac_bad_bound
+    assuming PRF(F)
+    threat chosen-message adversary (PPT)
+    claim: WeakMac is EUF_CMA
+    bound: 0
+  proof:
+    by reduce PRF(F) using R_Missing

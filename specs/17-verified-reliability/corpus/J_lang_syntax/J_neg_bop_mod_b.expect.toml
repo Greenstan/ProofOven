@@ -1,0 +1,10 @@
+id = "J_neg_bop_mod_b"
+category = "J"
+rationale = "Modulo applied to boolean operand."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.mod"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

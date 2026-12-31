@@ -1,0 +1,9 @@
+id = "K_neg_140_pstmt_send_arrow_undeclared_src"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "send arrow from undeclared party"
+negative_features = ["pstmt.send_arrow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

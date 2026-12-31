@@ -1,0 +1,9 @@
+id = "N_pos_02_prf_ind_cpa"
+category = "N"
+rationale = "Standard PRF-based symmetric encryption IND-CPA reduction."
+expected_verdict = "PROVED"
+primary_mode = "bake"
+positive_features = ["proof.game_plain", "proof.theorem_headers", "tactic.reduce", "meta.threat_ppt"]
+
+[modes.bake]
+expect = "PROVED"

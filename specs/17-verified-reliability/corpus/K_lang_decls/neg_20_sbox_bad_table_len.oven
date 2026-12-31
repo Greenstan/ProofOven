@@ -1,0 +1,2 @@
+level L1
+sbox Tiny(x: Byte) -> Byte = [0, 1, 2]

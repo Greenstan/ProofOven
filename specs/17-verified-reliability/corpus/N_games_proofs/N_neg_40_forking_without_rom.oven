@@ -1,0 +1,21 @@
+level L3
+import std.assump.DLOG
+
+module N_Neg40_ForkingNoROM(secparam lambda = 256):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_S2:
+    x <-$ Z_q
+    r <-$ Z_q
+    return (g^x, g^r, r + x)
+
+  game Ideal_S2:
+    return 0
+
+  theorem forking_missing_rom
+    assuming DLOG(G)
+    threat chosen-message forger (PPT)
+    claim: Real_S2 ~=_c Ideal_S2
+    bound: q_H * sqrt(Adv(DLOG(G)))
+  proof:
+    Real_S2 ~> Ideal_S2 by forking(DLOG(G)) | loss: q_H * sqrt(Adv(DLOG(G)))

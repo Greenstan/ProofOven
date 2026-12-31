@@ -1,0 +1,5 @@
+level L1
+
+test "speck_rejects_bad_key_block_pair":
+  ct = SPECK.encrypt(key = hex"0001020304", pt = hex"000102")
+  assert(len(ct) == 3)

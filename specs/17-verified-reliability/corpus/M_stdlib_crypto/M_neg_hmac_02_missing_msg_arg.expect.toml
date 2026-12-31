@@ -1,0 +1,9 @@
+id = "M_neg_hmac_02_missing_msg_arg"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["crypto.HMAC_SHA256"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

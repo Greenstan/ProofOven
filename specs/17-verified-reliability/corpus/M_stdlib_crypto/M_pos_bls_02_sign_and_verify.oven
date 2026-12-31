@@ -1,0 +1,11 @@
+level L1
+
+test "bls12_381_signature_roundtrip":
+  sk = 4242424242
+  g2 = BLS12_381.g2()
+  pk = BLS12_381.scalar_mul_g2(g2, sk)
+  msg = Utf8("bls-consensus-block-99")
+  sig = BLS12_381.sign(sk, msg)
+  assert(BLS12_381.is_on_curve(sig))
+  assert(BLS12_381.verify(pk, msg, sig))
+  assert(not BLS12_381.verify(pk, Utf8("bls-tampered-block"), sig))

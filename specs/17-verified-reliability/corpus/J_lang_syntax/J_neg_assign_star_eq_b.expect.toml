@@ -1,0 +1,10 @@
+id = "J_neg_assign_star_eq_b"
+category = "J"
+rationale = "Compound *= multiplying string by boolean."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["assign.star_eq"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

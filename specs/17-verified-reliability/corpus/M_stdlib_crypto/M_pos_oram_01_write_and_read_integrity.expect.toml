@@ -1,0 +1,8 @@
+id = "M_pos_oram_01_write_and_read_integrity"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.PathORAM"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,9 @@
+id = "L_pos_21_coll_laws"
+category = "L"
+rationale = "Immutability, involution, conversion roundtrips, and set-algebraic laws."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.push", "fn.append", "fn.reverse", "fn.sort", "fn.keys", "fn.values", "fn.int", "fn.float", "fn.bytes", "fn.bits", "fn.set", "fn.list", "fn.diff", "fn.set_diff", "fn.is_subset", "fn.is_superset", "fn.sym_diff", "fn.str"]
+
+[modes.test]
+expect = "PASS"

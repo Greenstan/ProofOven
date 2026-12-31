@@ -1,0 +1,11 @@
+id = "J_neg_kw_break_b"
+category = "J"
+rationale = "Break used directly at top level outside loop."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.break"]
+tracked_bug = "W6-J-03"
+bug_notes = "`break` at top level outside any loop is silently accepted by check."
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

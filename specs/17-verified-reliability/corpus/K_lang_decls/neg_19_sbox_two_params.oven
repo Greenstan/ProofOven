@@ -1,0 +1,2 @@
+level L1
+sbox Two(a: Byte, b: Byte) -> Byte = [0, 1]

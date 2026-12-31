@@ -1,0 +1,9 @@
+id = "K_neg_34_reduction_missing_assumption_name"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "reduction missing assumption name after `for`"
+negative_features = ["decl.reduction"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

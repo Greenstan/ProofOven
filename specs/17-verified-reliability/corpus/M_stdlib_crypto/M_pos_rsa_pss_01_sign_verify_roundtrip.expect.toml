@@ -1,0 +1,8 @@
+id = "M_pos_rsa_pss_01_sign_verify_roundtrip"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.RSA_PSS"]
+
+[modes.test]
+expect = "PASS"

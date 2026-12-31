@@ -1,0 +1,21 @@
+level L3
+import std.assump.DDH
+
+module N_Neg35_StatTvdAdv(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game G0:
+    a <-$ Z_q
+    return g^a
+
+  game G1:
+    b <-$ Z_q
+    return g^b
+
+  theorem stat_tvd_comp_loss
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: Adv(DDH(G))
+  proof:
+    G0 ~> G1 by stat_tvd (ddh_step) | loss: Adv(DDH(G))

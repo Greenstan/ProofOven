@@ -1,0 +1,17 @@
+level L1
+
+test "io.read_json array fixture":
+  xs = io.read_json("fixtures/arr.json")
+  assert(len(xs) == 4)
+  assert(sum(xs) == 100)
+
+test "io.read_csv single column fixture":
+  rows = io.read_csv("fixtures/single.csv")
+  assert(len(rows) == 2)
+  assert(rows[0] == ["only_one_col"])
+  assert(rows[1] == ["row2"])
+
+test "io.read_hex_lines single byte line":
+  vecs = io.read_hex_lines("fixtures/single.hex")
+  assert(len(vecs) == 1)
+  assert(vecs[0] == hex"ff")

@@ -1,0 +1,5 @@
+level L1
+import std.proto.PSI
+
+test "proto_psi_imported":
+  assert(std.proto.PSI["name"] == "PSI")

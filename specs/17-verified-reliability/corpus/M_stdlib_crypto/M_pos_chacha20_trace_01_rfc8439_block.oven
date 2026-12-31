@@ -1,0 +1,12 @@
+level L1
+
+test "chacha20_trace_rfc8439_section_2_3_2":
+  k = hex"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  n = hex"000000090000004a00000000"
+  tr = ChaCha20_trace(k, n, 1)
+  assert(len(tr["keystream"]) == 64)
+  assert(len(tr["initial_state"]) == 16)
+  assert(len(tr["double_rounds"]) == 10)
+  assert(tr["initial_state"][0] == 0x61707865)
+  assert(tr["initial_state"][12] == 1)
+  assert(tr["keystream"][0..8] == hex"10f1e7e4d13b5915")

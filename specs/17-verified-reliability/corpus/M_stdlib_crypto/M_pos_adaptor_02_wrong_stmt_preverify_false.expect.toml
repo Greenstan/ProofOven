@@ -1,0 +1,8 @@
+id = "M_pos_adaptor_02_wrong_stmt_preverify_false"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.AdaptorSig"]
+
+[modes.test]
+expect = "PASS"

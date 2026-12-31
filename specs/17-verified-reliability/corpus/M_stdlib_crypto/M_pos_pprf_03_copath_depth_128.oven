@@ -1,0 +1,10 @@
+level L1
+import std.adv.PuncturedPRF
+
+test "pprf_ggm_depth_128":
+  k1 = PuncturedPRF.keygen()
+  k2 = PuncturedPRF.keygen()
+  assert(PuncturedPRF.eval(k1, "x") != PuncturedPRF.eval(k2, "x"))
+  kp = PuncturedPRF.puncture(k1, "y")
+  assert(kp.depth == 128)
+  assert(len(kp.copath) == 128)

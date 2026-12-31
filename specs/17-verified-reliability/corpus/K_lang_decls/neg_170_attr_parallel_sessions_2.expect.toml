@@ -1,0 +1,9 @@
+id = "K_neg_170_attr_parallel_sessions_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[parallel_sessions]: wrong target (fn)"
+negative_features = ["attr.parallel_sessions"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

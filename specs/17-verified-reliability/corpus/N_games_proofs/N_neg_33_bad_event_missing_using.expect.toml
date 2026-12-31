@@ -1,0 +1,10 @@
+id = "N_neg_33_bad_event_missing_using"
+category = "N"
+rationale = "`by bad_event(bad_coll)` omits required `using <bound_lemma>` justification."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["tactic.bad_event"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

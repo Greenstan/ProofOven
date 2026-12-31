@@ -1,0 +1,24 @@
+level L3
+import std.assump.DDH
+
+module N_Neg53_AdmitL3(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_A:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game Ideal_A:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  theorem admit_at_l3
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_A ~=_c Ideal_A
+    bound: Adv(DDH(G))
+  proof:
+    Real_A ~> Ideal_A by admit("not allowed at L3") | loss: Adv(DDH(G))

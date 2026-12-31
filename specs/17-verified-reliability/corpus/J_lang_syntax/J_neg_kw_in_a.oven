@@ -1,0 +1,3 @@
+level L1
+fn f(x: Int) -> Bool:
+  return x in

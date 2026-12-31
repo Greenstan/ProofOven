@@ -1,0 +1,6 @@
+level L1
+import std.adv.PathORAM
+
+test "path_oram_rejects_zero_blocks":
+  st = PathORAM.init(0, 4)
+  assert(st != None)

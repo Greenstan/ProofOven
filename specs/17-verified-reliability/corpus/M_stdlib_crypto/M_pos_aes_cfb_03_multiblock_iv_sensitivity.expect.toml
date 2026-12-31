@@ -1,0 +1,8 @@
+id = "M_pos_aes_cfb_03_multiblock_iv_sensitivity"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES_CFB"]
+
+[modes.test]
+expect = "PASS"

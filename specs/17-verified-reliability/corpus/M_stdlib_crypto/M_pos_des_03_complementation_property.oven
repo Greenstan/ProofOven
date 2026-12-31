@@ -1,0 +1,10 @@
+level L1
+
+@allow(legacy_primitive)
+test "des_complementation_property":
+  k = hex"0e329232ea6d0d73"
+  pt = hex"8787878787878787"
+  ff = hex"ffffffffffffffff"
+  c1 = std.legacy.DES.encrypt(pt, k)
+  c2 = std.legacy.DES.encrypt(xor_bytes(pt, ff), xor_bytes(k, ff))
+  assert(c2 == xor_bytes(c1, ff))

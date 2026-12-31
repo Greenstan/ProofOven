@@ -1,0 +1,10 @@
+id = "J_neg_expr_lambda_expr_a"
+category = "J"
+rationale = "Expression lambda called with wrong arity."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["expr.lambda_expr"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

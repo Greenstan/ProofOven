@@ -1,0 +1,11 @@
+id = "K_neg_126_stmt_plot_undefined_var"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "plot() referencing undefined series variable"
+tracked_bug = "W6-K-15"
+bug_notes = "check does not resolve undefined variables inside bench `plot(...)`."
+negative_features = ["stmt.plot"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

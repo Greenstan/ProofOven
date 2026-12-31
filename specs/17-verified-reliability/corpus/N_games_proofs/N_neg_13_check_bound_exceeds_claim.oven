@@ -1,0 +1,29 @@
+level L2
+import std.assump.DDH
+
+module N_Neg13_CheckBoundFail(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_G:
+    a <-$ Z_q
+    b <-$ Z_q
+    return (g^a, g^b, g^(a * b))
+
+  game Ideal_G:
+    a <-$ Z_q
+    b <-$ Z_q
+    c <-$ Z_q
+    return (g^a, g^b, g^c)
+
+  reduction Red_G(ch) for DDH(G):
+    (pk, c1, z) = ch
+    return (pk, c1, z)
+
+  theorem bad_check_bound
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT)
+    claim: Real_G ~=_c Ideal_G
+    bound: Adv(DDH(G))
+  proof:
+    Real_G ~> Ideal_G by reduce DDH(G) using Red_G | loss: Adv(DDH(G))
+    check_bound 2 * Adv(DDH(G)) <= Adv(DDH(G))

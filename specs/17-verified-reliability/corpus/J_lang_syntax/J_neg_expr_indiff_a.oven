@@ -1,0 +1,5 @@
+level L3
+theorem t
+  claim: MyHash indiff
+proof:
+  by eq

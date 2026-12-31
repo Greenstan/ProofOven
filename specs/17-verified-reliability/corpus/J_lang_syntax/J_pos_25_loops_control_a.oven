@@ -1,0 +1,36 @@
+level L1
+
+fn sum_odds(n: Int) -> Int:
+  acc = 0
+  for i in 1..=n:
+    if i % 2 == 0:
+      continue
+    acc = acc + i
+  return acc
+
+fn log2_floor(n: Int) -> Int:
+  v = n
+  k = 0
+  while v > 1:
+    v = v / 2
+    k = k + 1
+  return k
+
+fn first_mult(limit: Int, d: Int) -> Int:
+  cur = 0
+  loop:
+    cur = cur + 1
+    if cur > limit:
+      return -1
+    if cur % d == 0:
+      break cur
+
+test "loops break continue and early return":
+  assert(sum_odds(9) == 25)
+  assert(log2_floor(64) == 6)
+  assert(first_mult(20, 7) == 7)
+  assert(first_mult(5, 9) == -1)
+  t = 0
+  for j in 0..4:
+    t = t + j
+  assert(t == 6)

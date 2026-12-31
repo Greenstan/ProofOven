@@ -1,0 +1,8 @@
+level L1
+enum E:
+  A(Int)
+fn g(e: E) -> Int:
+  match e:
+    A(x, y) => x + y
+test "ctor_arity":
+  assert(g(E.A(1)) == 1)

@@ -1,0 +1,9 @@
+id = "K_neg_153_attr_latex_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@latex: unknown latex option"
+negative_features = ["attr.latex"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

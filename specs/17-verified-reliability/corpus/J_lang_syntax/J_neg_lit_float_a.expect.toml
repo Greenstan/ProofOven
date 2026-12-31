@@ -1,0 +1,9 @@
+id = "J_neg_lit_float_a"
+category = "J"
+rationale = "Float literal used as function parameter name."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["lit.float"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

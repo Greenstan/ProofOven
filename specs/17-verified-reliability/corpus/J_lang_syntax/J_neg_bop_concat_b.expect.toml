@@ -1,0 +1,10 @@
+id = "J_neg_bop_concat_b"
+category = "J"
+rationale = "Concatenation applied to boolean values."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.concat"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

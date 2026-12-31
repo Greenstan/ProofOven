@@ -1,0 +1,9 @@
+id = "K_neg_11_type_alias_missing_rhs"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "type alias missing target type"
+negative_features = ["decl.type_alias"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

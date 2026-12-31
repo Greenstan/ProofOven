@@ -1,0 +1,9 @@
+id = "L_pos_01_codecs_basic"
+category = "L"
+rationale = "Basic encode/decode/lossy operations for Alpha26, Hex, and Utf8."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.Alpha26", "fn.Hex", "fn.Utf8"]
+
+[modes.test]
+expect = "PASS"

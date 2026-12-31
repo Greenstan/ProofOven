@@ -1,0 +1,48 @@
+level L2
+import std.assump.DDH
+
+module N_Pos14_BeaverMult(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  functionality F_Mult:
+    parties: P1, P2
+    on input(P1, Share(x)):
+      deliver(P2, Out(x))
+
+  protocol BeaverStep
+    realizes F_Mult
+    requires DDH(G)
+    assuming DDH(G)
+    threat malicious static (1-of-2, PPT)
+  :
+    round 1:
+      P1: d <-$ Z_q
+      P1 -> P2: d
+      P2: output d
+
+  simulator Sim_P1 for BeaverStep realizing F_Mult:
+    u <-$ Z_q
+    output u
+
+  simulator Sim_P2 for BeaverStep realizing F_Mult:
+    v <-$ Z_q
+    output v
+
+  theorem beaver_step_sec
+    requires DDH(G)
+    assuming DDH(G)
+    threat malicious static (1-of-2, PPT)
+    claim: BeaverStep realizes F_Mult
+    bound: Adv(DDH(G))
+  proof:
+    case corrupt(P1) using Sim_P1:
+      Real(BeaverStep)
+        ~> Ideal(Sim_P1) by stat_tvd (beaver_mask) | loss: 0
+
+    case malicious(P2) using Sim_P2:
+      Real(BeaverStep)
+        ~> Ideal(Sim_P2) by sim_synth (Sim_P2) | loss: 0
+
+    case sim(P1) using Sim_P1:
+      Real(BeaverStep)
+        ~> Ideal(Sim_P1) by sim_synth (Sim_P1) | loss: 0

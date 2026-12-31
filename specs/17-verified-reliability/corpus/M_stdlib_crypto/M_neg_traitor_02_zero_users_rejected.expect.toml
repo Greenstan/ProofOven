@@ -1,0 +1,9 @@
+id = "M_neg_traitor_02_zero_users_rejected"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["adv.TraitorTracing"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

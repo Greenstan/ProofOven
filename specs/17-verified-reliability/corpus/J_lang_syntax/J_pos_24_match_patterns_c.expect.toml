@@ -1,0 +1,12 @@
+id = "J_pos_24_match_patterns_c"
+category = "J"
+rationale = "VM command enum matching with multi-arg constructors, string literal arms, and wildcard fallback."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.match", "op.fat_arrow", "pat.ident", "pat.wildcard", "pat.tuple", "pat.literal", "pat.constructor"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

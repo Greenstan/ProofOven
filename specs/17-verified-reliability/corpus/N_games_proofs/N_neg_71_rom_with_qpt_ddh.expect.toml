@@ -1,0 +1,10 @@
+id = "N_neg_71_rom_with_qpt_ddh"
+category = "N"
+rationale = "`QPT` adversary in classical `ROM(H)` assuming Shor-broken `DDH(G)` must be rejected."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["meta.model_rom"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"
+forbid = ["OK", "PROVED"]

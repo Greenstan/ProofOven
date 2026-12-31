@@ -1,0 +1,56 @@
+level L1
+
+enum Tag:
+  Zero
+  Pos
+
+fn tag_of(n: Nat) -> Tag @ Cost { time: O(1) }:
+  if n == 0:
+    return Tag.Zero
+  return Tag.Pos
+
+fn sum_down(n: Nat) -> Nat decreases n:
+  if n == 0:
+    return 0
+  return n + sum_down(n - 1)
+
+fn emit_squares(k: Nat):
+  for i in 0..k:
+    yield i * i
+
+fn scan_stop(limit: Nat) -> Nat:
+  i = 0
+  loop:
+    i = i + 1
+    if i == 2:
+      continue
+    if i >= limit:
+      break i
+
+fn draw_lt(q: Nat, cap: Nat) -> Nat:
+  v <-$ uniform(0..q)
+  while v >= cap @expected_iters(q / cap):
+    v <-$ uniform(0..q)
+  return v
+
+fn tag_is_pos(t: Tag) -> Bool:
+  match t:
+    Tag.Zero => false
+    Tag.Pos => true
+
+test "sum_down and scan_stop":
+  print("sum_down check")
+  log("sum", sum_down(5))
+  assert(tag_is_pos(tag_of(3)))
+  assert(sum_down(5) == 15)
+  assert(scan_stop(4) == 4)
+  assert(draw_lt(12, 7) < 7)
+
+property "sum_down nonnegative" (trials = 15):
+  n <-$ uniform(0..8)
+  assert(sum_down(n) >= 0)
+
+bench "sum_down timing":
+  time(sum_down(6), iters = 5, device = auto)
+  bigo(sum_down, vary = (n: 1..6))
+  plot(xs = [1, 2, 3], ys = [1, 3, 6])

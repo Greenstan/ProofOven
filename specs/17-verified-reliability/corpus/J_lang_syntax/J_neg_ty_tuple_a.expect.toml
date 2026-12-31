@@ -1,0 +1,9 @@
+id = "J_neg_ty_tuple_a"
+category = "J"
+rationale = "Tuple return type containing non-type literal."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.tuple"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

@@ -1,0 +1,4 @@
+level L1
+fn f():
+  while :
+    x = 1

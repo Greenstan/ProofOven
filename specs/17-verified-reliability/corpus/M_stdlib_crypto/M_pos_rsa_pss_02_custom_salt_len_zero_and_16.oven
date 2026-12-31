@@ -1,0 +1,10 @@
+level L1
+
+test "rsa_pss_salt_lengths":
+  (pk, sk) = RSA_PSS.keygen(1024, true)
+  msg = Utf8("pss-salt-check")
+  s0 = RSA_PSS.sign(sk, msg, 0)
+  assert(RSA_PSS.verify(pk, msg, s0, 0))
+  s16 = RSA_PSS.sign(sk, msg, 16)
+  assert(RSA_PSS.verify(pk, msg, s16, 16))
+  assert(not RSA_PSS.verify(pk, msg, s16, 32))

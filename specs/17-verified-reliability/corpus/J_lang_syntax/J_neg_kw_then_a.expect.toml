@@ -1,0 +1,9 @@
+id = "J_neg_kw_then_a"
+category = "J"
+rationale = "If-then expression missing else branch."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.then"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

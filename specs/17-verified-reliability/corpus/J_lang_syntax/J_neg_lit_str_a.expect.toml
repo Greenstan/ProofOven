@@ -1,0 +1,9 @@
+id = "J_neg_lit_str_a"
+category = "J"
+rationale = "String literal containing raw newline."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["lit.str"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

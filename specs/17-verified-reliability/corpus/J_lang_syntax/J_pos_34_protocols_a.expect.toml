@@ -1,0 +1,12 @@
+id = "J_pos_34_protocols_a"
+category = "J"
+rationale = "Module with import, functionality, realizes, send/recv, verify/abort, and using oracle swap."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.import", "kw.module", "kw.verify", "kw.abort", "kw.send", "kw.recv", "op.sample_arrow", "op.left_arrow", "expr.inline_sample", "expr.call_using", "expr.realizes", "lit.none"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

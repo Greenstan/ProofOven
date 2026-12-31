@@ -1,0 +1,9 @@
+id = "K_neg_119_stmt_step_round_missing_num"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "step round missing round expression"
+negative_features = ["stmt.step_round"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

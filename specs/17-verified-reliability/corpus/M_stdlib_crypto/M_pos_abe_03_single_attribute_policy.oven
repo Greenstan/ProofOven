@@ -1,0 +1,10 @@
+level L1
+import std.adv.ABE
+
+test "abe_threshold_1_of_2":
+  (pk, msk) = ABE.setup()
+  sk_u = ABE.keygen(msk, ["ops", "other"])
+  sk_no = ABE.keygen(msk, ["marketing"])
+  ct = ABE.encrypt(pk, ["ops", "sec"], 1, "alert-payload")
+  assert(ABE.decrypt(sk_u, ct) == "alert-payload")
+  assert(ABE.decrypt(sk_no, ct) == None)

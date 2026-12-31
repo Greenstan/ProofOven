@@ -1,0 +1,49 @@
+level L1
+
+test "Lattice empty basis":
+  L = Lattice([])
+  assert(L.rank > 0)
+
+test "Lattice rank deficient":
+  L = Lattice([[1, 2], [2, 4]])
+  assert(L.rank > 0)
+
+test "Lattice jagged basis":
+  L = Lattice([[1, 2], [3]])
+  assert(L.rank > 0)
+
+test "from_generating_set all zero":
+  L = Lattice.from_generating_set([[0, 0], [0, 0]])
+  assert(L.rank > 0)
+
+test "q_ary_perp zero modulus":
+  L = Lattice.q_ary_perp([[1, 2]], 0)
+  assert(L.rank > 0)
+
+test "q_ary_image negative modulus":
+  L = Lattice.q_ary_image([[1, 2]], -5)
+  assert(L.rank > 0)
+
+test "ntru empty polynomial":
+  L = Lattice.ntru([], 11)
+  assert(L.rank > 0)
+
+test "ntru zero modulus":
+  L = Lattice.ntru([1, 2], 0)
+  assert(L.rank > 0)
+
+test "knapsack empty weights":
+  L = Lattice.knapsack([], 5)
+  assert(L.rank > 0)
+
+test "kannan target dim mismatch":
+  L = Lattice.kannan([[1, 0], [0, 1]], [1, 2, 3])
+  assert(L.rank > 0)
+
+test "hnp bad sample arity":
+  L = Lattice.hnp(101, [(1,)])
+  assert(L.rank > 0)
+
+test "hnp zero modulus":
+  L = Lattice.hnp(0, [(1, 2)])
+  assert(L.rank > 0)

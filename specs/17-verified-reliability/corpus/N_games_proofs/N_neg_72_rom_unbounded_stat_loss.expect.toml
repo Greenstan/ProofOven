@@ -1,0 +1,10 @@
+id = "N_neg_72_rom_unbounded_stat_loss"
+category = "N"
+rationale = "Claiming perfect indistinguishability `===` in `ROM(H)` with non-zero loss `q_H / 2^128` fails."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["meta.model_rom"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

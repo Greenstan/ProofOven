@@ -1,0 +1,12 @@
+id = "J_pos_43_sampling_inline_a"
+category = "J"
+rationale = "Inline <-$ sampling inside arithmetic expressions with range and bool distributions."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["op.sample_arrow", "expr.inline_sample", "op.range_excl", "bop.and", "bop.or"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

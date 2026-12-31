@@ -1,0 +1,9 @@
+id = "K_neg_162_attr_r1cs_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[r1cs]: unexpected argument"
+negative_features = ["attr.r1cs"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

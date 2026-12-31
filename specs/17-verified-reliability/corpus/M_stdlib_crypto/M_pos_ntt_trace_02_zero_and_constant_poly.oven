@@ -1,0 +1,9 @@
+level L1
+
+test "ntt_trace_constant_and_zero_poly":
+  z = [0, 0, 0, 0]
+  tz = NTT_trace(z)
+  assert(tz["result"] == [0, 0, 0, 0])
+  c = [7, 0, 0, 0]
+  tc = NTT_trace(c)
+  assert(tc["result"] == [7, 7, 7, 7])

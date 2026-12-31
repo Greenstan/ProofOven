@@ -1,0 +1,8 @@
+level L1
+
+@allow(legacy_primitive)
+test "hill_list_input_and_flat_key":
+  pt = [7, 4, 11, 15]
+  key = [3, 3, 2, 5]
+  ct = std.classical.Hill.encrypt(pt, key)
+  assert(std.classical.Hill.decrypt(ct, key) == pt)

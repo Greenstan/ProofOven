@@ -1,0 +1,9 @@
+id = "J_neg_kw_exists_3_assign"
+category = "J"
+rationale = "Reserved exists used as variable identifier."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["kw.exists"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

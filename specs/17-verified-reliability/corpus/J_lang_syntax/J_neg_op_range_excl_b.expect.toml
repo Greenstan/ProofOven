@@ -1,0 +1,10 @@
+id = "J_neg_op_range_excl_b"
+category = "J"
+rationale = "Exclusive range .. with string bound."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["op.range_excl"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "M_neg_cbc_02_corrupted_padding_rejected"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.AES_CBC_NoMAC"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

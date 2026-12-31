@@ -1,0 +1,22 @@
+level L3
+import std.assump.PRF
+
+module N_Neg69_UnboundedPRF(secparam lambda = 128):
+  game Real_U:
+    k <-$ Bits(lambda)
+    return F(k, m)
+
+  game Ideal_U:
+    r <-$ Bits(lambda)
+    return r
+
+  reduction Red_U(f) for PRF:
+    return f(m)
+
+  theorem unbounded_prf
+    assuming PRF
+    threat unbounded passive adversary
+    claim: Real_U ~=_s Ideal_U
+    bound: Adv(PRF)
+  proof:
+    Real_U ~> Ideal_U by reduce PRF using Red_U | loss: Adv(PRF)

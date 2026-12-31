@@ -1,0 +1,8 @@
+id = "M_pos_cc20p1305_03_named_args_multiblock"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.ChaCha20_Poly1305"]
+
+[modes.test]
+expect = "PASS"

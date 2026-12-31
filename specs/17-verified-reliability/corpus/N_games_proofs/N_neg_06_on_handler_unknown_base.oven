@@ -1,0 +1,21 @@
+level L2
+import std.assump.DDH
+
+module N_Neg06_OnUnknownBase(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  game Real_On:
+    a <-$ Z_q
+    return g^a
+
+  game H1 = MissingBaseGame with:
+    on query H(x):
+      if x == 0: bad = true
+
+  theorem on_bad_base
+    assuming DDH(G)
+    threat chosen-plaintext adversary (PPT) in ROM(H)
+    claim: Real_On ~=_c H1
+    bound: 0
+  proof:
+    Real_On ~> H1 by egg | loss: 0

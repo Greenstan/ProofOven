@@ -1,0 +1,8 @@
+id = "M_pos_elgamal_03_additive_homomorphism"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.ElGamal"]
+
+[modes.test]
+expect = "PASS"

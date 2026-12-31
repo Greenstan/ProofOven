@@ -1,0 +1,14 @@
+level L2
+functionality F_Echo:
+  parties: A, B
+  on input(A, Send(x)):
+    deliver(B, Out(x))
+
+protocol EchoP
+  realizes F_Echo
+:
+  round 1:
+    A -> B: x
+    B: output x
+
+simulator Sim_Echo for EchoP realizing F_Echo by synthesize

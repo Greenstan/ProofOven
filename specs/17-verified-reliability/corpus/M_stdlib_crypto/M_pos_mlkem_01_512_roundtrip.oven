@@ -1,0 +1,8 @@
+level L1
+
+test "mlkem_512_keygen_encaps_decaps":
+  (pk, sk) = MLKEM.keygen(512)
+  (ct, ss_sender) = MLKEM.encaps(pk)
+  ss_recv = MLKEM.decaps(sk, ct)
+  assert(ss_sender == ss_recv)
+  assert(len(ss_sender) == 32)

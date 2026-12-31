@@ -1,0 +1,8 @@
+id = "M_pos_cbc_02_exact_block_adds_full_pad"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.AES_CBC_NoMAC"]
+
+[modes.test]
+expect = "PASS"

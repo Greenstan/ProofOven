@@ -1,0 +1,10 @@
+id = "N_neg_20_case_malicious_duplicate"
+category = "N"
+rationale = "Duplicate `case malicious(P1)` branch violates closed case uniqueness."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.case_malicious"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

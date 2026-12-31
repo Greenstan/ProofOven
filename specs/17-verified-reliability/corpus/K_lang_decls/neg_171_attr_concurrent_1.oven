@@ -1,0 +1,3 @@
+level L1
+@concurrent
+fn f() -> Int: return 1

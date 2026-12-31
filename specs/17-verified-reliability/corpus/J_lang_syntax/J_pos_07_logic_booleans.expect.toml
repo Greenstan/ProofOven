@@ -1,0 +1,12 @@
+id = "J_pos_07_logic_booleans"
+category = "J"
+rationale = "Boolean algebra with and/or/not/!/xor/implies/iff and true/false constants."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.then", "kw.else", "kw.and", "kw.or", "kw.not", "kw.xor", "kw.true", "kw.false", "uop.not", "bop.and", "bop.or", "bop.xor", "bop.implies", "bop.iff", "bop.eq", "bop.ne", "expr.if_expr", "ty.named"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

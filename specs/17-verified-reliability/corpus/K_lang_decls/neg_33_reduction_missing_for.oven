@@ -1,0 +1,3 @@
+level L2
+reduction BadRed(ch):
+  return ch

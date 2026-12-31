@@ -1,0 +1,9 @@
+id = "K_pos_46_simulator_synthesize_c"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Second synthesize simulator variant"
+positive_features = ["decl.level", "decl.functionality", "decl.protocol", "decl.simulator", "pstmt.manual_round", "pstmt.party_block", "pstmt.send_arrow", "pstmt.on_handler", "stmt.deliver", "stmt.output"]
+
+[modes.check]
+expect = "OK"

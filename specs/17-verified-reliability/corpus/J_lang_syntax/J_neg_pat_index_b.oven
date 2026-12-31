@@ -1,0 +1,5 @@
+level L1
+test "idx_set_oob":
+  xs = [1, 2]
+  xs[5] = 9
+  assert(xs[0] == 1)

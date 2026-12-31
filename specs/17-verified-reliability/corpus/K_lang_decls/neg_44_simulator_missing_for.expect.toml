@@ -1,0 +1,9 @@
+id = "K_neg_44_simulator_missing_for"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "simulator missing `for` clause"
+negative_features = ["decl.simulator"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

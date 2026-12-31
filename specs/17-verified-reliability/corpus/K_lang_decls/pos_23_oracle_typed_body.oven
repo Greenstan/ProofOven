@@ -1,0 +1,3 @@
+level L1
+oracle RO_Hash: Bits(8) -> Bits(8):
+  return 0x00:8

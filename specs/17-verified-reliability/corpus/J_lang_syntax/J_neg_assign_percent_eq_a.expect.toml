@@ -1,0 +1,10 @@
+id = "J_neg_assign_percent_eq_a"
+category = "J"
+rationale = "Compound %= modulo by zero."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["assign.percent_eq"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

@@ -1,0 +1,9 @@
+id = "K_neg_95_stmt_leak_unclosed"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "leak missing closing paren"
+negative_features = ["stmt.leak"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

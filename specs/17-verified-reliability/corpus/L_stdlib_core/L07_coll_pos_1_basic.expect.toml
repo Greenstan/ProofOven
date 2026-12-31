@@ -1,0 +1,9 @@
+id = "L_pos_19_coll_basic"
+category = "L"
+rationale = "Basic operations across all 18 collection, conversion, and set functions."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.push", "fn.append", "fn.reverse", "fn.sort", "fn.keys", "fn.values", "fn.int", "fn.float", "fn.bytes", "fn.bits", "fn.set", "fn.list", "fn.diff", "fn.set_diff", "fn.is_subset", "fn.is_superset", "fn.sym_diff", "fn.str"]
+
+[modes.test]
+expect = "PASS"

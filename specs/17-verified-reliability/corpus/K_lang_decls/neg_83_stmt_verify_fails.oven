@@ -1,0 +1,11 @@
+level L1
+protocol P
+  parties: A
+:
+  round 1:
+    A:
+      verify 1 == 2 else abort("bad")
+      output 1
+test "verify fails":
+  r = P()
+  assert(r.aborted == None)

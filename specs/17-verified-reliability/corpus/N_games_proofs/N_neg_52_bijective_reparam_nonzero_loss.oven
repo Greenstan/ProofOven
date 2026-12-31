@@ -1,0 +1,17 @@
+level L3
+
+module N_Neg52_BijLoss(secparam lambda = 128):
+  game G0:
+    a <-$ Z_q
+    return g^(a + r)
+
+  game G1:
+    b <-$ Z_q
+    return g^b
+
+  theorem bij_nonzero_loss
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: 1 / 2^128
+  proof:
+    G0 ~> G1 by egg (bijective_reparam) | loss: 1 / 2^128

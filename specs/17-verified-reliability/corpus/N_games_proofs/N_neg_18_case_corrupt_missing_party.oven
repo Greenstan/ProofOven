@@ -1,0 +1,31 @@
+level L3
+
+module N_Neg18_MissingCorrupt(secparam lambda = 128):
+  functionality F_M:
+    parties: Alice, Bob
+    on input(Alice, Send(m)):
+      deliver(Bob, Out(m))
+
+  protocol Pi_M
+    realizes F_M
+    threat semi-honest static (1-of-2, unbounded)
+  :
+    parties: Alice, Bob
+    pad <-$ Z(257)
+    round 1:
+      Alice: ct = (m + pad) % 257
+      Alice -> Bob: ct
+    round 2:
+      Bob: output (ct + 257 - pad) % 257
+
+  simulator Sim_M for Pi_M realizing F_M:
+    u <-$ Z(257)
+    output u
+
+  theorem missing_bob_case
+    threat semi-honest static (1-of-2, unbounded)
+    claim: Pi_M realizes F_M
+    bound: 0
+  proof:
+    case corrupt(Alice) using Sim_M:
+      by stat_tvd (otp_uniform_mask)

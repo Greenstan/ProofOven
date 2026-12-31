@@ -1,0 +1,3 @@
+level L1
+test "bang_not_int":
+  assert(!7)

@@ -1,0 +1,9 @@
+id = "K_pos_54_test_prop_bench_control_b"
+category = "K"
+primary_mode = "test"
+expected_verdict = "PASS"
+notes = "Second test+property+bench suite; tests bracket [expected_iters(...)]"
+positive_features = ["decl.level", "decl.enum", "decl.fn", "decl.fn_cost", "decl.fn_decreases", "decl.test", "decl.property", "decl.bench", "stmt.if", "stmt.return", "stmt.for", "stmt.yield", "stmt.assign", "stmt.loop", "stmt.continue", "stmt.break", "stmt.sample", "stmt.while", "stmt.print", "stmt.log", "stmt.match", "stmt.assert", "stmt.time", "stmt.plot", "stmt.expr", "attr.expected_iters"]
+
+[modes.test]
+expect = "PASS"

@@ -1,0 +1,14 @@
+level L1
+protocol Heartbeat(n: Nat)
+  parties: NodeA, NodeB
+:
+  state: seen = 0
+
+  round k in 1..=n:
+    NodeA:
+      nonce <-$ Bits(64)
+    NodeA -> NodeB: (k, nonce)
+    NodeB:
+      verify k > seen else abort("stale")
+      seen = k
+      output k

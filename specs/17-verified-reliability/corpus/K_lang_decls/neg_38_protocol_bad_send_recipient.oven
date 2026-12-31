@@ -1,0 +1,6 @@
+level L1
+protocol P_Bad2
+  parties: Alice, Bob
+:
+  round 1:
+    Alice -> Eve: 1

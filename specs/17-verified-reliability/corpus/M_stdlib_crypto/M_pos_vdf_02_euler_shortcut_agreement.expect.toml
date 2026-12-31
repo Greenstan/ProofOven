@@ -1,0 +1,8 @@
+id = "M_pos_vdf_02_euler_shortcut_agreement"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.VDF"]
+
+[modes.test]
+expect = "PASS"

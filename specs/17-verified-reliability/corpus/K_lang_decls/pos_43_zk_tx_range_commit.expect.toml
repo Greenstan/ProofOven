@@ -1,0 +1,9 @@
+id = "K_pos_43_zk_tx_range_commit"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "zk_tx commitment equality circuit"
+positive_features = ["decl.level", "decl.zk_tx", "attr.zk_circuit", "attr.plonk"]
+
+[modes.check]
+expect = "OK"

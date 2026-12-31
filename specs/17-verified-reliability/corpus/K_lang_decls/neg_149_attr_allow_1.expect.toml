@@ -1,0 +1,9 @@
+id = "K_neg_149_attr_allow_1"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "@allow: unknown allow tag"
+negative_features = ["attr.allow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

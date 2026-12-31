@@ -1,0 +1,9 @@
+id = "K_neg_176_attr_sequential_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[sequential]: unexpected argument"
+negative_features = ["attr.sequential"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

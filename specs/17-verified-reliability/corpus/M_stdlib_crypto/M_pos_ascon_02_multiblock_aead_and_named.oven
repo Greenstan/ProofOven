@@ -1,0 +1,10 @@
+level L1
+
+test "ascon_aead128_multiblock_named":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  n = hex"f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+  aad = Utf8("ascon-aad-metadata")
+  pt = bytes(range(0, 55))
+  (ct, tag) = Ascon.encrypt(key = k, nonce = n, aad = aad, pt = pt)
+  assert(len(ct) == 55)
+  assert(Ascon.decrypt(key = k, nonce = n, aad = aad, ct = ct, tag = tag) == pt)

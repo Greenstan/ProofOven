@@ -1,0 +1,9 @@
+id = "L_pos_07_bytes_basic"
+category = "L"
+rationale = "Basic single-type operations across all 17 text/bytes stdlib functions."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["fn.to_bytes_be", "fn.to_bytes_le", "fn.from_bytes_be", "fn.from_bytes_le", "fn.to_bits", "fn.from_bits", "fn.chunks", "fn.reshape", "fn.flatten", "fn.rotl", "fn.rotr", "fn.pad_pkcs7", "fn.unpad_pkcs7", "fn.pad_10star", "fn.transcript_encode", "fn.xor_bytes", "fn.reversed"]
+
+[modes.test]
+expect = "PASS"

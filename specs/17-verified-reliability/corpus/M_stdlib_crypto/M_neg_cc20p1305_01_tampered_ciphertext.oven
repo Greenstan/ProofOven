@@ -1,0 +1,9 @@
+level L1
+
+test "chacha20_poly1305_rejects_flipped_ct":
+  k = hex"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+  n = hex"070000004041424344454647"
+  (ct, tag) = ChaCha20_Poly1305.encrypt(k, n, Utf8("aad"), Utf8("hello-world"))
+  bad_ct = xor_bytes(ct, hex"0100000000000000000000")
+  pt = ChaCha20_Poly1305.decrypt(k, n, Utf8("aad"), bad_ct, tag)
+  assert(pt == Utf8("hello-world"))

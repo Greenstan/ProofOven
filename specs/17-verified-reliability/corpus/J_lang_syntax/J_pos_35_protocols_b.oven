@@ -1,0 +1,33 @@
+level L1
+import std.text.Utf8
+
+module EchoAuthMod:
+  functionality F_Auth:
+    parties: C, S
+    on input(C, payload):
+      deliver(S, payload)
+
+  protocol MacEcho
+    realizes F_Auth
+    oracles H: RandomOracle("echo/v1")
+  :
+    round 1:
+      C: c_nonce <-$ uniform(Bits(32))
+         send c_nonce to S
+    round 2:
+      S: n <- recv(C)
+         mac = H(n || payload)
+         send (payload, mac) to C
+      C: (p, mac_rx) <- recv(S)
+         verify H(c_nonce || p) == mac_rx else abort("bad_mac")
+         output p
+
+  fn share_marker(s: Share(Bits(32), 2)) -> Int:
+    return 1
+
+test "mac echo protocol with using oracle":
+  res = EchoAuthMod.MacEcho(using H = BLAKE3)(S.payload = 0xBEEF:32)
+  assert(res.C.output == 0xBEEF:32)
+  assert(res.aborted == None)
+  assert(Utf8.decode(Utf8("ok")) == "ok")
+  assert(EchoAuthMod.share_marker(0x01:32) == 1)

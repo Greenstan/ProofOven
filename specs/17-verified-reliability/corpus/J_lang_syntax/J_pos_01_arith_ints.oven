@@ -1,0 +1,24 @@
+level L1
+
+fn signed_step(x: Int, k: Int) -> Int:
+  acc = x
+  acc += 0x10
+  acc -= 0b0101
+  acc *= 0o11
+  acc /= 3
+  acc %= 97
+  return if acc > k then -acc else acc + k
+
+fn power_diff(a: Int, b: Int) -> Int:
+  return a^3 - b^2
+
+test "signed int arithmetic and compound updates":
+  v = signed_step(12, 20)
+  assert(v == -69)
+  assert(signed_step(5, 50) == 98)
+  assert(power_diff(3, 4) == 11)
+  assert(-2^2 == -4)
+  assert((-2)^2 == 4)
+  assert(7 != 8 and 7 <= 7 and 8 >= 7 and 3 < 4 and 9 > 2)
+  assert((0x20 == 32) == true)
+  assert((0b111 == 8) == false)

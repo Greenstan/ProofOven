@@ -1,0 +1,10 @@
+id = "N_neg_16_case_honest_wrong_hop_loss"
+category = "N"
+rationale = "`case honest` uses `by egg` with non-zero loss `1 / 2^128`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.case_honest"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

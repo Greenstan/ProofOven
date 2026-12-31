@@ -1,0 +1,9 @@
+id = "N_pos_14_beaver_mult_sim"
+category = "N"
+rationale = "Beaver triple multiplication step with case corrupt, malicious, sim, and sim_synth."
+expected_verdict = "OK"
+primary_mode = "check"
+positive_features = ["proof.proto_realizes", "proof.theorem_headers", "proof.theorem_requires", "proof.case_corrupt", "proof.case_malicious", "proof.case_sim", "tactic.sim_synth", "tactic.stat_tvd", "meta.threat_ppt"]
+
+[modes.check]
+expect = "OK"

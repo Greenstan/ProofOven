@@ -1,0 +1,8 @@
+level L1
+
+test "rsa_oaep_1024_roundtrip":
+  (pk, sk) = RSA_OAEP.keygen(1024, true)
+  msg = Utf8("oaep-secret-session-key")
+  ct = RSA_OAEP.encrypt(pk, msg)
+  assert(len(ct) == 128)
+  assert(RSA_OAEP.decrypt(sk, ct) == msg)

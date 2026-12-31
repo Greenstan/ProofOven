@@ -1,0 +1,4 @@
+level L1
+@one_way
+struct S:
+  x: Int

@@ -1,0 +1,9 @@
+id = "M_neg_2des_02_wrong_block_size"
+category = "M"
+primary_mode = "test"
+expected_verdict = "FAIL"
+negative_features = ["legacy.DoubleDES"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

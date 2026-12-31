@@ -1,0 +1,10 @@
+id = "N_neg_06_on_handler_unknown_base"
+category = "N"
+rationale = "`on query` patch attaches to a missing base game `MissingBaseGame`."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.game_patch_on"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

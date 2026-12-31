@@ -1,0 +1,9 @@
+id = "K_neg_164_attr_plonk_2"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "[plonk]: unexpected argument"
+negative_features = ["attr.plonk"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

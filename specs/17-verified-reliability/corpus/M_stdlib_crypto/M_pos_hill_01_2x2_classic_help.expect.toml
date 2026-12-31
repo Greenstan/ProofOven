@@ -1,0 +1,8 @@
+id = "M_pos_hill_01_2x2_classic_help"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.Hill"]
+
+[modes.test]
+expect = "PASS"

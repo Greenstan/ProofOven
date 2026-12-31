@@ -1,0 +1,12 @@
+id = "J_pos_36_protocols_c"
+category = "J"
+rationale = "Commit-reveal protocol verifying both honest accept and dishonest abort paths."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.import", "kw.module", "kw.verify", "kw.abort", "kw.send", "kw.recv", "op.sample_arrow", "op.left_arrow", "expr.inline_sample", "expr.call_using", "expr.realizes", "lit.none", "ty.share"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

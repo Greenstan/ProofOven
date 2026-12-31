@@ -1,0 +1,9 @@
+id = "J_neg_assign_percent_eq_b"
+category = "J"
+rationale = "Compound %= on literal LHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["assign.percent_eq"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

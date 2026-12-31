@@ -1,0 +1,9 @@
+id = "K_pos_29_assumption_custom_check"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Standalone custom assumption declaration"
+positive_features = ["decl.level", "decl.assumption", "decl.game", "stmt.sample", "stmt.return"]
+
+[modes.check]
+expect = "OK"

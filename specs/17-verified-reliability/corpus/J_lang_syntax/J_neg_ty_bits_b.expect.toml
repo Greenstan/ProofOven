@@ -1,0 +1,9 @@
+id = "J_neg_ty_bits_b"
+category = "J"
+rationale = "Bits type with empty width argument."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["ty.bits"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

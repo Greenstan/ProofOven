@@ -1,0 +1,12 @@
+id = "J_pos_44_sampling_inline_b"
+category = "J"
+rationale = "Inline <-$ sampling over Bits and uniform intervals stored in tuples and lists."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["op.sample_arrow", "expr.inline_sample", "op.range_incl", "expr.list"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

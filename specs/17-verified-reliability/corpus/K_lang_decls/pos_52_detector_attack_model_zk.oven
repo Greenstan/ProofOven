@@ -1,0 +1,12 @@
+level L1
+
+detector ZkBoundCheck on zk:
+  code = "E_POLICY_ZK"
+  severity = "error"
+  repair_hint = "Constrain every witness variable."
+
+attack_model ZkUnconstrained on zk:
+  code = "E_POLICY_ZK_FREE"
+  severity = "error"
+  forbid = ["unconstrained_witness"]
+  repair_hint = "Add require equations."

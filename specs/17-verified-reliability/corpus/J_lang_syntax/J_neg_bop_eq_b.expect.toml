@@ -1,0 +1,10 @@
+id = "J_neg_bop_eq_b"
+category = "J"
+rationale = "Equality assertion fails on distinct values."
+expected_verdict = "FAIL"
+primary_mode = "test"
+negative_features = ["bop.eq"]
+
+[modes.test]
+expect = "FAIL"
+expect_all_fail = true

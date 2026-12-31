@@ -1,0 +1,9 @@
+id = "J_neg_lit_int_hex_a"
+category = "J"
+rationale = "Hex literal used as assignment target."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["lit.int_hex"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

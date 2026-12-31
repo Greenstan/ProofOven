@@ -1,0 +1,18 @@
+level L1
+
+test "integer sets maps and comprehensions":
+  a = {1, 2, 3, 4}
+  b = {3, 4, 5, 6}
+  assert((a inter b) == {3, 4})
+  assert((a union b) == {1, 2, 3, 4, 5, 6})
+  assert(3 in a and not (9 in a))
+  assert(|a inter b| == 2)
+  assert(|empty_set| == 0)
+  evens = { x | x in 0..8 if x % 2 == 0 }
+  assert(evens == {0, 2, 4, 6})
+  squares = [ x * x | x in 1..=4 ]
+  assert(squares[2] == 9)
+  squares[2] = 99
+  assert(squares[2] == 99)
+  m = { "k1": 10, "k2": 20 }
+  assert(m["k1"] == 10)

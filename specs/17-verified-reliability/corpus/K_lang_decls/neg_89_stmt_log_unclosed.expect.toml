@@ -1,0 +1,9 @@
+id = "K_neg_89_stmt_log_unclosed"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "log missing closing paren"
+negative_features = ["stmt.log"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

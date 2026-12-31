@@ -1,0 +1,8 @@
+level L1
+
+test "rsa_oaep_rejects_bitflipped_ct":
+  (pk, sk) = RSA_OAEP.keygen(1024, true)
+  ct = RSA_OAEP.encrypt(pk, Utf8("secret"))
+  bad_ct = to_bytes_be(ct[0] xor 1, 1) || ct[1..len(ct)]
+  pt = RSA_OAEP.decrypt(sk, bad_ct)
+  assert(pt == Utf8("secret"))

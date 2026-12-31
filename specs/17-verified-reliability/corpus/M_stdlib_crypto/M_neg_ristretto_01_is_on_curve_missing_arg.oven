@@ -1,0 +1,5 @@
+level L1
+
+test "ristretto255_is_on_curve_missing_arg":
+  ok = Ristretto255.is_on_curve()
+  assert(ok)

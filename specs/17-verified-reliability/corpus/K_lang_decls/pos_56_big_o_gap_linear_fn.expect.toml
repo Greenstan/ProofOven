@@ -1,0 +1,11 @@
+id = "K_pos_56_big_o_gap_linear_fn"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Manifest-matching `big_o(...)` benchmark statement on linear_fn"
+tracked_bug = "W6-K-03"
+bug_notes = "Manifest pattern expects `big_o(...)`, but parser.rs line 6381 parses `bigo(...)` without an underscore."
+positive_features = ["decl.level", "decl.fn", "decl.bench", "stmt.return", "stmt.big_o"]
+
+[modes.check]
+expect = "OK"

@@ -1,0 +1,10 @@
+id = "N_neg_08_lemma_undeclared_assump"
+category = "N"
+rationale = "Theorem assuming only DDH(G) cites a lemma requiring undeclared assumption CDH(G)."
+expected_verdict = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+primary_mode = "bake"
+negative_features = ["proof.lemma_proof"]
+
+[modes.bake]
+expect = "BURNT|BURNT-WEAK|MODEL-ILLFORMED"
+forbid = ["PROVED"]

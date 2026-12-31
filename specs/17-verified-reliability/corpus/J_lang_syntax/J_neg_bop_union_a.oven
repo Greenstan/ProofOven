@@ -1,0 +1,4 @@
+level L1
+test "union_str":
+  x = "a" union 1
+  assert(x == 1)

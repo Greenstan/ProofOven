@@ -1,0 +1,9 @@
+id = "K_pos_11_scheme_kem_bracket_attrs"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "KEM scheme with bracket [no_auto_test], [one_way], [circuit]"
+positive_features = ["decl.level", "decl.import", "decl.scheme", "stmt.return", "attr.no_auto_test", "attr.one_way", "attr.circuit"]
+
+[modes.check]
+expect = "OK"

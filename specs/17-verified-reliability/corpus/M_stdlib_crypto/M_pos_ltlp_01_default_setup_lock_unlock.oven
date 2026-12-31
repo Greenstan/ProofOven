@@ -1,0 +1,7 @@
+level L1
+import std.adv.LatticeTLP
+
+test "lattice_tlp_basic_roundtrip":
+  (pp, td) = LatticeTLP.setup(16, 3329)
+  pz = LatticeTLP.lock(pp, "pq-sealed-secret", 20)
+  assert(LatticeTLP.unlock(pp, pz) == "pq-sealed-secret")

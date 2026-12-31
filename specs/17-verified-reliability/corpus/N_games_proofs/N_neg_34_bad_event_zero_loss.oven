@@ -1,0 +1,22 @@
+level L3
+
+module N_Neg34_BadZeroLoss(secparam lambda = 128):
+  game G0:
+    r <-$ Bits(128)
+    return r
+
+  game G1:
+    r <-$ Bits(128)
+    return r
+
+  lemma bad_lem(q: Nat)
+    bound: Pr[Coll(q)] <= q / 2^128
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem bad_zero
+    threat chosen-plaintext adversary (PPT)
+    claim: G0 ~=_c G1
+    bound: 0
+  proof:
+    G0 ~> G1 by bad_event(bad_coll) using bad_lem | loss: 0

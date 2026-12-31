@@ -1,0 +1,9 @@
+level L1
+protocol PV:
+  parties: A, B
+  round 1:
+    A: verify 1 == 2 else abort("boom")
+    A: output 1
+test "verify_fail":
+  r = PV(A = ())
+  assert(r.aborted == None)

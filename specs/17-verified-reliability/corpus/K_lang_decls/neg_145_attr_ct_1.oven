@@ -1,0 +1,4 @@
+level L1
+[ct]
+struct S:
+  x: Int

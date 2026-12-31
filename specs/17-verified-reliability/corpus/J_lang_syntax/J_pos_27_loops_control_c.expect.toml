@@ -1,0 +1,12 @@
+id = "J_pos_27_loops_control_c"
+category = "J"
+rationale = "Rejection sampling loop combining while, loop, break, continue, for, and <-$ sampling."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["kw.fn", "kw.if", "kw.for", "kw.while", "kw.loop", "kw.break", "kw.continue", "kw.in", "kw.return", "op.sample_arrow", "op.range_excl", "op.range_incl", "expr.inline_sample"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

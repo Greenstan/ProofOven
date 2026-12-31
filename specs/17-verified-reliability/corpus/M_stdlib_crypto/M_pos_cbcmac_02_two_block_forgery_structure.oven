@@ -1,0 +1,11 @@
+level L1
+
+@allow(legacy_primitive)
+test "cbc_mac_classic_variable_len_property":
+  k = hex"000102030405060708090a0b0c0d0e0f"
+  m1 = hex"11111111111111111111111111111111"
+  m2 = hex"22222222222222222222222222222222"
+  t1 = std.legacy.CBC_MAC.mac(k, m1)
+  t2 = std.legacy.CBC_MAC.mac(k, m2)
+  t_splice = std.legacy.CBC_MAC.mac(k, m1 || xor_bytes(m2, t1))
+  assert(t_splice == t2)

@@ -1,0 +1,8 @@
+level L1
+
+@allow(legacy_primitive)
+test "substitution_atbash":
+  perm = "ZYXWVUTSRQPONMLKJIHGFEDCBA"
+  ct = std.classical.Substitution.encrypt("Hello, World!", perm)
+  assert(ct == "Svool, Dliow!")
+  assert(std.classical.Substitution.decrypt(ct, perm) == "Hello, World!")

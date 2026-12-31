@@ -1,0 +1,5 @@
+level L1
+protocol P:
+  phase bad_phase:
+    round 1:
+      A: output 1

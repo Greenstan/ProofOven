@@ -1,0 +1,19 @@
+level L1
+
+test "io.read_json object fixture":
+  obj = io.read_json("fixtures/obj.json")
+  assert(obj["name"] == "oven")
+  assert(obj["bits"] == 256)
+  assert(obj["active"] == true)
+
+test "io.read_csv simple fixture":
+  rows = io.read_csv("fixtures/simple.csv")
+  assert(len(rows) == 3)
+  assert(rows[0] == ["k", "v"])
+  assert(rows[1] == ["alpha", "1"])
+
+test "io.read_hex_lines basic fixture":
+  vecs = io.read_hex_lines("fixtures/vecs.hex")
+  assert(len(vecs) == 2)
+  assert(vecs[0] == hex"deadbeef")
+  assert(vecs[1] == hex"01020304")

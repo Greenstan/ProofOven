@@ -1,0 +1,8 @@
+id = "M_pos_frost_01_2_of_3_quorum_12"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["adv.FROST"]
+
+[modes.test]
+expect = "PASS"

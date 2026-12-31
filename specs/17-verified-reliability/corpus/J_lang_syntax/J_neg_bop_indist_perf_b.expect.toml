@@ -1,0 +1,9 @@
+id = "J_neg_bop_indist_perf_b"
+category = "J"
+rationale = "Perfect indistinguishability === missing LHS."
+expected_verdict = "MODEL-ILLFORMED"
+primary_mode = "check"
+negative_features = ["bop.indist_perf"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

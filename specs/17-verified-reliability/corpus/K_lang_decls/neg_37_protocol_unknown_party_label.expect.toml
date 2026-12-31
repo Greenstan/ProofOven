@@ -1,0 +1,9 @@
+id = "K_neg_37_protocol_unknown_party_label"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "protocol referencing undeclared party label"
+negative_features = ["decl.protocol"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

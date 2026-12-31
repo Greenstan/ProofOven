@@ -1,0 +1,16 @@
+level L1
+
+[single_session]
+[max_concurrency(1)]
+functionality F_PAKE(budget: Nat):
+  parties: Client, Server
+  state: password = 0, attempts = 0
+  leakage: attempt_count: Nat
+
+  on input(Server, Register(pw)):
+    password = pw
+
+  on input(Client, Guess(pw)) when attempts < budget:
+    attempts = attempts + 1
+    leak(attempt_count = attempts)
+    deliver(Client, Result(pw == password))

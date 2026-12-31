@@ -1,0 +1,8 @@
+id = "M_pos_rc4_03_involution_and_empty"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["legacy.RC4"]
+
+[modes.test]
+expect = "PASS"

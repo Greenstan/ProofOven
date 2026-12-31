@@ -1,0 +1,10 @@
+level L1
+import std.adv.TLP
+
+test "tlp_lock_with_phi_fast":
+  p = 10000000000000000051
+  q = 10000000000000000099
+  (N, phi) = TLP.setup(p, q)
+  (a, c) = TLP.lock("time-capsule", 80, N, phi)
+  assert(TLP.trapdoor_unlock(a, c, 80, N, phi) == "time-capsule")
+  assert(TLP.unlock(a, c, 80, N) == "time-capsule")

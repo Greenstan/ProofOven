@@ -1,0 +1,89 @@
+level L2
+import std.assump.CDH
+
+module N_Pos11_SemiHonestOT(secparam lambda = 128):
+  algebra G : PrimeOrderGroup(secparam = lambda)
+
+  functionality F_OT:
+    parties: S, R
+    state: stored = (0, 0)
+    leakage: none: Nat
+
+    on input(S, Msgs(m0, m1)):
+      stored = (m0, m1)
+
+    on input(R, Choice(b)):
+      chosen = if b == 0 then stored.0 else stored.1
+      deliver(R, Output(chosen))
+
+  protocol SimpleOT(G: PrimeOrderGroup(lambda))
+    realizes F_OT
+    assuming CDH(G)
+    threat semi-honest static (1-of-2, PPT)
+    oracles H: RandomOracle("n_pos11/ot")
+  :
+    round 1:
+      S: a <-$ Z_q
+         A = g^a
+      S -> R: A
+    round 2:
+      R: r <-$ Z_q
+         B = if b == 0 then g^r else A * g^r
+      R -> S: B
+    round 3:
+      S: k0 = H(0 || B^a)[0..16]
+         k1 = H(1 || (B * A^-1)^a)[0..16]
+         e0 = m0 xor k0
+         e1 = m1 xor k1
+      S -> R: (e0, e1)
+      R: kb = H(b || A^r)[0..16]
+         out = (if b == 0 then e0 else e1) xor kb
+         output out
+
+  simulator Sim_S for SimpleOT realizing F_OT:
+    B <-$ G
+    output B
+
+  simulator Sim_R for SimpleOT realizing F_OT:
+    a <-$ Z_q
+    A = g^a
+    e0 <-$ Bits(128)
+    e1 <-$ Bits(128)
+    output (A, e0, e1)
+
+  lemma ro_cdh_bound(q_H: Nat)
+    bound: Pr[RO_CDH_Query(q_H)] <= q_H / 2^lambda
+  proof:
+    by stat_tvd (birthday_bound)
+
+  theorem ot_semi_honest
+    assuming CDH(G)
+    threat semi-honest static (1-of-2, PPT) in ROM(H)
+    claim: SimpleOT realizes F_OT
+    bound: q_H * Adv(CDH(G)) + q_H / 2^lambda
+  proof:
+    case honest(S, R):
+      by egg (group_exp_comm)
+
+    case corrupt(S) using Sim_S:
+      Real(SimpleOT)
+        ~> Ideal(Sim_S) by stat_tvd (uniform_group_shift) | loss: 0
+
+    case corrupt(R) using Sim_R:
+      game H1 = Real(SimpleOT) with:
+        replace H by LazyRO(H)
+      game H2 = H1 with:
+        on query H(x):
+          if is_cdh_solution(A, B, x): bad_query = true
+
+      Real(SimpleOT)
+        ~> H1           by egg (rw_ro_lazy_eager)                    | loss: 0
+        ~> H2           by bad_event(bad_query) using ro_cdh_bound   | loss: q_H / 2^lambda
+        ~> Ideal(Sim_R) by reduce CDH(G) using Red_OT_CDH            | loss: q_H * Adv(CDH(G))
+
+    check_bound max(case corrupt(S), case corrupt(R)) <= claimed_bound
+
+  refine ot_semi_honest:
+    profile: q_H = 2^40, metric = br-fixed
+    target: classical 80 bits
+    params: G = P256

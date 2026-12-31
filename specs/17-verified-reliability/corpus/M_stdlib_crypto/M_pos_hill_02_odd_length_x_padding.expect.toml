@@ -1,0 +1,8 @@
+id = "M_pos_hill_02_odd_length_x_padding"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["classical.Hill"]
+
+[modes.test]
+expect = "PASS"

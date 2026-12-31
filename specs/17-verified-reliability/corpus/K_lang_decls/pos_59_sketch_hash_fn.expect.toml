@@ -1,0 +1,9 @@
+id = "K_pos_59_sketch_hash_fn"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Unimplemented hash sketch"
+positive_features = ["decl.level", "decl.sketch"]
+
+[modes.check]
+expect = "OK"

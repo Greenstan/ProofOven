@@ -1,0 +1,5 @@
+level L1
+
+test "hill_warns_without_allow":
+  ct = std.classical.Hill.encrypt("HELP", [[3, 3], [2, 5]])
+  assert(len(ct) == 4)

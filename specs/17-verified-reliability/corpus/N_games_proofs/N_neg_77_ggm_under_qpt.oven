@@ -1,0 +1,18 @@
+level L3
+
+module N_Neg77_GgmQpt(secparam lambda = 256):
+  game Real_G:
+    x <-$ Z_q
+    return g^x
+
+  game Ideal_G:
+    u <-$ Z_q
+    return g^u
+
+  theorem ggm_qpt
+    assuming DLOG(G)
+    threat generic adversary (QPT) in GGM(G)
+    claim: Real_G ~= Ideal_G
+    bound: q^2 / 2^256 + Adv(DLOG(G))
+  proof:
+    Real_G ~> Ideal_G by ggm (DLOG(G), bits = 256, deg = 1) | loss: q^2 / 2^256 + Adv(DLOG(G))

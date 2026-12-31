@@ -1,0 +1,8 @@
+id = "M_pos_aes128_03_zero_and_all_ff"
+category = "M"
+primary_mode = "test"
+expected_verdict = "PASS"
+positive_features = ["crypto.AES128"]
+
+[modes.test]
+expect = "PASS"

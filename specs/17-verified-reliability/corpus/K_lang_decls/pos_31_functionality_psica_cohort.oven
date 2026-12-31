@@ -1,0 +1,16 @@
+level L1
+
+@sequential
+functionality F_PSI_CA:
+  parties: S, C
+  cohort Guardians(5, threshold: 3)
+  state: server_set = empty_set
+  leakage: set_sizes: (Nat, Nat)
+
+  on input(S, InitSet(Y)):
+    server_set = Y
+    leak(set_sizes = (|Y|, 0))
+
+  on input(C, QuerySet(X)):
+    leak(set_sizes = (|server_set|, |X|))
+    deliver(C, Card(|X inter server_set|))

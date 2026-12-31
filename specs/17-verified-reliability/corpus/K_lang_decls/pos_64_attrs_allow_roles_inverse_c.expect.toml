@@ -1,0 +1,9 @@
+id = "K_pos_64_attrs_allow_roles_inverse_c"
+category = "K"
+primary_mode = "check"
+expected_verdict = "OK"
+notes = "Third file for allow, roles, inverse"
+positive_features = ["decl.level", "decl.fn", "stmt.return", "attr.allow", "attr.roles", "attr.inverse"]
+
+[modes.check]
+expect = "OK"

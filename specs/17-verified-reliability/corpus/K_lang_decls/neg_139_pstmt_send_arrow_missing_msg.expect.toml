@@ -1,0 +1,9 @@
+id = "K_neg_139_pstmt_send_arrow_missing_msg"
+category = "K"
+primary_mode = "check"
+expected_verdict = "MODEL-ILLFORMED"
+notes = "send arrow missing message expression"
+negative_features = ["pstmt.send_arrow"]
+
+[modes.check]
+expect = "MODEL-ILLFORMED"

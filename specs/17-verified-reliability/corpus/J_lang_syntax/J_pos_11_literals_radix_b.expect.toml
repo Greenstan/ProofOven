@@ -1,0 +1,12 @@
+id = "J_pos_11_literals_radix_b"
+category = "J"
+rationale = "All 10 literal forms encoding Ed25519-style domain constants."
+expected_verdict = "PASS"
+primary_mode = "test"
+positive_features = ["lit.int_dec", "lit.int_hex", "lit.int_bin", "lit.int_oct", "lit.bigint", "lit.float", "lit.str", "lit.bits_lit", "lit.none", "lit.empty_set", "op.card"]
+
+[modes.test]
+expect = "PASS"
+
+[modes.check]
+expect = "OK"

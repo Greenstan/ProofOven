@@ -1,0 +1,10 @@
+level L1
+
+[max_concurrency(16)]
+[concurrency(16)]
+[parallel_sessions(16)]
+[concurrent]
+[ros_exposed]
+protocol ConcBracket:
+  round 1:
+    A: output 1
