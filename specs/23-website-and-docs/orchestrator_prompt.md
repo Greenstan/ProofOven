@@ -520,6 +520,15 @@ bounds, parameters, recommendations):
   literature are the reference when available; cite them;
 - label broken, weak/discouraged, and standard choices correctly, using the
   source's own category;
+- **do not assign security badges to non-security utilities.** Deterministic
+  data structures, math/algebra helpers, codecs, formatting, and set
+  operations (for example `Set Algebra (-, <=, xor, inter, union)` in
+  `docs/stdlib/README.md`) must never be labelled `SECURE`, `Quantum-safe`,
+  `BROKEN`, or `STANDARDIZED PQC`. Use a neutral label (e.g. `UTILITY` /
+  `DATA` / `N/A`) and omit classical/quantum security-bit claims wherever
+  no cryptographic hardness assumption or security notion applies; the
+  security-matrix badge renderer must enforce this and not auto-infer
+  `Quantum-safe` from prose or missing quantum fields;
 - check numbers: key lengths, block sizes, rounds, security levels,
   birthdays, collision vs second-preimage, nonce/IV requirements, padding
   rules, domain separation;
@@ -534,6 +543,16 @@ text and the source.
 Maintain `reports/status_registry.md`: every feature, command, engine,
 primitive, tactic, notion, proof fragment and external tool is one of
 IMPLEMENTED, EXPERIMENTAL, IN PROGRESS / COMING SOON, PLANNED (not available),
+
+- **Homepage positioning (core advantages only):** homepage feature cards
+  and hero copy must highlight **core capabilities and concrete advantages**
+  (what a cryptographer can actually specify, verify, attack, and export),
+  not trivial syntax/convenience details or internal implementation jargon
+  (e.g., avoid leading with `ASCII Math Syntax`, `#![forbid(unsafe_code)]`,
+  `Tier-0`, `120/120`, `Adequacy Gates 1-6`, or internal module names such
+  as `DensitySem/AsyncUC`). Keep implementation details on architecture and
+  reference pages where readers expect them, and ensure every card claim
+  is accurate and backed by the current compiler.
 or REMOVED, with evidence. Every place that mentions it shows the status
 where a reader could otherwise think it works. The website's playground
 presets, feature lists and comparisons are checked against this registry.
