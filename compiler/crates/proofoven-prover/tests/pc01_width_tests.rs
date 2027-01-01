@@ -57,8 +57,9 @@ fn pc01_width_mismatch_and_unknown_width_are_rejected() {
     let report = compile_and_prove(&load_repo_file(width_rel));
     assert_ne!(report.verdict, OvenVerdict::Baked, "{width_rel} must not bake");
     assert!(
-        has_diag(&report, "E_PROVER_REWRITE_FAIL"),
-        "{width_rel}: expected rewrite rejection, got {:?}",
+        has_diag(&report, "E_PROVER_REWRITE_FAIL")
+            || has_diag(&report, "E_PROVER_UNCHECKED_TACTIC"),
+        "{width_rel}: expected rewrite rejection or unchecked saturation (Opus:RT-3-4), got {:?}",
         report.diagnostics
     );
     assert!(!hop_verified(&report), "{width_rel}: OTP hop must not be verified");
@@ -100,8 +101,9 @@ module WidthChange:
     let rep = compile_and_prove(width_change);
     assert_ne!(rep.verdict, OvenVerdict::Baked);
     assert!(
-        has_diag(&rep, "E_PROVER_REWRITE_FAIL"),
-        "width-changing hop diagnostics: {:?}",
+        has_diag(&rep, "E_PROVER_REWRITE_FAIL")
+            || has_diag(&rep, "E_PROVER_UNCHECKED_TACTIC"),
+        "width-changing hop diagnostics (Opus:RT-3-4: unproved saturation is Underbaked): {:?}",
         rep.diagnostics
     );
     assert!(!hop_verified(&rep));

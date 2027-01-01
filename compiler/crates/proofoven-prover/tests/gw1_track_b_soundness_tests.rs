@@ -541,16 +541,16 @@ module DecoyModule:
     let rep_after = prove_strict(exploit_after);
     assert_eq!(
         rep_after.verdict,
-        OvenVerdict::Burnt,
-        "RT3-1-4: pure DecoyModule.flip() must NOT allow `flip() - flip() === 0` to bake: {:?}",
+        OvenVerdict::Underbaked,
+        "RT3-1-4 (Opus:RT-3-4): pure DecoyModule.flip() must NOT allow `flip() - flip() === 0` to bake (unproved saturation is Underbaked): {:?}",
         rep_after.diagnostics
     );
     assert!(
         rep_after
             .diagnostics
             .iter()
-            .any(|d| d.code == "E_PROVER_REWRITE_FAIL"),
-        "expected E_PROVER_REWRITE_FAIL, got: {:?}",
+            .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC"),
+        "expected E_PROVER_UNCHECKED_TACTIC, got: {:?}",
         rep_after.diagnostics
     );
 
@@ -589,8 +589,8 @@ module DecoyModule:
     let rep_trans = prove_strict(exploit_transitive);
     assert_eq!(
         rep_trans.verdict,
-        OvenVerdict::Burnt,
-        "transitive cross-module impure wrapper must NOT prove `wrap() - wrap() === 0`: {:?}",
+        OvenVerdict::Underbaked,
+        "transitive cross-module impure wrapper must NOT prove `wrap() - wrap() === 0` (Opus:RT-3-4: unproved saturation is Underbaked): {:?}",
         rep_trans.diagnostics
     );
 
@@ -679,8 +679,8 @@ module FieldGZ17(secparam lambda = 128):
     let rep_sf = prove_strict(struct_field_exploit);
     assert_eq!(
         rep_sf.verdict,
-        OvenVerdict::Burnt,
-        "RT-GW1-6: scalar struct field `b.g: Z(17)` must NOT prove `(b.g^5)^4 === b.g^(5*4)`: {:?}",
+        OvenVerdict::Underbaked,
+        "RT-GW1-6 (Opus:RT-3-4): scalar struct field `b.g: Z(17)` must NOT prove `(b.g^5)^4 === b.g^(5*4)`: {:?}",
         rep_sf.diagnostics
     );
 

@@ -342,8 +342,8 @@ proof:
     let rep = compile_and_prove(src, &strict_cfg());
     assert_eq!(
         rep.verdict,
-        OvenVerdict::Burnt,
-        "impure fn coin_bit() - coin_bit() must NOT collapse to 0: {:?}",
+        OvenVerdict::Underbaked,
+        "impure fn coin_bit() - coin_bit() must NOT collapse to 0 (Opus:RT-3-4: unproved saturation is Underbaked): {:?}",
         all_diags(&rep)
     );
 }

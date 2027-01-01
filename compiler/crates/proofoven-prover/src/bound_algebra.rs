@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use proofoven_syntax::{BinOp, Expr, UnaryOp};
@@ -868,6 +868,18 @@ impl ExactRat {
             self.den.to_decimal_string()
         )
     }
+
+    pub fn numerator_decimal(&self) -> String {
+        self.num.to_decimal_string()
+    }
+
+    pub fn denominator_decimal(&self) -> String {
+        self.den.to_decimal_string()
+    }
+
+    pub fn den_pow2_exp(&self) -> Option<u32> {
+        self.den.exact_pow2_exp()
+    }
 }
 
 impl Ord for ExactRat {
@@ -1570,14 +1582,21 @@ impl BoundExpr {
         if coeff.is_zero() {
             return;
         }
-        let next = match self.exact_stat_terms.get(&term) {
-            Some(existing) => existing.add(&coeff),
-            None => coeff,
-        };
-        if next.is_zero() {
-            self.exact_stat_terms.remove(&term);
-        } else {
-            self.exact_stat_terms.insert(term, next);
+        let (mut cur_term, mut cur_coeff) = canonicalize_pow2_ratio_term(term, coeff);
+        loop {
+            let Some(existing) = self.exact_stat_terms.remove(&cur_term) else {
+                if !cur_coeff.is_zero() {
+                    self.exact_stat_terms.insert(cur_term, cur_coeff);
+                }
+                break;
+            };
+            let merged = existing.add(&cur_coeff);
+            if merged.is_zero() {
+                break;
+            }
+            let (next_term, next_coeff) = canonicalize_pow2_ratio_term(cur_term, merged);
+            cur_term = next_term;
+            cur_coeff = next_coeff;
         }
         self.sync_f64_cache();
     }
@@ -1645,15 +1664,7 @@ impl BoundExpr {
         }
         self.adv_terms.retain(|_, c| !c.is_zero());
         for (t, v) in &other.exact_stat_terms {
-            let next = match self.exact_stat_terms.get(t) {
-                Some(existing) => existing.add(v),
-                None => v.clone(),
-            };
-            if next.is_zero() {
-                self.exact_stat_terms.remove(t);
-            } else {
-                self.exact_stat_terms.insert(t.clone(), next);
-            }
+            self.insert_stat_term(t.clone(), v.clone());
         }
         self.sync_f64_cache();
     }
@@ -1675,6 +1686,28 @@ impl BoundExpr {
         if !self.exact_constant.is_zero() {
             if is_pure_const {
                 out.exact_constant = self.exact_constant.mul(&const_val);
+            } else if let Some(k) = self.exact_constant.den.exact_pow2_exp().filter(|&k| k >= 16) {
+                let all_neg = !factor.exact_terms.is_empty()
+                    && factor.exact_terms.values().all(ExactRat::is_neg);
+                let signed_factor = if all_neg {
+                    factor.scale_exact(&ExactRat::from_i64(-1))
+                } else {
+                    factor.clone()
+                };
+                let (poly_c, n_str) = poly_to_coeff_and_numer(&signed_factor);
+                let num_rat = ExactRat::from_bignat_ratio(
+                    self.exact_constant.neg ^ all_neg,
+                    self.exact_constant.num.clone(),
+                    BigNat::one(),
+                )
+                .unwrap_or_else(ExactRat::zero);
+                out.insert_stat_term(
+                    StatTerm::Pow2Ratio {
+                        numer: n_str,
+                        pow2_sym: k.to_string(),
+                    },
+                    num_rat.mul(&poly_c),
+                );
             } else {
                 let raw = format!(
                     "({}) * {}",
@@ -2193,84 +2226,240 @@ impl fmt::Display for BoundExpr {
 /// Parse a `BoundExpr` directly from a `proofoven_syntax::Expr` using exact rational arithmetic
 /// (upper-bound polarity: sound for LHS summed hop losses).
 pub fn parse_bound_ast(expr: &Expr) -> BoundExpr {
-    parse_bound_ast_polarity(expr, true)
+    parse_bound_ast_with_consts(expr, &BTreeMap::new())
 }
 
 /// Parse a `BoundExpr` with lower-bound polarity (`RT-W1-5`): sound for RHS claimed bounds,
 /// never inflating `sqrt(...)` via subadditive sum splitting or ceiling rational roots.
 pub fn parse_bound_ast_lower(expr: &Expr) -> BoundExpr {
-    parse_bound_ast_polarity(expr, false)
+    parse_bound_ast_lower_with_consts(expr, &BTreeMap::new())
 }
 
-fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
+/// Parse a `BoundExpr` (upper-bound polarity) resolving lexical `const` definitions in `consts`
+/// with cycle protection (`DS:EXT-GW5-108`).
+pub fn parse_bound_ast_with_consts(expr: &Expr, consts: &BTreeMap<String, Expr>) -> BoundExpr {
+    let mut visiting = BTreeSet::new();
+    parse_bound_ast_polarity(expr, true, consts, &mut visiting)
+}
+
+/// Parse a `BoundExpr` (lower-bound polarity) resolving lexical `const` definitions in `consts`
+/// with cycle protection (`DS:EXT-GW5-108`).
+pub fn parse_bound_ast_lower_with_consts(
+    expr: &Expr,
+    consts: &BTreeMap<String, Expr>,
+) -> BoundExpr {
+    let mut visiting = BTreeSet::new();
+    parse_bound_ast_polarity(expr, false, consts, &mut visiting)
+}
+
+fn invalid_cyclic_const_bound(name: &str) -> BoundExpr {
+    let mut out = BoundExpr::zero();
+    out.insert_stat_term(
+        StatTerm::Raw(format!("invalid_cyclic_const({name})")),
+        ExactRat::one(),
+    );
+    out
+}
+
+fn canonicalize_pow2_ratio_term(term: StatTerm, coeff: ExactRat) -> (StatTerm, ExactRat) {
+    let StatTerm::Pow2Ratio { numer, pow2_sym } = term else {
+        return (term, coeff);
+    };
+    let Ok(b) = pow2_sym.parse::<u32>() else {
+        return (StatTerm::Pow2Ratio { numer, pow2_sym }, coeff);
+    };
+    if b < 16 || coeff.is_zero() {
+        return (StatTerm::Pow2Ratio { numer, pow2_sym }, coeff);
+    }
+    // Fold pure power-of-2 denominators (e.g. `1/2^64` from `q_V^2 / 2^64 / 2^64`) into `2^b`.
+    if let Some(k) = coeff.den.exact_pow2_exp().filter(|&k| k > 0) {
+        if let Some(nb) = b.checked_add(k).filter(|&nb| nb <= 16_384) {
+            let new_coeff = ExactRat::from_bignat_ratio(coeff.neg, coeff.num, BigNat::one())
+                .unwrap_or_else(ExactRat::zero);
+            return (
+                StatTerm::Pow2Ratio {
+                    numer,
+                    pow2_sym: nb.to_string(),
+                },
+                new_coeff,
+            );
+        }
+    }
+    // Fold power-of-2 factors in the numerator coefficient (e.g. `2 * q_V^2 / 2^129`,
+    // `q_V^2 / 2^256 * 2^128`) down into `2^b` while keeping `b >= 16`.
+    let tz = coeff.num.trailing_zeros();
+    if tz > 0 && b > 16 {
+        let shift = tz.min((b - 16) as usize);
+        if shift > 0 {
+            let new_num = coeff.num.shr_bits(shift);
+            let new_b = b - shift as u32;
+            let new_coeff = ExactRat::from_bignat_ratio(coeff.neg, new_num, coeff.den)
+                .unwrap_or_else(ExactRat::zero);
+            return (
+                StatTerm::Pow2Ratio {
+                    numer,
+                    pow2_sym: new_b.to_string(),
+                },
+                new_coeff,
+            );
+        }
+    }
+    (StatTerm::Pow2Ratio { numer, pow2_sym }, coeff)
+}
+
+fn parse_bound_ast_polarity(
+    expr: &Expr,
+    upper: bool,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+) -> BoundExpr {
     // Handle lemma inequalities like `Pr[...] <= RHS` by extracting RHS.
     if let Expr::Binary { op: BinOp::Le, rhs, .. } = expr {
-        return parse_bound_ast_polarity(&rhs.node, upper);
+        return parse_bound_ast_polarity(&rhs.node, upper, consts, visiting);
     }
 
     match expr {
         Expr::Int(n) => BoundExpr::constant_exact(ExactRat::from_i128(*n)),
-        Expr::BigInt(s) => BoundExpr::constant_exact(
-            ExactRat::from_decimal_str(s).unwrap_or_else(ExactRat::zero),
-        ),
+        Expr::BigInt(s) => {
+            let cleaned: String = s.chars().filter(|&c| c != '_').collect();
+            match ExactRat::from_decimal_str(&cleaned) {
+                Some(v) => BoundExpr::constant_exact(v),
+                None => {
+                    let mut out = BoundExpr::zero();
+                    out.insert_stat_term(
+                        StatTerm::Raw(format!("invalid_bigint({s})")),
+                        ExactRat::one(),
+                    );
+                    out
+                }
+            }
+        }
         Expr::Float(x) => BoundExpr::constant_exact(ExactRat::from_f64(*x)),
         Expr::Unary {
             op: UnaryOp::Neg,
             expr: inner,
-        } => parse_bound_ast_polarity(&inner.node, !upper).negate(),
+        } => parse_bound_ast_polarity(&inner.node, !upper, consts, visiting).negate(),
         Expr::Binary {
             op: BinOp::Add,
             lhs,
             rhs,
-        } => parse_bound_ast_polarity(&lhs.node, upper).add(&parse_bound_ast_polarity(&rhs.node, upper)),
+        } => parse_bound_ast_polarity(&lhs.node, upper, consts, visiting)
+            .add(&parse_bound_ast_polarity(&rhs.node, upper, consts, visiting)),
         Expr::Binary {
             op: BinOp::Sub,
             lhs,
             rhs,
-        } => parse_bound_ast_polarity(&lhs.node, upper)
-            .add(&parse_bound_ast_polarity(&rhs.node, !upper).negate()),
+        } => parse_bound_ast_polarity(&lhs.node, upper, consts, visiting)
+            .add(&parse_bound_ast_polarity(&rhs.node, !upper, consts, visiting).negate()),
         Expr::Binary {
             op: BinOp::Mul,
             lhs,
             rhs,
         } => {
-            if let (Some(lv), Some(rv)) = (eval_const_exact(&lhs.node), eval_const_exact(&rhs.node))
-            {
+            let mut cycle_hit = None;
+            if let (Some(lv), Some(rv)) = (
+                eval_const_exact_with_consts(&lhs.node, consts, visiting, &mut cycle_hit),
+                eval_const_exact_with_consts(&rhs.node, consts, visiting, &mut cycle_hit),
+            ) {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
                 return BoundExpr::constant_exact(lv.mul(&rv));
+            }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
+            }
+            // Normalize `(k / 2^n) * poly` and `poly * (k / 2^n)` (`n >= 16`) directly into
+            // `Pow2Ratio` without splitting mixed-sign polynomials like `q_V * (q_V - 1)`
+            // (`Opus:RT-7-2`).
+            if let Some(lv) =
+                eval_const_exact_with_consts(&lhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if cycle_hit.is_none() && lv.den.exact_pow2_exp().is_some_and(|k| k >= 16) {
+                    if let Some(poly) =
+                        expr_as_sym_coeff_with_consts(&rhs.node, consts, visiting, &mut cycle_hit)
+                    {
+                        if let Some(cyc) = cycle_hit {
+                            return invalid_cyclic_const_bound(&cyc);
+                        }
+                        return BoundExpr::constant_exact(lv).mul_by_coeff(&poly);
+                    }
+                }
+            }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
+            }
+            if let Some(rv) =
+                eval_const_exact_with_consts(&rhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if cycle_hit.is_none() && rv.den.exact_pow2_exp().is_some_and(|k| k >= 16) {
+                    if let Some(poly) =
+                        expr_as_sym_coeff_with_consts(&lhs.node, consts, visiting, &mut cycle_hit)
+                    {
+                        if let Some(cyc) = cycle_hit {
+                            return invalid_cyclic_const_bound(&cyc);
+                        }
+                        return BoundExpr::constant_exact(rv).mul_by_coeff(&poly);
+                    }
+                }
+            }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
             }
             // RT3-W1-01 + RT4-W1-04: Sound polarity-aware multiplication by a symbolic coefficient.
             // Split mixed-sign coefficients `c = c_pos + c_neg` so positive terms keep `upper`
             // polarity while negative terms flip to `!upper` (prevents `(q - 1) * max(A, B)` from
             // inflating `max(A, B)` to `A + B` on RHS, while preserving negative terms for `W1-P2-19`).
-            let mul_with_sym_polarity = |c: &SymCoeff, other: &Expr| -> BoundExpr {
-                if !c.has_negative_term() {
-                    return parse_bound_ast_polarity(other, upper).mul_by_coeff(c);
-                }
-                let all_neg = !c.exact_terms.is_empty()
-                    && c.exact_terms.values().all(ExactRat::is_neg);
-                if all_neg {
-                    return parse_bound_ast_polarity(other, !upper).mul_by_coeff(c);
-                }
-                let mut c_pos = SymCoeff::default();
-                let mut c_neg = SymCoeff::default();
-                for (mono, val) in &c.exact_terms {
-                    if val.is_neg() {
-                        c_neg.exact_terms.insert(mono.clone(), val.clone());
-                    } else if !val.is_zero() {
-                        c_pos.exact_terms.insert(mono.clone(), val.clone());
+            let mul_with_sym_polarity =
+                |c: &SymCoeff, other: &Expr, visiting: &mut BTreeSet<String>| -> BoundExpr {
+                    if !c.has_negative_term() {
+                        return parse_bound_ast_polarity(other, upper, consts, visiting)
+                            .mul_by_coeff(c);
                     }
+                    let all_neg = !c.exact_terms.is_empty()
+                        && c.exact_terms.values().all(ExactRat::is_neg);
+                    if all_neg {
+                        return parse_bound_ast_polarity(other, !upper, consts, visiting)
+                            .mul_by_coeff(c);
+                    }
+                    let mut c_pos = SymCoeff::default();
+                    let mut c_neg = SymCoeff::default();
+                    for (mono, val) in &c.exact_terms {
+                        if val.is_neg() {
+                            c_neg.exact_terms.insert(mono.clone(), val.clone());
+                        } else if !val.is_zero() {
+                            c_pos.exact_terms.insert(mono.clone(), val.clone());
+                        }
+                    }
+                    c_pos.sync_f64_cache();
+                    c_neg.sync_f64_cache();
+                    let pos_part = parse_bound_ast_polarity(other, upper, consts, visiting)
+                        .mul_by_coeff(&c_pos);
+                    let neg_part = parse_bound_ast_polarity(other, !upper, consts, visiting)
+                        .mul_by_coeff(&c_neg);
+                    pos_part.add(&neg_part)
+                };
+            if let Some(c) =
+                expr_as_sym_coeff_with_consts(&lhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
                 }
-                c_pos.sync_f64_cache();
-                c_neg.sync_f64_cache();
-                let pos_part = parse_bound_ast_polarity(other, upper).mul_by_coeff(&c_pos);
-                let neg_part = parse_bound_ast_polarity(other, !upper).mul_by_coeff(&c_neg);
-                pos_part.add(&neg_part)
-            };
-            if let Some(c) = expr_as_sym_coeff(&lhs.node) {
-                return mul_with_sym_polarity(&c, &rhs.node);
+                return mul_with_sym_polarity(&c, &rhs.node, visiting);
             }
-            if let Some(c) = expr_as_sym_coeff(&rhs.node) {
-                return mul_with_sym_polarity(&c, &lhs.node);
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
+            }
+            if let Some(c) =
+                expr_as_sym_coeff_with_consts(&rhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
+                return mul_with_sym_polarity(&c, &lhs.node, visiting);
+            }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
             }
             let raw = format!(
                 "({}) * ({})",
@@ -2286,8 +2475,14 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
             lhs,
             rhs,
         } => {
+            let mut cycle_hit = None;
             // Pure exact rational constants (including `1/4`, `1/2`, `1 / 2^256`, `3 / 2^512`)!
-            if let Some(d) = eval_const_exact(&rhs.node) {
+            if let Some(d) =
+                eval_const_exact_with_consts(&rhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
                 if d.is_zero() {
                     let mut out = BoundExpr::zero();
                     out.insert_stat_term(
@@ -2296,36 +2491,143 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
                     );
                     return out;
                 }
-                if let Some(n) = eval_const_exact(&lhs.node) {
+                if let Some(n) =
+                    eval_const_exact_with_consts(&lhs.node, consts, visiting, &mut cycle_hit)
+                {
+                    if let Some(cyc) = cycle_hit {
+                        return invalid_cyclic_const_bound(&cyc);
+                    }
                     if let Some(q) = n.div(&d) {
                         return BoundExpr::constant_exact(q);
                     }
                 }
             }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
+            }
             // Exact cancellation `2^(sym + o1) / 2^(sym + o2) = 2^(o1 - o2)` (e.g. `2^lambda / 2^lambda = 1`).
-            if let (Some((lsym, loff)), Some((rsym, roff))) =
-                (parse_pow2_expr(&lhs.node), parse_pow2_expr(&rhs.node))
-            {
+            if let (Some((lsym, loff)), Some((rsym, roff))) = (
+                parse_pow2_expr_with_consts(&lhs.node, consts, visiting, &mut cycle_hit),
+                parse_pow2_expr_with_consts(&rhs.node, consts, visiting, &mut cycle_hit),
+            ) {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
                 if lsym == rsym {
-                    return BoundExpr::constant_exact(ExactRat::pow2_i32(loff - roff));
+                    let Some(diff) = loff.checked_sub(roff) else {
+                        return invalid_cyclic_const_bound("pow2_offset_overflow");
+                    };
+                    if !(-1_000_000..=1_000_000).contains(&diff) {
+                        return invalid_cyclic_const_bound("pow2_offset_overflow");
+                    }
+                    return BoundExpr::constant_exact(ExactRat::pow2_i32(diff));
                 }
             }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
+            }
+            // Fold nested division by powers of 2 such as `q_V^2 / 2^64 / 2^64 -> q_V^2 / 2^128`
+            // without disturbing compound inner divisors (`RT-W14-29`, `Opus:RT-7-2`).
+            if let Expr::Binary {
+                op: BinOp::Div,
+                rhs: inner_rhs,
+                ..
+            } = &lhs.node
+            {
+                if parse_pow2_expr_with_consts(&inner_rhs.node, consts, visiting, &mut cycle_hit)
+                    .is_some()
+                {
+                    if let Some(cyc) = cycle_hit {
+                        return invalid_cyclic_const_bound(&cyc);
+                    }
+                    if let Some(d) =
+                        eval_const_exact_with_consts(&rhs.node, consts, visiting, &mut cycle_hit)
+                    {
+                        if let Some(cyc) = cycle_hit {
+                            return invalid_cyclic_const_bound(&cyc);
+                        }
+                        if d.is_zero() {
+                            let mut out = BoundExpr::zero();
+                            out.insert_stat_term(
+                                StatTerm::Raw("invalid_div_by_zero".to_string()),
+                                ExactRat::one(),
+                            );
+                            return out;
+                        }
+                        if let Some(inv) = ExactRat::one().div(&d) {
+                            let eff_upper = if d.is_neg() { !upper } else { upper };
+                            return parse_bound_ast_polarity(&lhs.node, eff_upper, consts, visiting)
+                                .mul_by_coeff(&SymCoeff::constant_exact(inv));
+                        }
+                    }
+                }
+            }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
+            }
             // Ratio over `2^(sym + offset)` or `2^k` (k >= 16) with symbolic numerator,
-            // e.g. `(q_H + delta)^2 / 2^(lambda + 1)`, `q^2 / 2^256`.
-            if let Some((pow2_sym, pow2_offset)) = parse_pow2_expr(&rhs.node) {
-                let (ncoeff, numer) = normalize_numer_expr(&lhs.node);
+            // e.g. `(q_H + delta)^2 / 2^(lambda + 1)`, `q^2 / 2^256`, `q_V^2 / 2^(64 + 64)`,
+            // `q_V^2 / (2^64 * 2^64)`.
+            if let Some((pow2_sym, pow2_offset)) =
+                parse_pow2_expr_with_consts(&rhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
+                let (ncoeff, numer) =
+                    normalize_numer_expr_with_consts(&lhs.node, consts, visiting, &mut cycle_hit);
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
                 let coeff = ncoeff.mul(&ExactRat::pow2_i32(-pow2_offset));
                 let mut out = BoundExpr::zero();
                 out.insert_stat_term(StatTerm::Pow2Ratio { numer, pow2_sym }, coeff);
                 return out;
             }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
+            }
+            // Exact monomial cancellation for `num / (den_mono * 2^k)` (e.g. `q_V^3 / (q_V * 2^128)`)
+            // under the standard `var >= 1` invariant (`Opus:RT-7-2`).
+            if let Some(((pow2_sym, pow2_offset), den_poly)) =
+                split_pow2_and_den_poly(&rhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
+                if let Some(num_poly) =
+                    expr_as_sym_coeff_with_consts(&lhs.node, consts, visiting, &mut cycle_hit)
+                {
+                    if let Some(cyc) = cycle_hit {
+                        return invalid_cyclic_const_bound(&cyc);
+                    }
+                    if let Some(quot) = exact_div_by_monomial(&num_poly, &den_poly) {
+                        let (ncoeff, numer) = poly_to_coeff_and_numer(&quot);
+                        let coeff = ncoeff.mul(&ExactRat::pow2_i32(-pow2_offset));
+                        let mut out = BoundExpr::zero();
+                        out.insert_stat_term(StatTerm::Pow2Ratio { numer, pow2_sym }, coeff);
+                        return out;
+                    }
+                }
+            }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
+            }
             // Fallback division by exact constant
-            if let Some(d) = eval_const_exact(&rhs.node) {
+            if let Some(d) =
+                eval_const_exact_with_consts(&rhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
                 if let Some(inv) = ExactRat::one().div(&d) {
                     let eff_upper = if d.is_neg() { !upper } else { upper };
-                    return parse_bound_ast_polarity(&lhs.node, eff_upper)
+                    return parse_bound_ast_polarity(&lhs.node, eff_upper, consts, visiting)
                         .mul_by_coeff(&SymCoeff::constant_exact(inv));
                 }
+            }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
             }
             let raw = format_expr_compact(expr);
             let mut out = BoundExpr::zero();
@@ -2337,19 +2639,77 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
             lhs,
             rhs,
         } => {
+            let mut cycle_hit = None;
             // `X^(1/2)` — uses the same sound `apply_sqrt` as `sqrt(X)` (`DEEP-LAT-04`, `AUD-PRV-46`).
-            if let Some(exp_r) = eval_const_exact(&rhs.node) {
+            if let Some(exp_r) =
+                eval_const_exact_with_consts(&rhs.node, consts, visiting, &mut cycle_hit)
+            {
+                if let Some(cyc) = cycle_hit {
+                    return invalid_cyclic_const_bound(&cyc);
+                }
                 let half = ExactRat::from_ratio(1, 2).unwrap();
                 if exp_r == half {
-                    return apply_sqrt(parse_bound_ast_polarity(&lhs.node, upper), upper);
+                    return apply_sqrt(
+                        parse_bound_ast_polarity(&lhs.node, upper, consts, visiting),
+                        upper,
+                    );
                 }
-                if let Some(base) = eval_const_exact(&lhs.node) {
-                    if let Some(exp_i) = exp_r.to_i64_if_int().and_then(|e| i32::try_from(e).ok()) {
+                if let Some(exp_i) = exp_r.to_i64_if_int().and_then(|e| i32::try_from(e).ok()) {
+                    if let Some(base) =
+                        eval_const_exact_with_consts(&lhs.node, consts, visiting, &mut cycle_hit)
+                    {
+                        if let Some(cyc) = cycle_hit {
+                            return invalid_cyclic_const_bound(&cyc);
+                        }
                         if let Some(p) = base.pow_i32(exp_i) {
                             return BoundExpr::constant_exact(p);
                         }
                     }
+                    if let Some(cyc) = cycle_hit {
+                        return invalid_cyclic_const_bound(&cyc);
+                    }
+                    // Normalize `(poly / 2^k)^n` (e.g. `(q_V / 2^64)^2 -> q_V^2 / 2^128`) (`Opus:RT-7-2`).
+                    if (1..=32).contains(&exp_i) {
+                        let exp_u = exp_i as u32;
+                        let base_b = parse_bound_ast_polarity(&lhs.node, upper, consts, visiting);
+                        if base_b.exact_constant.is_zero()
+                            && base_b.adv_terms.is_empty()
+                            && base_b.exact_stat_terms.len() == 1
+                        {
+                            let (st, c) = base_b.exact_stat_terms.iter().next().unwrap();
+                            if !c.is_neg() {
+                                if let StatTerm::Pow2Ratio { numer, pow2_sym } = st {
+                                    if let Some(new_b) = pow2_sym
+                                        .parse::<u32>()
+                                        .ok()
+                                        .and_then(|b| b.checked_mul(exp_u))
+                                        .filter(|&nb| nb <= 16_384)
+                                    {
+                                        if let (Some(np), Some(new_c)) = (
+                                            parse_numer_as_poly(numer)
+                                                .and_then(|p| p.pow_u32(exp_u)),
+                                            c.pow_i32(exp_i),
+                                        ) {
+                                            let (nf, n_str) = poly_to_coeff_and_numer(&np);
+                                            let mut out = BoundExpr::zero();
+                                            out.insert_stat_term(
+                                                StatTerm::Pow2Ratio {
+                                                    numer: n_str,
+                                                    pow2_sym: new_b.to_string(),
+                                                },
+                                                new_c.mul(&nf),
+                                            );
+                                            return out;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            if let Some(cyc) = cycle_hit {
+                return invalid_cyclic_const_bound(&cyc);
             }
             let raw = format_expr_compact(expr);
             let mut out = BoundExpr::zero();
@@ -2367,7 +2727,10 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
             }
             if cname.eq_ignore_ascii_case("sqrt") {
                 if let Some(a0) = args.first() {
-                    return apply_sqrt(parse_bound_ast_polarity(&a0.value.node, upper), upper);
+                    return apply_sqrt(
+                        parse_bound_ast_polarity(&a0.value.node, upper, consts, visiting),
+                        upper,
+                    );
                 }
             }
             if cname.eq_ignore_ascii_case("negl") {
@@ -2382,7 +2745,7 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
             if cname.eq_ignore_ascii_case("max") {
                 let sub: Vec<BoundExpr> = args
                     .iter()
-                    .map(|a| parse_bound_ast_polarity(&a.value.node, upper))
+                    .map(|a| parse_bound_ast_polarity(&a.value.node, upper, consts, visiting))
                     .collect();
                 return BoundExpr::max_all_with_polarity(&sub, upper);
             }
@@ -2394,6 +2757,14 @@ fn parse_bound_ast_polarity(expr: &Expr, upper: bool) -> BoundExpr {
         Expr::Ident(id) => {
             if id == "0" {
                 return BoundExpr::zero();
+            }
+            if let Some(rhs) = consts.get(id) {
+                if !visiting.insert(id.clone()) {
+                    return invalid_cyclic_const_bound(id);
+                }
+                let resolved = parse_bound_ast_polarity(rhs, upper, consts, visiting);
+                visiting.remove(id);
+                return resolved;
             }
             let mut out = BoundExpr::zero();
             out.insert_stat_term(StatTerm::Raw(id.clone()), ExactRat::one());
@@ -2689,44 +3060,105 @@ fn callee_name(expr: &Expr) -> String {
 }
 
 fn eval_const_exact(expr: &Expr) -> Option<ExactRat> {
+    let empty = BTreeMap::new();
+    let mut visiting = BTreeSet::new();
+    let mut cycle_hit = None;
+    eval_const_exact_with_consts(expr, &empty, &mut visiting, &mut cycle_hit)
+}
+
+fn eval_const_exact_with_consts(
+    expr: &Expr,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+    cycle_hit: &mut Option<String>,
+) -> Option<ExactRat> {
+    let mut memo: BTreeMap<String, Option<ExactRat>> = BTreeMap::new();
+    eval_const_exact_with_consts_memo(expr, consts, visiting, cycle_hit, &mut memo)
+}
+
+fn eval_const_exact_with_consts_memo(
+    expr: &Expr,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+    cycle_hit: &mut Option<String>,
+    memo: &mut BTreeMap<String, Option<ExactRat>>,
+) -> Option<ExactRat> {
     match expr {
         Expr::Int(n) => Some(ExactRat::from_i128(*n)),
-        Expr::BigInt(s) => ExactRat::from_decimal_str(s),
+        Expr::BigInt(s) => {
+            let cleaned: String = s.chars().filter(|&c| c != '_').collect();
+            ExactRat::from_decimal_str(&cleaned)
+        }
         Expr::Float(x) if x.is_finite() => Some(ExactRat::from_f64(*x)),
+        Expr::Ident(id) => {
+            if let Some(cached) = memo.get(id) {
+                return cached.clone();
+            }
+            let rhs = consts.get(id)?;
+            if !visiting.insert(id.clone()) {
+                if cycle_hit.is_none() {
+                    *cycle_hit = Some(id.clone());
+                }
+                return None;
+            }
+            let res = eval_const_exact_with_consts_memo(rhs, consts, visiting, cycle_hit, memo);
+            visiting.remove(id);
+            memo.insert(id.clone(), res.clone());
+            res
+        }
         Expr::Unary {
             op: UnaryOp::Neg,
             expr,
-        } => eval_const_exact(&expr.node).map(|v| v.neg()),
+        } => eval_const_exact_with_consts_memo(&expr.node, consts, visiting, cycle_hit, memo)
+            .map(|v| v.neg()),
         Expr::Binary {
             op: BinOp::Add,
             lhs,
             rhs,
-        } => Some(eval_const_exact(&lhs.node)?.add(&eval_const_exact(&rhs.node)?)),
+        } => Some(
+            eval_const_exact_with_consts_memo(&lhs.node, consts, visiting, cycle_hit, memo)?
+                .add(&eval_const_exact_with_consts_memo(
+                    &rhs.node, consts, visiting, cycle_hit, memo,
+                )?),
+        ),
         Expr::Binary {
             op: BinOp::Sub,
             lhs,
             rhs,
-        } => Some(eval_const_exact(&lhs.node)?.sub(&eval_const_exact(&rhs.node)?)),
+        } => Some(
+            eval_const_exact_with_consts_memo(&lhs.node, consts, visiting, cycle_hit, memo)?.sub(
+                &eval_const_exact_with_consts_memo(&rhs.node, consts, visiting, cycle_hit, memo)?,
+            ),
+        ),
         Expr::Binary {
             op: BinOp::Mul,
             lhs,
             rhs,
-        } => Some(eval_const_exact(&lhs.node)?.mul(&eval_const_exact(&rhs.node)?)),
+        } => Some(
+            eval_const_exact_with_consts_memo(&lhs.node, consts, visiting, cycle_hit, memo)?.mul(
+                &eval_const_exact_with_consts_memo(&rhs.node, consts, visiting, cycle_hit, memo)?,
+            ),
+        ),
         Expr::Binary {
             op: BinOp::Div,
             lhs,
             rhs,
         } => {
-            let d = eval_const_exact(&rhs.node)?;
-            eval_const_exact(&lhs.node)?.div(&d)
+            let n =
+                eval_const_exact_with_consts_memo(&lhs.node, consts, visiting, cycle_hit, memo)?;
+            let d =
+                eval_const_exact_with_consts_memo(&rhs.node, consts, visiting, cycle_hit, memo)?;
+            n.div(&d)
         }
         Expr::Binary {
             op: BinOp::Pow,
             lhs,
             rhs,
         } => {
-            let base = eval_const_exact(&lhs.node)?;
-            let exp_r = eval_const_exact(&rhs.node)?;
+            let base =
+                eval_const_exact_with_consts_memo(&lhs.node, consts, visiting, cycle_hit, memo)?;
+            let exp_r =
+                eval_const_exact_with_consts_memo(&rhs.node, consts, visiting, cycle_hit, memo)?;
             let exp_i = exp_r.to_i64_if_int().and_then(|e| i32::try_from(e).ok())?;
             base.pow_i32(exp_i)
         }
@@ -2838,27 +3270,61 @@ fn apply_sqrt(inner: BoundExpr, upper: bool) -> BoundExpr {
 }
 
 fn expr_as_sym_coeff(expr: &Expr) -> Option<SymCoeff> {
-    if let Some(v) = eval_const_exact(expr) {
+    let empty = BTreeMap::new();
+    let mut visiting = BTreeSet::new();
+    let mut cycle_hit = None;
+    expr_as_sym_coeff_with_consts(expr, &empty, &mut visiting, &mut cycle_hit)
+}
+
+fn expr_as_sym_coeff_with_consts(
+    expr: &Expr,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+    cycle_hit: &mut Option<String>,
+) -> Option<SymCoeff> {
+    if let Some(v) = eval_const_exact_with_consts(expr, consts, visiting, cycle_hit) {
         return Some(SymCoeff::constant_exact(v));
     }
+    if cycle_hit.is_some() {
+        return None;
+    }
     match expr {
-        Expr::Ident(id) => Some(SymCoeff::var(id.clone())),
+        Expr::Ident(id) => {
+            if let Some(rhs) = consts.get(id) {
+                if !visiting.insert(id.clone()) {
+                    if cycle_hit.is_none() {
+                        *cycle_hit = Some(id.clone());
+                    }
+                    return None;
+                }
+                let res = expr_as_sym_coeff_with_consts(rhs, consts, visiting, cycle_hit);
+                visiting.remove(id);
+                return res;
+            }
+            Some(SymCoeff::var(id.clone()))
+        }
         Expr::Unary {
             op: UnaryOp::Neg,
             expr: inner,
-        } => Some(expr_as_sym_coeff(&inner.node)?.scale_exact(&ExactRat::from_i64(-1))),
+        } => Some(
+            expr_as_sym_coeff_with_consts(&inner.node, consts, visiting, cycle_hit)?
+                .scale_exact(&ExactRat::from_i64(-1)),
+        ),
         Expr::Binary {
             op: BinOp::Mul,
             lhs,
             rhs,
-        } => Some(expr_as_sym_coeff(&lhs.node)?.mul(&expr_as_sym_coeff(&rhs.node)?)),
+        } => Some(
+            expr_as_sym_coeff_with_consts(&lhs.node, consts, visiting, cycle_hit)?
+                .mul(&expr_as_sym_coeff_with_consts(&rhs.node, consts, visiting, cycle_hit)?),
+        ),
         Expr::Binary {
             op: BinOp::Add,
             lhs,
             rhs,
         } => {
-            let mut l = expr_as_sym_coeff(&lhs.node)?;
-            l.add_assign(&expr_as_sym_coeff(&rhs.node)?);
+            let mut l = expr_as_sym_coeff_with_consts(&lhs.node, consts, visiting, cycle_hit)?;
+            l.add_assign(&expr_as_sym_coeff_with_consts(&rhs.node, consts, visiting, cycle_hit)?);
             Some(l)
         }
         Expr::Binary {
@@ -2866,8 +3332,9 @@ fn expr_as_sym_coeff(expr: &Expr) -> Option<SymCoeff> {
             lhs,
             rhs,
         } => {
-            let mut l = expr_as_sym_coeff(&lhs.node)?;
-            let r = expr_as_sym_coeff(&rhs.node)?.scale_exact(&ExactRat::from_i64(-1));
+            let mut l = expr_as_sym_coeff_with_consts(&lhs.node, consts, visiting, cycle_hit)?;
+            let r = expr_as_sym_coeff_with_consts(&rhs.node, consts, visiting, cycle_hit)?
+                .scale_exact(&ExactRat::from_i64(-1));
             l.add_assign(&r);
             Some(l)
         }
@@ -2876,10 +3343,11 @@ fn expr_as_sym_coeff(expr: &Expr) -> Option<SymCoeff> {
             lhs,
             rhs,
         } => {
-            if let Some(p) = eval_const_exact(&rhs.node) {
+            if let Some(p) = eval_const_exact_with_consts(&rhs.node, consts, visiting, cycle_hit) {
                 if let Some(pi) = p.to_i64_if_int() {
                     if pi >= 0 && pi <= 32 {
-                        let base = expr_as_sym_coeff(&lhs.node)?;
+                        let base =
+                            expr_as_sym_coeff_with_consts(&lhs.node, consts, visiting, cycle_hit)?;
                         return base.pow_u32(pi as u32);
                     }
                 }
@@ -2890,7 +3358,26 @@ fn expr_as_sym_coeff(expr: &Expr) -> Option<SymCoeff> {
     }
 }
 
-fn parse_pow2_expr(expr: &Expr) -> Option<(String, i32)> {
+fn parse_pow2_expr_with_consts(
+    expr: &Expr,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+    cycle_hit: &mut Option<String>,
+) -> Option<(String, i32)> {
+    // Recognize any pure constant expression equal to 2^k for k >= 16,
+    // e.g. `2^(64 + 64)`, `2^64 * 2^64`, or `2^L` where `const L = 128`.
+    if let Some(val) = eval_const_exact_with_consts(expr, consts, visiting, cycle_hit) {
+        if !val.is_neg() && val.den.is_one() {
+            if let Some(k) = val.num.exact_pow2_exp() {
+                if k >= 16 {
+                    return Some((format!("{k}"), 0));
+                }
+            }
+        }
+    }
+    if cycle_hit.is_some() {
+        return None;
+    }
     let Expr::Binary {
         op: BinOp::Pow,
         lhs,
@@ -2899,25 +3386,43 @@ fn parse_pow2_expr(expr: &Expr) -> Option<(String, i32)> {
     else {
         return None;
     };
-    let base = eval_const_exact(&lhs.node)?;
+    let base = eval_const_exact_with_consts(&lhs.node, consts, visiting, cycle_hit)?;
     if base != ExactRat::from_i64(2) {
         return None;
     }
     match &rhs.node {
-        Expr::Ident(sym) => Some((sym.clone(), 0)),
+        Expr::Ident(sym) => {
+            if cycle_hit.is_some() {
+                return None;
+            }
+            Some((sym.clone(), 0))
+        }
         Expr::Int(n) if *n >= 16 => Some((format!("{n}"), 0)),
         Expr::Binary {
             op: BinOp::Add,
             lhs: rl,
             rhs: rr,
         } => {
-            if let (Expr::Ident(sym), Some(off)) = (&rl.node, eval_const_exact(&rr.node)) {
-                let off_i = off.to_i64_if_int().and_then(|v| i32::try_from(v).ok())?;
-                return Some((sym.clone(), off_i));
+            if let (Expr::Ident(sym), Some(off)) = (
+                &rl.node,
+                eval_const_exact_with_consts(&rr.node, consts, visiting, cycle_hit),
+            ) {
+                if cycle_hit.is_none() && !consts.contains_key(sym) {
+                    let off_i = off.to_i64_if_int().and_then(|v| i32::try_from(v).ok())?;
+                    return Some((sym.clone(), off_i));
+                }
             }
-            if let (Some(off), Expr::Ident(sym)) = (eval_const_exact(&rl.node), &rr.node) {
-                let off_i = off.to_i64_if_int().and_then(|v| i32::try_from(v).ok())?;
-                return Some((sym.clone(), off_i));
+            if cycle_hit.is_some() {
+                return None;
+            }
+            if let (Some(off), Expr::Ident(sym)) = (
+                eval_const_exact_with_consts(&rl.node, consts, visiting, cycle_hit),
+                &rr.node,
+            ) {
+                if cycle_hit.is_none() && !consts.contains_key(sym) {
+                    let off_i = off.to_i64_if_int().and_then(|v| i32::try_from(v).ok())?;
+                    return Some((sym.clone(), off_i));
+                }
             }
             None
         }
@@ -2926,14 +3431,138 @@ fn parse_pow2_expr(expr: &Expr) -> Option<(String, i32)> {
             lhs: rl,
             rhs: rr,
         } => {
-            if let (Expr::Ident(sym), Some(off)) = (&rl.node, eval_const_exact(&rr.node)) {
-                let off_i = off.to_i64_if_int().and_then(|v| i32::try_from(v).ok())?;
-                return Some((sym.clone(), off_i.checked_neg()?));
+            if let (Expr::Ident(sym), Some(off)) = (
+                &rl.node,
+                eval_const_exact_with_consts(&rr.node, consts, visiting, cycle_hit),
+            ) {
+                if cycle_hit.is_none() && !consts.contains_key(sym) {
+                    let off_i = off.to_i64_if_int().and_then(|v| i32::try_from(v).ok())?;
+                    return Some((sym.clone(), off_i.checked_neg()?));
+                }
             }
             None
         }
         _ => None,
     }
+}
+
+fn split_pow2_and_den_poly(
+    expr: &Expr,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+    cycle_hit: &mut Option<String>,
+) -> Option<((String, i32), SymCoeff)> {
+    fn collect_mul<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+        if let Expr::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } = e
+        {
+            collect_mul(&lhs.node, out);
+            collect_mul(&rhs.node, out);
+        } else {
+            out.push(e);
+        }
+    }
+    let mut factors = Vec::new();
+    collect_mul(expr, &mut factors);
+    if factors.len() < 2 {
+        return None;
+    }
+    let mut pow2_bits: u32 = 0;
+    let mut sym_pow2: Option<(String, i32)> = None;
+    let mut den_poly = SymCoeff::constant_exact(ExactRat::one());
+    let mut has_non_pow2 = false;
+
+    for f in factors {
+        if let Some(val) = eval_const_exact_with_consts(f, consts, visiting, cycle_hit) {
+            if cycle_hit.is_some() {
+                return None;
+            }
+            if !val.is_neg() && val.den.is_one() {
+                if let Some(k) = val.num.exact_pow2_exp().filter(|&k| k > 0) {
+                    pow2_bits = pow2_bits.checked_add(k)?;
+                    continue;
+                }
+            }
+            den_poly = den_poly.mul(&SymCoeff::constant_exact(val));
+            has_non_pow2 = true;
+            continue;
+        }
+        if cycle_hit.is_some() {
+            return None;
+        }
+        if sym_pow2.is_none() {
+            if let Some((sym, off)) = parse_pow2_expr_with_consts(f, consts, visiting, cycle_hit) {
+                if cycle_hit.is_some() {
+                    return None;
+                }
+                if let Ok(b) = sym.parse::<u32>() {
+                    let eff = i32::try_from(b).ok()?.checked_add(off)?;
+                    if eff > 0 {
+                        pow2_bits = pow2_bits.checked_add(eff as u32)?;
+                        continue;
+                    }
+                } else {
+                    sym_pow2 = Some((sym, off));
+                    continue;
+                }
+            }
+            if cycle_hit.is_some() {
+                return None;
+            }
+        }
+        let fp = expr_as_sym_coeff_with_consts(f, consts, visiting, cycle_hit)?;
+        if cycle_hit.is_some() {
+            return None;
+        }
+        den_poly = den_poly.mul(&fp);
+        has_non_pow2 = true;
+    }
+
+    if !has_non_pow2 || den_poly.is_zero() {
+        return None;
+    }
+    if let Some((sym, off)) = sym_pow2 {
+        let off_total = off.checked_add(i32::try_from(pow2_bits).ok()?)?;
+        Some(((sym, off_total), den_poly))
+    } else if pow2_bits >= 16 && pow2_bits <= 16_384 {
+        Some(((pow2_bits.to_string(), 0), den_poly))
+    } else {
+        None
+    }
+}
+
+fn exact_div_by_monomial(num_poly: &SymCoeff, den_poly: &SymCoeff) -> Option<SymCoeff> {
+    if num_poly.exact_terms.is_empty() || den_poly.exact_terms.len() != 1 {
+        return None;
+    }
+    let (d_mono, d_coeff) = den_poly.exact_terms.iter().next()?;
+    if !d_coeff.is_pos() {
+        return None;
+    }
+    let mut out = SymCoeff::default();
+    for (n_mono, n_coeff) in &num_poly.exact_terms {
+        let mut q_mono = n_mono.clone();
+        for (var, &dp) in d_mono {
+            let cur = q_mono.get(var).copied().unwrap_or(0);
+            if cur < dp {
+                return None;
+            }
+            if cur == dp {
+                q_mono.remove(var);
+            } else {
+                q_mono.insert(var.clone(), cur - dp);
+            }
+        }
+        let q_coeff = n_coeff.div(d_coeff)?;
+        if !q_coeff.is_zero() {
+            out.exact_terms.insert(q_mono, q_coeff);
+        }
+    }
+    out.sync_f64_cache();
+    Some(out)
 }
 
 fn poly_to_coeff_and_numer(poly: &SymCoeff) -> (ExactRat, String) {
@@ -2960,7 +3589,12 @@ fn is_polynomial_numer(s: &str) -> bool {
     parse_numer_as_poly(s).is_some()
 }
 
-fn normalize_numer_expr(expr: &Expr) -> (ExactRat, String) {
+fn normalize_numer_expr_with_consts(
+    expr: &Expr,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+    cycle_hit: &mut Option<String>,
+) -> (ExactRat, String) {
     match expr {
         // Preserve compact `(delta + q_H)^2` and `(q * delta)^2` forms so `estimator.rs`
         // recognizes squared collision terms, while `numer_poly_consume` still expands
@@ -2971,7 +3605,10 @@ fn normalize_numer_expr(expr: &Expr) -> (ExactRat, String) {
             rhs,
         } => {
             let mut terms = Vec::new();
-            collect_add_terms(&lhs.node, &mut terms);
+            collect_add_terms_with_consts(&lhs.node, consts, visiting, cycle_hit, &mut terms);
+            if cycle_hit.is_some() {
+                return (ExactRat::one(), format_expr_compact(expr));
+            }
             terms.sort();
             let base_str = if terms.len() == 1 {
                 if matches!(lhs.node, Expr::Binary { .. } | Expr::Unary { .. }) {
@@ -2982,32 +3619,58 @@ fn normalize_numer_expr(expr: &Expr) -> (ExactRat, String) {
             } else {
                 format!("({})", terms.join(" + "))
             };
-            (
-                ExactRat::one(),
-                format!("{base_str}^{}", format_expr_compact(&rhs.node)),
-            )
+            let exp_str = if let Some(e) =
+                eval_const_exact_with_consts(&rhs.node, consts, visiting, cycle_hit)
+            {
+                e.format_exact()
+            } else {
+                format_expr_compact(&rhs.node)
+            };
+            (ExactRat::one(), format!("{base_str}^{exp_str}"))
         }
         Expr::Binary {
             op: BinOp::Mul,
             lhs,
             rhs,
         } => {
-            if let Some(c) = eval_const_exact(&lhs.node) {
-                let (rc, rn) = normalize_numer_expr(&rhs.node);
+            if let Some(c) = eval_const_exact_with_consts(&lhs.node, consts, visiting, cycle_hit) {
+                if cycle_hit.is_some() {
+                    return (ExactRat::one(), format_expr_compact(expr));
+                }
+                let (rc, rn) =
+                    normalize_numer_expr_with_consts(&rhs.node, consts, visiting, cycle_hit);
                 return (c.mul(&rc), rn);
             }
-            if let Some(c) = eval_const_exact(&rhs.node) {
-                let (lc, ln) = normalize_numer_expr(&lhs.node);
+            if cycle_hit.is_some() {
+                return (ExactRat::one(), format_expr_compact(expr));
+            }
+            if let Some(c) = eval_const_exact_with_consts(&rhs.node, consts, visiting, cycle_hit) {
+                if cycle_hit.is_some() {
+                    return (ExactRat::one(), format_expr_compact(expr));
+                }
+                let (lc, ln) =
+                    normalize_numer_expr_with_consts(&lhs.node, consts, visiting, cycle_hit);
                 return (c.mul(&lc), ln);
             }
-            if let Some(poly) = expr_as_sym_coeff(expr) {
+            if cycle_hit.is_some() {
+                return (ExactRat::one(), format_expr_compact(expr));
+            }
+            if let Some(poly) =
+                expr_as_sym_coeff_with_consts(expr, consts, visiting, cycle_hit)
+            {
+                if cycle_hit.is_some() {
+                    return (ExactRat::one(), format_expr_compact(expr));
+                }
                 return poly_to_coeff_and_numer(&poly);
             }
             (ExactRat::one(), format_expr_compact(expr))
         }
         _ => {
             // Normalize linear sums like `q_H + q_H -> (2, "q_H")` (`AUD-PRV-01`, `AUD-BOUND-02`).
-            if let Some(poly) = expr_as_sym_coeff(expr) {
+            if let Some(poly) = expr_as_sym_coeff_with_consts(expr, consts, visiting, cycle_hit) {
+                if cycle_hit.is_some() {
+                    return (ExactRat::one(), format_expr_compact(expr));
+                }
                 return poly_to_coeff_and_numer(&poly);
             }
             (ExactRat::one(), format_expr_compact(expr))
@@ -3015,17 +3678,36 @@ fn normalize_numer_expr(expr: &Expr) -> (ExactRat, String) {
     }
 }
 
-fn collect_add_terms(expr: &Expr, out: &mut Vec<String>) {
+fn collect_add_terms_with_consts(
+    expr: &Expr,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+    cycle_hit: &mut Option<String>,
+    out: &mut Vec<String>,
+) {
     match expr {
         Expr::Binary {
             op: BinOp::Add,
             lhs,
             rhs,
         } => {
-            collect_add_terms(&lhs.node, out);
-            collect_add_terms(&rhs.node, out);
+            collect_add_terms_with_consts(&lhs.node, consts, visiting, cycle_hit, out);
+            collect_add_terms_with_consts(&rhs.node, consts, visiting, cycle_hit, out);
         }
-        _ => out.push(format_expr_compact(expr)),
+        Expr::Ident(id) => {
+            if let Some(val) = eval_const_exact_with_consts(expr, consts, visiting, cycle_hit) {
+                out.push(val.format_exact());
+            } else {
+                out.push(id.clone());
+            }
+        }
+        _ => {
+            if let Some(poly) = expr_as_sym_coeff_with_consts(expr, consts, visiting, cycle_hit) {
+                out.push(poly.format_inline());
+            } else {
+                out.push(format_expr_compact(expr));
+            }
+        }
     }
 }
 

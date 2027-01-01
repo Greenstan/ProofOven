@@ -183,13 +183,13 @@ fn mf06_and_mf07_effectful_adversary_calls_rejected_as_burnt() {
         let report = compile_and_prove_strict(&load_must_fail(file));
         assert_eq!(
             report.verdict,
-            OvenVerdict::Burnt,
-            "{file} MUST be Burnt by F2 effect preservation; got {:?}",
+            OvenVerdict::Underbaked,
+            "{file} MUST fail closed as Underbaked (Opus:RT-3-4: unproved saturation without counterexample); got {:?}",
             report.diagnostics
         );
         assert!(
-            has_diag(&report, "E_PROVER_REWRITE_FAIL"),
-            "{file}: expected E_PROVER_REWRITE_FAIL, got {:?}",
+            has_diag(&report, "E_PROVER_UNCHECKED_TACTIC"),
+            "{file}: expected E_PROVER_UNCHECKED_TACTIC, got {:?}",
             report.diagnostics
         );
     }
@@ -227,8 +227,8 @@ module M:
     L ~> R by egg | loss: 0
 "#;
     let rep_dead = compile_and_prove_strict(dead_adv);
-    assert_eq!(rep_dead.verdict, OvenVerdict::Burnt);
-    assert!(has_diag(&rep_dead, "E_PROVER_REWRITE_FAIL"));
+    assert_eq!(rep_dead.verdict, OvenVerdict::Underbaked);
+    assert!(has_diag(&rep_dead, "E_PROVER_UNCHECKED_TACTIC"));
 
     let recv_cse = r#"
 level L3
@@ -247,8 +247,8 @@ module M:
     L ~> R by egg | loss: 0
 "#;
     let rep_recv = compile_and_prove_strict(recv_cse);
-    assert_eq!(rep_recv.verdict, OvenVerdict::Burnt);
-    assert!(has_diag(&rep_recv, "E_PROVER_REWRITE_FAIL"));
+    assert_eq!(rep_recv.verdict, OvenVerdict::Underbaked);
+    assert!(has_diag(&rep_recv, "E_PROVER_UNCHECKED_TACTIC"));
 
     // Pure independent assignments STILL commute and verify cleanly at L3!
     let pure_swap = r#"
@@ -480,11 +480,11 @@ module M:
     let rep_bad = compile_and_prove_strict(src_invalid);
     assert_eq!(
         rep_bad.verdict,
-        OvenVerdict::Burnt,
-        "G0 (returns random a) must NOT equal G1 (returns 0): {:?}",
+        OvenVerdict::Underbaked,
+        "G0 (returns random a) must NOT equal G1 (returns 0) (Opus:RT-3-4: unproved saturation is Underbaked): {:?}",
         rep_bad.diagnostics
     );
-    assert!(has_diag(&rep_bad, "E_PROVER_REWRITE_FAIL"));
+    assert!(has_diag(&rep_bad, "E_PROVER_UNCHECKED_TACTIC"));
 
     // Transitive patch chain G2 = G1 with: ...
     let src_transitive = r#"
@@ -719,8 +719,8 @@ module M:
     let rep_l2 = compile_and_prove_default(src_l2);
     assert_eq!(
         rep_l2.verdict,
-        OvenVerdict::ParBaked,
-        "L2 missing corrupt case should be ParBaked, got {:?}",
+        OvenVerdict::Underbaked,
+        "L2 missing corrupt case with deferred Inconclusive hop must fail closed as Underbaked (Opus:RT-1-9), got {:?}",
         rep_l2.diagnostics
     );
     assert!(

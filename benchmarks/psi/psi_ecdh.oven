@@ -91,7 +91,7 @@ module ECDH_PSI_Suite(secparam lambda = 128, n_max = 128):
 
   lemma ecdh_blind_ddh
     assuming DDH(G)
-    claim:   Real_Blind(G) ~= Ideal_RandGroup(G)
+    claim:   Real_Blind ~= Ideal_RandGroup
     bound:   Adv(DDH(G))
   proof:
     Real_Blind

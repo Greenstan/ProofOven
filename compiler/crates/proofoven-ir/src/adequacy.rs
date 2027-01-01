@@ -860,25 +860,47 @@ fn check_sim_isolation_stmts(
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
                 check_sim_isolation_expr(sim_name, &cond.node, cond.span, diags);
             }
+            Stmt::Print(exprs) | Stmt::Log(exprs) => {
+                for e in exprs {
+                    check_sim_isolation_expr(sim_name, &e.node, e.span, diags);
+                }
+            }
             Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
                 check_sim_isolation_expr(sim_name, &e.node, e.span, diags);
             }
             Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
                 check_sim_isolation_expr(sim_name, &msg.node, msg.span, diags);
             }
+            Stmt::Leak(args) | Stmt::Plot { args } => {
+                for a in args {
+                    check_sim_isolation_expr(sim_name, &a.value.node, a.value.span, diags);
+                }
+            }
             Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
                 check_sim_isolation_expr(sim_name, &e.node, e.span, diags);
             }
+            Stmt::Return(None) | Stmt::Abort(_) | Stmt::Break(None) | Stmt::Continue => {}
             Stmt::For { iter, body, .. } => {
                 check_sim_isolation_expr(sim_name, &iter.node, iter.span, diags);
                 check_sim_isolation_stmts(sim_name, body, diags);
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While {
+                cond,
+                expected_iters,
+                body,
+            } => {
                 check_sim_isolation_expr(sim_name, &cond.node, cond.span, diags);
+                if let Some(ei) = expected_iters {
+                    check_sim_isolation_expr(sim_name, &ei.node, ei.span, diags);
+                }
                 check_sim_isolation_stmts(sim_name, body, diags);
             }
             Stmt::Loop { body } => check_sim_isolation_stmts(sim_name, body, diags),
-            Stmt::If { cond, then_branch, else_branch } => {
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
                 check_sim_isolation_expr(sim_name, &cond.node, cond.span, diags);
                 check_sim_isolation_stmts(sim_name, then_branch, diags);
                 if let Some(eb) = else_branch {
@@ -891,7 +913,21 @@ fn check_sim_isolation_stmts(
                     check_sim_isolation_stmts(sim_name, body, diags);
                 }
             }
-            _ => {}
+            Stmt::StepRound { round } => {
+                check_sim_isolation_expr(sim_name, &round.node, round.span, diags);
+            }
+            Stmt::Time { expr, iters, .. } => {
+                check_sim_isolation_expr(sim_name, &expr.node, expr.span, diags);
+                if let Some(it) = iters {
+                    check_sim_isolation_expr(sim_name, &it.node, it.span, diags);
+                }
+            }
+            Stmt::BigO { target, vary } => {
+                check_sim_isolation_expr(sim_name, &target.node, target.span, diags);
+                for (_, v) in vary {
+                    check_sim_isolation_expr(sim_name, &v.node, v.span, diags);
+                }
+            }
         }
     }
 }
@@ -922,15 +958,34 @@ fn check_sim_isolation_expr(
                     .with_cause(BurnCause::SecretEscape)
                     .with_repair("Restrict the simulator to public messages, ideal-functionality leakage, and extracted adversary inputs."),
                 );
-            } else {
-                check_sim_isolation_expr(sim_name, &base.node, base.span, diags);
             }
+            check_sim_isolation_expr(sim_name, &base.node, base.span, diags);
         }
-        Expr::Call { callee, args, .. } => {
+        Expr::Call { callee, using, args } => {
             check_sim_isolation_expr(sim_name, &callee.node, callee.span, diags);
+            for (_, uexpr) in using {
+                check_sim_isolation_expr(sim_name, &uexpr.node, uexpr.span, diags);
+            }
             for a in args {
                 check_sim_isolation_expr(sim_name, &a.value.node, a.value.span, diags);
             }
+        }
+        Expr::Index { base, index } => {
+            check_sim_isolation_expr(sim_name, &base.node, base.span, diags);
+            check_sim_isolation_expr(sim_name, &index.node, index.span, diags);
+        }
+        Expr::Slice { base, start, end } => {
+            check_sim_isolation_expr(sim_name, &base.node, base.span, diags);
+            if let Some(s) = start {
+                check_sim_isolation_expr(sim_name, &s.node, s.span, diags);
+            }
+            if let Some(e) = end {
+                check_sim_isolation_expr(sim_name, &e.node, e.span, diags);
+            }
+        }
+        Expr::Range { start, end, .. } => {
+            check_sim_isolation_expr(sim_name, &start.node, start.span, diags);
+            check_sim_isolation_expr(sim_name, &end.node, end.span, diags);
         }
         Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
             check_sim_isolation_expr(sim_name, &expr.node, expr.span, diags);
@@ -944,6 +999,30 @@ fn check_sim_isolation_expr(
                 check_sim_isolation_expr(sim_name, &x.node, x.span, diags);
             }
         }
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                check_sim_isolation_expr(sim_name, &k.node, k.span, diags);
+                check_sim_isolation_expr(sim_name, &v.node, v.span, diags);
+            }
+        }
+        Expr::ListComp {
+            elem,
+            iter,
+            filter,
+            ..
+        }
+        | Expr::SetComp {
+            elem,
+            iter,
+            filter,
+            ..
+        } => {
+            check_sim_isolation_expr(sim_name, &iter.node, iter.span, diags);
+            check_sim_isolation_expr(sim_name, &elem.node, elem.span, diags);
+            if let Some(f) = filter {
+                check_sim_isolation_expr(sim_name, &f.node, f.span, diags);
+            }
+        }
         Expr::Lambda { body: LambdaBody::Expr(e), .. } => {
             check_sim_isolation_expr(sim_name, &e.node, e.span, diags);
         }
@@ -955,7 +1034,29 @@ fn check_sim_isolation_expr(
             check_sim_isolation_expr(sim_name, &then_expr.node, then_expr.span, diags);
             check_sim_isolation_expr(sim_name, &else_expr.node, else_expr.span, diags);
         }
-        _ => {}
+        Expr::Realizes { proto, func } => {
+            check_sim_isolation_expr(sim_name, &proto.node, proto.span, diags);
+            check_sim_isolation_expr(sim_name, &func.node, func.span, diags);
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => {
+            check_sim_isolation_expr(sim_name, &construction.node, construction.span, diags);
+            check_sim_isolation_expr(sim_name, &ideal.node, ideal.span, diags);
+            if let Some(sim) = simulator {
+                check_sim_isolation_expr(sim_name, &sim.node, sim.span, diags);
+            }
+        }
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_)
+        | Expr::Ident(_) => {}
     }
 }
 

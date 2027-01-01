@@ -38,7 +38,9 @@ use proofoven_certcheck::core_v3_sim::{
     SIM_V3_KIND, SIM_V3_SCHEMA_VERSION,
 };
 use proofoven_ir::TypedIr;
-use proofoven_prover::bound_algebra::format_expr_compact;
+use proofoven_prover::bound_algebra::{
+    format_expr_compact, parse_bound_ast_lower_with_consts, ExactRat, StatTerm,
+};
 use proofoven_prover::estimator::RefineProfile;
 use proofoven_prover::{SchemeNotionClaimInfo, SimClaimInfo, TheoremProofReport};
 use proofoven_syntax::{
@@ -406,6 +408,7 @@ fn find_secparam_value(decls: &[&Spanned<TopDecl>], param_name: &str) -> Option<
 }
 
 /// Compute exact base-10 decimal string for `2^exp` without external bigint crates.
+#[cfg(test)]
 fn pow2_decimal_string(exp: u32) -> String {
     let mut digits: Vec<u8> = vec![1];
     for _ in 0..exp {
@@ -434,28 +437,38 @@ fn pow2_decimal_string(exp: u32) -> String {
 /// Evaluate a constant positive integer expression inside `Bits(expr)` (e.g. `Bits(1 + 0)`,
 /// `Bits(lambda)`), returning `None` if non-constant, non-positive, or out of range (`DEEP-KRN-07`).
 fn eval_const_bits_expr(expr: &Expr, decls: &[&Spanned<TopDecl>]) -> Option<u32> {
-    fn eval_i128(e: &Expr, decls: &[&Spanned<TopDecl>]) -> Option<i128> {
+    fn eval_i128(
+        e: &Expr,
+        decls: &[&Spanned<TopDecl>],
+        visiting: &mut BTreeSet<String>,
+    ) -> Option<i128> {
         match e {
             Expr::Int(n) => Some(*n),
             Expr::Ident(name) => {
                 if let Some(v) = find_secparam_value(decls, name) {
                     return Some(v as i128);
                 }
+                if !visiting.insert(name.clone()) {
+                    return None;
+                }
+                let mut res = None;
                 for d in decls {
                     if let TopDecl::Const {
                         name: cname, value, ..
                     } = &d.node
                     {
                         if cname == name {
-                            return eval_i128(&value.node, decls);
+                            res = eval_i128(&value.node, decls, visiting);
+                            break;
                         }
                     }
                 }
-                None
+                visiting.remove(name);
+                res
             }
             Expr::Binary { op, lhs, rhs } => {
-                let l = eval_i128(&lhs.node, decls)?;
-                let r = eval_i128(&rhs.node, decls)?;
+                let l = eval_i128(&lhs.node, decls, visiting)?;
+                let r = eval_i128(&rhs.node, decls, visiting)?;
                 match op {
                     BinOp::Add => l.checked_add(r),
                     BinOp::Sub => l.checked_sub(r),
@@ -468,11 +481,12 @@ fn eval_const_bits_expr(expr: &Expr, decls: &[&Spanned<TopDecl>]) -> Option<u32>
             Expr::Unary {
                 op: UnaryOp::Neg,
                 expr: inner,
-            } => eval_i128(&inner.node, decls)?.checked_neg(),
+            } => eval_i128(&inner.node, decls, visiting)?.checked_neg(),
             _ => None,
         }
     }
-    let val = eval_i128(expr, decls)?;
+    let mut visiting = BTreeSet::new();
+    let val = eval_i128(expr, decls, &mut visiting)?;
     if val > 0 && val <= 4096 {
         Some(val as u32)
     } else {
@@ -1529,36 +1543,163 @@ fn parse_profile_query_param(
     Ok(None)
 }
 
-fn eval_mac_bound_num_big(expr: &Expr, q_v: &BigUint, q_t: &BigUint) -> Option<BigUint> {
+fn collect_enclosing_module_params(
+    items: &[Spanned<TopDecl>],
+    theorem_name: &str,
+    out: &mut BTreeMap<String, Expr>,
+) -> bool {
+    // Only match unambiguously when the bare theorem name belongs to a single module path
+    // (avoiding cross-module shadowing collisions).
+    fn count_matches(body: &[Spanned<TopDecl>], theorem_name: &str) -> usize {
+        body.iter()
+            .map(|item| match &item.node {
+                TopDecl::Theorem { name, .. } => usize::from(name == theorem_name),
+                TopDecl::Module { body: inner, .. } => count_matches(inner, theorem_name),
+                _ => 0,
+            })
+            .sum()
+    }
+    if count_matches(items, theorem_name) != 1 {
+        return false;
+    }
+
+    for item in items {
+        if let TopDecl::Module { params, body, .. } = &item.node {
+            if count_matches(body, theorem_name) == 1 {
+                for p in params {
+                    if let Some(def) = &p.default {
+                        out.insert(p.name.clone(), def.node.clone());
+                    }
+                }
+                collect_enclosing_module_params(body, theorem_name, out);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn collect_mac_bound_consts(
+    items: &[Spanned<TopDecl>],
+    decls: &[&Spanned<TopDecl>],
+    theorem_name: &str,
+    profile_lambda: Option<u32>,
+) -> BTreeMap<String, Expr> {
+    let mut consts = BTreeMap::new();
+    // Outer-to-inner module parameters so nested modules shadow enclosing defaults.
+    collect_enclosing_module_params(items, theorem_name, &mut consts);
+    // `collect_theorem_scope_decls` pushes inner decls before outer decls, so reverse so inner wins.
+    for d in decls.iter().rev() {
+        match &d.node {
+            TopDecl::SecParam {
+                name,
+                default: Some(def),
+            } => {
+                consts.insert(name.clone(), def.node.clone());
+            }
+            TopDecl::Const { name, value, .. } => {
+                consts.insert(name.clone(), value.node.clone());
+            }
+            _ => {}
+        }
+    }
+    if let Some(pl) = profile_lambda {
+        let should_override = match consts.get("lambda") {
+            None => true,
+            Some(existing) => eval_const_bits_expr(existing, decls).is_some_and(|dl| pl < dl),
+        };
+        if should_override {
+            consts.insert("lambda".to_string(), Expr::Int(pl as i128));
+        }
+    }
+    consts
+}
+
+fn eval_mac_numer_exact(
+    expr: &Expr,
+    q_v: &BigUint,
+    q_t: &BigUint,
+    consts: &BTreeMap<String, Expr>,
+    visiting: &mut BTreeSet<String>,
+) -> Result<ExactRat, String> {
     match expr {
-        Expr::Int(n) if *n >= 0 => Some(BigUint::from(*n as u64)),
+        Expr::Int(n) => Ok(ExactRat::from_i128(*n)),
         Expr::BigInt(raw) => {
             let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
-            BigUint::parse_bytes(cleaned.as_bytes(), 10)
+            ExactRat::from_decimal_str(&cleaned)
+                .ok_or_else(|| format!("invalid integer literal `{raw}` in MAC bound"))
         }
-        Expr::Ident(v) if v.eq_ignore_ascii_case("q_v") || v == "q" => Some(q_v.clone()),
-        Expr::Ident(v) if v.eq_ignore_ascii_case("q_t") => Some(q_t.clone()),
+        Expr::Float(x) if x.is_finite() => Ok(ExactRat::from_f64(*x)),
+        Expr::Ident(v) if v.eq_ignore_ascii_case("q_v") || v == "q" => {
+            ExactRat::from_decimal_str(&q_v.to_str_radix(10))
+                .ok_or_else(|| format!("failed to convert q_V={q_v} to exact rational"))
+        }
+        Expr::Ident(v) if v.eq_ignore_ascii_case("q_t") => {
+            ExactRat::from_decimal_str(&q_t.to_str_radix(10))
+                .ok_or_else(|| format!("failed to convert q_T={q_t} to exact rational"))
+        }
+        Expr::Ident(name) => {
+            let rhs = consts
+                .get(name)
+                .ok_or_else(|| format!("unresolved symbol `{name}` in MAC guessing bound"))?;
+            if !visiting.insert(name.clone()) {
+                return Err(format!("cyclic constant `{name}` in MAC guessing bound"));
+            }
+            let val = eval_mac_numer_exact(rhs, q_v, q_t, consts, visiting);
+            visiting.remove(name);
+            val
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => Ok(eval_mac_numer_exact(&inner.node, q_v, q_t, consts, visiting)?.neg()),
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => Ok(eval_mac_numer_exact(&lhs.node, q_v, q_t, consts, visiting)?
+            .add(&eval_mac_numer_exact(&rhs.node, q_v, q_t, consts, visiting)?)),
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => Ok(eval_mac_numer_exact(&lhs.node, q_v, q_t, consts, visiting)?
+            .sub(&eval_mac_numer_exact(&rhs.node, q_v, q_t, consts, visiting)?)),
         Expr::Binary {
             op: BinOp::Mul,
             lhs,
             rhs,
+        } => Ok(eval_mac_numer_exact(&lhs.node, q_v, q_t, consts, visiting)?
+            .mul(&eval_mac_numer_exact(&rhs.node, q_v, q_t, consts, visiting)?)),
+        Expr::Binary {
+            op: BinOp::Div,
+            lhs,
+            rhs,
         } => {
-            let a = eval_mac_bound_num_big(&lhs.node, q_v, q_t)?;
-            let b = eval_mac_bound_num_big(&rhs.node, q_v, q_t)?;
-            Some(a * b)
+            let n = eval_mac_numer_exact(&lhs.node, q_v, q_t, consts, visiting)?;
+            let d = eval_mac_numer_exact(&rhs.node, q_v, q_t, consts, visiting)?;
+            n.div(&d)
+                .ok_or_else(|| "division by zero in MAC guessing bound".to_string())
         }
         Expr::Binary {
             op: BinOp::Pow,
             lhs,
             rhs,
         } => {
-            let base = eval_mac_bound_num_big(&lhs.node, q_v, q_t)?;
-            let exp = eval_mac_bound_num_big(&rhs.node, q_v, q_t)?
-                .to_u32()
-                .filter(|&e| e <= 4096)?;
-            Some(base.pow(exp))
+            let base = eval_mac_numer_exact(&lhs.node, q_v, q_t, consts, visiting)?;
+            let exp_r = eval_mac_numer_exact(&rhs.node, q_v, q_t, consts, visiting)?;
+            let exp_i = exp_r
+                .to_i64_if_int()
+                .and_then(|e| i32::try_from(e).ok())
+                .filter(|&e| (-4096..=4096).contains(&e))
+                .ok_or_else(|| format!("unsupported exponent `{}` in MAC guessing bound", exp_r))?;
+            base.pow_i32(exp_i)
+                .ok_or_else(|| format!("exponent overflow `{base}^{exp_i}` in MAC guessing bound"))
         }
-        _ => None,
+        other => Err(format!(
+            "unsupported expression `{}` in MAC guessing bound numerator",
+            format_expr_compact(other)
+        )),
     }
 }
 
@@ -1567,46 +1708,172 @@ fn extract_mac_guessing_fraction(
     q_v: &BigUint,
     q_t: &BigUint,
     decls: &[&Spanned<TopDecl>],
-) -> (String, String) {
-    fn visit(
-        e: &Expr,
-        q_v: &BigUint,
-        q_t: &BigUint,
-        decls: &[&Spanned<TopDecl>],
-    ) -> Option<(String, String)> {
-        match e {
-            Expr::Binary {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-            } => visit(&lhs.node, q_v, q_t, decls).or_else(|| visit(&rhs.node, q_v, q_t, decls)),
-            Expr::Binary {
-                op: BinOp::Div,
-                lhs,
-                rhs,
-            } => {
-                let den = match &rhs.node {
-                    Expr::Binary {
-                        op: BinOp::Pow,
-                        lhs: base,
-                        rhs: exp,
-                    } if matches!(base.node, Expr::Int(2)) => {
-                        let e_bits = eval_const_bits_expr(&exp.node, decls)?;
-                        pow2_decimal_string(e_bits)
+    module_items: &[Spanned<TopDecl>],
+    theorem_name: &str,
+    profile_lambda: Option<u32>,
+) -> Result<(String, String), String> {
+    let Some(expr) = bound_expr else {
+        return Err("theorem has no declared `bound:` expression".to_string());
+    };
+    let consts = collect_mac_bound_consts(module_items, decls, theorem_name, profile_lambda);
+    let bound = parse_bound_ast_lower_with_consts(expr, &consts);
+    if bound.has_negative_term() {
+        return Err(format!(
+            "claimed bound `{}` contains a negative term",
+            bound.format_canonical()
+        ));
+    }
+    let mut total = bound.exact_constant.clone();
+    for (st, coeff) in &bound.exact_stat_terms {
+        match st {
+            StatTerm::Pow2Ratio { numer, pow2_sym } => {
+                let exp_bits = match pow2_sym.parse::<u32>() {
+                    Ok(bits) if bits <= 4096 => bits,
+                    Ok(bits) => {
+                        return Err(format!(
+                            "exponent `2^{bits}` in `{}` exceeds Slice 2 bound limit (4096)",
+                            st.format_atom()
+                        ));
                     }
-                    Expr::Int(d) if *d > 0 => d.to_string(),
-                    _ => return None,
+                    Err(_) => {
+                        let resolved = consts
+                            .get(pow2_sym)
+                            .and_then(|e| eval_const_bits_expr(e, decls))
+                            .or_else(|| find_secparam_value(decls, pow2_sym));
+                        resolved.ok_or_else(|| {
+                            format!(
+                                "could not resolve exponent symbol `{pow2_sym}` in claimed guessing bound `{}`",
+                                st.format_atom()
+                            )
+                        })?
+                    }
                 };
-                let num = eval_mac_bound_num_big(&lhs.node, q_v, q_t)?;
-                Some((num.to_str_radix(10), den))
+                let numer_ast = proofoven_syntax::parse_expr(numer).map_err(|e| {
+                    format!(
+                        "could not parse numerator `{numer}` in claimed guessing bound `{}`: {e:?}",
+                        st.format_atom()
+                    )
+                })?;
+                let mut visiting = BTreeSet::new();
+                let numer_rat =
+                    eval_mac_numer_exact(&numer_ast.node, q_v, q_t, &consts, &mut visiting)?;
+                let term = coeff
+                    .mul(&numer_rat)
+                    .mul(&ExactRat::pow2_i32(-(exp_bits as i32)));
+                if term.is_neg() {
+                    return Err(format!(
+                        "claimed guessing bound term `{}` evaluates to negative value {}",
+                        st.format_atom(),
+                        term.format_exact()
+                    ));
+                }
+                total = total.add(&term);
             }
-            _ => None,
+            StatTerm::Negl(p) => {
+                return Err(format!(
+                    "could not extract concrete guessing fraction from asymptotic `negl({p})`"
+                ));
+            }
+            StatTerm::Raw(r) => {
+                return Err(format!(
+                    "could not extract claimed guessing bound from unparsed term `{r}`"
+                ));
+            }
         }
     }
+    Ok((total.numerator_decimal(), total.denominator_decimal()))
+}
 
-    bound_expr
-        .and_then(|e| visit(e, q_v, q_t, decls))
-        .unwrap_or_else(|| ("0".to_string(), "1".to_string()))
+#[cfg(test)]
+mod mac_bound_extractor_tests {
+    use super::*;
+
+    fn extract_from_src(src: &str, thm_name: &str, q_v: u64) -> Result<(String, String), String> {
+        let ast = proofoven_syntax::parse(src).expect("parse src");
+        let decls = collect_theorem_scope_decls(&ast.items, thm_name);
+        let bound_ast = find_theorem_decl(&decls, thm_name)
+            .and_then(|(_, headers, _, _)| headers.bound.as_ref().map(|b| &b.node));
+        let q_v_big = BigUint::from(q_v);
+        let q_t_big = BigUint::from(16u64);
+        extract_mac_guessing_fraction(
+            bound_ast,
+            &q_v_big,
+            &q_t_big,
+            &decls,
+            &ast.items,
+            thm_name,
+            None,
+        )
+    }
+
+    #[test]
+    fn rt_7_2_mac_extractor_substitutes_lambda_and_normalizes_spellings() {
+        let base = |bound: &str| {
+            format!(
+                r#"
+level L3
+module M(secparam lambda = 128):
+  const TWO = 2
+  theorem t
+    assuming PRF(F)
+    claim: Mac is EUF_CMA
+    bound: {bound}
+  proof:
+    by reduce PRF(F) using R
+"#
+            )
+        };
+        let expected_16 = extract_from_src(&base("Adv(PRF(F)) + q_V / 2^128"), "t", 16).unwrap();
+        assert_eq!(expected_16.0, "1");
+        assert_eq!(expected_16.1, pow2_decimal_string(124));
+
+        // q_V / 2^lambda substitutes enclosing module secparam lambda = 128.
+        let lambda_res =
+            extract_from_src(&base("Adv(PRF(F)) + q_V / 2^lambda"), "t", 16).unwrap();
+        assert_eq!(lambda_res, expected_16);
+
+        // Equivalent multiplicative / fractional spellings for q_V^2 / 2^128.
+        let q_v = 1u64 << 40;
+        let expected_sq =
+            extract_from_src(&base("Adv(PRF(F)) + q_V^2 / 2^128"), "t", q_v).unwrap();
+        assert_eq!(expected_sq.0, "1");
+        assert_eq!(expected_sq.1, pow2_decimal_string(48));
+
+        for form in [
+            "Adv(PRF(F)) + 1 / 2^128 * q_V^2",
+            "Adv(PRF(F)) + q_V^2 * (1 / 2^128)",
+            "Adv(PRF(F)) + q_V^2 / 2^(64 + 64)",
+            "Adv(PRF(F)) + q_V^2 / (2^64 * 2^64)",
+            "Adv(PRF(F)) + q_V^2 * 2^(-128)",
+            "Adv(PRF(F)) + (q_V / 2^64)^2",
+            "Adv(PRF(F)) + q_V^3 / (q_V * 2^128)",
+            "Adv(PRF(F)) + q_V / 2^128 * q_V",
+            "Adv(PRF(F)) + q_V^2 / 2^64 / 2^64",
+            "Adv(PRF(F)) + q_V^2 / 2^128 / 1",
+            "Adv(PRF(F)) + q_V^2 / 2^128 - 0",
+            "Adv(PRF(F)) + q_V^2 / 2^256 * 2^128",
+            "Adv(PRF(F)) + TWO * q_V^2 / 2^129",
+        ] {
+            let got = extract_from_src(&base(form), "t", q_v).unwrap_or_else(|e| {
+                panic!("form `{form}` failed extraction: {e}")
+            });
+            assert_eq!(got, expected_sq, "form `{form}` mismatched canonical fraction");
+        }
+
+        // Exact birthday form q_V * (q_V - 1) / 2^129 at q_V = 16 -> 240 / 2^129 = 15 / 2^125.
+        let bday = extract_from_src(&base("Adv(PRF(F)) + q_V * (q_V - 1) / 2^129"), "t", 16)
+            .expect("birthday form");
+        assert_eq!(bday, ("15".to_string(), pow2_decimal_string(125)));
+
+        // Genuinely unparseable bound returns Err (NEVER fabricates 0/1!).
+        let err = extract_from_src(&base("Adv(PRF(F)) + mystery_unparsed"), "t", 16)
+            .expect_err("unparsed bound must error rather than fabricate 0/1");
+        assert!(err.contains("could not extract"), "unexpected err: {err}");
+
+        // Genuinely omitted guessing term (`Adv(PRF(F))`) extracts exact 0/1.
+        let zero = extract_from_src(&base("Adv(PRF(F))"), "t", 16).unwrap();
+        assert_eq!(zero, ("0".to_string(), "1".to_string()));
+    }
 }
 
 fn find_mac_counterexample_summary(cert: &ProofCertificateV3Mac) -> String {
@@ -1841,7 +2108,7 @@ pub fn synthesize_v3_mac_for_theorem(
 
     // R5-PRV-01 / AUD-EST-5: Parse `q_T` and `q_V` with arbitrary-precision `BigUint`,
     // failing closed on unparseable / negative / zero values (NEVER `.unwrap_or(16)`!).
-    let (q_t_big, q_v_big) = match refine_stmts {
+    let (q_t_big, q_v_big, profile_lambda) = match refine_stmts {
         Some(stmts) => {
             let profile = RefineProfile::from_refine_stmts(stmts, &ir.ast.source);
             let qt = match parse_profile_query_param(&profile, &["q_T", "q_t"], &decls) {
@@ -1854,9 +2121,13 @@ pub fn synthesize_v3_mac_for_theorem(
                 Ok(None) => BigUint::from(16u64),
                 Err(err) => return fail(err),
             };
-            (qt, qv)
+            let pl = profile
+                .lambda
+                .filter(|v| v.is_finite() && *v >= 1.0 && *v <= 4096.0 && (v - v.round()).abs() < 1e-9)
+                .map(|v| v.round() as u32);
+            (qt, qv, pl)
         }
-        None => (BigUint::from(16u64), BigUint::from(16u64)),
+        None => (BigUint::from(16u64), BigUint::from(16u64), None),
     };
 
     if q_v_big.is_zero() {
@@ -1865,8 +2136,18 @@ pub fn synthesize_v3_mac_for_theorem(
 
     let bound_ast = find_theorem_decl(&decls, &thm_report.theorem_name)
         .and_then(|(_, headers, _, _)| headers.bound.as_ref().map(|b| &b.node));
-    let (claimed_guess_num, claimed_guess_den) =
-        extract_mac_guessing_fraction(bound_ast, &q_v_big, &q_t_big, &decls);
+    let (claimed_guess_num, claimed_guess_den) = match extract_mac_guessing_fraction(
+        bound_ast,
+        &q_v_big,
+        &q_t_big,
+        &decls,
+        &ir.ast.items,
+        &thm_report.theorem_name,
+        profile_lambda,
+    ) {
+        Ok(frac) => frac,
+        Err(err) => return fail(format!("could not extract claimed guessing bound: {err}")),
+    };
 
     // Fail closed immediately whenever `q_T` or `q_V` overflows `u64` (e.g. `q_V = 2^128`
     // or `18446744073709551616` in `R5-PRV-01`). When both fit in `u64`, construct the

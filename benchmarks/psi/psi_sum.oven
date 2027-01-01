@@ -116,7 +116,7 @@ module PSI_SUM_Suite(secparam lambda = 128, delta = 4, v_max = 1024):
 
   lemma psi_sum_ddh_rerand
     assuming DDH(G)
-    claim:   Real_SumRerand(enc) ~= Ideal_DummySum(enc)
+    claim:   Real_SumRerand ~= Ideal_DummySum
     bound:   Adv(DDH(G))
   proof:
     Real_SumRerand

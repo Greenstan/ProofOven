@@ -1042,6 +1042,16 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
         recommended_fix: "Keep at `L2` as a documented gap or replace with a mechanically checked `by egg` / `by reduce ... using <DeclaredReduction>` step",
     },
     DiagnosticSpec {
+        code: "E_PROVER_UNCHECKED_CLAIM",
+        severity: Severity::Error,
+        verdict_hint: "`◔ UNDERBAKED`",
+        category: DiagnosticCategory::ProverRewriteLean,
+        emitter_crate: "proofoven-prover",
+        status: DiagnosticStatus::Active,
+        meaning: "A theorem or lemma uses an unsupported, compound, or unproved claim shape (such as `and`/`or` with an unproved conjunct, or `S is N` without a matching scheme-notion proof)",
+        recommended_fix: "Split compound claims into separate single-relation theorems, use supported claim forms (`L === R`, `L ~=_s R`, `L ~=_c R`, `S is N`, `P realizes F`), and prove the claim's own endpoints",
+    },
+    DiagnosticSpec {
         code: "E_PROVER_MISSING_CORRUPT_CASE",
         severity: Severity::Error,
         verdict_hint: "`◔ UNDERBAKED`",
@@ -1134,7 +1144,7 @@ pub const DIAGNOSTIC_REGISTRY: &[DiagnosticSpec] = &[
     DiagnosticSpec {
         code: "E_PROVER_REWRITE_BUDGET",
         severity: Severity::Error,
-        verdict_hint: "`🔥 BURNT`",
+        verdict_hint: "`◔ UNDERBAKED`",
         category: DiagnosticCategory::ProverRewriteLean,
         emitter_crate: "proofoven-prover",
         status: DiagnosticStatus::Active,

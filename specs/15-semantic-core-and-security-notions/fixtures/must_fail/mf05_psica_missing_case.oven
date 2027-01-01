@@ -99,7 +99,7 @@ module A08_PSI_CA_Reactive(secparam lambda = 128, delta = 4, m_max = 64):
 
   lemma single_round_ddh_rerand
     assuming DDH(G)
-    claim:   Real_Rerand(enc) ~= Ideal_DummyCt(enc)
+    claim:   Real_Rerand ~= Ideal_DummyCt
     bound:   Adv(DDH(G))
   proof:
     Real_Rerand

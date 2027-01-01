@@ -2254,6 +2254,14 @@ pub fn estimate_theorem_with_issues_forked(
                         });
                     }
                 } else {
+                    if r.starts_with("invalid_") {
+                        push_issue(
+                            &mut issues,
+                            "E_REFINE_PARAM_MISMATCH",
+                            format!("invalid bound term '{r}' could not be evaluated"),
+                            "Fix cyclic or malformed constant/arithmetic expressions in `bound:`.".to_string(),
+                        );
+                    }
                     active_terms.push(0.0);
                     let cond = vec![format!("unknown statistical term `{r}` (0 bits proven)")];
                     for c in &cond {

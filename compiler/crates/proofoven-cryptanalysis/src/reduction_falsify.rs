@@ -1256,23 +1256,115 @@ fn eval_game_stmts(
     }
 }
 
-fn eval_finite_game_dist(game: &FiniteGameDef<'_>) -> Option<Vec<(String, BigRat)>> {
-    if !game.params.is_empty() || game.has_base_or_patches {
-        return None;
+/// Reason finite-domain exact TVD evaluation was skipped for a game pair (`Opus:RT-4-3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FiniteGameSkipReason {
+    /// One or both games declare formal parameters (e.g. `game Real(m: Z_7)`).
+    ParameterizedGame {
+        left_game: String,
+        right_game: String,
+        left_params: Vec<String>,
+        right_params: Vec<String>,
+    },
+    /// One or both games use `base` / `with:` patches not expanded before evaluation.
+    PatchedOrDerivedGame {
+        left_game: String,
+        right_game: String,
+    },
+    /// One or both games exceeded finite-domain bounds or used unsupported constructs.
+    UnmodeledDomain {
+        left_game: String,
+        right_game: String,
+    },
+}
+
+/// Record of a theorem whose finite-domain exact TVD falsification was skipped (`Opus:RT-4-3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedFiniteGameCheck {
+    pub theorem_name: String,
+    pub span: Span,
+    pub reason: FiniteGameSkipReason,
+}
+
+impl SkippedFiniteGameCheck {
+    pub fn is_parameterized(&self) -> bool {
+        matches!(self.reason, FiniteGameSkipReason::ParameterizedGame { .. })
+    }
+
+    pub fn format_skip_reason(&self) -> String {
+        match &self.reason {
+            FiniteGameSkipReason::ParameterizedGame {
+                left_game,
+                right_game,
+                left_params,
+                right_params,
+            } => {
+                let mut parts = Vec::new();
+                if !left_params.is_empty() {
+                    parts.push(format!("{left_game}({})", left_params.join(", ")));
+                }
+                if !right_params.is_empty() {
+                    parts.push(format!("{right_game}({})", right_params.join(", ")));
+                }
+                format!(
+                    "finite-domain TVD check skipped (unverified): parameterized game(s) {}",
+                    parts.join(", ")
+                )
+            }
+            FiniteGameSkipReason::PatchedOrDerivedGame {
+                left_game,
+                right_game,
+            } => format!(
+                "finite-domain TVD check skipped (unverified): patched/derived game pair `{left_game}` vs `{right_game}`"
+            ),
+            FiniteGameSkipReason::UnmodeledDomain {
+                left_game,
+                right_game,
+            } => format!(
+                "finite-domain TVD check skipped (unverified): unmodeled or unbounded domain in `{left_game}` vs `{right_game}`"
+            ),
+        }
+    }
+}
+
+/// Detailed result of finite-domain & bound-loss reduction falsification (`Opus:RT-4-3`).
+#[derive(Debug, Clone)]
+pub struct ReductionFalsifyReport {
+    pub witnesses: Vec<AttackWitness>,
+    pub skipped_games: Vec<SkippedFiniteGameCheck>,
+}
+
+enum GameDistOutcome {
+    Evaluated(Vec<(String, BigRat)>),
+    SkippedParameterized(Vec<String>),
+    SkippedPatched,
+    SkippedUnmodeled,
+}
+
+fn eval_finite_game_dist_status(game: &FiniteGameDef<'_>) -> GameDistOutcome {
+    if !game.params.is_empty() {
+        return GameDistOutcome::SkippedParameterized(
+            game.params.iter().map(|p| p.name.clone()).collect(),
+        );
+    }
+    if game.has_base_or_patches {
+        return GameDistOutcome::SkippedPatched;
     }
     let mut out = BTreeMap::new();
     let mut steps = 0usize;
     let mut branches = 1usize;
-    eval_game_stmts(
+    if eval_game_stmts(
         game.body,
         BTreeMap::new(),
         BigRat::one(),
         &mut steps,
         &mut branches,
         &mut out,
-    )?;
-    if out.is_empty() {
-        return None;
+    )
+    .is_none()
+        || out.is_empty()
+    {
+        return GameDistOutcome::SkippedUnmodeled;
     }
     // Sanity check: total probability mass must equal 1.
     let mut total = BigRat::zero();
@@ -1280,9 +1372,9 @@ fn eval_finite_game_dist(game: &FiniteGameDef<'_>) -> Option<Vec<(String, BigRat
         total = total.add(p);
     }
     if total != BigRat::one() {
-        return None;
+        return GameDistOutcome::SkippedUnmodeled;
     }
-    Some(out.into_iter().map(|(k, v)| (k.label(), v)).collect())
+    GameDistOutcome::Evaluated(out.into_iter().map(|(k, v)| (k.label(), v)).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -1291,7 +1383,14 @@ fn eval_finite_game_dist(game: &FiniteGameDef<'_>) -> Option<Vec<(String, BigRat
 
 /// Scan all `Theorem` and `Lemma` declarations in `TypedIr` for falsifiable reduction bounds.
 pub fn falsify_reductions(ir: &TypedIr) -> Vec<AttackWitness> {
+    falsify_reductions_with_status(ir).witnesses
+}
+
+/// Scan all `Theorem` and `Lemma` declarations in `TypedIr`, keeping verified counterexample
+/// witnesses separate from explicitly skipped (unverified) finite-domain game checks.
+pub fn falsify_reductions_with_status(ir: &TypedIr) -> ReductionFalsifyReport {
     let mut witnesses = Vec::new();
+    let mut skipped_games = Vec::new();
     let mut games = BTreeMap::new();
     collect_games(&ir.ast.items, &[], &mut games);
 
@@ -1312,12 +1411,24 @@ pub fn falsify_reductions(ir: &TypedIr) -> Vec<AttackWitness> {
                 proof,
                 ..
             } => {
-                inspect_theorem(name, headers, proof, decl.span, &prefix, &games, &mut witnesses);
+                inspect_theorem(
+                    name,
+                    headers,
+                    proof,
+                    decl.span,
+                    &prefix,
+                    &games,
+                    &mut witnesses,
+                    &mut skipped_games,
+                );
             }
             _ => {}
         }
     }
-    witnesses
+    ReductionFalsifyReport {
+        witnesses,
+        skipped_games,
+    }
 }
 
 fn collect_top_decls_scoped<'a>(
@@ -1371,6 +1482,7 @@ fn inspect_theorem(
     prefix: &[String],
     games: &BTreeMap<String, FiniteGameDef<'_>>,
     witnesses: &mut Vec<AttackWitness>,
+    skipped_games: &mut Vec<SkippedFiniteGameCheck>,
 ) {
     let bound_expr = headers.bound.as_ref().map(|b| &b.node);
     let bound_rat = bound_expr.and_then(eval_exact_rat);
@@ -1416,24 +1528,62 @@ fn inspect_theorem(
                 if let (Some(lg), Some(rg)) =
                     (lookup_game(games, prefix, l_name), lookup_game(games, prefix, r_name))
                 {
-                    if let (Some(dist_l), Some(dist_r)) =
-                        (eval_finite_game_dist(lg), eval_finite_game_dist(rg))
-                    {
-                        let target_bound = bound_rat
-                            .clone()
-                            .or_else(|| if bound_is_negl { Some(BigRat::zero()) } else { None });
-                        if let Some(ref tb) = target_bound {
-                            if let Some(w) = falsify_finite_dist_named(
-                                "RED-FINITE-TVD",
-                                name,
-                                span,
-                                tb,
-                                &dist_l,
-                                &dist_r,
-                            ) {
-                                witnesses.push(w);
-                                return;
+                    match (eval_finite_game_dist_status(lg), eval_finite_game_dist_status(rg)) {
+                        (
+                            GameDistOutcome::Evaluated(dist_l),
+                            GameDistOutcome::Evaluated(dist_r),
+                        ) => {
+                            let target_bound = bound_rat
+                                .clone()
+                                .or_else(|| if bound_is_negl { Some(BigRat::zero()) } else { None });
+                            if let Some(ref tb) = target_bound {
+                                if let Some(w) = falsify_finite_dist_named(
+                                    "RED-FINITE-TVD",
+                                    name,
+                                    span,
+                                    tb,
+                                    &dist_l,
+                                    &dist_r,
+                                ) {
+                                    witnesses.push(w);
+                                    return;
+                                }
                             }
+                        }
+                        (l_out, r_out) => {
+                            let any_patched = matches!(l_out, GameDistOutcome::SkippedPatched)
+                                || matches!(r_out, GameDistOutcome::SkippedPatched);
+                            let left_params = match l_out {
+                                GameDistOutcome::SkippedParameterized(ps) => ps,
+                                _ => Vec::new(),
+                            };
+                            let right_params = match r_out {
+                                GameDistOutcome::SkippedParameterized(ps) => ps,
+                                _ => Vec::new(),
+                            };
+                            let reason = if !left_params.is_empty() || !right_params.is_empty() {
+                                FiniteGameSkipReason::ParameterizedGame {
+                                    left_game: l_name.to_string(),
+                                    right_game: r_name.to_string(),
+                                    left_params,
+                                    right_params,
+                                }
+                            } else if any_patched {
+                                FiniteGameSkipReason::PatchedOrDerivedGame {
+                                    left_game: l_name.to_string(),
+                                    right_game: r_name.to_string(),
+                                }
+                            } else {
+                                FiniteGameSkipReason::UnmodeledDomain {
+                                    left_game: l_name.to_string(),
+                                    right_game: r_name.to_string(),
+                                }
+                            };
+                            skipped_games.push(SkippedFiniteGameCheck {
+                                theorem_name: name.to_string(),
+                                span,
+                                reason,
+                            });
                         }
                     }
                 }

@@ -252,9 +252,9 @@ protocol PSI_CA_NoReplayGuard:
         MutantSpec {
             id: "MUT-REWRITE-TAMPER",
             target: "CryptoExpr",
-            description: "Forged rewrite rule step claiming (xor (xor a b) b) == b caught by CryptoExpr replay.",
-            expected_codes: &["E_PROVER_REWRITE_FAIL", "E_PROVER_REWRITE_REPLAY"],
-            expected_verdict: OvenVerdict::Burnt,
+            description: "Forged rewrite rule step claiming (xor (xor a b) b) == b fails closed (Opus:RT-3-4: unproved saturation is Underbaked).",
+            expected_codes: &["E_PROVER_REWRITE_FAIL", "E_PROVER_REWRITE_REPLAY", "E_PROVER_UNCHECKED_TACTIC"],
+            expected_verdict: OvenVerdict::Underbaked,
             mutated_source: r#"level L3
 theorem rewrite_tamper_step
   claim: Real_Tamper ~= Ideal_Tamper

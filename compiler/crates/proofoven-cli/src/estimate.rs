@@ -1121,6 +1121,7 @@ pub fn cmd_estimate(
     };
     let mut prover_report = prove_ir(&loaded.ir, &prover_cfg);
     let mut stage4_diags = Vec::new();
+    let mut v3_certified_indices = std::collections::BTreeSet::new();
     if loaded.ir.level == Level::L3 {
         let stage4_opts = crate::bake::Stage4CertOptions::default();
         let stem = file
@@ -1134,14 +1135,129 @@ pub fn cmd_estimate(
             stem,
             &stage4_opts,
         ) {
+            if !stage4.v3_failed_indices.is_empty() {
+                for (thm_idx, thm) in prover_report.theorems.iter_mut().enumerate() {
+                    if stage4.v3_failed_indices.contains(&thm_idx) {
+                        thm.verdict = OvenVerdict::Underbaked;
+                    }
+                }
+                if matches!(
+                    prover_report.verdict,
+                    OvenVerdict::Baked
+                        | OvenVerdict::Proofed
+                        | OvenVerdict::NoClaims
+                        | OvenVerdict::ParBaked
+                ) {
+                    prover_report.verdict = OvenVerdict::Underbaked;
+                }
+            }
+            for o in &stage4.v3_outcomes {
+                if o.outcome.rust_accepted
+                    && o.outcome.certificate.is_some()
+                    && !stage4.v3_failed_indices.contains(&o.theorem_index)
+                {
+                    v3_certified_indices.insert(o.theorem_index);
+                }
+            }
             crate::bake::apply_l3_cert_conditional_estimates(
                 loaded.ir.level,
                 stage4_opts.no_certify,
                 &mut prover_report,
                 &stage4.v3_outcomes,
-                &stage4.v3_failed_theorems,
+                &stage4.v3_failed_indices,
             );
             stage4_diags = stage4.diagnostics;
+        }
+    }
+    // GW5 FAM-05 (Kimi:RT-1-25): A theorem whose prover verdict is `Underbaked` / `Raw` /
+    // `Burnt` / `BurntWeak`, or that retains an uncertified `HopStatus::Inconclusive` hop,
+    // MUST NOT report `meets_target = true` or `status: "MeetsTarget"`.
+    let level_label = match loaded.ir.level {
+        Level::L0 => "L0",
+        Level::L1 => "L1",
+        Level::L2 => "L2",
+        Level::L3 => "L3",
+    };
+    for (thm_idx, thm) in prover_report.theorems.iter_mut().enumerate() {
+        let has_unverified_inconc = thm
+            .hops
+            .iter()
+            .any(|h| h.status == proofoven_prover::HopStatus::Inconclusive)
+            && !v3_certified_indices.contains(&thm_idx);
+        let unverified_verdict = matches!(
+            thm.verdict,
+            OvenVerdict::Underbaked | OvenVerdict::Raw | OvenVerdict::Burnt | OvenVerdict::BurntWeak
+        );
+        if has_unverified_inconc {
+            if matches!(
+                thm.verdict,
+                OvenVerdict::Baked
+                    | OvenVerdict::Proofed
+                    | OvenVerdict::NoClaims
+                    | OvenVerdict::ParBaked
+            ) {
+                thm.verdict = OvenVerdict::Underbaked;
+            }
+            if matches!(
+                prover_report.verdict,
+                OvenVerdict::Baked
+                    | OvenVerdict::Proofed
+                    | OvenVerdict::NoClaims
+                    | OvenVerdict::ParBaked
+            ) {
+                prover_report.verdict = OvenVerdict::Underbaked;
+            }
+            let bt = format!("`{}`", thm.theorem_name);
+            let sq = format!("'{}'", thm.theorem_name);
+            let already_has_err = stage4_diags.iter().any(|d| {
+                d.severity == proofoven_ir::Severity::Error
+                    && (d.message.contains(&bt) || d.message.contains(&sq))
+            });
+            if !already_has_err {
+                let msg = if loaded.ir.level != Level::L3 {
+                    format!(
+                        "Theorem `{}` defers hop verification to Stage 4 CoreV3, which is disabled below level L3 (current level {level_label}); hops remain unverified.",
+                        thm.theorem_name
+                    )
+                } else {
+                    format!(
+                        "Theorem `{}` retains inconclusive hop(s) that were not certified by Stage 4 CoreV3; security estimate is unverified.",
+                        thm.theorem_name
+                    )
+                };
+                stage4_diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_UNCHECKED_TACTIC",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        msg,
+                    )
+                    .with_cause(proofoven_ir::BurnCause::CapabilityGap),
+                );
+            }
+        }
+        if (has_unverified_inconc || unverified_verdict)
+            && let Some(est) = thm.complexity.as_mut()
+        {
+            est.meets_target = false;
+            if has_unverified_inconc {
+                let label = if loaded.ir.level != Level::L3 {
+                    format!(
+                        "inconclusive hop(s) unverified (Stage 4 CoreV3 requires L3, current level {level_label})"
+                    )
+                } else {
+                    "inconclusive hop(s) not certified by Stage 4 CoreV3".to_string()
+                };
+                if !est.conditional_on.iter().any(|x| x == &label) {
+                    est.conditional_on.push(label);
+                }
+                if est.regime == SecurityRegime::PerfectIT {
+                    est.regime = SecurityRegime::StatisticalIT;
+                    est.overall_provable_bits = 0.0;
+                    est.tightness_gap_bits = 0.0;
+                    est.bottleneck = "Unestablished (unverified inconclusive hop)".to_string();
+                }
+            }
         }
     }
     let estimates: Vec<ComplexityEstimate> = prover_report

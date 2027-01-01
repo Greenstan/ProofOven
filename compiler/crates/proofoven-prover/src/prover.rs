@@ -11,9 +11,9 @@ use proofoven_syntax::{
 };
 
 use crate::bound_algebra::{
-    canonical_assump_name, format_expr_compact, parse_bound_ast, parse_bound_ast_lower,
-    parse_bound_str, try_extract_hybrid_multiplier, AdvKey, BoundExpr, BoundMismatch, ExactRat,
-    SymCoeff,
+    canonical_assump_name, format_expr_compact, parse_bound_ast_lower_with_consts,
+    parse_bound_ast_with_consts, parse_bound_str, try_extract_hybrid_multiplier, AdvKey,
+    BoundExpr, BoundMismatch, ExactRat, SymCoeff,
 };
 use crate::estimator::{
     check_estimator_family_mismatch, curve_order_bits, estimate_theorem_with_issues_forked,
@@ -56,9 +56,18 @@ struct SecretOwnershipContext {
     private_secrets: BTreeSet<String>,
     /// Non-declassified secret variables reported by `infoflow::check_infoflow`.
     infoflow_secrets: BTreeSet<String>,
+    /// Variables whose cardinality `|v|` is explicitly and unconditionally leaked at top level
+    /// of an `OnHandler` in the named functionality (`func_name -> {var}`).
+    leaked_card_vars_by_func: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl SecretOwnershipContext {
+    fn is_card_leaked_for(&self, func_name: Option<&str>, var: &str) -> bool {
+        func_name
+            .and_then(|f| self.leaked_card_vars_by_func.get(f))
+            .is_some_and(|set| set.contains(var))
+    }
+
     fn build(ir: &TypedIr, all_decls: &[&Spanned<TopDecl>]) -> Self {
         let mut ctx = Self::default();
 
@@ -82,6 +91,7 @@ impl SecretOwnershipContext {
         for decl in all_decls {
             match &decl.node {
                 TopDecl::Functionality {
+                    name,
                     parties,
                     state,
                     body,
@@ -93,7 +103,7 @@ impl SecretOwnershipContext {
                     for (k, _) in state {
                         ctx.functionality_state_secrets.insert(k.clone());
                     }
-                    ctx.collect_functionality_inputs(body);
+                    ctx.collect_functionality_inputs(name, body);
                 }
                 TopDecl::Protocol { params, body, .. } => {
                     for p in params {
@@ -132,20 +142,87 @@ impl SecretOwnershipContext {
         ctx
     }
 
-    fn collect_functionality_inputs(&mut self, body: &[Spanned<ProtoStmt>]) {
+    /// Only allow direct unconditional `|v|` (unwrapping only `Tuple` and named `CallArg`).
+    /// Never recurse into `Binary`, `Unary`, `Call`, `Prob`, `IfExpr`, `InlineSample`, `List`, or `Set`.
+    fn collect_direct_leaked_card_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+        match expr {
+            Expr::Card(inner) => {
+                if let Expr::Ident(v) = &inner.node {
+                    out.insert(v.clone());
+                }
+            }
+            Expr::Tuple(xs) => {
+                for x in xs {
+                    Self::collect_direct_leaked_card_vars_expr(&x.node, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Only inspect top-level unconditional `Stmt::Leak` statements; do not descend into
+    /// `If` / `For` / `While` / `Loop` / `Match` branches.
+    fn collect_unconditional_leaked_card_vars_stmts(
+        stmts: &[Spanned<Stmt>],
+        out: &mut BTreeSet<String>,
+    ) {
+        for st in stmts {
+            if let Stmt::Leak(args) = &st.node {
+                for a in args {
+                    Self::collect_direct_leaked_card_vars_expr(&a.value.node, out);
+                }
+            }
+        }
+    }
+
+    fn collect_functionality_inputs(&mut self, func_name: &str, body: &[Spanned<ProtoStmt>]) {
         for ps in body {
-            if let ProtoStmt::OnHandler { trigger, args, .. } = &ps.node {
-                if trigger == "input" && args.len() >= 2 {
-                    if let Expr::Ident(party) = &args[0].node {
-                        self.all_parties.insert(party.clone());
-                        let mut input_vars = Vec::new();
-                        collect_input_pattern_vars(&args[1].node, &mut input_vars);
-                        let entry = self.party_secrets.entry(party.clone()).or_default();
-                        for v in input_vars {
-                            entry.insert(v);
+            match &ps.node {
+                ProtoStmt::OnHandler {
+                    trigger,
+                    args,
+                    guard,
+                    body: handler_body,
+                    ..
+                } => {
+                    if trigger == "input" && args.len() >= 2 {
+                        if let Expr::Ident(party) = &args[0].node {
+                            self.all_parties.insert(party.clone());
+                            let mut input_vars = Vec::new();
+                            collect_input_pattern_vars(&args[1].node, &mut input_vars);
+                            let entry = self.party_secrets.entry(party.clone()).or_default();
+                            for v in input_vars {
+                                entry.insert(v);
+                            }
                         }
                     }
+                    let guard_is_false = guard
+                        .as_ref()
+                        .is_some_and(|g| matches!(g.node, Expr::Bool(false)));
+                    if !guard_is_false {
+                        let entry = self
+                            .leaked_card_vars_by_func
+                            .entry(func_name.to_string())
+                            .or_default();
+                        Self::collect_unconditional_leaked_card_vars_stmts(handler_body, entry);
+                    }
                 }
+                ProtoStmt::ManualRound { body: sub, .. }
+                | ProtoStmt::LoopRound { body: sub, .. }
+                | ProtoStmt::Phase { body: sub, .. } => {
+                    self.collect_functionality_inputs(func_name, sub);
+                }
+                ProtoStmt::Stmt(st) => {
+                    let entry = self
+                        .leaked_card_vars_by_func
+                        .entry(func_name.to_string())
+                        .or_default();
+                    Self::collect_unconditional_leaked_card_vars_stmts(
+                        std::slice::from_ref(&Spanned::new(st.clone(), ps.span)),
+                        entry,
+                    );
+                }
+                _ => {}
             }
         }
     }
@@ -372,7 +449,7 @@ struct ProofContext<'a> {
     lemma_bounds: BTreeMap<String, BoundExpr>,
     lemma_claims: BTreeMap<String, (String, String)>,
     lemma_assumptions: BTreeMap<String, Vec<String>>,
-    declared_lemmas: BTreeSet<String>,
+    lemma_keys: BTreeSet<String>,
     impure_fns: BTreeSet<String>,
     file_lower_ctx: FileLowerContext,
     known_decls: BTreeSet<String>,
@@ -380,8 +457,7 @@ struct ProofContext<'a> {
     declared_assumptions: BTreeSet<String>,
     imported_assumptions: BTreeSet<String>,
     imported_notions: BTreeSet<String>,
-    top_games: BTreeSet<String>,
-    resolved_games: BTreeMap<String, ResolvedGame>,
+    qualified_games: BTreeMap<String, ResolvedGame>,
     reductions: BTreeMap<String, ReductionDecl<'a>>,
     assumption_games: BTreeMap<String, (Vec<Spanned<Stmt>>, Vec<Spanned<Stmt>>)>,
     defined_protocols: BTreeSet<String>,
@@ -393,12 +469,15 @@ struct ProofContext<'a> {
     defined_stubs: BTreeSet<String>,
     defined_simulators: BTreeSet<String>,
     protocol_threats: BTreeMap<String, String>,
+    protocol_realizes: BTreeMap<String, Option<String>>,
     protocol_assumptions: BTreeMap<String, Vec<String>>,
     functionality_parties: BTreeMap<String, Vec<String>>,
     protocol_parties: BTreeMap<String, Vec<String>>,
     simulators: BTreeMap<String, (Span, &'a [Spanned<Stmt>])>,
+    simulator_targets: BTreeMap<String, (String, String)>,
     refine_map: BTreeMap<String, RefineProfile>,
     all_decls: Vec<&'a Spanned<TopDecl>>,
+    decl_scopes: Vec<String>,
     rewrite_rule_ids: BTreeSet<String>,
     secrets: SecretOwnershipContext,
     has_file_rom_or_fs: bool,
@@ -491,9 +570,11 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
             ..
         } = &decl.node
         {
+            let cur_scope = ctx.decl_scopes[idx].as_str();
             let report = ctx.verify_decl(
                 name,
                 true,
+                cur_scope,
                 headers,
                 proof,
                 &[],
@@ -503,8 +584,9 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
                 &mut checked_simulators,
             );
             let proved_ok = report.verdict == OvenVerdict::Baked && report.admit_count == 0;
-            lemma_proved.insert(name.clone(), proved_ok);
-            lemma_verdicts.insert(name.clone(), report.verdict);
+            let lkey = scoped_key(cur_scope, name);
+            lemma_proved.insert(lkey.clone(), proved_ok);
+            lemma_verdicts.insert(lkey, report.verdict);
             overall_verdict = combine_verdict(overall_verdict, report.verdict);
             all_diags.extend(report.diagnostics.clone());
             ordered_reports[idx] = Some(report);
@@ -520,9 +602,11 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
             ..
         } = &decl.node
         {
+            let cur_scope = ctx.decl_scopes[idx].as_str();
             let report = ctx.verify_decl(
                 name,
                 false,
+                cur_scope,
                 headers,
                 proof,
                 refine,
@@ -548,10 +632,12 @@ pub fn prove_ir(ir: &TypedIr, cfg: &ProverConfig) -> ProverReport {
         let mut sim_diags = Vec::new();
         let mut sim_fail = false;
         let mut local_bound = BTreeSet::new();
+        let target_func = ctx.simulator_targets.get(sim_name).map(|(_, f)| f.as_str());
         ctx.check_stmts_secret_escape(
             sim_body,
             &format!("simulator {sim_name}"),
             &corrupted,
+            target_func,
             &mut local_bound,
             &mut sim_fail,
             &mut sim_diags,
@@ -600,12 +686,13 @@ pub fn estimate_ir(ir: &TypedIr, cfg: &ProverConfig) -> Vec<ComplexityEstimate> 
 impl<'a> ProofContext<'a> {
     fn build(ir: &'a TypedIr, cfg: &'a ProverConfig) -> Self {
         let mut all_decls = Vec::new();
-        collect_decls(&ir.ast.items, &mut all_decls);
+        let mut decl_scopes = Vec::new();
+        collect_decls_with_scope(&ir.ast.items, &[], &mut all_decls, &mut decl_scopes);
 
         let mut lemma_bounds = BTreeMap::new();
         let mut lemma_claims: BTreeMap<String, (String, String)> = BTreeMap::new();
         let mut lemma_assumptions: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut declared_lemmas = BTreeSet::new();
+        let mut lemma_keys = BTreeSet::new();
         let impure_fns = collect_impure_fns(&all_decls);
         let file_lower_ctx = collect_file_lower_context(&all_decls);
         let mut known_decls = BTreeSet::new();
@@ -613,9 +700,8 @@ impl<'a> ProofContext<'a> {
         let mut declared_assumptions = BTreeSet::new();
         let mut imported_assumptions = BTreeSet::new();
         let mut imported_notions = BTreeSet::new();
-        let mut top_games = BTreeSet::new();
-        // PRF-13: Resolve `game H2 = H1 with:` patches transitively before lowering!
-        let resolved_games = collect_resolved_games(&all_decls);
+        let mut qualified_games: BTreeMap<String, ResolvedGame> = BTreeMap::new();
+        collect_qualified_games(&ir.ast.items, &[], &mut qualified_games);
         let mut reductions = BTreeMap::new();
         let mut assumption_games = BTreeMap::new();
         let mut defined_protocols = BTreeSet::new();
@@ -627,15 +713,18 @@ impl<'a> ProofContext<'a> {
         let mut defined_stubs = BTreeSet::new();
         let mut defined_simulators = BTreeSet::new();
         let mut protocol_threats = BTreeMap::new();
+        let mut protocol_realizes: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut protocol_assumptions: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut functionality_parties: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut protocol_parties_raw: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
         let mut simulators = BTreeMap::new();
+        let mut simulator_targets: BTreeMap<String, (String, String)> = BTreeMap::new();
         let mut refine_map = BTreeMap::new();
         let mut has_file_rom_or_fs = false;
         let mut has_file_zkp = false;
 
-        for decl in &all_decls {
+        for (decl_idx, decl) in all_decls.iter().enumerate() {
+            let decl_scope = decl_scopes[decl_idx].as_str();
             match &decl.node {
                 TopDecl::Module { name, params, .. } => {
                     known_decls.insert(name.clone());
@@ -744,15 +833,21 @@ impl<'a> ProofContext<'a> {
                 }
                 TopDecl::Lemma { name, headers, .. } => {
                     known_decls.insert(name.clone());
-                    declared_lemmas.insert(name.clone());
+                    let lkey = scoped_key(decl_scope, name);
+                    lemma_keys.insert(lkey.clone());
+                    let (lem_decls, _) = scoped_decls_for_theorem(&ir.ast.items, decl.span);
+                    let lem_consts = collect_consts_from_decls(&lem_decls);
                     if let Some(b) = &headers.bound {
-                        lemma_bounds.insert(name.clone(), parse_bound_ast(&b.node));
+                        lemma_bounds.insert(
+                            lkey.clone(),
+                            parse_bound_ast_with_consts(&b.node, &lem_consts),
+                        );
                     } else {
-                        lemma_bounds.insert(name.clone(), BoundExpr::zero());
+                        lemma_bounds.insert(lkey.clone(), BoundExpr::zero());
                     }
                     if let Some(claim) = &headers.claim {
                         if let Some((lhs_g, rhs_g)) = extract_claim_game_endpoints(&claim.node) {
-                            lemma_claims.insert(name.clone(), (lhs_g, rhs_g));
+                            lemma_claims.insert(lkey.clone(), (lhs_g, rhs_g));
                         }
                     }
                     let mut lem_assumps = Vec::new();
@@ -773,14 +868,13 @@ impl<'a> ProofContext<'a> {
                             lem_assumps.push(canonical_assump_name(&format_expr_compact(branch)));
                         }
                     }
-                    lemma_assumptions.insert(name.clone(), lem_assumps);
+                    lemma_assumptions.insert(lkey, lem_assumps);
                 }
                 TopDecl::Theorem { name, .. } => {
                     known_decls.insert(name.clone());
                 }
                 TopDecl::Game { name, .. } => {
                     known_decls.insert(name.clone());
-                    top_games.insert(name.clone());
                 }
                 TopDecl::Reduction {
                     name,
@@ -801,10 +895,23 @@ impl<'a> ProofContext<'a> {
                         },
                     );
                 }
-                TopDecl::Simulator { name, body, .. } => {
+                TopDecl::Simulator {
+                    name,
+                    for_proto,
+                    realizing,
+                    body,
+                    ..
+                } => {
                     known_decls.insert(name.clone());
                     defined_simulators.insert(name.clone());
                     simulators.insert(name.clone(), (decl.span, body.as_slice()));
+                    simulator_targets.insert(
+                        name.clone(),
+                        (
+                            endpoint_model_name(&for_proto.node),
+                            endpoint_model_name(&realizing.node),
+                        ),
+                    );
                 }
                 TopDecl::Oracle { name, .. } => {
                     known_decls.insert(name.clone());
@@ -853,10 +960,8 @@ impl<'a> ProofContext<'a> {
                         }
                     }
                     protocol_assumptions.insert(name.clone(), p_assumps);
-                    let realizes_name = realizes.as_ref().map(|r| {
-                        let s = format_expr_compact(&r.node);
-                        s.split('(').next().unwrap_or(&s).trim().to_string()
-                    });
+                    let realizes_name = realizes.as_ref().map(|r| endpoint_model_name(&r.node));
+                    protocol_realizes.insert(name.clone(), realizes_name.clone());
                     protocol_parties_raw.push((name.clone(), parties.clone(), realizes_name));
                     for (oname, oexpr) in oracles {
                         if mentions_rom_or_fs(oname)
@@ -928,7 +1033,7 @@ impl<'a> ProofContext<'a> {
             lemma_bounds,
             lemma_claims,
             lemma_assumptions,
-            declared_lemmas,
+            lemma_keys,
             impure_fns,
             file_lower_ctx,
             known_decls,
@@ -936,8 +1041,7 @@ impl<'a> ProofContext<'a> {
             declared_assumptions,
             imported_assumptions,
             imported_notions,
-            top_games,
-            resolved_games,
+            qualified_games,
             reductions,
             assumption_games,
             defined_protocols,
@@ -949,12 +1053,15 @@ impl<'a> ProofContext<'a> {
             defined_stubs,
             defined_simulators,
             protocol_threats,
+            protocol_realizes,
             protocol_assumptions,
             functionality_parties,
             protocol_parties,
             simulators,
+            simulator_targets,
             refine_map,
             all_decls,
+            decl_scopes,
             rewrite_rule_ids,
             secrets,
             has_file_rom_or_fs,
@@ -1212,11 +1319,47 @@ impl<'a> ProofContext<'a> {
         false
     }
 
+    fn resolve_lemma_key(&self, current_scope: &str, raw_name: &str) -> Option<String> {
+        let clean = raw_name.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        if let Some((mod_path, tail)) = clean.rsplit_once('.') {
+            let exact = scoped_key(mod_path, tail);
+            if self.lemma_keys.contains(&exact) {
+                return Some(exact);
+            }
+            if !current_scope.is_empty() {
+                let rel = scoped_key(&format!("{current_scope}.{mod_path}"), tail);
+                if self.lemma_keys.contains(&rel) {
+                    return Some(rel);
+                }
+            }
+        }
+        let mut parts: Vec<&str> = if current_scope.is_empty() {
+            Vec::new()
+        } else {
+            current_scope.split('.').collect()
+        };
+        loop {
+            let key = scoped_key(&parts.join("."), clean);
+            if self.lemma_keys.contains(&key) {
+                return Some(key);
+            }
+            if parts.is_empty() {
+                break;
+            }
+            parts.pop();
+        }
+        None
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn verify_decl(
         &self,
         name: &str,
         is_lemma: bool,
+        current_scope: &str,
         headers: &TheoremHeaders,
         proof: &'a [Spanned<ProofItem>],
         inline_refine: &[Spanned<Stmt>],
@@ -1225,8 +1368,11 @@ impl<'a> ProofContext<'a> {
         lemma_verdicts: &BTreeMap<String, OvenVerdict>,
         checked_simulators: &mut BTreeSet<String>,
     ) -> TheoremProofReport {
+        let (scoped_decl_refs, _) = scoped_decls_for_theorem(&self.ir.ast.items, span);
+        let scoped_consts = collect_consts_from_decls(&scoped_decl_refs);
         let mut diags = Vec::new();
         let mut hops = Vec::new();
+        let mut hop_is_synthetic: Vec<bool> = Vec::new();
         let mut admit_count = 0usize;
         let mut has_failure = false;
         let mut has_underbaked = false;
@@ -1423,6 +1569,7 @@ impl<'a> ProofContext<'a> {
                             sim_expr.span,
                             &format!("indiff claim {name}"),
                             &empty_corr,
+                            None,
                             &mut lb,
                             &mut has_failure,
                             &mut diags,
@@ -1436,6 +1583,7 @@ impl<'a> ProofContext<'a> {
                                 sim_body,
                                 &format!("indiff simulator {sim_base}"),
                                 &empty_corr,
+                                None,
                                 &mut sim_lb,
                                 &mut has_failure,
                                 &mut diags,
@@ -1445,7 +1593,7 @@ impl<'a> ProofContext<'a> {
                 }
 
                 if let Some(b) = &headers.bound {
-                    let parsed_b = parse_bound_ast(&b.node);
+                    let parsed_b = parse_bound_ast_with_consts(&b.node, &scoped_consts);
                     if parsed_b.is_zero() || parsed_b.has_negative_term() {
                         has_failure = true;
                         diags.push(
@@ -1562,7 +1710,10 @@ impl<'a> ProofContext<'a> {
             .as_ref()
             .map(|(s, n, ok)| (s.as_str(), n.as_str(), *ok));
         let mut scheme_notion_claim: Option<SchemeNotionClaimInfo> = None;
-        let claimed_expr = headers.bound.as_ref().map(|b| parse_bound_ast_lower(&b.node));
+        let claimed_expr = headers
+            .bound
+            .as_ref()
+            .map(|b| parse_bound_ast_lower_with_consts(&b.node, &scoped_consts));
         let claimed_bound_str = claimed_expr
             .as_ref()
             .map(BoundExpr::format_canonical)
@@ -1619,8 +1770,22 @@ impl<'a> ProofContext<'a> {
         let mut top_bound = BoundExpr::zero();
         let mut saw_case = false;
         let mut all_case_labels: Vec<String> = Vec::new();
-        let mut defined_games: BTreeSet<String> = self.top_games.clone();
-        let mut local_games: BTreeMap<String, ResolvedGame> = self.resolved_games.clone();
+        let mut defined_games: BTreeSet<String> = BTreeSet::new();
+        for d in &scoped_decl_refs {
+            if let TopDecl::Game { name: gname, .. } = &d.node {
+                defined_games.insert(gname.clone());
+            }
+        }
+        for qname in self.qualified_games.keys() {
+            defined_games.insert(qname.clone());
+        }
+        let mut local_games: BTreeMap<String, ResolvedGame> =
+            collect_resolved_games(&scoped_decl_refs);
+        for (qname, g) in &self.qualified_games {
+            local_games
+                .entry(qname.clone())
+                .or_insert_with(|| g.clone());
+        }
         let mut top_local_bound: BTreeSet<String> = BTreeSet::new();
         let empty_corrupted = BTreeSet::new();
 
@@ -1650,6 +1815,10 @@ impl<'a> ProofContext<'a> {
 
                     if let Some(sim_expr) = using {
                         let sim_txt = format_expr_compact(&sim_expr.node);
+                        let claim_target_func = headers.claim.as_ref().and_then(|c| match &c.node {
+                            Expr::Realizes { func, .. } => Some(endpoint_model_name(&func.node)),
+                            _ => None,
+                        });
                         // Check inline simulator expression for direct secret escapes.
                         let mut local_bound = BTreeSet::new();
                         self.check_expr_secret_escape(
@@ -1657,6 +1826,7 @@ impl<'a> ProofContext<'a> {
                             sim_expr.span,
                             &case_label,
                             &corrupted_parties,
+                            claim_target_func.as_deref(),
                             &mut local_bound,
                             &mut has_failure,
                             &mut diags,
@@ -1670,10 +1840,39 @@ impl<'a> ProofContext<'a> {
                                 sim_body,
                                 &format!("{case_label} / simulator {sim_base}"),
                                 &corrupted_parties,
+                                claim_target_func.as_deref(),
                                 &mut sim_bound,
                                 &mut has_failure,
                                 &mut diags,
                             );
+                            // DS:EXT-GW5-139: Validate `simulator Sim for Proto realizing Func`
+                            // matches `claim: P realizes F`.
+                            if let Some(claim) = &headers.claim {
+                                if let Expr::Realizes { proto, func } = &claim.node {
+                                    let claim_p = endpoint_model_name(&proto.node);
+                                    let claim_f = endpoint_model_name(&func.node);
+                                    if let Some((sim_p, sim_f)) = self.simulator_targets.get(sim_base)
+                                    {
+                                        if sim_p != &claim_p || sim_f != &claim_f {
+                                            has_failure = true;
+                                            diags.push(
+                                                DiagnosticEnvelope::error(
+                                                    "E_PROVER_ENDPOINT_MISMATCH",
+                                                    OvenVerdict::Burnt,
+                                                    sim_expr.span,
+                                                    format!(
+                                                        "simulator '{sim_base}' is declared `for {sim_p} realizing {sim_f}`, which does not match theorem claim '{claim_p} realizes {claim_f}'"
+                                                    ),
+                                                )
+                                                .with_cause(BurnCause::BoundFalsified)
+                                                .with_repair(format!(
+                                                    "Declare `simulator {sim_base} for {claim_p} realizing {claim_f}:` or use a simulator targeting '{claim_p} realizes {claim_f}'."
+                                                )),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             has_underbaked = true;
                             diags.push(
@@ -1708,6 +1907,8 @@ impl<'a> ProofContext<'a> {
                         is_corrupt_case,
                         case_in_declared_sim,
                         &corrupted_parties,
+                        current_scope,
+                        &scoped_consts,
                         headers,
                         body,
                         &assuming_only,
@@ -1723,6 +1924,7 @@ impl<'a> ProofContext<'a> {
                         &mut case_local_bound,
                         &mut case_sum,
                         &mut hops,
+                        &mut hop_is_synthetic,
                         &mut pending_check_bounds,
                         &mut covered_corrupt_parties,
                         &mut has_corrupt_case_branch,
@@ -1768,6 +1970,8 @@ impl<'a> ProofContext<'a> {
                         false,
                         false,
                         &empty_corrupted,
+                        current_scope,
+                        &scoped_consts,
                         headers,
                         std::slice::from_ref(item),
                         &assuming_only,
@@ -1783,6 +1987,7 @@ impl<'a> ProofContext<'a> {
                         &mut top_local_bound,
                         &mut top_bound,
                         &mut hops,
+                        &mut hop_is_synthetic,
                         &mut pending_check_bounds,
                         &mut covered_corrupt_parties,
                         &mut has_corrupt_case_branch,
@@ -1814,19 +2019,25 @@ impl<'a> ProofContext<'a> {
             top_bound
         };
 
-        // R3-PRV-02: Bind hop chains to `claim: LHS <op> RHS` and enforce adjacent continuity!
+        // R3-PRV-02 + DS:EXT-GW5-229: Bind hop chains to `claim: LHS <op> RHS` and enforce
+        // adjacent continuity without exempting literal user games named `"Start"` or `"Goal"`.
         if let Some(claim) = &headers.claim {
             if let Some((claim_lhs, claim_rhs)) = extract_claim_game_endpoints(&claim.node) {
-                let mut by_case: BTreeMap<String, Vec<&HopVerification>> = BTreeMap::new();
-                for h in &hops {
-                    by_case.entry(h.case_name.clone()).or_default().push(h);
+                let mut by_case: BTreeMap<String, Vec<(usize, &HopVerification)>> =
+                    BTreeMap::new();
+                for (i, h) in hops.iter().enumerate() {
+                    by_case.entry(h.case_name.clone()).or_default().push((i, h));
                 }
                 let check_chain_continuity =
-                    |chain: &[&HopVerification], diags: &mut Vec<DiagnosticEnvelope>, has_failure: &mut bool| {
+                    |chain: &[(usize, &HopVerification)],
+                     diags: &mut Vec<DiagnosticEnvelope>,
+                     has_failure: &mut bool| {
                         for w in chain.windows(2) {
-                            let prev = w[0];
-                            let next = w[1];
-                            if prev.to_game == "Goal" || next.from_game == "Start" {
+                            let (prev_idx, prev) = w[0];
+                            let (next_idx, next) = w[1];
+                            if hop_is_synthetic.get(prev_idx).copied().unwrap_or(false)
+                                || hop_is_synthetic.get(next_idx).copied().unwrap_or(false)
+                            {
                                 continue;
                             }
                             if prev.to_game != next.from_game {
@@ -1852,17 +2063,17 @@ impl<'a> ProofContext<'a> {
                     };
 
                 if !saw_case {
-                    let main_hops: Vec<&HopVerification> =
+                    let main_hops: Vec<(usize, &HopVerification)> =
                         by_case.get("main").cloned().unwrap_or_default();
-                    let explicit_hops: Vec<&HopVerification> = main_hops
+                    let explicit_hops: Vec<(usize, &HopVerification)> = main_hops
                         .iter()
                         .copied()
-                        .filter(|h| !(h.from_game == "Start" && h.to_game == "Goal"))
+                        .filter(|(i, _)| !hop_is_synthetic.get(*i).copied().unwrap_or(false))
                         .collect();
                     if !explicit_hops.is_empty() {
                         check_chain_continuity(&explicit_hops, &mut diags, &mut has_failure);
-                        let first_from = &explicit_hops[0].from_game;
-                        let last_to = &explicit_hops[explicit_hops.len() - 1].to_game;
+                        let first_from = &explicit_hops[0].1.from_game;
+                        let last_to = &explicit_hops[explicit_hops.len() - 1].1.to_game;
                         let endpoints_ok =
                             (*first_from == claim_lhs && *last_to == claim_rhs)
                                 || (*first_from == claim_rhs && *last_to == claim_lhs);
@@ -1885,16 +2096,16 @@ impl<'a> ProofContext<'a> {
                         }
                     }
                 } else {
-                    let main_hops: Vec<&HopVerification> = by_case
+                    let main_hops: Vec<(usize, &HopVerification)> = by_case
                         .get("main")
                         .cloned()
                         .unwrap_or_default()
                         .into_iter()
-                        .filter(|h| !(h.from_game == "Start" && h.to_game == "Goal"))
+                        .filter(|(i, _)| !hop_is_synthetic.get(*i).copied().unwrap_or(false))
                         .collect();
                     if !main_hops.is_empty() {
                         check_chain_continuity(&main_hops, &mut diags, &mut has_failure);
-                        if main_hops[0].from_game != claim_lhs {
+                        if main_hops[0].1.from_game != claim_lhs {
                             has_failure = true;
                             diags.push(
                                 DiagnosticEnvelope::error(
@@ -1903,7 +2114,7 @@ impl<'a> ProofContext<'a> {
                                     claim.span,
                                     format!(
                                         "top-level hop chain in '{name}' starts at '{}', expected claim LHS '{claim_lhs}'",
-                                        main_hops[0].from_game
+                                        main_hops[0].1.from_game
                                     ),
                                 )
                                 .with_cause(BurnCause::BoundFalsified),
@@ -1912,7 +2123,7 @@ impl<'a> ProofContext<'a> {
                     }
                     let expected_case_start = main_hops
                         .last()
-                        .map(|h| h.to_game.as_str())
+                        .map(|(_, h)| h.to_game.as_str())
                         .unwrap_or(claim_lhs.as_str());
                     let mut any_case_continues_from_main = false;
                     let mut reported_empty_case_mismatch = false;
@@ -1922,19 +2133,21 @@ impl<'a> ProofContext<'a> {
                             continue;
                         }
                         let chain_opt = by_case.get(cname);
-                        let explicit: Vec<&HopVerification> = chain_opt
+                        let explicit: Vec<(usize, &HopVerification)> = chain_opt
                             .map(|chain| {
                                 chain
                                     .iter()
                                     .copied()
-                                    .filter(|h| !(h.from_game == "Start" && h.to_game == "Goal"))
+                                    .filter(|(i, _)| {
+                                        !hop_is_synthetic.get(*i).copied().unwrap_or(false)
+                                    })
                                     .collect()
                             })
                             .unwrap_or_default();
                         if !explicit.is_empty() {
                             check_chain_continuity(&explicit, &mut diags, &mut has_failure);
-                            let cf = &explicit[0].from_game;
-                            let ct = &explicit[explicit.len() - 1].to_game;
+                            let cf = &explicit[0].1.from_game;
+                            let ct = &explicit[explicit.len() - 1].1.to_game;
                             if cf.as_str() == expected_case_start {
                                 any_case_continues_from_main = true;
                             }
@@ -2043,32 +2256,43 @@ impl<'a> ProofContext<'a> {
         // Spec 15 F5: Corruption-case coverage derived from `threat` for `P realizes F`.
         if let Some(claim) = &headers.claim {
             if let Expr::Realizes { proto, func } = &claim.node {
-                let proto_compact = format_expr_compact(&proto.node);
-                let proto_name = proto_compact
-                    .split('(')
-                    .next()
-                    .unwrap_or(&proto_compact)
-                    .trim();
-                let func_compact = format_expr_compact(&func.node);
-                let func_name = func_compact
-                    .split('(')
-                    .next()
-                    .unwrap_or(&func_compact)
-                    .trim();
+                let proto_name = endpoint_model_name(&proto.node);
+                let func_name = endpoint_model_name(&func.node);
+
+                // DS:EXT-GW5-139: Reject protocol declaring `realizes OtherF` when claiming `P realizes F`.
+                if let Some(Some(declared_func)) = self.protocol_realizes.get(&proto_name) {
+                    if declared_func != &func_name {
+                        has_failure = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_ENDPOINT_MISMATCH",
+                                OvenVerdict::Burnt,
+                                claim.span,
+                                format!(
+                                    "protocol '{proto_name}' declares `realizes {declared_func}`, which does not match theorem claim '{proto_name} realizes {func_name}'"
+                                ),
+                            )
+                            .with_cause(BurnCause::BoundFalsified)
+                            .with_repair(format!(
+                                "Update `protocol {proto_name} realizes {func_name}:` or fix the theorem claim to '{proto_name} realizes {declared_func}'."
+                            )),
+                        );
+                    }
+                }
 
                 let parties = self
                     .protocol_parties
-                    .get(proto_name)
+                    .get(&proto_name)
                     .filter(|ps| !ps.is_empty())
                     .or_else(|| {
                         self.functionality_parties
-                            .get(func_name)
+                            .get(&func_name)
                             .filter(|ps| !ps.is_empty())
                     });
                 let threat_str = headers
                     .threat
                     .as_deref()
-                    .or_else(|| self.protocol_threats.get(proto_name).map(String::as_str));
+                    .or_else(|| self.protocol_threats.get(&proto_name).map(String::as_str));
 
                 if let (Some(party_list), Some(t_str)) = (parties, threat_str) {
                     let requires_corrupt_coverage = match parse_corruption_threshold(t_str) {
@@ -2144,23 +2368,25 @@ impl<'a> ProofContext<'a> {
             && !has_failure
             && !has_underbaked
             && admit_count == 0;
+        // DS:EXT-GW5-154 & DS:EXT-GW5-194: Exhaustive claim-shape validation over all `Expr` / `BinOp` forms.
         if let Some(claim) = &headers.claim {
-            let unchecked_claim_label = match &claim.node {
-                Expr::Realizes { .. } if !qualify_sim_claim => Some("claim `realizes`"),
-                Expr::Indiff { .. } => Some("claim `indiff`"),
-                _ => None,
-            };
-            if let Some(label) = unchecked_claim_label {
-                if !has_failure {
-                    self.record_unchecked_tactic_gap(
-                        label,
-                        claim.span,
-                        &mut admit_count,
-                        &mut has_underbaked,
-                        &mut diags,
-                    );
-                }
-            }
+            self.validate_claim_shape_exhaustive(
+                name,
+                &claim.node,
+                claim.span,
+                qualify_sim_claim,
+                scheme_notion_claim.as_ref(),
+                &defined_games,
+                &hops,
+                &hop_is_synthetic,
+                &assumption_cone,
+                &claimed_expr,
+                &summed_bound,
+                &mut admit_count,
+                &mut has_failure,
+                &mut has_underbaked,
+                &mut diags,
+            );
         }
 
         // Step 2 — Typed indistinguishability operator semantic enforcement (`===`, `~=_s`, `~=_c`).
@@ -2388,7 +2614,7 @@ impl<'a> ProofContext<'a> {
         let claimed_upper_cb = headers
             .bound
             .as_ref()
-            .map(|b| parse_bound_ast(&b.node))
+            .map(|b| parse_bound_ast_with_consts(&b.node, &scoped_consts))
             .unwrap_or_else(BoundExpr::zero);
         for (cb_span, cb_lhs, cb_rhs) in pending_check_bounds {
             match eval_check_bound_relation(
@@ -2399,6 +2625,7 @@ impl<'a> ProofContext<'a> {
                 &claimed_upper_cb,
                 &claimed_lower_cb,
                 &summed_bound,
+                &scoped_consts,
             ) {
                 Ok((lb, rb, mms)) => {
                     if !mms.is_empty() {
@@ -2750,9 +2977,32 @@ impl<'a> ProofContext<'a> {
 
         let mut has_weak = has_weak_hop;
         if let Some(est) = &complexity {
+            let unmodeled_components: Vec<&str> = est
+                .components
+                .iter()
+                .filter(|c| c.estimator == "UnknownTerm(unmodeled)")
+                .map(|c| c.assumption.as_str())
+                .collect();
+            if !unmodeled_components.is_empty() {
+                has_underbaked = true;
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_UNCHECKED_TACTIC",
+                        OvenVerdict::Underbaked,
+                        span,
+                        format!(
+                            "theorem '{name}' contains unmodeled bound term(s) ({}); cannot determine concrete bit-security",
+                            unmodeled_components.join(", ")
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair(
+                        "Rewrite the bound using supported algebraic/polynomial forms (e.g. `q_V^2 / 2^128` or `Adv(ASSUMP)`).",
+                    ),
+                );
+            }
             let has_hard_unestablished_component = est.components.iter().any(|c| {
-                c.estimator == "UnknownTerm(unmodeled)"
-                    || c.estimator == "AsymptoticNegligible"
+                c.estimator == "AsymptoticNegligible"
                     || c.estimator.starts_with("Broken(")
                     || c.estimator.starts_with("Inapplicable(")
                     || c.estimator.starts_with("UnrecognizedGroup")
@@ -2771,7 +3021,12 @@ impl<'a> ProofContext<'a> {
             let has_concrete_game_key_cap = est.components.iter().any(|c| {
                 c.estimator.contains("assumption game keyspace cap") && !c.meets_target
             });
+            let only_unmodeled_below_target = !unmodeled_components.is_empty()
+                && est.components.iter().all(|c| {
+                    c.estimator == "UnknownTerm(unmodeled)" || c.meets_target
+                });
             if est.regime != SecurityRegime::PerfectIT
+                && !only_unmodeled_below_target
                 && (!all_unestablished || has_concrete_game_key_cap)
                 && !est.meets_target
                 && !(est_has_hard_issue
@@ -2820,6 +3075,40 @@ impl<'a> ProofContext<'a> {
                     d = d.with_repair(tip.clone());
                 }
                 diags.push(d);
+            }
+        }
+
+        // Opus:RT-1-9, DS:EXT-GW5-157, Kimi:RT-1-25, Kimi:RT-1-41:
+        // Never allow any theorem with an `Inconclusive` hop to reach `Baked` / `Proofed`
+        // unless we are at `Level::L3` AND backed by an active Stage-4 V3 claim.
+        let has_inconclusive_hop = hops.iter().any(|h| h.status == HopStatus::Inconclusive);
+        let stage4_v3_backed =
+            self.ir.level == Level::L3 && (scheme_notion_claim.is_some() || qualify_sim_claim);
+        if has_inconclusive_hop && !stage4_v3_backed {
+            has_underbaked = true;
+            let inc_labels: Vec<String> = hops
+                .iter()
+                .filter(|h| h.status == HopStatus::Inconclusive)
+                .map(|h| format!("{} ~> {} ({})", h.from_game, h.to_game, h.strategy))
+                .collect();
+            if !diags
+                .iter()
+                .any(|d| d.code == "E_PROVER_UNCHECKED_TACTIC" && d.severity == Severity::Error)
+            {
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_UNCHECKED_TACTIC",
+                        OvenVerdict::Underbaked,
+                        span,
+                        format!(
+                            "theorem '{name}' has inconclusive/deferred hop(s) [{}] that are not discharged by Stage 4 V3 certification at level {:?}",
+                            inc_labels.join(", "),
+                            self.ir.level
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair("Use level L3 with a valid Stage 4 V3 scheme-notion or simulator claim, or replace the deferred hop with a mechanically verified proof step."),
+                );
             }
         }
 
@@ -2874,30 +3163,22 @@ impl<'a> ProofContext<'a> {
         has_underbaked: &mut bool,
         diags: &mut Vec<DiagnosticEnvelope>,
     ) {
+        // Opus:RT-4-3 & Opus:RT-3-4: Unchecked rewrites (budget exhaustion, parameterized games,
+        // unknown widths, or saturated-without-counterexample e-graphs) are NOT explicit user
+        // `admit`s; they fail closed as `Underbaked` (`rc=3`) at every level including L2.
         *admit_count += 1;
-        let repair = "Annotate explicit sample widths/moduli (e.g. `k <-$ Bits(128)` or `Z_26`), or replace the hinted rewrite with verified `by egg` / `by reduce ... using <DeclaredReduction>` steps.";
-        if self.ir.level == Level::L3 || self.cfg.strict_l3 {
-            *has_underbaked = true;
-            diags.push(
-                DiagnosticEnvelope::error(
-                    "E_PROVER_UNCHECKED_TACTIC",
-                    OvenVerdict::Underbaked,
-                    span,
-                    format!("unchecked rewrite (fail-closed): {detail}"),
-                )
-                .with_cause(BurnCause::CapabilityGap)
-                .with_repair(repair),
-            );
-        } else {
-            diags.push(
-                DiagnosticEnvelope::warning(
-                    "W_PROVER_UNCHECKED_TACTIC",
-                    span,
-                    format!("unchecked rewrite (fail-closed): {detail}"),
-                )
-                .with_repair(repair),
-            );
-        }
+        *has_underbaked = true;
+        let repair = "Annotate explicit sample widths/moduli (e.g. `k <-$ Bits(128)` or `Z_26`), split the hop into smaller steps, or replace the unchecked rewrite with verified `by egg` / `by reduce ... using <DeclaredReduction>` steps.";
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_PROVER_UNCHECKED_TACTIC",
+                OvenVerdict::Underbaked,
+                span,
+                format!("unchecked rewrite (fail-closed): {detail}"),
+            )
+            .with_cause(BurnCause::CapabilityGap)
+            .with_repair(repair),
+        );
     }
 
     fn record_unchecked_tactic_gap(
@@ -2940,6 +3221,7 @@ impl<'a> ProofContext<'a> {
     #[allow(clippy::too_many_arguments)]
     fn check_cited_lemma_proved(
         &self,
+        current_scope: &str,
         lem_name: &str,
         span: Span,
         lemma_proved: &BTreeMap<String, bool>,
@@ -2949,14 +3231,14 @@ impl<'a> ProofContext<'a> {
         has_underbaked: &mut bool,
         diags: &mut Vec<DiagnosticEnvelope>,
     ) {
-        if !self.declared_lemmas.contains(lem_name) {
+        let Some(lkey) = self.resolve_lemma_key(current_scope, lem_name) else {
             return;
-        }
-        if lemma_proved.get(lem_name).copied().unwrap_or(false) {
+        };
+        if lemma_proved.get(&lkey).copied().unwrap_or(false) {
             return;
         }
         let lv = lemma_verdicts
-            .get(lem_name)
+            .get(&lkey)
             .copied()
             .unwrap_or(OvenVerdict::Underbaked);
         if *status == HopStatus::Verified {
@@ -3000,6 +3282,8 @@ impl<'a> ProofContext<'a> {
         is_corrupt_case: bool,
         in_declared_sim_case: bool,
         corrupted_parties: &BTreeSet<String>,
+        current_scope: &str,
+        scoped_consts: &BTreeMap<String, Expr>,
         headers: &TheoremHeaders,
         items: &'a [Spanned<ProofItem>],
         assuming_only: &[String],
@@ -3015,6 +3299,7 @@ impl<'a> ProofContext<'a> {
         local_bound: &mut BTreeSet<String>,
         accum_bound: &mut BoundExpr,
         hops: &mut Vec<HopVerification>,
+        hop_is_synthetic: &mut Vec<bool>,
         pending_check_bounds: &mut Vec<(Span, &'a Spanned<Expr>, &'a Spanned<Expr>)>,
         covered_corrupt_parties: &mut BTreeSet<String>,
         has_corrupt_case_branch: &mut bool,
@@ -3028,6 +3313,10 @@ impl<'a> ProofContext<'a> {
         checked_simulators: &mut BTreeSet<String>,
         diags: &mut Vec<DiagnosticEnvelope>,
     ) {
+        let claim_target_func = headers.claim.as_ref().and_then(|c| match &c.node {
+            Expr::Realizes { func, .. } => Some(endpoint_model_name(&func.node)),
+            _ => None,
+        });
         for item in items {
             match &item.node {
                 ProofItem::Game {
@@ -3036,16 +3325,36 @@ impl<'a> ProofContext<'a> {
                     patches,
                     body,
                 } => {
-                    defined_games.insert(name.clone());
-                    // PRF-13: Apply `game H2 = H1 with:` patches for proof-local games too!
-                    let resolved = resolve_local_game(base.as_ref(), patches, body, local_games);
-                    local_games.insert(name.clone(), resolved);
+                    // DS:EXT-GW5-155: Reject proof-local game shadowing an already-declared claim endpoint.
+                    if local_games.contains_key(name) && claim_anchors.contains(name) {
+                        *has_failure = true;
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_PROVER_ENDPOINT_MISMATCH",
+                                OvenVerdict::Burnt,
+                                item.span,
+                                format!(
+                                    "proof-local game '{name}' shadows enclosing claim endpoint '{name}'"
+                                ),
+                            )
+                            .with_cause(BurnCause::BoundFalsified)
+                            .with_repair(format!(
+                                "Rename the proof-local intermediate game (do not shadow claim endpoint '{name}')."
+                            )),
+                        );
+                    } else {
+                        defined_games.insert(name.clone());
+                        // PRF-13: Apply `game H2 = H1 with:` patches for proof-local games too!
+                        let resolved = resolve_local_game(base.as_ref(), patches, body, local_games);
+                        local_games.insert(name.clone(), resolved);
+                    }
                     if is_corrupt_case {
                         for patch in patches {
                             self.check_game_patch_secret_escape(
                                 patch,
                                 case_name,
                                 corrupted_parties,
+                                claim_target_func.as_deref(),
                                 local_bound,
                                 has_failure,
                                 diags,
@@ -3056,6 +3365,7 @@ impl<'a> ProofContext<'a> {
                             body,
                             case_name,
                             corrupted_parties,
+                            claim_target_func.as_deref(),
                             &mut body_bound,
                             has_failure,
                             diags,
@@ -3087,12 +3397,15 @@ impl<'a> ProofContext<'a> {
                                 ),
                             );
                         }
-                        let explicit_loss = loss_expr.map(|l| parse_bound_ast(&l.node));
+                        let explicit_loss =
+                            loss_expr.map(|l| parse_bound_ast_with_consts(&l.node, scoped_consts));
                         let (hop, loss) = self.eval_strategy(
                             case_name,
                             is_corrupt_case,
                             in_declared_sim_case,
                             corrupted_parties,
+                            current_scope,
+                            scoped_consts,
                             headers,
                             &cur_game,
                             &next_game,
@@ -3122,6 +3435,7 @@ impl<'a> ProofContext<'a> {
                         );
                         accum_bound.add_assign(&loss);
                         hops.push(hop);
+                        hop_is_synthetic.push(false);
                         cur_game = next_game;
                     }
                 }
@@ -3146,12 +3460,17 @@ impl<'a> ProofContext<'a> {
                             ),
                         );
                     }
-                    let explicit_loss = strat.loss.as_deref().map(|l| parse_bound_ast(&l.node));
+                    let explicit_loss = strat
+                        .loss
+                        .as_deref()
+                        .map(|l| parse_bound_ast_with_consts(&l.node, scoped_consts));
                     let (hop, loss) = self.eval_strategy(
                         case_name,
                         is_corrupt_case,
                         in_declared_sim_case,
                         corrupted_parties,
+                        current_scope,
+                        scoped_consts,
                         headers,
                         "Start",
                         "Goal",
@@ -3181,6 +3500,7 @@ impl<'a> ProofContext<'a> {
                     );
                     accum_bound.add_assign(&loss);
                     hops.push(hop);
+                    hop_is_synthetic.push(true);
                 }
                 ProofItem::CheckBound { lhs, rhs } => {
                     // PRF-27: check_bound expressions are proof-weight positions.
@@ -3216,6 +3536,7 @@ impl<'a> ProofContext<'a> {
                             item.span,
                             case_name,
                             corrupted_parties,
+                            claim_target_func.as_deref(),
                             local_bound,
                             has_failure,
                             diags,
@@ -3228,6 +3549,7 @@ impl<'a> ProofContext<'a> {
                             item.span,
                             case_name,
                             corrupted_parties,
+                            claim_target_func.as_deref(),
                             local_bound,
                             has_failure,
                             diags,
@@ -3283,6 +3605,8 @@ impl<'a> ProofContext<'a> {
                         is_corrupt_case || nested_corrupt,
                         nested_in_declared_sim,
                         corrupted_parties,
+                        current_scope,
+                        scoped_consts,
                         headers,
                         body,
                         assuming_only,
@@ -3298,6 +3622,7 @@ impl<'a> ProofContext<'a> {
                         local_bound,
                         accum_bound,
                         hops,
+                        hop_is_synthetic,
                         pending_check_bounds,
                         covered_corrupt_parties,
                         has_corrupt_case_branch,
@@ -3323,6 +3648,8 @@ impl<'a> ProofContext<'a> {
         is_corrupt_case: bool,
         in_declared_sim_case: bool,
         corrupted_parties: &BTreeSet<String>,
+        current_scope: &str,
+        scoped_consts: &BTreeMap<String, Expr>,
         headers: &TheoremHeaders,
         from_game: &str,
         to_game: &str,
@@ -3411,8 +3738,11 @@ impl<'a> ProofContext<'a> {
         for arg in &strategy.args {
             let txt = expr_string_or_compact(&arg.node);
             let base = txt.split('(').next().unwrap_or(&txt).trim().to_string();
-            if self.declared_lemmas.contains(&base) && cited_lemmas_checked.insert(base.clone()) {
+            if let Some(lkey) = self.resolve_lemma_key(current_scope, &base)
+                && cited_lemmas_checked.insert(lkey)
+            {
                 self.check_cited_lemma_proved(
+                    current_scope,
                     &base,
                     arg.span,
                     lemma_proved,
@@ -3426,10 +3756,11 @@ impl<'a> ProofContext<'a> {
         }
         let detail_base = canonical_assump_name(&strategy.detail);
         if !detail_base.is_empty()
-            && self.declared_lemmas.contains(&detail_base)
-            && cited_lemmas_checked.insert(detail_base.clone())
+            && let Some(lkey) = self.resolve_lemma_key(current_scope, &detail_base)
+            && cited_lemmas_checked.insert(lkey)
         {
             self.check_cited_lemma_proved(
+                current_scope,
                 &detail_base,
                 span,
                 lemma_proved,
@@ -3492,12 +3823,17 @@ impl<'a> ProofContext<'a> {
                 if is_corrupt_case {
                     let mut lb = BTreeSet::new();
                     let mut esc = false;
+                    let claim_target_func = headers.claim.as_ref().and_then(|c| match &c.node {
+                        Expr::Realizes { func, .. } => Some(endpoint_model_name(&func.node)),
+                        _ => None,
+                    });
                     for a in &strategy.args {
                         self.check_expr_secret_escape(
                             &a.node,
                             a.span,
                             case_name,
                             corrupted_parties,
+                            claim_target_func.as_deref(),
                             &mut lb,
                             &mut esc,
                             diags,
@@ -3652,6 +3988,18 @@ impl<'a> ProofContext<'a> {
                                         has_underbaked,
                                         diags,
                                     );
+                                } else if is_egraph_saturation_without_refutation(&reason) {
+                                    status = HopStatus::Inconclusive;
+                                    detail = format!(
+                                        "direct game lowering between '{from_game}' and '{to_game}' incomplete without refutation: {reason}"
+                                    );
+                                    self.record_unchecked_rewrite_gap(
+                                        &detail,
+                                        span,
+                                        admit_count,
+                                        has_underbaked,
+                                        diags,
+                                    );
                                 } else {
                                     status = HopStatus::Failed;
                                     *has_failure = true;
@@ -3716,23 +4064,36 @@ impl<'a> ProofContext<'a> {
                                 }
                             }
                             EquivOutcome::NotEquivalent { reason } => {
-                                status = HopStatus::Failed;
-                                *has_failure = true;
-                                detail = format!("rewrite equivalence failed: {reason}");
-                                diags.push(DiagnosticEnvelope::error(
-                                    "E_PROVER_REWRITE_FAIL",
-                                    OvenVerdict::Burnt,
-                                    span,
-                                    detail.clone(),
-                                ));
+                                if is_egraph_saturation_without_refutation(&reason) {
+                                    status = HopStatus::Inconclusive;
+                                    detail = format!("rewrite equivalence incomplete without refutation: {reason}");
+                                    self.record_unchecked_rewrite_gap(
+                                        &detail,
+                                        span,
+                                        admit_count,
+                                        has_underbaked,
+                                        diags,
+                                    );
+                                } else {
+                                    status = HopStatus::Failed;
+                                    *has_failure = true;
+                                    detail = format!("rewrite equivalence failed: {reason}");
+                                    diags.push(DiagnosticEnvelope::error(
+                                        "E_PROVER_REWRITE_FAIL",
+                                        OvenVerdict::Burnt,
+                                        span,
+                                        detail.clone(),
+                                    ));
+                                }
                             }
                             EquivOutcome::BudgetExhausted { reason, .. } => {
                                 status = HopStatus::Inconclusive;
-                                *has_failure = true;
+                                *has_underbaked = true;
+                                *admit_count += 1;
                                 detail = format!("rewrite budget exhausted: {reason}");
                                 diags.push(DiagnosticEnvelope::error(
                                     "E_PROVER_REWRITE_BUDGET",
-                                    OvenVerdict::Burnt,
+                                    OvenVerdict::Underbaked,
                                     span,
                                     detail.clone(),
                                 ));
@@ -3857,6 +4218,18 @@ impl<'a> ProofContext<'a> {
                                             has_underbaked,
                                             diags,
                                         );
+                                    } else if is_egraph_saturation_without_refutation(&reason) {
+                                        status = HopStatus::Inconclusive;
+                                        detail = format!(
+                                            "rewrite hint side-condition between '{from_game}' and '{to_game}' incomplete without refutation: {reason}"
+                                        );
+                                        self.record_unchecked_rewrite_gap(
+                                            &detail,
+                                            span,
+                                            admit_count,
+                                            has_underbaked,
+                                            diags,
+                                        );
                                     } else {
                                         status = HopStatus::Failed;
                                         *has_failure = true;
@@ -3936,6 +4309,35 @@ impl<'a> ProofContext<'a> {
                                         proof_trace = Some(trace);
                                     }
                                 }
+                                EquivOutcome::NotEquivalent { reason }
+                                    if is_egraph_saturation_without_refutation(&reason) =>
+                                {
+                                    status = HopStatus::Inconclusive;
+                                    detail = format!(
+                                        "rewrite obligation '{h}' incomplete without refutation: {reason}"
+                                    );
+                                    self.record_unchecked_rewrite_gap(
+                                        &detail,
+                                        arg.span,
+                                        admit_count,
+                                        has_underbaked,
+                                        diags,
+                                    );
+                                }
+                                EquivOutcome::BudgetExhausted { reason, .. } => {
+                                    status = HopStatus::Inconclusive;
+                                    *has_underbaked = true;
+                                    *admit_count += 1;
+                                    detail = format!(
+                                        "rewrite obligation '{h}' budget exhausted: {reason}"
+                                    );
+                                    diags.push(DiagnosticEnvelope::error(
+                                        "E_PROVER_REWRITE_BUDGET",
+                                        OvenVerdict::Underbaked,
+                                        arg.span,
+                                        detail.clone(),
+                                    ));
+                                }
                                 other => {
                                     status = HopStatus::Failed;
                                     *has_failure = true;
@@ -3961,11 +4363,11 @@ impl<'a> ProofContext<'a> {
                             continue;
                         }
 
-                        // (d) Declared zero-loss `lemma` in scope (AUD-PRV-02: NEVER accept non-lemmas,
-                        // unproved lemmas, or mismatched endpoints!).
-                        if self.declared_lemmas.contains(&h) {
-                            if lemma_proved.get(&h) != Some(&true) {
+                        // (d) Declared zero-loss `lemma` in scope (AUD-PRV-02 + DS:EXT-GW5-155: lexical scope).
+                        if let Some(lkey) = self.resolve_lemma_key(current_scope, &h) {
+                            if lemma_proved.get(&lkey) != Some(&true) {
                                 self.check_cited_lemma_proved(
+                                    current_scope,
                                     &h,
                                     arg.span,
                                     lemma_proved,
@@ -3976,7 +4378,7 @@ impl<'a> ProofContext<'a> {
                                     diags,
                                 );
                             } else {
-                                if let Some(lb) = self.lemma_bounds.get(&h) {
+                                if let Some(lb) = self.lemma_bounds.get(&lkey) {
                                     if !lb.is_zero() {
                                         status = HopStatus::Failed;
                                         *has_failure = true;
@@ -3992,13 +4394,10 @@ impl<'a> ProofContext<'a> {
                                         ));
                                     }
                                 }
-                                if let Some((lem_lhs, lem_rhs)) = self.lemma_claims.get(&h) {
+                                if let Some((lem_lhs, lem_rhs)) = self.lemma_claims.get(&lkey) {
                                     let ep_match = (lem_lhs == from_game && lem_rhs == to_game)
                                         || (lem_lhs == to_game && lem_rhs == from_game);
-                                    if !ep_match
-                                        && from_game != "Start"
-                                        && to_game != "Goal"
-                                    {
+                                    if !ep_match && !is_standalone_by {
                                         status = HopStatus::Failed;
                                         *has_failure = true;
                                         detail = format!(
@@ -4012,7 +4411,7 @@ impl<'a> ProofContext<'a> {
                                         ));
                                     }
                                 }
-                                if let Some(lem_assumps) = self.lemma_assumptions.get(&h) {
+                                if let Some(lem_assumps) = self.lemma_assumptions.get(&lkey) {
                                     for a in lem_assumps {
                                         if !a.is_empty() && !assump_in_cone(a, assumption_cone) {
                                             status = HopStatus::Failed;
@@ -4072,12 +4471,17 @@ impl<'a> ProofContext<'a> {
                 // Secret escape check in reduction arguments.
                 let mut lb = BTreeSet::new();
                 let mut esc = false;
+                let claim_target_func = headers.claim.as_ref().and_then(|c| match &c.node {
+                    Expr::Realizes { func, .. } => Some(endpoint_model_name(&func.node)),
+                    _ => None,
+                });
                 for a in &strategy.args {
                     self.check_expr_secret_escape(
                         &a.node,
                         a.span,
                         case_name,
                         corrupted_parties,
+                        claim_target_func.as_deref(),
                         &mut lb,
                         &mut esc,
                         diags,
@@ -4354,26 +4758,19 @@ impl<'a> ProofContext<'a> {
                                     // marked mechanically verified at Stage 3: there are no
                                     // concrete game endpoints for `check_reduction_hop` here,
                                     // and Stage 4's V3 semantic certificate is the verifier.
+                                    // Kimi:RT-1-25: Reject trivial constant-return methods/bodies
+                                    // such as `distinguish(X, Y, Z): return true`.
                                     let has_adversary_method = rdecl.methods.iter().any(|m| {
                                         match &m.node {
-                                            TopDecl::Fn { body, .. } => !body.is_empty(),
-                                            TopDecl::Stmt(_) => true,
+                                            TopDecl::Fn { body, .. } => stmts_are_non_trivial(body),
+                                            TopDecl::Stmt(s) => {
+                                                let sp = Spanned::new(s.clone(), m.span);
+                                                stmts_are_non_trivial(std::slice::from_ref(&sp))
+                                            }
                                             _ => false,
                                         }
                                     });
-                                    let non_trivial_body = rdecl.body.iter().any(|st| match &st.node {
-                                        Stmt::Return(None) => false,
-                                        Stmt::Return(Some(e)) => !matches!(
-                                            e.node,
-                                            Expr::Int(_)
-                                                | Expr::BigInt(_)
-                                                | Expr::Float(_)
-                                                | Expr::Bool(_)
-                                                | Expr::Bits { .. }
-                                                | Expr::Str(_)
-                                        ),
-                                        _ => true,
-                                    });
+                                    let non_trivial_body = stmts_are_non_trivial(rdecl.body);
                                     if !has_adversary_method && !non_trivial_body {
                                         status = HopStatus::Failed;
                                         *has_underbaked = true;
@@ -4412,7 +4809,37 @@ impl<'a> ProofContext<'a> {
                                     }
                                 }
                             } else if let (Some(from_stmts), Some(to_stmts)) = (g_from, g_to) {
-                                if !rdecl.body.is_empty() {
+                                // DS:EXT-GW5-197: Lower declared reduction `methods` (e.g.
+                                // `identify(X, Y, Z): return (X, Y, Z)`) consistently with body form.
+                                let method_stmt_buf: Vec<Spanned<Stmt>>;
+                                let (eff_params, eff_body): (&[Param], &[Spanned<Stmt>]) =
+                                    if !rdecl.body.is_empty() {
+                                        (rdecl.params, rdecl.body)
+                                    } else if let Some((mparams, mbody)) =
+                                        extract_primary_reduction_method(rdecl.methods)
+                                    {
+                                        (
+                                            if mparams.is_empty() {
+                                                rdecl.params
+                                            } else {
+                                                mparams
+                                            },
+                                            mbody,
+                                        )
+                                    } else {
+                                        method_stmt_buf = rdecl
+                                            .methods
+                                            .iter()
+                                            .filter_map(|m| match &m.node {
+                                                TopDecl::Stmt(s) => {
+                                                    Some(Spanned::new(s.clone(), m.span))
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect();
+                                        (rdecl.params, method_stmt_buf.as_slice())
+                                    };
+                                if !eff_body.is_empty() {
                                 let assump_base_low = target_assump
                                     .split('(')
                                     .next()
@@ -4462,8 +4889,8 @@ impl<'a> ProofContext<'a> {
                                 match check_reduction_hop_with_file_context(
                                     &target_assump,
                                     user_games,
-                                    rdecl.params,
-                                    rdecl.body,
+                                    eff_params,
+                                    eff_body,
                                     from_stmts,
                                     from_params,
                                     from_types,
@@ -4653,7 +5080,10 @@ impl<'a> ProofContext<'a> {
                         ));
                     } else if let Some(exp_b) = explicit_loss.clone() {
                         hop_loss = exp_b;
-                    } else if let Some(step_b) = self.lemma_bounds.get(&using_ref) {
+                    } else if let Some(step_b) = self
+                        .resolve_lemma_key(current_scope, &using_ref)
+                        .and_then(|k| self.lemma_bounds.get(&k))
+                    {
                         let range_expr = strategy.args.first().map(|a| &a.node);
                         let mult = match range_expr {
                             Some(re) => match try_extract_hybrid_multiplier(re) {
@@ -4730,8 +5160,9 @@ impl<'a> ProofContext<'a> {
                         .map(|a| canonical_assump_name(&format_expr_compact(&a.node)))
                         .unwrap_or_default();
 
+                    let using_lemma_key = self.resolve_lemma_key(current_scope, &using_ref);
                     let ref_known = using_ref.is_empty()
-                        || self.declared_lemmas.contains(&using_ref)
+                        || using_lemma_key.is_some()
                         || assump_in_cone(&using_ref, assumption_cone);
 
                     if !ref_known {
@@ -4747,11 +5178,10 @@ impl<'a> ProofContext<'a> {
                             ),
                         ));
                     } else {
-                        let lemma_step_bound = if self.declared_lemmas.contains(&using_ref) {
-                            self.lemma_bounds.get(&using_ref).cloned()
-                        } else {
-                            None
-                        };
+                        let lemma_step_bound = using_lemma_key
+                            .as_deref()
+                            .and_then(|k| self.lemma_bounds.get(k))
+                            .cloned();
                         match (explicit_loss.clone(), lemma_step_bound) {
                             (None, Some(step_b)) => {
                                 hop_loss = step_b.mul_by_coeff(&mult);
@@ -4813,7 +5243,10 @@ impl<'a> ProofContext<'a> {
                                 ));
                             }
                         }
-                        if let Some(lem_assumps) = self.lemma_assumptions.get(&using_ref) {
+                        if let Some(lem_assumps) = using_lemma_key
+                            .as_deref()
+                            .and_then(|k| self.lemma_assumptions.get(k))
+                        {
                             for a in lem_assumps {
                                 if !a.is_empty() && !assump_in_cone(a, assumption_cone) {
                                     status = HopStatus::Failed;
@@ -4905,7 +5338,7 @@ impl<'a> ProofContext<'a> {
                 let is_euf_cma_with_reduce = proof_has_reduce
                     && matches!(scheme_notion_ctx, Some((_, "EUF_CMA", true)));
                 let has_claimed_stat_term = headers.bound.as_ref().is_some_and(|b| {
-                    let pb = parse_bound_ast(&b.node);
+                    let pb = parse_bound_ast_with_consts(&b.node, scoped_consts);
                     !pb.exact_stat_terms.is_empty() || pb.exact_constant.is_pos()
                 });
                 let slice2_bad_event_form = is_euf_cma_with_reduce && has_claimed_stat_term;
@@ -4978,7 +5411,10 @@ impl<'a> ProofContext<'a> {
                             }
                         }
                         if let Some(lem) = &using_lemma {
-                            if let Some(lem_b) = self.lemma_bounds.get(lem) {
+                            if let Some(lem_b) = self
+                                .resolve_lemma_key(current_scope, lem)
+                                .and_then(|k| self.lemma_bounds.get(&k))
+                            {
                                 if !lem_b.is_zero() {
                                     let mms = lem_b.check_le(exp_b);
                                     if !mms.is_empty() {
@@ -5005,7 +5441,10 @@ impl<'a> ProofContext<'a> {
                         }
                     }
                 } else if let Some(lem) = &using_lemma {
-                    if let Some(b) = self.lemma_bounds.get(lem) {
+                    if let Some(b) = self
+                        .resolve_lemma_key(current_scope, lem)
+                        .and_then(|k| self.lemma_bounds.get(&k))
+                    {
                         hop_loss = b.clone();
                         if hop_loss.is_zero() || hop_loss.has_negative_term() {
                             status = HopStatus::Failed;
@@ -5067,7 +5506,10 @@ impl<'a> ProofContext<'a> {
                     }
                 }
                 if let Some(lem) = &using_lemma {
-                    if let Some(lem_assumps) = self.lemma_assumptions.get(lem) {
+                    if let Some(lem_assumps) = self
+                        .resolve_lemma_key(current_scope, lem)
+                        .and_then(|k| self.lemma_assumptions.get(&k))
+                    {
                         for a in lem_assumps {
                             if !a.is_empty() && !assump_in_cone(a, assumption_cone) {
                                 status = HopStatus::Failed;
@@ -5139,7 +5581,7 @@ impl<'a> ProofContext<'a> {
                 // Check arguments don't smuggle computational assumptions or secret escapes.
                 for a in &strategy.args {
                     let txt = format_expr_compact(&a.node);
-                    let parsed_arg = parse_bound_ast(&a.node);
+                    let parsed_arg = parse_bound_ast_with_consts(&a.node, scoped_consts);
                     if !parsed_arg.adv_terms.is_empty()
                         || (!assuming_only.is_empty() && assump_in_cone(&txt, assuming_only))
                     {
@@ -5160,7 +5602,7 @@ impl<'a> ProofContext<'a> {
                 // Standalone `by stat_tvd` with no explicit loss cannot discharge a computational theorem bound.
                 if is_standalone_by && explicit_loss.is_none() {
                     if let Some(hb) = &headers.bound {
-                        let parsed_hb = parse_bound_ast(&hb.node);
+                        let parsed_hb = parse_bound_ast_with_consts(&hb.node, scoped_consts);
                         if !parsed_hb.adv_terms.is_empty() {
                             status = HopStatus::Failed;
                             *has_failure = true;
@@ -5318,12 +5760,17 @@ impl<'a> ProofContext<'a> {
             "sim_synth" => {
                 let mut lb = BTreeSet::new();
                 let mut esc = false;
+                let claim_target_func = headers.claim.as_ref().and_then(|c| match &c.node {
+                    Expr::Realizes { func, .. } => Some(endpoint_model_name(&func.node)),
+                    _ => None,
+                });
                 for a in &strategy.args {
                     self.check_expr_secret_escape(
                         &a.node,
                         a.span,
                         case_name,
                         corrupted_parties,
+                        claim_target_func.as_deref(),
                         &mut lb,
                         &mut esc,
                         diags,
@@ -5337,6 +5784,7 @@ impl<'a> ProofContext<'a> {
                             sim_body,
                             &format!("{case_name} / simulator {sim_base}"),
                             corrupted_parties,
+                            claim_target_func.as_deref(),
                             &mut sim_lb,
                             &mut esc,
                             diags,
@@ -5616,6 +6064,7 @@ impl<'a> ProofContext<'a> {
                         a.span,
                         case_name,
                         corrupted_parties,
+                        None,
                         &mut lb,
                         &mut esc,
                         diags,
@@ -5630,6 +6079,7 @@ impl<'a> ProofContext<'a> {
                             sim_body,
                             &format!("{case_name} / indiff simulator {sbase}"),
                             corrupted_parties,
+                            None,
                             &mut sim_lb,
                             &mut esc,
                             diags,
@@ -5817,7 +6267,7 @@ impl<'a> ProofContext<'a> {
                         } = &a.node
                         {
                             if format_expr_compact(&lhs.node) == "bound" {
-                                hop_loss = parse_bound_ast(&rhs.node);
+                                hop_loss = parse_bound_ast_with_consts(&rhs.node, scoped_consts);
                             }
                         }
                     }
@@ -6029,6 +6479,7 @@ impl<'a> ProofContext<'a> {
         patch: &Spanned<GamePatch>,
         case_name: &str,
         corrupted_parties: &BTreeSet<String>,
+        target_func: Option<&str>,
         local_bound: &mut BTreeSet<String>,
         has_failure: &mut bool,
         diags: &mut Vec<DiagnosticEnvelope>,
@@ -6042,6 +6493,7 @@ impl<'a> ProofContext<'a> {
                     replacement.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     &mut lb,
                     has_failure,
                     diags,
@@ -6058,6 +6510,7 @@ impl<'a> ProofContext<'a> {
                         g.span,
                         case_name,
                         corrupted_parties,
+                        target_func,
                         &mut handler_bound,
                         has_failure,
                         diags,
@@ -6067,6 +6520,7 @@ impl<'a> ProofContext<'a> {
                     body,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     &mut handler_bound,
                     has_failure,
                     diags,
@@ -6078,6 +6532,7 @@ impl<'a> ProofContext<'a> {
                     patch.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
@@ -6091,6 +6546,7 @@ impl<'a> ProofContext<'a> {
         stmts: &[Spanned<Stmt>],
         case_name: &str,
         corrupted_parties: &BTreeSet<String>,
+        target_func: Option<&str>,
         local_bound: &mut BTreeSet<String>,
         has_failure: &mut bool,
         diags: &mut Vec<DiagnosticEnvelope>,
@@ -6101,6 +6557,7 @@ impl<'a> ProofContext<'a> {
                 s.span,
                 case_name,
                 corrupted_parties,
+                target_func,
                 local_bound,
                 has_failure,
                 diags,
@@ -6115,6 +6572,7 @@ impl<'a> ProofContext<'a> {
         span: Span,
         case_name: &str,
         corrupted_parties: &BTreeSet<String>,
+        target_func: Option<&str>,
         local_bound: &mut BTreeSet<String>,
         has_failure: &mut bool,
         diags: &mut Vec<DiagnosticEnvelope>,
@@ -6126,6 +6584,7 @@ impl<'a> ProofContext<'a> {
                     value.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
@@ -6140,6 +6599,7 @@ impl<'a> ProofContext<'a> {
                     dist.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
@@ -6154,6 +6614,7 @@ impl<'a> ProofContext<'a> {
                     source.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
@@ -6174,6 +6635,7 @@ impl<'a> ProofContext<'a> {
                     e.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
@@ -6185,18 +6647,109 @@ impl<'a> ProofContext<'a> {
                     e.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
                 );
             }
-            Stmt::Leak(args) => {
+            Stmt::Print(exprs) | Stmt::Log(exprs) => {
+                for e in exprs {
+                    self.check_expr_secret_escape(
+                        &e.node,
+                        e.span,
+                        case_name,
+                        corrupted_parties,
+                        target_func,
+                        local_bound,
+                        has_failure,
+                        diags,
+                    );
+                }
+            }
+            Stmt::Leak(args) | Stmt::Plot { args } => {
                 for a in args {
                     self.check_expr_secret_escape(
                         &a.value.node,
                         a.value.span,
                         case_name,
                         corrupted_parties,
+                        target_func,
+                        local_bound,
+                        has_failure,
+                        diags,
+                    );
+                }
+            }
+            Stmt::Break(Some(e)) => {
+                self.check_expr_secret_escape(
+                    &e.node,
+                    e.span,
+                    case_name,
+                    corrupted_parties,
+                    target_func,
+                    local_bound,
+                    has_failure,
+                    diags,
+                );
+            }
+            Stmt::Return(None) | Stmt::Abort(_) | Stmt::Break(None) | Stmt::Continue => {
+                let _ = span;
+            }
+            Stmt::StepRound { round } => {
+                self.check_expr_secret_escape(
+                    &round.node,
+                    round.span,
+                    case_name,
+                    corrupted_parties,
+                    target_func,
+                    local_bound,
+                    has_failure,
+                    diags,
+                );
+            }
+            Stmt::Time { expr, iters, .. } => {
+                self.check_expr_secret_escape(
+                    &expr.node,
+                    expr.span,
+                    case_name,
+                    corrupted_parties,
+                    target_func,
+                    local_bound,
+                    has_failure,
+                    diags,
+                );
+                if let Some(it) = iters {
+                    self.check_expr_secret_escape(
+                        &it.node,
+                        it.span,
+                        case_name,
+                        corrupted_parties,
+                        target_func,
+                        local_bound,
+                        has_failure,
+                        diags,
+                    );
+                }
+            }
+            Stmt::BigO { target, vary } => {
+                self.check_expr_secret_escape(
+                    &target.node,
+                    target.span,
+                    case_name,
+                    corrupted_parties,
+                    target_func,
+                    local_bound,
+                    has_failure,
+                    diags,
+                );
+                for (_, v) in vary {
+                    self.check_expr_secret_escape(
+                        &v.node,
+                        v.span,
+                        case_name,
+                        corrupted_parties,
+                        target_func,
                         local_bound,
                         has_failure,
                         diags,
@@ -6209,6 +6762,7 @@ impl<'a> ProofContext<'a> {
                     iter.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
@@ -6221,26 +6775,45 @@ impl<'a> ProofContext<'a> {
                     body,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     &mut loop_bound,
                     has_failure,
                     diags,
                 );
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While {
+                cond,
+                expected_iters,
+                body,
+            } => {
                 self.check_expr_secret_escape(
                     &cond.node,
                     cond.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
                 );
+                if let Some(ei) = expected_iters {
+                    self.check_expr_secret_escape(
+                        &ei.node,
+                        ei.span,
+                        case_name,
+                        corrupted_parties,
+                        target_func,
+                        local_bound,
+                        has_failure,
+                        diags,
+                    );
+                }
                 let mut loop_bound = local_bound.clone();
                 self.check_stmts_secret_escape(
                     body,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     &mut loop_bound,
                     has_failure,
                     diags,
@@ -6252,6 +6825,7 @@ impl<'a> ProofContext<'a> {
                     body,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     &mut loop_bound,
                     has_failure,
                     diags,
@@ -6267,6 +6841,7 @@ impl<'a> ProofContext<'a> {
                     cond.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
@@ -6276,6 +6851,7 @@ impl<'a> ProofContext<'a> {
                     then_branch,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     &mut tb,
                     has_failure,
                     diags,
@@ -6286,6 +6862,7 @@ impl<'a> ProofContext<'a> {
                         eb,
                         case_name,
                         corrupted_parties,
+                        target_func,
                         &mut elb,
                         has_failure,
                         diags,
@@ -6298,6 +6875,7 @@ impl<'a> ProofContext<'a> {
                     scrutinee.span,
                     case_name,
                     corrupted_parties,
+                    target_func,
                     local_bound,
                     has_failure,
                     diags,
@@ -6311,14 +6889,12 @@ impl<'a> ProofContext<'a> {
                         arm_body,
                         case_name,
                         corrupted_parties,
+                        target_func,
                         &mut ab,
                         has_failure,
                         diags,
                     );
                 }
-            }
-            _ => {
-                let _ = span;
             }
         }
     }
@@ -6450,25 +7026,19 @@ impl<'a> ProofContext<'a> {
         let Expr::Realizes { proto, func } = &claim.node else {
             return None;
         };
-        let proto_compact = format_expr_compact(&proto.node);
-        let protocol_name = proto_compact
-            .split('(')
-            .next()
-            .unwrap_or(&proto_compact)
-            .trim()
-            .to_string();
-        let func_compact = format_expr_compact(&func.node);
-        let functionality_name = func_compact
-            .split('(')
-            .next()
-            .unwrap_or(&func_compact)
-            .trim()
-            .to_string();
+        let proto_name = endpoint_model_name(&proto.node);
+        let func_name = endpoint_model_name(&func.node);
 
-        if !self.defined_protocols.contains(&protocol_name)
-            || !self.defined_functionalities.contains(&functionality_name)
+        if !self.defined_protocols.contains(&proto_name)
+            || !self.defined_functionalities.contains(&func_name)
         {
             return None;
+        }
+        // DS:EXT-GW5-139: Reject protocol declaring `realizes OtherF`.
+        if let Some(Some(declared_func)) = self.protocol_realizes.get(&proto_name) {
+            if declared_func != &func_name {
+                return None;
+            }
         }
 
         let mut corrupt_cases = 0usize;
@@ -6477,6 +7047,8 @@ impl<'a> ProofContext<'a> {
         let mut covered_cases: Vec<String> = Vec::new();
         self.collect_sim_claim_cases(
             proof,
+            &proto_name,
+            &func_name,
             &mut corrupt_cases,
             &mut all_sims_declared,
             &mut simulator_names,
@@ -6490,11 +7062,11 @@ impl<'a> ProofContext<'a> {
         let threat = headers
             .threat
             .clone()
-            .or_else(|| self.protocol_threats.get(&protocol_name).cloned());
+            .or_else(|| self.protocol_threats.get(&proto_name).cloned());
 
         Some(SimClaimInfo {
-            protocol_name,
-            functionality_name,
+            protocol_name: proto_name,
+            functionality_name: func_name,
             threat,
             simulator_names,
             covered_cases,
@@ -6504,6 +7076,8 @@ impl<'a> ProofContext<'a> {
     fn collect_sim_claim_cases(
         &self,
         items: &[Spanned<ProofItem>],
+        claim_proto: &str,
+        claim_func: &str,
         corrupt_cases: &mut usize,
         all_sims_declared: &mut bool,
         simulator_names: &mut Vec<String>,
@@ -6534,7 +7108,11 @@ impl<'a> ProofContext<'a> {
                             .unwrap_or(&sim_txt)
                             .trim()
                             .to_string();
-                        if self.defined_simulators.contains(&sim_base) {
+                        let target_ok = self
+                            .simulator_targets
+                            .get(&sim_base)
+                            .is_some_and(|(sp, sf)| sp == claim_proto && sf == claim_func);
+                        if self.defined_simulators.contains(&sim_base) && target_ok {
                             if !simulator_names.contains(&sim_base) {
                                 simulator_names.push(sim_base);
                             }
@@ -6547,12 +7125,18 @@ impl<'a> ProofContext<'a> {
                 } else if let Some(sim_expr) = using {
                     let sim_txt = format_expr_compact(&sim_expr.node);
                     let sim_base = sim_txt.split('(').next().unwrap_or(&sim_txt).trim();
-                    if !self.defined_simulators.contains(sim_base) {
+                    let target_ok = self
+                        .simulator_targets
+                        .get(sim_base)
+                        .is_some_and(|(sp, sf)| sp == claim_proto && sf == claim_func);
+                    if !self.defined_simulators.contains(sim_base) || !target_ok {
                         *all_sims_declared = false;
                     }
                 }
                 self.collect_sim_claim_cases(
                     body,
+                    claim_proto,
+                    claim_func,
                     corrupt_cases,
                     all_sims_declared,
                     simulator_names,
@@ -6859,6 +7443,7 @@ impl<'a> ProofContext<'a> {
         span: Span,
         case_name: &str,
         corrupted_parties: &BTreeSet<String>,
+        target_func: Option<&str>,
         local_bound: &mut BTreeSet<String>,
         has_failure: &mut bool,
         diags: &mut Vec<DiagnosticEnvelope>,
@@ -6871,6 +7456,7 @@ impl<'a> ProofContext<'a> {
             corrupted_parties,
             &honest_secrets,
             &honest_parties,
+            target_func,
             local_bound,
             &mut findings,
         );
@@ -6895,6 +7481,7 @@ impl<'a> ProofContext<'a> {
         corrupted_parties: &BTreeSet<String>,
         honest_secrets: &BTreeSet<String>,
         honest_parties: &BTreeSet<String>,
+        target_func: Option<&str>,
         local_bound: &BTreeSet<String>,
         out: &mut Vec<(String, &'static str)>,
     ) {
@@ -6928,18 +7515,38 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
             }
-            // Cardinality `|X|` only exposes input/set size metadata (explicit leakage), not secret values.
-            Expr::Card(_) => {}
-            Expr::Unary { expr: inner, .. } | Expr::InlineSample(inner) | Expr::Prob(inner) => {
+            // DS:EXT-GW5-120: Allow `|v|` only when the functionality explicitly leaks `|v|`;
+            // otherwise recurse into `Card` / `Prob` / `Unary` / `InlineSample`.
+            Expr::Card(inner) => {
+                if let Expr::Ident(v) = &inner.node {
+                    if self.secrets.is_card_leaked_for(target_func, v) {
+                        return;
+                    }
+                }
                 self.scan_expr_for_secret_escapes(
                     &inner.node,
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
+                    local_bound,
+                    out,
+                );
+            }
+            Expr::Unary { expr: inner, .. }
+            | Expr::InlineSample(inner)
+            | Expr::Prob(inner) => {
+                self.scan_expr_for_secret_escapes(
+                    &inner.node,
+                    corrupted_parties,
+                    honest_secrets,
+                    honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -6950,6 +7557,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -6958,25 +7566,40 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call { callee, using, args } => {
                 self.scan_expr_for_secret_escapes(
                     &callee.node,
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
+                // DS:EXT-GW5-103: Scan `using` clause expressions for secret escapes.
+                for (_, uexpr) in using {
+                    self.scan_expr_for_secret_escapes(
+                        &uexpr.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                }
                 for a in args {
                     self.scan_expr_for_secret_escapes(
                         &a.value.node,
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         local_bound,
                         out,
                     );
@@ -6988,6 +7611,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -6996,6 +7620,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7006,6 +7631,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7015,6 +7641,7 @@ impl<'a> ProofContext<'a> {
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         local_bound,
                         out,
                     );
@@ -7025,6 +7652,7 @@ impl<'a> ProofContext<'a> {
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         local_bound,
                         out,
                     );
@@ -7036,6 +7664,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7044,6 +7673,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7055,6 +7685,7 @@ impl<'a> ProofContext<'a> {
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         local_bound,
                         out,
                     );
@@ -7067,6 +7698,7 @@ impl<'a> ProofContext<'a> {
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         local_bound,
                         out,
                     );
@@ -7075,6 +7707,7 @@ impl<'a> ProofContext<'a> {
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         local_bound,
                         out,
                     );
@@ -7097,6 +7730,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7109,6 +7743,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     &inner_bound,
                     out,
                 );
@@ -7118,6 +7753,7 @@ impl<'a> ProofContext<'a> {
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         &inner_bound,
                         out,
                     );
@@ -7134,22 +7770,21 @@ impl<'a> ProofContext<'a> {
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         &inner_bound,
                         out,
                     ),
                     LambdaBody::Block(stmts) => {
-                        for s in stmts {
-                            if let Stmt::Return(Some(e)) | Stmt::Expr(e) = &s.node {
-                                self.scan_expr_for_secret_escapes(
-                                    &e.node,
-                                    corrupted_parties,
-                                    honest_secrets,
-                                    honest_parties,
-                                    &inner_bound,
-                                    out,
-                                );
-                            }
-                        }
+                        // DS:EXT-GW5-96: Exhaustively scan every statement in block-bodied lambdas.
+                        self.scan_stmts_for_secret_escapes(
+                            stmts,
+                            corrupted_parties,
+                            honest_secrets,
+                            honest_parties,
+                            target_func,
+                            &mut inner_bound,
+                            out,
+                        );
                     }
                 }
             }
@@ -7163,6 +7798,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7171,6 +7807,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7179,6 +7816,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7189,6 +7827,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7197,6 +7836,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7211,6 +7851,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7219,6 +7860,7 @@ impl<'a> ProofContext<'a> {
                     corrupted_parties,
                     honest_secrets,
                     honest_parties,
+                    target_func,
                     local_bound,
                     out,
                 );
@@ -7228,6 +7870,7 @@ impl<'a> ProofContext<'a> {
                         corrupted_parties,
                         honest_secrets,
                         honest_parties,
+                        target_func,
                         local_bound,
                         out,
                     );
@@ -7240,6 +7883,560 @@ impl<'a> ProofContext<'a> {
             | Expr::Str(_)
             | Expr::Bits { .. }
             | Expr::HexBytes(_) => {}
+        }
+    }
+
+    fn scan_stmts_for_secret_escapes(
+        &self,
+        stmts: &[Spanned<Stmt>],
+        corrupted_parties: &BTreeSet<String>,
+        honest_secrets: &BTreeSet<String>,
+        honest_parties: &BTreeSet<String>,
+        target_func: Option<&str>,
+        local_bound: &mut BTreeSet<String>,
+        out: &mut Vec<(String, &'static str)>,
+    ) {
+        for s in stmts {
+            match &s.node {
+                Stmt::Assign { pattern, value, .. } => {
+                    self.scan_expr_for_secret_escapes(
+                        &value.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(pattern, &mut bound);
+                    local_bound.extend(bound);
+                }
+                Stmt::Sample { pattern, dist } => {
+                    self.scan_expr_for_secret_escapes(
+                        &dist.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(pattern, &mut bound);
+                    local_bound.extend(bound);
+                }
+                Stmt::Recv { pattern, source, .. } => {
+                    self.scan_expr_for_secret_escapes(
+                        &source.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(pattern, &mut bound);
+                    local_bound.extend(bound);
+                }
+                Stmt::Output(e)
+                | Stmt::Yield(e)
+                | Stmt::Expr(e)
+                | Stmt::Send { msg: e, .. }
+                | Stmt::Deliver { msg: e, .. }
+                | Stmt::Verify { cond: e, .. }
+                | Stmt::Assert { cond: e, .. }
+                | Stmt::StepRound { round: e } => {
+                    self.scan_expr_for_secret_escapes(
+                        &e.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                }
+                Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
+                    self.scan_expr_for_secret_escapes(
+                        &e.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                }
+                Stmt::Return(None) | Stmt::Abort(_) | Stmt::Break(None) | Stmt::Continue => {}
+                Stmt::Print(exprs) | Stmt::Log(exprs) => {
+                    for e in exprs {
+                        self.scan_expr_for_secret_escapes(
+                            &e.node,
+                            corrupted_parties,
+                            honest_secrets,
+                            honest_parties,
+                            target_func,
+                            local_bound,
+                            out,
+                        );
+                    }
+                }
+                Stmt::Leak(args) | Stmt::Plot { args } => {
+                    for a in args {
+                        self.scan_expr_for_secret_escapes(
+                            &a.value.node,
+                            corrupted_parties,
+                            honest_secrets,
+                            honest_parties,
+                            target_func,
+                            local_bound,
+                            out,
+                        );
+                    }
+                }
+                Stmt::Time { expr, iters, .. } => {
+                    self.scan_expr_for_secret_escapes(
+                        &expr.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    if let Some(it) = iters {
+                        self.scan_expr_for_secret_escapes(
+                            &it.node,
+                            corrupted_parties,
+                            honest_secrets,
+                            honest_parties,
+                            target_func,
+                            local_bound,
+                            out,
+                        );
+                    }
+                }
+                Stmt::BigO { target, vary } => {
+                    self.scan_expr_for_secret_escapes(
+                        &target.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    for (_, v) in vary {
+                        self.scan_expr_for_secret_escapes(
+                            &v.node,
+                            corrupted_parties,
+                            honest_secrets,
+                            honest_parties,
+                            target_func,
+                            local_bound,
+                            out,
+                        );
+                    }
+                }
+                Stmt::For { var, iter, body } => {
+                    self.scan_expr_for_secret_escapes(
+                        &iter.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    let mut loop_bound = local_bound.clone();
+                    let mut bound = Vec::new();
+                    collect_pattern_idents(var, &mut bound);
+                    loop_bound.extend(bound);
+                    self.scan_stmts_for_secret_escapes(
+                        body,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        &mut loop_bound,
+                        out,
+                    );
+                }
+                Stmt::While {
+                    cond,
+                    expected_iters,
+                    body,
+                } => {
+                    self.scan_expr_for_secret_escapes(
+                        &cond.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    if let Some(ei) = expected_iters {
+                        self.scan_expr_for_secret_escapes(
+                            &ei.node,
+                            corrupted_parties,
+                            honest_secrets,
+                            honest_parties,
+                            target_func,
+                            local_bound,
+                            out,
+                        );
+                    }
+                    let mut loop_bound = local_bound.clone();
+                    self.scan_stmts_for_secret_escapes(
+                        body,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        &mut loop_bound,
+                        out,
+                    );
+                }
+                Stmt::Loop { body } => {
+                    let mut loop_bound = local_bound.clone();
+                    self.scan_stmts_for_secret_escapes(
+                        body,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        &mut loop_bound,
+                        out,
+                    );
+                }
+                Stmt::If {
+                    cond,
+                    then_branch,
+                    else_branch,
+                } => {
+                    self.scan_expr_for_secret_escapes(
+                        &cond.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    let mut tb = local_bound.clone();
+                    self.scan_stmts_for_secret_escapes(
+                        then_branch,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        &mut tb,
+                        out,
+                    );
+                    if let Some(eb) = else_branch {
+                        let mut elb = local_bound.clone();
+                        self.scan_stmts_for_secret_escapes(
+                            eb,
+                            corrupted_parties,
+                            honest_secrets,
+                            honest_parties,
+                            target_func,
+                            &mut elb,
+                            out,
+                        );
+                    }
+                }
+                Stmt::Match { scrutinee, arms } => {
+                    self.scan_expr_for_secret_escapes(
+                        &scrutinee.node,
+                        corrupted_parties,
+                        honest_secrets,
+                        honest_parties,
+                        target_func,
+                        local_bound,
+                        out,
+                    );
+                    for (pat, arm_body) in arms {
+                        let mut ab = local_bound.clone();
+                        let mut bound = Vec::new();
+                        collect_pattern_idents(pat, &mut bound);
+                        ab.extend(bound);
+                        self.scan_stmts_for_secret_escapes(
+                            arm_body,
+                            corrupted_parties,
+                            honest_secrets,
+                            honest_parties,
+                            target_func,
+                            &mut ab,
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_claim_shape_exhaustive(
+        &self,
+        thm_name: &str,
+        claim: &Expr,
+        span: Span,
+        qualify_sim_claim: bool,
+        scheme_notion_claim: Option<&SchemeNotionClaimInfo>,
+        defined_games: &BTreeSet<String>,
+        hops: &[HopVerification],
+        hop_is_synthetic: &[bool],
+        assumption_cone: &[String],
+        claimed_expr: &Option<BoundExpr>,
+        summed_bound: &BoundExpr,
+        admit_count: &mut usize,
+        has_failure: &mut bool,
+        has_underbaked: &mut bool,
+        diags: &mut Vec<DiagnosticEnvelope>,
+    ) {
+        match claim {
+            Expr::Binary {
+                op: BinOp::Indist | BinOp::IndistComp | BinOp::IndistStat | BinOp::IndistPerf,
+                ..
+            } => {}
+            Expr::Binary {
+                op: BinOp::IsNotion,
+                lhs,
+                rhs,
+            } => {
+                // DS:EXT-GW5-194: Require a verified/deferred scheme-notion claim matching `S is N`.
+                let sname = endpoint_model_name(&lhs.node);
+                let nname = format_expr_compact(&rhs.node).trim().to_string();
+                let matched = scheme_notion_claim.is_some_and(|info| {
+                    info.scheme_name == sname && info.notion_name == nname
+                });
+                if !matched && !*has_failure {
+                    *has_underbaked = true;
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_PROVER_UNCHECKED_CLAIM",
+                            OvenVerdict::Underbaked,
+                            span,
+                            format!(
+                                "scheme-notion claim '{sname} is {nname}' in '{thm_name}' is not backed by a matching scheme-notion reduction or hybrid proof"
+                            ),
+                        )
+                        .with_cause(BurnCause::CapabilityGap)
+                        .with_repair(format!(
+                            "Prove '{sname} is {nname}' using `by reduce <Assump> using <Reduction>` (or functor hybrid proof), not unrelated game hops."
+                        )),
+                    );
+                }
+            }
+            Expr::Realizes { .. } => {
+                if !qualify_sim_claim && !*has_failure {
+                    self.record_unchecked_tactic_gap(
+                        "claim `realizes`",
+                        span,
+                        admit_count,
+                        has_underbaked,
+                        diags,
+                    );
+                }
+            }
+            Expr::Indiff { .. } => {
+                if !*has_failure {
+                    self.record_unchecked_tactic_gap(
+                        "claim `indiff`",
+                        span,
+                        admit_count,
+                        has_underbaked,
+                        diags,
+                    );
+                }
+            }
+            Expr::Binary { op: BinOp::And, .. } => {
+                // DS:EXT-GW5-154: Recursively validate every conjunct in a conjunction claim.
+                let mut conjuncts = Vec::new();
+                collect_claim_conjuncts(claim, &mut conjuncts);
+                for conj in conjuncts {
+                    match conj {
+                        Expr::Binary {
+                            op:
+                                op @ (BinOp::Indist
+                                | BinOp::IndistComp
+                                | BinOp::IndistStat
+                                | BinOp::IndistPerf),
+                            lhs,
+                            rhs,
+                        } => {
+                            let l = format_expr_compact(&lhs.node).trim().to_string();
+                            let r = format_expr_compact(&rhs.node).trim().to_string();
+                            let endpoints_defined =
+                                self.is_defined_claim_endpoint(&lhs.node, defined_games)
+                                    && self.is_defined_claim_endpoint(&rhs.node, defined_games);
+                            let op_ok = match op {
+                                BinOp::IndistPerf => {
+                                    claimed_expr.as_ref().is_none_or(BoundExpr::is_zero)
+                                        && summed_bound.is_zero()
+                                        && self
+                                            .collect_computational_assumptions_for_claim(
+                                                assumption_cone,
+                                                conj,
+                                            )
+                                            .is_empty()
+                                }
+                                BinOp::IndistStat => {
+                                    claimed_expr
+                                        .as_ref()
+                                        .is_none_or(|b| b.adv_terms.is_empty())
+                                        && summed_bound.adv_terms.is_empty()
+                                        && self
+                                            .collect_computational_assumptions_for_claim(
+                                                assumption_cone,
+                                                conj,
+                                            )
+                                            .is_empty()
+                                }
+                                _ => true,
+                            };
+                            let proved_by_chain =
+                                hops_connect_endpoints(hops, hop_is_synthetic, &l, &r);
+                            if (!endpoints_defined || !op_ok || !proved_by_chain) && !*has_failure {
+                                *has_underbaked = true;
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_UNCHECKED_CLAIM",
+                                        OvenVerdict::Underbaked,
+                                        span,
+                                        format!(
+                                            "conjunct '{}' in compound claim of '{thm_name}' is not proved (endpoints_defined={endpoints_defined}, op_ok={op_ok}, proved_by_chain={proved_by_chain})",
+                                            format_expr_compact(conj)
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::CapabilityGap)
+                                    .with_repair("Split compound `and` claims into separate theorems, each with its own complete proof chain."),
+                                );
+                            }
+                        }
+                        Expr::Binary {
+                            op: BinOp::IsNotion,
+                            ..
+                        }
+                        | Expr::Realizes { .. }
+                        | Expr::Indiff { .. } => {
+                            self.validate_claim_shape_exhaustive(
+                                thm_name,
+                                conj,
+                                span,
+                                qualify_sim_claim,
+                                scheme_notion_claim,
+                                defined_games,
+                                hops,
+                                hop_is_synthetic,
+                                assumption_cone,
+                                claimed_expr,
+                                summed_bound,
+                                admit_count,
+                                has_failure,
+                                has_underbaked,
+                                diags,
+                            );
+                        }
+                        other => {
+                            if !*has_failure {
+                                *has_underbaked = true;
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_PROVER_UNCHECKED_CLAIM",
+                                        OvenVerdict::Underbaked,
+                                        span,
+                                        format!(
+                                            "unsupported conjunct '{}' in compound claim of '{thm_name}'",
+                                            format_expr_compact(other)
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::CapabilityGap)
+                                    .with_repair("Replace with supported single-relation claims (`===`, `~=_s`, `~=_c`, `S is N`, `P realizes F`)."),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Expr::Binary {
+                op:
+                    BinOp::Pow
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Mod
+                    | BinOp::ClMul
+                    | BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::RotL
+                    | BinOp::RotR
+                    | BinOp::Shl
+                    | BinOp::Shr
+                    | BinOp::Concat
+                    | BinOp::Inter
+                    | BinOp::Union
+                    | BinOp::BitAnd
+                    | BinOp::Xor
+                    | BinOp::BitOr
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::In
+                    | BinOp::Or
+                    | BinOp::Implies
+                    | BinOp::Iff
+                    | BinOp::Tensor
+                    | BinOp::After,
+                ..
+            }
+            | Expr::Int(_)
+            | Expr::BigInt(_)
+            | Expr::Float(_)
+            | Expr::Bool(_)
+            | Expr::Str(_)
+            | Expr::Bits { .. }
+            | Expr::HexBytes(_)
+            | Expr::Ident(_)
+            | Expr::Unary { .. }
+            | Expr::Call { .. }
+            | Expr::Field { .. }
+            | Expr::Index { .. }
+            | Expr::Slice { .. }
+            | Expr::Range { .. }
+            | Expr::Tuple(_)
+            | Expr::List(_)
+            | Expr::Set(_)
+            | Expr::Map(_)
+            | Expr::ListComp { .. }
+            | Expr::SetComp { .. }
+            | Expr::Lambda { .. }
+            | Expr::InlineSample(_)
+            | Expr::Card(_)
+            | Expr::IfExpr { .. }
+            | Expr::Prob(_) => {
+                let _ = has_failure;
+                *has_underbaked = true;
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_UNCHECKED_CLAIM",
+                        OvenVerdict::Underbaked,
+                        span,
+                        format!(
+                            "unsupported claim shape '{}' in '{thm_name}' (fail-closed)",
+                            format_expr_compact(claim)
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair("Use a supported claim form (`L === R`, `L ~=_s R`, `L ~=_c R`, `S is N`, `P realizes F`), or split compound claims into separate theorems."),
+                );
+            }
         }
     }
 }
@@ -7906,6 +9103,218 @@ fn collect_claim_anchors(expr: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
+fn collect_decls_with_scope<'a>(
+    items: &'a [Spanned<TopDecl>],
+    scope: &[String],
+    out: &mut Vec<&'a Spanned<TopDecl>>,
+    scopes: &mut Vec<String>,
+) {
+    let scope_str = scope.join(".");
+    for item in items {
+        out.push(item);
+        scopes.push(scope_str.clone());
+        match &item.node {
+            TopDecl::Module { name, body, .. } => {
+                let mut next = scope.to_vec();
+                next.push(name.clone());
+                collect_decls_with_scope(body, &next, out, scopes);
+            }
+            TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                collect_decls_with_scope(body, scope, out, scopes);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_qualified_games(
+    items: &[Spanned<TopDecl>],
+    scope: &[String],
+    out: &mut BTreeMap<String, ResolvedGame>,
+) {
+    for item in items {
+        if let TopDecl::Module { name, body, .. } = &item.node {
+            let mut next = scope.to_vec();
+            next.push(name.clone());
+            let mut mod_decls = Vec::new();
+            collect_decls(body, &mut mod_decls);
+            let resolved = collect_resolved_games(&mod_decls);
+            let prefix = next.join(".");
+            for (gname, rg) in resolved {
+                out.insert(format!("{prefix}.{gname}"), rg);
+            }
+            collect_qualified_games(body, &next, out);
+        }
+    }
+}
+
+fn collect_consts_from_decls(decls: &[&Spanned<TopDecl>]) -> BTreeMap<String, Expr> {
+    let mut out = BTreeMap::new();
+    for d in decls {
+        if let TopDecl::Const { name, value, .. } = &d.node {
+            out.insert(name.clone(), value.node.clone());
+        }
+    }
+    out
+}
+
+fn scoped_key(scope: &str, name: &str) -> String {
+    if scope.is_empty() {
+        name.to_string()
+    } else {
+        format!("{scope}::{name}")
+    }
+}
+
+fn endpoint_model_name(expr: &Expr) -> String {
+    let s = format_expr_compact(expr);
+    s.split('(').next().unwrap_or(&s).trim().to_string()
+}
+
+fn is_egraph_saturation_without_refutation(reason: &str) -> bool {
+    let low = reason.to_ascii_lowercase();
+    !low.contains("side-condition rejected")
+        && !low.contains("counterexample")
+        && !low.contains("replay failed")
+        && ((low.contains("e-graph saturated") && low.contains("without proving equivalence"))
+            || low.contains("rewrite budget exhausted"))
+}
+
+fn is_trivial_const_expr(expr: &Expr, const_vars: &BTreeSet<String>) -> bool {
+    match expr {
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Bits { .. }
+        | Expr::Str(_)
+        | Expr::HexBytes(_) => true,
+        Expr::Ident(id) => const_vars.contains(id),
+        Expr::Unary { expr: inner, .. } => is_trivial_const_expr(&inner.node, const_vars),
+        Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
+            xs.iter().all(|x| is_trivial_const_expr(&x.node, const_vars))
+        }
+        _ => false,
+    }
+}
+
+fn stmts_are_non_trivial(stmts: &[Spanned<Stmt>]) -> bool {
+    let mut const_vars = BTreeSet::new();
+    for st in stmts {
+        match &st.node {
+            Stmt::Return(None) => {}
+            Stmt::Return(Some(e)) => {
+                if !is_trivial_const_expr(&e.node, &const_vars) {
+                    return true;
+                }
+            }
+            Stmt::Assign {
+                pattern: Pattern::Ident(v),
+                value,
+                ..
+            } => {
+                if is_trivial_const_expr(&value.node, &const_vars) {
+                    const_vars.insert(v.clone());
+                } else {
+                    return true;
+                }
+            }
+            Stmt::Expr(e) => {
+                if !is_trivial_const_expr(&e.node, &const_vars) {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
+fn extract_primary_reduction_method<'a>(
+    methods: &'a [Spanned<TopDecl>],
+) -> Option<(&'a [Param], &'a [Spanned<Stmt>])> {
+    let mut fn_methods: Vec<(&'a str, &'a [Param], &'a [Spanned<Stmt>])> = Vec::new();
+    for m in methods {
+        if let TopDecl::Fn {
+            name, params, body, ..
+        } = &m.node
+        {
+            if body.is_empty() {
+                continue;
+            }
+            fn_methods.push((name.as_str(), params.as_slice(), body.as_slice()));
+        }
+    }
+    if let Some((_, params, body)) = fn_methods
+        .iter()
+        .find(|(n, _, _)| matches!(*n, "distinguish" | "identify" | "solve" | "run"))
+    {
+        return Some((*params, *body));
+    }
+    // Only fall back to an arbitrarily named method when it is the sole reduction method;
+    // multi-method forwarding reductions (`choose()` + `guess(c)`) are NOT single-body games.
+    if fn_methods.len() == 1 {
+        let (_, params, body) = fn_methods[0];
+        return Some((params, body));
+    }
+    None
+}
+
+fn collect_claim_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    if let Expr::Binary {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = expr
+    {
+        collect_claim_conjuncts(&lhs.node, out);
+        collect_claim_conjuncts(&rhs.node, out);
+    } else {
+        out.push(expr);
+    }
+}
+
+fn hops_connect_endpoints(
+    hops: &[HopVerification],
+    hop_is_synthetic: &[bool],
+    lhs: &str,
+    rhs: &str,
+) -> bool {
+    let explicit: Vec<&HopVerification> = hops
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            !hop_is_synthetic.get(*i).copied().unwrap_or(false)
+                && matches!(hops[*i].status, HopStatus::Verified | HopStatus::Inconclusive)
+        })
+        .map(|(_, h)| h)
+        .collect();
+    if explicit.is_empty() {
+        return false;
+    }
+    // Check reachability across explicit non-failed hops (both directions for symmetric indistinguishability).
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![lhs.to_string()];
+    while let Some(cur) = stack.pop() {
+        if cur == rhs {
+            return true;
+        }
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        for h in &explicit {
+            if h.from_game == cur && !visited.contains(&h.to_game) {
+                stack.push(h.to_game.clone());
+            } else if h.to_game == cur && !visited.contains(&h.from_game) {
+                stack.push(h.from_game.clone());
+            }
+        }
+    }
+    false
+}
+
 fn collect_decls<'a>(items: &'a [Spanned<TopDecl>], out: &mut Vec<&'a Spanned<TopDecl>>) {
     for item in items {
         out.push(item);
@@ -8185,16 +9594,9 @@ fn extract_claim_game_endpoints(expr: &Expr) -> Option<(String, String)> {
             lhs,
             rhs,
         } => {
-            let normalize_ep = |raw: String| -> String {
-                let t = raw.trim();
-                if t.starts_with("Real(") || t.starts_with("Ideal(") {
-                    t.to_string()
-                } else {
-                    t.split('(').next().unwrap_or("").trim().to_string()
-                }
-            };
-            let l = normalize_ep(format_expr_compact(&lhs.node));
-            let r = normalize_ep(format_expr_compact(&rhs.node));
+            // DS:EXT-GW5-153: Preserve full call arguments and module qualification.
+            let l = format_expr_compact(&lhs.node).trim().to_string();
+            let r = format_expr_compact(&rhs.node).trim().to_string();
             if l.is_empty() || r.is_empty() {
                 None
             } else {
@@ -8578,7 +9980,9 @@ fn collect_non_exact_perfect_tactics(
                                 .loss
                                 .as_ref()
                                 .or(step.strategy.loss.as_deref())
-                                .is_some_and(|l| parse_bound_ast(&l.node).is_zero());
+                                .is_some_and(|l| {
+                                    parse_bound_ast_with_consts(&l.node, &BTreeMap::new()).is_zero()
+                                });
                         if !matches!(k, "egg" | "rewrite" | "canonicalize" | "reduce")
                             && !zero_loss_stat
                         {
@@ -8589,10 +9993,9 @@ fn collect_non_exact_perfect_tactics(
                 ProofItem::ByStrategy(strat) => {
                     let k = strat.kind.as_str();
                     let zero_loss_stat = matches!(k, "stat_tvd" | "renyi")
-                        && strat
-                            .loss
-                            .as_deref()
-                            .is_some_and(|l| parse_bound_ast(&l.node).is_zero());
+                        && strat.loss.as_deref().is_some_and(|l| {
+                            parse_bound_ast_with_consts(&l.node, &BTreeMap::new()).is_zero()
+                        });
                     if !matches!(k, "egg" | "rewrite" | "canonicalize" | "reduce")
                         && !zero_loss_stat
                     {
@@ -8656,6 +10059,7 @@ fn eval_check_bound_expr(
     claimed_lower: &BoundExpr,
     summed: &BoundExpr,
     upper: bool,
+    scoped_consts: &BTreeMap<String, Expr>,
 ) -> Result<BoundExpr, String> {
     match expr {
         Expr::Ident(id) if id == "claimed_bound" => Ok(if upper {
@@ -8675,6 +10079,7 @@ fn eval_check_bound_expr(
                 claimed_lower,
                 summed,
                 !upper,
+                scoped_consts,
             )?;
             Ok(v.negate())
         }
@@ -8690,6 +10095,7 @@ fn eval_check_bound_expr(
                 claimed_lower,
                 summed,
                 upper,
+                scoped_consts,
             )?;
             let r = eval_check_bound_expr(
                 &rhs.node,
@@ -8698,6 +10104,7 @@ fn eval_check_bound_expr(
                 claimed_lower,
                 summed,
                 upper,
+                scoped_consts,
             )?;
             Ok(l.add(&r))
         }
@@ -8713,6 +10120,7 @@ fn eval_check_bound_expr(
                 claimed_lower,
                 summed,
                 upper,
+                scoped_consts,
             )?;
             let r = eval_check_bound_expr(
                 &rhs.node,
@@ -8721,6 +10129,7 @@ fn eval_check_bound_expr(
                 claimed_lower,
                 summed,
                 !upper,
+                scoped_consts,
             )?;
             Ok(l.add(&r.negate()))
         }
@@ -8739,6 +10148,7 @@ fn eval_check_bound_expr(
                         claimed_lower,
                         summed,
                         upper,
+                        scoped_consts,
                     )?);
                 }
                 return Ok(BoundExpr::max_all_with_polarity(&evaluated, upper));
@@ -8759,15 +10169,15 @@ fn eval_check_bound_expr(
                 ));
             }
             Ok(if upper {
-                parse_bound_ast(expr)
+                parse_bound_ast_with_consts(expr, scoped_consts)
             } else {
-                parse_bound_ast_lower(expr)
+                parse_bound_ast_lower_with_consts(expr, scoped_consts)
             })
         }
         _ => Ok(if upper {
-            parse_bound_ast(expr)
+            parse_bound_ast_with_consts(expr, scoped_consts)
         } else {
-            parse_bound_ast_lower(expr)
+            parse_bound_ast_lower_with_consts(expr, scoped_consts)
         }),
     }
 }
@@ -8783,6 +10193,7 @@ fn eval_check_bound_le(
     claimed_upper: &BoundExpr,
     claimed_lower: &BoundExpr,
     summed: &BoundExpr,
+    scoped_consts: &BTreeMap<String, Expr>,
 ) -> Result<(BoundExpr, BoundExpr, Vec<BoundMismatch>), String> {
     // Universal property of `max` on LHS: `max(a_1, ..., a_m) <= R` iff `forall i: a_i <= R`.
     if let Expr::Call { callee, args, .. } = lhs {
@@ -8794,6 +10205,7 @@ fn eval_check_bound_le(
                 claimed_lower,
                 summed,
                 true,
+                scoped_consts,
             )?;
             let rb = eval_check_bound_expr(
                 rhs,
@@ -8802,6 +10214,7 @@ fn eval_check_bound_le(
                 claimed_lower,
                 summed,
                 false,
+                scoped_consts,
             )?;
             let mut all_errs = Vec::new();
             for a in args {
@@ -8812,14 +10225,31 @@ fn eval_check_bound_le(
                     claimed_upper,
                     claimed_lower,
                     summed,
+                    scoped_consts,
                 )?;
                 all_errs.extend(mms);
             }
             return Ok((lb, rb, all_errs));
         }
     }
-    let lb = eval_check_bound_expr(lhs, case_bounds, claimed_upper, claimed_lower, summed, true)?;
-    let rb = eval_check_bound_expr(rhs, case_bounds, claimed_upper, claimed_lower, summed, false)?;
+    let lb = eval_check_bound_expr(
+        lhs,
+        case_bounds,
+        claimed_upper,
+        claimed_lower,
+        summed,
+        true,
+        scoped_consts,
+    )?;
+    let rb = eval_check_bound_expr(
+        rhs,
+        case_bounds,
+        claimed_upper,
+        claimed_lower,
+        summed,
+        false,
+        scoped_consts,
+    )?;
     // Sound sufficient check for `L <= max(b_1, ..., b_n)`: if all `b_j` are valid non-negative
     // bounds and there exists `j` such that `L <= b_j`, then `L <= max(b_1, ..., b_n)` holds.
     if let Expr::Call { callee, args, .. } = rhs {
@@ -8833,6 +10263,7 @@ fn eval_check_bound_le(
                     claimed_lower,
                     summed,
                     false,
+                    scoped_consts,
                 )?);
             }
             let all_valid_nonneg = rhs_evals.iter().all(|b| {
@@ -8858,9 +10289,18 @@ fn eval_check_bound_relation(
     claimed_upper: &BoundExpr,
     claimed_lower: &BoundExpr,
     summed: &BoundExpr,
+    scoped_consts: &BTreeMap<String, Expr>,
 ) -> Result<(BoundExpr, BoundExpr, Vec<BoundMismatch>), String> {
     match op {
-        BinOp::Le => eval_check_bound_le(lhs, rhs, case_bounds, claimed_upper, claimed_lower, summed),
+        BinOp::Le => eval_check_bound_le(
+            lhs,
+            rhs,
+            case_bounds,
+            claimed_upper,
+            claimed_lower,
+            summed,
+            scoped_consts,
+        ),
         BinOp::Ge => {
             let (rb, lb, mms) = eval_check_bound_le(
                 rhs,
@@ -8869,6 +10309,7 @@ fn eval_check_bound_relation(
                 claimed_upper,
                 claimed_lower,
                 summed,
+                scoped_consts,
             )?;
             Ok((lb, rb, mms))
         }
@@ -8880,6 +10321,7 @@ fn eval_check_bound_relation(
                 claimed_upper,
                 claimed_lower,
                 summed,
+                scoped_consts,
             )?;
             let (_, _, mms2) = eval_check_bound_le(
                 rhs,
@@ -8888,11 +10330,20 @@ fn eval_check_bound_relation(
                 claimed_upper,
                 claimed_lower,
                 summed,
+                scoped_consts,
             )?;
             mms1.extend(mms2);
             Ok((lb1, rb1, mms1))
         }
-        _ => eval_check_bound_le(lhs, rhs, case_bounds, claimed_upper, claimed_lower, summed),
+        _ => eval_check_bound_le(
+            lhs,
+            rhs,
+            case_bounds,
+            claimed_upper,
+            claimed_lower,
+            summed,
+            scoped_consts,
+        ),
     }
 }
 

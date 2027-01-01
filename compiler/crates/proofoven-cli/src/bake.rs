@@ -3400,6 +3400,7 @@ pub(crate) struct Stage4CertOptions<'a> {
 }
 
 pub(crate) struct V3TheoremOutcome {
+    pub theorem_index: usize,
     pub theorem_name: String,
     pub outcome: V3AnySynthesisOutcome,
 }
@@ -3414,7 +3415,7 @@ pub(crate) struct Stage4CertOutcome {
     pub v3_semantic_certified: bool,
     pub v3_outcomes: Vec<V3TheoremOutcome>,
     pub v3_lean_results: Vec<LeanV3CertResult>,
-    pub v3_failed_theorems: BTreeSet<String>,
+    pub v3_failed_indices: BTreeSet<usize>,
     pub certificates_verified: usize,
     pub certificates_failed: usize,
     pub cert_backend: &'static str,
@@ -3566,7 +3567,7 @@ fn certify_prover_report_v3(
     let mut lean_cert: Option<LeanCertResult> = None;
     let mut v3_outcomes: Vec<V3TheoremOutcome> = Vec::new();
     let mut v3_lean_results: Vec<LeanV3CertResult> = Vec::new();
-    let mut v3_failed_theorems: BTreeSet<String> = BTreeSet::new();
+    let mut v3_failed_indices: BTreeSet<usize> = BTreeSet::new();
     let mut v3_certs: Vec<V3AnyCert> = Vec::new();
     let mut rust_cert_results: Vec<CertCheckResult> = Vec::new();
     let mut mixed_v1_lean_sources: Vec<String> = Vec::new();
@@ -3591,7 +3592,7 @@ fn certify_prover_report_v3(
             find_lean_root(None)
         };
 
-        for thm in &prover_report.theorems {
+        for (thm_idx, thm) in prover_report.theorems.iter().enumerate() {
             if !theorem_targets_v3(thm) {
                 all_theorems_v3_certified = false;
                 // W1-P2-28: Never swallow non-V3 theorems in a mixed L3 file; certify them
@@ -3672,7 +3673,7 @@ fn certify_prover_report_v3(
                     mixed_v1_certs.extend(v1_certs.iter().cloned());
                 } else {
                     certificates_failed += 1;
-                    v3_failed_theorems.insert(thm.theorem_name.clone());
+                    v3_failed_indices.insert(thm_idx);
                     let fail_code = non_v3_rejected_code
                         .as_deref()
                         .unwrap_or("E_CERT_REJECTED");
@@ -3702,7 +3703,7 @@ fn certify_prover_report_v3(
             if !rust_ok {
                 all_theorems_v3_certified = false;
                 certificates_failed += 1;
-                v3_failed_theorems.insert(thm.theorem_name.clone());
+                v3_failed_indices.insert(thm_idx);
 
                 let reason = outcome
                     .failure_reason
@@ -3753,6 +3754,7 @@ fn certify_prover_report_v3(
                     combine_verdict(v, OvenVerdict::Underbaked)
                 }));
                 v3_outcomes.push(V3TheoremOutcome {
+                    theorem_index: thm_idx,
                     theorem_name: thm.theorem_name.clone(),
                     outcome,
                 });
@@ -3782,7 +3784,7 @@ fn certify_prover_report_v3(
                 } else {
                     all_theorems_v3_certified = false;
                     certificates_failed += 1;
-                    v3_failed_theorems.insert(thm.theorem_name.clone());
+                    v3_failed_indices.insert(thm_idx);
                     let code = if !lean_res.forbidden_axioms.is_empty() {
                         "E_LEAN_AXIOM_AUDIT_FAIL"
                     } else if lean_res
@@ -3835,6 +3837,7 @@ fn certify_prover_report_v3(
                 v3_certs.push(cert);
             }
             v3_outcomes.push(V3TheoremOutcome {
+                theorem_index: thm_idx,
                 theorem_name: thm.theorem_name.clone(),
                 outcome,
             });
@@ -4010,7 +4013,7 @@ fn certify_prover_report_v3(
         v3_semantic_certified,
         v3_outcomes,
         v3_lean_results,
-        v3_failed_theorems,
+        v3_failed_indices,
         certificates_verified,
         certificates_failed,
         cert_backend,
@@ -4694,7 +4697,7 @@ fn certify_prover_report_v2(
         v3_semantic_certified: false,
         v3_outcomes: Vec::new(),
         v3_lean_results: Vec::new(),
-        v3_failed_theorems: BTreeSet::new(),
+        v3_failed_indices: BTreeSet::new(),
         certificates_verified,
         certificates_failed,
         cert_backend,
@@ -5190,7 +5193,7 @@ pub(crate) fn certify_prover_report(
         v3_semantic_certified: false,
         v3_outcomes: Vec::new(),
         v3_lean_results: Vec::new(),
-        v3_failed_theorems: BTreeSet::new(),
+        v3_failed_indices: BTreeSet::new(),
         certificates_verified,
         certificates_failed,
         cert_backend,
@@ -5211,29 +5214,29 @@ pub(crate) fn apply_l3_cert_conditional_estimates(
     no_certify: bool,
     prover_report: &mut ProverReport,
     v3_outcomes: &[V3TheoremOutcome],
-    v3_failed_theorems: &BTreeSet<String>,
+    v3_failed_indices: &BTreeSet<usize>,
 ) {
     if eff_level != Level::L3 {
         return;
     }
-    let certified_names: BTreeSet<String> = v3_outcomes
+    let certified_indices: BTreeSet<usize> = v3_outcomes
         .iter()
         .filter(|o| {
             o.outcome.rust_accepted
                 && o.outcome.certificate.is_some()
-                && !v3_failed_theorems.contains(&o.theorem_name)
+                && !v3_failed_indices.contains(&o.theorem_index)
         })
-        .map(|o| o.theorem_name.clone())
+        .map(|o| o.theorem_index)
         .collect();
-    for thm in &mut prover_report.theorems {
-        if certified_names.contains(&thm.theorem_name) {
+    for (thm_idx, thm) in prover_report.theorems.iter_mut().enumerate() {
+        if certified_indices.contains(&thm_idx) {
             if let Some(est) = thm.complexity.as_mut() {
                 est.conditional_on
                     .retain(|c| !c.starts_with("inconclusive hop "));
             }
             continue;
         }
-        let label = if v3_failed_theorems.contains(&thm.theorem_name) {
+        let label = if v3_failed_indices.contains(&thm_idx) {
             "V3 semantic certification rejected".to_string()
         } else if no_certify {
             "V3 semantic certification skipped (--no-certify)".to_string()
@@ -6800,32 +6803,61 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         }
     }
 
-    // S17-A-06: When `--no-certify` skips Stage 4 V3 semantic certification, deferred V3
-    // hops (e.g. `by reduce` / `by bad_event` deferred to CoreV3) were NOT verified — mark
-    // them unchecked (`? inconclusive`) and downgrade theorem & overall verdict to UNDERBAKED.
-    if opts.no_certify && prover_report.theorems.iter().any(theorem_targets_v3) {
+    // S17-A-06 / GW5 FAM-05 (Kimi:RT-1-25, Kimi:RT-1-41, Opus:RT-1-9): Whenever Stage 4 V3
+    // semantic certification will NOT run (because `--no-certify`, `eff_level != L3`, or
+    // `--cert-v2`), every theorem targeting V3 or carrying a `HopStatus::Inconclusive` hop
+    // was NOT verified — downgrade theorem & overall verdict to `Underbaked` with
+    // `E_PROVER_UNCHECKED_TACTIC`.
+    let theorem_has_inconclusive_hop = |thm: &proofoven_prover::TheoremProofReport| -> bool {
+        thm.hops.iter().any(|h| h.status == HopStatus::Inconclusive)
+    };
+    let theorem_defers_to_v3 = |thm: &proofoven_prover::TheoremProofReport| -> bool {
+        theorem_targets_v3(thm) || theorem_has_inconclusive_hop(thm)
+    };
+    let v3_stage4_skipped = opts.no_certify || eff_level != Level::L3 || opts.cert_v2;
+    if v3_stage4_skipped && prover_report.theorems.iter().any(theorem_defers_to_v3) {
+        let skip_reason = if opts.no_certify {
+            "skipped by `--no-certify`".to_string()
+        } else if eff_level != Level::L3 {
+            format!(
+                "disabled below level L3 (current level {})",
+                level_name(eff_level)
+            )
+        } else {
+            "skipped by `--cert-v2`".to_string()
+        };
+        let skip_repair = if opts.no_certify {
+            "Remove `--no-certify` (or pass `--certify-both`) so Stage 4 CoreV3 verifies the deferred hops."
+        } else if eff_level != Level::L3 {
+            "Raise the file to `level L3` (or pass `--level L3`) so Stage 4 CoreV3 verifies the deferred hops."
+        } else {
+            "Remove `--cert-v2` so Stage 4 CoreV3 verifies the deferred hops."
+        };
         for thm in &mut prover_report.theorems {
-            if theorem_targets_v3(thm) {
-                for hop in &mut thm.hops {
-                    if hop.status == HopStatus::Verified {
-                        hop.status = HopStatus::Inconclusive;
+            if theorem_defers_to_v3(thm) {
+                if theorem_targets_v3(thm) {
+                    for hop in &mut thm.hops {
+                        if hop.status == HopStatus::Verified {
+                            hop.status = HopStatus::Inconclusive;
+                        }
                     }
                 }
                 thm.verdict = combine_verdict(thm.verdict, OvenVerdict::Underbaked);
+                if let Some(ref mut est) = thm.complexity {
+                    est.meets_target = false;
+                }
                 all_diags.push(
                     DiagnosticEnvelope::error(
                         "E_PROVER_UNCHECKED_TACTIC",
                         OvenVerdict::Underbaked,
                         Span::default(),
                         format!(
-                            "Theorem `{}` defers hop verification to Stage 4 CoreV3, which was skipped by `--no-certify`; hops remain unverified.",
+                            "Theorem `{}` defers hop verification to Stage 4 CoreV3, which was {skip_reason}; hops remain unverified.",
                             thm.theorem_name
                         ),
                     )
                     .with_cause(BurnCause::CapabilityGap)
-                    .with_repair(
-                        "Remove `--no-certify` (or pass `--certify-both`) so Stage 4 CoreV3 verifies the deferred hops.",
-                    ),
+                    .with_repair(skip_repair),
                 );
             }
         }
@@ -6878,13 +6910,60 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             return 1;
         }
     };
-    if !stage4.v3_failed_theorems.is_empty() {
-        for thm in &mut prover_report.theorems {
-            if stage4.v3_failed_theorems.contains(&thm.theorem_name) {
+    if !stage4.v3_failed_indices.is_empty() {
+        for (thm_idx, thm) in prover_report.theorems.iter_mut().enumerate() {
+            if stage4.v3_failed_indices.contains(&thm_idx) {
                 thm.verdict = OvenVerdict::Underbaked;
             }
         }
         prover_report.verdict = combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
+    }
+    // GW5 FAM-05 (Kimi:RT-1-25 / Kimi:RT-1-41): Post-Stage-4 residual guard — even after
+    // Stage 4 runs, any theorem retaining a `HopStatus::Inconclusive` hop without an accepted
+    // Stage 4 CoreV3 certificate (e.g. `scheme_notion_claim == None` via a decoy `by reduce`
+    // hop or V1 fallback) MUST downgrade to `Underbaked` with `E_PROVER_UNCHECKED_TACTIC`.
+    // Keyed by theorem index so distinct modules defining homonymous theorems (`M.t` / `N.t`)
+    // cannot cross-certify or mask each other's residual inconclusive hops.
+    let v3_certified_indices: BTreeSet<usize> = stage4
+        .v3_outcomes
+        .iter()
+        .filter(|o| {
+            o.outcome.rust_accepted
+                && o.outcome.certificate.is_some()
+                && !stage4.v3_failed_indices.contains(&o.theorem_index)
+        })
+        .map(|o| o.theorem_index)
+        .collect();
+    for (thm_idx, thm) in prover_report.theorems.iter_mut().enumerate() {
+        let has_inconc = theorem_has_inconclusive_hop(thm);
+        if has_inconc && !v3_certified_indices.contains(&thm_idx) {
+            let already_flagged_v3_skip = v3_stage4_skipped && theorem_defers_to_v3(thm);
+            let already_v3_failed = stage4.v3_failed_indices.contains(&thm_idx);
+            thm.verdict = combine_verdict(thm.verdict, OvenVerdict::Underbaked);
+            if let Some(ref mut est) = thm.complexity {
+                est.meets_target = false;
+            }
+            prover_report.verdict =
+                combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
+            final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+            if !already_flagged_v3_skip && !already_v3_failed {
+                all_diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_UNCHECKED_TACTIC",
+                        OvenVerdict::Underbaked,
+                        Span::default(),
+                        format!(
+                            "Theorem `{}` retains inconclusive hop(s) that were not certified by Stage 4 CoreV3; cannot award PROOFED or BAKED.",
+                            thm.theorem_name
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair(
+                        "Ensure the theorem targets a supported L3 CoreV3 proof form (without `--no-certify` or `--cert-v2`), or replace inconclusive hops with mechanically verified steps.",
+                    ),
+                );
+            }
+        }
     }
     // Spec 16 D2 / ES-10: a rejected or uncertified L3 theorem must not report
     // an information-theoretic `∞ (IT)` estimate or `✓ MEETS TARGET`.
@@ -6893,7 +6972,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         opts.no_certify,
         &mut prover_report,
         &stage4.v3_outcomes,
-        &stage4.v3_failed_theorems,
+        &stage4.v3_failed_indices,
     );
     all_diags.extend(stage4.diagnostics);
     if let Some(impact) = stage4.verdict_impact {
@@ -6936,7 +7015,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     let sim_certified_protocols: BTreeSet<&str> = v3_outcomes
         .iter()
         .filter(|item| {
-            item.outcome.rust_accepted && !stage4.v3_failed_theorems.contains(&item.theorem_name)
+            item.outcome.rust_accepted && !stage4.v3_failed_indices.contains(&item.theorem_index)
         })
         .filter_map(|item| match item.outcome.certificate.as_ref() {
             Some(V3AnyCert::Simulation(c)) => Some(c.protocol_name.as_str()),

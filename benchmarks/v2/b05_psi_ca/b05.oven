@@ -46,7 +46,7 @@ proof:
 
 lemma single_round_ddh_rerand
   assuming DDH(Ristretto255)
-  claim:   Real_Rerand(enc) ~= Ideal_DummyCt(enc)
+  claim:   Real_Rerand ~= Ideal_DummyCt
   bound:   Adv(DDH(Ristretto255))
 proof:
   Real_Rerand
