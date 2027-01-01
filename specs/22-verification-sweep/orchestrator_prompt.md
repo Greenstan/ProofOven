@@ -698,8 +698,18 @@ zero-functionality-loss reductions:
    - Merge redundant singular/plural/tense pairs (`input`/`inputs`,
      `realizes`/`realizing`, `require`/`requires`) and evaluate folding
      `measure_proj` into `measure`.
+   - **Redundant `for <Proto> realizing <Func>` header on `simulator` declarations (example to simplify):**
+     Today `compiler/crates/proofoven-syntax/src/parser.rs` (`parse_simulator_decl`, lines 4222–4256) hard-requires `simulator S for P realizing F:`, forcing users to restate `P realizes F` three times in the same module:
+     1. `protocol OTPChannel realizes F_SMT:`
+     2. `simulator Sim_OTP for OTPChannel realizing F_SMT:`
+     3. `theorem otp_realizes_f_smt ... claim: OTPChannel realizes F_SMT`
+     Evaluate (behind the user decision gate, do not assume):
+     - making `for P realizing F` optional on `simulator S:` when the target protocol and functionality can be inferred unambiguously from the enclosing module or the referencing `theorem`'s `claim: P realizes F` / `case corrupt(...) using S:` clause; and
+     - whenever `for P realizing F` *is* written explicitly, checking in `proofoven-ir/src/typecheck.rs` that it actually matches the declared protocol, functionality, and theorem claim (currently `typecheck.rs` only mentions it in an error hint string).
 4. **Optional larger simplifications (propose, do not assume):**
-   - Unifying `let [mut]` vs plain `x = expr` bindings.
+   - Dropping `mut` (currently a complete no-op: `parser.rs` calls
+     `self.eat_kw("mut");` and discards it without storing it in the AST) and
+     unifying `let` vs plain `x = expr` bindings.
    - Folding bare `~=` (`Indist`) into `===` / `~=_s` / `~=_c`.
    - Keeping `lemma` as a declaration head vs making it an attribute/flag on
      `theorem`.
