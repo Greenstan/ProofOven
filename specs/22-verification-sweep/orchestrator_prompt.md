@@ -283,6 +283,7 @@ at least `IN-PROGRESS` and cannot stay silent.
         gap_register.tsv            master register, one row per root cause/item
         spec_disposition.tsv        per spec: what was covered, what is open
         claims_inventory.tsv        every user-facing claim -> mechanism/evidence
+        feature_matrix.tsv          Feature x Backend/Mode matrix (see §5.6)
         evidence/                   command logs, outputs, digests
       plan/
         work_packages.md            WP-xx definitions (one section each)
@@ -299,6 +300,8 @@ at least `IN-PROGRESS` and cannot stay silent.
         <book>/novel/               held-back fractured variants (see §8.4)
         <book>/reports/             coverage, mismatches, gaps
       corpus/                       spec-22 additions (perturbations, novel designs)
+        compositions/               realistic multi-feature combination tests (§7.1)
+        golden/                     end-to-end golden workflow specs (§7.1)
       tools/
         run_sweep.py                re-runs every spec-22 check and prints counts
         stub_scan.py                the reachable-stub / in-progress label scan
@@ -461,11 +464,36 @@ specs' checklists.
 ### 5.5 Deliverables of Phase B
 
 - `inventory/gap_register.tsv`, `inventory/spec_disposition.tsv`,
-  `inventory/claims_inventory.tsv`, `inventory/evidence/`.
+  `inventory/claims_inventory.tsv`, `inventory/feature_matrix.tsv`,
+  `inventory/evidence/`.
 - A summary of counts by spec, state and disposition; the list of items you
   propose to re-scope, drop, or mark out of scope, each with the consequence
   for users and docs.
 - The list of decisions you need from the user (§12).
+
+### 5.6 Feature x Backend/Mode Matrix (`inventory/feature_matrix.tsv`)
+
+For feature completeness, make every feature ProofOven already claims to
+support work consistently across every mode --- **before** adding new
+features (which belong in later specs such as 20, 21, and 23):
+
+- **Rows:** every syntax construct, type, operator, stdlib primitive, tactic
+  (`by <tactic>`), and security notion.
+- **Columns:** `parse`, `typecheck`, `eval`, `vm`, `rust_codegen`, `prover`,
+  `certcheck/Lean`, `tamarin`, `proverif`, `attack`, `estimate`, `latex`.
+- **Cell states:** every cell must be explicitly one of:
+  - `Supported` (backed by a test path / command recorded in the row),
+  - `Unsupported` (fails closed with an actionable diagnostic naming the
+    exact construct, why it is not supported, what level/engine handles it
+    if any, and the concrete rewrite/workaround), or
+  - `N/A`.
+- **Zero silent partial behavior:** no half-implemented stubs, silent skips,
+  or ignored constructs. Any `Unsupported` cell that silently degrades or
+  returns a plausible result becomes a `NEEDED` / `NEEDED-URGENT` row in
+  `gap_register.tsv`.
+- **Scope boundary:** "complete" for this sweep (and Spec 17) means zero
+  broken or silently skipped paths for *existing* features. New primitives,
+  richer libraries, website changes, and studio polish belong in later specs.
 
 ==============================================================================
 ## 6. Phase C --- Plan and approval gate
@@ -588,6 +616,40 @@ Wave-specific rules:
 If a WP reveals that a `NEEDED` item is actually `OBSOLETE` or far larger
 than planned, stop and put it to the user with evidence; don't silently
 change scope.
+
+### 7.1 Feature-Completeness Hardening & Integration Suites
+
+Close partial implementations in the existing core and verify real-world
+feature interactions before claiming completeness:
+
+1. **Close partial core paths** (each tied to `inventory/feature_matrix.tsv`):
+   - Expand V3 semantic certification coverage across more stdlib schemes so
+     fewer valid constructions stall at `Proofed (V3 Pending)` instead of
+     `Baked`.
+   - Eliminate `Map<Any, Any>` / missing-domain gaps in L3 correctness
+     lowering (e.g., `IPFE`, `ABE`, `BroadcastEnc`, `TraitorTracing`).
+   - Ensure every `by <tactic>` that parses is either mechanically verified
+     at L3 or clearly tagged and fail-closed as L1/L2-only or unsupported.
+   - Add proper rewrite rules where operations were separated for soundness
+     (e.g., boolean `And`/`Or`/`Not` vs. bitwise ops) so valid proofs do not
+     get stuck.
+   - Audit hard structural cutoffs (such as the `depth >= 16` branch cutoff
+     in `game_lower.rs`) so legitimate deep games are not rejected
+     prematurely.
+2. **Actionable unsupported-feature diagnostics:** whenever a feature is
+   genuinely unsupported in a given engine or level, report (a) the exact
+   construct, (b) why it is not supported, (c) which level/engine handles it
+   (if any), and (d) the concrete rewrite/workaround.
+3. **Feature-combination tests (`corpus/compositions/`):** test realistic
+   multi-feature compositions, not only isolated features --- e.g., nested
+   modules + scheme aliases + named/reordered args + tuple destructuring +
+   recursion + `match` + closures + multi-round protocols + inline
+   `test`/`property` blocks.
+4. **End-to-end "golden workflow" specs (`corpus/golden/`):** maintain a
+   small set of textbook constructions (e.g., EtM AEAD, Schnorr, ElGamal,
+   hybrid KEM-DEM, NSLPK/Lowe, Shamir, and a basic ZK circuit) that pass the
+   full pipeline without workarounds:
+   `check` → `test` → `attack` → `estimate` → `bake` → `verify-artifact` → `latex`.
 
 ==============================================================================
 ## 8. Phase E --- Textbook conformance sweeps
@@ -786,7 +848,10 @@ its case is frozen and its label verified.
     was its claim exercised, is it documented accurately now?
   - removed or re-scoped features and the user decision for each;
   - docs/catalogue/help/diagnostics versus reality (the claims inventory
-    re-run; every `DRIFT` closed or accepted);
+    re-run; every `DRIFT` closed or accepted); drive CLI docs, diagnostic
+    registries, and stdlib catalogs from code (like `cli_docs_parity_tests`)
+    and verify runnable doc examples against the fresh release binary so
+    nothing advertised is broken or missing;
   - a change log / migration note for users.
 - Re-run every manifest and corpus after the final build; the numbers go in
   the report. No number is copied from an earlier run without saying so.
@@ -1018,6 +1083,14 @@ evidence.
    catalog, help and diagnostics match the implementation (including the
    in-progress labels); the final report is delivered; cleanup and full
    validation are complete.
+9. Feature completeness holds within the firm scope boundary:
+   `inventory/feature_matrix.tsv` covers every existing syntax construct,
+   type, operator, stdlib primitive, tactic, and security notion across all
+   12 modes/backends with zero silent partial cells; the `corpus/compositions/`
+   combination tests and `corpus/golden/` end-to-end workflow specs pass on
+   a fresh release build; unsupported paths emit actionable diagnostics; and
+   new primitives, richer libraries, website work, and studio polish are kept
+   cleanly out of scope for later specs (e.g., 20, 21, 23).
 
 ==============================================================================
 ## Appendix A --- Starting snapshot (re-verify; do not trust)
