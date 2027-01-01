@@ -25,7 +25,7 @@
   },
   {
     "id": "MUT-LIVE-04-PROVER-SQRT-POLARITY",
-    "file": "compiler/crates/proofoven-prover/src/bound_algebra.rs",
+    "file": "compiler/crates/proofoven-prover/src/bound_algebra/sym_coeff.rs",
     "target": "        if !allow_upper_approx && pos_terms.len() > 1 {",
     "replacement": "        if false && !allow_upper_approx && pos_terms.len() > 1 {",
     "description": "Allow unsound sqrt(a + b) -> sqrt(a) + sqrt(b) inflation on lower-bound (RHS) polarity",

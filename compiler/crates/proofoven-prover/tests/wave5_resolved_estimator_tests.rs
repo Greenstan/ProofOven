@@ -255,18 +255,51 @@ module GenericArgsDemo(secparam lambda = 128):
 fn estimator_and_assumption_resolver_contain_no_name_based_family_matches() {
     // Spec 16 §J.3 / Wave S3 exit gate: family decisions must go through
     // resolved catalog IDs/metadata, never lowercase substring matching.
-    for (name, src) in [
-        ("estimator.rs", include_str!("../src/estimator.rs")),
-        ("assumption_resolve.rs", include_str!("../src/assumption_resolve.rs")),
-    ] {
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("read dir {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry
+                .unwrap_or_else(|e| panic!("read dir entry {}: {e}", dir.display()))
+                .path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    for name in ["estimator", "assumption_resolve"] {
+        let single_file = src_dir.join(format!("{name}.rs"));
+        let mut files = Vec::new();
+        if single_file.is_file() {
+            files.push(single_file);
+        } else {
+            let mod_dir = src_dir.join(name);
+            collect_rs_files(&mod_dir, &mut files);
+        }
+        files.sort();
         assert!(
-            !src.contains("to_ascii_lowercase"),
-            "{name} must not contain lowercase name-based classification"
+            !files.is_empty(),
+            "expected at least one .rs file for {name} under {}",
+            src_dir.display()
         );
-        assert!(
-            !src.contains("contains(\""),
-            "{name} must not contain substring family matching"
-        );
+        for path in files {
+            let src = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            assert!(
+                !src.contains("to_ascii_lowercase"),
+                "{} must not contain lowercase name-based classification",
+                path.display()
+            );
+            assert!(
+                !src.contains("contains(\""),
+                "{} must not contain substring family matching",
+                path.display()
+            );
+        }
     }
 }
 
