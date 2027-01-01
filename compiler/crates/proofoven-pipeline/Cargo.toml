@@ -15,3 +15,7 @@ num-bigint.workspace = true
 blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+proofoven-estimators = { path = "../proofoven-estimators" }
+proofoven-certcheck = { path = "../proofoven-certcheck" }

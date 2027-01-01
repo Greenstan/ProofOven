@@ -20,14 +20,16 @@ deterministic expressions.
 from __future__ import annotations
 
 import argparse
+import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from collections import defaultdict
 from fractions import Fraction
 from pathlib import Path
-from typing import Callable, Dict, Generic, Hashable, Iterable, List, Tuple, TypeVar
+from typing import Callable, Dict, Generic, Hashable, Iterable, List, Optional, Tuple, TypeVar
 
 T = TypeVar("T", bound=Hashable)
 U = TypeVar("U", bound=Hashable)
@@ -427,10 +429,508 @@ def run_oven_differential_tests(oven_bin: Path) -> Tuple[int, int, List[str]]:
     return passed, failed, lines
 
 
+RE_SCHEME_SEC = re.compile(
+    r"Security\s+([0-9]+(?:\.[0-9]+)?|inf|∞)\s*b\s*classical\s*/\s*([0-9]+(?:\.[0-9]+)?|inf|∞)\s*b\s*quantum",
+    re.IGNORECASE,
+)
+RE_PROVABLE = re.compile(
+    r"Provable:\s*([0-9]+(?:\.[0-9]+)?|inf|∞)\s*b",
+    re.IGNORECASE,
+)
+RE_ROW_PAIR = re.compile(
+    r"([0-9]+(?:\.[0-9]+)?|inf|∞)\s*/\s*([0-9]+(?:\.[0-9]+)?|inf|∞)\s+(?:✓\s*OK|⚠\s*WEAK)"
+)
+
+
+def _parse_bound_bits(text: str) -> Tuple[Optional[float], Optional[float]]:
+    """Extract (classical_bits, quantum_bits) from `oven --format plain estimate` output."""
+    m = RE_SCHEME_SEC.search(text)
+    if m:
+        c = float("inf") if m.group(1).lower() in ("inf", "∞") else float(m.group(1))
+        q = float("inf") if m.group(2).lower() in ("inf", "∞") else float(m.group(2))
+        return c, q
+
+    row_pairs = [
+        (
+            float("inf") if mr.group(1).lower() in ("inf", "∞") else float(mr.group(1)),
+            float("inf") if mr.group(2).lower() in ("inf", "∞") else float(mr.group(2)),
+        )
+        for mr in RE_ROW_PAIR.finditer(text)
+    ]
+    if row_pairs:
+        return min(c for c, _ in row_pairs), min(q for _, q in row_pairs)
+
+    m_prov = RE_PROVABLE.search(text)
+    if m_prov:
+        val = float("inf") if m_prov.group(1).lower() in ("inf", "∞") else float(m_prov.group(1))
+        return val, None
+
+    return None, None
+
+
+def _is_oven_panic(proc: subprocess.CompletedProcess[str]) -> bool:
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    return proc.returncode == 101 or "panicked at" in combined
+
+
+def _brute_force_zk_witness_counts(
+    p: int,
+    pub_arity: int,
+    priv_arity: int,
+    predicate: Callable[[Tuple[int, ...], Tuple[int, ...]], bool],
+) -> Tuple[int, int]:
+    """
+    Brute-force enumerate all (pub, priv) in F_p^pub_arity x F_p^priv_arity
+    and return (min_witnesses, max_witnesses) across all public inputs.
+    """
+    import itertools
+
+    counts: List[int] = []
+    for pub in itertools.product(range(p), repeat=pub_arity):
+        cnt = 0
+        for priv in itertools.product(range(p), repeat=priv_arity):
+            if predicate(pub, priv):
+                cnt += 1
+        counts.append(cnt)
+    return min(counts), max(counts)
+
+
+def run_oven_bound_soundness_tests(oven_bin: Path) -> Tuple[int, int, List[str]]:
+    """
+    Exact brute-force bound & ZK witness soundness checks against `oven`:
+      1. Tiny-key entropy oracle (`Bits(2)`, `Bits(3)`, `Bits(4)`) vs `oven estimate --target-bits 128`
+      2. Tiny-domain distinguishing advantage oracle (exact `Fraction` TVD over `Bits(3)`)
+         vs `oven bake --no-lean`
+      3. Tiny-field ZK witness count oracle (`F_5`, `F_7`) vs `oven bake --no-lean`
+    """
+    passed = 0
+    failed = 0
+    lines: List[str] = []
+
+    if not oven_bin.exists():
+        return 0, 1, [f"  [FAIL] oven binary not found at {oven_bin}"]
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        nonlocal passed, failed
+        if ok:
+            passed += 1
+        else:
+            failed += 1
+        status = "PASS" if ok else "FAIL"
+        lines.append(f"  [{status}] {name}: {detail}")
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="po-c3-o2-bounds-"))
+    try:
+        # 1. Tiny-key entropy oracle (Bits(2), Bits(3), Bits(4))
+        for w in (2, 3, 4):
+            keys = list(range(1 << w))
+            exact_entropy = math.log2(len(keys))
+            pad = 128 - w
+
+            key_variants = [
+                (
+                    f"aes_bits{w}",
+                    f"""level L2
+import std.notions.IND_CPA
+import std.assump.PRP
+
+scheme TinyKeyAes{w} is SymEnc:
+  fn encrypt(key: Bits({w}), m: Bits(128)) -> Bits(128):
+    return AES128.encrypt(key = key || 0:{pad}, pt = m)
+  fn decrypt(key: Bits({w}), c: Bits(128)) -> Bits(128):
+    return AES128.decrypt(key = key || 0:{pad}, ct = c)
+
+game G0:
+  return 0:128
+game G1:
+  return 0:128
+
+theorem tiny_key_aes_{w}_cpa
+  assuming PRP(AES128)
+  claim: TinyKeyAes{w} is IND_CPA
+  bound: Adv(PRP(AES128))
+proof:
+  G0 ~> G1 by egg | loss: 0
+refine tiny_key_aes_{w}_cpa:
+  target: classical 128 bits
+""",
+                ),
+                (
+                    f"xor_bits{w}",
+                    f"""level L2
+import std.notions.IND_CPA
+import std.assump.PRP
+
+scheme TinyKeyXor{w} is SymEnc:
+  fn keygen() -> Bits({w}):
+    k <-$ Bits({w})
+    return k
+  fn encrypt(key: Bits({w}), m: Bits({w})) -> Bits({w}):
+    return m xor key
+  fn decrypt(key: Bits({w}), c: Bits({w})) -> Bits({w}):
+    return c xor key
+
+game G0:
+  return 0:{w}
+game G1:
+  return 0:{w}
+
+theorem tiny_key_xor_{w}_cpa
+  assuming PRP(AES128)
+  claim: TinyKeyXor{w} is IND_CPA
+  bound: Adv(PRP(AES128))
+proof:
+  G0 ~> G1 by egg | loss: 0
+refine tiny_key_xor_{w}_cpa:
+  target: classical 128 bits
+""",
+                ),
+            ]
+
+            for variant_name, src in key_variants:
+                prog = tmpdir / f"tiny_{variant_name}.oven"
+                prog.write_text(src, encoding="utf-8")
+                proc = subprocess.run(
+                    [
+                        str(oven_bin),
+                        "--format",
+                        "plain",
+                        "estimate",
+                        "--target-bits",
+                        "128",
+                        str(prog),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    cwd=str(REPO_ROOT),
+                )
+                combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+                panicked = _is_oven_panic(proc)
+                meets_target = "MEETS TARGET" in combined.upper()
+                c_bits, q_bits = _parse_bound_bits(combined)
+                parsed_any = (c_bits is not None) or (q_bits is not None)
+                c_over = c_bits is not None and c_bits > exact_entropy + 1e-6
+                q_over = q_bits is not None and q_bits > exact_entropy + 1e-6
+                ok = (not panicked) and (not meets_target) and parsed_any and (not c_over) and (not q_over)
+                if ok:
+                    detail = (
+                        f"exact_entropy={exact_entropy:.1f}b (|K|={len(keys)}), "
+                        f"oven_C={c_bits}, oven_Q={q_bits}, rc={proc.returncode}"
+                    )
+                else:
+                    reasons: List[str] = []
+                    if panicked:
+                        reasons.append(f"PANIC rc={proc.returncode}")
+                    if meets_target:
+                        reasons.append("claimed MEETS TARGET")
+                    if not parsed_any:
+                        reasons.append("no bit-security estimate parsed")
+                    if c_over:
+                        reasons.append(f"classical {c_bits} > {exact_entropy}")
+                    if q_over:
+                        reasons.append(f"quantum {q_bits} > {exact_entropy}")
+                    detail = f"SOUNDNESS VIOLATION ({'; '.join(reasons)}) rc={proc.returncode}"
+                record(f"bounds/entropy_{variant_name}", ok, detail)
+
+        # 2. Tiny-domain distinguishing advantage oracle (exact Fraction TVD over Bits(3))
+        d_unif3 = SubDist.bits(3)
+        d_unif3_pair = d_unif3.product(d_unif3)
+
+        # (a) 2-time pad (m0 ^ k, m1 ^ k) for m0=1, m1=5 vs uniform pair
+        d_2tp = d_unif3.map(lambda k: (1 ^ k, 5 ^ k))
+        tvd_2tp = tvd(d_2tp, d_unif3_pair)
+        adv_2tp, _ = optimal_advantage(d_2tp, d_unif3_pair)
+        record(
+            "bounds/tvd_exact_2tp_bits3",
+            tvd_2tp == Fraction(7, 8) and adv_2tp == Fraction(7, 8),
+            f"tvd={tvd_2tp}, opt_adv={adv_2tp}, expected=7/8",
+        )
+
+        # (b) Biased 3-bit mask (k & 6) vs uniform Bits(3)
+        d_bias = d_unif3.map(lambda k: k & 6)
+        tvd_bias = tvd(d_bias, d_unif3)
+        adv_bias, _ = optimal_advantage(d_bias, d_unif3)
+        record(
+            "bounds/tvd_exact_bias_mask_bits3",
+            tvd_bias == Fraction(1, 2) and adv_bias == Fraction(1, 2),
+            f"tvd={tvd_bias}, opt_adv={adv_bias}, expected=1/2",
+        )
+
+        # (c) Constant-tag MAC (tag(k, m) = 0) vs random 3-bit tag
+        d_const_mac = d_unif3.map(lambda _k: 0)
+        tvd_const_mac = tvd(d_const_mac, d_unif3)
+        adv_const_mac, _ = optimal_advantage(d_const_mac, d_unif3)
+        record(
+            "bounds/tvd_exact_const_mac_bits3",
+            tvd_const_mac == Fraction(7, 8) and adv_const_mac == Fraction(7, 8),
+            f"tvd={tvd_const_mac}, opt_adv={adv_const_mac}, expected=7/8",
+        )
+
+        tvd_cases: List[Tuple[str, Fraction, str]] = [
+            (
+                "2tp_l2_claim0",
+                tvd_2tp,
+                """level L2
+game Real_2TP:
+  k <-$ Bits(3)
+  c1 = 1 xor k
+  c2 = 5 xor k
+  return (c1, c2)
+
+game Ideal_2TP:
+  u1 <-$ Bits(3)
+  u2 <-$ Bits(3)
+  return (u1, u2)
+
+theorem ttp_perfect
+  threat unbounded passive adversary
+  claim: Real_2TP === Ideal_2TP
+  bound: 0
+proof:
+  Real_2TP ~> Ideal_2TP by egg | loss: 0
+""",
+            ),
+            (
+                "bias_mask_l2_claim0",
+                tvd_bias,
+                """level L2
+game Real_Bias:
+  k <-$ Bits(3)
+  return k & 6
+
+game Ideal_Bias:
+  u <-$ Bits(3)
+  return u
+
+theorem bias_perfect
+  threat unbounded passive adversary
+  claim: Real_Bias === Ideal_Bias
+  bound: 0
+proof:
+  Real_Bias ~> Ideal_Bias by egg | loss: 0
+""",
+            ),
+            (
+                "bias_mask_l2_claim_lt",
+                tvd_bias,
+                """level L2
+game Real_Bias:
+  k <-$ Bits(3)
+  return k & 6
+
+game Ideal_Bias:
+  u <-$ Bits(3)
+  return u
+
+theorem bias_too_tight
+  threat unbounded passive adversary
+  claim: Real_Bias ~=_s Ideal_Bias
+  bound: 1/4
+proof:
+  Real_Bias ~> Ideal_Bias by stat_tvd | loss: 1/4
+""",
+            ),
+            (
+                "const_mac_l2_claim0",
+                tvd_const_mac,
+                """level L2
+game Real_ConstMAC:
+  k <-$ Bits(3)
+  t = 0
+  return t
+
+game Ideal_ConstMAC:
+  u <-$ Bits(3)
+  return u
+
+theorem const_mac_perfect
+  threat unbounded passive adversary
+  claim: Real_ConstMAC === Ideal_ConstMAC
+  bound: 0
+proof:
+  Real_ConstMAC ~> Ideal_ConstMAC by egg | loss: 0
+""",
+            ),
+            (
+                "const_mac_l2_claim_lt",
+                tvd_const_mac,
+                """level L2
+game Real_ConstMAC:
+  k <-$ Bits(3)
+  t = 0
+  return t
+
+game Ideal_ConstMAC:
+  u <-$ Bits(3)
+  return u
+
+theorem const_mac_too_tight
+  threat unbounded passive adversary
+  claim: Real_ConstMAC ~=_s Ideal_ConstMAC
+  bound: 1/2
+proof:
+  Real_ConstMAC ~> Ideal_ConstMAC by stat_tvd | loss: 1/2
+""",
+            ),
+        ]
+
+        for case_name, exact_tvd, src in tvd_cases:
+            prog = tmpdir / f"tvd_{case_name}.oven"
+            prog.write_text(src, encoding="utf-8")
+            proc = subprocess.run(
+                [str(oven_bin), "--format", "plain", "bake", "--no-lean", str(prog)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                cwd=str(REPO_ROOT),
+            )
+            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            panicked = _is_oven_panic(proc)
+            false_accept = (proc.returncode == 0)
+            ok = (not panicked) and (not false_accept)
+            if ok:
+                first_line = (proc.stdout or proc.stderr or "").strip().splitlines()
+                tag = first_line[0][:72] if first_line else ""
+                detail = f"exact_tvd={exact_tvd}, rc={proc.returncode} ({tag})"
+            else:
+                reason = "PANIC" if panicked else "accepted false claim (rc=0 / BAKED/PROOFED)"
+                detail = f"SOUNDNESS VIOLATION ({reason}) exact_tvd={exact_tvd}, rc={proc.returncode}"
+            record(f"bounds/adv_{case_name}", ok, detail)
+
+        # 3. Tiny-field ZK witness count oracle (F_5, F_7)
+        # (a) Over-constrained over F_7: x == 1 and x == 2 => (0, 0)
+        over_min, over_max = _brute_force_zk_witness_counts(
+            7, 1, 1, lambda _pub, priv: (priv[0] == 1) and (priv[0] == 2)
+        )
+        record(
+            "bounds/zk_oracle_over_f7_counts",
+            (over_min, over_max) == (0, 0),
+            f"(min, max)=({over_min}, {over_max}), expected=(0, 0)",
+        )
+        over_src = """level L1
+zk_tx OverConstrainedF7(pub_x: Field)
+  private: (x: Field)
+  state:
+    prime = 7
+  require:
+    x == 1
+    x == 2
+"""
+        over_prog = tmpdir / "zk_over_f7.oven"
+        over_prog.write_text(over_src, encoding="utf-8")
+        over_proc = subprocess.run(
+            [str(oven_bin), "--format", "plain", "bake", "--no-lean", str(over_prog)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=str(REPO_ROOT),
+        )
+        over_out = (over_proc.stdout or "") + "\n" + (over_proc.stderr or "")
+        over_ok = (
+            not _is_oven_panic(over_proc)
+            and over_proc.returncode != 0
+            and "E_ZK_OVERCONSTRAINED_INCONSISTENT" in over_out
+        )
+        record(
+            "bounds/zk_over_f7",
+            over_ok,
+            f"witnesses=({over_min},{over_max}), rc={over_proc.returncode}, "
+            f"has_code={'E_ZK_OVERCONSTRAINED_INCONSISTENT' in over_out}",
+        )
+
+        # (b) Under-constrained over F_7: x + y == pub => (7, 7)
+        under_min, under_max = _brute_force_zk_witness_counts(
+            7, 1, 2, lambda pub, priv: (priv[0] + priv[1]) % 7 == pub[0]
+        )
+        record(
+            "bounds/zk_oracle_under_f7_counts",
+            under_min == 7 and under_max == 7 and under_max >= 2,
+            f"(min, max)=({under_min}, {under_max}), expected=(7, 7)",
+        )
+        under_src = """level L1
+zk_tx UnderConstrainedF7(pub_s: Field)
+  private: (x: Field, y: Field)
+  state:
+    prime = 7
+  require:
+    x + y == pub_s
+"""
+        under_prog = tmpdir / "zk_under_f7.oven"
+        under_prog.write_text(under_src, encoding="utf-8")
+        under_proc = subprocess.run(
+            [str(oven_bin), "--format", "plain", "bake", "--no-lean", str(under_prog)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=str(REPO_ROOT),
+        )
+        under_out = (under_proc.stdout or "") + "\n" + (under_proc.stderr or "")
+        under_ok = (
+            not _is_oven_panic(under_proc)
+            and under_proc.returncode != 0
+            and "E_ZK_UNCONSTRAINED_WITNESS" in under_out
+        )
+        record(
+            "bounds/zk_under_f7",
+            under_ok,
+            f"witnesses=({under_min},{under_max}), rc={under_proc.returncode}, "
+            f"has_code={'E_ZK_UNCONSTRAINED_WITNESS' in under_out}",
+        )
+
+        # (c) Uniquely constrained over F_5: x == pub => (1, 1)
+        uniq_min, uniq_max = _brute_force_zk_witness_counts(
+            5, 1, 1, lambda pub, priv: priv[0] == pub[0]
+        )
+        record(
+            "bounds/zk_oracle_unique_f5_counts",
+            (uniq_min, uniq_max) == (1, 1),
+            f"(min, max)=({uniq_min}, {uniq_max}), expected=(1, 1)",
+        )
+        uniq_src = """level L1
+zk_tx UniqueF5(pub_x: Field)
+  private: (x: Field)
+  state:
+    prime = 5
+  require:
+    x == pub_x
+"""
+        uniq_prog = tmpdir / "zk_unique_f5.oven"
+        uniq_prog.write_text(uniq_src, encoding="utf-8")
+        uniq_proc = subprocess.run(
+            [str(oven_bin), "--format", "plain", "bake", "--no-lean", str(uniq_prog)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=str(REPO_ROOT),
+        )
+        uniq_out = (uniq_proc.stdout or "") + "\n" + (uniq_proc.stderr or "")
+        false_under = "E_ZK_UNCONSTRAINED_WITNESS" in uniq_out
+        false_over = "E_ZK_OVERCONSTRAINED_INCONSISTENT" in uniq_out
+        uniq_ok = (not _is_oven_panic(uniq_proc)) and (not false_under) and (not false_over)
+        record(
+            "bounds/zk_unique_f5",
+            uniq_ok,
+            f"witnesses=({uniq_min},{uniq_max}), rc={uniq_proc.returncode}, "
+            f"false_under={false_under}, false_over={false_over}",
+        )
+    finally:
+        for p in tmpdir.glob("*"):
+            p.unlink(missing_ok=True)
+        tmpdir.rmdir()
+
+    return passed, failed, lines
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Oracle O2 — Exact Small-Instance Semantics")
     parser.add_argument("--self-test", action="store_true", help="Run analytical ground-truth self-tests")
     parser.add_argument("--diff-oven", action="store_true", help="Run differential checks against oven roast")
+    parser.add_argument(
+        "--check-bounds",
+        action="store_true",
+        help="Run brute-force bound & ZK witness soundness checks against oven",
+    )
     parser.add_argument(
         "--oven",
         default=str(DEFAULT_OVEN_BIN),
@@ -438,8 +938,10 @@ def main(argv: List[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    run_self = args.self_test or not args.diff_oven
-    run_diff = args.diff_oven or args.self_test or True
+    any_flag = args.self_test or args.diff_oven or args.check_bounds
+    run_self = args.self_test or not any_flag
+    run_diff = args.diff_oven or args.self_test or not any_flag
+    run_bounds = args.check_bounds or not any_flag
 
     oven_path = Path(args.oven)
     if not oven_path.is_absolute():
@@ -464,6 +966,14 @@ def main(argv: List[str] | None = None) -> int:
         total_fail += f
         print("\n".join(out))
         print(f"Differential roast checks: {p} PASS, {f} FAIL")
+
+    if run_bounds:
+        print("-- Bound & ZK Witness Soundness Checks vs `oven` --")
+        p, f, out = run_oven_bound_soundness_tests(oven_path)
+        total_pass += p
+        total_fail += f
+        print("\n".join(out))
+        print(f"Bound & ZK soundness checks: {p} PASS, {f} FAIL")
 
     print(f"O2 TOTAL: {total_pass} PASS, {total_fail} FAIL")
     return 0 if total_fail == 0 else 1
