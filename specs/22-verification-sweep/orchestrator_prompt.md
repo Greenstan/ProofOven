@@ -667,6 +667,57 @@ feature interactions before claiming completeness:
      adversarial case (or an O6 mutant) proving the test kills weakened
      guards.
 
+### 7.2 Language Surface Reduction (Keywords & Operators)
+
+Before the grammar and lexer freeze for the final textbook conformance sweeps
+and Spec 23 docs, audit the current keyword and operator surface
+(`compiler/crates/proofoven-syntax/src/{keywords,lexer,ast}.rs`: 26 hard
+keywords, 32 declaration keywords, 65 contextual keywords, 9 operator words,
+plus duplicate symbol/Unicode operators) and propose minimal,
+zero-functionality-loss reductions:
+
+1. **Hard keywords (26 -> 22):**
+   - Move `forall` / `exists` out of `HARD_KEYWORDS` to contextual parser
+     checks (keeping `E_SYN_UNSUPPORTED_QUANTIFIER`).
+   - Replace `loop:` with `while true:`.
+   - Evaluate dropping `then` from hard keywords (relying on block
+     `if c:` / `a if c else b`).
+2. **Logical & duplicate operators:**
+   - Unify duplicate spellings (`and` vs `&&` vs `∧`, `or` vs `||` vs concat
+     `||`/`‖`, `not` vs `!`), resolving the `||` logical-OR vs concatenation
+     ambiguity.
+   - Decide whether Unicode operator spellings stay as optional lexer aliases
+     or formatter/display-only output.
+   - Evaluate desugaring the 10 compound assignments
+     (`+=`, `-=`, `*=`, `/=`, `%=`, `xor=`, `&=`, `|=`, `<<=`, `>>=`) at
+     parse time vs removing them.
+3. **Contextual keywords (65 -> ~50):**
+   - Demote call-like built-ins (`print`, `log`, `assert`, `time`, `bigo`,
+     `plot`, `declassify`, `erase`, `discard`, `leak`, `deliver`) to regular
+     prelude/stdlib functions.
+   - Merge redundant singular/plural/tense pairs (`input`/`inputs`,
+     `realizes`/`realizing`, `require`/`requires`) and evaluate folding
+     `measure_proj` into `measure`.
+4. **Optional larger simplifications (propose, do not assume):**
+   - Unifying `let [mut]` vs plain `x = expr` bindings.
+   - Folding bare `~=` (`Indist`) into `===` / `~=_s` / `~=_c`.
+   - Keeping `lemma` as a declaration head vs making it an attribute/flag on
+     `theorem`.
+
+Rules for this task:
+- **User decision gate:** do not unilaterally pick between competing
+  syntax/design options. For any change that requires user approval (e.g.,
+  `and` vs `&&`, `not` vs `!`, keeping or dropping `let`, `lemma`, `then`,
+  Unicode aliases, or compound assignments), stop and ask the user which
+  option they prefer with clear trade-offs and a recommendation.
+- **Timing:** complete and settle approved reductions **before** running the
+  final Boneh--Shoup / Aumasson textbook conformance sweeps (§8) and
+  **before** handing the frozen commit to Spec 23.
+- **Verification:** any approved cut must update `keywords.rs`,
+  parser/lexer, `corpus/`/`examples/`/`tests/`, and
+  `scripts/sync_keywords.py --check`, with full test, review, and audit
+  sign-off matching Spec 22's rules.
+
 ==============================================================================
 ## 8. Phase E --- Textbook conformance sweeps
 
@@ -1030,7 +1081,8 @@ Ask before:
 - approving the Phase C plan (gap dispositions and work packages);
 - the final external audit gate (G-22); the orchestrator STOPS and waits;
 - removing or changing a user-facing feature, verdict name/meaning, syntax,
-  or certificate format;
+  or certificate format (including every competing syntax option in the
+  §7.2 Language Surface Reduction task);
 - marking anything `ACCEPTED-RISK`, or dropping an item a user relies on;
 - softening or removing a documented claim (including parity claims);
 - pushing, merging, or any force operation;
