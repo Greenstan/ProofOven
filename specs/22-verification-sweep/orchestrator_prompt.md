@@ -728,6 +728,56 @@ Rules for this task:
   `scripts/sync_keywords.py --check`, with full test, review, and audit
   sign-off matching Spec 22's rules.
 
+### 7.3 No-Op & Misleading Syntax Audit (Zero Decorative Syntax)
+
+**Problem class (real example found during review):** in
+`by stat_tvd (otp_uniform_mask)` inside a `case corrupt(...)` block,
+`otp_uniform_mask` is not defined anywhere in `.oven` or stdlib and is not
+looked up by the bridge (`certcheck_v3_slices234.rs` infers `OtpUniformMask`
+/ `ShamirLinearMask` from the AST shape). Writing `by stat_tvd (banana)` is
+silently accepted as long as `banana` is not a declared computational
+assumption. While broken math is still rejected by the kernel (not a
+soundness hole), this is misleading UX because it looks like a checked lemma
+citation when it does nothing.
+
+**Audit scope:** inspect every tactic argument, proof hint, keyword, clause,
+annotation, and header option across `parser.rs`, `keywords.rs`, `prover.rs`,
+`certcheck_v3_*.rs`, `ir_model.rs`, and `bake.rs` to find any surface syntax
+that is parsed and silently ignored or unchecked:
+
+1. **Tactic arguments & hints** (e.g., `by stat_tvd (<arg>)`,
+   `by egg (<arg>)`, `by canonicalize (<arg>)`, `by admit("<reason>")`,
+   `by reduce (<arg>)`, `by hybrid (<arg>)`, `by forking (<arg>)`,
+   `by bad_event (<arg>)`).
+2. **Header clauses, modifiers, and annotations** that do not alter runtime,
+   proof checking, warnings, or emitted diagnostics.
+3. **Built-in / rule names** that appear in `.oven` files, docs, or tests as
+   if they were user-visible definitions when they are actually hardcoded
+   AST-pattern checks.
+
+**Rule for every finding (no silent decorative syntax):** every piece of
+syntax that survives must do real, observable work:
+- **Validate & bind** it against a real registry/definition (rejecting
+  unknown names like `by stat_tvd (banana)` with a clear error and
+  suggestion list), **or**
+- **Use it meaningfully** (e.g., narrow tactic search to that rule, bind it
+  as a variable, record it in the proof trace/certificate, and cite it in
+  error logs when it fails), **or**
+- **Remove it / make it optional** (e.g., plain `by stat_tvd` instead of
+  requiring a fake hint name).
+
+**User decision gate:** whenever fixing a misleading or no-op syntax item has
+more than one reasonable option (e.g., validate against a named rule registry
+vs. make the hint optional vs. remove the syntax), stop and ask the user
+which option they prefer with clear trade-offs and a recommendation.
+
+**Verification & timing:** add paired negative tests proving that bogus or
+unknown hint names and ignored clauses fail closed with a clear diagnostic
+(never silently accepted), update `corpus/`/`examples/`/`tests/` and
+`docs/`, and complete this audit **before** the final Boneh--Shoup /
+Aumasson textbook conformance sweeps (§8) and **before** handing the frozen
+commit to Spec 23.
+
 ==============================================================================
 ## 8. Phase E --- Textbook conformance sweeps
 
@@ -1092,7 +1142,8 @@ Ask before:
 - the final external audit gate (G-22); the orchestrator STOPS and waits;
 - removing or changing a user-facing feature, verdict name/meaning, syntax,
   or certificate format (including every competing syntax option in the
-  §7.2 Language Surface Reduction task);
+  §7.2 Language Surface Reduction and §7.3 No-Op & Misleading Syntax Audit
+  tasks);
 - marking anything `ACCEPTED-RISK`, or dropping an item a user relies on;
 - softening or removing a documented claim (including parity claims);
 - pushing, merging, or any force operation;
