@@ -2574,14 +2574,22 @@ fn static_audit_zero_panics_and_zero_internal_deps() {
         "todo!(",
         "unimplemented!(",
     ];
-    let mut checked_files = 0usize;
-    for entry in fs::read_dir(&src_dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
         }
-        checked_files += 1;
-        let content = fs::read_to_string(&path).unwrap();
+    }
+    let mut rs_files = Vec::new();
+    collect_rs_files(&src_dir, &mut rs_files);
+    rs_files.sort();
+    let checked_files = rs_files.len();
+    for path in &rs_files {
+        let content = fs::read_to_string(path).unwrap();
         for pat in forbidden {
             assert!(
                 !content.contains(pat),
@@ -2590,5 +2598,5 @@ fn static_audit_zero_panics_and_zero_internal_deps() {
             );
         }
     }
-    assert!(checked_files >= 8, "expected at least 8 src/*.rs files");
+    assert!(checked_files >= 8, "expected at least 8 src/**/*.rs files");
 }

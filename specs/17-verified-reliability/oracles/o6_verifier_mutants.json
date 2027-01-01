@@ -1,7 +1,7 @@
 [
   {
     "id": "MUT-LIVE-01-V1-SOURCE-BINDING",
-    "file": "compiler/crates/proofoven-certcheck/src/cert.rs",
+    "file": "compiler/crates/proofoven-certcheck/src/cert/check.rs",
     "target": "        let binding_matches = binding\n            .is_some_and(|b| b.source_digest_blake3().eq_ignore_ascii_case(&cert.typed_ir_blake3));",
     "replacement": "        let binding_matches = binding.is_some();",
     "description": "Drop VerifiedSourceBinding BLAKE3 digest equality check against typed_ir_blake3",
@@ -9,7 +9,7 @@
   },
   {
     "id": "MUT-LIVE-02-V1-BOUND-DOMINATES",
-    "file": "compiler/crates/proofoven-certcheck/src/cert.rs",
+    "file": "compiler/crates/proofoven-certcheck/src/cert/check.rs",
     "target": "    if !cert.claimed_bound.dominates(&total_loss) {",
     "replacement": "    if false && !cert.claimed_bound.dominates(&total_loss) {",
     "description": "Disable accumulated hop-loss <= claimed_bound dominance check",
