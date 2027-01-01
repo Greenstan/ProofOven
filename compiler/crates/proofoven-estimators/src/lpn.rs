@@ -54,7 +54,7 @@ pub fn bkw_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstimate 
         let block_overhead = (a as f64).log2();
         let c = block_overhead + samples_needed + sample_penalty + extra;
         // Quantum BKW: Grover speedup on hypothesis testing / matching.
-        let q = (block_overhead + (b as f64).max(0.5 * log2_inv_eps2) + sample_penalty + extra).min(c);
+        let q = block_overhead + (b as f64).max(0.5 * log2_inv_eps2) + sample_penalty + extra;
 
         if c < best_c {
             best_c = c;
@@ -65,8 +65,6 @@ pub fn bkw_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstimate 
             best_q = q;
         }
     }
-
-    best_q = best_q.min(best_c);
 
     AttackEstimate {
         attack: "BKW".to_string(),
@@ -89,7 +87,7 @@ pub fn pooled_gauss_attack(params: &LpnParams, metric: SecurityMetric) -> Attack
 
     let classical_bits = log2_iter + gauss_overhead;
     // Grover over sample subsets gives square-root speedup on iterations.
-    let quantum_bits = (0.5 * log2_iter + gauss_overhead).min(classical_bits);
+    let quantum_bits = 0.5 * log2_iter + gauss_overhead;
 
     AttackEstimate {
         attack: "Pooled Gauss".to_string(),
@@ -153,8 +151,6 @@ pub fn isd_lpn_attack(params: &LpnParams, metric: SecurityMetric) -> AttackEstim
             notes: "noise too high for SD window; bounded by Pooled Gauss".to_string(),
         };
     }
-
-    best_q = best_q.min(best_c);
 
     AttackEstimate {
         attack: "ISD-LPN".to_string(),

@@ -3,6 +3,7 @@ use proofoven_rewrite::{RewriteProofTrace, RewriteStep};
 use serde::{Deserialize, Serialize};
 
 use crate::game_lower::DeepCryptoExpr;
+use crate::verdict_status::EstimateStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SecurityMetric {
@@ -81,6 +82,12 @@ pub enum HopStatus {
 pub struct AssumptionBitSecurity {
     pub assumption: String,
     pub estimator: String,
+    /// Typed verdict status corresponding to this component estimate.
+    #[serde(default)]
+    pub status: EstimateStatus,
+    /// True when this component's bound was lowered by an assumption-game keyspace cap.
+    #[serde(default)]
+    pub key_cap_derived: bool,
     /// Canonical resolved assumption-family id (e.g. `ddh`, `mlwe`, `prf`, `rsa`).
     #[serde(default)]
     pub family_id: String,

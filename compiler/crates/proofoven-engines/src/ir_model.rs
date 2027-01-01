@@ -7,6 +7,10 @@
 //! derivation of secrecy, injective-agreement, keystream-uniqueness, and
 //! `diff`-equivalence obligations.
 
+use proofoven_ir::scheme_roles::{
+    declared_param_name, resolve_call_schema, resolve_owner_role_with_info, PrimitiveRole,
+};
+use proofoven_ir::schemes::SchemeInfo;
 use proofoven_ir::TypedIr;
 use proofoven_syntax::{
     BinOp, CallArg, Expr, Pattern, ProtoStmt, SourceFile, Spanned, Stmt, TopDecl, UnaryOp,
@@ -466,17 +470,46 @@ fn collect_protocols_and_fns<'a>(
     }
 }
 
+fn build_scheme_info_map(ir: &TypedIr) -> BTreeMap<String, SchemeInfo> {
+    let mut bare_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for s in &ir.schemes {
+        *bare_counts.entry(s.name.as_str()).or_insert(0) += 1;
+    }
+    let mut map = BTreeMap::new();
+    for s in &ir.schemes {
+        map.insert(s.qualified_name.clone(), s.clone());
+        if bare_counts.get(s.name.as_str()).copied() == Some(1) {
+            map.insert(s.name.clone(), s.clone());
+        }
+    }
+    map
+}
+
+fn expr_callee_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(id) => Some(id.clone()),
+        Expr::Field { base, field } => {
+            let mut prefix = expr_callee_path(&base.node)?;
+            prefix.push('.');
+            prefix.push_str(field);
+            Some(prefix)
+        }
+        _ => None,
+    }
+}
+
 /// Lower the first `protocol` declaration from `(&SourceFile, &TypedIr)`
 /// (including protocols nested inside `module`, `algebra`, `scheme`, `impl`,
 /// `assumption`, or `reduction` blocks).
 pub fn lower_to_symbolic_model(
     source: &SourceFile,
-    _ir: &TypedIr,
+    ir: &TypedIr,
 ) -> Result<SymbolicProtocolModel, ModelError> {
+    let scheme_infos = build_scheme_info_map(ir);
     let mut protocols = Vec::new();
     collect_protocols_and_fns(&source.items, &BTreeMap::new(), &mut protocols);
     if let Some((decl, user_fns)) = protocols.into_iter().next() {
-        return lower_protocol_decl(decl, &user_fns);
+        return lower_protocol_decl(decl, &user_fns, &scheme_infos);
     }
     Err(ModelError::NoProtocolFound)
 }
@@ -486,15 +519,16 @@ pub fn lower_to_symbolic_model(
 /// `assumption`, or `reduction` blocks).
 pub fn lower_named_protocol(
     source: &SourceFile,
-    _ir: &TypedIr,
+    ir: &TypedIr,
     name: &str,
 ) -> Result<SymbolicProtocolModel, ModelError> {
+    let scheme_infos = build_scheme_info_map(ir);
     let mut protocols = Vec::new();
     collect_protocols_and_fns(&source.items, &BTreeMap::new(), &mut protocols);
     for (decl, user_fns) in protocols {
         if let TopDecl::Protocol { name: pname, .. } = decl {
             if pname == name {
-                return lower_protocol_decl(decl, &user_fns);
+                return lower_protocol_decl(decl, &user_fns, &scheme_infos);
             }
         }
     }
@@ -949,6 +983,7 @@ fn expand_user_fns_in_expr_budget(
 fn lower_protocol_decl(
     decl: &TopDecl,
     user_fns: &BTreeMap<String, &TopDecl>,
+    scheme_infos: &BTreeMap<String, SchemeInfo>,
 ) -> Result<SymbolicProtocolModel, ModelError> {
     let TopDecl::Protocol {
         name,
@@ -1068,6 +1103,7 @@ fn lower_protocol_decl(
                     stmt,
                     &parties,
                     user_fns,
+                    scheme_infos,
                     &mut defined_by_party,
                     &mut sampled_nonces_raw,
                     &mut used_idents_by_party,
@@ -1090,7 +1126,7 @@ fn lower_protocol_decl(
                     .or_default()
                     .extend(refs.iter().cloned());
                 sent_idents.extend(refs);
-                collect_key_position_idents(&exp_msg, &mut key_position_idents);
+                collect_key_position_idents(&exp_msg, scheme_infos, &mut key_position_idents);
                 collect_exp_used_idents(&exp_msg, exp_used_by_party.entry(from.clone()).or_default());
                 collect_direct_exposure_idents(
                     &exp_msg,
@@ -1184,8 +1220,11 @@ fn lower_protocol_decl(
                     other => other.clone(),
                 };
                 if let Expr::Call { callee, args, .. } = resolved_side {
-                    if let Expr::Ident(fname) = callee.node {
-                        if matches!(fname.as_str(), "SHA256" | "H" | "hash") && args.len() == 1 {
+                    if let Some(callee_path) = expr_callee_path(&callee.node) {
+                        if resolve_call_schema(&callee_path, args.len(), scheme_infos).role
+                            == PrimitiveRole::Hash
+                            && args.len() == 1
+                        {
                             if let Expr::Binary {
                                 op: BinOp::Concat,
                                 lhs: klhs,
@@ -1319,6 +1358,7 @@ fn lower_protocol_decl(
     let mut ctx = LowerCtx {
         parties: &parties,
         user_fns,
+        schemes: scheme_infos,
         sampled_nonces: &sampled_nonces,
         shared_keys: &shared_keys,
         session_keys: &session_keys,
@@ -1676,6 +1716,7 @@ struct FeatureFlags {
 struct LowerCtx<'a> {
     parties: &'a [String],
     user_fns: &'a BTreeMap<String, &'a TopDecl>,
+    schemes: &'a BTreeMap<String, SchemeInfo>,
     sampled_nonces: &'a BTreeMap<String, Vec<(String, bool)>>,
     shared_keys: &'a BTreeSet<String>,
     session_keys: &'a BTreeSet<String>,
@@ -1869,27 +1910,12 @@ impl<'a> LowerCtx<'a> {
                         }
                         SymTerm::Senc { .. } if names.len() == 2 => {
                             let is_aead_call = match &value.node {
-                                Expr::Call { callee, .. } => match &callee.node {
-                                    Expr::Ident(name) => matches!(
-                                        name.as_str(),
-                                        "AEAD_Enc" | "aead_enc" | "AES_GCM_Enc"
-                                    ),
-                                    Expr::Field { base, field } => {
-                                        let base_lc = match &base.node {
-                                            Expr::Ident(b) => b.to_ascii_lowercase(),
-                                            Expr::Field { field: sub, .. } => {
-                                                sub.to_ascii_lowercase()
-                                            }
-                                            _ => String::new(),
-                                        };
-                                        field.eq_ignore_ascii_case("encrypt")
-                                            && matches!(
-                                                base_lc.as_str(),
-                                                "aes_gcm" | "chacha20_poly1305" | "aead"
-                                            )
-                                    }
-                                    _ => false,
-                                },
+                                Expr::Call { callee, args, .. } => {
+                                    expr_callee_path(&callee.node).is_some_and(|path| {
+                                        resolve_call_schema(&path, args.len(), self.schemes).role
+                                            == PrimitiveRole::Aead
+                                    })
+                                }
                                 _ => false,
                             };
                             if is_aead_call {
@@ -2361,12 +2387,10 @@ impl<'a> LowerCtx<'a> {
                 let fname = match &callee.node {
                     Expr::Ident(s) => s.as_str(),
                     Expr::Field { base, field } => {
-                        let base_lc = match &base.node {
-                            Expr::Ident(b) => b.to_ascii_lowercase(),
-                            Expr::Field { field: sub, .. } => sub.to_ascii_lowercase(),
-                            _ => String::new(),
-                        };
-                        if matches!(base_lc.as_str(), "aes_gcm" | "chacha20_poly1305" | "aead") {
+                        let owner_role = expr_callee_path(&base.node)
+                            .map(|owner| resolve_owner_role_with_info(&owner, self.schemes))
+                            .unwrap_or(PrimitiveRole::Unknown);
+                        if owner_role == PrimitiveRole::Aead {
                             if field.eq_ignore_ascii_case("encrypt") {
                                 "AEAD_Enc"
                             } else if field.eq_ignore_ascii_case("decrypt") {
@@ -3164,7 +3188,6 @@ fn collect_role_derived_key_vars(
     let mut derived_keys = Vec::new();
     for step in &role.steps {
         if let RoleStep::Bind { var, term } = step {
-            let lower = var.to_ascii_lowercase();
             if is_public_constant_term(term, public_msgs, &pub_const_vars) {
                 pub_const_vars.insert(var.clone());
                 continue;
@@ -3184,17 +3207,16 @@ fn collect_role_derived_key_vars(
                 term,
                 SymTerm::Hash(inner) if matches!(inner.as_ref(), SymTerm::DhExp { .. })
             );
-            let is_named_key = lower.starts_with("k_")
-                || lower == "ptk"
-                || session_keys.contains(var)
-                || key_pos_vars.contains(var);
-            let is_keystream = ks_labels.contains(var) || lower.starts_with("ks");
+            let is_key_role = session_keys.contains(var) || key_pos_vars.contains(var);
+            let is_keystream = ks_labels.contains(var);
             let is_public_auth_tag =
-                wire_exposed_vars.contains(var) && !is_named_key && !is_hash_of_dh;
+                wire_exposed_vars.contains(var) && !is_key_role && !is_hash_of_dh;
             if !is_keystream
                 && !is_public_dh_share
                 && !is_public_auth_tag
-                && (is_derived_term || is_hash_of_dh || (is_named_key && term_uses_secret_material(term, &secret_vars)))
+                && (is_derived_term
+                    || is_hash_of_dh
+                    || (is_key_role && term_uses_secret_material(term, &secret_vars)))
             {
                 secret_vars.insert(var.clone());
                 derived_keys.push(var.clone());
@@ -3586,56 +3608,77 @@ fn is_builtin_fn_name(name: &str) -> bool {
     )
 }
 
-fn collect_key_position_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+fn collect_key_position_idents(
+    expr: &Expr,
+    schemes: &BTreeMap<String, SchemeInfo>,
+    out: &mut BTreeSet<String>,
+) {
     match expr {
         Expr::Call { callee, args, .. } => {
-            if let Expr::Ident(fname) = &callee.node {
-                let key_idx = match fname.as_str() {
-                    "senc" | "sdec" => Some(1usize),
-                    "encrypt" | "decrypt" | "AEAD_Enc" | "AEAD_Dec" | "aead_enc" | "aead_dec"
-                    | "AES_GCM_Enc" | "AES_GCM_Dec" | "HMAC" | "HMAC_SHA256" | "KDF" | "hmac"
-                    | "kdf" => Some(0usize),
-                    _ => None,
+            if let Some(callee_path) = expr_callee_path(&callee.node) {
+                let schema = resolve_call_schema(&callee_path, args.len(), schemes);
+                let key_idx = if matches!(
+                    schema.role,
+                    PrimitiveRole::Aead
+                        | PrimitiveRole::SymEnc
+                        | PrimitiveRole::Mac
+                        | PrimitiveRole::Kdf
+                        | PrimitiveRole::Prf
+                        | PrimitiveRole::Otp
+                ) {
+                    schema.key_idx
+                } else {
+                    None
                 };
                 if let Some(ki) = key_idx {
-                    if let Ok(resolved) = resolve_call_args(fname, args) {
-                        if let Some(mut kexpr) = resolved.get(ki).copied() {
-                            // Unwrap transparent `declassify(k)` in key position.
-                            while let Expr::Call {
-                                callee: dc,
-                                args: da,
-                                ..
-                            } = kexpr
-                            {
-                                if matches!(&dc.node, Expr::Ident(n) if n == "declassify") {
-                                    if let Ok(dr) = resolve_call_args("declassify", da) {
-                                        if let Some(inner) = dr.first().copied() {
-                                            kexpr = inner;
-                                            continue;
-                                        }
+                    let key_expr_opt = if let Ok(resolved_args) = resolve_call_args(&callee_path, args)
+                    {
+                        resolved_args.get(ki).copied()
+                    } else if args.iter().all(|a| a.name.is_none()) {
+                        args.get(ki).map(|a| &a.value.node)
+                    } else {
+                        declared_param_name(&callee_path, ki, schemes).and_then(|pname| {
+                            args.iter()
+                                .find(|a| a.name.as_deref() == Some(pname.as_str()))
+                                .map(|a| &a.value.node)
+                        })
+                    };
+                    if let Some(mut kexpr) = key_expr_opt {
+                        // Unwrap transparent `declassify(k)` in key position.
+                        while let Expr::Call {
+                            callee: dc,
+                            args: da,
+                            ..
+                        } = kexpr
+                        {
+                            if matches!(&dc.node, Expr::Ident(n) if n == "declassify") {
+                                if let Ok(dr) = resolve_call_args("declassify", da) {
+                                    if let Some(inner) = dr.first().copied() {
+                                        kexpr = inner;
+                                        continue;
                                     }
                                 }
-                                break;
                             }
-                            if let Expr::Ident(kid) = kexpr {
-                                out.insert(kid.clone());
-                            }
+                            break;
+                        }
+                        if let Expr::Ident(kid) = kexpr {
+                            out.insert(kid.clone());
                         }
                     }
                 }
             }
             for a in args {
-                collect_key_position_idents(&a.value.node, out);
+                collect_key_position_idents(&a.value.node, schemes, out);
             }
         }
-        Expr::Unary { expr, .. } => collect_key_position_idents(&expr.node, out),
+        Expr::Unary { expr, .. } => collect_key_position_idents(&expr.node, schemes, out),
         Expr::Binary { lhs, rhs, .. } => {
-            collect_key_position_idents(&lhs.node, out);
-            collect_key_position_idents(&rhs.node, out);
+            collect_key_position_idents(&lhs.node, schemes, out);
+            collect_key_position_idents(&rhs.node, schemes, out);
         }
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
             for x in xs {
-                collect_key_position_idents(&x.node, out);
+                collect_key_position_idents(&x.node, schemes, out);
             }
         }
         _ => {}
@@ -3703,6 +3746,7 @@ fn collect_stmt_refs(
     stmt: &Stmt,
     parties: &[String],
     user_fns: &BTreeMap<String, &TopDecl>,
+    schemes: &BTreeMap<String, SchemeInfo>,
     defined: &mut BTreeMap<String, BTreeSet<String>>,
     sampled_nonces: &mut BTreeMap<String, Vec<(String, bool)>>,
     used: &mut BTreeMap<String, BTreeSet<String>>,
@@ -3737,7 +3781,7 @@ fn collect_stmt_refs(
             }
         }
         used.entry(party.to_string()).or_default().extend(refs);
-        collect_key_position_idents(&exp, key_pos_idents);
+        collect_key_position_idents(&exp, schemes, key_pos_idents);
         collect_exp_used_idents(&exp, exp_used.entry(party.to_string()).or_default());
     };
 
@@ -3843,6 +3887,7 @@ fn collect_stmt_refs(
                     &s.node,
                     parties,
                     user_fns,
+                    schemes,
                     defined,
                     sampled_nonces,
                     used,
@@ -3863,6 +3908,7 @@ fn collect_stmt_refs(
                         &s.node,
                         parties,
                         user_fns,
+                        schemes,
                         defined,
                         sampled_nonces,
                         used,
@@ -3885,6 +3931,7 @@ fn collect_stmt_refs(
                     &s.node,
                     parties,
                     user_fns,
+                    schemes,
                     defined,
                     sampled_nonces,
                     used,
@@ -3915,6 +3962,7 @@ fn collect_stmt_refs(
                     &s.node,
                     parties,
                     user_fns,
+                    schemes,
                     defined,
                     sampled_nonces,
                     used,
@@ -3937,6 +3985,7 @@ fn collect_stmt_refs(
                     &s.node,
                     parties,
                     user_fns,
+                    schemes,
                     defined,
                     sampled_nonces,
                     used,
@@ -3968,6 +4017,7 @@ fn collect_stmt_refs(
                         &s.node,
                         parties,
                         user_fns,
+                        schemes,
                         defined,
                         sampled_nonces,
                         used,

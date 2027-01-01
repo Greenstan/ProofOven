@@ -16,6 +16,7 @@ pub mod names;
 pub mod protocol_check;
 pub mod primitives;
 pub mod resolve;
+pub mod scheme_roles;
 pub mod schemes;
 pub mod stdlib_api;
 pub mod threat;

@@ -506,6 +506,61 @@ fn cert_05_hybrid_lift() -> ProofCertificateV2 {
     build_v2_cert("05_hybrid", vec![g0, g1], vec![], vec![hop], RatBound::zero())
 }
 
+/// Non-zero rational-loss `HybridLiftV2` (`step_loss = 1/2^128`, `total_loss = 5/2^128`).
+///
+/// Note: every genuinely non-zero rational-loss `step_evidence` variant (`BadEventV2`,
+/// non-bijection `StatRuleV2`, `HCoeffV2`, `QromO2hV2`, `IndiffV2`, `AgmV2`, `TreeForkingV2`,
+/// `LratUnsatV2`) currently fails closed in both Rust `hop_v2.rs` and Lean `HopProofV2.lean`
+/// because their arithmetic bounds are not yet semantically linked to `GameIr` ASTs.
+/// `StatRuleV2::UniformBijection` is the sole accepted `StatisticalV2` rule and accepts a
+/// non-zero slack upper bound (`0 <= 1/2^128`), exercising `scaleRatBound(5, 1/2^128) <= 5/2^128`
+/// in both Rust `check_certificate_v2` and live Lean 4 `by decide`.
+fn cert_05b_hybrid_lift_nonzero() -> ProofCertificateV2 {
+    let make_h = |name: &str| {
+        simple_game(
+            name,
+            vec![
+                GameStmt::Sample {
+                    var: "x".to_string(),
+                    domain: Domain::Bits { n: 128 },
+                },
+                GameStmt::Assign {
+                    var: "y".to_string(),
+                    expr: bin(CryptoBinOp::Xor, v("x"), c0()),
+                },
+                GameStmt::Assign {
+                    var: "z".to_string(),
+                    expr: v("y"),
+                },
+                GameStmt::Return { expr: v("z") },
+            ],
+        )
+    };
+    let g0 = make_h("G0");
+    let g1 = make_h("G1");
+    let template = make_h("H_i");
+    let step_loss = RatBound::of_rat(pow2_rat(1, 128));
+    let total_loss = RatBound::of_rat(pow2_rat(5, 128));
+    let hop = HopProofV2 {
+        from_game: "G0".into(),
+        to_game: "G1".into(),
+        loss: total_loss.clone(),
+        evidence: HopEvidenceV2::HybridLiftV2 {
+            index_var: "i".into(),
+            hybrid_count: 5,
+            template,
+            start_steps: vec![],
+            end_steps: vec![],
+            step_loss: step_loss.clone(),
+            step_evidence: Box::new(HopEvidenceV2::StatisticalV2 {
+                rule: StatRuleV2::UniformBijection { steps: vec![] },
+                distance_bound: step_loss,
+            }),
+        },
+    };
+    build_v2_cert("05b_hybrid_nz", vec![g0, g1], vec![], vec![hop], total_loss)
+}
+
 fn cert_06_qrom_o2h() -> ProofCertificateV2 {
     let g0 = simple_game(
         "G0",
@@ -714,6 +769,7 @@ fn positive_parity_all_12_v2_hop_types_live_lean_and_rust() {
         ("03b_ReductionV2_DDH_rev", cert_03_reduction_ddh(true)),
         ("04_StatisticalV2_4rules", cert_04_statistical()),
         ("05_HybridLiftV2", cert_05_hybrid_lift()),
+        ("05b_HybridLiftV2_nonzero", cert_05b_hybrid_lift_nonzero()),
         ("06_QromO2hV2", cert_06_qrom_o2h()),
         ("07_HCoeffV2", cert_07_hcoeff()),
         ("08_IndiffV2", cert_08_indiff()),
@@ -758,7 +814,7 @@ fn positive_parity_all_12_v2_hop_types_live_lean_and_rust() {
     }
 
     // Live full `emit_lean_from_cert_v2` (`by decide` + `checkHopChainV2_sound` + `#print axioms`)
-    for idx in [0usize, 1, 2, 5, 12, 13] {
+    for idx in [0usize, 1, 2, 5, 6, 13, 14] {
         let (label, cert) = &positives[idx];
         let lean_src = emit_lean_from_cert_v2(cert);
         assert!(
@@ -1491,15 +1547,9 @@ fn gate2_43_adversarial_mutants_rust_and_lean_both_reject() {
         mutants.push(("22_hyb_off_by_one_hn", c));
     }
     {
-        let mut c = cert_05_hybrid_lift();
+        let mut c = cert_05b_hybrid_lift_nonzero();
         // Claiming eps instead of 5 * eps
         let unscaled = RatBound::of_rat(pow2_rat(1, 128));
-        if let HopEvidenceV2::HybridLiftV2 {
-            ref mut step_loss, ..
-        } = c.hops[0].evidence
-        {
-            *step_loss = unscaled.clone();
-        }
         c.hops[0].loss = unscaled.clone();
         c.claimed_bound = unscaled;
         c.seal_pure_digest();
@@ -1805,7 +1855,22 @@ impl XorShift64 {
 }
 
 fn gen_random_v2_cert(rng: &mut XorShift64, idx: usize) -> (ProofCertificateV2, bool) {
-    let family = rng.range(10);
+    // 20 buckets: 13 supported (65% -> ~3,250 valid accepted, ~3,250 corrupt rejected)
+    // and 7 fail-closed/unsupported (35% -> ~500 rejected each = ~3,500 rejected).
+    let bucket = rng.range(20);
+    let family = match bucket {
+        0..=3 => 0,   // ProgramEquiv (DeadAssignElim + SwapIndependent + AlphaRename)
+        4..=7 => 2,   // ReductionV2 (all 6 canonical assumptions, fwd & rev)
+        8..=9 => 10,  // StatisticalV2::UniformBijection (pRHL replay, zero or slack bound)
+        10..=12 => 4, // HybridLiftV2 (zero-loss ProgramEquiv & non-zero UniformBijection)
+        13 => 1,      // BadEventV2 (fail-closed)
+        14 => 3,      // StatisticalV2::SchwartzZippel (fail-closed)
+        15 => 5,      // QromO2hV2 (fail-closed)
+        16 => 6,      // HCoeffV2 (fail-closed)
+        17 => 7,      // IndiffV2 (fail-closed)
+        18 => 8,      // AgmV2 (fail-closed)
+        _ => 9,       // TreeForkingV2 (fail-closed)
+    };
     let corrupt = rng.range(2) == 1;
 
     let mut cert = match family {
@@ -1929,14 +1994,23 @@ fn gen_random_v2_cert(rng: &mut XorShift64, idx: usize) -> (ProofCertificateV2, 
             c
         }
         2 => {
-            // Randomized ReductionV2 (DDH / PRF / MLWE)
-            let assump = match rng.range(3) {
+            // Randomized ReductionV2 (all 6 canonical assumptions, forward & reverse)
+            let assump = match rng.range(6) {
                 0 => "DDH",
                 1 => "PRF",
-                _ => "MLWE",
+                2 => "MLWE",
+                3 => "PRP",
+                4 => "IND_CPA",
+                _ => "SIS",
             };
+            let reverse = rng.range(2) == 1;
             let (l_a, r_a) = canonical_assumption_games(assump).unwrap();
-            let args: Vec<CryptoExpr> = l_a.params.iter().map(|_| v("in_x")).collect();
+            let args: Vec<CryptoExpr> = l_a
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, _)| v(&format!("in_{i}")))
+                .collect();
             let mut red_ctx = GameIr {
                 name: "R".into(),
                 params: vec![],
@@ -1991,16 +2065,17 @@ fn gen_random_v2_cert(rng: &mut XorShift64, idx: usize) -> (ProofCertificateV2, 
                     custom_assumption_games: None,
                 },
             };
+            let (g0_body, g1_body) = if reverse { (g_i, g_r) } else { (g_r, g_i) };
             build_v2_cert(
                 &format!("fz{idx}"),
                 vec![
                     GameIr {
                         name: "G0".into(),
-                        ..g_r
+                        ..g0_body
                     },
                     GameIr {
                         name: "G1".into(),
-                        ..g_i
+                        ..g1_body
                     },
                 ],
                 vec![assump],
@@ -2034,17 +2109,33 @@ fn gen_random_v2_cert(rng: &mut XorShift64, idx: usize) -> (ProofCertificateV2, 
             build_v2_cert(&format!("fz{idx}"), vec![g0, g1], vec![], vec![hop], b)
         }
         4 => {
-            // Randomized HybridLiftV2
+            // Randomized HybridLiftV2 (zero-loss ProgramEquiv & non-zero UniformBijection)
             let n = 1 + rng.range(12);
-            let mut c = cert_05_hybrid_lift();
-            if corrupt {
-                c.games.get_mut("G1").unwrap().stmts[2] = GameStmt::Assign {
-                    var: "z".into(),
-                    expr: cnat(n),
-                };
-            }
+            let use_nonzero = rng.range(2) == 1;
+            let mut c = if use_nonzero {
+                cert_05b_hybrid_lift_nonzero()
+            } else {
+                cert_05_hybrid_lift()
+            };
             if let HopEvidenceV2::HybridLiftV2 { hybrid_count, .. } = &mut c.hops[0].evidence {
                 *hybrid_count = n;
+            }
+            if use_nonzero {
+                let total = RatBound::of_rat(pow2_rat(n, 128));
+                c.hops[0].loss = total.clone();
+                c.claimed_bound = total;
+            }
+            if corrupt {
+                if use_nonzero && rng.range(2) == 1 {
+                    let too_small = RatBound::of_rat(pow2_rat(n - 1, 128));
+                    c.hops[0].loss = too_small.clone();
+                    c.claimed_bound = too_small;
+                } else {
+                    c.games.get_mut("G1").unwrap().stmts[2] = GameStmt::Assign {
+                        var: "z".into(),
+                        expr: cnat(n),
+                    };
+                }
             }
             c
         }
@@ -2116,8 +2207,85 @@ fn gen_random_v2_cert(rng: &mut XorShift64, idx: usize) -> (ProofCertificateV2, 
             }
             c
         }
+        10 => {
+            // Randomized StatisticalV2::UniformBijection (supported pRHL-replayed rule)
+            let bits = 16 + rng.range(113); // 16..=128
+            let stmts = vec![
+                GameStmt::Sample {
+                    var: "r0".into(),
+                    domain: Domain::Bits { n: bits },
+                },
+                GameStmt::Assign {
+                    var: "dead".into(),
+                    expr: cnat(rng.range(100)),
+                },
+                GameStmt::Assign {
+                    var: "k0".into(),
+                    expr: bin(CryptoBinOp::ModAdd, v("a"), v("b")),
+                },
+                GameStmt::Return {
+                    expr: bin(CryptoBinOp::Xor, v("r0"), v("k0")),
+                },
+            ];
+            let g0 = simple_game("G0", stmts);
+            let mut steps = vec![
+                PrhlStep::DeadAssignElim { stmt_idx: 1 },
+                PrhlStep::SwapIndependent { stmt_idx: 0 },
+                PrhlStep::AlphaRename {
+                    old_var: "r0".into(),
+                    new_var: "r1".into(),
+                },
+            ];
+            let limits = CheckLimits::default();
+            let mut cur = g0.clone();
+            for st in &steps {
+                cur = apply_prhl_step(&cur, st, &limits).unwrap();
+            }
+            if corrupt {
+                match rng.range(2) {
+                    0 => {
+                        // Variable capture in AlphaRename
+                        steps[2] = PrhlStep::AlphaRename {
+                            old_var: "r0".into(),
+                            new_var: "k0".into(),
+                        };
+                    }
+                    _ => {
+                        // Endpoint drift after replay
+                        cur.stmts.push(GameStmt::Assign {
+                            var: "drift".into(),
+                            expr: c1(),
+                        });
+                    }
+                }
+            }
+            let g1 = GameIr {
+                name: "G1".into(),
+                ..cur
+            };
+            let dist = if rng.range(2) == 0 {
+                RatBound::zero()
+            } else {
+                RatBound::of_rat(pow2_rat(1, bits))
+            };
+            build_v2_cert(
+                &format!("fz{idx}"),
+                vec![g0, g1],
+                vec![],
+                vec![HopProofV2 {
+                    from_game: "G0".into(),
+                    to_game: "G1".into(),
+                    loss: dist.clone(),
+                    evidence: HopEvidenceV2::StatisticalV2 {
+                        rule: StatRuleV2::UniformBijection { steps },
+                        distance_bound: dist.clone(),
+                    },
+                }],
+                dist,
+            )
+        }
         _ => {
-            // Randomized TreeForkingV2
+            // Randomized TreeForkingV2 (fail-closed)
             let mut c = cert_10_tree_forking();
             let a1 = 2 + rng.range(4);
             let a2 = 1 + rng.range(4);
@@ -2178,7 +2346,7 @@ fn gate3_10000_rust_fuzz_and_120_live_lean_differential_fuzz() {
     }
 
     assert_eq!(valid_accepted + corrupt_rejected, total_rust_fuzz);
-    assert!(valid_accepted > 1_000 && corrupt_rejected > 7_000);
+    assert!(valid_accepted > 2_500 && corrupt_rejected > 5_000);
 
     // Run 120 randomized valid + corrupted V2 certs differentially against live Lean 4!
     let borrowed: Vec<(&str, ProofCertificateV2)> = lean_batch_certs

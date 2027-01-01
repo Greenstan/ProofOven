@@ -55,7 +55,7 @@ pub fn prange_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimat
     };
     let classical_bits = log2_iter + gauss_cost;
     // Bernstein (2010): Grover search over information sets gives square-root speedup on iterations.
-    let quantum_bits = (0.5 * log2_iter + ((r as f64).max(2.0)).log2()).min(classical_bits);
+    let quantum_bits = 0.5 * log2_iter + ((r as f64).max(2.0)).log2();
 
     AttackEstimate {
         attack: "Prange ISD".to_string(),
@@ -90,7 +90,7 @@ pub fn lee_brickell_attack(params: &SdParams, metric: SecurityMetric) -> AttackE
         .max(0.0);
         let work_per_iter = log2_binom(params.k, p).max(poly_factor);
         let c = log2_iter + work_per_iter;
-        let q = (0.5 * log2_iter + (0.5 * log2_binom(params.k, p)).max(poly_factor)).min(c);
+        let q = 0.5 * log2_iter + (0.5 * log2_binom(params.k, p)).max(poly_factor);
         if c < best_c {
             best_c = c;
             best_p = p;
@@ -99,8 +99,6 @@ pub fn lee_brickell_attack(params: &SdParams, metric: SecurityMetric) -> AttackE
             best_q = q;
         }
     }
-
-    best_q = best_q.min(best_c);
 
     AttackEstimate {
         attack: "Lee-Brickell ISD".to_string(),
@@ -150,7 +148,7 @@ pub fn stern_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate
             let iter_work = log2_l.max(merge_cost) + 2.0;
             let c = log2_iter + iter_work + extra;
             // Quantum Stern (Grover on outer iterations):
-            let q = (0.5 * log2_iter + iter_work + extra).min(c);
+            let q = 0.5 * log2_iter + iter_work + extra;
             if c < best_c {
                 best_c = c;
                 best_p = p;
@@ -161,8 +159,6 @@ pub fn stern_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate
             }
         }
     }
-
-    best_q = best_q.min(best_c);
 
     AttackEstimate {
         attack: "Stern/Dumer ISD".to_string(),
@@ -222,7 +218,7 @@ pub fn bjmm_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate 
                 .max(0.0);
                 let iter_work = log2_l2.max(log2_l1).max(log2_l0) + 2.0;
                 let c = log2_iter + iter_work + extra;
-                let q = (0.5 * log2_iter + iter_work + extra).min(c);
+                let q = 0.5 * log2_iter + iter_work + extra;
                 if c < best_c {
                     best_c = c;
                     best_p = p;
@@ -234,8 +230,6 @@ pub fn bjmm_attack(params: &SdParams, metric: SecurityMetric) -> AttackEstimate 
             }
         }
     }
-
-    best_q = best_q.min(best_c);
 
     // Fallback to Stern if code is too small for BJMM depth-2.
     if !best_c.is_finite() {
@@ -296,7 +290,7 @@ pub fn random_ei_gauss_attack(params: &SdParams, metric: SecurityMetric) -> Atta
         SecurityMetric::MwWorkfactor => ((r as f64).max(2.0)).log2() * 2.5,
     };
     let classical_bits = log2_iter + gauss_cost;
-    let quantum_bits = (0.5 * log2_iter + ((r as f64).max(2.0)).log2()).min(classical_bits);
+    let quantum_bits = 0.5 * log2_iter + ((r as f64).max(2.0)).log2();
 
     AttackEstimate {
         attack: "Random-e_I Gauss".to_string(),

@@ -1632,6 +1632,65 @@ fn is_option_like_type(ty: &CanonType) -> bool {
     matches!(ty, CanonType::Named(n) if n == "Option" || n.starts_with("Option"))
 }
 
+/// Returns `true` when two concrete canonical types match structurally (so e.g.
+/// `Bits(128)` matches `Bits(128)` without conflating with `Bytes`).
+fn exact_non_any_type_match(a: &CanonType, b: &CanonType) -> bool {
+    !matches!(a, CanonType::Any) && !matches!(b, CanonType::Any) && a == b
+}
+
+/// Return the unique candidate matching `target` by exact canonical type equality.
+fn unique_param_by_exact_type<'a>(
+    target: &CanonType,
+    candidates: impl IntoIterator<Item = &'a MethodParamInfo>,
+) -> Option<&'a MethodParamInfo> {
+    if matches!(target, CanonType::Any) {
+        return None;
+    }
+    let matches: Vec<&MethodParamInfo> = candidates
+        .into_iter()
+        .filter(|p| exact_non_any_type_match(target, &p.canon_ty))
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
+}
+
+/// Return the unique candidate matching `target` by exact canonical type equality,
+/// falling back to broader `contract_types_compatible` only when exact matching yields
+/// zero matches (never collapsing multiple exact matches).
+fn unique_param_by_type<'a>(
+    target: &CanonType,
+    candidates: impl IntoIterator<Item = &'a MethodParamInfo>,
+) -> Option<&'a MethodParamInfo> {
+    if matches!(target, CanonType::Any) {
+        return None;
+    }
+    let cands: Vec<&MethodParamInfo> = candidates.into_iter().collect();
+    let exact: Vec<&MethodParamInfo> = cands
+        .iter()
+        .copied()
+        .filter(|p| exact_non_any_type_match(target, &p.canon_ty))
+        .collect();
+    if exact.len() == 1 {
+        return Some(exact[0]);
+    }
+    if exact.len() > 1 {
+        return None;
+    }
+    let compat: Vec<&MethodParamInfo> = cands
+        .iter()
+        .copied()
+        .filter(|p| contract_types_compatible(target, &p.canon_ty))
+        .collect();
+    if compat.len() == 1 {
+        Some(compat[0])
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Diagnostic severity helper (Error under `is`, Warning in inferred/legacy)
 // ---------------------------------------------------------------------------
@@ -2095,8 +2154,20 @@ fn check_symenc_contract(
     }
 
     // 4. Identify `key`, `nonce`, `iv`, `aad` within `shared` (or explicit overrides).
+    // Compare canonicalized parameter types against `keygen()`'s return type before
+    // falling back to parameter names so renamed keys (e.g. `material: Bits(128)`) infer cleanly.
     let key_name = explicit_key_enc
         .clone()
+        .or_else(|| {
+            let kg = kg.filter(|k| !k.info.is_alias && k.info.canon_ret != CanonType::Any)?;
+            let cands = shared.iter().filter_map(|n| {
+                if is_nonce_param_name(n, false) || is_iv_param_name(n) || is_aad_param_name(n) {
+                    return None;
+                }
+                find_param(&enc.info, n)
+            });
+            unique_param_by_exact_type(&kg.info.canon_ret, cands).map(|p| p.name.clone())
+        })
         .or_else(|| {
             shared
                 .iter()
@@ -2116,21 +2187,13 @@ fn check_symenc_contract(
         })
         .or_else(|| {
             let kg = kg.filter(|k| !k.info.is_alias && k.info.canon_ret != CanonType::Any)?;
-            let matches: Vec<&String> = shared
-                .iter()
-                .filter(|n| {
-                    !is_nonce_param_name(n, false)
-                        && !is_iv_param_name(n)
-                        && !is_aad_param_name(n)
-                        && find_param(&enc.info, n)
-                            .is_some_and(|p| contract_types_compatible(&kg.info.canon_ret, &p.canon_ty))
-                })
-                .collect();
-            if matches.len() == 1 {
-                Some(matches[0].clone())
-            } else {
-                None
-            }
+            let cands = shared.iter().filter_map(|n| {
+                if is_nonce_param_name(n, false) || is_iv_param_name(n) || is_aad_param_name(n) {
+                    return None;
+                }
+                find_param(&enc.info, n)
+            });
+            unique_param_by_type(&kg.info.canon_ret, cands).map(|p| p.name.clone())
         });
 
     let has_key = key_name.is_some();
@@ -2350,7 +2413,7 @@ fn check_pke_contract(
     let enc_names: BTreeSet<&str> = enc.info.params.iter().map(|p| p.name.as_str()).collect();
     let dec_names: BTreeSet<&str> = dec.info.params.iter().map(|p| p.name.as_str()).collect();
 
-    // 2. Identify `pk` in `encrypt` and `sk` in `decrypt`.
+    // 2. Identify `pk` in `encrypt` and `sk` in `decrypt` (exact keygen tuple type first).
     let pk_param = enc
         .role_overrides
         .get("pk")
@@ -2358,29 +2421,28 @@ fn check_pke_contract(
         .or_else(|| overrides.get("pk").and_then(|v| v.first()))
         .and_then(|n| find_param(&enc.info, n))
         .or_else(|| {
+            unique_param_by_exact_type(
+                &kg_pk_ty,
+                enc.info
+                    .params
+                    .iter()
+                    .filter(|p| !dec_names.contains(p.name.as_str())),
+            )
+        })
+        .or_else(|| {
             enc.info
                 .params
                 .iter()
                 .find(|p| is_pk_param_name(&p.name) && !dec_names.contains(p.name.as_str()))
         })
         .or_else(|| {
-            if kg_pk_ty == CanonType::Any {
-                return None;
-            }
-            let cands: Vec<&MethodParamInfo> = enc
-                .info
-                .params
-                .iter()
-                .filter(|p| {
-                    !dec_names.contains(p.name.as_str())
-                        && contract_types_compatible(&kg_pk_ty, &p.canon_ty)
-                })
-                .collect();
-            if cands.len() == 1 {
-                Some(cands[0])
-            } else {
-                None
-            }
+            unique_param_by_type(
+                &kg_pk_ty,
+                enc.info
+                    .params
+                    .iter()
+                    .filter(|p| !dec_names.contains(p.name.as_str())),
+            )
         });
 
     let sk_param = dec
@@ -2390,29 +2452,28 @@ fn check_pke_contract(
         .or_else(|| overrides.get("sk").and_then(|v| v.first()))
         .and_then(|n| find_param(&dec.info, n))
         .or_else(|| {
+            unique_param_by_exact_type(
+                &kg_sk_ty,
+                dec.info
+                    .params
+                    .iter()
+                    .filter(|p| !enc_names.contains(p.name.as_str())),
+            )
+        })
+        .or_else(|| {
             dec.info
                 .params
                 .iter()
                 .find(|p| is_sk_param_name(&p.name) && !enc_names.contains(p.name.as_str()))
         })
         .or_else(|| {
-            if kg_sk_ty == CanonType::Any {
-                return None;
-            }
-            let cands: Vec<&MethodParamInfo> = dec
-                .info
-                .params
-                .iter()
-                .filter(|p| {
-                    !enc_names.contains(p.name.as_str())
-                        && contract_types_compatible(&kg_sk_ty, &p.canon_ty)
-                })
-                .collect();
-            if cands.len() == 1 {
-                Some(cands[0])
-            } else {
-                None
-            }
+            unique_param_by_type(
+                &kg_sk_ty,
+                dec.info
+                    .params
+                    .iter()
+                    .filter(|p| !enc_names.contains(p.name.as_str())),
+            )
         });
 
     if let Some(pk) = pk_param {
@@ -2848,9 +2909,18 @@ fn check_sig_contract(
     let sign_names: BTreeSet<&str> = sign.info.params.iter().map(|p| p.name.as_str()).collect();
     let verify_names: BTreeSet<&str> = verify.info.params.iter().map(|p| p.name.as_str()).collect();
 
-    // Identify `sk` in `sign` and `pk` in `verify`.
+    // Identify `sk` in `sign` and `pk` in `verify` (exact keygen tuple type first).
     let sk_param = first_override(&overrides, "sk")
         .and_then(|n| find_param(&sign.info, &n))
+        .or_else(|| {
+            unique_param_by_exact_type(
+                &kg_sk_ty,
+                sign.info
+                    .params
+                    .iter()
+                    .filter(|p| !verify_names.contains(p.name.as_str())),
+            )
+        })
         .or_else(|| {
             sign.info
                 .params
@@ -2858,27 +2928,27 @@ fn check_sig_contract(
                 .find(|p| is_sk_param_name(&p.name) && !verify_names.contains(p.name.as_str()))
         })
         .or_else(|| {
-            if kg_sk_ty == CanonType::Any {
-                return None;
-            }
-            let cands: Vec<&MethodParamInfo> = sign
-                .info
-                .params
-                .iter()
-                .filter(|p| {
-                    !verify_names.contains(p.name.as_str())
-                        && contract_types_compatible(&kg_sk_ty, &p.canon_ty)
-                })
-                .collect();
-            if cands.len() == 1 {
-                Some(cands[0])
-            } else {
-                None
-            }
+            unique_param_by_type(
+                &kg_sk_ty,
+                sign.info
+                    .params
+                    .iter()
+                    .filter(|p| !verify_names.contains(p.name.as_str())),
+            )
         });
 
     let pk_param = first_override(&overrides, "pk")
         .and_then(|n| find_param(&verify.info, &n))
+        .or_else(|| {
+            unique_param_by_exact_type(
+                &kg_pk_ty,
+                verify
+                    .info
+                    .params
+                    .iter()
+                    .filter(|p| !sign_names.contains(p.name.as_str())),
+            )
+        })
         .or_else(|| {
             verify
                 .info
@@ -2887,23 +2957,14 @@ fn check_sig_contract(
                 .find(|p| is_pk_param_name(&p.name) && !sign_names.contains(p.name.as_str()))
         })
         .or_else(|| {
-            if kg_pk_ty == CanonType::Any {
-                return None;
-            }
-            let cands: Vec<&MethodParamInfo> = verify
-                .info
-                .params
-                .iter()
-                .filter(|p| {
-                    !sign_names.contains(p.name.as_str())
-                        && contract_types_compatible(&kg_pk_ty, &p.canon_ty)
-                })
-                .collect();
-            if cands.len() == 1 {
-                Some(cands[0])
-            } else {
-                None
-            }
+            unique_param_by_type(
+                &kg_pk_ty,
+                verify
+                    .info
+                    .params
+                    .iter()
+                    .filter(|p| !sign_names.contains(p.name.as_str())),
+            )
         });
 
     if let Some(sk) = sk_param {
@@ -3171,8 +3232,15 @@ fn check_mac_contract(
         }
     }
 
-    // Identify key param
+    // Identify key param: compare canonicalized parameter types against `keygen()`'s
+    // return type (exact match first so `Bits(128)` does not conflate with `Bytes`) before
+    // falling back to parameter names or compatible-type matching.
     let key_name = first_override(&overrides, "key")
+        .or_else(|| {
+            let kg = kg.filter(|k| !k.info.is_alias && k.info.canon_ret != CanonType::Any)?;
+            unique_param_by_exact_type(&kg.info.canon_ret, tag_fn.info.params.iter())
+                .map(|p| p.name.clone())
+        })
         .or_else(|| {
             tag_fn
                 .info
@@ -3183,17 +3251,8 @@ fn check_mac_contract(
         })
         .or_else(|| {
             let kg = kg.filter(|k| !k.info.is_alias && k.info.canon_ret != CanonType::Any)?;
-            let matches: Vec<&MethodParamInfo> = tag_fn
-                .info
-                .params
-                .iter()
-                .filter(|p| contract_types_compatible(&kg.info.canon_ret, &p.canon_ty))
-                .collect();
-            if matches.len() == 1 {
-                Some(matches[0].name.clone())
-            } else {
-                None
-            }
+            unique_param_by_type(&kg.info.canon_ret, tag_fn.info.params.iter())
+                .map(|p| p.name.clone())
         });
 
     if let (Some(kg), Some(k_name)) = (kg.filter(|k| !k.info.is_alias), &key_name) {

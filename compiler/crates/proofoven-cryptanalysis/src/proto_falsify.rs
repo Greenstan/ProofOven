@@ -1,6 +1,7 @@
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use proofoven_eval::{EvalOptions, EvalSession, Value};
+use proofoven_ir::scheme_roles::{resolve_call_schema, scheme_kind_to_role, PrimitiveRole};
 use proofoven_ir::schemes::{canonical_method_role, SchemeInfo, SchemeKind};
 use proofoven_ir::type_canon::{
     canonicalize_type, eval_const_u64, types_compatible, CanonType, ModSpec, TypeAliasTable,
@@ -259,6 +260,7 @@ pub fn falsify_protocols_with_options(
         &mut seen_fns,
     );
 
+    let scheme_role_map = build_scheme_info_map(ir);
     let key_param_slots = build_key_param_slots(&fn_candidates);
 
     for decl in decls {
@@ -276,7 +278,14 @@ pub fn falsify_protocols_with_options(
                     Some(ir),
                     attack_seed,
                 );
-                detect_nonce_reuse_in_proto(name, body, decl.span, &key_param_slots, &mut out);
+                detect_nonce_reuse_in_proto(
+                    name,
+                    body,
+                    decl.span,
+                    &key_param_slots,
+                    &scheme_role_map,
+                    &mut out,
+                );
             }
             TopDecl::Scenario { name, inputs, .. } => {
                 detect_nonce_reuse_in_scenario(name, inputs, decl.span, &mut out);
@@ -300,6 +309,7 @@ pub fn falsify_protocols_with_options(
                     Some(ir),
                     attack_seed,
                     &key_param_slots,
+                    &scheme_role_map,
                     &mut out,
                 );
             }
@@ -1975,6 +1985,21 @@ fn nonce_algebra_key_recovery(
     ))
 }
 
+fn build_scheme_info_map(ir: &TypedIr) -> BTreeMap<String, SchemeInfo> {
+    let mut map: BTreeMap<String, SchemeInfo> = BTreeMap::new();
+    let mut bare_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for s in &ir.schemes {
+        *bare_counts.entry(s.name.clone()).or_insert(0) += 1;
+        map.insert(s.qualified_name.clone(), s.clone());
+    }
+    for s in &ir.schemes {
+        if bare_counts.get(&s.name).copied() == Some(1) && !map.contains_key(&s.name) {
+            map.insert(s.name.clone(), s.clone());
+        }
+    }
+    map
+}
+
 fn detect_nonce_reuse_in_fn(
     fn_name: &str,
     params: &[Param],
@@ -1983,6 +2008,7 @@ fn detect_nonce_reuse_in_fn(
     ir: Option<&TypedIr>,
     seed: u64,
     key_param_slots: &BTreeMap<String, Option<usize>>,
+    schemes: &BTreeMap<String, SchemeInfo>,
     out: &mut ProtoFalsifyResult,
 ) {
     // 1. Loop-hoisted sampled values reused inside a loop (structural, any name).
@@ -1998,7 +2024,7 @@ fn detect_nonce_reuse_in_fn(
                 }
                 for (n, sp) in &loop_sampled_outside {
                     if used.contains(n) && !resampled.contains(n) {
-                        if loop_var_only_in_reusable_key_slots(n, lb, key_param_slots) {
+                        if loop_var_only_in_reusable_key_slots(n, lb, key_param_slots, schemes) {
                             continue;
                         }
                         let summary = format!(
@@ -2217,10 +2243,11 @@ fn loop_var_only_in_reusable_key_slots(
     var_name: &str,
     stmts: &[Spanned<Stmt>],
     key_param_slots: &BTreeMap<String, Option<usize>>,
+    schemes: &BTreeMap<String, SchemeInfo>,
 ) -> bool {
     let mut usage = LoopVarUsage::default();
     for s in stmts {
-        classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, &mut usage);
+        classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, &mut usage);
     }
     usage.used_in_reusable_key_slot && !usage.used_in_other_slot
 }
@@ -2229,10 +2256,11 @@ fn proto_loop_var_only_in_reusable_key_slots(
     var_name: &str,
     stmts: &[Spanned<ProtoStmt>],
     key_param_slots: &BTreeMap<String, Option<usize>>,
+    schemes: &BTreeMap<String, SchemeInfo>,
 ) -> bool {
     let mut usage = LoopVarUsage::default();
     for s in stmts {
-        classify_var_usage_in_proto_stmt(var_name, &s.node, key_param_slots, &mut usage);
+        classify_var_usage_in_proto_stmt(var_name, &s.node, key_param_slots, schemes, &mut usage);
     }
     usage.used_in_reusable_key_slot && !usage.used_in_other_slot
 }
@@ -2243,69 +2271,78 @@ struct LoopVarUsage {
     used_in_other_slot: bool,
 }
 
-fn call_callee_path_lc(expr: &Expr) -> String {
+fn call_callee_path(expr: &Expr) -> String {
     match expr {
-        Expr::Ident(s) => s.to_lowercase(),
+        Expr::Ident(s) => s.clone(),
         Expr::Field { base, field } => {
-            format!("{}.{}", call_callee_path_lc(&base.node), field.to_lowercase())
+            let prefix = call_callee_path(&base.node);
+            if prefix.is_empty() {
+                field.clone()
+            } else {
+                format!("{prefix}.{field}")
+            }
         }
         _ => String::new(),
     }
 }
 
-fn is_nonce_taking_cipher_callee(callee_lc: &str) -> bool {
-    let tail = callee_lc.rsplit('.').next().unwrap_or(callee_lc);
-    if tail != "encrypt" && tail != "decrypt" {
-        return false;
+fn lookup_key_param_slot(
+    key_param_slots: &BTreeMap<String, Option<usize>>,
+    callee_lc: &str,
+) -> Option<usize> {
+    if let Some(schema_slot) = key_param_slots.get(callee_lc) {
+        *schema_slot
+    } else if let Some(bare) = callee_lc.rsplit('.').next()
+        && let Some(schema_slot) = key_param_slots.get(bare)
+    {
+        *schema_slot
+    } else {
+        None
     }
-    let Some((prefix, _)) = callee_lc.rsplit_once('.') else {
-        return false;
-    };
-    let scheme = prefix.rsplit('.').next().unwrap_or(prefix);
-    scheme.contains("gcm")
-        || scheme.contains("ctr")
-        || scheme.contains("poly1305")
-        || scheme.contains("chacha")
-        || scheme.contains("salsa")
-        || scheme.contains("aead")
-        || scheme.contains("ccm")
-        || scheme.contains("ocb")
-        || scheme.contains("eax")
-        || scheme.contains("siv")
-        || scheme.contains("cbc")
-        || scheme.contains("ofb")
-        || scheme.contains("cfb")
 }
 
-fn reusable_key_arg_index(callee_lc: &str, arg_count: usize) -> Option<usize> {
-    if callee_lc.contains("otp") || callee_lc.contains("onetime") || callee_lc.contains("xor") {
-        return None;
+/// Resolve `(is_non_reusable_otp, reusable_key_arg_index)` using declared
+/// `SchemeInfo` metadata first and the exact stdlib role registry second.
+/// Undeclared user identifiers never receive a guessed reusable key slot.
+fn resolve_reusable_key_slot(
+    callee_path: &str,
+    arg_count: usize,
+    schemes: &BTreeMap<String, SchemeInfo>,
+    key_param_slots: &BTreeMap<String, Option<usize>>,
+) -> (bool, Option<usize>) {
+    let schema = resolve_call_schema(callee_path, arg_count, schemes);
+    if schema.role == PrimitiveRole::Otp {
+        return (true, None);
     }
-    if (callee_lc == "senc" || callee_lc == "sdec") && arg_count == 2 {
-        return Some(1);
-    }
-    if is_nonce_taking_cipher_callee(callee_lc) {
-        return (arg_count >= 3).then_some(0);
-    }
-    if matches!(callee_lc, "kdf" | "hkdf" | "hmac" | "mac")
-        || callee_lc.starts_with("hmac")
-        || callee_lc.starts_with("hkdf")
-        || callee_lc.ends_with(".hmac")
-        || callee_lc.ends_with(".hkdf")
-        || callee_lc.ends_with(".kdf")
-        || callee_lc.ends_with(".mac")
-    {
-        return (arg_count >= 2).then_some(0);
-    }
-    // Never guess slot 0 for arbitrary user-defined `encrypt`/`decrypt`/`senc`/`sdec`
-    // schemes; their key slot must come from named arguments or schema/param metadata.
-    None
+    let callee_lc = callee_path.to_ascii_lowercase();
+    let key_idx = if matches!(schema.role, PrimitiveRole::Aead | PrimitiveRole::SymEnc) {
+        // Nonceless AEAD/SymEnc never has a safely reusable key slot in a loop.
+        if schema.is_nonce_taking {
+            schema
+                .key_idx
+                .or_else(|| lookup_key_param_slot(key_param_slots, &callee_lc))
+        } else {
+            None
+        }
+    } else if schema.role != PrimitiveRole::Unknown {
+        if schema.is_reusable_key {
+            schema
+                .key_idx
+                .or_else(|| lookup_key_param_slot(key_param_slots, &callee_lc))
+        } else {
+            None
+        }
+    } else {
+        lookup_key_param_slot(key_param_slots, &callee_lc)
+    };
+    (false, key_idx)
 }
 
 fn classify_var_usage_in_proto_stmt(
     var_name: &str,
     stmt: &ProtoStmt,
     key_param_slots: &BTreeMap<String, Option<usize>>,
+    schemes: &BTreeMap<String, SchemeInfo>,
     usage: &mut LoopVarUsage,
 ) {
     match stmt {
@@ -2313,21 +2350,29 @@ fn classify_var_usage_in_proto_stmt(
         | ProtoStmt::LoopRound { body, .. }
         | ProtoStmt::Phase { body, .. } => {
             for s in body {
-                classify_var_usage_in_proto_stmt(var_name, &s.node, key_param_slots, usage);
+                classify_var_usage_in_proto_stmt(
+                    var_name,
+                    &s.node,
+                    key_param_slots,
+                    schemes,
+                    usage,
+                );
             }
         }
         ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
             for s in body {
-                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, usage);
             }
         }
         ProtoStmt::SendArrow { msg, .. } => {
-            classify_var_usage_in_expr(var_name, &msg.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &msg.node, key_param_slots, schemes, usage);
         }
-        ProtoStmt::Stmt(s) => classify_var_usage_in_stmt(var_name, s, key_param_slots, usage),
+        ProtoStmt::Stmt(s) => {
+            classify_var_usage_in_stmt(var_name, s, key_param_slots, schemes, usage);
+        }
         ProtoStmt::State(binds) => {
             for (_, e) in binds {
-                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, schemes, usage);
             }
         }
     }
@@ -2337,6 +2382,7 @@ fn classify_var_usage_in_stmt(
     var_name: &str,
     stmt: &Stmt,
     key_param_slots: &BTreeMap<String, Option<usize>>,
+    schemes: &BTreeMap<String, SchemeInfo>,
     usage: &mut LoopVarUsage,
 ) {
     match stmt {
@@ -2346,7 +2392,7 @@ fn classify_var_usage_in_stmt(
             if ps.iter().any(|p| p == var_name) {
                 usage.used_in_other_slot = true;
             }
-            classify_var_usage_in_expr(var_name, &value.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &value.node, key_param_slots, schemes, usage);
         }
         Stmt::Sample { pattern, dist } => {
             let mut ps = Vec::new();
@@ -2354,7 +2400,7 @@ fn classify_var_usage_in_stmt(
             if ps.iter().any(|p| p == var_name) {
                 usage.used_in_other_slot = true;
             }
-            classify_var_usage_in_expr(var_name, &dist.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &dist.node, key_param_slots, schemes, usage);
         }
         Stmt::Recv {
             pattern, source, ..
@@ -2364,23 +2410,29 @@ fn classify_var_usage_in_stmt(
             if ps.iter().any(|p| p == var_name) {
                 usage.used_in_other_slot = true;
             }
-            classify_var_usage_in_expr(var_name, &source.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &source.node, key_param_slots, schemes, usage);
         }
         Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
-            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, schemes, usage);
         }
         Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
-            classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &e.node, key_param_slots, schemes, usage);
         }
         Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
-            classify_var_usage_in_expr(var_name, &msg.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &msg.node, key_param_slots, schemes, usage);
         }
         Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
-            classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &e.node, key_param_slots, schemes, usage);
         }
         Stmt::Leak(args) => {
             for a in args {
-                classify_var_usage_in_expr(var_name, &a.value.node, key_param_slots, usage);
+                classify_var_usage_in_expr(
+                    var_name,
+                    &a.value.node,
+                    key_param_slots,
+                    schemes,
+                    usage,
+                );
             }
         }
         Stmt::For { var, iter, body } => {
@@ -2389,9 +2441,9 @@ fn classify_var_usage_in_stmt(
             if ps.iter().any(|p| p == var_name) {
                 usage.used_in_other_slot = true;
             }
-            classify_var_usage_in_expr(var_name, &iter.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &iter.node, key_param_slots, schemes, usage);
             for s in body {
-                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, usage);
             }
         }
         Stmt::While {
@@ -2399,17 +2451,17 @@ fn classify_var_usage_in_stmt(
             expected_iters,
             body,
         } => {
-            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, schemes, usage);
             if let Some(ei) = expected_iters {
-                classify_var_usage_in_expr(var_name, &ei.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &ei.node, key_param_slots, schemes, usage);
             }
             for s in body {
-                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, usage);
             }
         }
         Stmt::Loop { body } => {
             for s in body {
-                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, usage);
             }
         }
         Stmt::If {
@@ -2417,21 +2469,21 @@ fn classify_var_usage_in_stmt(
             then_branch,
             else_branch,
         } => {
-            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, schemes, usage);
             for s in then_branch {
-                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, usage);
             }
             if let Some(eb) = else_branch {
                 for s in eb {
-                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
+                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, usage);
                 }
             }
         }
         Stmt::Match { scrutinee, arms } => {
-            classify_var_usage_in_expr(var_name, &scrutinee.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &scrutinee.node, key_param_slots, schemes, usage);
             for (_, body) in arms {
                 for s in body {
-                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
+                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, usage);
                 }
             }
         }
@@ -2443,6 +2495,7 @@ fn classify_var_usage_in_expr(
     var_name: &str,
     expr: &Expr,
     key_param_slots: &BTreeMap<String, Option<usize>>,
+    schemes: &BTreeMap<String, SchemeInfo>,
     usage: &mut LoopVarUsage,
 ) {
     match expr {
@@ -2456,23 +2509,13 @@ fn classify_var_usage_in_expr(
             using,
             args,
         } => {
-            classify_var_usage_in_expr(var_name, &callee.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &callee.node, key_param_slots, schemes, usage);
             for (_, e) in using {
-                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, schemes, usage);
             }
-            let callee_lc = call_callee_path_lc(&callee.node);
-            let key_idx = if let Some(schema_slot) = key_param_slots.get(&callee_lc) {
-                *schema_slot
-            } else if let Some(bare) = callee_lc.rsplit('.').next()
-                && let Some(schema_slot) = key_param_slots.get(bare)
-            {
-                *schema_slot
-            } else {
-                reusable_key_arg_index(&callee_lc, args.len())
-            };
-            let is_non_reusable_otp = callee_lc.contains("otp")
-                || callee_lc.contains("onetime")
-                || callee_lc.contains("xor");
+            let callee_path = call_callee_path(&callee.node);
+            let (is_non_reusable_otp, key_idx) =
+                resolve_reusable_key_slot(&callee_path, args.len(), schemes, key_param_slots);
             let has_any_named_key = key_idx.is_some()
                 && args
                     .iter()
@@ -2495,45 +2538,51 @@ fn classify_var_usage_in_expr(
                         }
                     }
                 }
-                classify_var_usage_in_expr(var_name, &a.value.node, key_param_slots, usage);
+                classify_var_usage_in_expr(
+                    var_name,
+                    &a.value.node,
+                    key_param_slots,
+                    schemes,
+                    usage,
+                );
             }
         }
         Expr::Binary { lhs, rhs, .. } => {
-            classify_var_usage_in_expr(var_name, &lhs.node, key_param_slots, usage);
-            classify_var_usage_in_expr(var_name, &rhs.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &lhs.node, key_param_slots, schemes, usage);
+            classify_var_usage_in_expr(var_name, &rhs.node, key_param_slots, schemes, usage);
         }
         Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
-            classify_var_usage_in_expr(var_name, &expr.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &expr.node, key_param_slots, schemes, usage);
         }
         Expr::Field { base, .. } => {
-            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, schemes, usage);
         }
         Expr::Index { base, index } => {
-            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, usage);
-            classify_var_usage_in_expr(var_name, &index.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, schemes, usage);
+            classify_var_usage_in_expr(var_name, &index.node, key_param_slots, schemes, usage);
         }
         Expr::Slice { base, start, end } => {
-            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, schemes, usage);
             if let Some(s) = start {
-                classify_var_usage_in_expr(var_name, &s.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &s.node, key_param_slots, schemes, usage);
             }
             if let Some(e) = end {
-                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, schemes, usage);
             }
         }
         Expr::Range { start, end, .. } => {
-            classify_var_usage_in_expr(var_name, &start.node, key_param_slots, usage);
-            classify_var_usage_in_expr(var_name, &end.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &start.node, key_param_slots, schemes, usage);
+            classify_var_usage_in_expr(var_name, &end.node, key_param_slots, schemes, usage);
         }
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
             for x in xs {
-                classify_var_usage_in_expr(var_name, &x.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &x.node, key_param_slots, schemes, usage);
             }
         }
         Expr::Map(entries) => {
             for (k, v) in entries {
-                classify_var_usage_in_expr(var_name, &k.node, key_param_slots, usage);
-                classify_var_usage_in_expr(var_name, &v.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &k.node, key_param_slots, schemes, usage);
+                classify_var_usage_in_expr(var_name, &v.node, key_param_slots, schemes, usage);
             }
         }
         Expr::IfExpr {
@@ -2541,9 +2590,9 @@ fn classify_var_usage_in_expr(
             then_expr,
             else_expr,
         } => {
-            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, usage);
-            classify_var_usage_in_expr(var_name, &then_expr.node, key_param_slots, usage);
-            classify_var_usage_in_expr(var_name, &else_expr.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, schemes, usage);
+            classify_var_usage_in_expr(var_name, &then_expr.node, key_param_slots, schemes, usage);
+            classify_var_usage_in_expr(var_name, &else_expr.node, key_param_slots, schemes, usage);
         }
         Expr::ListComp {
             elem, iter, filter, ..
@@ -2551,19 +2600,19 @@ fn classify_var_usage_in_expr(
         | Expr::SetComp {
             elem, iter, filter, ..
         } => {
-            classify_var_usage_in_expr(var_name, &elem.node, key_param_slots, usage);
-            classify_var_usage_in_expr(var_name, &iter.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &elem.node, key_param_slots, schemes, usage);
+            classify_var_usage_in_expr(var_name, &iter.node, key_param_slots, schemes, usage);
             if let Some(f) = filter {
-                classify_var_usage_in_expr(var_name, &f.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &f.node, key_param_slots, schemes, usage);
             }
         }
         Expr::Lambda { body, .. } => match body {
             proofoven_syntax::LambdaBody::Expr(e) => {
-                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, schemes, usage);
             }
             proofoven_syntax::LambdaBody::Block(stmts) => {
                 for s in stmts {
-                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
+                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, schemes, usage);
                 }
             }
         },
@@ -2798,6 +2847,7 @@ fn detect_nonce_reuse_in_proto(
     body: &[Spanned<ProtoStmt>],
     fallback_span: Span,
     key_param_slots: &BTreeMap<String, Option<usize>>,
+    schemes: &BTreeMap<String, SchemeInfo>,
     out: &mut ProtoFalsifyResult,
 ) {
     let mut var_events: Vec<VarNonceEvent> = Vec::new();
@@ -2815,7 +2865,7 @@ fn detect_nonce_reuse_in_proto(
             collect_proto_idents_and_samples(lb, &mut used, &mut resampled_names);
             for (n, sp) in &outer_samples {
                 if used.contains(n) && !resampled_names.contains(n) {
-                    if proto_loop_var_only_in_reusable_key_slots(n, lb, key_param_slots) {
+                    if proto_loop_var_only_in_reusable_key_slots(n, lb, key_param_slots, schemes) {
                         continue;
                     }
                     let summary = format!(
@@ -8134,7 +8184,12 @@ fn probe_scheme_security_games_eval(
                 witnesses.push(w);
             }
         }
-        let is_sign = role == Some("sign") || name_lc == "sign" || name_lc.starts_with("sign_");
+        let is_sig_scheme = cand
+            .scheme
+            .as_ref()
+            .and_then(|s| s.kind)
+            .is_some_and(|k| scheme_kind_to_role(k) == PrimitiveRole::Signature);
+        let is_sign = is_sig_scheme && (role == Some("sign") || name_lc == "sign");
         if is_sign
             && cand.params.len() >= 2
             && !witnesses.iter().any(|w| {
@@ -10121,5 +10176,44 @@ pub(crate) fn format_expr_compact(expr: &Expr) -> String {
             format!("{}{sep}{}", format_expr_compact(&start.node), format_expr_compact(&end.node))
         }
         _ => "<expr>".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod scheme_role_tests {
+    use super::*;
+
+    #[test]
+    fn unannotated_foo_gcm_custom_has_no_reusable_key_slot() {
+        let schemes = BTreeMap::new();
+        let key_param_slots = BTreeMap::new();
+        assert_eq!(
+            resolve_reusable_key_slot("FooGCM_Custom.encrypt", 3, &schemes, &key_param_slots),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_reusable_key_slot("hmac_evil", 2, &schemes, &key_param_slots),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_reusable_key_slot("hkdf_evil", 2, &schemes, &key_param_slots),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_reusable_key_slot("OTP.encrypt", 2, &schemes, &key_param_slots),
+            (true, None)
+        );
+        assert_eq!(
+            resolve_reusable_key_slot("AES_GCM.encrypt", 3, &schemes, &key_param_slots),
+            (false, Some(0))
+        );
+        assert_eq!(
+            resolve_reusable_key_slot("AES_GCM.encrypt", 2, &schemes, &key_param_slots),
+            (false, None)
+        );
+        assert_eq!(
+            resolve_reusable_key_slot("HMAC", 2, &schemes, &key_param_slots),
+            (false, Some(0))
+        );
     }
 }

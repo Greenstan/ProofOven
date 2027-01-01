@@ -14,6 +14,7 @@ use crate::bound_algebra::{format_expr_compact, BoundExpr};
 use crate::types::{
     AssumptionBitSecurity, ComplexityEstimate, ProverConfig, SecurityMetric, SecurityRegime,
 };
+use crate::verdict_status::EstimateStatus;
 
 /// Resolution of an assumption argument `X` in `Family(X)` against the stdlib
 /// primitive registry, declared algebras/curves, and in-scope user declarations.
@@ -1223,6 +1224,24 @@ fn symmetric_label_for_primitive(p: &PrimitiveInfo) -> &'static str {
     }
 }
 
+fn symmetric_status_for_primitive(p: &PrimitiveInfo) -> EstimateStatus {
+    match p.name {
+        "RC4" => EstimateStatus::broken("StreamCipher"),
+        "AES_ECB" => EstimateStatus::broken("DeterministicMode"),
+        _ => EstimateStatus::Ok,
+    }
+}
+
+fn symmetric_status_for_name(name: &str) -> EstimateStatus {
+    let Some(canonical) = lookup_symmetric_catalog_id(name) else {
+        return EstimateStatus::Ok;
+    };
+    let Some(p) = all_primitives().iter().find(|p| p.name == canonical) else {
+        return EstimateStatus::Ok;
+    };
+    symmetric_status_for_primitive(p)
+}
+
 fn estimate_catalogued_symmetric(
     p: &PrimitiveInfo,
     meta: Option<AssumptionMeta>,
@@ -1520,18 +1539,6 @@ fn assump_matches_forked(forked_entry: &str, name: &str) -> bool {
     false
 }
 
-fn component_is_hard_issue(label: &str) -> bool {
-    label == "UnknownTerm(unmodeled)"
-        || label == "AsymptoticNegligible"
-        || label.starts_with("Broken(")
-        || label.starts_with("Inapplicable(")
-        || label.starts_with("UnrecognizedGroup")
-        || label.starts_with("Unestablished(")
-        || label.starts_with("Unverified(")
-        || label.starts_with("UnknownAssumption")
-        || label.starts_with("InvalidEstimatorOverride")
-}
-
 struct EvaluatedDisjunct {
     name: String,
     est: AssumptionEstimate,
@@ -1615,6 +1622,7 @@ fn eval_single_assumption_term(
         est.quantum_bits = est.quantum_bits.map(|q| q.min(0.5 * cap_bits));
         if lowered_c || lowered_q {
             est.label = format!("{} [assumption game keyspace cap]", est.label);
+            est.key_cap_derived = true;
         }
     }
 
@@ -1711,7 +1719,7 @@ fn eval_single_assumption_term(
     } else {
         direct_c
     };
-    let comp_hard = component_is_hard_issue(&est.label);
+    let comp_hard = est.status.is_hard_issue();
     let family_id = desc
         .map(|d| d.family_id.clone())
         .filter(|s| !s.is_empty())
@@ -1975,6 +1983,8 @@ pub fn estimate_theorem_with_issues_forked(
 
         let (
             est_label,
+            est_status,
+            key_cap_derived,
             family_id,
             direct_c,
             direct_q,
@@ -2000,6 +2010,8 @@ pub fn estimate_theorem_with_issues_forked(
             issues.extend(single.issues);
             (
                 single.est.label,
+                single.est.status,
+                single.est.key_cap_derived,
                 single.family_id,
                 single.direct_c,
                 single.direct_q,
@@ -2031,7 +2043,7 @@ pub fn estimate_theorem_with_issues_forked(
             let all_hard = evaluated.iter().all(|d| d.comp_hard);
             let mut has_non_broken_hard = false;
             for d in &evaluated {
-                let is_broken = d.est.label.starts_with("Broken(");
+                let is_broken = d.est.status.is_broken();
                 if d.comp_hard && !is_broken {
                     has_non_broken_hard = true;
                 }
@@ -2086,17 +2098,23 @@ pub fn estimate_theorem_with_issues_forked(
                         .then_with(|| a.provable_c.total_cmp(&b.provable_c))
                 })
                 .expect("disjuncts.len() >= 2");
-            let label = if !combined_hard {
-                format!("HybridOr({} via {})", winner.est.label, winner.name)
+            let (label, status, key_cap_derived) = if !combined_hard {
+                (
+                    format!("HybridOr({} via {})", winner.est.label, winner.name),
+                    EstimateStatus::Ok,
+                    winner.est.key_cap_derived,
+                )
             } else {
-                evaluated
+                let picked = evaluated
                     .iter()
-                    .find(|d| d.comp_hard && !d.est.label.starts_with("Broken("))
+                    .find(|d| d.comp_hard && !d.est.status.is_broken())
                     .or_else(|| evaluated.iter().find(|d| d.comp_hard))
-                    .unwrap_or(winner)
-                    .est
-                    .label
-                    .clone()
+                    .unwrap_or(winner);
+                (
+                    picked.est.label.clone(),
+                    picked.est.status.clone(),
+                    picked.est.key_cap_derived,
+                )
             };
             let cond = if combined_hard {
                 let mut merged = Vec::new();
@@ -2113,6 +2131,8 @@ pub fn estimate_theorem_with_issues_forked(
             };
             (
                 label,
+                status,
+                key_cap_derived,
                 winner.family_id.clone(),
                 direct_c,
                 direct_q,
@@ -2148,6 +2168,8 @@ pub fn estimate_theorem_with_issues_forked(
         components.push(AssumptionBitSecurity {
             assumption: name.clone(),
             estimator: est_label,
+            status: est_status,
+            key_cap_derived,
             family_id,
             direct_classical_bits: floor1(direct_c),
             tightness_loss_bits: round1(eff_loss_c),
@@ -2173,6 +2195,8 @@ pub fn estimate_theorem_with_issues_forked(
         components.push(AssumptionBitSecurity {
             assumption: "StatisticalConstant".to_string(),
             estimator: "ExactProbability".to_string(),
+            status: EstimateStatus::Ok,
+            key_cap_derived: false,
             family_id: "statistical".to_string(),
             direct_classical_bits: floor1(bits),
             tightness_loss_bits: 0.0,
@@ -2327,6 +2351,12 @@ pub fn estimate_theorem_with_issues_forked(
                 components.push(AssumptionBitSecurity {
                     assumption: st.format_atom(),
                     estimator: estimator_label.to_string(),
+                    status: if is_unknown {
+                        EstimateStatus::UnknownTerm
+                    } else {
+                        EstimateStatus::Ok
+                    },
+                    key_cap_derived: false,
                     family_id: "statistical".to_string(),
                     direct_classical_bits: floor1(bits),
                     tightness_loss_bits: 0.0,
@@ -2359,6 +2389,8 @@ pub fn estimate_theorem_with_issues_forked(
                 components.push(AssumptionBitSecurity {
                     assumption: st.format_atom(),
                     estimator: "AsymptoticNegligible".to_string(),
+                    status: EstimateStatus::AsymptoticNegligible,
+                    key_cap_derived: false,
                     family_id: "statistical".to_string(),
                     direct_classical_bits: 0.0,
                     tightness_loss_bits: 0.0,
@@ -2385,6 +2417,8 @@ pub fn estimate_theorem_with_issues_forked(
                         components.push(AssumptionBitSecurity {
                             assumption: r.clone(),
                             estimator: "ExactProbability".to_string(),
+                            status: EstimateStatus::Ok,
+                            key_cap_derived: false,
                             family_id: "statistical".to_string(),
                             direct_classical_bits: floor1(bits),
                             tightness_loss_bits: 0.0,
@@ -2413,6 +2447,8 @@ pub fn estimate_theorem_with_issues_forked(
                         components.push(AssumptionBitSecurity {
                             assumption: r.clone(),
                             estimator: "UnknownTerm(unmodeled)".to_string(),
+                            status: EstimateStatus::UnknownTerm,
+                            key_cap_derived: false,
                             family_id: "statistical".to_string(),
                             direct_classical_bits: 0.0,
                             tightness_loss_bits: 0.0,
@@ -2448,6 +2484,8 @@ pub fn estimate_theorem_with_issues_forked(
                     components.push(AssumptionBitSecurity {
                         assumption: r.clone(),
                         estimator: "UnknownTerm(unmodeled)".to_string(),
+                        status: EstimateStatus::UnknownTerm,
+                        key_cap_derived: false,
                         family_id: "statistical".to_string(),
                         direct_classical_bits: 0.0,
                         tightness_loss_bits: 0.0,
@@ -2496,6 +2534,8 @@ pub fn estimate_theorem_with_issues_forked(
             components.push(AssumptionBitSecurity {
                 assumption: format!("MacTagCap({tag_bits_pos:.0}-bit, q_V=2^{q_v_log2:.1})"),
                 estimator: format!("TagGuessingBound({tag_bits_pos:.0}-bit)"),
+                status: EstimateStatus::Ok,
+                key_cap_derived: false,
                 family_id: "mac_tag_cap".to_string(),
                 direct_classical_bits: floor1(tag_bits_pos),
                 tightness_loss_bits: round1(q_v_log2),
@@ -2518,9 +2558,7 @@ pub fn estimate_theorem_with_issues_forked(
     }
 
     let has_hard_issue = !issues.is_empty()
-        || components
-            .iter()
-            .any(|c| component_is_hard_issue(&c.estimator));
+        || components.iter().any(|c| c.status.is_hard_issue());
     let meets_target = regime == SecurityRegime::PerfectIT
         || (total_provable > 0.0 && total_provable + 1e-9 >= target_bits && !has_hard_issue);
 
@@ -4205,6 +4243,8 @@ struct AssumptionEstimate {
     classical_bits: f64,
     quantum_bits: Option<f64>,
     label: String,
+    status: EstimateStatus,
+    key_cap_derived: bool,
     conditional_on: Vec<String>,
     #[allow(dead_code)]
     keyspace_cappable: bool,
@@ -4217,6 +4257,7 @@ impl AssumptionEstimate {
         classical_bits: f64,
         quantum_bits: Option<f64>,
         label: String,
+        status: EstimateStatus,
         conditional_on: Vec<String>,
         keyspace_cappable: bool,
         unverified: bool,
@@ -4225,6 +4266,8 @@ impl AssumptionEstimate {
             classical_bits,
             quantum_bits,
             label,
+            status,
+            key_cap_derived: false,
             conditional_on,
             keyspace_cappable,
             unverified,
@@ -4237,6 +4280,8 @@ impl AssumptionEstimate {
             classical_bits: 0.0,
             quantum_bits: Some(0.0),
             label: "Unestablished(missing-param)".to_string(),
+            status: EstimateStatus::unestablished("missing-param"),
+            key_cap_derived: false,
             conditional_on,
             keyspace_cappable: false,
             unverified: true,
@@ -4401,6 +4446,8 @@ fn native_assumption_estimate(
                 classical_bits: 0.0,
                 quantum_bits: Some(0.0),
                 label: "CustomAssumption(unmodeled)".to_string(),
+                status: EstimateStatus::Ok,
+                key_cap_derived: false,
                 conditional_on: conditional,
                 keyspace_cappable: false,
                 unverified: true,
@@ -4411,6 +4458,8 @@ fn native_assumption_estimate(
             classical_bits: 0.0,
             quantum_bits: Some(0.0),
             label: "UnknownAssumption(unmodeled)".to_string(),
+            status: EstimateStatus::UnknownAssumption,
+            key_cap_derived: false,
             conditional_on: Vec::new(),
             keyspace_cappable: false,
             unverified: true,
@@ -4437,6 +4486,8 @@ fn native_assumption_estimate(
             classical_bits: 0.0,
             quantum_bits: Some(0.0),
             label: format!("Broken({})", meta.id),
+            status: EstimateStatus::broken(meta.id),
+            key_cap_derived: false,
             conditional_on: vec![format!("broken assumption `{}` (0 bits)", meta.id)],
             keyspace_cappable: false,
             unverified: true,
@@ -4462,6 +4513,8 @@ fn native_assumption_estimate(
                         classical_bits: 0.0,
                         quantum_bits: Some(0.0),
                         label: "Broken(DDH-in-Zp*)".to_string(),
+                        status: EstimateStatus::broken("DDH-in-Zp*"),
+                        key_cap_derived: false,
                         conditional_on: vec!["DDH is broken in full Z_p^*".to_string()],
                         keyspace_cappable: false,
                         unverified: true,
@@ -4504,6 +4557,8 @@ fn native_assumption_estimate(
                         classical_bits: c,
                         quantum_bits: Some(q),
                         label: format!("GNFS-Zp*({p_bits:.0}-bit)"),
+                        status: EstimateStatus::Ok,
+                        key_cap_derived: false,
                         conditional_on: conditional,
                         keyspace_cappable: false,
                         unverified: false,
@@ -4522,6 +4577,7 @@ fn native_assumption_estimate(
                     0.0,
                     Some(0.0),
                     "Unestablished(missing-zp-modulus)".to_string(),
+                    EstimateStatus::unestablished("missing-zp-modulus"),
                     conditional,
                     false,
                     true,
@@ -4551,6 +4607,8 @@ fn native_assumption_estimate(
                     classical_bits: 0.0,
                     quantum_bits: Some(0.0),
                     label: "Broken(DDH-in-SymmetricPairing)".to_string(),
+                    status: EstimateStatus::broken("DDH-in-SymmetricPairing"),
+                    key_cap_derived: false,
                     conditional_on: vec!["DDH is broken in symmetric pairing groups".to_string()],
                     keyspace_cappable: false,
                     unverified: true,
@@ -4610,6 +4668,8 @@ fn native_assumption_estimate(
                     classical_bits: 0.0,
                     quantum_bits: Some(0.0),
                     label: "UnrecognizedGroup".to_string(),
+                    status: EstimateStatus::UnrecognizedGroup,
+                    key_cap_derived: false,
                     conditional_on: vec![format!("unrecognized group `{raw}`")],
                     keyspace_cappable: false,
                     unverified: true,
@@ -4634,6 +4694,8 @@ fn native_assumption_estimate(
                     classical_bits: 0.0,
                     quantum_bits: Some(0.0),
                     label: "Inapplicable(non-pairing-curve)".to_string(),
+                    status: EstimateStatus::inapplicable("non-pairing-curve"),
+                    key_cap_derived: false,
                     conditional_on: vec![format!("{} is not pairing-friendly", non_pairing.canonical)],
                     keyspace_cappable: false,
                     unverified: true,
@@ -4664,6 +4726,8 @@ fn native_assumption_estimate(
                     classical_bits: c,
                     quantum_bits: Some(q),
                     label: label.to_string(),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: false,
                     unverified: false,
@@ -4690,6 +4754,8 @@ fn native_assumption_estimate(
                         classical_bits: 0.0,
                         quantum_bits: Some(0.0),
                         label: "Broken(invalid-group-bits)".to_string(),
+                        status: EstimateStatus::broken("invalid-group-bits"),
+                        key_cap_derived: false,
                         conditional_on: vec![format!("invalid group size `{bits}`")],
                         keyspace_cappable: false,
                         unverified: true,
@@ -4702,6 +4768,8 @@ fn native_assumption_estimate(
                         classical_bits: c,
                         quantum_bits: Some(0.0),
                         label: format!("PollardRho/GGM({bits:.0}-bit)"),
+                        status: EstimateStatus::Ok,
+                        key_cap_derived: false,
                         conditional_on: conditional,
                         keyspace_cappable: false,
                         unverified: false,
@@ -4722,6 +4790,8 @@ fn native_assumption_estimate(
                         classical_bits: 0.0,
                         quantum_bits: Some(0.0),
                         label: "Unestablished(ambiguous-group-bits)".to_string(),
+                        status: EstimateStatus::unestablished("ambiguous-group-bits"),
+                        key_cap_derived: false,
                         conditional_on: conditional,
                         keyspace_cappable: false,
                         unverified: true,
@@ -4732,6 +4802,8 @@ fn native_assumption_estimate(
                     classical_bits: 0.5 * bits,
                     quantum_bits: Some(0.0),
                     label: format!("PollardRho/GGM({bits:.0}-bit)"),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: false,
                     unverified: false,
@@ -4747,6 +4819,8 @@ fn native_assumption_estimate(
                     classical_bits: 0.5 * order_bits,
                     quantum_bits: Some(0.0),
                     label: format!("PollardRho/GGM({order_bits:.0}-bit)"),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: false,
                     unverified: false,
@@ -4760,6 +4834,8 @@ fn native_assumption_estimate(
                     classical_bits: 0.5 * (2.0 * sec),
                     quantum_bits: Some(0.0),
                     label: format!("PollardRho/GGM(secparam={sec:.0}-bit)"),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: false,
                     unverified: false,
@@ -4773,6 +4849,8 @@ fn native_assumption_estimate(
                     classical_bits: lambda,
                     quantum_bits: Some(0.0),
                     label: format!("PollardRho/GGM(assumed {lambda:.0}-bit)"),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: vec![format!("{name} uses an unspecified/assumed {lambda:.0}-bit group (provide `params: G = Curve.<name>` for a concrete curve)")],
                     keyspace_cappable: false,
                     unverified: false,
@@ -4847,6 +4925,8 @@ fn native_assumption_estimate(
                         classical_bits: 0.0,
                         quantum_bits: Some(0.0),
                         label: format!("Broken(RSA-invalid-e={e_str})"),
+                        status: EstimateStatus::broken(format!("RSA-invalid-e={e_str}")),
+                        key_cap_derived: false,
                         conditional_on: vec![format!("invalid RSA exponent e = {e_str}")],
                         keyspace_cappable: false,
                         unverified: true,
@@ -4878,6 +4958,8 @@ fn native_assumption_estimate(
                     classical_bits: c,
                     quantum_bits: Some(q),
                     label: format!("GNFS({bits:.0})"),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: false,
                     unverified: false,
@@ -4893,6 +4975,8 @@ fn native_assumption_estimate(
                     classical_bits: c,
                     quantum_bits: Some(q),
                     label: format!("GNFS(assumed N={assumed_bits:.0})"),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: vec![format!(
                         "{name} uses an unspecified/assumed {assumed_bits:.0}-bit modulus (provide `params: modulus = RSA-{assumed_bits:.0}` for a concrete size)"
                     )],
@@ -5146,6 +5230,7 @@ fn native_assumption_estimate(
                     0.0,
                     Some(0.0),
                     "Unverified(conflicting-lattice-params)".to_string(),
+                    EstimateStatus::unverified("conflicting-lattice-params"),
                     conditional,
                     false,
                     true,
@@ -5197,6 +5282,8 @@ fn native_assumption_estimate(
                     classical_bits: 0.0,
                     quantum_bits: Some(0.0),
                     label: "Unverified(invalid-lattice-params)".to_string(),
+                    status: EstimateStatus::unverified("invalid-lattice-params"),
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: false,
                     unverified: true,
@@ -5233,6 +5320,8 @@ fn native_assumption_estimate(
                             classical_bits: 0.0,
                             quantum_bits: Some(0.0),
                             label: "Unverified(invalid-lattice-params)".to_string(),
+                            status: EstimateStatus::unverified("invalid-lattice-params"),
+                            key_cap_derived: false,
                             conditional_on: conditional,
                             keyspace_cappable: false,
                             unverified: true,
@@ -5254,6 +5343,8 @@ fn native_assumption_estimate(
                         label: format!(
                             "LWE-CoreSVP(n={n_dim},q={q_lbl},sigma={sigma:.2},beta={beta})"
                         ),
+                        status: EstimateStatus::Ok,
+                        key_cap_derived: false,
                         conditional_on: conditional,
                         keyspace_cappable: false,
                         unverified: false,
@@ -5278,6 +5369,8 @@ fn native_assumption_estimate(
                         classical_bits: 0.0,
                         quantum_bits: Some(0.0),
                         label: "Unverified(invalid-lattice-params)".to_string(),
+                        status: EstimateStatus::unverified("invalid-lattice-params"),
+                        key_cap_derived: false,
                         conditional_on: conditional,
                         keyspace_cappable: false,
                         unverified: true,
@@ -5292,6 +5385,8 @@ fn native_assumption_estimate(
                     label: format!(
                         "CoreSVP(n={n},k={k},q={q_lbl},eta={eta:.1},beta={beta})"
                     ),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: false,
                     unverified: false,
@@ -5453,6 +5548,7 @@ fn native_assumption_estimate(
                     0.0,
                     Some(0.0),
                     "Unverified(conflicting-lattice-params)".to_string(),
+                    EstimateStatus::unverified("conflicting-lattice-params"),
                     conditional,
                     false,
                     true,
@@ -5492,6 +5588,8 @@ fn native_assumption_estimate(
                         classical_bits: 0.0,
                         quantum_bits: Some(0.0),
                         label: "Unverified(invalid-lattice-params)".to_string(),
+                        status: EstimateStatus::unverified("invalid-lattice-params"),
+                        key_cap_derived: false,
                         conditional_on: vec![format!("invalid SIS parameters for `{name}`")],
                         keyspace_cappable: false,
                         unverified: true,
@@ -5512,6 +5610,8 @@ fn native_assumption_estimate(
                         classical_bits: 0.0,
                         quantum_bits: Some(0.0),
                         label: "Unverified(invalid-lattice-params)".to_string(),
+                        status: EstimateStatus::unverified("invalid-lattice-params"),
+                        key_cap_derived: false,
                         conditional_on: vec![format!("unverifiable SIS parameters for `{name}`")],
                         keyspace_cappable: false,
                         unverified: true,
@@ -5524,6 +5624,8 @@ fn native_assumption_estimate(
                     label: format!(
                         "SIS-CoreSVP(n={n},k={k},q={q},beta_sis={beta_sis:.0},bkz={bkz})"
                     ),
+                    status: EstimateStatus::Ok,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: false,
                     unverified: false,
@@ -5545,6 +5647,8 @@ fn native_assumption_estimate(
                 classical_bits: lambda,
                 quantum_bits: Some(lambda),
                 label: "QuantumPhysical/QPT".to_string(),
+                status: EstimateStatus::Ok,
+                key_cap_derived: false,
                 conditional_on: conditional,
                 keyspace_cappable: false,
                 unverified: false,
@@ -5566,6 +5670,8 @@ fn native_assumption_estimate(
                         classical_bits: c,
                         quantum_bits: Some(q_bits),
                         label: lbl.to_string(),
+                        status: symmetric_status_for_primitive(worst),
+                        key_cap_derived: false,
                         conditional_on: conditional,
                         keyspace_cappable: true,
                         unverified: false,
@@ -5577,6 +5683,8 @@ fn native_assumption_estimate(
                     classical_bits: c,
                     quantum_bits: Some(q_bits),
                     label: lbl.to_string(),
+                    status: symmetric_status_for_name(&base),
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: true,
                     unverified: true,
@@ -5607,6 +5715,7 @@ fn native_assumption_estimate(
                             0.0,
                             Some(0.0),
                             format!("Inapplicable(unkeyed-hash-{})", p.name),
+                            EstimateStatus::inapplicable(format!("unkeyed-hash-{}", p.name)),
                             vec![format!(
                                 "{} is unkeyed and cannot instantiate {}",
                                 p.name, meta.id
@@ -5620,6 +5729,8 @@ fn native_assumption_estimate(
                         classical_bits: c,
                         quantum_bits: Some(q_bits),
                         label: lbl.to_string(),
+                        status: symmetric_status_for_primitive(p),
+                        key_cap_derived: false,
                         conditional_on: conditional,
                         keyspace_cappable: primitive_is_symmetric_kind(p),
                         unverified: false,
@@ -5628,8 +5739,8 @@ fn native_assumption_estimate(
                 }
             }
             if let Some(cid) = lookup_symmetric_catalog_id(&base) {
-                let (c, q_bits, lbl) = if cid == "AES192" {
-                    (192.0, 96.0, "Grover/KeySearch(AES-192)")
+                let (c, q_bits, lbl, sym_status) = if cid == "AES192" {
+                    (192.0, 96.0, "Grover/KeySearch(AES-192)", EstimateStatus::Ok)
                 } else if let Some(p) = all_primitives().iter().find(|p| p.name == cid) {
                     if matches!(meta.id, "prf" | "mac" | "puncturedprf")
                         && p.kind == PrimitiveKind::Hash
@@ -5651,6 +5762,7 @@ fn native_assumption_estimate(
                             0.0,
                             Some(0.0),
                             format!("Inapplicable(unkeyed-hash-{})", p.name),
+                            EstimateStatus::inapplicable(format!("unkeyed-hash-{}", p.name)),
                             vec![format!(
                                 "{} is unkeyed and cannot instantiate {}",
                                 p.name, meta.id
@@ -5659,14 +5771,18 @@ fn native_assumption_estimate(
                             true,
                         );
                     }
-                    estimate_catalogued_symmetric(p, Some(meta))
+                    let (c, q_bits, lbl) = estimate_catalogued_symmetric(p, Some(meta));
+                    (c, q_bits, lbl, symmetric_status_for_primitive(p))
                 } else {
-                    estimate_symmetric(&base, Some(lambda))
+                    let (c, q_bits, lbl) = estimate_symmetric(&base, Some(lambda));
+                    (c, q_bits, lbl, symmetric_status_for_name(&base))
                 };
                 return AssumptionEstimate {
                     classical_bits: c,
                     quantum_bits: Some(q_bits),
                     label: lbl.to_string(),
+                    status: sym_status,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: true,
                     unverified: false,
@@ -5712,6 +5828,7 @@ fn native_assumption_estimate(
                             0.0,
                             Some(0.0),
                             "Broken(CRHF-invalid-bits)".to_string(),
+                            EstimateStatus::broken("CRHF-invalid-bits"),
                             vec![format!("invalid CRHF output width `{ob}`")],
                             false,
                             true,
@@ -5721,6 +5838,8 @@ fn native_assumption_estimate(
                         classical_bits: ob * 0.5,
                         quantum_bits: Some(ob / 3.0),
                         label: format!("CollisionSearch({ob:.0}-bit)"),
+                        status: EstimateStatus::Ok,
+                        key_cap_derived: false,
                         conditional_on: conditional,
                         keyspace_cappable: false,
                         unverified: false,
@@ -5729,7 +5848,7 @@ fn native_assumption_estimate(
                 }
             }
             if let Some(sym) = &profile.sym_param {
-                let (c, q_bits, label) = if let Some(p) = lookup_stdlib_primitive(sym) {
+                let (c, q_bits, label, sym_status) = if let Some(p) = lookup_stdlib_primitive(sym) {
                     if matches!(meta.id, "prf" | "mac" | "puncturedprf")
                         && p.kind == PrimitiveKind::Hash
                     {
@@ -5750,6 +5869,7 @@ fn native_assumption_estimate(
                             0.0,
                             Some(0.0),
                             format!("Inapplicable(unkeyed-hash-{})", p.name),
+                            EstimateStatus::inapplicable(format!("unkeyed-hash-{}", p.name)),
                             vec![format!(
                                 "{} is unkeyed and cannot instantiate {}",
                                 p.name, meta.id
@@ -5758,14 +5878,18 @@ fn native_assumption_estimate(
                             true,
                         );
                     }
-                    estimate_catalogued_symmetric(p, Some(meta))
+                    let (c, q_bits, lbl) = estimate_catalogued_symmetric(p, Some(meta));
+                    (c, q_bits, lbl, symmetric_status_for_primitive(p))
                 } else {
-                    estimate_symmetric(sym, Some(lambda))
+                    let (c, q_bits, lbl) = estimate_symmetric(sym, Some(lambda));
+                    (c, q_bits, lbl, symmetric_status_for_name(sym))
                 };
                 return AssumptionEstimate {
                     classical_bits: c,
                     quantum_bits: Some(q_bits),
                     label: label.to_string(),
+                    status: sym_status,
+                    key_cap_derived: false,
                     conditional_on: conditional,
                     keyspace_cappable: true,
                     unverified: false,
@@ -5777,6 +5901,8 @@ fn native_assumption_estimate(
                 classical_bits: c,
                 quantum_bits: Some(q_bits),
                 label: label.to_string(),
+                status: symmetric_status_for_name(&base),
+                key_cap_derived: false,
                 conditional_on: conditional,
                 keyspace_cappable: meta.keyspace_cappable,
                 unverified: false,
@@ -5808,6 +5934,8 @@ fn classify_and_estimate_assumption(
             classical_bits: 0.0,
             quantum_bits: Some(0.0),
             label: "UnknownAssumption(unmodeled)".to_string(),
+            status: EstimateStatus::UnknownAssumption,
+            key_cap_derived: false,
             conditional_on: Vec::new(),
             keyspace_cappable: false,
             unverified: true,
@@ -5824,6 +5952,8 @@ fn classify_and_estimate_assumption(
             classical_bits: 0.0,
             quantum_bits: Some(0.0),
             label: "UnknownAssumptionArg(unresolved)".to_string(),
+            status: EstimateStatus::UnknownAssumption,
+            key_cap_derived: false,
             conditional_on: Vec::new(),
             keyspace_cappable: false,
             unverified: true,
@@ -5862,6 +5992,7 @@ fn classify_and_estimate_assumption(
                     0.0,
                     Some(0.0),
                     label,
+                    EstimateStatus::InvalidOverride,
                     Vec::new(),
                     false,
                     true,
@@ -5886,6 +6017,7 @@ fn classify_and_estimate_assumption(
                     0.0,
                     Some(0.0),
                     "InvalidEstimatorOverride(zp-star-mismatch)".to_string(),
+                    EstimateStatus::InvalidOverride,
                     vec![format!("Z_p^* assumption `{name}` cannot use `{spec}`")],
                     false,
                     true,
@@ -5946,6 +6078,7 @@ fn classify_and_estimate_assumption(
                             c,
                             q_bits,
                             label,
+                            baseline.status,
                             baseline.conditional_on,
                             keyspace_for_family && !shor_broken,
                             baseline.unverified,
@@ -5960,6 +6093,7 @@ fn classify_and_estimate_assumption(
                         c,
                         Some(0.0),
                         label,
+                        EstimateStatus::Ok,
                         Vec::new(),
                         keyspace_for_family && !shor_broken,
                         false,
@@ -5969,6 +6103,7 @@ fn classify_and_estimate_assumption(
                     c,
                     q_bits,
                     label,
+                    EstimateStatus::Ok,
                     Vec::new(),
                     keyspace_for_family,
                     false,
@@ -5984,6 +6119,7 @@ fn classify_and_estimate_assumption(
                 0.0,
                 Some(0.0),
                 "InvalidEstimatorOverride(syntax)".to_string(),
+                EstimateStatus::InvalidOverride,
                 Vec::new(),
                 false,
                 true,

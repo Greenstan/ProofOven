@@ -5,7 +5,10 @@
 //! divergent security verdicts across ProofOven's analyzers.
 
 use proofoven_syntax::{CallArg, Expr};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::scheme_roles::{classify_stdlib_owner, resolve_owner_role, PrimitiveRole};
+use crate::schemes::SchemeKind;
 
 struct ParamSlot {
     canonical: &'static str,
@@ -142,7 +145,11 @@ pub enum VerifyKind {
     Unknown,
 }
 
-/// Disambiguate signature vs MAC `verify` calls by callee name and owner prefix.
+/// Disambiguate signature vs MAC `verify` calls by callee name and exact stdlib owner.
+///
+/// Undeclared user identifiers (e.g. `Machine.verify`, `Foo_tag.verify`,
+/// `MyMacWrapper.verify`) return [`VerifyKind::Unknown`]. Prefer
+/// [`classify_verify_owner_with_schemes`] when declared schemes are in scope.
 pub fn classify_verify_owner(fname: &str) -> VerifyKind {
     let tail_lc = primitive_tail_lower(fname);
     if matches!(tail_lc.as_str(), "verifysig" | "verify_sig" | "ds_verify") {
@@ -154,37 +161,34 @@ pub fn classify_verify_owner(fname: &str) -> VerifyKind {
     let Some((owner, _)) = fname.rsplit_once('.') else {
         return VerifyKind::Unknown;
     };
-    let owner_lc = owner.to_ascii_lowercase();
-    let owner_tail = owner_lc.rsplit('.').next().unwrap_or(&owner_lc);
-    if matches!(
-        owner_tail,
-        "mac" | "hmac" | "cmac" | "gmac" | "kmac" | "poly1305" | "siphash" | "tag"
-    ) || owner_tail.starts_with("hmac")
-        || owner_tail.starts_with("cmac")
-        || owner_tail.starts_with("gmac")
-        || owner_tail.starts_with("kmac")
-        || owner_tail.starts_with("poly1305")
-        || owner_tail.starts_with("siphash")
-        || owner_tail.starts_with("mac_")
-        || owner_tail.ends_with("_mac")
-        || owner_tail.ends_with("_tag")
-    {
-        return VerifyKind::Mac;
+    match classify_stdlib_owner(owner) {
+        PrimitiveRole::Mac => VerifyKind::Mac,
+        PrimitiveRole::Signature => VerifyKind::Signature,
+        _ => VerifyKind::Unknown,
     }
-    if matches!(
-        owner_tail,
-        "ds" | "sig" | "sign" | "ed25519" | "ecdsa" | "rsa_pss" | "schnorr" | "bls" | "dilithium"
-            | "ml_dsa" | "dsa"
-    ) || owner_tail.starts_with("ed25519")
-        || owner_tail.starts_with("ecdsa")
-        || owner_tail.starts_with("rsa_pss")
-        || owner_tail.starts_with("schnorr")
-        || owner_tail.starts_with("dilithium")
-        || owner_tail.starts_with("ml_dsa")
-    {
+}
+
+/// Disambiguate signature vs MAC `verify` calls using declared `schemes` FIRST,
+/// then exact stdlib owner lookup.
+pub fn classify_verify_owner_with_schemes(
+    fname: &str,
+    schemes: &BTreeMap<String, SchemeKind>,
+) -> VerifyKind {
+    let tail_lc = primitive_tail_lower(fname);
+    if matches!(tail_lc.as_str(), "verifysig" | "verify_sig" | "ds_verify") {
         return VerifyKind::Signature;
     }
-    VerifyKind::Unknown
+    if tail_lc != "verify" {
+        return VerifyKind::Unknown;
+    }
+    let Some((owner, _)) = fname.rsplit_once('.') else {
+        return VerifyKind::Unknown;
+    };
+    match resolve_owner_role(owner, schemes) {
+        PrimitiveRole::Mac => VerifyKind::Mac,
+        PrimitiveRole::Signature => VerifyKind::Signature,
+        _ => VerifyKind::Unknown,
+    }
 }
 
 fn primitive_schemas_inner(
@@ -411,16 +415,34 @@ pub fn hiding_key_arg_indices(fname: &str, arity: usize) -> Option<&'static [usi
 
 #[cfg(test)]
 mod classify_verify_owner_tests {
-    use super::{classify_verify_owner, VerifyKind};
+    use super::{classify_verify_owner, classify_verify_owner_with_schemes, VerifyKind};
+    use crate::schemes::SchemeKind;
+    use std::collections::BTreeMap;
 
     #[test]
-    fn segment_delimited_verify_owner_avoids_substring_false_positives() {
+    fn exact_verify_owner_avoids_substring_false_positives() {
         assert_eq!(classify_verify_owner("Machine.verify"), VerifyKind::Unknown);
         assert_eq!(classify_verify_owner("Stage.verify"), VerifyKind::Unknown);
         assert_eq!(classify_verify_owner("Storage.verify"), VerifyKind::Unknown);
+        assert_eq!(classify_verify_owner("Foo_tag.verify"), VerifyKind::Unknown);
+        assert_eq!(classify_verify_owner("MyMacWrapper.verify"), VerifyKind::Unknown);
+        assert_eq!(classify_verify_owner("My_MAC.verify"), VerifyKind::Unknown);
         assert_eq!(classify_verify_owner("HMAC_SHA256.verify"), VerifyKind::Mac);
         assert_eq!(classify_verify_owner("Poly1305.verify"), VerifyKind::Mac);
-        assert_eq!(classify_verify_owner("My_MAC.verify"), VerifyKind::Mac);
         assert_eq!(classify_verify_owner("Ed25519.verify"), VerifyKind::Signature);
+
+        let mut schemes = BTreeMap::new();
+        schemes.insert("Foo".to_string(), SchemeKind::MAC);
+        schemes.insert("MyMacWrapper".to_string(), SchemeKind::MAC);
+        schemes.insert("CustomSigner".to_string(), SchemeKind::Sig);
+        assert_eq!(classify_verify_owner_with_schemes("Foo.verify", &schemes), VerifyKind::Mac);
+        assert_eq!(
+            classify_verify_owner_with_schemes("MyMacWrapper.verify", &schemes),
+            VerifyKind::Mac
+        );
+        assert_eq!(
+            classify_verify_owner_with_schemes("CustomSigner.verify", &schemes),
+            VerifyKind::Signature
+        );
     }
 }

@@ -12,6 +12,7 @@ pub mod notions_lib;
 pub mod prover;
 pub mod recurrence;
 pub mod types;
+pub mod verdict_status;
 
 pub use bound_algebra::{
     parse_bound_ast, parse_bound_ast_lower, parse_bound_str, AdvKey, BoundExpr, BoundMismatch,
@@ -41,6 +42,7 @@ pub use notions_lib::{
 pub use prover::{STD_ASSUMP_DDH_SRC, STD_NOTION_IND_CPA_SRC};
 pub use recurrence::{parse_and_solve, solve_master, solve_simple, MasterRecurrence, MasterSolution};
 pub use types::*;
+pub use verdict_status::EstimateStatus;
 
 use proofoven_ir::TypedIr;
 

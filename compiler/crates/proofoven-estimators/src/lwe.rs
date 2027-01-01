@@ -196,8 +196,7 @@ fn primal_usvp_attack_log2_q(
         }
     }
 
-    let (classical_bits, raw_quantum_bits) = svp_costs(best_beta, metric);
-    let quantum_bits = raw_quantum_bits.min(classical_bits);
+    let (classical_bits, quantum_bits) = svp_costs(best_beta, metric);
     let notes = if used_hnf {
         format!(
             "HNF q-ary, d={}, m={}, delta={:.6}",
@@ -277,7 +276,7 @@ fn dual_attack_log2_q(
         let repeat_overhead = (log2_r - 0.2075 * (beta as f64)).max(0.0);
         let (svp_c, svp_q) = svp_costs(beta, metric);
         let c = svp_c + repeat_overhead;
-        let q_cost = (svp_q + 0.5 * repeat_overhead).min(c);
+        let q_cost = svp_q + 0.5 * repeat_overhead;
         (c, q_cost)
     };
 
@@ -302,11 +301,14 @@ fn dual_attack_log2_q(
             }
         }
         for beta in lo_c..=hi_c {
-            let c = eval_dual(m, beta).0;
+            let (c, q_cost) = eval_dual(m, beta);
             if c < best_classical {
                 best_classical = c;
                 best_beta = beta;
                 best_m = m;
+            }
+            if q_cost < best_quantum {
+                best_quantum = q_cost;
             }
         }
 
@@ -323,7 +325,12 @@ fn dual_attack_log2_q(
             }
         }
         for beta in lo_q..=hi_q {
-            let q_cost = eval_dual(m, beta).1;
+            let (c, q_cost) = eval_dual(m, beta);
+            if c < best_classical {
+                best_classical = c;
+                best_beta = beta;
+                best_m = m;
+            }
             if q_cost < best_quantum {
                 best_quantum = q_cost;
             }
@@ -334,8 +341,6 @@ fn dual_attack_log2_q(
         }
         m = (m + m_step).min(m_max);
     }
-
-    best_quantum = best_quantum.min(best_classical);
 
     AttackEstimate {
         attack: "Dual".to_string(),
@@ -393,7 +398,7 @@ fn hybrid_mitm_attack_log2_q(
         let guess_q = 0.5 * guess_c;
 
         let total_c = sub.classical_bits + guess_c;
-        let total_q = (sub.quantum_bits + guess_q).min(total_c);
+        let total_q = sub.quantum_bits + guess_q;
 
         if total_c < best_classical {
             best_classical = total_c;
@@ -409,8 +414,6 @@ fn hybrid_mitm_attack_log2_q(
         }
         k_guess = (k_guess + step).min(max_guess);
     }
-
-    best_quantum = best_quantum.min(best_classical);
 
     AttackEstimate {
         attack: "Hybrid MITM".to_string(),
@@ -490,8 +493,7 @@ fn msis_attack_core(
         };
     };
 
-    let (classical_bits, raw_quantum_bits) = svp_costs(best_beta, metric);
-    let quantum_bits = raw_quantum_bits.min(classical_bits);
+    let (classical_bits, quantum_bits) = svp_costs(best_beta, metric);
     AttackEstimate {
         attack: attack_name.to_string(),
         classical_bits,

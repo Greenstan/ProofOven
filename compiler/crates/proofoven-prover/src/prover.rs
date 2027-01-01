@@ -3106,7 +3106,7 @@ impl<'a> ProofContext<'a> {
             let unmodeled_components: Vec<&str> = est
                 .components
                 .iter()
-                .filter(|c| c.estimator == "UnknownTerm(unmodeled)")
+                .filter(|c| c.status.is_unmodeled())
                 .map(|c| c.assumption.as_str())
                 .collect();
             if !unmodeled_components.is_empty() {
@@ -3127,14 +3127,10 @@ impl<'a> ProofContext<'a> {
                     ),
                 );
             }
-            let has_hard_unestablished_component = est.components.iter().any(|c| {
-                c.estimator == "AsymptoticNegligible"
-                    || c.estimator.starts_with("Broken(")
-                    || c.estimator.starts_with("Inapplicable(")
-                    || c.estimator.starts_with("UnrecognizedGroup")
-                    || c.estimator == "Unverified(invalid-lattice-params)"
-                    || c.estimator == "Unestablished(missing-param)"
-            });
+            let has_hard_unestablished_component = est
+                .components
+                .iter()
+                .any(|c| c.status.is_hard_unestablished());
             let all_unestablished = !est.components.is_empty()
                 && !has_hard_unestablished_component
                 && est
@@ -3144,13 +3140,15 @@ impl<'a> ProofContext<'a> {
             // G14 (RT-7-1): A concrete keyspace cap derived from a declared assumption's
             // Real/Ideal games (e.g. `k <-$ Bits(1)`) establishes a genuine attack bound
             // even when the assumption argument is a user-defined primitive.
-            let has_concrete_game_key_cap = est.components.iter().any(|c| {
-                c.estimator.contains("assumption game keyspace cap") && !c.meets_target
-            });
+            let has_concrete_game_key_cap = est
+                .components
+                .iter()
+                .any(|c| c.key_cap_derived && !c.meets_target);
             let only_unmodeled_below_target = !unmodeled_components.is_empty()
-                && est.components.iter().all(|c| {
-                    c.estimator == "UnknownTerm(unmodeled)" || c.meets_target
-                });
+                && est
+                    .components
+                    .iter()
+                    .all(|c| c.status.is_unmodeled() || c.meets_target);
             if est.regime != SecurityRegime::PerfectIT
                 && !only_unmodeled_below_target
                 && (!all_unestablished || has_concrete_game_key_cap)

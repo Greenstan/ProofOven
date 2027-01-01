@@ -404,8 +404,8 @@ fn fam32_active_game_probes_rt_4_5_and_controls() {
     // C03: fixed Schnorr signing nonce.
     let c03 = r#"
 level L1
-module SchnorrFixed:
-  fn sign_fixed(sk: Int, msg: Int, q: Int, g: Int, p: Int) -> (Int, Int):
+scheme SchnorrFixed is Sig:
+  fn sign(sk: Int, msg: Int, q: Int, g: Int, p: Int) -> (Int, Int):
     k = 1337
     R = (g * k) % p
     e = (R + msg) % q
@@ -425,8 +425,8 @@ module SchnorrFixed:
     // Control: nonce depends on both key and msg.
     let c03_ok = r#"
 level L1
-module SchnorrKeyMsg:
-  fn sign_ok(sk: Int, msg: Int, q: Int, g: Int, p: Int) -> (Int, Int):
+scheme SchnorrKeyMsg is Sig:
+  fn sign(sk: Int, msg: Int, q: Int, g: Int, p: Int) -> (Int, Int):
     k = (sk * 7 + msg * 13 + 3) % q
     R = (g * k) % p
     e = (R + msg) % q

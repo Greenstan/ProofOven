@@ -223,7 +223,7 @@ pub fn estimate_mq(
         let rem_n = eff_n - k;
         let (sub_c, sub_d) = wiedemann_xl_bits(rem_n, params.m, params.q);
         let c = (k as f64) * log2_q + sub_c + mw_overhead;
-        let q_cost = (0.5 * (k as f64) * log2_q + sub_c + mw_overhead).min(c);
+        let q_cost = 0.5 * (k as f64) * log2_q + sub_c + mw_overhead;
         if c < best_hf5_c {
             best_hf5_c = c;
             best_k = k;
@@ -234,7 +234,6 @@ pub fn estimate_mq(
         }
         k += step;
     }
-    best_hf5_q = best_hf5_q.min(best_hf5_c);
 
     let hybrid_f5_attack = AttackEstimate {
         attack: "Hybrid F5".to_string(),
@@ -246,7 +245,7 @@ pub fn estimate_mq(
 
     // 3. Dinur's Polynomial Method (EUROCRYPT 2021, for GF(2)) / Exhaustive + Grover
     let exhaustive_c = (eff_n as f64) * log2_q + mw_overhead;
-    let grover_q = (0.5 * (eff_n as f64) * log2_q + mw_overhead).min(exhaustive_c);
+    let grover_q = 0.5 * (eff_n as f64) * log2_q + mw_overhead;
     let mut attacks = vec![wxl_attack, hybrid_f5_attack];
 
     if params.q == 2 {
@@ -255,6 +254,8 @@ pub fn estimate_mq(
         attacks.push(AttackEstimate {
             attack: "Dinur Polynomial Method".to_string(),
             classical_bits: dinur_c,
+            // Cross-strategy quantum portfolio minimum: Grover exhaustive search vs running
+            // Dinur's classical polynomial method on a quantum computer.
             quantum_bits: grover_q.min(dinur_c),
             block_size_beta: None,
             notes: format!("EUROCRYPT 2021 GF(2) polynomial method / Grover{underdet_note}"),

@@ -1,5 +1,9 @@
 use proofoven_ir::call_schema::{hiding_key_arg_indices, resolve_call_args_aead_flex};
-use proofoven_ir::schemes::{canonical_method_role, SchemeKind};
+use proofoven_ir::scheme_roles::{
+    classify_stdlib_bare_fn, classify_stdlib_owner, resolve_call_schema, scheme_info_to_role,
+    PrimitiveRole,
+};
+use proofoven_ir::schemes::{canonical_method_role, SchemeInfo, SchemeKind};
 use proofoven_ir::TypedIr;
 use proofoven_syntax::{
     Attr, BinOp, CallArg, Expr, LambdaBody, Param, Pattern, ProtoStmt, SourceFile, Span, Spanned,
@@ -59,10 +63,10 @@ pub struct InfoFlowReport {
 pub fn check_infoflow(source: &SourceFile, ir: &TypedIr) -> InfoFlowReport {
     let mut analyzer = InfoFlowAnalyzer::default();
     for scheme in &ir.schemes {
-        if let Some(kind) = scheme.effective_kind {
+        if scheme.effective_kind.is_some() || scheme.is_aead {
             analyzer
                 .schemes
-                .insert(scheme.qualified_name.clone(), SchemeMeta { kind });
+                .insert(scheme.qualified_name.clone(), scheme.clone());
         }
     }
 
@@ -444,11 +448,6 @@ struct UserFnDef {
     module_scope: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SchemeMeta {
-    kind: SchemeKind,
-}
-
 #[derive(Clone, Copy)]
 struct PcState<'a> {
     label: Label,
@@ -523,7 +522,7 @@ struct InfoFlowAnalyzer {
     declassified_vars: BTreeSet<String>,
     findings: Vec<InfoFlowFinding>,
     seen_findings: BTreeSet<(String, String, String, String, usize, usize)>,
-    schemes: BTreeMap<String, SchemeMeta>,
+    schemes: BTreeMap<String, SchemeInfo>,
     declared_algebras: BTreeSet<String>,
     /// Scoped import aliases (`module_scope -> local_alias -> full_path`).
     scoped_import_aliases: BTreeMap<Vec<String>, BTreeMap<String, Vec<String>>>,
@@ -711,8 +710,34 @@ impl InfoFlowAnalyzer {
                     self.user_schemes.insert(qname.clone());
                     self.user_scheme_short_names.insert(name.clone());
                     if !self.schemes.contains_key(&qname) {
-                        if let Some(kind) = kinds.iter().find_map(|k| parse_scheme_kind(k)) {
-                            self.schemes.insert(qname, SchemeMeta { kind });
+                        if let Some((kind, is_aead)) =
+                            kinds.iter().find_map(|k| parse_scheme_kind_and_aead(k))
+                        {
+                            self.schemes.insert(
+                                qname.clone(),
+                                SchemeInfo {
+                                    name: name.clone(),
+                                    qualified_name: qname,
+                                    span: item.span,
+                                    inferred_kind: None,
+                                    declared_kinds: vec![kind],
+                                    legacy_bounds: Vec::new(),
+                                    is_aead,
+                                    strict_contract: false,
+                                    effective_kind: Some(kind),
+                                    applicable_notions: Vec::new(),
+                                    methods: Vec::new(),
+                                    roles: None,
+                                    probabilistic_encrypt: false,
+                                    one_way: false,
+                                    allow_missing_inverse: false,
+                                    no_auto_test: false,
+                                    auto_test_trials: None,
+                                    correctness_delta: None,
+                                    contract_diags: Vec::new(),
+                                    body_warnings: Vec::new(),
+                                },
+                            );
                         }
                     }
                     self.index_top_decls(body, &next);
@@ -2273,7 +2298,9 @@ impl InfoFlowAnalyzer {
                 return false;
             }
         }
-        self.is_imported_std_name(&canon, scope) || is_canonical_crypto_namespace(&canon)
+        self.is_imported_std_name(&canon, scope)
+            || is_canonical_crypto_namespace(&canon)
+            || classify_stdlib_owner(&canon) != PrimitiveRole::Unknown
     }
 
     fn is_effective_declassify_callee(&self, callee: &Expr, env: &ScopeEnv, scope: &[String]) -> bool {
@@ -2343,9 +2370,26 @@ impl InfoFlowAnalyzer {
         if is_scheme_hiding_path(&canon, &self.schemes, scope) {
             return true;
         }
-        if let Some((owner, _)) = canon.rsplit_once('.') {
+        if let Some((owner, tail)) = canon.rsplit_once('.') {
             if !self.is_trusted_qualified_owner(owner, env, scope) {
                 return false;
+            }
+            let is_pk_owner =
+                is_pk_crypto_namespace(owner) || env.pk_crypto_owners.contains(raw_root);
+            let tail_lc = tail.to_ascii_lowercase();
+            if is_pk_owner
+                && matches!(
+                    tail_lc.as_str(),
+                    "encrypt"
+                        | "encrypt_batch"
+                        | "enc"
+                        | "partial_dec_with_proof"
+                        | "combine_dlog_small"
+                        | "rerand_mul"
+                        | "hom_add"
+                )
+            {
+                return true;
             }
         }
         is_hiding_path_name(&canon)
@@ -2467,6 +2511,134 @@ impl InfoFlowAnalyzer {
         let is_pk_owner = owner_opt.is_some_and(is_pk_crypto_namespace)
             || env.pk_crypto_owners.contains(raw_root);
 
+        // 0. Declared scheme methods on canonical (non-aliased) paths — checked first
+        //    so `@roles(...)` and `is_aead` metadata govern both positional and named args
+        //    (e.g. `FooBar.enc(m = secret, k = key)` for `AEAD`/`SymEnc`, `ToyKEM.encapsulate(pk)`).
+        if let Some((Some(owner), method)) = split_path_owner(&canon) {
+            if let Some(info) = lookup_scheme_info_scoped(&self.schemes, &owner, scope) {
+                let role = canonical_method_role(&method);
+                let prim_role = scheme_info_to_role(info);
+                let schema_callee = format!("{}.{method}", info.qualified_name);
+                let schema = resolve_call_schema(&schema_callee, args.len(), &self.schemes);
+                return match (prim_role, role) {
+                    (PrimitiveRole::Aead | PrimitiveRole::SymEnc, Some("encrypt"))
+                    | (PrimitiveRole::Mac, Some("tag")) => {
+                        if args.len() < 2 {
+                            return false;
+                        }
+                        let Some((key_expr, kv)) = resolve_declared_key_arg(
+                            info,
+                            &method,
+                            role,
+                            schema.key_idx,
+                            0,
+                            args,
+                            arg_vals,
+                        ) else {
+                            return false;
+                        };
+                        if is_literal_expr(key_expr) || is_zero_expr_in_env(key_expr, env) {
+                            return false;
+                        }
+                        !kv.is_known_zero && !kv.is_known_constant && kv.label() == Label::Secret
+                    }
+                    (PrimitiveRole::Pke, Some("encrypt"))
+                    | (PrimitiveRole::Kem, Some("encapsulate")) => {
+                        if args.is_empty() {
+                            return false;
+                        }
+                        let Some((key_expr, kv)) = resolve_declared_key_arg(
+                            info,
+                            &method,
+                            role,
+                            schema.key_idx,
+                            0,
+                            args,
+                            arg_vals,
+                        ) else {
+                            return false;
+                        };
+                        if is_literal_expr(key_expr) || is_zero_expr_in_env(key_expr, env) {
+                            return false;
+                        }
+                        !kv.is_known_zero && !kv.is_known_constant
+                    }
+                    (PrimitiveRole::Signature, Some("sign")) => {
+                        if args.len() < 2 {
+                            return false;
+                        }
+                        let Some((sk_expr, sk_val)) = resolve_declared_key_arg(
+                            info,
+                            &method,
+                            role,
+                            schema.key_idx,
+                            0,
+                            args,
+                            arg_vals,
+                        ) else {
+                            return false;
+                        };
+                        if is_literal_expr(sk_expr)
+                            || is_zero_expr_in_env(sk_expr, env)
+                            || sk_val.is_known_zero
+                            || sk_val.is_known_constant
+                            || sk_val.label() != Label::Secret
+                        {
+                            return false;
+                        }
+                        // Signatures authenticate messages; they do not hide secret messages.
+                        let msg_idx = schema.msg_idx.unwrap_or(1);
+                        let key_param_name = schema.key_idx.and_then(|ki| {
+                            find_scheme_method_info(info, &method, role)
+                                .and_then(|m| m.params.get(ki))
+                                .map(|p| p.name.as_str())
+                        });
+                        if args.iter().any(|a| a.name.is_some()) {
+                            let Some((_, msg_val)) = resolve_declared_msg_arg(
+                                info,
+                                &method,
+                                role,
+                                schema.msg_idx,
+                                1,
+                                args,
+                                arg_vals,
+                            ) else {
+                                return false;
+                            };
+                            if msg_val.label() == Label::Secret {
+                                return false;
+                            }
+                            let key_idx = schema.key_idx.unwrap_or(0);
+                            args.iter().enumerate().all(|(i, a)| {
+                                let is_key = match (a.name.as_deref(), key_param_name) {
+                                    (Some(an), Some(kn)) => an == kn,
+                                    (Some(_), None) => false,
+                                    (None, _) => i == key_idx,
+                                };
+                                is_key || arg_vals.get(i).is_some_and(|v| v.label() != Label::Secret)
+                            })
+                        } else {
+                            let Some(msg_val) = arg_vals.get(msg_idx) else {
+                                return false;
+                            };
+                            let key_idx = schema.key_idx.unwrap_or(0);
+                            msg_val.label() != Label::Secret
+                                && arg_vals.iter().enumerate().all(|(i, v)| {
+                                    i == key_idx || v.label() != Label::Secret
+                                })
+                        }
+                    }
+                    (PrimitiveRole::Hash, Some("hash")) => !args.is_empty(),
+                    (PrimitiveRole::Unknown, Some("commit"))
+                        if info.effective_kind == Some(SchemeKind::Commitment) =>
+                    {
+                        !args.is_empty()
+                    }
+                    _ => false,
+                };
+            }
+        }
+
         // 1. Canonical primitive schema validation (fail closed on any schema error).
         let resolved = match resolve_call_args_aead_flex(&canon, args) {
             Ok(resolved) => resolved,
@@ -2520,8 +2692,8 @@ impl InfoFlowAnalyzer {
             return true;
         }
 
-        // 2. Public-key namespace encryption variants (e.g. `PKE.encrypt_batch`).
-        if is_pk_owner && (tail_lc.starts_with("encrypt") || tail_lc.starts_with("enc_")) {
+        // 2. Exact public-key namespace encryption calls (e.g. `PKE.encrypt_batch`).
+        if is_pk_owner && matches!(tail_lc.as_str(), "encrypt" | "encrypt_batch" | "enc") {
             if args.is_empty() {
                 return false;
             }
@@ -2557,6 +2729,16 @@ impl InfoFlowAnalyzer {
             return true;
         }
 
+        // 2a. Exact threshold/homomorphic operations on verified PK namespaces (e.g. `ElGamal.ThresholdExp`).
+        if is_pk_owner
+            && matches!(
+                tail_lc.as_str(),
+                "partial_dec_with_proof" | "combine_dlog_small" | "rerand_mul" | "hom_add"
+            )
+        {
+            return !args.is_empty();
+        }
+
         // 2b. Exact `aead_seal` keyed symmetric primitive compatibility
         // (`w5_infoflow_tests.rs:941`; not yet listed in `call_schema.rs`).
         if tail_lc == "aead_seal" {
@@ -2573,48 +2755,7 @@ impl InfoFlowAnalyzer {
             return !kv.is_known_zero && !kv.is_known_constant && kv.label() == Label::Secret;
         }
 
-        // 2c. Declared scheme methods on canonical (non-aliased) paths
-        // (e.g. `Crypto.Cipher.enc(k, m)` for `SymEnc`, `ToyKEM.encapsulate(pk)` for `KEM`).
-        if let Some((Some(owner), method)) = split_path_owner(&canon) {
-            if let Some(meta) = lookup_scheme_meta_scoped(&self.schemes, &owner, scope) {
-                let role = canonical_method_role(&method);
-                return match (meta.kind, role) {
-                    (SchemeKind::SymEnc | SchemeKind::BlockCipher, Some("encrypt"))
-                    | (SchemeKind::MAC, Some("tag")) => {
-                        if args.len() < 2 || args.iter().any(|a| a.name.is_some()) {
-                            return false;
-                        }
-                        let key_expr = &args[0].value.node;
-                        if is_literal_expr(key_expr) || is_zero_expr_in_env(key_expr, env) {
-                            return false;
-                        }
-                        let Some(kv) = arg_vals.first() else {
-                            return false;
-                        };
-                        !kv.is_known_zero && !kv.is_known_constant && kv.label() == Label::Secret
-                    }
-                    (SchemeKind::PKE, Some("encrypt")) | (SchemeKind::KEM, Some("encapsulate")) => {
-                        if args.is_empty() || args.iter().any(|a| a.name.is_some()) {
-                            return false;
-                        }
-                        let key_expr = &args[0].value.node;
-                        if is_literal_expr(key_expr) || is_zero_expr_in_env(key_expr, env) {
-                            return false;
-                        }
-                        let Some(kv) = arg_vals.first() else {
-                            return false;
-                        };
-                        !kv.is_known_zero && !kv.is_known_constant
-                    }
-                    (SchemeKind::Hash, Some("hash")) | (SchemeKind::Commitment, Some("commit")) => {
-                        !args.is_empty()
-                    }
-                    _ => false,
-                };
-            }
-        }
-
-        // 3. Explicit unkeyed-hiding allowlist.
+        // 3. Explicit exact unkeyed-hiding allowlist.
         if is_unkeyed_hiding_name(&tail_lc) {
             return !args.is_empty();
         }
@@ -3235,32 +3376,45 @@ impl InfoFlowAnalyzer {
             // Do not stop before checking SchemeKind metadata (e.g. spoofed `FakeEnc is SymEnc`).
         }
 
-        // Positional secret slots keyed on SchemeKind (even for spoofed schemes like
-        // `FakeEnc is SymEnc`, whose arg 0 is still semantically declared as a key).
+        // Positional secret slots keyed on SchemeInfo / `@roles` (even for spoofed
+        // schemes like `FakeEnc is SymEnc`, whose key slot is still declared secret).
         if let Some((Some(owner), method)) = split_path_owner(&canon_path)
             .or_else(|| split_path_owner(&raw_path))
         {
-            if let Some(meta) = lookup_scheme_meta_scoped(&self.schemes, &owner, scope) {
+            if let Some(info) = lookup_scheme_info_scoped(&self.schemes, &owner, scope) {
                 let role = canonical_method_role(&method);
-                let secret_idx = match (meta.kind, role) {
-                    (SchemeKind::SymEnc | SchemeKind::BlockCipher, Some("encrypt" | "decrypt")) => {
+                let prim_role = scheme_info_to_role(info);
+                let schema_callee = format!("{}.{method}", info.qualified_name);
+                let schema = resolve_call_schema(&schema_callee, args.len(), &self.schemes);
+                let default_secret_idx = match (prim_role, role) {
+                    (PrimitiveRole::Aead | PrimitiveRole::SymEnc, Some("encrypt" | "decrypt")) => {
                         Some(0)
                     }
-                    (SchemeKind::PKE, Some("decrypt")) => Some(0),
-                    (SchemeKind::KEM, Some("decapsulate")) => Some(0),
-                    (SchemeKind::MAC, Some("tag" | "verify")) => Some(0),
-                    (SchemeKind::Sig, Some("sign")) => Some(0),
+                    (PrimitiveRole::Pke, Some("decrypt")) => Some(0),
+                    (PrimitiveRole::Kem, Some("decapsulate")) => Some(0),
+                    (PrimitiveRole::Mac, Some("tag" | "verify")) => Some(0),
+                    (PrimitiveRole::Signature, Some("sign")) => Some(0),
                     _ => None,
                 };
-                if let Some(idx) = secret_idx {
-                    if let Some(arg) = args
-                        .iter()
-                        .find(|a| a.name.as_deref().is_some_and(is_secret_kwarg_name))
-                        .or_else(|| nth_positional_arg(args, idx))
-                    {
-                        collect_param_idents(&arg.value.node, params, out);
+                if default_secret_idx.is_some() {
+                    if let Some(idx) = schema.key_idx.or(default_secret_idx) {
+                        let declared_key_name = schema.key_idx.and_then(|ki| {
+                            find_scheme_method_info(info, &method, role)
+                                .and_then(|m| m.params.get(ki))
+                                .map(|p| p.name.as_str())
+                        });
+                        if let Some(arg) = args
+                            .iter()
+                            .find(|a| {
+                                a.name.as_deref().is_some_and(|n| {
+                                    is_secret_kwarg_name(n) || declared_key_name == Some(n)
+                                })
+                            })
+                            .or_else(|| nth_positional_arg(args, idx))
+                        {
+                            collect_param_idents(&arg.value.node, params, out);
+                        }
                     }
-                    return;
                 }
                 return;
             }
@@ -3273,9 +3427,33 @@ impl InfoFlowAnalyzer {
 
         let last = canon_path.rsplit('.').next().unwrap_or(&canon_path);
         let lower_last = last.to_ascii_lowercase();
-        let lower_path = canon_path.to_ascii_lowercase();
+        let mrole = canonical_method_role(&lower_last);
 
-        // Canonical schema resolution for symmetric/MAC/KDF/decrypt primitives
+        // Exact stdlib primitive role lookup (declared schemes were handled above).
+        // Unannotated user identifiers (e.g. `aes_fake`, `hmac_evil`, `mac_machine`,
+        // `Machine.verify`) resolve to `PrimitiveRole::Unknown` and fail closed.
+        let empty_schemes = BTreeMap::new();
+        let schema = resolve_call_schema(&canon_path, args.len(), &empty_schemes);
+        let is_keygen =
+            matches!(mrole, Some("keygen" | "setup")) || lower_last == "kem_keygen";
+        let is_secret_key_call = match schema.role {
+            PrimitiveRole::Aead | PrimitiveRole::SymEnc | PrimitiveRole::Mac => true,
+            PrimitiveRole::Kdf | PrimitiveRole::Prf => true,
+            PrimitiveRole::Pke => {
+                mrole == Some("decrypt") || matches!(lower_last.as_str(), "pke_dec" | "adec")
+            }
+            PrimitiveRole::Kem => mrole == Some("decapsulate") || lower_last == "kem_decaps",
+            PrimitiveRole::Signature => mrole == Some("sign") || lower_last == "ds_sign",
+            PrimitiveRole::Hash | PrimitiveRole::Otp | PrimitiveRole::Unknown => {
+                // Exact `aead_seal` compatibility (`w5_infoflow_tests.rs:941`).
+                lower_last == "aead_seal"
+            }
+        };
+        if !is_secret_key_call || is_keygen {
+            return;
+        }
+
+        // Canonical schema resolution for named-argument reordering on exact stdlib calls
         // (intentionally exclude `pke_enc`/`aenc` because slot 0 is a public key).
         if !matches!(lower_last.as_str(), "pke_enc" | "aenc") {
             if let Ok(resolved) = resolve_call_args_aead_flex(&canon_path, args) {
@@ -3306,45 +3484,10 @@ impl InfoFlowAnalyzer {
             }
         }
 
-        // Fallback for non-schema primitives (`aes_encrypt`, `chacha_*`, `prf_*`, etc.).
-        let owner_lower = split_path_owner(&canon_path)
-            .and_then(|(owner, _)| owner)
-            .map(|o| o.rsplit('.').next().unwrap_or(&o).to_ascii_lowercase())
-            .unwrap_or_default();
-        let role = canonical_method_role(last);
-        let secret_idx = match lower_last.as_str() {
-            "senc" | "sdec" | "adec" => Some(1),
-            "pke_dec" => Some(0),
-            _ if owner_lower == "symenc" && matches!(role, Some("encrypt" | "decrypt")) => Some(0),
-            _ if owner_lower == "pke" && role == Some("decrypt") => Some(0),
-            _ if owner_lower == "kem" && role == Some("decapsulate") => Some(0),
-            _ if (owner_lower.starts_with("aes")
-                || owner_lower.starts_with("chacha")
-                || owner_lower.starts_with("aead")
-                || owner_lower.starts_with("hmac")
-                || owner_lower.starts_with("prf")
-                || owner_lower.starts_with("mac")
-                || owner_lower.starts_with("kdf"))
-                && !matches!(role, Some("keygen" | "setup")) =>
-            {
-                Some(0)
-            }
-            _ if lower_last.starts_with("hmac")
-                || lower_last.starts_with("prf")
-                || lower_last.starts_with("mac_")
-                || lower_last == "mac"
-                || lower_last.starts_with("aes")
-                || lower_last.starts_with("chacha")
-                || lower_last.starts_with("aead")
-                || lower_last.starts_with("kdf")
-                || lower_last.starts_with("decrypt")
-                || lower_last.starts_with("dec_")
-                || lower_path.ends_with(".symenc.encrypt") =>
-            {
-                Some(0)
-            }
-            _ => None,
-        };
+        // Positional fallback strictly from `ResolvedCallSchema` (or exact `aead_seal`).
+        let secret_idx = schema
+            .key_idx
+            .or_else(|| (lower_last == "aead_seal").then_some(0));
         if let Some(idx) = secret_idx {
             if let Some(arg) = nth_positional_arg(args, idx) {
                 collect_param_idents(&arg.value.node, params, out);
@@ -6893,17 +7036,18 @@ fn pick_span(primary: Span, fallback: Span) -> Span {
     }
 }
 
-fn parse_scheme_kind(raw: &str) -> Option<SchemeKind> {
+fn parse_scheme_kind_and_aead(raw: &str) -> Option<(SchemeKind, bool)> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "symenc" => Some(SchemeKind::SymEnc),
-        "pke" => Some(SchemeKind::PKE),
-        "kem" => Some(SchemeKind::KEM),
-        "sig" => Some(SchemeKind::Sig),
-        "mac" => Some(SchemeKind::MAC),
-        "hash" => Some(SchemeKind::Hash),
-        "codec" => Some(SchemeKind::Codec),
-        "blockcipher" => Some(SchemeKind::BlockCipher),
-        "commitment" => Some(SchemeKind::Commitment),
+        "aead" => Some((SchemeKind::SymEnc, true)),
+        "symenc" => Some((SchemeKind::SymEnc, false)),
+        "pke" => Some((SchemeKind::PKE, false)),
+        "kem" => Some((SchemeKind::KEM, false)),
+        "sig" => Some((SchemeKind::Sig, false)),
+        "mac" => Some((SchemeKind::MAC, false)),
+        "hash" => Some((SchemeKind::Hash, false)),
+        "codec" => Some((SchemeKind::Codec, false)),
+        "blockcipher" => Some((SchemeKind::BlockCipher, false)),
+        "commitment" => Some((SchemeKind::Commitment, false)),
         _ => None,
     }
 }
@@ -7010,12 +7154,12 @@ fn split_path_owner(path: &str) -> Option<(Option<String>, String)> {
     }
 }
 
-fn lookup_scheme_meta(
-    schemes: &BTreeMap<String, SchemeMeta>,
+fn lookup_scheme_info<'a>(
+    schemes: &'a BTreeMap<String, SchemeInfo>,
     owner: &str,
-) -> Option<SchemeMeta> {
-    if let Some(meta) = schemes.get(owner) {
-        return Some(*meta);
+) -> Option<&'a SchemeInfo> {
+    if let Some(info) = schemes.get(owner) {
+        return Some(info);
     }
     let suffix = format!(".{owner}");
     let mut matches = schemes
@@ -7025,46 +7169,130 @@ fn lookup_scheme_meta(
     if matches.next().is_some() {
         return None;
     }
-    Some(*first)
+    Some(first)
 }
 
-fn lookup_scheme_meta_scoped(
-    schemes: &BTreeMap<String, SchemeMeta>,
+fn lookup_scheme_info_scoped<'a>(
+    schemes: &'a BTreeMap<String, SchemeInfo>,
     owner: &str,
     scope: &[String],
-) -> Option<SchemeMeta> {
+) -> Option<&'a SchemeInfo> {
     for depth in (0..=scope.len()).rev() {
         let candidate = if depth == 0 {
             owner.to_string()
         } else {
             format!("{}.{owner}", scope[..depth].join("."))
         };
-        if let Some(meta) = schemes.get(&candidate) {
-            return Some(*meta);
+        if let Some(info) = schemes.get(&candidate) {
+            return Some(info);
         }
     }
-    lookup_scheme_meta(schemes, owner)
+    lookup_scheme_info(schemes, owner)
+}
+
+fn find_scheme_method_info<'a>(
+    info: &'a SchemeInfo,
+    method_name: &str,
+    role: Option<&str>,
+) -> Option<&'a proofoven_ir::schemes::SchemeMethodInfo> {
+    info.methods
+        .iter()
+        .find(|m| m.name == method_name)
+        .or_else(|| {
+            role.and_then(|r| {
+                info.methods
+                    .iter()
+                    .find(|m| m.role_key.as_deref() == Some(r))
+            })
+        })
+}
+
+fn resolve_declared_slot_arg<'a>(
+    info: &SchemeInfo,
+    method_name: &str,
+    role: Option<&str>,
+    slot_idx: Option<usize>,
+    default_idx: usize,
+    args: &'a [CallArg],
+    arg_vals: &'a [FlowVal],
+) -> Option<(&'a Expr, &'a FlowVal)> {
+    let has_named = args.iter().any(|a| a.name.is_some());
+    if !has_named {
+        let idx = slot_idx.unwrap_or(default_idx);
+        let expr = &args.get(idx)?.value.node;
+        let val = arg_vals.get(idx)?;
+        return Some((expr, val));
+    }
+    // Named arguments require an explicit declared parameter slot from `@roles`/inference.
+    let target_idx = slot_idx?;
+    let method_info = find_scheme_method_info(info, method_name, role)?;
+    let param = method_info.params.get(target_idx)?;
+    let mut matched: Option<(usize, &CallArg)> = None;
+    for (i, a) in args.iter().enumerate() {
+        match a.name.as_deref() {
+            Some(n) if n == param.name => {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some((i, a));
+            }
+            None if i == target_idx => return None,
+            _ => {}
+        }
+    }
+    let (ai, arg) = matched?;
+    let val = arg_vals.get(ai)?;
+    Some((&arg.value.node, val))
+}
+
+fn resolve_declared_key_arg<'a>(
+    info: &SchemeInfo,
+    method_name: &str,
+    role: Option<&str>,
+    key_idx: Option<usize>,
+    default_idx: usize,
+    args: &'a [CallArg],
+    arg_vals: &'a [FlowVal],
+) -> Option<(&'a Expr, &'a FlowVal)> {
+    resolve_declared_slot_arg(info, method_name, role, key_idx, default_idx, args, arg_vals)
+}
+
+fn resolve_declared_msg_arg<'a>(
+    info: &SchemeInfo,
+    method_name: &str,
+    role: Option<&str>,
+    msg_idx: Option<usize>,
+    default_idx: usize,
+    args: &'a [CallArg],
+    arg_vals: &'a [FlowVal],
+) -> Option<(&'a Expr, &'a FlowVal)> {
+    resolve_declared_slot_arg(info, method_name, role, msg_idx, default_idx, args, arg_vals)
 }
 
 fn is_scheme_hiding_path(
     path: &str,
-    schemes: &BTreeMap<String, SchemeMeta>,
+    schemes: &BTreeMap<String, SchemeInfo>,
     scope: &[String],
 ) -> bool {
     let Some((Some(owner), method)) = split_path_owner(path) else {
         return false;
     };
-    let Some(meta) = lookup_scheme_meta_scoped(schemes, &owner, scope) else {
+    let Some(info) = lookup_scheme_info_scoped(schemes, &owner, scope) else {
         return false;
     };
     let role = canonical_method_role(&method);
-    match (meta.kind, role) {
-        (SchemeKind::SymEnc | SchemeKind::PKE | SchemeKind::BlockCipher, Some("encrypt")) => true,
-        (SchemeKind::KEM, Some("encapsulate")) => true,
-        (SchemeKind::MAC, Some("tag")) => true,
-        (SchemeKind::Hash, Some("hash")) => true,
-        (SchemeKind::Sig, Some("sign")) => true,
-        (SchemeKind::Commitment, Some("commit")) => true,
+    let prim_role = scheme_info_to_role(info);
+    match (prim_role, role) {
+        (PrimitiveRole::Aead | PrimitiveRole::SymEnc | PrimitiveRole::Pke, Some("encrypt")) => true,
+        (PrimitiveRole::Kem, Some("encapsulate")) => true,
+        (PrimitiveRole::Mac, Some("tag")) => true,
+        (PrimitiveRole::Hash, Some("hash")) => true,
+        (PrimitiveRole::Signature, Some("sign")) => true,
+        (PrimitiveRole::Unknown, Some("commit"))
+            if info.effective_kind == Some(SchemeKind::Commitment) =>
+        {
+            true
+        }
         _ => false,
     }
 }
@@ -7201,163 +7429,122 @@ fn is_canonical_crypto_namespace(name: &str) -> bool {
     )
 }
 
-fn is_decrypt_or_open_name(lower_last: &str) -> bool {
-    lower_last.contains("decrypt")
-        || lower_last.contains("decipher")
-        || lower_last.contains("unbox")
-        || lower_last.contains("decode")
-        || lower_last.contains("unwrap")
-        || lower_last.contains("unseal")
-        || lower_last.contains("recover")
-        || lower_last.contains("open")
-        || lower_last.starts_with("dec_")
-        || lower_last.ends_with("_dec")
-        || (lower_last.contains("_dec_") && !lower_last.starts_with("partial_dec"))
-        || matches!(lower_last, "dec" | "sdec" | "adec")
+fn is_allowed_deriver_method(is_qualified: bool, lower_last: &str, mrole: Option<&str>) -> bool {
+    if is_qualified {
+        matches!(mrole, Some("tag" | "hash"))
+            || matches!(
+                lower_last,
+                "mac" | "hmac" | "derive" | "expand" | "extract" | "eval"
+            )
+    } else {
+        matches!(mrole, None | Some("tag" | "hash"))
+    }
 }
 
 fn is_otp_pad_deriver_path(path: &str) -> bool {
+    let is_qualified = path.contains('.');
     let last = path.rsplit('.').next().unwrap_or(path);
     let lower_last = last.to_ascii_lowercase();
-    if is_decrypt_or_open_name(&lower_last) {
-        return false;
+    let mrole = canonical_method_role(&lower_last);
+    let empty_schemes = BTreeMap::new();
+    let schema = resolve_call_schema(path, 1, &empty_schemes);
+    if matches!(
+        schema.role,
+        PrimitiveRole::Hash | PrimitiveRole::Kdf | PrimitiveRole::Prf | PrimitiveRole::Mac
+    ) {
+        return is_allowed_deriver_method(is_qualified, &lower_last, mrole);
     }
-    matches!(
-        last,
-        "H" | "RO" | "Hash" | "SHA256" | "SHA3" | "SHA512" | "BLAKE3" | "Blake3" | "Keccak"
-    ) || matches!(
-        lower_last.as_str(),
-        "sha1"
-            | "sha2"
-            | "sha3"
-            | "sha224"
-            | "sha256"
-            | "sha384"
-            | "sha512"
-            | "blake2"
-            | "blake2b"
-            | "blake2s"
-            | "blake3"
-            | "keccak"
-            | "keccak256"
-            | "hash"
-            | "kdf"
-            | "hkdf"
-            | "prf"
-            | "hmac"
-            | "hmac_sha256"
-            | "pbkdf2"
-            | "scrypt"
-            | "argon2"
-    ) || lower_last.starts_with("sha256_")
-        || lower_last.starts_with("sha3_")
-        || lower_last.starts_with("sha512_")
-        || lower_last.starts_with("blake2_")
-        || lower_last.starts_with("blake3_")
-        || lower_last.starts_with("hash_")
-        || lower_last.starts_with("kdf_")
-        || lower_last.starts_with("hkdf_")
-        || lower_last.starts_with("prf_")
-        || lower_last.starts_with("hmac_")
+    !is_qualified
+        && matches!(
+            lower_last.as_str(),
+            "ro" | "sha2"
+                | "sha3"
+                | "sha224"
+                | "sha384"
+                | "blake2"
+                | "blake2b"
+                | "blake2s"
+                | "keccak"
+                | "keccak256"
+                | "argon2"
+        )
 }
 
 fn is_unkeyed_hiding_name(tail_lc: &str) -> bool {
-    matches!(
-        tail_lc,
-        "sha256"
-            | "sha3"
-            | "sha512"
-            | "blake3"
-            | "keccak"
-            | "hash"
-            | "h"
-            | "rom"
-            | "commit"
-            | "commitment"
-            | "com"
-            | "prove"
-            | "sim_prove"
-            | "rerand"
-    ) || tail_lc.starts_with("commit_")
-        || tail_lc.starts_with("prove_")
-        || tail_lc.starts_with("sim_prove_")
-        || tail_lc.starts_with("partial_dec")
-        || tail_lc.starts_with("combine_dlog")
-        || tail_lc.starts_with("rerand_")
-        || tail_lc.starts_with("hom_")
+    (classify_stdlib_bare_fn(tail_lc) == PrimitiveRole::Hash
+        && !matches!(tail_lc, "md5" | "sha1"))
+        || matches!(
+            tail_lc,
+            "sha3"
+                | "keccak"
+                | "rom"
+                | "ro"
+                | "commit"
+                | "commitment"
+                | "com"
+                | "prove"
+                | "sim_prove"
+                | "rerand"
+        )
 }
 
 fn is_hiding_path_name(path: &str) -> bool {
     let last = path.rsplit('.').next().unwrap_or(path);
     let lower_last = last.to_ascii_lowercase();
 
-    // Check decrypt/open exclusions BEFORE any `aes`/`chacha`/`aead`/hashing/enc prefixes.
-    if is_decrypt_or_open_name(&lower_last) {
-        return false;
-    }
-
-    // Hashing / ROM / KDF / PRF / HMAC
-    if is_otp_pad_deriver_path(path) {
+    // Hashing / ROM / KDF / PRF / HMAC and exact protocol operations only.
+    if is_otp_pad_deriver_path(path) || is_unkeyed_hiding_name(&lower_last) {
         return true;
     }
 
-    // Canonical symbolic encryption constructors.
-    if matches!(
-        lower_last.as_str(),
-        "senc" | "aenc" | "pke_enc" | "aead_enc" | "aead_encrypt" | "aes_gcm_enc"
-    ) {
-        return true;
+    // Exact canonical primitive classification via `proofoven_ir::scheme_roles`.
+    let empty_schemes = BTreeMap::new();
+    let schema = resolve_call_schema(path, 2, &empty_schemes);
+    let mrole = canonical_method_role(&lower_last);
+    match schema.role {
+        PrimitiveRole::Aead | PrimitiveRole::SymEnc => {
+            mrole == Some("encrypt")
+                || matches!(
+                    lower_last.as_str(),
+                    "senc"
+                        | "aead_enc"
+                        | "aead_encrypt"
+                        | "aes_gcm_enc"
+                        | "aes_encrypt"
+                        | "chacha_encrypt"
+                        | "xchacha_encrypt"
+                        | "sym_enc"
+                )
+        }
+        PrimitiveRole::Pke => {
+            mrole == Some("encrypt") || matches!(lower_last.as_str(), "pke_enc" | "aenc")
+        }
+        PrimitiveRole::Kem => mrole == Some("encapsulate") || lower_last == "kem_encaps",
+        PrimitiveRole::Mac => {
+            mrole == Some("tag")
+                || matches!(
+                    lower_last.as_str(),
+                    "hmac"
+                        | "hmac_sha256"
+                        | "hmac_sha512"
+                        | "mac"
+                        | "cmac"
+                        | "gmac"
+                        | "kmac"
+                        | "poly1305"
+                )
+        }
+        PrimitiveRole::Signature => mrole == Some("sign") || lower_last == "ds_sign",
+        PrimitiveRole::Hash | PrimitiveRole::Kdf | PrimitiveRole::Prf => {
+            is_allowed_deriver_method(path.contains('.'), &lower_last, mrole)
+        }
+        PrimitiveRole::Otp | PrimitiveRole::Unknown => {
+            // Exact bare compatibility names required by existing tests:
+            // - `sign(sk, msg)` (`gw5_b4a_infoflow_tests.rs:1053`)
+            // - `aead_seal(k, msg)` (`w5_infoflow_tests.rs:941`)
+            matches!(lower_last.as_str(), "sign" | "aead_seal")
+        }
     }
-
-    // Encryption / AEAD / symmetric cipher / threshold combine (tightened prefixes).
-    if lower_last == "aes"
-        || lower_last.starts_with("aes_")
-        || lower_last.starts_with("aes128")
-        || lower_last.starts_with("aes192")
-        || lower_last.starts_with("aes256")
-        || lower_last == "chacha"
-        || lower_last.starts_with("chacha_")
-        || lower_last.starts_with("chacha20")
-        || lower_last.starts_with("xchacha20")
-        || lower_last == "encrypt"
-        || lower_last.starts_with("encrypt_")
-        || lower_last.starts_with("enc_")
-        || lower_last == "seal"
-        || lower_last.starts_with("seal_")
-        || lower_last == "aead"
-        || lower_last.starts_with("aead_")
-        || lower_last.starts_with("partial_dec")
-        || lower_last.starts_with("combine_dlog")
-        || lower_last.starts_with("rerand_")
-        || lower_last == "rerand"
-        || lower_last.starts_with("hom_")
-    {
-        return true;
-    }
-
-    // Commitments / ZKP / Signatures / MACs
-    if lower_last == "commit"
-        || lower_last.starts_with("commit_")
-        || lower_last == "commitment"
-        || lower_last == "com"
-        || lower_last == "prove"
-        || lower_last.starts_with("prove_")
-        || lower_last == "sim_prove"
-        || lower_last.starts_with("sim_prove_")
-        || lower_last == "sign"
-        || lower_last.starts_with("sign_")
-        || lower_last == "ds_sign"
-        || lower_last == "mac"
-        || lower_last.starts_with("mac_")
-        || lower_last == "cmac"
-        || lower_last == "gmac"
-        || lower_last == "tag"
-        || lower_last.starts_with("tag_")
-    {
-        return true;
-    }
-
-    false
 }
 
 fn is_mul_generator_expr(expr: &Expr) -> bool {
