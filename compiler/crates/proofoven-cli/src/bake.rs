@@ -69,9 +69,10 @@ use proofoven_certcheck::core_v3_sim::{
 };
 use proofoven_certcheck::{
     check_certificate, check_certificate_json, check_certificate_v2,
-    check_certificate_v2_json_with_limits, compute_cert_blake3, compute_cert_v2_blake3,
-    CertCheckResult, CheckLimits, HopEvidence, ProofCertificateV1, ProofCertificateV2,
-    RejectReason, RigorLevel, ALLOWED_LEAN_AXIOMS, MAX_JSON_BYTES,
+    check_certificate_v2_json_with_limits, check_certificate_with_source_binding,
+    compute_cert_blake3, compute_cert_v2_blake3, CertCheckResult, CheckLimits, HopEvidence,
+    ProofCertificateV1, ProofCertificateV2, RejectReason, RigorLevel, VerifiedSourceBinding,
+    ALLOWED_LEAN_AXIOMS, MAX_JSON_BYTES,
 };
 use proofoven_lean_bridge::certcheck_bridge::parse_rat_bound;
 use proofoven_lean_bridge::emit::{derive_module_name, sanitize_module_name};
@@ -79,7 +80,7 @@ use proofoven_lean_bridge::runner::verify_lean_source;
 use proofoven_lean_bridge::{
     certify_any_v3_with_lean, emit_certcheck_v1_with_errors, emit_certcheck_v2_with_errors,
     emit_lean_certificate, emit_lean_from_cert_v2, synthesize_any_v3_for_theorem,
-    theorem_targets_v3, verify_cert_v2_differential, verify_with_certcheck_and_lean,
+    theorem_targets_v3, verify_cert_v2_differential, verify_with_certcheck_and_lean_bound,
     verify_with_lean, DifferentialCertReport, LeanCertResult, LeanV3CertResult, V3AnyCert,
     V3AnySynthesisOutcome, E_CERTCHECK_LEAN_DIVERGENCE,
 };
@@ -4288,61 +4289,76 @@ fn certify_prover_report_v3(
                     .map(|(_, e)| e.clone())
                     .unwrap_or_else(|| "no certificate could be synthesized".to_string());
                 if non_v3_ok {
-                    let bound_v1_limits = CheckLimits {
-                        allow_unbound_v1_reduction: true,
-                        ..CheckLimits::default()
-                    };
-                    for cert in &v1_certs {
-                        let res = check_certificate(cert, &bound_v1_limits);
-                        let accepted = res.accepted;
-                        let rej_code = res.diagnostic_code.clone();
-                        let rej_reason = res.reject_reason.as_ref().map(|r| r.to_string());
-                        rust_cert_results.push(res);
-                        if !accepted {
-                            non_v3_ok = false;
-                            non_v3_rejected_burnt = true;
-                            non_v3_rejected_code = rej_code;
-                            non_v3_err = rej_reason
-                                .unwrap_or_else(|| "V1 certificate rejected".to_string());
-                            break;
-                        }
-                        if want_lean {
-                            if let Some(ref root) = resolved_lean_root {
-                                match verify_with_certcheck_and_lean(cert, root) {
-                                    Ok(diff) if diff.agreed && diff.rust_ok => {
-                                        total_lean_ms =
-                                            total_lean_ms.saturating_add(diff.lean_elapsed_ms as u128);
-                                    }
-                                    Ok(diff) => {
+                    match VerifiedSourceBinding::attest_verified_source(&ir.blake3_digest) {
+                        Ok(source_binding) => {
+                            let limits = CheckLimits::default();
+                            for cert in &v1_certs {
+                                let res = check_certificate_with_source_binding(
+                                    cert,
+                                    &limits,
+                                    &source_binding,
+                                );
+                                let accepted = res.accepted;
+                                let rej_code = res.diagnostic_code.clone();
+                                let rej_reason = res.reject_reason.as_ref().map(|r| r.to_string());
+                                rust_cert_results.push(res);
+                                if !accepted {
+                                    non_v3_ok = false;
+                                    non_v3_rejected_burnt = true;
+                                    non_v3_rejected_code = rej_code;
+                                    non_v3_err = rej_reason
+                                        .unwrap_or_else(|| "V1 certificate rejected".to_string());
+                                    break;
+                                }
+                                if want_lean {
+                                    if let Some(ref root) = resolved_lean_root {
+                                        match verify_with_certcheck_and_lean_bound(
+                                            cert,
+                                            root,
+                                            Some(&source_binding),
+                                        ) {
+                                            Ok(diff) if diff.agreed && diff.rust_ok => {
+                                                total_lean_ms = total_lean_ms
+                                                    .saturating_add(diff.lean_elapsed_ms as u128);
+                                            }
+                                            Ok(diff) => {
+                                                non_v3_ok = false;
+                                                non_v3_rejected_burnt = true;
+                                                non_v3_rejected_code = Some(if !diff.agreed {
+                                                    E_CERTCHECK_LEAN_DIVERGENCE.to_string()
+                                                } else {
+                                                    "E_CERT_REJECTED".to_string()
+                                                });
+                                                non_v3_err = format!(
+                                                    "live Lean 4 rejected non-V3 certificate `{}` (rust_ok={}, lean_ok={}): {}",
+                                                    cert.theorem_name,
+                                                    diff.rust_ok,
+                                                    diff.lean_ok,
+                                                    diff.lean_stderr.trim()
+                                                );
+                                                break;
+                                            }
+                                            Err(err) => {
+                                                non_v3_ok = false;
+                                                non_v3_err = format!("Lean 4 bridge error: {err}");
+                                                break;
+                                            }
+                                        }
+                                    } else {
                                         non_v3_ok = false;
-                                        non_v3_rejected_burnt = true;
-                                        non_v3_rejected_code = Some(if !diff.agreed {
-                                            E_CERTCHECK_LEAN_DIVERGENCE.to_string()
-                                        } else {
-                                            "E_CERT_REJECTED".to_string()
-                                        });
-                                        non_v3_err = format!(
-                                            "live Lean 4 rejected non-V3 certificate `{}` (rust_ok={}, lean_ok={}): {}",
-                                            cert.theorem_name,
-                                            diff.rust_ok,
-                                            diff.lean_ok,
-                                            diff.lean_stderr.trim()
-                                        );
-                                        break;
-                                    }
-                                    Err(err) => {
-                                        non_v3_ok = false;
-                                        non_v3_err = format!("Lean 4 bridge error: {err}");
+                                        non_v3_err =
+                                            "Lean 4 workspace (`lean/`) not found for non-V3 theorem"
+                                                .to_string();
                                         break;
                                     }
                                 }
-                            } else {
-                                non_v3_ok = false;
-                                non_v3_err =
-                                    "Lean 4 workspace (`lean/`) not found for non-V3 theorem"
-                                        .to_string();
-                                break;
                             }
+                        }
+                        Err(err) => {
+                            non_v3_ok = false;
+                            non_v3_rejected_burnt = true;
+                            non_v3_rejected_code = Some(E_CERT_SOURCE_MISMATCH.to_string());
+                            non_v3_err = err;
                         }
                     }
                 }
@@ -5492,40 +5508,60 @@ pub(crate) fn certify_prover_report(
         {
             let t0 = Instant::now();
             let mut all_ok = !canonical_certs.is_empty();
-            let bound_v1_limits = CheckLimits {
-                allow_unbound_v1_reduction: true,
-                ..CheckLimits::default()
-            };
-            for (idx, cert) in canonical_certs.iter().enumerate() {
-                let res = check_certificate(cert, &bound_v1_limits);
-                if res.accepted {
-                    certificates_verified += 1;
-                } else {
+            match VerifiedSourceBinding::attest_verified_source(&ir.blake3_digest) {
+                Ok(source_binding) => {
+                    let limits = CheckLimits::default();
+                    for (idx, cert) in canonical_certs.iter().enumerate() {
+                        let res = check_certificate_with_source_binding(
+                            cert,
+                            &limits,
+                            &source_binding,
+                        );
+                        if res.accepted {
+                            certificates_verified += 1;
+                        } else {
+                            all_ok = false;
+                            certificates_failed += 1;
+                            let code = res
+                                .diagnostic_code
+                                .as_deref()
+                                .unwrap_or("E_CERT_REJECTED");
+                            let detail = res
+                                .reject_reason
+                                .as_ref()
+                                .map(|r| r.to_string())
+                                .unwrap_or_else(|| "certificate rejected".to_string());
+                            diagnostics.push(DiagnosticEnvelope::error(
+                                code,
+                                OvenVerdict::Burnt,
+                                Span::default(),
+                                format!(
+                                    "pure-Rust proofoven-certcheck rejected certificate #{idx} (`{}`): {detail}",
+                                    cert.theorem_name
+                                ),
+                            ));
+                            verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
+                                combine_verdict(v, OvenVerdict::Burnt)
+                            }));
+                        }
+                        rust_cert_results.push(res);
+                    }
+                }
+                Err(err) => {
                     all_ok = false;
-                    certificates_failed += 1;
-                    let code = res
-                        .diagnostic_code
-                        .as_deref()
-                        .unwrap_or("E_CERT_REJECTED");
-                    let detail = res
-                        .reject_reason
-                        .as_ref()
-                        .map(|r| r.to_string())
-                        .unwrap_or_else(|| "certificate rejected".to_string());
+                    certificates_failed += canonical_certs.len().max(1);
                     diagnostics.push(DiagnosticEnvelope::error(
-                        code,
+                        E_CERT_SOURCE_MISMATCH,
                         OvenVerdict::Burnt,
                         Span::default(),
                         format!(
-                            "pure-Rust proofoven-certcheck rejected certificate #{idx} (`{}`): {detail}",
-                            cert.theorem_name
+                            "source binding attestation failed for in-memory V1 certificate(s): {err}"
                         ),
                     ));
                     verdict_impact = Some(verdict_impact.map_or(OvenVerdict::Burnt, |v| {
                         combine_verdict(v, OvenVerdict::Burnt)
                     }));
                 }
-                rust_cert_results.push(res);
             }
             // W1-P2-28: Never swallow failed/omitted L3 theorem certifications in multi-theorem files.
             let mut reported_missing: BTreeSet<String> = BTreeSet::new();
@@ -5606,9 +5642,10 @@ pub(crate) fn certify_prover_report(
                 let mut total_rust_us = 0u64;
                 let mut total_lean_ms = 0u64;
                 let mut bridge_err: Option<String> = None;
+                let v1_binding = VerifiedSourceBinding::attest_verified_source(&ir.blake3_digest).ok();
 
                 for (idx, cert) in canonical_certs.iter().enumerate() {
-                    match verify_with_certcheck_and_lean(cert, root) {
+                    match verify_with_certcheck_and_lean_bound(cert, root, v1_binding.as_ref()) {
                         Ok(diff) => {
                             total_rust_us = total_rust_us.saturating_add(diff.rust_elapsed_us);
                             total_lean_ms = total_lean_ms.saturating_add(diff.lean_elapsed_ms);
@@ -15230,10 +15267,7 @@ fn cmd_verify_cert_mixed(
         lean_error: Option<String>,
     }
 
-    let limits = CheckLimits {
-        allow_unbound_v1_reduction: source_path.is_some(),
-        ..CheckLimits::default()
-    };
+    let limits = CheckLimits::default();
     let mut elems: Vec<MixedElem> = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
         let Some(kind) = classify_cert_element(item) else {
@@ -15366,8 +15400,12 @@ fn cmd_verify_cert_mixed(
                     }
                 };
                 let res = check_certificate(&cert, &limits);
-                let unbound_v1_reduction =
-                    res.accepted && source_path.is_none() && cert_v1_requires_source_binding(&cert);
+                let unbound_v1_reduction = matches!(
+                    res.reject_reason,
+                    Some(RejectReason::UnboundV1Reduction { .. })
+                ) || (res.accepted
+                    && source_path.is_none()
+                    && cert_v1_requires_source_binding(&cert));
                 elems.push(MixedElem {
                     idx,
                     schema_label: "v1",
@@ -15389,6 +15427,7 @@ fn cmd_verify_cert_mixed(
     // Optional `--source` binding across ALL elements of the mixed bundle.
     let mut source_typed_ir_blake3: Option<String> = None;
     let mut source_mismatches: Vec<String> = Vec::new();
+    let mut mixed_source_binding: Option<VerifiedSourceBinding> = None;
     if let Some(src_path) = source_path {
         let src_text = match fs::read_to_string(src_path) {
             Ok(s) => s,
@@ -15779,6 +15818,37 @@ fn cmd_verify_cert_mixed(
                 ));
             }
         }
+        if source_mismatches.is_empty() {
+            if let Some(ref sb) = source_typed_ir_blake3 {
+                match VerifiedSourceBinding::attest_verified_source(sb) {
+                    Ok(source_binding) => {
+                        for elem in &mut elems {
+                            if elem.unbound_v1_reduction
+                                && let MixedCertPayload::V1(ref cert) = elem.payload
+                            {
+                                let res = check_certificate_with_source_binding(
+                                    cert,
+                                    &limits,
+                                    &source_binding,
+                                );
+                                elem.rust_ok = res.accepted;
+                                elem.rust_error =
+                                    res.reject_reason.as_ref().map(ToString::to_string);
+                                elem.diag_code = res.diagnostic_code;
+                                elem.unbound_v1_reduction = false;
+                            }
+                        }
+                        mixed_source_binding = Some(source_binding);
+                    }
+                    Err(err) => {
+                        source_mismatches.push(format!(
+                            "source `{}` failed VerifiedSourceBinding attestation: {err}",
+                            src_path.display()
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     // Optional live Lean verification per element (even if Rust rejected, for parity).
@@ -15823,7 +15893,12 @@ fn cmd_verify_cert_mixed(
                         elem.lean_error = Some(e);
                     }
                 },
-                MixedCertPayload::V1(cert) => match verify_with_certcheck_and_lean(cert, &root) {
+                MixedCertPayload::V1(cert) => {
+                    match verify_with_certcheck_and_lean_bound(
+                        cert,
+                        &root,
+                        mixed_source_binding.as_ref(),
+                    ) {
                     Ok(diff) => {
                         total_lean_ms = total_lean_ms.saturating_add(diff.lean_elapsed_ms as u128);
                         elem.lean_ok = Some(diff.lean_ok);
@@ -15835,14 +15910,17 @@ fn cmd_verify_cert_mixed(
                         elem.lean_ok = Some(false);
                         elem.lean_error = Some(e);
                     }
+                    }
                 },
             }
         }
     }
 
+    let source_ok = source_mismatches.is_empty();
     let all_agreed = if use_lean_or_both {
         elems
             .iter()
+            .filter(|e| !(e.unbound_v1_reduction && (!source_ok || source_path.is_none())))
             .all(|e| e.lean_ok.is_some_and(|l_ok| l_ok == e.rust_ok))
     } else {
         true
@@ -15862,7 +15940,6 @@ fn cmd_verify_cert_mixed(
             }
         }
     }
-    let source_ok = source_mismatches.is_empty();
     let all_accepted =
         all_rust_ok && all_lean_ok && source_ok && all_agreed && !has_unbound_v1_reduction;
     let only_v1_failed = source_ok
@@ -16200,6 +16277,7 @@ pub fn cmd_verify_cert(
     // Independently parse & lower `<file.oven>` to `TypedIR` and enforce header binding
     // (`typed_ir_blake3`, theorem name, declared assumptions, and claimed bound).
     let mut source_typed_ir_blake3: Option<String> = None;
+    let mut source_binding: Option<VerifiedSourceBinding> = None;
     if let Some(src_path) = source_path {
         let src_text = match fs::read_to_string(src_path) {
             Ok(s) => s,
@@ -16278,6 +16356,15 @@ pub fn cmd_verify_cert(
             }
             return 1;
         }
+        source_binding = Some(
+            match VerifiedSourceBinding::attest_verified_source(&ir.blake3_digest) {
+                Ok(b) => b,
+                Err(err) => {
+                    emit_io_error("verify-cert", &err, cfg);
+                    return 1;
+                }
+            },
+        );
     }
 
     if use_lean_or_both {
@@ -16295,13 +16382,13 @@ pub fn cmd_verify_cert(
 
         let mut reports: Vec<DifferentialCertReport> = Vec::with_capacity(certs.len());
         let mut rust_results: Vec<CertCheckResult> = Vec::with_capacity(certs.len());
-        let v1_limits = CheckLimits {
-            allow_unbound_v1_reduction: source_path.is_some(),
-            ..CheckLimits::default()
-        };
+        let v1_limits = CheckLimits::default();
         for cert in &certs {
-            let r_res = check_certificate(cert, &v1_limits);
-            match verify_with_certcheck_and_lean(cert, &root) {
+            let r_res = match source_binding.as_ref() {
+                Some(binding) => check_certificate_with_source_binding(cert, &v1_limits, binding),
+                None => check_certificate(cert, &v1_limits),
+            };
+            match verify_with_certcheck_and_lean_bound(cert, &root, source_binding.as_ref()) {
                 Ok(diff) => {
                     rust_results.push(r_res);
                     reports.push(diff);
@@ -16313,8 +16400,14 @@ pub fn cmd_verify_cert(
             }
         }
 
-        let all_agreed = reports.iter().all(|r| r.agreed);
-        let all_accepted = reports.iter().all(|r| r.rust_ok && r.lean_ok);
+        let all_agreed = reports
+            .iter()
+            .zip(rust_results.iter())
+            .all(|(r, rr)| r.agreed && r.rust_ok == rr.accepted);
+        let all_accepted = reports
+            .iter()
+            .zip(rust_results.iter())
+            .all(|(r, rr)| rr.accepted && r.lean_ok);
         let total_rust_us: u64 = reports.iter().map(|r| r.rust_elapsed_us).sum();
         let total_lean_ms: u64 = reports.iter().map(|r| r.lean_elapsed_ms).sum();
         let first = &reports[0];
@@ -16594,13 +16687,13 @@ pub fn cmd_verify_cert(
     // Pure-Rust `proofoven-certcheck` verification (sub-millisecond, zero Lean required)
     let mut results: Vec<CertCheckResult> = Vec::with_capacity(certs.len());
     let mut latencies_us: Vec<u64> = Vec::with_capacity(certs.len());
-    let v1_limits = CheckLimits {
-        allow_unbound_v1_reduction: source_path.is_some(),
-        ..CheckLimits::default()
-    };
+    let v1_limits = CheckLimits::default();
     for cert in &certs {
         let t0 = Instant::now();
-        let res = check_certificate(cert, &v1_limits);
+        let res = match source_binding.as_ref() {
+            Some(binding) => check_certificate_with_source_binding(cert, &v1_limits, binding),
+            None => check_certificate(cert, &v1_limits),
+        };
         latencies_us.push(t0.elapsed().as_micros() as u64);
         results.push(res);
     }

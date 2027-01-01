@@ -6,8 +6,14 @@ use crate::diag::DiagnosticEnvelope;
 use crate::lower::{callee_base_name, collect_all_top_decls, format_expr};
 use crate::types::{BigOEstimate, TypedIr};
 
-/// Maximum allowed span (`end - start`) for a static `big_o(..., vary = (n: start..end))` range.
+/// Maximum allowed range length (`end - start` for half-open `..`, or `end - start + 1`
+/// for inclusive `..=`) for a `big_o(..., vary = (n: start..end))` range, and maximum
+/// number of elements in a `vary` sample list.
 pub const MAX_VARY_SPAN: i128 = 10_000;
+
+/// Maximum allowed individual sample value passed to `big_o(..., vary = ...)`
+/// (range endpoints, explicit sample-list elements, and runtime probe sizes).
+pub const MAX_BIGO_INPUT_VALUE: i128 = 65_536;
 
 /// Validate constant bounds on a `big_o(..., vary = (n: start..end))` range.
 ///
@@ -45,6 +51,14 @@ pub fn validate_bigo_vary_range(
         let sep = if inclusive { "..=" } else { ".." };
         return Some(format!(
             "big_o `vary` entry `{vname}` has reversed range `{s}{sep}{e}` (start must be <= end)"
+        ));
+    }
+    let max_v = BigInt::from(MAX_BIGO_INPUT_VALUE);
+    let min_v = -&max_v;
+    if s < min_v || s > max_v || e < min_v || e > max_v {
+        let sep = if inclusive { "..=" } else { ".." };
+        return Some(format!(
+            "big_o `vary` entry `{vname}` range `{s}{sep}{e}` exceeds the maximum allowed input value of {MAX_BIGO_INPUT_VALUE}"
         ));
     }
     let extra = if inclusive {

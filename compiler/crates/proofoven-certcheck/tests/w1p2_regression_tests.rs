@@ -14,10 +14,11 @@ use proofoven_certcheck::core_v3_mac::{
 };
 use proofoven_certcheck::{
     apply_prhl_step, apply_rule_root, canonical_assumption_games, canonical_rule_table,
-    check_certificate, check_certificate_v2, lookup_rule_ref, replay_prhl_steps, CheckLimits,
-    CryptoBinOp, CryptoConst, CryptoExpr, Domain, GameIr, GameStmt, HopEvidence, HopEvidenceV2,
-    HopProof, HopProofV2, NonNegRat, PrhlStep, ProofCertificateV1, ProofCertificateV2, RatBound,
-    ReductionEvidence, RewriteDir, RigorLevel,
+    check_certificate, check_certificate_v2, check_certificate_with_source_binding,
+    lookup_rule_ref, replay_prhl_steps, CheckLimits, CryptoBinOp, CryptoConst, CryptoExpr,
+    Domain, GameIr, GameStmt, HopEvidence, HopEvidenceV2, HopProof, HopProofV2, NonNegRat,
+    PrhlStep, ProofCertificateV1, ProofCertificateV2, RatBound, ReductionEvidence, RewriteDir,
+    RigorLevel, VerifiedSourceBinding,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -906,13 +907,16 @@ fn g6_v1_reduction_enforces_symbolic_dominance_over_advantage_factor() {
         unbound_res.diagnostic_code.as_deref(),
         Some("E_CERT_SOURCE_MISMATCH")
     );
-    let bound_lim = CheckLimits {
-        allow_unbound_v1_reduction: true,
-        ..CheckLimits::default()
-    };
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert_ok.typed_ir_blake3).unwrap();
     assert!(
-        check_certificate(&cert_ok, &bound_lim).accepted,
+        check_certificate_with_source_binding(&cert_ok, &lim, &binding).accepted,
         "G6: honest source-bound V1 reduction with 2 * Adv(DDH) and factor 2 should pass"
+    );
+    let wrong_digest = blake3::hash(b"wrong-source-digest.oven").to_hex().to_string();
+    let wrong_binding = VerifiedSourceBinding::attest_verified_source(wrong_digest).unwrap();
+    assert!(
+        !check_certificate_with_source_binding(&cert_ok, &lim, &wrong_binding).accepted,
+        "G6: mismatched VerifiedSourceBinding digest must reject V1 reduction"
     );
 }
 

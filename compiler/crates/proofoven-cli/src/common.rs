@@ -2,6 +2,7 @@ use crate::kitchen::{resolve_dir_against_manifest, ResolvedConfig};
 use crate::render::{render_parse_errors, RenderConfig};
 use crate::sarif::{build_sarif_parse_errors, build_sarif_single_error};
 use proofoven_eval::EvalOptions;
+use proofoven_ir::bigo::MAX_BIGO_INPUT_VALUE;
 use proofoven_ir::{lower_and_check, DiagnosticEnvelope, Effect, OvenVerdict, Severity, TypedIr};
 use proofoven_prover::SecurityMetric;
 use proofoven_syntax::{
@@ -339,9 +340,6 @@ pub fn apply_discovered_io_sandbox(opts: &mut EvalOptions, file: Option<&Path>) 
     }
 }
 
-/// Maximum allowed sample size bound in `big_o(..., vary = (n: lo..hi))` / `bench`.
-pub const MAX_BENCH_VARY_BOUND: i128 = 65_536;
-
 enum ConstInt {
     Val(i128),
     Overflow(String),
@@ -407,7 +405,7 @@ fn validate_vary_bound(
 ) -> Result<Option<i128>, String> {
     match val {
         ConstInt::Overflow(raw) => Err(format!(
-            "invalid vary range in bench `{bench_name}` for `{var_name}`: {label} bound `{raw}` exceeds maximum allowed value ({MAX_BENCH_VARY_BOUND})"
+            "invalid vary range in bench `{bench_name}` for `{var_name}`: {label} bound `{raw}` exceeds maximum allowed value ({MAX_BIGO_INPUT_VALUE})"
         )),
         ConstInt::Val(v) => {
             if v < 0 {
@@ -415,9 +413,9 @@ fn validate_vary_bound(
                     "invalid vary range in bench `{bench_name}` for `{var_name}`: {label} bound ({v}) must be non-negative"
                 ));
             }
-            if v > MAX_BENCH_VARY_BOUND {
+            if v > MAX_BIGO_INPUT_VALUE {
                 return Err(format!(
-                    "invalid vary range in bench `{bench_name}` for `{var_name}`: {label} bound ({v}) exceeds maximum allowed value ({MAX_BENCH_VARY_BOUND})"
+                    "invalid vary range in bench `{bench_name}` for `{var_name}`: {label} bound ({v}) exceeds maximum allowed value ({MAX_BIGO_INPUT_VALUE})"
                 ));
             }
             Ok(Some(v))

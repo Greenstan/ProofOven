@@ -8,7 +8,7 @@ use crate::status::{OverallEngineStatus, ParsedEngineReport};
 use crate::tamarin::{
     run_tamarin, swap_diff_in_model, translate_to_tamarin, TamarinExecError, TamarinRunOptions,
 };
-use proofoven_ir::TypedIr;
+use proofoven_ir::{audit_types::CheckOutcome, TypedIr};
 use proofoven_syntax::SourceFile;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -1104,6 +1104,7 @@ pub struct O12Report {
     pub heuristic_invariance_passed: bool,
     pub heuristic_verdicts: Vec<(String, String)>,
     pub duality_passed: bool,
+    pub duality_outcome: CheckOutcome<String>,
     pub diff_symmetry_passed: bool,
     pub consistent: bool,
     pub details: Vec<String>,
@@ -1131,6 +1132,9 @@ pub fn run_o12_self_consistency(
                 heuristic_invariance_passed: false,
                 heuristic_verdicts: Vec::new(),
                 duality_passed: false,
+                duality_outcome: CheckOutcome::Skipped {
+                    reason: format!("translate_to_tamarin failed: {e}"),
+                },
                 diff_symmetry_passed: false,
                 consistent: false,
                 details: vec![format!("translate_to_tamarin failed: {e}")],
@@ -1187,7 +1191,25 @@ pub fn run_o12_self_consistency(
     }
 
     // 2. Duality check on first `all-traces` secrecy/keystream lemma: check `all-traces φ` vs `exists-trace ¬φ`.
-    let duality_passed = run_duality_check(&tr_tam, tamarin_opts, &mut details);
+    let duality_outcome = run_duality_check(&tr_tam, tamarin_opts);
+    let duality_passed = match &duality_outcome {
+        CheckOutcome::CheckedPass => true,
+        CheckOutcome::Skipped { reason } => {
+            // Not applicable when the theory contains no secrecy lemma (mirrors
+            // `diff_symmetry_passed` when `!model.has_diff`), while explicitly
+            // preserving `duality_outcome == Skipped` so callers can tell skipped from proved.
+            details.push(format!("duality check skipped ({reason})"));
+            true
+        }
+        CheckOutcome::CheckedFail(reason) => {
+            details.push(reason.clone());
+            false
+        }
+        CheckOutcome::BudgetExhausted { limit } => {
+            details.push(format!("duality check budget exhausted ({limit})"));
+            false
+        }
+    };
 
     // 3. Diff / choice equivalence symmetry
     let diff_symmetry_passed = if model.has_diff {
@@ -1210,6 +1232,7 @@ pub fn run_o12_self_consistency(
         heuristic_invariance_passed,
         heuristic_verdicts,
         duality_passed,
+        duality_outcome,
         diff_symmetry_passed,
         consistent,
         details,
@@ -1219,44 +1242,50 @@ pub fn run_o12_self_consistency(
 fn run_duality_check(
     tr: &crate::tamarin::TranslatedTamarin,
     opts: &TamarinRunOptions,
-    details: &mut Vec<String>,
-) -> bool {
-    // Pick the last secrecy lemma in `tr.source` and add its negated `exists-trace` dual.
+) -> CheckOutcome<String> {
+    // Pick the first secrecy lemma in `tr.source` and add its negated `exists-trace` dual.
     let marker = "lemma sec_";
     let Some(pos) = tr.source.find(marker) else {
-        details.push("duality check skipped (no secrecy lemma in theory)".to_string());
-        return true;
+        return CheckOutcome::Skipped {
+            reason: "no secrecy lemma in theory".to_string(),
+        };
     };
     let tail = &tr.source[pos..];
     let Some(end_lemma) = tail.find("\n\n") else {
-        details.push("duality check failed closed: could not locate end of secrecy lemma block".to_string());
-        return false;
+        return CheckOutcome::CheckedFail(
+            "duality check failed closed: could not locate end of secrecy lemma block".to_string(),
+        );
     };
     let lemma_block = &tail[..end_lemma];
     let Some(name_end) = lemma_block.find(':') else {
-        details.push("duality check failed closed: malformed secrecy lemma header (missing ':')".to_string());
-        return false;
+        return CheckOutcome::CheckedFail(
+            "duality check failed closed: malformed secrecy lemma header (missing ':')".to_string(),
+        );
     };
     let lemma_name = lemma_block["lemma ".len()..name_end].trim();
     let Some(q_start) = lemma_block.find('"') else {
-        details.push(format!("duality check failed closed: secrecy lemma `{lemma_name}` missing opening quote"));
-        return false;
+        return CheckOutcome::CheckedFail(format!(
+            "duality check failed closed: secrecy lemma `{lemma_name}` missing opening quote"
+        ));
     };
     let Some(q_rel_end) = lemma_block[q_start + 1..].find('"') else {
-        details.push(format!("duality check failed closed: secrecy lemma `{lemma_name}` missing closing quote"));
-        return false;
+        return CheckOutcome::CheckedFail(format!(
+            "duality check failed closed: secrecy lemma `{lemma_name}` missing closing quote"
+        ));
     };
     let formula = &lemma_block[q_start + 1..q_start + 1 + q_rel_end];
     let Some((lhs, rhs)) = formula.split_once("==>") else {
-        details.push(format!("duality check failed closed: secrecy lemma `{lemma_name}` missing `==>` implication"));
-        return false;
+        return CheckOutcome::CheckedFail(format!(
+            "duality check failed closed: secrecy lemma `{lemma_name}` missing `==>` implication"
+        ));
     };
     let lhs_ex = lhs.trim().replacen("All ", "Ex ", 1);
     let dual_formula = format!("{lhs_ex} & not ({})", rhs.trim());
     let dual_name = format!("o12_dual_{lemma_name}");
     if !tr.source.contains("\nend\n") {
-        details.push(format!("duality check failed closed: theory missing terminating `end` for `{dual_name}`"));
-        return false;
+        return CheckOutcome::CheckedFail(format!(
+            "duality check failed closed: theory missing terminating `end` for `{dual_name}`"
+        ));
     }
     let augmented = tr.source.replacen(
         "\nend\n",
@@ -1270,9 +1299,14 @@ fn run_duality_check(
     ));
     match run_tamarin(&augmented, &expected, opts) {
         Ok(rep) => {
+            if rep.timed_out {
+                return CheckOutcome::BudgetExhausted {
+                    limit: format!("tamarin timeout ({:?})", opts.timeout),
+                };
+            }
             let orig = rep.obligations.get(lemma_name);
             let dual = rep.obligations.get(&dual_name);
-            let ok = match (orig, dual) {
+            match (orig, dual) {
                 (
                     Some(crate::status::ObligationStatus::Proved { .. }),
                     Some(crate::status::ObligationStatus::SanityFail { .. }),
@@ -1280,19 +1314,25 @@ fn run_duality_check(
                 | (
                     Some(crate::status::ObligationStatus::CandidateBurnt { .. }),
                     Some(crate::status::ObligationStatus::SanityPass { .. }),
-                ) => true,
+                ) => CheckOutcome::CheckedPass,
                 // Note: for `exists-trace` duals, `falsified - no trace found` comes back as SanityFail,
                 // meaning `all-traces φ` Proved and `exists-trace ¬φ` Falsified -> DISAGREE = consistent!
-                _ => {
-                    details.push(format!("duality mismatch on `{lemma_name}`: orig={orig:?}, dual={dual:?}"));
-                    false
-                }
-            };
-            ok
+                _ => CheckOutcome::CheckedFail(format!(
+                    "duality mismatch on `{lemma_name}`: orig={orig:?}, dual={dual:?}"
+                )),
+            }
         }
         Err(e) => {
-            details.push(format!("duality check failed to run: {e}"));
-            false
+            if matches!(
+                &e,
+                TamarinExecError::Unavailable { binary, .. } if binary.contains("timed out")
+            ) {
+                CheckOutcome::BudgetExhausted {
+                    limit: e.to_string(),
+                }
+            } else {
+                CheckOutcome::CheckedFail(format!("duality check failed to run: {e}"))
+            }
         }
     }
 }
@@ -1372,9 +1412,15 @@ mod duality_fail_closed_tests {
     #[test]
     fn run_duality_check_skips_when_no_secrecy_lemma() {
         let tr = mk_tr("theory T\nbegin\nend\n");
-        let mut details = Vec::new();
-        assert!(run_duality_check(&tr, &TamarinRunOptions::default(), &mut details));
-        assert!(details.iter().any(|d| d.contains("skipped")));
+        let outcome = run_duality_check(&tr, &TamarinRunOptions::default());
+        assert!(outcome.is_skipped(), "expected Skipped, got {outcome:?}");
+        assert!(!outcome.is_pass());
+        assert!(!outcome.has_failure());
+        assert!(outcome.is_inconclusive());
+        assert!(
+            matches!(outcome, CheckOutcome::Skipped { ref reason } if !reason.is_empty()),
+            "expected non-empty skip reason, got {outcome:?}"
+        );
     }
 
     #[test]
@@ -1394,14 +1440,17 @@ mod duality_fail_closed_tests {
             "theory T\nbegin\nlemma sec_a: all-traces \"All x #i. A(x)@i ==> B(x)@i\"\n\n",
         ] {
             let tr = mk_tr(bad);
-            let mut details = Vec::new();
+            let outcome = run_duality_check(&tr, &TamarinRunOptions::default());
             assert!(
-                !run_duality_check(&tr, &TamarinRunOptions::default(), &mut details),
-                "expected fail-closed false for malformed theory:\n{bad}"
+                outcome.is_fail(),
+                "expected CheckedFail for malformed theory:\n{bad}\ngot: {outcome:?}"
             );
+            assert!(!outcome.is_pass());
+            assert!(outcome.has_failure());
+            assert!(!outcome.is_inconclusive());
             assert!(
-                details.iter().any(|d| d.contains("failed closed")),
-                "expected fail-closed diagnostic for:\n{bad}\ngot: {details:?}"
+                matches!(outcome, CheckOutcome::CheckedFail(ref msg) if msg.contains("failed closed")),
+                "expected fail-closed diagnostic for:\n{bad}\ngot: {outcome:?}"
             );
         }
     }

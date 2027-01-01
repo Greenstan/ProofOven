@@ -298,7 +298,7 @@ impl DeepCryptoExpr {
                 format!("(game_let {} {} {})", sanitize_sexp_atom(x), r.to_sexp(), b.to_sexp())
             }
             DeepCryptoExpr::Sample(x, d, b) => {
-                let dist_tok = if d.starts_with('$') {
+                let dist_tok = if is_encoded_dist_tag(d) {
                     d.clone()
                 } else {
                     match d.as_str() {
@@ -719,8 +719,15 @@ fn sexp_atom_to_crypto_expr(a: &str) -> DeepCryptoExpr {
     }
 }
 
+fn is_encoded_dist_tag(d: &str) -> bool {
+    d.starts_with("$bits$")
+        || d.starts_with("$zq$")
+        || d.starts_with("$zqstar$")
+        || d.starts_with("$dist$")
+}
+
 fn normalize_sample_dist(d: &str) -> String {
-    if d.starts_with('$') {
+    if is_encoded_dist_tag(d) {
         return d.to_string();
     }
     match d {
@@ -899,6 +906,22 @@ pub enum CanonExpr {
         params: Vec<String>,
         body: Box<CanonExpr>,
     },
+    /// Assignment statement inside a lowered `Stmt::Match` arm (typed replacement for `__arm_assign_<var>`).
+    MatchArmAssign {
+        target: String,
+        value: Box<CanonExpr>,
+    },
+    /// Statement-level `match` preserved as an effectful expression node (typed replacement for `__stmt_match`).
+    StmtMatch {
+        scrutinee: Box<CanonExpr>,
+        arms: Vec<CanonExpr>,
+    },
+    /// Opaque sentinel emitted when branch-mutation threading hits the nesting depth cutoff
+    /// (typed replacement for `$branch_depth_cutoff_{depth}$`).
+    BranchDepthCutoff {
+        depth: usize,
+        captured: Vec<CanonExpr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -995,13 +1018,82 @@ pub enum CanonStmt {
     EffectExpr(CanonExpr),
 }
 
-/// A canonicalized `.oven` game along with its lowered deep `CryptoExpr` and BLAKE3 digest.
+/// A canonicalized `.oven` game along with its lowered deep `CryptoExpr`, BLAKE3 digest,
+/// and observable lowering-budget status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanonGame {
     pub name: String,
     pub stmts: Vec<CanonStmt>,
     pub crypto_expr: DeepCryptoExpr,
     pub digest: String,
+    #[serde(default)]
+    pub budget_exhausted: bool,
+    #[serde(default)]
+    pub budget_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LowerBudget {
+    exhausted: bool,
+    reason: Option<String>,
+}
+
+impl LowerBudget {
+    fn record_branch_depth_cutoff(&mut self, depth: usize) {
+        if !self.exhausted {
+            self.exhausted = true;
+            self.reason = Some(format!("branch nesting depth cutoff ({depth})"));
+        }
+    }
+}
+
+/// Returns `true` when `callee` is one of the remaining compiler-internal `CanonExpr::Call` tags
+/// (so variable/callee/inlining walkers never mistake internal heads for user identifiers).
+fn is_internal_canon_callee(callee: &str) -> bool {
+    let base = callee
+        .split_once("$eff_")
+        .map(|(b, _)| b)
+        .unwrap_or(callee);
+    matches!(
+        base,
+        "$float"
+            | "$apply"
+            | "$index"
+            | "$none"
+            | "$slice"
+            | "$list"
+            | "$set"
+            | "$map"
+            | "$list_comp"
+            | "$set_comp"
+            | "$sample_inline"
+            | "$range"
+            | "$range_inc"
+            | "$card"
+            | "$prob"
+            | "$realizes"
+            | "$indiff"
+            | "$unit"
+            | "$tbl_upd"
+            | "$field_upd"
+            | "$match_arm"
+            | "$loop_idx_mut"
+            | "$using_bind"
+            | "$using_call"
+            | "__loop_mut"
+            | "__pat_index"
+    ) || base.starts_with("$field$")
+        || base.starts_with("$method$")
+        || base.starts_with("$named$")
+        || base.starts_with("$proj$")
+        || base.starts_with("$arm_")
+        || base.starts_with("$loop_")
+        || base.starts_with("$opaque_")
+        || base.starts_with("__lambda_")
+        || base.starts_with("__stmt_")
+        || base.starts_with("__pat_ctor_")
+        || base.starts_with("__pat_field_")
+        || base.starts_with("__on_")
 }
 
 // ============================================================================
@@ -1742,9 +1834,9 @@ fn lower_match_arm_stmts(stmts: &[CanonStmt]) -> CanonExpr {
                 }],
             },
             CanonStmt::EffectExpr(e) => e.clone(),
-            CanonStmt::Assign { var, rhs } => CanonExpr::Call {
-                callee: format!("__arm_assign_{var}"),
-                args: vec![rhs.clone()],
+            CanonStmt::Assign { var, rhs } => CanonExpr::MatchArmAssign {
+                target: var.clone(),
+                value: Box::new(rhs.clone()),
             },
             CanonStmt::Sample { var, dist } => CanonExpr::Call {
                 callee: "$arm_sample".to_string(),
@@ -1936,17 +2028,20 @@ fn lower_syntax_stmts_with_counter(
             // R3-PRV-03 + DS:EXT-GW5-131: Never silently drop control-flow / leakage / abort
             // statements and never Debug-stringify match-arm statements!
             Stmt::Match { scrutinee, arms } => {
-                let mut args = vec![lower_syntax_expr_with_counter(&scrutinee.node, tmp_counter)];
+                let mut match_arms = Vec::with_capacity(arms.len());
                 for (pat, body) in arms {
                     let body_stmts = lower_syntax_stmts_with_counter(body, tmp_counter);
-                    args.push(CanonExpr::Call {
+                    match_arms.push(CanonExpr::Call {
                         callee: "$match_arm".to_string(),
                         args: vec![lower_pattern_tag(pat), lower_match_arm_stmts(&body_stmts)],
                     });
                 }
-                out.push(CanonStmt::EffectExpr(CanonExpr::Call {
-                    callee: "__stmt_match".to_string(),
-                    args,
+                out.push(CanonStmt::EffectExpr(CanonExpr::StmtMatch {
+                    scrutinee: Box::new(lower_syntax_expr_with_counter(
+                        &scrutinee.node,
+                        tmp_counter,
+                    )),
+                    arms: match_arms,
                 }));
             }
             Stmt::Abort(msg) => {
@@ -2841,7 +2936,7 @@ fn collect_pure_fn_defs(
     fn expr_callees(e: &CanonExpr, out: &mut BTreeSet<String>) {
         match e {
             CanonExpr::Call { callee, args } => {
-                if !callee.starts_with('$') && !callee.starts_with("__") {
+                if !is_internal_canon_callee(callee) {
                     out.insert(callee.clone());
                 }
                 for a in args {
@@ -2868,6 +2963,18 @@ fn collect_pure_fn_defs(
                 expr_callees(else_expr, out);
             }
             CanonExpr::Lambda { body, .. } => expr_callees(body, out),
+            CanonExpr::MatchArmAssign { value, .. } => expr_callees(value, out),
+            CanonExpr::StmtMatch { scrutinee, arms } => {
+                expr_callees(scrutinee, out);
+                for arm in arms {
+                    expr_callees(arm, out);
+                }
+            }
+            CanonExpr::BranchDepthCutoff { captured, .. } => {
+                for c in captured {
+                    expr_callees(c, out);
+                }
+            }
             CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) | CanonExpr::Var(_) => {}
         }
     }
@@ -2924,6 +3031,13 @@ fn canon_expr_size(e: &CanonExpr) -> usize {
             else_expr,
         } => 1 + canon_expr_size(cond) + canon_expr_size(then_expr) + canon_expr_size(else_expr),
         CanonExpr::Lambda { body, .. } => 1 + canon_expr_size(body),
+        CanonExpr::MatchArmAssign { value, .. } => 1 + canon_expr_size(value),
+        CanonExpr::StmtMatch { scrutinee, arms } => {
+            1 + canon_expr_size(scrutinee) + arms.iter().map(canon_expr_size).sum::<usize>()
+        }
+        CanonExpr::BranchDepthCutoff { captured, .. } => {
+            1 + captured.iter().map(canon_expr_size).sum::<usize>()
+        }
     }
 }
 
@@ -2997,6 +3111,30 @@ fn subst_canon_expr_map(expr: &CanonExpr, map: &BTreeMap<String, CanonExpr>) -> 
                 body: Box::new(subst_canon_expr_map(body, &inner_map)),
             }
         }
+        CanonExpr::MatchArmAssign { target, value } => {
+            let new_target = match map.get(target) {
+                Some(CanonExpr::Var(v)) => v.clone(),
+                _ => target.clone(),
+            };
+            CanonExpr::MatchArmAssign {
+                target: new_target,
+                value: Box::new(subst_canon_expr_map(value, map)),
+            }
+        }
+        CanonExpr::StmtMatch { scrutinee, arms } => CanonExpr::StmtMatch {
+            scrutinee: Box::new(subst_canon_expr_map(scrutinee, map)),
+            arms: arms
+                .iter()
+                .map(|arm| subst_canon_expr_map(arm, map))
+                .collect(),
+        },
+        CanonExpr::BranchDepthCutoff { depth, captured } => CanonExpr::BranchDepthCutoff {
+            depth: *depth,
+            captured: captured
+                .iter()
+                .map(|c| subst_canon_expr_map(c, map))
+                .collect(),
+        },
     }
 }
 
@@ -3015,7 +3153,7 @@ fn inline_pure_fns_in_expr(
                 .iter()
                 .map(|a| inline_pure_fns_in_expr(a, pure_fns, blocked, depth))
                 .collect();
-            if !blocked.contains(callee) && !callee.starts_with('$') {
+            if !blocked.contains(callee) && !is_internal_canon_callee(callee) {
                 if let Some(def) = pure_fns.get(callee) {
                     if def.params.len() == new_args.len() {
                         // Prevent dynamic capture of any free global referenced inside `def`.
@@ -3078,7 +3216,30 @@ fn inline_pure_fns_in_expr(
                 )),
             }
         }
-        atom => atom.clone(),
+        CanonExpr::MatchArmAssign { target, value } => CanonExpr::MatchArmAssign {
+            target: target.clone(),
+            value: Box::new(inline_pure_fns_in_expr(value, pure_fns, blocked, depth)),
+        },
+        CanonExpr::StmtMatch { scrutinee, arms } => CanonExpr::StmtMatch {
+            scrutinee: Box::new(inline_pure_fns_in_expr(scrutinee, pure_fns, blocked, depth)),
+            arms: arms
+                .iter()
+                .map(|arm| inline_pure_fns_in_expr(arm, pure_fns, blocked, depth))
+                .collect(),
+        },
+        CanonExpr::BranchDepthCutoff {
+            depth: cutoff_depth,
+            captured,
+        } => CanonExpr::BranchDepthCutoff {
+            depth: *cutoff_depth,
+            captured: captured
+                .iter()
+                .map(|c| inline_pure_fns_in_expr(c, pure_fns, blocked, depth))
+                .collect(),
+        },
+        CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) | CanonExpr::Var(_) => {
+            expr.clone()
+        }
     }
 }
 
@@ -3221,6 +3382,9 @@ fn is_pure_expr_with_params(expr: &CanonExpr, effect_params: &BTreeSet<String>) 
             }
             is_pure_expr_with_params(body, &inner)
         }
+        CanonExpr::MatchArmAssign { .. }
+        | CanonExpr::StmtMatch { .. }
+        | CanonExpr::BranchDepthCutoff { .. } => false,
         CanonExpr::Call { callee, args } => {
             if effect_params.contains(callee) {
                 return false;
@@ -3262,7 +3426,6 @@ fn is_pure_expr_with_params(expr: &CanonExpr, effect_params: &BTreeSet<String>) 
                 || low.starts_with("__on_")
                 || low.starts_with("__stmt_")
                 || low.starts_with("__loop_mut")
-                || low.starts_with("__arm_assign_")
                 || low.starts_with("__lambda_")
                 || low.starts_with("$arm_")
                 || low.starts_with("$loop_")
@@ -3446,7 +3609,27 @@ fn normalize_canon_expr_with_params(
             params: params.clone(),
             body: Box::new(normalize_canon_expr_with_params(body, effect_params)),
         },
-        atom => atom.clone(),
+        CanonExpr::MatchArmAssign { target, value } => CanonExpr::MatchArmAssign {
+            target: target.clone(),
+            value: Box::new(normalize_canon_expr_with_params(value, effect_params)),
+        },
+        CanonExpr::StmtMatch { scrutinee, arms } => CanonExpr::StmtMatch {
+            scrutinee: Box::new(normalize_canon_expr_with_params(scrutinee, effect_params)),
+            arms: arms
+                .iter()
+                .map(|arm| normalize_canon_expr_with_params(arm, effect_params))
+                .collect(),
+        },
+        CanonExpr::BranchDepthCutoff { depth, captured } => CanonExpr::BranchDepthCutoff {
+            depth: *depth,
+            captured: captured
+                .iter()
+                .map(|c| normalize_canon_expr_with_params(c, effect_params))
+                .collect(),
+        },
+        CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) | CanonExpr::Var(_) => {
+            expr.clone()
+        }
     }
 }
 
@@ -3560,7 +3743,7 @@ fn collect_canon_expr_vars(expr: &CanonExpr, out: &mut BTreeSet<String>) {
         CanonExpr::Call { callee, args } => {
             // RT4-W1-02: Track local closure / function-alias callees (and dotted receiver roots)
             // so `eliminate_dead_assigns` NEVER deletes live local closures like `f = |u| sk`.
-            if !callee.is_empty() && !callee.starts_with("__") && !callee.starts_with('$') {
+            if !callee.is_empty() && !is_internal_canon_callee(callee) {
                 out.insert(callee.clone());
                 if let Some((root, _)) = callee.split_once('.') {
                     if !root.is_empty() {
@@ -3593,6 +3776,23 @@ fn collect_canon_expr_vars(expr: &CanonExpr, out: &mut BTreeSet<String>) {
                 inner.remove(p);
             }
             out.extend(inner);
+        }
+        CanonExpr::MatchArmAssign { target, value } => {
+            if !target.is_empty() {
+                out.insert(target.clone());
+            }
+            collect_canon_expr_vars(value, out);
+        }
+        CanonExpr::StmtMatch { scrutinee, arms } => {
+            collect_canon_expr_vars(scrutinee, out);
+            for arm in arms {
+                collect_canon_expr_vars(arm, out);
+            }
+        }
+        CanonExpr::BranchDepthCutoff { captured, .. } => {
+            for c in captured {
+                collect_canon_expr_vars(c, out);
+            }
         }
         CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) => {}
     }
@@ -3856,7 +4056,7 @@ fn collect_free_vars_expr(expr: &CanonExpr, bound: &BTreeSet<String>, free: &mut
             collect_free_vars_expr(rhs, bound, free);
         }
         CanonExpr::Call { callee, args } => {
-            if !callee.is_empty() && !callee.starts_with("__") && !callee.starts_with('$') {
+            if !callee.is_empty() && !is_internal_canon_callee(callee) {
                 if !bound.contains(callee) {
                     free.insert(callee.clone());
                 }
@@ -3890,6 +4090,23 @@ fn collect_free_vars_expr(expr: &CanonExpr, bound: &BTreeSet<String>, free: &mut
                 inner.insert(p.clone());
             }
             collect_free_vars_expr(body, &inner, free);
+        }
+        CanonExpr::MatchArmAssign { target, value } => {
+            if !target.is_empty() && !bound.contains(target) {
+                free.insert(target.clone());
+            }
+            collect_free_vars_expr(value, bound, free);
+        }
+        CanonExpr::StmtMatch { scrutinee, arms } => {
+            collect_free_vars_expr(scrutinee, bound, free);
+            for arm in arms {
+                collect_free_vars_expr(arm, bound, free);
+            }
+        }
+        CanonExpr::BranchDepthCutoff { captured, .. } => {
+            for c in captured {
+                collect_free_vars_expr(c, bound, free);
+            }
         }
         CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) => {}
     }
@@ -3929,15 +4146,7 @@ fn alpha_rename_expr(
             rhs: Box::new(alpha_rename_expr(rhs, env, st)),
         },
         CanonExpr::Call { callee, args } => {
-            let new_callee = if let Some(target_var) = callee.strip_prefix("__arm_assign_") {
-                // RT4-W1-03: Keep `__arm_assign_<var>` synchronized with alpha-renaming so
-                // `stmts_mutates_var` still sees the `match`-arm write to the renamed variable!
-                if let Some(renamed) = env.get(target_var) {
-                    format!("__arm_assign_{renamed}")
-                } else {
-                    callee.clone()
-                }
-            } else if let Some(renamed) = env.get(callee) {
+            let new_callee = if let Some(renamed) = env.get(callee) {
                 renamed.clone()
             } else if let Some((root, rest)) = callee.split_once('.') {
                 if let Some(renamed_root) = env.get(root) {
@@ -3978,7 +4187,29 @@ fn alpha_rename_expr(
                 body: Box::new(alpha_rename_expr(body, &inner_env, st)),
             }
         }
-        atom => atom.clone(),
+        CanonExpr::MatchArmAssign { target, value } => {
+            // RT4-W1-03: Keep `MatchArmAssign.target` synchronized with alpha-renaming so
+            // `stmts_mutates_var` still sees the `match`-arm write to the renamed variable!
+            CanonExpr::MatchArmAssign {
+                target: env.get(target).cloned().unwrap_or_else(|| target.clone()),
+                value: Box::new(alpha_rename_expr(value, env, st)),
+            }
+        }
+        CanonExpr::StmtMatch { scrutinee, arms } => CanonExpr::StmtMatch {
+            scrutinee: Box::new(alpha_rename_expr(scrutinee, env, st)),
+            arms: arms
+                .iter()
+                .map(|arm| alpha_rename_expr(arm, env, st))
+                .collect(),
+        },
+        CanonExpr::BranchDepthCutoff { depth, captured } => CanonExpr::BranchDepthCutoff {
+            depth: *depth,
+            captured: captured
+                .iter()
+                .map(|c| alpha_rename_expr(c, env, st))
+                .collect(),
+        },
+        CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) => expr.clone(),
     }
 }
 
@@ -4219,23 +4450,50 @@ pub fn canonicalize_canon_stmts(stmts: &[CanonStmt]) -> Vec<CanonStmt> {
 fn collect_stmts_assigned_vars(stmts: &[CanonStmt], out: &mut BTreeSet<String>) {
     for s in stmts {
         match s {
-            CanonStmt::Assign { var, .. }
-            | CanonStmt::Sample { var, .. }
-            | CanonStmt::Recv { var, .. } => {
+            CanonStmt::Assign { var, rhs } => {
                 out.insert(var.clone());
+                collect_expr_arm_assigns(rhs, out);
             }
+            CanonStmt::Sample { var, dist } => {
+                out.insert(var.clone());
+                collect_expr_arm_assigns(dist, out);
+            }
+            CanonStmt::Recv { var, source } => {
+                out.insert(var.clone());
+                collect_expr_arm_assigns(source, out);
+            }
+            CanonStmt::Return(e) => {
+                if let Some(ex) = e {
+                    collect_expr_arm_assigns(ex, out);
+                }
+            }
+            CanonStmt::Verify { cond, .. } => collect_expr_arm_assigns(cond, out),
+            CanonStmt::Send { msg, .. } => collect_expr_arm_assigns(msg, out),
+            CanonStmt::EffectExpr(e) => collect_expr_arm_assigns(e, out),
             CanonStmt::If {
+                cond,
                 then_branch,
                 else_branch,
-                ..
             } => {
+                collect_expr_arm_assigns(cond, out);
                 collect_stmts_assigned_vars(then_branch, out);
                 collect_stmts_assigned_vars(else_branch, out);
             }
-            CanonStmt::For { body, .. } | CanonStmt::While { body, .. } => {
+            CanonStmt::For { iter, body, .. } => {
+                collect_expr_arm_assigns(iter, out);
                 collect_stmts_assigned_vars(body, out);
             }
-            _ => {}
+            CanonStmt::While {
+                cond,
+                expected_iters,
+                body,
+            } => {
+                collect_expr_arm_assigns(cond, out);
+                if let Some(ei) = expected_iters {
+                    collect_expr_arm_assigns(ei, out);
+                }
+                collect_stmts_assigned_vars(body, out);
+            }
         }
     }
 }
@@ -4275,10 +4533,62 @@ fn branch_may_return(stmts: &[CanonStmt]) -> bool {
     })
 }
 
+/// Return mutated loop variables that are absent from the contiguous post-loop
+/// barrier prefix (`__loop_mut` / `$loop_idx_mut`), keeping barrier emission
+/// idempotent for any subset of `mutated`.
+fn missing_loop_barriers(
+    mutated: &[String],
+    loop_var: Option<&str>,
+    rest: &[CanonStmt],
+) -> Vec<String> {
+    if mutated.is_empty() {
+        return Vec::new();
+    }
+    let barrier_prefix_len = rest
+        .iter()
+        .take_while(|s| {
+            matches!(
+                s,
+                CanonStmt::Assign {
+                    rhs: CanonExpr::Call { callee, .. },
+                    ..
+                } if callee == "__loop_mut" || callee == "$loop_idx_mut"
+            )
+        })
+        .count();
+    let existing = &rest[..barrier_prefix_len];
+    mutated
+        .iter()
+        .filter(|mv| {
+            let expected_callee = if loop_var == Some(mv.as_str()) {
+                "$loop_idx_mut"
+            } else {
+                "__loop_mut"
+            };
+            !existing.iter().any(|s| {
+                // Match on the barrier callee and pre-barrier input argument `args[0]` rather
+                // than the LHS `var`, because `alpha_rename_stmts` renames each barrier's LHS to
+                // a fresh `_vN` while leaving `args[0]` referencing the loop-mutated variable.
+                matches!(
+                    s,
+                    CanonStmt::Assign {
+                        rhs: CanonExpr::Call { callee, args },
+                        ..
+                    } if callee == expected_callee
+                        && args.len() == 2
+                        && matches!(args.first(), Some(CanonExpr::Var(v)) if v == *mv)
+                )
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 fn preserve_branch_and_loop_mutations(
     stmts: &[CanonStmt],
     outer_defined: &BTreeSet<String>,
     depth: usize,
+    budget: &mut LowerBudget,
 ) -> Vec<CanonStmt> {
     let mut defined = outer_defined.clone();
     let mut out = Vec::with_capacity(stmts.len());
@@ -4307,17 +4617,19 @@ fn preserve_branch_and_loop_mutations(
                 if !rest.is_empty() && (mutates_live || has_early_return) {
                     if depth >= 16 {
                         // RT3-W1-04: Never silently drop live branch mutations at the nesting
-                        // depth cutoff — emit an opaque un-equatable sentinel preserving all
-                        // sub-expressions from both branches and `rest`.
-                        let mut opaque_args = vec![
+                        // depth cutoff — emit a typed `BranchDepthCutoff` preserving all
+                        // sub-expressions from both branches and `rest`, and record observable
+                        // budget exhaustion.
+                        budget.record_branch_depth_cutoff(depth);
+                        let captured = vec![
                             cond.clone(),
                             lower_match_arm_stmts(then_branch),
                             lower_match_arm_stmts(else_branch),
                             lower_match_arm_stmts(rest),
                         ];
-                        out.push(CanonStmt::Return(Some(CanonExpr::Call {
-                            callee: format!("$branch_depth_cutoff_{depth}$"),
-                            args: opaque_args.drain(..).collect(),
+                        out.push(CanonStmt::Return(Some(CanonExpr::BranchDepthCutoff {
+                            depth,
+                            captured,
                         })));
                         return out;
                     }
@@ -4329,8 +4641,8 @@ fn preserve_branch_and_loop_mutations(
                     if !branch_definitely_returns(&eb) {
                         eb.extend_from_slice(rest);
                     }
-                    let tb = preserve_branch_and_loop_mutations(&tb, &defined, depth + 1);
-                    let eb = preserve_branch_and_loop_mutations(&eb, &defined, depth + 1);
+                    let tb = preserve_branch_and_loop_mutations(&tb, &defined, depth + 1, budget);
+                    let eb = preserve_branch_and_loop_mutations(&eb, &defined, depth + 1, budget);
                     out.push(CanonStmt::If {
                         cond: cond.clone(),
                         then_branch: tb,
@@ -4338,8 +4650,10 @@ fn preserve_branch_and_loop_mutations(
                     });
                     return out;
                 }
-                let tb = preserve_branch_and_loop_mutations(then_branch, &defined, depth + 1);
-                let eb = preserve_branch_and_loop_mutations(else_branch, &defined, depth + 1);
+                let tb =
+                    preserve_branch_and_loop_mutations(then_branch, &defined, depth + 1, budget);
+                let eb =
+                    preserve_branch_and_loop_mutations(else_branch, &defined, depth + 1, budget);
                 defined.extend(assigned);
                 out.push(CanonStmt::If {
                     cond: cond.clone(),
@@ -4360,49 +4674,28 @@ fn preserve_branch_and_loop_mutations(
                     .into_iter()
                     .filter(|v| rest_reads.contains(v) || defined.contains(v))
                     .collect();
-                let already_has_barriers = !mutated.is_empty()
-                    && rest.len() >= mutated.len()
-                    && mutated.iter().all(|mv| {
-                        let expected_callee = if mv == var {
-                            "$loop_idx_mut"
-                        } else {
-                            "__loop_mut"
-                        };
-                        rest[..mutated.len()].iter().any(|s| {
-                            matches!(
-                                s,
-                                CanonStmt::Assign {
-                                    var: avar,
-                                    rhs: CanonExpr::Call { callee, args }
-                                } if callee == expected_callee
-                                    && (avar == mv
-                                        || matches!(args.first(), Some(CanonExpr::Var(a)) if a == mv))
-                            )
-                        })
-                    });
+                let missing = missing_loop_barriers(&mutated, Some(var), rest);
                 let mut loop_def = defined.clone();
                 loop_def.insert(var.clone());
-                let nb = preserve_branch_and_loop_mutations(body, &loop_def, depth + 1);
+                let nb = preserve_branch_and_loop_mutations(body, &loop_def, depth + 1, budget);
                 out.push(CanonStmt::For {
                     var: var.clone(),
                     iter: iter.clone(),
                     body: nb,
                 });
-                if !already_has_barriers {
-                    for mv in &mutated {
-                        let callee = if mv == var {
-                            "$loop_idx_mut"
-                        } else {
-                            "__loop_mut"
-                        };
-                        out.push(CanonStmt::Assign {
-                            var: mv.clone(),
-                            rhs: CanonExpr::Call {
-                                callee: callee.to_string(),
-                                args: vec![CanonExpr::Var(mv.clone()), iter.clone()],
-                            },
-                        });
-                    }
+                for mv in &missing {
+                    let callee = if mv == var {
+                        "$loop_idx_mut"
+                    } else {
+                        "__loop_mut"
+                    };
+                    out.push(CanonStmt::Assign {
+                        var: mv.clone(),
+                        rhs: CanonExpr::Call {
+                            callee: callee.to_string(),
+                            args: vec![CanonExpr::Var(mv.clone()), iter.clone()],
+                        },
+                    });
                 }
             }
             CanonStmt::While {
@@ -4419,37 +4712,21 @@ fn preserve_branch_and_loop_mutations(
                     .into_iter()
                     .filter(|v| rest_reads.contains(v) || defined.contains(v))
                     .collect();
-                let already_has_barriers = !mutated.is_empty()
-                    && rest.len() >= mutated.len()
-                    && mutated.iter().all(|mv| {
-                        rest[..mutated.len()].iter().any(|s| {
-                            matches!(
-                                s,
-                                CanonStmt::Assign {
-                                    var,
-                                    rhs: CanonExpr::Call { callee, args }
-                                } if callee == "__loop_mut"
-                                    && (var == mv
-                                        || matches!(args.first(), Some(CanonExpr::Var(a)) if a == mv))
-                            )
-                        })
-                    });
-                let nb = preserve_branch_and_loop_mutations(body, &defined, depth + 1);
+                let missing = missing_loop_barriers(&mutated, None, rest);
+                let nb = preserve_branch_and_loop_mutations(body, &defined, depth + 1, budget);
                 out.push(CanonStmt::While {
                     cond: cond.clone(),
                     expected_iters: expected_iters.clone(),
                     body: nb,
                 });
-                if !already_has_barriers {
-                    for mv in &mutated {
-                        out.push(CanonStmt::Assign {
-                            var: mv.clone(),
-                            rhs: CanonExpr::Call {
-                                callee: "__loop_mut".to_string(),
-                                args: vec![CanonExpr::Var(mv.clone()), cond.clone()],
-                            },
-                        });
-                    }
+                for mv in &missing {
+                    out.push(CanonStmt::Assign {
+                        var: mv.clone(),
+                        rhs: CanonExpr::Call {
+                            callee: "__loop_mut".to_string(),
+                            args: vec![CanonExpr::Var(mv.clone()), cond.clone()],
+                        },
+                    });
                 }
             }
             other => {
@@ -4534,6 +4811,29 @@ fn lift_impure_calls_in_expr(
             params: params.clone(),
             body: Box::new(tag_impure_calls_in_lazy_expr(body, effect_params, counter)),
         },
+        CanonExpr::MatchArmAssign { target, value } => CanonExpr::MatchArmAssign {
+            target: target.clone(),
+            value: Box::new(tag_impure_calls_in_lazy_expr(value, effect_params, counter)),
+        },
+        CanonExpr::StmtMatch { scrutinee, arms } => CanonExpr::StmtMatch {
+            scrutinee: Box::new(lift_impure_calls_in_expr(
+                scrutinee,
+                effect_params,
+                lifted,
+                counter,
+            )),
+            arms: arms
+                .iter()
+                .map(|arm| tag_impure_calls_in_lazy_expr(arm, effect_params, counter))
+                .collect(),
+        },
+        CanonExpr::BranchDepthCutoff { depth, captured } => CanonExpr::BranchDepthCutoff {
+            depth: *depth,
+            captured: captured
+                .iter()
+                .map(|c| tag_impure_calls_in_lazy_expr(c, effect_params, counter))
+                .collect(),
+        },
         CanonExpr::Call { callee, args } => {
             let new_args: Vec<CanonExpr> = args
                 .iter()
@@ -4599,6 +4899,28 @@ fn tag_impure_calls_in_lazy_expr(
             params: params.clone(),
             body: Box::new(tag_impure_calls_in_lazy_expr(body, effect_params, counter)),
         },
+        CanonExpr::MatchArmAssign { target, value } => CanonExpr::MatchArmAssign {
+            target: target.clone(),
+            value: Box::new(tag_impure_calls_in_lazy_expr(value, effect_params, counter)),
+        },
+        CanonExpr::StmtMatch { scrutinee, arms } => CanonExpr::StmtMatch {
+            scrutinee: Box::new(tag_impure_calls_in_lazy_expr(
+                scrutinee,
+                effect_params,
+                counter,
+            )),
+            arms: arms
+                .iter()
+                .map(|arm| tag_impure_calls_in_lazy_expr(arm, effect_params, counter))
+                .collect(),
+        },
+        CanonExpr::BranchDepthCutoff { depth, captured } => CanonExpr::BranchDepthCutoff {
+            depth: *depth,
+            captured: captured
+                .iter()
+                .map(|c| tag_impure_calls_in_lazy_expr(c, effect_params, counter))
+                .collect(),
+        },
         CanonExpr::Call { callee, args } => {
             let new_args: Vec<CanonExpr> = args
                 .iter()
@@ -4623,7 +4945,9 @@ fn tag_impure_calls_in_lazy_expr(
                 rebuilt
             }
         }
-        _ => expr.clone(),
+        CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) | CanonExpr::Var(_) => {
+            expr.clone()
+        }
     }
 }
 
@@ -4740,11 +5064,108 @@ fn lift_impure_calls_in_stmts(
     out
 }
 
+fn detect_branch_depth_cutoff_in_expr(expr: &CanonExpr, budget: &mut LowerBudget) {
+    match expr {
+        CanonExpr::BranchDepthCutoff { depth, captured } => {
+            budget.record_branch_depth_cutoff(*depth);
+            for c in captured {
+                detect_branch_depth_cutoff_in_expr(c, budget);
+            }
+        }
+        CanonExpr::MatchArmAssign { value, .. } => {
+            detect_branch_depth_cutoff_in_expr(value, budget);
+        }
+        CanonExpr::StmtMatch { scrutinee, arms } => {
+            detect_branch_depth_cutoff_in_expr(scrutinee, budget);
+            for arm in arms {
+                detect_branch_depth_cutoff_in_expr(arm, budget);
+            }
+        }
+        CanonExpr::Call { args, .. } => {
+            for a in args {
+                detect_branch_depth_cutoff_in_expr(a, budget);
+            }
+        }
+        CanonExpr::Unary { expr, .. } => detect_branch_depth_cutoff_in_expr(expr, budget),
+        CanonExpr::Binary { lhs, rhs, .. } => {
+            detect_branch_depth_cutoff_in_expr(lhs, budget);
+            detect_branch_depth_cutoff_in_expr(rhs, budget);
+        }
+        CanonExpr::Tuple(xs) => {
+            for x in xs {
+                detect_branch_depth_cutoff_in_expr(x, budget);
+            }
+        }
+        CanonExpr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            detect_branch_depth_cutoff_in_expr(cond, budget);
+            detect_branch_depth_cutoff_in_expr(then_expr, budget);
+            detect_branch_depth_cutoff_in_expr(else_expr, budget);
+        }
+        CanonExpr::Lambda { body, .. } => detect_branch_depth_cutoff_in_expr(body, budget),
+        CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) | CanonExpr::Var(_) => {}
+    }
+}
+
+fn detect_branch_depth_cutoff_in_stmts(stmts: &[CanonStmt], budget: &mut LowerBudget) {
+    for s in stmts {
+        match s {
+            CanonStmt::Assign { rhs, .. } => detect_branch_depth_cutoff_in_expr(rhs, budget),
+            CanonStmt::Sample { dist, .. } => detect_branch_depth_cutoff_in_expr(dist, budget),
+            CanonStmt::Recv { source, .. } => detect_branch_depth_cutoff_in_expr(source, budget),
+            CanonStmt::Return(e) => {
+                if let Some(ex) = e {
+                    detect_branch_depth_cutoff_in_expr(ex, budget);
+                }
+            }
+            CanonStmt::Verify { cond, .. } => detect_branch_depth_cutoff_in_expr(cond, budget),
+            CanonStmt::Send { msg, .. } => detect_branch_depth_cutoff_in_expr(msg, budget),
+            CanonStmt::EffectExpr(e) => detect_branch_depth_cutoff_in_expr(e, budget),
+            CanonStmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                detect_branch_depth_cutoff_in_expr(cond, budget);
+                detect_branch_depth_cutoff_in_stmts(then_branch, budget);
+                detect_branch_depth_cutoff_in_stmts(else_branch, budget);
+            }
+            CanonStmt::For { iter, body, .. } => {
+                detect_branch_depth_cutoff_in_expr(iter, budget);
+                detect_branch_depth_cutoff_in_stmts(body, budget);
+            }
+            CanonStmt::While {
+                cond,
+                expected_iters,
+                body,
+            } => {
+                detect_branch_depth_cutoff_in_expr(cond, budget);
+                if let Some(ei) = expected_iters {
+                    detect_branch_depth_cutoff_in_expr(ei, budget);
+                }
+                detect_branch_depth_cutoff_in_stmts(body, budget);
+            }
+        }
+    }
+}
+
 pub fn canonicalize_canon_stmts_with_params(
     stmts: &[CanonStmt],
     effect_params: &BTreeSet<String>,
 ) -> Vec<CanonStmt> {
-    let mut cur = preserve_branch_and_loop_mutations(stmts, &BTreeSet::new(), 0);
+    canonicalize_canon_stmts_with_params_and_budget(stmts, effect_params).0
+}
+
+fn canonicalize_canon_stmts_with_params_and_budget(
+    stmts: &[CanonStmt],
+    effect_params: &BTreeSet<String>,
+) -> (Vec<CanonStmt>, LowerBudget) {
+    let mut budget = LowerBudget::default();
+    detect_branch_depth_cutoff_in_stmts(stmts, &mut budget);
+    let mut cur = preserve_branch_and_loop_mutations(stmts, &BTreeSet::new(), 0, &mut budget);
     let empty_live = BTreeSet::new();
     for _ in 0..32 {
         let prev = cur.clone();
@@ -4760,7 +5181,7 @@ pub fn canonicalize_canon_stmts_with_params(
             break;
         }
     }
-    cur
+    (cur, budget)
 }
 
 /// Canonicalize a `.oven` `game` statement slice directly.
@@ -4779,7 +5200,9 @@ pub fn canonicalize_game_stmts_with_params(
 
 /// Canonicalize and lower a named `.oven` `game` declaration into `CanonGame`.
 pub fn canonicalize_game_decl(name: &str, stmts: &[Spanned<Stmt>]) -> CanonGame {
-    let cstmts = canonicalize_game_stmts(stmts);
+    let lowered = lower_syntax_stmts(stmts);
+    let empty = BTreeSet::new();
+    let (cstmts, budget) = canonicalize_canon_stmts_with_params_and_budget(&lowered, &empty);
     let crypto_expr = lower_canon_stmts_to_crypto_expr(&cstmts);
     let serialized = serde_json::to_string(&cstmts).unwrap_or_default();
     let digest = blake3::hash(serialized.as_bytes()).to_hex().to_string();
@@ -4788,6 +5211,8 @@ pub fn canonicalize_game_decl(name: &str, stmts: &[Spanned<Stmt>]) -> CanonGame 
         stmts: cstmts,
         crypto_expr,
         digest,
+        budget_exhausted: budget.exhausted,
+        budget_reason: budget.reason,
     }
 }
 
@@ -5079,6 +5504,55 @@ fn lower_canon_expr_to_crypto_expr_env(
             ));
             DeepCryptoExpr::App("lambda".to_string(), args)
         }
+        CanonExpr::MatchArmAssign { target, value } => {
+            let mapped = var_types
+                .get(target)
+                .cloned()
+                .unwrap_or_else(|| target.clone());
+            let v = lower_canon_expr_to_crypto_expr_env(
+                value,
+                var_types,
+                group_vars,
+                non_group_vars,
+                file_ctx,
+            );
+            DeepCryptoExpr::App("$arm_assign$".to_string(), vec![DeepCryptoExpr::Var(mapped), v])
+        }
+        CanonExpr::StmtMatch { scrutinee, arms } => {
+            let mut lowered = Vec::with_capacity(1 + arms.len());
+            lowered.push(lower_canon_expr_to_crypto_expr_env(
+                scrutinee,
+                var_types,
+                group_vars,
+                non_group_vars,
+                file_ctx,
+            ));
+            for arm in arms {
+                lowered.push(lower_canon_expr_to_crypto_expr_env(
+                    arm,
+                    var_types,
+                    group_vars,
+                    non_group_vars,
+                    file_ctx,
+                ));
+            }
+            DeepCryptoExpr::App("$stmt_match$".to_string(), lowered)
+        }
+        CanonExpr::BranchDepthCutoff { depth, captured } => {
+            let lowered = captured
+                .iter()
+                .map(|c| {
+                    lower_canon_expr_to_crypto_expr_env(
+                        c,
+                        var_types,
+                        group_vars,
+                        non_group_vars,
+                        file_ctx,
+                    )
+                })
+                .collect();
+            DeepCryptoExpr::App(format!("$branch_depth_cutoff_{depth}$"), lowered)
+        }
     }
 }
 
@@ -5107,12 +5581,24 @@ pub fn lower_canon_stmts_to_crypto_expr_with_params(
 
 fn collect_expr_arm_assigns(expr: &CanonExpr, out: &mut BTreeSet<String>) {
     match expr {
-        CanonExpr::Call { callee, args } => {
-            if let Some(var) = callee.strip_prefix("__arm_assign_") {
-                if !var.is_empty() {
-                    out.insert(var.to_string());
-                }
+        CanonExpr::MatchArmAssign { target, value } => {
+            if !target.is_empty() {
+                out.insert(target.clone());
             }
+            collect_expr_arm_assigns(value, out);
+        }
+        CanonExpr::StmtMatch { scrutinee, arms } => {
+            collect_expr_arm_assigns(scrutinee, out);
+            for arm in arms {
+                collect_expr_arm_assigns(arm, out);
+            }
+        }
+        CanonExpr::BranchDepthCutoff { captured, .. } => {
+            for c in captured {
+                collect_expr_arm_assigns(c, out);
+            }
+        }
+        CanonExpr::Call { args, .. } => {
             for a in args {
                 collect_expr_arm_assigns(a, out);
             }
@@ -5137,23 +5623,78 @@ fn collect_expr_arm_assigns(expr: &CanonExpr, out: &mut BTreeSet<String>) {
             collect_expr_arm_assigns(else_expr, out);
         }
         CanonExpr::Lambda { body, .. } => collect_expr_arm_assigns(body, out),
-        _ => {}
+        CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) | CanonExpr::Var(_) => {}
     }
 }
 
+fn expr_contains_stmt_match(expr: &CanonExpr) -> bool {
+    match expr {
+        CanonExpr::StmtMatch { .. } => true,
+        CanonExpr::MatchArmAssign { value, .. } => expr_contains_stmt_match(value),
+        CanonExpr::BranchDepthCutoff { captured, .. } => {
+            captured.iter().any(expr_contains_stmt_match)
+        }
+        CanonExpr::Call { args, .. } => args.iter().any(expr_contains_stmt_match),
+        CanonExpr::Unary { expr, .. } => expr_contains_stmt_match(expr),
+        CanonExpr::Binary { lhs, rhs, .. } => {
+            expr_contains_stmt_match(lhs) || expr_contains_stmt_match(rhs)
+        }
+        CanonExpr::Tuple(xs) => xs.iter().any(expr_contains_stmt_match),
+        CanonExpr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_contains_stmt_match(cond)
+                || expr_contains_stmt_match(then_expr)
+                || expr_contains_stmt_match(else_expr)
+        }
+        CanonExpr::Lambda { body, .. } => expr_contains_stmt_match(body),
+        CanonExpr::Int(_) | CanonExpr::Bool(_) | CanonExpr::Str(_) | CanonExpr::Var(_) => false,
+    }
+}
+
+fn stmts_contains_stmt_match(stmts: &[CanonStmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        CanonStmt::Assign { rhs, .. } => expr_contains_stmt_match(rhs),
+        CanonStmt::Sample { dist, .. } => expr_contains_stmt_match(dist),
+        CanonStmt::Recv { source, .. } => expr_contains_stmt_match(source),
+        CanonStmt::Return(e) => e.as_ref().is_some_and(expr_contains_stmt_match),
+        CanonStmt::Verify { cond, .. } => expr_contains_stmt_match(cond),
+        CanonStmt::Send { msg, .. } => expr_contains_stmt_match(msg),
+        CanonStmt::EffectExpr(e) => expr_contains_stmt_match(e),
+        CanonStmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_contains_stmt_match(cond)
+                || stmts_contains_stmt_match(then_branch)
+                || stmts_contains_stmt_match(else_branch)
+        }
+        CanonStmt::For { iter, body, .. } => {
+            expr_contains_stmt_match(iter) || stmts_contains_stmt_match(body)
+        }
+        CanonStmt::While {
+            cond,
+            expected_iters,
+            body,
+        } => {
+            expr_contains_stmt_match(cond)
+                || expected_iters.as_ref().is_some_and(expr_contains_stmt_match)
+                || stmts_contains_stmt_match(body)
+        }
+    })
+}
+
 fn stmts_mutates_var(stmts: &[CanonStmt], target: &str) -> bool {
+    // Conservatively treat any `StmtMatch` in `stmts` as potentially mutating `target`
+    // (covers direct assignments, nested `if`/`for`/`while`/`sample` inside match arms).
+    if stmts_contains_stmt_match(stmts) {
+        return true;
+    }
     let mut assigned = BTreeSet::new();
     collect_stmts_assigned_vars(stmts, &mut assigned);
-    for s in stmts {
-        if let CanonStmt::EffectExpr(e) = s {
-            // Conservatively treat any `__stmt_match` in `rest` as potentially mutating `target`
-            // (covers direct assignments, nested `if`/`for`/`while`/`sample` inside match arms).
-            if matches!(e, CanonExpr::Call { callee, .. } if callee == "__stmt_match") {
-                return true;
-            }
-            collect_expr_arm_assigns(e, &mut assigned);
-        }
-    }
     assigned.contains(target)
 }
 
@@ -5263,7 +5804,7 @@ fn lower_canon_stmts_rec(
                 || expr_calls_var(&b, var)
             {
                 // Spec 15 F2 + RT4-W1-02 + RT4-W1-03: Effectful calls, assignments mutated later
-                // (including inside `match` arms via `__arm_assign_<var>`), and local closures or
+                // (including inside `match` arms via `CanonExpr::MatchArmAssign`), and local closures or
                 // callable bindings MUST NEVER be silently dropped/inlined via `subst_var`!
                 return DeepCryptoExpr::App(
                     "effect_bind".to_string(),
@@ -6054,6 +6595,35 @@ fn canon_expr_dist_arg_env(e: &CanonExpr, var_types: &BTreeMap<String, String>) 
             out.push_str(&canon_expr_dist_arg_env(body, &inner));
             out
         }
+        CanonExpr::MatchArmAssign { target, value } => {
+            let mapped = var_types
+                .get(target)
+                .map(String::as_str)
+                .unwrap_or(target.as_str());
+            format!(
+                "M{}{}",
+                dist_enc_str(mapped),
+                canon_expr_dist_arg_env(value, var_types)
+            )
+        }
+        CanonExpr::StmtMatch { scrutinee, arms } => {
+            let mut out = format!(
+                "X{}A{}_",
+                canon_expr_dist_arg_env(scrutinee, var_types),
+                arms.len()
+            );
+            for arm in arms {
+                out.push_str(&canon_expr_dist_arg_env(arm, var_types));
+            }
+            out
+        }
+        CanonExpr::BranchDepthCutoff { depth, captured } => {
+            let mut out = format!("D{depth}_A{}_", captured.len());
+            for c in captured {
+                out.push_str(&canon_expr_dist_arg_env(c, var_types));
+            }
+            out
+        }
     }
 }
 
@@ -6120,7 +6690,7 @@ fn dist_walk_arg<'a>(
             let r_after_a = r0.strip_prefix('A')?;
             let cnt_end = r_after_a.find('_')?;
             let cnt: usize = r_after_a[..cnt_end].parse().ok()?;
-            let new_callee = if !callee.starts_with('$') {
+            let new_callee = if !is_internal_canon_callee(&callee) {
                 if !bound.contains(&callee) {
                     free_vars.insert(callee.clone());
                 }
@@ -6220,6 +6790,49 @@ fn dist_walk_arg<'a>(
                 bound.remove(&p);
             }
             Some(r_end)
+        }
+        'M' => {
+            let (target, r0) = dist_dec_str(rest)?;
+            if !bound.contains(&target) {
+                free_vars.insert(target.clone());
+            }
+            let mapped = subst.get(&target).map(String::as_str).unwrap_or(&target);
+            out.push('M');
+            out.push_str(&dist_enc_str(mapped));
+            dist_walk_arg(r0, bound, free_vars, subst, out)
+        }
+        'X' => {
+            out.push('X');
+            let r0 = dist_walk_arg(rest, bound, free_vars, subst, out)?;
+            let r_after_a = r0.strip_prefix('A')?;
+            let cnt_end = r_after_a.find('_')?;
+            let cnt: usize = r_after_a[..cnt_end].parse().ok()?;
+            out.push('A');
+            out.push_str(&cnt.to_string());
+            out.push('_');
+            let mut cur = &r_after_a[cnt_end + 1..];
+            for _ in 0..cnt {
+                cur = dist_walk_arg(cur, bound, free_vars, subst, out)?;
+            }
+            Some(cur)
+        }
+        'D' => {
+            let depth_end = rest.find('_')?;
+            let depth_str = &rest[..depth_end];
+            depth_str.parse::<usize>().ok()?;
+            let r_after_a = rest[depth_end + 1..].strip_prefix('A')?;
+            let cnt_end = r_after_a.find('_')?;
+            let cnt: usize = r_after_a[..cnt_end].parse().ok()?;
+            out.push('D');
+            out.push_str(depth_str);
+            out.push_str("_A");
+            out.push_str(&cnt.to_string());
+            out.push('_');
+            let mut cur = &r_after_a[cnt_end + 1..];
+            for _ in 0..cnt {
+                cur = dist_walk_arg(cur, bound, free_vars, subst, out)?;
+            }
+            Some(cur)
         }
         _ => None,
     }
@@ -7127,15 +7740,16 @@ fn prepare_adjacent_games_exprs(
     grp2: &BTreeSet<String>,
     non_grp2: &BTreeSet<String>,
     file_ctx: &FileLowerContext,
-) -> (DeepCryptoExpr, DeepCryptoExpr) {
+) -> (DeepCryptoExpr, DeepCryptoExpr, Option<String>) {
     let eff1: BTreeSet<String> = p1.iter().cloned().collect();
     let eff2: BTreeSet<String> = p2.iter().cloned().collect();
     // Opus:RT-5-3: Inline verified-pure, non-recursive straight-line helper functions before
     // canonicalization and lowering (respecting `effect_params` and local shadowing).
     let lowered1 = inline_pure_fns_in_stmts(&lower_syntax_stmts(g1), &file_ctx.pure_fn_defs, &eff1);
     let lowered2 = inline_pure_fns_in_stmts(&lower_syntax_stmts(g2), &file_ctx.pure_fn_defs, &eff2);
-    let c1 = canonicalize_canon_stmts_with_params(&lowered1, &eff1);
-    let c2 = canonicalize_canon_stmts_with_params(&lowered2, &eff2);
+    let (c1, b1) = canonicalize_canon_stmts_with_params_and_budget(&lowered1, &eff1);
+    let (c2, b2) = canonicalize_canon_stmts_with_params_and_budget(&lowered2, &eff2);
+    let budget_reason = b1.reason.or(b2.reason);
     let mut ng1 = non_grp1.clone();
     ng1.extend(file_ctx.non_group_consts.iter().cloned());
     for p in p1 {
@@ -7156,7 +7770,7 @@ fn prepare_adjacent_games_exprs(
     let e1 = normalize_sample_binders_for_rewrite(&cb1);
     let e2_raw = normalize_sample_binders_for_rewrite(&cb2);
     let e2 = align_outer_sample_binders(&e1, &e2_raw);
-    (e1, e2)
+    (e1, e2, budget_reason)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7173,9 +7787,13 @@ fn check_adjacent_games_canon_identical_only(
     non_grp2: &BTreeSet<String>,
     file_ctx: &FileLowerContext,
 ) -> Option<ReductionEndpointTraceIR> {
-    let (e1, e2) = prepare_adjacent_games_exprs(
+    let (e1, e2, budget_reason) = prepare_adjacent_games_exprs(
         g1, p1, t1, grp1, non_grp1, g2, p2, t2, grp2, non_grp2, file_ctx,
     );
+    // Never equate games when lowering hit a budget cutoff (e.g., branch depth cutoff).
+    if budget_reason.is_some() {
+        return None;
+    }
     // AUD-PRV-7: Never equate games containing an empty/invalid sampling distribution.
     if expr_has_invalid_empty_dist(&e1) || expr_has_invalid_empty_dist(&e2) {
         return None;
@@ -7205,9 +7823,19 @@ pub fn check_adjacent_games_equiv_with_file_context(
     non_grp2: &BTreeSet<String>,
     file_ctx: &FileLowerContext,
 ) -> GameEquivResult {
-    let (e1, e2) = prepare_adjacent_games_exprs(
+    let (e1, e2, budget_reason) = prepare_adjacent_games_exprs(
         g1, p1, t1, grp1, non_grp1, g2, p2, t2, grp2, non_grp2, file_ctx,
     );
+
+    // Fail closed when either game hit a lowering budget cutoff (e.g., branch depth cutoff).
+    if let Some(reason) = budget_reason {
+        return GameEquivResult::NotEquivalent {
+            lhs_expr: e1,
+            rhs_expr: e2,
+            reason: format!("lowering budget exhausted: {reason}"),
+            unchecked_reason: Some(reason),
+        };
+    }
 
     // AUD-PRV-7: Never equate games containing an empty/invalid sampling distribution (`uniform(5..2)`).
     if expr_has_invalid_empty_dist(&e1) || expr_has_invalid_empty_dist(&e2) {

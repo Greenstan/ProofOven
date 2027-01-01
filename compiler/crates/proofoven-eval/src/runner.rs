@@ -2,6 +2,7 @@ use crate::eval::{BenchDef, EvalSession, TestDef, ControlFlow};
 use crate::stdlib::{self, dist};
 use crate::value::{BenchOutcome, EvalOptions, SweepReport, TestOutcome, Value};
 use num_bigint::{BigInt, Sign};
+use proofoven_ir::bigo::{MAX_BIGO_INPUT_VALUE, MAX_VARY_SPAN};
 use proofoven_ir::schemes::{
     analyze_all_schemes, InferredRoles, SchemeInfo, SchemeKind, SchemeMethodInfo,
 };
@@ -3011,8 +3012,6 @@ fn run_single_bench(base: &EvalSession, bd: &BenchDef) -> Result<Vec<BenchOutcom
     Ok(outcomes)
 }
 
-const MAX_BIGO_SIZE: usize = 100_000;
-
 fn run_bigo_sweep(
     s: &mut EvalSession,
     bench_name: &str,
@@ -3056,14 +3055,14 @@ fn run_bigo_sweep(
         let lo = usize::try_from(start.max(1))
             .map_err(|_| format!("bigo: vary range start {start} is too large"))?;
         let hi_raw = eff_end.max(start.max(1));
-        let hi = usize::try_from(hi_raw).map_err(|_| {
-            format!("bigo: vary range `{var_name}` upper bound {end} exceeds maximum ({MAX_BIGO_SIZE})")
-        })?;
-        if hi > MAX_BIGO_SIZE {
+        if hi_raw > MAX_BIGO_INPUT_VALUE {
             return Err(format!(
-                "bigo: vary range `{var_name}` upper bound {hi} exceeds maximum ({MAX_BIGO_SIZE})"
+                "bigo: vary range `{var_name}` upper bound {end} exceeds maximum ({MAX_BIGO_INPUT_VALUE})"
             ));
         }
+        let hi = usize::try_from(hi_raw).map_err(|_| {
+            format!("bigo: vary range `{var_name}` upper bound {end} exceeds maximum ({MAX_BIGO_INPUT_VALUE})")
+        })?;
         let mut pts = Vec::new();
         if lo == hi {
             pts.push(lo);
@@ -3085,9 +3084,9 @@ fn run_bigo_sweep(
         if xs.is_empty() {
             return Err(format!("bigo: vary list `{var_name}` cannot be empty"));
         }
-        if xs.len() > MAX_BIGO_SIZE {
+        if (xs.len() as i128) > MAX_VARY_SPAN {
             return Err(format!(
-                "bigo: vary list `{var_name}` length {} exceeds maximum ({MAX_BIGO_SIZE})",
+                "bigo: vary list `{var_name}` length {} exceeds maximum ({MAX_VARY_SPAN})",
                 xs.len()
             ));
         }
@@ -3104,14 +3103,14 @@ fn run_bigo_sweep(
                     "bigo: vary list `{var_name}` values must be non-negative, got {n}"
                 ));
             }
-            let sz = usize::try_from(n).map_err(|_| {
-                format!("bigo: vary value {n} exceeds maximum ({MAX_BIGO_SIZE})")
-            })?;
-            if sz > MAX_BIGO_SIZE {
+            if n > MAX_BIGO_INPUT_VALUE {
                 return Err(format!(
-                    "bigo: vary value {sz} exceeds maximum ({MAX_BIGO_SIZE})"
+                    "bigo: vary value {n} exceeds maximum ({MAX_BIGO_INPUT_VALUE})"
                 ));
             }
+            let sz = usize::try_from(n).map_err(|_| {
+                format!("bigo: vary value {n} exceeds maximum ({MAX_BIGO_INPUT_VALUE})")
+            })?;
             pts.push(sz);
         }
         (pts.clone(), format!("{pts:?}"))
@@ -3151,9 +3150,9 @@ fn measure_target_ops(
     var: &str,
     size: usize,
 ) -> Result<u64, String> {
-    if size > MAX_BIGO_SIZE {
+    if (size as i128) > MAX_BIGO_INPUT_VALUE {
         return Err(format!(
-            "bigo: probe size {size} exceeds maximum ({MAX_BIGO_SIZE})"
+            "bigo: probe size {size} exceeds maximum ({MAX_BIGO_INPUT_VALUE})"
         ));
     }
     let mut trial = s.fork_with_seed(s.opts.seed);

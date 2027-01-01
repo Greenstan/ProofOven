@@ -4,12 +4,12 @@
 use proofoven_certcheck::{
     CryptoBinOp, CryptoExpr, CryptoExprStep, ExprPath, HopEvidence, HopProof, NonNegRat,
     ProofCertificateV1, RatBound, ReductionEndpointTrace, ReductionEvidence, RewriteDir,
-    RigorLevel,
+    RigorLevel, VerifiedSourceBinding,
 };
 use proofoven_ir::{lower_and_check, OvenVerdict};
 use proofoven_lean_bridge::{
     emit_certcheck_v1, emit_lean_certificate, emit_lean_from_cert_v1,
-    verify_with_certcheck_and_lean, verify_with_lean,
+    verify_with_certcheck_and_lean_bound, verify_with_lean,
 };
 use proofoven_prover::{prove_ir, ProverConfig};
 use std::path::PathBuf;
@@ -137,7 +137,9 @@ fn reduction_endpoint_traces_valid_accepted_by_both_kernels() {
         "expected `idealEndpointTrace := some` in Lean cert:\n{lean_src}"
     );
 
-    let diff = verify_with_certcheck_and_lean(&cert, &lean_root())
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3)
+        .expect("VALID_BLAKE3 must be a valid 64-hex digest");
+    let diff = verify_with_certcheck_and_lean_bound(&cert, &lean_root(), Some(&binding))
         .expect("differential check must execute");
     assert!(
         diff.agreed && diff.rust_ok && diff.lean_ok,
@@ -155,7 +157,9 @@ fn reduction_endpoint_trace_tampered_real_rejected_by_both_kernels() {
         Some(bad_real),
         Some(sample_valid_refl_trace()),
     );
-    let diff = verify_with_certcheck_and_lean(&cert, &lean_root())
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3)
+        .expect("VALID_BLAKE3 must be a valid 64-hex digest");
+    let diff = verify_with_certcheck_and_lean_bound(&cert, &lean_root(), Some(&binding))
         .expect("differential check must execute");
     assert!(
         diff.agreed && !diff.rust_ok && !diff.lean_ok,
@@ -173,7 +177,9 @@ fn reduction_endpoint_trace_tampered_ideal_rejected_by_both_kernels() {
         Some(sample_valid_rewrite_trace()),
         Some(bad_ideal),
     );
-    let diff = verify_with_certcheck_and_lean(&cert, &lean_root())
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3)
+        .expect("VALID_BLAKE3 must be a valid 64-hex digest");
+    let diff = verify_with_certcheck_and_lean_bound(&cert, &lean_root(), Some(&binding))
         .expect("differential check must execute");
     assert!(
         diff.agreed && !diff.rust_ok && !diff.lean_ok,
@@ -189,8 +195,11 @@ fn reduction_endpoint_trace_half_verified_rejected_by_both_kernels() {
         Some(sample_valid_rewrite_trace()),
         None,
     );
-    let diff_ro = verify_with_certcheck_and_lean(&cert_real_only, &lean_root())
-        .expect("differential check must execute");
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert_real_only.typed_ir_blake3)
+        .expect("VALID_BLAKE3 must be a valid 64-hex digest");
+    let diff_ro =
+        verify_with_certcheck_and_lean_bound(&cert_real_only, &lean_root(), Some(&binding))
+            .expect("differential check must execute");
     assert!(
         diff_ro.agreed && !diff_ro.rust_ok && !diff_ro.lean_ok,
         "expected BOTH kernels to REJECT half-verified (Some, None) reduction: {diff_ro:?}"
@@ -202,8 +211,9 @@ fn reduction_endpoint_trace_half_verified_rejected_by_both_kernels() {
         None,
         Some(sample_valid_refl_trace()),
     );
-    let diff_io = verify_with_certcheck_and_lean(&cert_ideal_only, &lean_root())
-        .expect("differential check must execute");
+    let diff_io =
+        verify_with_certcheck_and_lean_bound(&cert_ideal_only, &lean_root(), Some(&binding))
+            .expect("differential check must execute");
     assert!(
         diff_io.agreed && !diff_io.rust_ok && !diff_io.lean_ok,
         "expected BOTH kernels to REJECT half-verified (None, Some) reduction: {diff_io:?}"
@@ -254,7 +264,9 @@ fn phase09_verified_reduction_fixtures_dual_certify_with_endpoint_traces() {
         );
 
         // 1. Differential parity check (proofoven-certcheck + live Lean 4)
-        let diff = verify_with_certcheck_and_lean(cert, &lean_root())
+        let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3)
+            .unwrap_or_else(|e| panic!("{rel}: invalid typed_ir_blake3: {e:?}"));
+        let diff = verify_with_certcheck_and_lean_bound(cert, &lean_root(), Some(&binding))
             .unwrap_or_else(|e| panic!("{rel}: differential verify failed: {e}"));
         assert!(
             diff.agreed && diff.rust_ok && diff.lean_ok,

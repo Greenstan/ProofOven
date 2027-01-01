@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Strip Lean 4 line comments (`--`), nested block comments (`/- ... -/`), string literals
-/// (`"..."`), and char literals (`'...'`, including `'"'` and `'\\''`) so lexical scans for
+/// (`"..."`, interpolated `s!"..."`), raw string literals (`r"..."`, `r#"..."#`, `r##"..."##`, ...),
+/// and char literals (`'...'`, including `'"'` and `'\\''`) so lexical scans for
 /// `sorry`, `axiom`, and `theorem` do not trigger inside prose and cannot be blinded by `'"'`.
 pub fn strip_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
@@ -571,28 +572,38 @@ pub fn extract_declared_axioms(lean_source: &str) -> Vec<String> {
             }
             continue;
         }
-        // AUD-LEAN-02: Parse arbitrary `@[...]` attribute blocks and modifiers before `axiom`.
+        // AUD-LEAN-02: Parse arbitrary `@[...]` attribute blocks and modifiers before `axiom`,
+        // scanning every semicolon-delimited statement and inline `axiom <name>` occurrence
+        // (e.g. `def s := r##"..."## axiom evil : False`).
         let (decl_rest, _is_private) = strip_decl_modifiers(trimmed);
         let decl_tokens: Vec<&str> = decl_rest.split_whitespace().collect();
-        if decl_tokens.first() == Some(&"axiom") {
-            if let Some(name_tok) = decl_tokens.get(1) {
-                let name = name_tok
-                    .chars()
-                    .take_while(|&c| is_ident_char(c))
-                    .collect::<String>();
-                if !name.is_empty() {
-                    let ns_parts: Vec<&str> = scopes
-                        .iter()
-                        .filter_map(|s| match s {
-                            Scope::Namespace(ns) => Some(ns.as_str()),
-                            _ => None,
-                        })
-                        .collect();
-                    if ns_parts.is_empty() {
-                        axioms.push(name);
-                    } else {
-                        axioms.push(format!("{}.{}", ns_parts.join("."), name));
+        let mut axiom_names: Vec<String> = Vec::new();
+        for (ti, tok) in decl_tokens.iter().enumerate() {
+            if *tok == "axiom" {
+                if let Some(name_tok) = decl_tokens.get(ti + 1) {
+                    let name = name_tok
+                        .chars()
+                        .take_while(|&c| is_ident_char(c))
+                        .collect::<String>();
+                    if !name.is_empty() {
+                        axiom_names.push(name);
                     }
+                }
+            }
+        }
+        if !axiom_names.is_empty() {
+            let ns_parts: Vec<&str> = scopes
+                .iter()
+                .filter_map(|s| match s {
+                    Scope::Namespace(ns) => Some(ns.as_str()),
+                    _ => None,
+                })
+                .collect();
+            for name in axiom_names {
+                if ns_parts.is_empty() {
+                    axioms.push(name);
+                } else {
+                    axioms.push(format!("{}.{}", ns_parts.join("."), name));
                 }
             }
         }
@@ -639,7 +650,7 @@ fn collect_all_workspace_lean_files(
 /// RT3-W1-02 + G11c: Scan comment/string/guillemet-stripped Lean 4 source for forbidden
 /// trust-base escape-hatch keywords (`unsafe`, `partial`, `implemented_by`, `extern`, `csimp`,
 /// `native_decide`, `skipKernelTC`, `addDecl`, `addDeclWithoutChecking`, `modifyEnv`).
-fn extract_forbidden_source_keywords(lean_source: &str) -> Vec<String> {
+pub fn extract_forbidden_source_keywords(lean_source: &str) -> Vec<String> {
     let cleaned = strip_comments_and_strings(lean_source);
     let mut hits = BTreeSet::new();
     let mut tok = String::new();
@@ -1672,47 +1683,155 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
         | some (pre, post) => some (pre, .num post k)
         | none => none
     | .anonymous => none
-  let isSafeConst (env : Environment) (n : Name) : Bool :=
-    match env.find? n with
-    | some ci => !ci.isUnsafe
+  let isSafeParentInfo (lookup : Name → Option ConstantInfo) (n : Name) : Bool :=
+    match lookup n with
+    | some ci =>
+        !ci.isUnsafe &&
+        (match ci with
+          | .defnInfo v => v.safety == .safe
+          | .opaqueInfo v => !v.isUnsafe
+          | .recInfo _ => true
+          | _ =>
+              isAuxRecursor env n || isNoConfusion env n ||
+              env.isProjectionFn n || Lean.Meta.isMatcherCore env n)
     | none => false
-  let hasSafeParent (env : Environment) (name : Name) (cinfo : ConstantInfo) : Bool :=
-    -- Genuine Lean LCNF compiler auxiliary `defnInfo` decls NEVER have their own `_cstage1`
-    -- child, whereas every user-written `unsafe def <safeParent>._closed_99` compiles to one.
-    let isUserUnsafeDefn := match cinfo with
-      | .defnInfo _ => env.contains (name ++ `_cstage1)
-      | _ => false
-    if isUserUnsafeDefn then false
+  let rec collectForallDoms (acc : List Expr) : Expr → List Expr × Expr
+    | .mdata _ e => collectForallDoms acc e
+    | .forallE _ dom body _ => collectForallDoms (acc ++ [dom]) body
+    | e => (acc, e)
+  let rec exprMentionsBVar (target : Nat) : Expr → Bool
+    | .bvar i => i == target
+    | .app f a => exprMentionsBVar target f || exprMentionsBVar target a
+    | .lam _ d b _ => exprMentionsBVar target d || exprMentionsBVar (target + 1) b
+    | .forallE _ d b _ => exprMentionsBVar target d || exprMentionsBVar (target + 1) b
+    | .letE _ t v b _ =>
+        exprMentionsBVar target t || exprMentionsBVar target v || exprMentionsBVar (target + 1) b
+    | .mdata _ e => exprMentionsBVar target e
+    | .proj _ _ e => exprMentionsBVar target e
+    | _ => false
+  let hasSafeParentWith
+      (lookup : Name → Option ConstantInfo)
+      (hasName : Name → Bool)
+      (name : Name) (cinfo : ConstantInfo) : Bool :=
+    -- Reject any declaration flagged as an auxiliary recursor, noConfusion, projection, matcher,
+    -- recursor info, or `_unsafe_rec` wrapper.
+    if isAuxRecursor env name || isNoConfusion env name ||
+       env.isProjectionFn name || Lean.Meta.isMatcherCore env name ||
+       (cinfo matches .recInfo _) ||
+       (Lean.Compiler.isUnsafeRecName? name).isSome then
+      false
     else
-      let base := stripLcnfAux name
-      if base == name then false
-      else if isSafeConst env base then true
-      else
-        match splitAtMarker base with
-        | some (callee, caller) =>
-            let callerBase := stripLcnfAux caller
-            let calleeOk := isSafeConst env (stripLcnfAux callee)
-            let callerOk := isSafeConst env callerBase ||
-              match callerBase with
-              | .str p _ => isSafeConst env p
+      let auxKindOk := match cinfo with
+        -- Genuine Lean LCNF compiler auxiliary `defnInfo` decls NEVER have their own `_cstage1`
+        -- child, whereas every user-written `unsafe def <safeParent>._closed_99` compiles to one.
+        | .defnInfo _ => !hasName (name ++ `_cstage1)
+        -- In Lean 4.16.0, compiler-generated unsafe `.axiomInfo` placeholders appear ONLY for
+        -- `_elambda_*` (with `isEagerLambdaLiftingName` and a `_cstage1` child) and `_spec_*`
+        -- (without `_cstage1`), and never inhabit `False`/`Empty`/`PEmpty` or an unconstrained
+        -- polymorphic/Prop binder (while allowing genuine polymorphic returns like `splitOraclePair._elambda_1`
+        -- whose return type variable `Cod : Type` appears in a later argument domain `f : Tag → Dom → Cod`).
+        | .axiomInfo av =>
+            let (doms, rawBody) := collectForallDoms [] av.type
+            let body := auditStripMData rawBody
+            let bfn := auditStripMData body.getAppFn
+            let badBVar : Bool :=
+              match bfn with
+              | .bvar idx =>
+                  let k := doms.length
+                  if idx >= k then true
+                  else
+                    let b := k - 1 - idx
+                    let bDom := auditStripMData (doms[b]!)
+                    if bDom == .sort .zero then true
+                    else
+                      let later := (List.range k).drop (b + 1)
+                      !(later.any fun j => exprMentionsBVar (j - 1 - b) (doms[j]!))
               | _ => false
-            calleeOk && callerOk
-        | none =>
-            match base with
-            | .str p _ => isSafeConst env p
-            | _ => false
-  let isDerivedReprPartial (env : Environment) (parent : Name) : Bool :=
-    if !parent.hasMacroScopes then false
-    else if !parent.toString.startsWith "_private." then false
+            if bfn.isConstOf ``False || bfn.isConstOf ``Empty || bfn.isConstOf ``PEmpty || badBVar then
+              false
+            else
+              match name with
+              | .str _ s =>
+                  if s.startsWith "_elambda_" then
+                    Lean.Compiler.isEagerLambdaLiftingName name && hasName (name ++ `_cstage1)
+                  else if s.startsWith "_spec_" then
+                    !hasName (name ++ `_cstage1)
+                  else false
+              | _ => false
+        -- Reject `.opaqueInfo`, `.inductInfo`, `.ctorInfo`, `.thmInfo`, `.recInfo`, `.quotInfo`.
+        | _ => false
+      if !auxKindOk then false
+      else
+        let base := stripLcnfAux name
+        if base == name then false
+        else if isSafeParentInfo lookup base then true
+        else
+          match splitAtMarker base with
+          | some (callee, caller) =>
+              let callerBase := stripLcnfAux caller
+              let calleeOk := isSafeParentInfo lookup (stripLcnfAux callee)
+              let callerOk := isSafeParentInfo lookup callerBase ||
+                match callerBase with
+                | .str p _ => isSafeParentInfo lookup p
+                | _ => false
+              calleeOk && callerOk
+          | none => false
+  let hasSafeParent (env : Environment) (name : Name) (cinfo : ConstantInfo) : Bool :=
+    hasSafeParentWith env.find? env.contains name cinfo
+  let rec stripLamsPure : Expr → Expr
+    | .mdata _ e => stripLamsPure e
+    | .lam _ _ body _ => stripLamsPure body
+    | e => e
+  let collectReprInstTargets
+      (names : Array Name) (consts : Array ConstantInfo)
+      (init : Std.HashMap Name (List Name)) : Std.HashMap Name (List Name) := Id.run do
+    let mut m := init
+    for j in [:names.size] do
+      if j < consts.size then
+        match consts[j]! with
+        | .defnInfo dv =>
+            if dv.safety == .safe then
+              let (_, body) := collectForallDoms [] dv.type
+              let body := auditStripMData body
+              let bfn := auditStripMData body.getAppFn
+              let bargs := body.getAppArgs
+              if bfn.isConstOf ``Repr && bargs.size >= 1 then
+                if let .const targetTy _ := auditStripMData (auditStripMData bargs[0]!).getAppFn then
+                  for u in dv.value.getUsedConstants do
+                    m := m.insert u (targetTy :: m.getD u [])
+        | _ => pure ()
+    return m
+  let isDerivedReprPartialWith
+      (lookup : Name → Option ConstantInfo)
+      (reprTargets : Std.HashMap Name (List Name))
+      (parent : Name) : Bool :=
+    if !parent.hasMacroScopes || !isPrivateName parent || (privateToUserName? parent).isNone then
+      false
     else
-      match env.find? parent with
+      match lookup parent with
       | some (.opaqueInfo v) =>
-          let erased := parent.eraseMacroScopes
-          let lastIsRepr := match erased with
-            | .str _ s => s.startsWith "repr"
-            | _ => false
-          let returnsFormat := v.type.getForallBody.isConstOf ``Std.Format
-          lastIsRepr && returnsFormat
+          if v.isUnsafe then false
+          else
+            let (doms, ret) := collectForallDoms [] v.type
+            let ret := auditStripMData ret
+            if !ret.isConstOf ``Std.Format || doms.length < 2 then false
+            else
+              let precDom := auditStripMData doms[doms.length - 1]!
+              let tgtDom := auditStripMData doms[doms.length - 2]!
+              if !precDom.isConstOf ``Nat then false
+              else
+                match auditStripMData tgtDom.getAppFn with
+                | .const tn _ =>
+                    let isInduct := match lookup tn with
+                      | some (.inductInfo _) => true
+                      | _ => false
+                    let nameMatches := match privateToUserName? parent.eraseMacroScopes, tn.eraseMacroScopes with
+                      | some (.str rp rs), .str tp ts => rp == tp && rs == "repr" ++ ts
+                      | _, _ => false
+                    let valIsDefault := (auditStripMData (stripLamsPure v.value).getAppFn).isConstOf ``Inhabited.default
+                    let hasMatchingReprInst := (reprTargets.getD parent []).contains tn
+                    isInduct && nameMatches && valIsDefault && hasMatchingReprInst
+                | _ => false
       | _ => false
   let mut checkedCount : Nat := 0
   let mut forbiddenFound : List String := []
@@ -1766,6 +1885,10 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
                     stack := subImp.module :: stack
   let mut baseImportSet : NameSet := {}
   let mut newConstants : Std.HashMap Name ConstantInfo := {}
+  let mut projectReprTargets : Std.HashMap Name (List Name) := {}
+  for idx in [:modNames.size] do
+    if isProjectArr[idx]! then
+      projectReprTargets := collectReprInstTargets modData[idx]!.constNames modData[idx]!.constants projectReprTargets
   for idx in [:modNames.size] do
     let modName := modNames[idx]!
     if isProjectArr[idx]! then
@@ -1802,7 +1925,7 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
             let isSafeDef := match env.find? parent with
               | some (.defnInfo v) => v.safety == .safe
               | _ => false
-            if !isSafeDef && !isDerivedReprPartial env parent then
+            if !isSafeDef && !isDerivedReprPartialWith env.find? projectReprTargets parent then
               forbiddenFound := s!"partial_def:{parent}" :: forbiddenFound
           else if cinfo.isPartial then
             forbiddenFound := s!"partial_def:{name}" :: forbiddenFound
@@ -1870,33 +1993,11 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
         match extraMap.get? n with
         | some ci => some ci
         | none => env.find? n
-      let isSafeExtra (n : Name) : Bool :=
-        match lookupExtra n with
-        | some ci => !ci.isUnsafe
-        | none => false
+      let hasNameExtra (n : Name) : Bool :=
+        extraMap.contains n || env.contains n
+      let extraReprTargets := collectReprInstTargets md.constNames md.constants projectReprTargets
       let hasSafeParentExtra (name : Name) (cinfo : ConstantInfo) : Bool :=
-        let isUserUnsafeDefn := match cinfo with
-          | .defnInfo _ => extraMap.contains (name ++ `_cstage1) || env.contains (name ++ `_cstage1)
-          | _ => false
-        if isUserUnsafeDefn then false
-        else
-          let base := stripLcnfAux name
-          if base == name then false
-          else if isSafeExtra base then true
-          else
-            match splitAtMarker base with
-            | some (callee, caller) =>
-                let callerBase := stripLcnfAux caller
-                let calleeOk := isSafeExtra (stripLcnfAux callee)
-                let callerOk := isSafeExtra callerBase ||
-                  match callerBase with
-                  | .str p _ => isSafeExtra p
-                  | _ => false
-                calleeOk && callerOk
-            | none =>
-                match base with
-                | .str p _ => isSafeExtra p
-                | _ => false
+        hasSafeParentWith lookupExtra hasNameExtra name cinfo
       for j in [:md.constNames.size] do
         if j < md.constants.size then
           let name := md.constNames[j]!
@@ -1907,17 +2008,7 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
             let isSafeDef := match lookupExtra parent with
               | some (.defnInfo v) => v.safety == .safe
               | _ => false
-            let isDerivedRepr :=
-              if !parent.hasMacroScopes || !parent.toString.startsWith "_private." then false
-              else
-                match lookupExtra parent with
-                | some (.opaqueInfo v) =>
-                    let erased := parent.eraseMacroScopes
-                    let lastIsRepr := match erased with
-                      | .str _ s => s.startsWith "repr"
-                      | _ => false
-                    lastIsRepr && v.type.getForallBody.isConstOf ``Std.Format
-                | _ => false
+            let isDerivedRepr := isDerivedReprPartialWith lookupExtra extraReprTargets parent
             if !isSafeDef && !isDerivedRepr then
               forbiddenFound := s!"partial_def:{parent}" :: forbiddenFound
           else if cinfo.isPartial then

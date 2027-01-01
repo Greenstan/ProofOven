@@ -15,7 +15,9 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use proofoven_certcheck::{check_certificate, CheckLimits, ProofCertificateV1};
+use proofoven_certcheck::{
+    check_certificate_with_source_binding, CheckLimits, ProofCertificateV1, VerifiedSourceBinding,
+};
 use proofoven_eval::stdlib::self_hosted::list_self_hosted_modules;
 use proofoven_ir::primitives::lookup_primitive;
 use proofoven_ir::resolve::{certified_self_hosted_primitives, lookup_self_hosted_certified};
@@ -307,12 +309,14 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
                     cert.theorem_name
                 );
             }
-            // Self-hosted stdlib certificates were just emitted from source above.
-            let bound_limits = CheckLimits {
-                allow_unbound_v1_reduction: true,
-                ..CheckLimits::default()
-            };
-            let check = check_certificate(cert, &bound_limits);
+            // Self-hosted stdlib certificates were just emitted from `disk_source` above.
+            let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3)
+                .expect("valid BLAKE3 digest for stdlib cert");
+            let check = check_certificate_with_source_binding(
+                cert,
+                &CheckLimits::default(),
+                &binding,
+            );
             assert!(
                 check.accepted,
                 "{} ({}): pure-Rust certcheck rejected emitted cert: {:?}",

@@ -9,12 +9,13 @@ use crate::crypto_expr::{
 use crate::emit::{derive_module_name, lean_string, sanitize_ident, sanitize_module_name};
 use crate::runner;
 use proofoven_certcheck::{
-    apply_rule_at, check_certificate, lookup_rule, lookup_rule_ref, AgmEvidence,
-    BadEventEvidence, CheckLimits, CnfClause, CnfFormula, CryptoBinOp, CryptoConst, CryptoExpr,
-    CryptoExprStep, CryptoUnOp, ExprPath, HCoeffEvidence, HopEvidence, HopProof, IndiffEvidence,
-    LeanWitnessEvidence, LratStep, NonNegRat, O2hVariant, ProofCertificateV1, QromO2hEvidence,
-    RatBound, ReductionEndpointTrace, ReductionEvidence, RewriteDir, RigorLevel, StatMethod,
-    StatisticalEvidence, ALLOWED_LEAN_AXIOMS,
+    apply_rule_at, check_certificate, check_certificate_with_source_binding, lookup_rule,
+    lookup_rule_ref, AgmEvidence, BadEventEvidence, CheckLimits, CnfClause, CnfFormula,
+    CryptoBinOp, CryptoConst, CryptoExpr, CryptoExprStep, CryptoUnOp, ExprPath, HCoeffEvidence,
+    HopEvidence, HopProof, IndiffEvidence, LeanWitnessEvidence, LratStep, NonNegRat, O2hVariant,
+    ProofCertificateV1, QromO2hEvidence, RatBound, ReductionEndpointTrace, ReductionEvidence,
+    RewriteDir, RigorLevel, StatMethod, StatisticalEvidence, VerifiedSourceBinding,
+    ALLOWED_LEAN_AXIOMS,
 };
 use proofoven_ir::{TheoremItem, TypedIr};
 use proofoven_prover::game_lower::{
@@ -2186,21 +2187,30 @@ private def checkStepBinderFresh (s : CryptoExpr.CryptoExprStep) : Bool :=
 // 5. 1-to-1 Differential Verifier (`verify_with_certcheck_and_lean`)
 // ============================================================================
 
-/// Feed the EXACT same `ProofCertificateV1` to BOTH pure-Rust `proofoven_certcheck::check_certificate`
-/// AND live `lake env lean`, returning a `DifferentialCertReport` and flagging any disagreement
-/// with `E_CERTCHECK_LEAN_DIVERGENCE`.
+/// Feed the EXACT same `ProofCertificateV1` to BOTH pure-Rust `proofoven_certcheck`
+/// (fail-closed without a [`VerifiedSourceBinding`]) AND live `lake env lean`.
 pub fn verify_with_certcheck_and_lean(
     cert: &ProofCertificateV1,
     lean_root: &Path,
 ) -> Result<DifferentialCertReport, String> {
+    verify_with_certcheck_and_lean_bound(cert, lean_root, None)
+}
+
+/// Feed the EXACT same `ProofCertificateV1` to BOTH pure-Rust `proofoven_certcheck`
+/// (using an optional caller-attested [`VerifiedSourceBinding`]) AND live `lake env lean`,
+/// returning a `DifferentialCertReport` and flagging any disagreement with
+/// `E_CERTCHECK_LEAN_DIVERGENCE`.
+pub fn verify_with_certcheck_and_lean_bound(
+    cert: &ProofCertificateV1,
+    lean_root: &Path,
+    binding: Option<&VerifiedSourceBinding>,
+) -> Result<DifferentialCertReport, String> {
     let rust_start = Instant::now();
-    // Differential Rust-vs-Lean check compares verifier logic on the cert directly;
-    // standalone unbound V1 `Reduction` rejection is enforced by `CheckLimits::default()`.
-    let diff_limits = CheckLimits {
-        allow_unbound_v1_reduction: true,
-        ..CheckLimits::default()
+    let diff_limits = CheckLimits::default();
+    let rust_res = match binding {
+        Some(b) => check_certificate_with_source_binding(cert, &diff_limits, b),
+        None => check_certificate(cert, &diff_limits),
     };
-    let rust_res = check_certificate(cert, &diff_limits);
     let rust_elapsed_us = rust_start.elapsed().as_micros() as u64;
 
     let lean_source = emit_lean_from_cert_v1(cert);

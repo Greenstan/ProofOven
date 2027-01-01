@@ -232,6 +232,20 @@ fn canon_expr_to_crypto(e: &CanonExpr) -> CryptoExpr {
             ],
         ),
         CanonExpr::Lambda { body, .. } => canon_expr_to_crypto(body),
+        CanonExpr::MatchArmAssign { target, value } => CryptoExpr::App(
+            "$arm_assign$".to_string(),
+            vec![CryptoExpr::Var(target.clone()), canon_expr_to_crypto(value)],
+        ),
+        CanonExpr::StmtMatch { scrutinee, arms } => {
+            let mut args = Vec::with_capacity(1 + arms.len());
+            args.push(canon_expr_to_crypto(scrutinee));
+            args.extend(arms.iter().map(canon_expr_to_crypto));
+            CryptoExpr::App("$stmt_match$".to_string(), args)
+        }
+        CanonExpr::BranchDepthCutoff { depth, captured } => CryptoExpr::App(
+            format!("$branch_depth_cutoff_{depth}$"),
+            captured.iter().map(canon_expr_to_crypto).collect(),
+        ),
     }
 }
 

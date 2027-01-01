@@ -7,16 +7,17 @@
 //! - Median `proofoven-certcheck` (µs) vs. warm uncached `lake env lean` (ms) speedup report.
 
 use proofoven_certcheck::{
-    check_certificate, AgmEvidence, AttachedLratProof, BadEventEvidence, CheckLimits, CnfFormula,
-    CryptoBinOp, CryptoConst, CryptoExpr, CryptoExprStep, CryptoStep, CryptoUnOp, ExprPath,
-    HCoeffEvidence, HopEvidence, HopProof, IndiffEvidence, LeanWitnessEvidence, LratStep,
-    NonNegRat, O2hVariant, ProofCertificateV1, QromO2hEvidence, RatBound, ReductionEvidence,
-    ReductionEndpointTrace, RewriteDir, RigorLevel, StatMethod, StatisticalEvidence,
+    check_certificate_with_source_binding, AgmEvidence, AttachedLratProof, BadEventEvidence,
+    CheckLimits, CnfFormula, CryptoBinOp, CryptoConst, CryptoExpr, CryptoExprStep, CryptoStep,
+    CryptoUnOp, ExprPath, HCoeffEvidence, HopEvidence, HopProof, IndiffEvidence,
+    LeanWitnessEvidence, LratStep, NonNegRat, O2hVariant, ProofCertificateV1, QromO2hEvidence,
+    RatBound, ReductionEndpointTrace, ReductionEvidence, RewriteDir, RigorLevel, StatMethod,
+    StatisticalEvidence, VerifiedSourceBinding,
 };
 use proofoven_ir::{lower_and_check, OvenVerdict};
 use proofoven_lean_bridge::runner::clear_cache;
 use proofoven_lean_bridge::{
-    emit_certcheck_v1, emit_lean_from_cert_v1, verify_with_certcheck_and_lean,
+    emit_certcheck_v1, emit_lean_from_cert_v1, verify_with_certcheck_and_lean_bound,
     DifferentialCertReport,
 };
 use proofoven_prover::{prove_ir, ProverConfig};
@@ -284,9 +285,18 @@ fn run_differential_batch(
                 let Some((idx, (label, cert, expected_ok))) = next else {
                     break;
                 };
-                let diff = verify_with_certcheck_and_lean(&cert, &r).unwrap_or_else(|e| {
-                    panic!("{label}: Lean differential bridge invocation failed: {e}")
-                });
+                let binding = if expected_ok {
+                    Some(
+                        VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3)
+                            .unwrap_or_else(|e| panic!("{label}: invalid typed_ir_blake3: {e:?}")),
+                    )
+                } else {
+                    None
+                };
+                let diff = verify_with_certcheck_and_lean_bound(&cert, &r, binding.as_ref())
+                    .unwrap_or_else(|e| {
+                        panic!("{label}: Lean differential bridge invocation failed: {e}")
+                    });
                 if !diff.agreed || diff.rust_ok != expected_ok || diff.lean_ok != expected_ok {
                     let lean_src = emit_lean_from_cert_v1(&cert);
                     panic!(
@@ -629,16 +639,15 @@ proof:
     let mut rust_us_samples: Vec<u64> = Vec::new();
     let mut lean_ms_samples: Vec<u64> = Vec::new();
     let root = lean_root();
-    let limits = CheckLimits {
-        allow_unbound_v1_reduction: true,
-        ..CheckLimits::default()
-    };
+    let limits = CheckLimits::default();
 
     for (label, cert) in &bench_certs {
+        let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3)
+            .unwrap_or_else(|e| panic!("bench {label}: {e}"));
         // Measure Rust over 100 iterations to get accurate sub-millisecond µs timing.
         let t_r = Instant::now();
         for _ in 0..100 {
-            let r = check_certificate(cert, &limits);
+            let r = check_certificate_with_source_binding(cert, &limits, &binding);
             assert!(r.accepted);
         }
         let avg_us = (t_r.elapsed().as_nanos() as f64 / 100.0 / 1000.0).max(1.0) as u64;
@@ -646,7 +655,7 @@ proof:
 
         // Uncached warm live `lake env lean` run.
         clear_cache();
-        let diff = verify_with_certcheck_and_lean(cert, &root)
+        let diff = verify_with_certcheck_and_lean_bound(cert, &root, Some(&binding))
             .unwrap_or_else(|e| panic!("bench {label}: {e}"));
         assert!(diff.agreed && diff.rust_ok && diff.lean_ok);
         lean_ms_samples.push(diff.lean_elapsed_ms.max(1));

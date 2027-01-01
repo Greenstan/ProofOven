@@ -28,12 +28,6 @@ pub struct CheckLimits {
     pub max_expr_nodes: usize,
     pub max_rat_bits: u64,
     pub max_lrat_clauses: usize,
-    #[serde(default = "default_allow_unbound_v1_reduction")]
-    pub allow_unbound_v1_reduction: bool,
-}
-
-fn default_allow_unbound_v1_reduction() -> bool {
-    false
 }
 
 impl Default for CheckLimits {
@@ -44,8 +38,34 @@ impl Default for CheckLimits {
             max_expr_nodes: 16_384,
             max_rat_bits: 4096,
             max_lrat_clauses: 65_536,
-            allow_unbound_v1_reduction: false,
         }
+    }
+}
+
+/// Capability token proving the caller has independently verified source binding
+/// for a V1 certificate against the actual `.oven` source BLAKE3 digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedSourceBinding {
+    source_digest_blake3: String,
+}
+
+impl VerifiedSourceBinding {
+    /// Construct a verified source-binding token only from a valid 64-char hex BLAKE3 digest.
+    pub fn attest_verified_source(source_digest_blake3: impl Into<String>) -> Result<Self, String> {
+        let d = source_digest_blake3.into();
+        if d.len() != 64 || !d.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "invalid BLAKE3 source digest for VerifiedSourceBinding: expected 64 hex chars, got len={}",
+                d.len()
+            ));
+        }
+        Ok(Self {
+            source_digest_blake3: d.to_ascii_lowercase(),
+        })
+    }
+
+    pub fn source_digest_blake3(&self) -> &str {
+        &self.source_digest_blake3
     }
 }
 
@@ -491,7 +511,26 @@ pub(crate) fn map_rat_err(err: RatError) -> RejectReason {
 }
 
 /// Verify a `ProofCertificateV1` under deterministic `CheckLimits`.
+/// Unbound V1 `Reduction` hops are unconditionally rejected.
 pub fn check_certificate(cert: &ProofCertificateV1, limits: &CheckLimits) -> CertCheckResult {
+    check_certificate_inner(cert, limits, None)
+}
+
+/// Verify a `ProofCertificateV1` under deterministic `CheckLimits` with a
+/// caller-attested [`VerifiedSourceBinding`] capability token.
+pub fn check_certificate_with_source_binding(
+    cert: &ProofCertificateV1,
+    limits: &CheckLimits,
+    binding: &VerifiedSourceBinding,
+) -> CertCheckResult {
+    check_certificate_inner(cert, limits, Some(binding))
+}
+
+fn check_certificate_inner(
+    cert: &ProofCertificateV1,
+    limits: &CheckLimits,
+    binding: Option<&VerifiedSourceBinding>,
+) -> CertCheckResult {
     let receipt = compute_cert_blake3(cert);
 
     // 1. Schema version & rigor level
@@ -701,18 +740,25 @@ pub fn check_certificate(cert: &ProofCertificateV1, limits: &CheckLimits) -> Cer
         }
     }
 
-    // 10. Refuse standalone V1 `Reduction` hops when caller requires `--source` binding
-    // (`Kimi:RT-2-1` / `FAM-43`). Checked after evidence/bound/LRAT verification so malformed
-    // or opaque reduction forgeries continue reporting their specific structural error code.
-    if !limits.allow_unbound_v1_reduction && has_v1_reduction_hop(cert) {
-        return CertCheckResult::reject(
-            receipt,
-            cert.hops.len(),
-            cert.lrat_proofs.len(),
-            RejectReason::UnboundV1Reduction {
-                detail: "V1 Reduction hops require `--source <file.oven>` binding and cannot be accepted standalone".to_string(),
-            },
-        );
+    // 10. Refuse standalone V1 `Reduction` hops unless the caller holds a `VerifiedSourceBinding`
+    // whose attested digest matches `cert.typed_ir_blake3` (`Kimi:RT-2-1` / `FAM-43`).
+    // Checked after evidence/bound/LRAT verification so malformed or opaque reduction forgeries
+    // continue reporting their specific structural error code.
+    if has_v1_reduction_hop(cert) {
+        let binding_matches = binding
+            .is_some_and(|b| b.source_digest_blake3().eq_ignore_ascii_case(&cert.typed_ir_blake3));
+        if !binding_matches {
+            let detail = match binding {
+                None => "V1 Reduction hops require `--source <file.oven>` binding and cannot be accepted standalone".to_string(),
+                Some(_) => "V1 Reduction hop `typed_ir_blake3` does not match the attested VerifiedSourceBinding digest".to_string(),
+            };
+            return CertCheckResult::reject(
+                receipt,
+                cert.hops.len(),
+                cert.lrat_proofs.len(),
+                RejectReason::UnboundV1Reduction { detail },
+            );
+        }
     }
 
     CertCheckResult::accept(receipt, cert.hops.len(), cert.lrat_proofs.len())
@@ -1187,17 +1233,30 @@ pub(crate) fn prescan_strict_json(json: &str) -> Result<(), RejectReason> {
 /// Deserialize and verify a `ProofCertificateV1` JSON payload under default `CheckLimits`,
 /// refusing standalone unbound V1 `Reduction` hops (`E_CERT_SOURCE_MISMATCH`).
 pub fn check_certificate_json(json: &str) -> CertCheckResult {
-    check_certificate_json_with_limits(
-        json,
-        &CheckLimits {
-            allow_unbound_v1_reduction: false,
-            ..CheckLimits::default()
-        },
-    )
+    check_certificate_json_with_limits(json, &CheckLimits::default())
 }
 
-/// Deserialize and verify a `ProofCertificateV1` JSON payload under explicit `CheckLimits`.
+/// Deserialize and verify a `ProofCertificateV1` JSON payload under explicit `CheckLimits`,
+/// refusing standalone unbound V1 `Reduction` hops (`E_CERT_SOURCE_MISMATCH`).
 pub fn check_certificate_json_with_limits(json: &str, limits: &CheckLimits) -> CertCheckResult {
+    check_certificate_json_inner(json, limits, None)
+}
+
+/// Deserialize and verify a `ProofCertificateV1` JSON payload under explicit `CheckLimits`
+/// with a caller-attested [`VerifiedSourceBinding`] capability token.
+pub fn check_certificate_json_with_source_binding(
+    json: &str,
+    limits: &CheckLimits,
+    binding: &VerifiedSourceBinding,
+) -> CertCheckResult {
+    check_certificate_json_inner(json, limits, Some(binding))
+}
+
+fn check_certificate_json_inner(
+    json: &str,
+    limits: &CheckLimits,
+    binding: Option<&VerifiedSourceBinding>,
+) -> CertCheckResult {
     let raw_hash = {
         let mut h = blake3::Hasher::new();
         h.update(b"ProofOven.ProofCertificateV1.RawJson:");
@@ -1210,7 +1269,7 @@ pub fn check_certificate_json_with_limits(json: &str, limits: &CheckLimits) -> C
     }
 
     match serde_json::from_str::<ProofCertificateV1>(json) {
-        Ok(cert) => check_certificate(&cert, limits),
+        Ok(cert) => check_certificate_inner(&cert, limits, binding),
         Err(err) => CertCheckResult::reject(
             raw_hash,
             0,

@@ -1225,6 +1225,7 @@ pub fn dolev_yao_horn_clauses() -> Vec<HornClause> {
 
 #[derive(Debug, Clone)]
 enum ClauseOrigin {
+    Query,
     Base {
         rule_name: String,
     },
@@ -1400,11 +1401,6 @@ pub fn verify_horn_secrecy(
     }
 
     all_input.extend(clauses.iter().cloned());
-    all_input.push(HornClause::new(
-        "__query__",
-        vec![secret_query.normalize()],
-        HornFact::Event(GOAL_EVENT.to_string(), Vec::new()),
-    ));
 
     let mut store: Vec<InternalClause> = Vec::new();
     let mut saturated_ids: Vec<usize> = Vec::new();
@@ -1432,6 +1428,23 @@ pub fn verify_horn_secrecy(
         if seen_sigs.insert(sig) {
             let id = ic.id;
             store.push(ic);
+            worklist.push_back(id);
+        }
+    }
+
+    let mut query_ic = InternalClause {
+        id: store.len(),
+        premises: vec![secret_query.normalize()],
+        conclusion: HornFact::Event(GOAL_EVENT.to_string(), Vec::new()),
+        depth: 0,
+        origin: ClauseOrigin::Query,
+    };
+    query_ic.simplify();
+    if !query_ic.is_tautology() {
+        let sig = query_ic.canonical_signature();
+        if seen_sigs.insert(sig) {
+            let id = query_ic.id;
+            store.push(query_ic);
             worklist.push_back(id);
         }
     }
@@ -1715,8 +1728,7 @@ fn reconstruct_horn_derivation(
     let derived = collect_derivation_steps(store, goal_id, &grounding, &mut steps, &mut seen_facts)
         .unwrap_or_else(|| secret_query.normalize());
 
-    // Filter out the synthetic `__query__` step if present at the end; report the actual secret fact.
-    steps.retain(|s| s.rule_name != "__query__");
+    // Synthetic query clauses have `ClauseOrigin::Query` and are never emitted into `steps`.
     (steps, derived)
 }
 
@@ -1729,6 +1741,18 @@ fn collect_derivation_steps(
 ) -> Option<HornFact> {
     let clause = &store[cid];
     match &clause.origin {
+        ClauseOrigin::Query => {
+            let mut full_inst = inst.clone();
+            let conc_partial = clause.conclusion.apply_subst(&full_inst);
+            let extra = ground_free_vars(&conc_partial);
+            full_inst = compose_subst(&full_inst, &extra);
+            for p in &clause.premises {
+                let pp = p.apply_subst(&full_inst);
+                let ex = ground_free_vars(&pp);
+                full_inst = compose_subst(&full_inst, &ex);
+            }
+            Some(clause.conclusion.apply_subst(&full_inst))
+        }
         ClauseOrigin::Base { rule_name } => {
             let mut full_inst = inst.clone();
             let conc_partial = clause.conclusion.apply_subst(&full_inst);
@@ -1745,7 +1769,7 @@ fn collect_derivation_steps(
                 .map(|p| p.apply_subst(&full_inst))
                 .collect();
             let conc = clause.conclusion.apply_subst(&full_inst);
-            if rule_name != "__query__" && seen.insert(conc.clone()) {
+            if seen.insert(conc.clone()) {
                 out.push(DerivationStep {
                     rule_name: rule_name.clone(),
                     premises: prems,
@@ -1768,11 +1792,8 @@ fn collect_derivation_steps(
             let tgt_conc =
                 collect_derivation_steps(store, *target_clause, &tgt_inst, out, seen);
 
-            // If target was the synthetic `__query__` clause, return the concrete resolved secret fact.
-            if matches!(
-                &store[*target_clause].origin,
-                ClauseOrigin::Base { rule_name } if rule_name == "__query__"
-            ) {
+            // If target was the synthetic query clause, return the concrete resolved secret fact.
+            if matches!(&store[*target_clause].origin, ClauseOrigin::Query) {
                 return Some(resolved_fact.apply_subst(inst));
             }
             tgt_conc.or(src_conc)

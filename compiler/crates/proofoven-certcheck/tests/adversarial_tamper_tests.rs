@@ -215,23 +215,21 @@ fn valid_full_certificate_and_all_evidence_variants_accept() {
     assert!(!default_res.accepted, "default CheckLimits must reject unbound V1 Reduction");
     assert_eq!(default_res.diagnostic_code.as_deref(), Some("E_CERT_SOURCE_MISMATCH"));
 
-    // With explicit source-bound opt-in, the structurally valid cert accepts.
-    let bound_limits = CheckLimits {
-        allow_unbound_v1_reduction: true,
-        ..CheckLimits::default()
-    };
-    let res = check_certificate(&cert, &bound_limits);
+    // With explicit VerifiedSourceBinding capability token, the structurally valid cert accepts.
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3).unwrap();
+    let res = check_certificate_with_source_binding(&cert, &CheckLimits::default(), &binding);
     assert!(res.accepted, "expected accept, got: {:?}", res.reject_reason);
     assert_eq!(res.hops_checked, 3);
     assert_eq!(res.lrat_proofs_checked, 1);
     assert_eq!(res.cert_blake3.len(), 64);
 
-    // JSON round-trip check (unbound V1 Reduction requires explicit limit opt-in per Kimi:RT-2-1)
+    // JSON round-trip check (unbound V1 Reduction requires VerifiedSourceBinding per Kimi:RT-2-1)
     let json = serde_json::to_string(&cert).unwrap();
     let res_unbound = check_certificate_json(&json);
     assert!(!res_unbound.accepted);
     assert_eq!(res_unbound.diagnostic_code.as_deref(), Some("E_CERT_SOURCE_MISMATCH"));
-    let res_json = check_certificate_json_with_limits(&json, &bound_limits);
+    let res_json =
+        check_certificate_json_with_source_binding(&json, &CheckLimits::default(), &binding);
     assert!(res_json.accepted);
     assert_eq!(res_json.cert_blake3, res.cert_blake3);
 
@@ -1476,11 +1474,11 @@ fn tamper_47_lrat_dos_clause_limit() {
 fn tamper_48_unknown_fields_smuggling_rejected_everywhere() {
     let cert = make_valid_base_cert();
     let base_json = serde_json::to_string(&cert).unwrap();
-    let bound_limits = CheckLimits {
-        allow_unbound_v1_reduction: true,
-        ..CheckLimits::default()
-    };
-    assert!(check_certificate_json_with_limits(&base_json, &bound_limits).accepted);
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3).unwrap();
+    assert!(
+        check_certificate_json_with_source_binding(&base_json, &CheckLimits::default(), &binding)
+            .accepted
+    );
 
     // 1. Top-level ProofCertificateV1 unknown field
     let smuggled_top = format!(
@@ -1790,13 +1788,13 @@ fn tamper_51_trailing_garbage_rejected_and_trailing_whitespace_accepted() {
     let cert = make_valid_base_cert();
     let json = serde_json::to_string(&cert).unwrap();
 
-    // Legal trailing RFC 8259 whitespace MUST accept (with explicit unbound V1 opt-in)
+    // Legal trailing RFC 8259 whitespace MUST accept (with explicit VerifiedSourceBinding)
     let with_ws = format!("  \n\t {json} \r\n\t ");
-    let bound_limits = CheckLimits {
-        allow_unbound_v1_reduction: true,
-        ..CheckLimits::default()
-    };
-    assert!(check_certificate_json_with_limits(&with_ws, &bound_limits).accepted);
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3).unwrap();
+    assert!(
+        check_certificate_json_with_source_binding(&with_ws, &CheckLimits::default(), &binding)
+            .accepted
+    );
 
     // Any trailing non-whitespace bytes MUST reject as MalformedJson
     for suffix in [" trailing", "{}", " 0", ",", " null", "\x00"] {
@@ -1974,11 +1972,8 @@ fn valid_verified_reduction_with_real_and_ideal_endpoint_traces_accepts() {
         bound_term("Adv_DDH", 1, 1),
         HopEvidence::Reduction(ev),
     );
-    let bound_limits = CheckLimits {
-        allow_unbound_v1_reduction: true,
-        ..CheckLimits::default()
-    };
-    let res = check_certificate(&cert, &bound_limits);
+    let binding = VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3).unwrap();
+    let res = check_certificate_with_source_binding(&cert, &CheckLimits::default(), &binding);
     assert!(res.accepted, "expected accept, got: {:?}", res.reject_reason);
 
     // JSON round-trip with both endpoint traces present — standalone default rejects unbound V1 Reduction.
@@ -1988,7 +1983,8 @@ fn valid_verified_reduction_with_real_and_ideal_endpoint_traces_accepts() {
     let res_unbound = check_certificate_json(&json);
     assert!(!res_unbound.accepted);
     assert_eq!(res_unbound.diagnostic_code.as_deref(), Some("E_CERT_SOURCE_MISMATCH"));
-    let res_json = check_certificate_json_with_limits(&json, &bound_limits);
+    let res_json =
+        check_certificate_json_with_source_binding(&json, &CheckLimits::default(), &binding);
     assert!(res_json.accepted, "JSON round-trip failed: {:?}", res_json.reject_reason);
 
     // Unknown field smuggled inside ReductionEndpointTrace MUST be rejected
@@ -2319,4 +2315,52 @@ fn pc04_fixture_opaque_v1_reduction_is_rejected_as_unsupported() {
         res.diagnostic_code.as_deref(),
         Some("E_CERT_REDUCTION_INVALID")
     );
+}
+
+#[test]
+fn verified_source_binding_rejects_invalid_digests_and_limits_cannot_allow_unbound_v1() {
+    // Empty, short, wrong-length, and non-hex digests must all be rejected.
+    assert!(VerifiedSourceBinding::attest_verified_source("").is_err());
+    assert!(VerifiedSourceBinding::attest_verified_source("0123abcd").is_err());
+    assert!(VerifiedSourceBinding::attest_verified_source("a".repeat(63)).is_err());
+    assert!(VerifiedSourceBinding::attest_verified_source("a".repeat(65)).is_err());
+    assert!(VerifiedSourceBinding::attest_verified_source("g".repeat(64)).is_err());
+
+    // Valid uppercase 64-char hex BLAKE3 digest is accepted and lowercased.
+    let upper = blake3::hash(b"capability-token-test.oven")
+        .to_hex()
+        .to_string()
+        .to_ascii_uppercase();
+    let tok = VerifiedSourceBinding::attest_verified_source(&upper).expect("valid digest");
+    assert_eq!(tok.source_digest_blake3(), upper.to_ascii_lowercase());
+
+    // CheckLimits must reject legacy `allow_unbound_v1_reduction` field during deserialization.
+    let legacy_limits_json = r#"{
+        "max_hops": 1024,
+        "max_expr_depth": 128,
+        "max_expr_nodes": 16384,
+        "max_rat_bits": 4096,
+        "max_lrat_clauses": 65536,
+        "allow_unbound_v1_reduction": true
+    }"#;
+    assert!(
+        serde_json::from_str::<CheckLimits>(legacy_limits_json).is_err(),
+        "CheckLimits must not accept removed allow_unbound_v1_reduction field"
+    );
+
+    // Unbound V1 Reduction is unconditionally rejected via `check_certificate` and `check_certificate_json_with_limits`.
+    let cert = make_valid_base_cert();
+    let res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!res.accepted);
+    assert!(matches!(
+        res.reject_reason,
+        Some(RejectReason::UnboundV1Reduction { .. })
+    ));
+    let json = serde_json::to_string(&cert).unwrap();
+    let res_json = check_certificate_json_with_limits(&json, &CheckLimits::default());
+    assert!(!res_json.accepted);
+    assert!(matches!(
+        res_json.reject_reason,
+        Some(RejectReason::UnboundV1Reduction { .. })
+    ));
 }

@@ -28,7 +28,7 @@ use proofoven_certcheck::{
 use proofoven_ir::lower_and_check;
 use proofoven_lean_bridge::runner::find_lake;
 use proofoven_lean_bridge::{
-    emit_certcheck_v1, emit_lean_from_cert_v1, verify_with_certcheck_and_lean,
+    emit_certcheck_v1, emit_lean_from_cert_v1, verify_with_certcheck_and_lean_bound,
     DifferentialCertReport,
 };
 use proofoven_prover::{prove_ir, ProverConfig};
@@ -683,9 +683,12 @@ fn mega_differential_full_l3_corpus_live_lean_vs_certcheck() {
                 let Some((idx, (label, cert))) = next else {
                     break;
                 };
-                let diff = verify_with_certcheck_and_lean(&cert, &ldir).unwrap_or_else(|e| {
-                    panic!("{label}: verify_with_certcheck_and_lean failed: {e}")
-                });
+                let binding = proofoven_certcheck::VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3)
+                    .unwrap_or_else(|e| panic!("{label}: invalid typed_ir_blake3: {e:?}"));
+                let diff = verify_with_certcheck_and_lean_bound(&cert, &ldir, Some(&binding))
+                    .unwrap_or_else(|e| {
+                        panic!("{label}: verify_with_certcheck_and_lean_bound failed: {e}")
+                    });
                 if !diff.agreed {
                     let lean_src = emit_lean_from_cert_v1(&cert);
                     panic!(

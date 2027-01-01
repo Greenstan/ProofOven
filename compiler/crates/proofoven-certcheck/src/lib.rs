@@ -22,8 +22,10 @@ pub mod rat;
 
 pub use cert::{
     check_certificate, check_certificate_json, check_certificate_json_with_limits,
+    check_certificate_json_with_source_binding, check_certificate_with_source_binding,
     compute_cert_blake3, AttachedLratProof, CertCheckResult, CheckLimits, ProofCertificateV1,
-    RejectReason, RigorLevel, ALLOWED_LEAN_AXIOMS, MAX_JSON_BYTES, MAX_JSON_DEPTH,
+    RejectReason, RigorLevel, VerifiedSourceBinding, ALLOWED_LEAN_AXIOMS, MAX_JSON_BYTES,
+    MAX_JSON_DEPTH,
 };
 pub use cert_v2::{
     check_certificate_json_auto, check_certificate_v2, check_certificate_v2_json,

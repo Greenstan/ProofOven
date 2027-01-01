@@ -3,6 +3,7 @@
 pub mod adequacy;
 pub mod assumptions;
 pub mod attrs;
+pub mod audit_types;
 pub mod bigo;
 pub mod call_schema;
 pub mod diag;

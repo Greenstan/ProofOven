@@ -927,7 +927,7 @@ fn sym_pow_expand(base: &SymRat, exp: &SymRat) -> SymEval {
             } else {
                 let mut single = BTreeMap::new();
                 single.insert(fk.clone(), coeff.clone());
-                SymRat::from_atom(format!("__pow({base_str},{})", format_sym_compact(&single)))
+                SymRat::from_atom(format!("pow({base_str},{})", format_sym_compact(&single)))
             };
             match acc.mul(&factor) {
                 Some(next) => acc = next,
@@ -937,7 +937,7 @@ fn sym_pow_expand(base: &SymRat, exp: &SymRat) -> SymEval {
         return SymEval::Val(acc);
     }
     SymEval::Val(SymRat::from_atom(format!(
-        "__pow({},{})",
+        "pow({},{})",
         format_sym_rat_compact(base),
         format_sym_rat_compact(exp)
     )))
