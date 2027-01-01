@@ -634,8 +634,36 @@ pub struct SelectionRejection {
     pub reasons: Vec<String>,
 }
 
+fn serialize_concrete_audit_verdict<S>(
+    verdict: &OvenVerdict,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match verdict {
+        OvenVerdict::Baked => serializer.serialize_str("NoAttackFound"),
+        other => other.serialize(serializer),
+    }
+}
+
+fn deserialize_concrete_audit_verdict<'de, D>(deserializer: D) -> Result<OvenVerdict, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(deserializer)?;
+    if s == "NoAttackFound" {
+        return Ok(OvenVerdict::Baked);
+    }
+    OvenVerdict::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(s))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConcreteAuditReport {
+    #[serde(
+        serialize_with = "serialize_concrete_audit_verdict",
+        deserialize_with = "deserialize_concrete_audit_verdict"
+    )]
     pub verdict: OvenVerdict,
     pub targets: Vec<TargetAuditReport>,
     pub witnesses: Vec<AttackWitness>,
@@ -6187,4 +6215,44 @@ pub fn apply_target_params(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod verdict_serde_tests {
+    use super::*;
+
+    fn sample_report(verdict: OvenVerdict) -> ConcreteAuditReport {
+        ConcreteAuditReport {
+            verdict,
+            targets: Vec::new(),
+            witnesses: Vec::new(),
+            diagnostics: Vec::new(),
+            horizon: horizon_for(Vec::new(), Vec::new(), Vec::new(), false),
+            selection: None,
+        }
+    }
+
+    #[test]
+    fn concrete_audit_report_serializes_baked_as_no_attack_found() {
+        let baked_json =
+            serde_json::to_value(sample_report(OvenVerdict::Baked)).expect("serialize Baked");
+        assert_eq!(baked_json["verdict"], "NoAttackFound");
+        let roundtrip: ConcreteAuditReport =
+            serde_json::from_value(baked_json).expect("deserialize NoAttackFound");
+        assert_eq!(roundtrip.verdict, OvenVerdict::Baked);
+
+        let burnt_json =
+            serde_json::to_value(sample_report(OvenVerdict::Burnt)).expect("serialize Burnt");
+        assert_eq!(burnt_json["verdict"], "Burnt");
+        let burnt_rt: ConcreteAuditReport =
+            serde_json::from_value(burnt_json).expect("deserialize Burnt");
+        assert_eq!(burnt_rt.verdict, OvenVerdict::Burnt);
+
+        let weak_json = serde_json::to_value(sample_report(OvenVerdict::BurntWeak))
+            .expect("serialize BurntWeak");
+        assert_eq!(weak_json["verdict"], "BurntWeak");
+        let weak_rt: ConcreteAuditReport =
+            serde_json::from_value(weak_json).expect("deserialize BurntWeak");
+        assert_eq!(weak_rt.verdict, OvenVerdict::BurntWeak);
+    }
 }

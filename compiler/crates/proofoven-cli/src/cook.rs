@@ -1,6 +1,7 @@
 use crate::common::{emit_io_error, find_lean_root, parse_and_lower_file, short_digest};
-use crate::render::{render_card, RenderConfig};
+use crate::render::{render_card, render_diagnostics, RenderConfig};
 use crate::rust_codegen::try_transpile_to_safe_rust;
+use crate::sarif::build_sarif;
 use proofoven_latex::{check_drift, export_latex, LatexStyle};
 use proofoven_lean_bridge::{emit_lean_certificate, runner::verify_lean_source, verify_with_lean};
 use proofoven_prover::{prove_ir, ProverConfig};
@@ -82,7 +83,10 @@ fn print_usage() {{
 }}
 
 fn main() {{
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let mut eval_arg: Option<String> = None;
     let mut input_arg: Option<String> = None;
     let mut entry_override: Option<String> = DEFAULT_ENTRY.map(|s| s.to_string());
@@ -300,9 +304,23 @@ fn compile_to_native_bin(
     ));
     let _guard = TempDirGuard(build_dir.clone());
 
-    // Stage B fast path: pure typed programs compile directly via `rustc --edition=2021 -C opt-level=3`
-    // to a zero-dependency `#![forbid(unsafe_code)]` standalone native binary.
+    // Stage B fast path: pure typed top-level executable programs compile directly via
+    // `rustc --edition=2021 -C opt-level=3` to a zero-dependency `#![forbid(unsafe_code)]`
+    // standalone native binary. Function-only `.oven` files (no top-level statements, where
+    // users invoke `./out --eval 'foo()'`) and files defining `fn main` (which would collide
+    // with `rust_codegen`'s generated `fn main()`) fall through to the embedded-VM binary,
+    // which provides the full `--eval`/`--input`/`--entry`/`--stdin`/`--format json` harness.
+    let has_top_level_stmts = ast
+        .items
+        .iter()
+        .any(|item| matches!(item.node, TopDecl::Stmt(_)));
+    let has_user_fn_main = ast
+        .items
+        .iter()
+        .any(|item| matches!(&item.node, TopDecl::Fn { name, .. } if name == "main"));
     if entry.is_none()
+        && has_top_level_stmts
+        && !has_user_fn_main
         && let Ok(rust_src) = try_transpile_to_safe_rust(ast, source_path)
     {
         if let Err(e) = fs::create_dir_all(&build_dir) {
@@ -847,6 +865,125 @@ fn find_tool_in_path_or_pack(tool: &str, pack_dirs: &[PathBuf]) -> Option<PathBu
     None
 }
 
+fn collect_lean_files(dir: &Path, out: &mut Vec<(PathBuf, u64)>) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("failed reading directory `{}`: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed reading directory entry: {e}"))?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_lean_files(&path, out)?;
+        } else if path.extension().and_then(|e| e.to_str()) == Some("lean") {
+            let meta = fs::metadata(&path)
+                .map_err(|e| format!("failed stating `{}`: {e}", path.display()))?;
+            if meta.is_file() {
+                out.push((path, meta.len()));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(())
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst)
+        .map_err(|e| format!("failed creating output dir `{}`: {e}", dst.display()))?;
+    for entry in fs::read_dir(src)
+        .map_err(|e| format!("failed reading staging dir `{}`: {e}", src.display()))?
+    {
+        let entry = entry.map_err(|e| format!("failed reading staging entry: {e}"))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| {
+                format!(
+                    "failed copying `{}` to `{}`: {e}",
+                    from.display(),
+                    to.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn path_with_tool_dir(tool_bin: &Path) -> std::ffi::OsString {
+    let mut entries = Vec::new();
+    if let Some(parent) = tool_bin.parent() {
+        entries.push(parent.to_path_buf());
+    }
+    if let Some(existing) = std::env::var_os("PATH") {
+        entries.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(entries).unwrap_or_default()
+}
+
+fn verify_aeneas_lean_files(lean_files: &[PathBuf]) -> Result<(), String> {
+    let lean_root_opt = find_lean_root(None);
+    let lake_opt = proofoven_lean_bridge::runner::find_lake().ok();
+    let lean_on_path = find_tool_in_path_or_pack("lean", &[]);
+
+    let use_lake = lean_root_opt.is_some() && lake_opt.is_some();
+    if !use_lake && lean_on_path.is_none() {
+        return Err(
+            "Aeneas Lean verification failed: Lean 4 toolchain (`lake` with `lean/` workspace or `lean` on PATH) is unavailable (fail closed)"
+                .to_string(),
+        );
+    }
+
+    for lean_file in lean_files {
+        let output = if use_lake {
+            let lean_root = lean_root_opt.as_deref().unwrap();
+            let lake_bin = lake_opt.as_deref().unwrap();
+            Command::new(lake_bin)
+                .current_dir(lean_root)
+                .env("PATH", path_with_tool_dir(lake_bin))
+                .args(["env", "lean"])
+                .arg(lean_file)
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "failed to invoke `lake env lean` on `{}`: {e}",
+                        lean_file.display()
+                    )
+                })?
+        } else {
+            let lean_bin = lean_on_path.as_deref().unwrap();
+            Command::new(lean_bin)
+                .arg(lean_file)
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "failed to invoke `lean` on `{}`: {e}",
+                        lean_file.display()
+                    )
+                })?
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            return Err(format!(
+                "Lean 4 kernel check failed for Aeneas output `{}` (exit {:?}):\n{stderr}\n{stdout}",
+                lean_file.display(),
+                output.status.code()
+            ));
+        }
+        if stdout.contains("declaration uses 'sorry'")
+            || stderr.contains("declaration uses 'sorry'")
+            || stdout.contains("sorryAx")
+            || stderr.contains("sorryAx")
+        {
+            return Err(format!(
+                "Lean 4 kernel check rejected Aeneas output `{}`: contains `sorry` / `sorryAx`",
+                lean_file.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn run_aeneas_pipeline(
     charon_bin: &Path,
     aeneas_bin: &Path,
@@ -894,6 +1031,22 @@ fn run_aeneas_pipeline(
         ));
     }
 
+    let llbc_len = fs::metadata(&llbc_path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if llbc_len == 0 {
+        return Err(format!(
+            "Charon exited 0 but produced a missing or empty LLBC artifact at `{}`",
+            llbc_path.display()
+        ));
+    }
+
+    let lean_stage = work_dir.join("aeneas_lean_stage");
+    fs::create_dir_all(&lean_stage)
+        .map_err(|e| format!("failed creating Aeneas Lean staging dir: {e}"))?;
+
     let lean_dest = match out_dir {
         Some(p)
             if p.is_dir()
@@ -908,12 +1061,10 @@ fn run_aeneas_pipeline(
             .join("aeneas_lean"),
         None => work_dir.join("aeneas_lean"),
     };
-    fs::create_dir_all(&lean_dest)
-        .map_err(|e| format!("failed creating Aeneas Lean output dir: {e}"))?;
 
     let aeneas_out = Command::new(aeneas_bin)
         .args(["-backend", "lean", "-dest"])
-        .arg(&lean_dest)
+        .arg(&lean_stage)
         .arg(&llbc_path)
         .output()
         .map_err(|e| format!("failed to invoke `aeneas`: {e}"))?;
@@ -926,11 +1077,45 @@ fn run_aeneas_pipeline(
         ));
     }
 
+    let mut lean_entries = Vec::new();
+    collect_lean_files(&lean_stage, &mut lean_entries)?;
+    let non_empty_lean_files: Vec<PathBuf> = lean_entries
+        .iter()
+        .filter(|(_, len)| *len > 0)
+        .map(|(p, _)| p.clone())
+        .collect();
+    if non_empty_lean_files.is_empty() {
+        return Err(format!(
+            "Aeneas exited 0 but produced no non-empty `.lean` files in `{}`",
+            lean_dest.display()
+        ));
+    }
+
+    let all_lean_paths: Vec<PathBuf> = lean_entries.iter().map(|(p, _)| p.clone()).collect();
+    verify_aeneas_lean_files(&all_lean_paths)?;
+
+    if out_dir.is_some() {
+        copy_dir_all(&lean_stage, &lean_dest)?;
+    }
+
+    let checked_rel_paths: Vec<String> = all_lean_paths
+        .iter()
+        .map(|p| {
+            p.strip_prefix(&lean_stage)
+                .unwrap_or(p)
+                .display()
+                .to_string()
+        })
+        .collect();
+
     Ok(serde_json::json!({
         "status": "verified",
         "charon_bin": charon_bin.display().to_string(),
         "aeneas_bin": aeneas_bin.display().to_string(),
         "llbc_extracted": true,
+        "llbc_bytes": llbc_len,
+        "lean_files_checked": checked_rel_paths,
+        "lean_verified": true,
         "aeneas_lean_dir": lean_dest.display().to_string(),
     }))
 }
@@ -1024,6 +1209,20 @@ pub fn validate_cook_options(
     }
 }
 
+fn cook_verdict_rank(v: proofoven_ir::OvenVerdict) -> u8 {
+    use proofoven_ir::OvenVerdict;
+    match v {
+        OvenVerdict::Baked => 0,
+        OvenVerdict::Proofed => 1,
+        OvenVerdict::NoClaims => 2,
+        OvenVerdict::ParBaked => 3,
+        OvenVerdict::BurntWeak => 4,
+        OvenVerdict::Underbaked => 5,
+        OvenVerdict::Burnt => 6,
+        OvenVerdict::Raw => 7,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_cook(
     file: &Path,
@@ -1045,6 +1244,56 @@ pub fn cmd_cook(
         Ok(l) => l,
         Err(code) => return code,
     };
+
+    // GW5 FAM-23 (DS:EXT-GW5-171): Enforce Stage-1 static gates (type mismatches,
+    // undefined symbols, adequacy errors, Stage-1 Burnt nonce reuse, etc.) before
+    // dispatching to ANY cook target (`latex`, `ir`, `lean`, `rust`, `bin`).
+    let stage1_errors: Vec<&proofoven_ir::DiagnosticEnvelope> = loaded
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == proofoven_ir::Severity::Error)
+        .collect();
+    if !stage1_errors.is_empty() {
+        let worst = stage1_errors
+            .iter()
+            .map(|d| match d.verdict_impact {
+                proofoven_ir::OvenVerdict::Raw
+                | proofoven_ir::OvenVerdict::Underbaked
+                | proofoven_ir::OvenVerdict::BurntWeak
+                | proofoven_ir::OvenVerdict::Burnt => d.verdict_impact,
+                _ => proofoven_ir::OvenVerdict::Raw,
+            })
+            .max_by_key(|v| cook_verdict_rank(*v))
+            .unwrap_or(proofoven_ir::OvenVerdict::Raw);
+        let exit_code = worst.exit_code(false).max(1);
+        if cfg.is_sarif() {
+            cfg.print_json(&build_sarif(
+                "cook",
+                &loaded.path,
+                &loaded.source,
+                &loaded.diagnostics,
+            ));
+        } else if cfg.is_json() {
+            cfg.print_json(&serde_json::json!({
+                "ok": false,
+                "verified": false,
+                "to": to.to_ascii_lowercase(),
+                "verdict": worst,
+                "exit_code": exit_code,
+                "file": loaded.path,
+                "diagnostics": loaded.diagnostics,
+                "error": format!(
+                    "source failed Stage-1 check(s) ({} error(s)); refusing `cook --to {to}`",
+                    stage1_errors.len()
+                ),
+            }));
+        } else {
+            for line in render_diagnostics(&loaded.path, &loaded.source, &loaded.diagnostics, cfg) {
+                println!("{line}");
+            }
+        }
+        return exit_code;
+    }
     let stem = file
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1756,14 +2005,17 @@ pub fn cmd_cook(
                             ));
                         }
                     }
-                    if aeneas_meta.is_some() {
+                    let aeneas_verified = aeneas_meta
+                        .as_ref()
+                        .is_some_and(|am| am["status"] == "verified" && am["lean_verified"] == true);
+                    if aeneas_verified {
                         sec.push(format!(
                             "Tier 2   Aeneas + Charon LLBC→Lean: {}",
                             cfg.emerald("VERIFIED")
                         ));
                     }
                     let (title, badge, accent) =
-                        if aeneas_meta.is_some() && (!certify || tier0_verified) {
+                        if aeneas_verified && (!certify || tier0_verified) {
                             (
                                 "ProofOven Cook (Rust + Aeneas)",
                                 cfg.emerald("✓ AENEAS TRANSLATED"),

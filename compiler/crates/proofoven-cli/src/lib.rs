@@ -318,7 +318,7 @@ enum Commands {
         #[arg(long)]
         strict: bool,
         /// Target bit-security level (defaults to `security.target_bits` or 128)
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         target_bits: Option<f64>,
         /// Concrete security metric (br-fixed|mw-workfactor)
         #[arg(long)]
@@ -397,7 +397,7 @@ enum Commands {
         #[arg(long)]
         family: Option<String>,
         /// Target bit-security level (defaults to `security.target_bits` or 128)
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         target_bits: Option<f64>,
         /// Concrete security metric (br-fixed|mw-workfactor)
         #[arg(long)]
@@ -919,11 +919,21 @@ where
                 }
             };
             let eff_target_bits = target_bits.unwrap_or(resolved.target_bits as f64);
+            let manifest_property_trials = loaded_kitchen.as_ref().and_then(|k| {
+                let prof_trials = resolved
+                    .profile_name
+                    .as_deref()
+                    .and_then(|p| k.manifest.profile.get(p))
+                    .and_then(|p| p.property_trials);
+                prof_trials.or(k.manifest.exec.property_trials)
+            });
             let bake_opts = bake::BakeOptions {
                 level: eff_level,
                 seed,
                 strict: strict || resolved.strict,
                 target_bits: eff_target_bits,
+                target_bits_explicit: target_bits.is_some(),
+                property_trials: manifest_property_trials,
                 metric: eff_metric,
                 quantum: quantum || resolved.quantum,
                 export_lean: export_lean.as_deref(),
@@ -1014,9 +1024,10 @@ where
                         Ok(p) => p,
                         Err(code) => return code,
                     };
-                estimate::cmd_estimate(
+                estimate::cmd_estimate_explicit(
                     &path,
                     eff_target_bits,
+                    target_bits.is_some(),
                     eff_metric,
                     eff_quantum,
                     synthesize_params,

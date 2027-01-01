@@ -1229,26 +1229,35 @@ fn run_duality_check(
     };
     let tail = &tr.source[pos..];
     let Some(end_lemma) = tail.find("\n\n") else {
-        return true;
+        details.push("duality check failed closed: could not locate end of secrecy lemma block".to_string());
+        return false;
     };
     let lemma_block = &tail[..end_lemma];
     let Some(name_end) = lemma_block.find(':') else {
-        return true;
+        details.push("duality check failed closed: malformed secrecy lemma header (missing ':')".to_string());
+        return false;
     };
     let lemma_name = lemma_block["lemma ".len()..name_end].trim();
     let Some(q_start) = lemma_block.find('"') else {
-        return true;
+        details.push(format!("duality check failed closed: secrecy lemma `{lemma_name}` missing opening quote"));
+        return false;
     };
     let Some(q_rel_end) = lemma_block[q_start + 1..].find('"') else {
-        return true;
+        details.push(format!("duality check failed closed: secrecy lemma `{lemma_name}` missing closing quote"));
+        return false;
     };
     let formula = &lemma_block[q_start + 1..q_start + 1 + q_rel_end];
     let Some((lhs, rhs)) = formula.split_once("==>") else {
-        return true;
+        details.push(format!("duality check failed closed: secrecy lemma `{lemma_name}` missing `==>` implication"));
+        return false;
     };
     let lhs_ex = lhs.trim().replacen("All ", "Ex ", 1);
     let dual_formula = format!("{lhs_ex} & not ({})", rhs.trim());
     let dual_name = format!("o12_dual_{lemma_name}");
+    if !tr.source.contains("\nend\n") {
+        details.push(format!("duality check failed closed: theory missing terminating `end` for `{dual_name}`"));
+        return false;
+    }
     let augmented = tr.source.replacen(
         "\nend\n",
         &format!("\nlemma {dual_name}: exists-trace\n  \"{dual_formula}\"\n\nend\n"),
@@ -1344,4 +1353,56 @@ fn run_diff_symmetry_check(
     }
 
     ok
+}
+
+#[cfg(test)]
+mod duality_fail_closed_tests {
+    use super::*;
+
+    fn mk_tr(source: &str) -> crate::tamarin::TranslatedTamarin {
+        crate::tamarin::TranslatedTamarin {
+            theory_name: "T".to_string(),
+            source: source.to_string(),
+            expected_obligations: Vec::new(),
+            model_digest: String::new(),
+            is_diff: false,
+        }
+    }
+
+    #[test]
+    fn run_duality_check_skips_when_no_secrecy_lemma() {
+        let tr = mk_tr("theory T\nbegin\nend\n");
+        let mut details = Vec::new();
+        assert!(run_duality_check(&tr, &TamarinRunOptions::default(), &mut details));
+        assert!(details.iter().any(|d| d.contains("skipped")));
+    }
+
+    #[test]
+    fn run_duality_check_fails_closed_on_malformed_secrecy_lemma() {
+        for bad in [
+            // Missing blank line terminator after lemma block
+            "theory T\nbegin\nlemma sec_a: all-traces \"All x #i. A(x)@i ==> B(x)@i\"\nend\n",
+            // Missing ':'
+            "theory T\nbegin\nlemma sec_a all-traces \"All x #i. A(x)@i ==> B(x)@i\"\n\nend\n",
+            // Missing quotes
+            "theory T\nbegin\nlemma sec_a: all-traces\n  All x #i. A(x)@i ==> B(x)@i\n\nend\n",
+            // Missing closing quote
+            "theory T\nbegin\nlemma sec_a: all-traces \"All x #i. A(x)@i ==> B(x)@i\n\nend\n",
+            // Missing `==>`
+            "theory T\nbegin\nlemma sec_a: all-traces \"All x #i. A(x)@i\"\n\nend\n",
+            // Missing terminating `\nend\n`
+            "theory T\nbegin\nlemma sec_a: all-traces \"All x #i. A(x)@i ==> B(x)@i\"\n\n",
+        ] {
+            let tr = mk_tr(bad);
+            let mut details = Vec::new();
+            assert!(
+                !run_duality_check(&tr, &TamarinRunOptions::default(), &mut details),
+                "expected fail-closed false for malformed theory:\n{bad}"
+            );
+            assert!(
+                details.iter().any(|d| d.contains("failed closed")),
+                "expected fail-closed diagnostic for:\n{bad}\ngot: {details:?}"
+            );
+        }
+    }
 }

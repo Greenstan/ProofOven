@@ -897,9 +897,22 @@ fn g6_v1_reduction_enforces_symbolic_dominance_over_advantage_factor() {
         terms: two_ddh_terms,
     };
     let cert_ok = make_cert(two_ddh.clone(), two, two_ddh);
+    let unbound_res = check_certificate(&cert_ok, &lim);
     assert!(
-        check_certificate(&cert_ok, &lim).accepted,
-        "G6: honest V1 reduction with 2 * Adv(DDH) and factor 2 should pass"
+        !unbound_res.accepted,
+        "G6: default CheckLimits must reject standalone unbound V1 Reduction"
+    );
+    assert_eq!(
+        unbound_res.diagnostic_code.as_deref(),
+        Some("E_CERT_SOURCE_MISMATCH")
+    );
+    let bound_lim = CheckLimits {
+        allow_unbound_v1_reduction: true,
+        ..CheckLimits::default()
+    };
+    assert!(
+        check_certificate(&cert_ok, &bound_lim).accepted,
+        "G6: honest source-bound V1 reduction with 2 * Adv(DDH) and factor 2 should pass"
     );
 }
 

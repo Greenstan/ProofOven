@@ -307,7 +307,12 @@ fn phase8_all_twelve_self_hosted_modules_certify_both_baked() {
                     cert.theorem_name
                 );
             }
-            let check = check_certificate(cert, &CheckLimits::default());
+            // Self-hosted stdlib certificates were just emitted from source above.
+            let bound_limits = CheckLimits {
+                allow_unbound_v1_reduction: true,
+                ..CheckLimits::default()
+            };
+            let check = check_certificate(cert, &bound_limits);
             assert!(
                 check.accepted,
                 "{} ({}): pure-Rust certcheck rejected emitted cert: {:?}",

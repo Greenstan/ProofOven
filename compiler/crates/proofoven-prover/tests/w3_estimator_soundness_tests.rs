@@ -540,7 +540,7 @@ proof:
         ("Adv(CRHF(HMAC_SHA256))", 128.0, 85.3),
         ("Adv(CRHF(SHA256))", 128.0, 85.3),
         ("Adv(CRHF(BLAKE3))", 128.0, 85.3),
-        ("Adv(PRF(SHA256))", 256.0, 128.0),
+        ("Adv(PRF(HMAC_SHA256))", 128.0, 128.0),
         ("Adv(OWF(BLAKE3))", 256.0, 128.0),
     ] {
         let (e, iss) = estimate_theorem_with_issues(
@@ -554,6 +554,20 @@ proof:
         assert_eq!(e.components[0].direct_classical_bits, exp_c, "{expr}: {e:?}");
         assert_eq!(e.components[0].direct_quantum_bits, Some(exp_q), "{expr}: {e:?}");
     }
+    // FAM-29 (DS:EXT-GW5-153): Unkeyed hash `SHA256` cannot instantiate keyed `PRF` — must fail closed.
+    let (e_unkeyed_prf, iss_unkeyed_prf) = estimate_theorem_with_issues(
+        "Adv(PRF(SHA256))",
+        &parse_bound_str("Adv(PRF(SHA256))"),
+        &RefineProfile::default(),
+        &ProverConfig::default(),
+        false,
+    );
+    assert_eq!(e_unkeyed_prf.overall_provable_bits, 0.0);
+    assert!(!e_unkeyed_prf.meets_target);
+    assert!(
+        iss_unkeyed_prf.iter().any(|i| i.code == "E_REFINE_PARAM_MISMATCH"),
+        "expected E_REFINE_PARAM_MISMATCH for unkeyed PRF(SHA256), got {iss_unkeyed_prf:?}"
+    );
 
     let mut prof_crhf_cap = RefineProfile::default();
     prof_crhf_cap.scheme_hash_out_bits = Some(64.0);

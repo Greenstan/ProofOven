@@ -319,6 +319,20 @@ fn display_or_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+pub fn validate_target_bits(target: &str, target_bits: f64, cfg: &RenderConfig) -> bool {
+    if !target_bits.is_finite() || target_bits < 0.0 || target_bits.is_sign_negative() {
+        emit_io_error(
+            target,
+            &format!(
+                "invalid --target-bits value `{target_bits}` (must be a finite non-negative number)"
+            ),
+            cfg,
+        );
+        return false;
+    }
+    true
+}
+
 pub fn emit_io_error(target: &str, msg: &str, cfg: &RenderConfig) {
     if cfg.is_sarif() {
         cfg.print_json(&build_sarif_single_error(target, "E_IO_OR_CLI", msg));
@@ -326,6 +340,7 @@ pub fn emit_io_error(target: &str, msg: &str, cfg: &RenderConfig) {
         cfg.print_json(&serde_json::json!({
             "ok": false,
             "verdict": OvenVerdict::Raw,
+            "exit_code": 1,
             "target": target,
             "error": msg,
         }));
@@ -341,6 +356,7 @@ pub fn emit_parse_errors(filename: &str, source: &str, errors: &[ParseError], cf
         cfg.print_json(&serde_json::json!({
             "ok": false,
             "verdict": OvenVerdict::Raw,
+            "exit_code": 1,
             "file": filename,
             "parse_errors": errors,
         }));
@@ -444,10 +460,10 @@ pub fn estimate_outcome(
     cfg: &RenderConfig,
 ) -> (CheckStatus, Option<OvenVerdict>, String, (u8, u8, u8)) {
     let problem = problem_verdict(Some(verdict));
-    let status = if problem.is_some() {
-        CheckStatus::BelowTarget
-    } else {
-        CheckStatus::MeetsTarget
+    let status = match problem {
+        Some(OvenVerdict::BurntWeak) => CheckStatus::BelowTarget,
+        Some(_) => CheckStatus::Failed,
+        None => CheckStatus::MeetsTarget,
     };
     let (badge, border) = if problem.is_none() && !conditional_on.is_empty() {
         (

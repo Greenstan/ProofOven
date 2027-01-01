@@ -16,7 +16,7 @@ use crate::stdlib_api;
 use proofoven_syntax::{
     Attr, BinOp, CallArg, Expr, LambdaBody, Pattern, SourceFile, Span, Spanned, Stmt, TopDecl,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 /// Extensible freshness-policy lattice per parameter (Spec 18 Phase 3 hook).
@@ -95,7 +95,29 @@ impl FunctionFlowSummary {
 #[derive(Debug, Clone, Default)]
 pub struct ProgramFlowAnalysis {
     summaries: BTreeMap<String, FunctionFlowSummary>,
-    names: Vec<String>,
+    suffix_index: HashMap<String, Option<String>>,
+}
+
+fn build_suffix_index<'a>(keys: impl IntoIterator<Item = &'a str>) -> HashMap<String, Option<String>> {
+    let mut index: HashMap<String, Option<String>> = HashMap::new();
+    for key in keys {
+        for (idx, b) in key.bytes().enumerate() {
+            if b == b'.' && idx + 1 < key.len() {
+                let suffix = &key[idx + 1..];
+                match index.get_mut(suffix) {
+                    Some(slot) => {
+                        if slot.as_deref() != Some(key) {
+                            *slot = None;
+                        }
+                    }
+                    None => {
+                        index.insert(suffix.to_string(), Some(key.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    index
 }
 
 impl ProgramFlowAnalysis {
@@ -141,8 +163,11 @@ impl ProgramFlowAnalysis {
         } else {
             solve_fixpoint(&user_defs, base)
         };
-        let names = summaries.keys().cloned().collect();
-        Self { summaries, names }
+        let suffix_index = build_suffix_index(summaries.keys().map(String::as_str));
+        Self {
+            summaries,
+            suffix_index,
+        }
     }
 
     /// Resolve a callee expression to its flow summary (user fn / scheme method / self-hosted).
@@ -152,7 +177,7 @@ impl ProgramFlowAnalysis {
         scope: &[String],
     ) -> Option<(&str, &FunctionFlowSummary)> {
         let path = expr_path(callee)?;
-        let name = resolve_callable(&path, scope, &self.summaries, &self.names)?;
+        let name = resolve_callable(&path, scope, &self.summaries, &self.suffix_index)?;
         let summary = self.summaries.get(&name)?;
         // Safely map the key lifetime back to the map entry.
         let key = self
@@ -245,13 +270,45 @@ struct CallableDef<'a> {
     role_overrides: BTreeMap<String, Vec<String>>,
 }
 
+fn strip_json_spans(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::Object(map) => {
+            map.remove("span");
+            for v in map.values_mut() {
+                strip_json_spans(v);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for v in arr {
+                strip_json_spans(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn same_body_ignore_spans(a: &[Spanned<Stmt>], b: &[Spanned<Stmt>]) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.len() != b.len() {
+        return false;
+    }
+    let (Ok(mut va), Ok(mut vb)) = (serde_json::to_value(a), serde_json::to_value(b)) else {
+        return false;
+    };
+    strip_json_spans(&mut va);
+    strip_json_spans(&mut vb);
+    va == vb
+}
+
 fn same_callable(a: &CallableDef<'_>, b: &CallableDef<'_>) -> bool {
     a.qualified == b.qualified
         && a.scope == b.scope
         && a.params == b.params
         && a.role == b.role
         && a.role_overrides == b.role_overrides
-        && a.body == b.body
+        && same_body_ignore_spans(a.body, b.body)
 }
 
 fn parse_roles_attr(attrs: &[Attr]) -> BTreeMap<String, Vec<String>> {
@@ -427,12 +484,12 @@ fn solve_fixpoint(
     }
 
     // Monotone boolean dataflow over the call graph (recursion / mutual recursion converge).
+    let suffix_index = build_suffix_index(summaries.keys().map(String::as_str));
     for _ in 0..64 {
-        let names: Vec<String> = summaries.keys().cloned().collect();
         let mut next = summaries.clone();
         let mut changed = false;
         for def in defs {
-            let mut computed = analyze_callable(def, &summaries, &names);
+            let mut computed = analyze_callable(def, &summaries, &suffix_index);
             // Keep the summary monotone across iterations.
             if let Some(prev) = next.get(&def.qualified) {
                 computed.output_is_random |= prev.output_is_random;
@@ -472,7 +529,7 @@ fn solve_fixpoint(
 fn analyze_callable(
     def: &CallableDef<'_>,
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    names: &[String],
+    suffix_index: &HashMap<String, Option<String>>,
 ) -> FunctionFlowSummary {
     let mut env: BTreeMap<String, FlowVal> = BTreeMap::new();
     for (i, p) in def.params.iter().enumerate() {
@@ -487,7 +544,7 @@ fn analyze_callable(
         &mut output,
         &def.scope,
         summaries,
-        names,
+        suffix_index,
     );
     for (i, pf) in param_flows.iter_mut().enumerate() {
         pf.flows_to_output |= output.params.contains(&i);
@@ -569,10 +626,19 @@ fn eval_stmts(
     output: &mut FlowVal,
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    names: &[String],
+    suffix_index: &HashMap<String, Option<String>>,
 ) {
     for s in stmts {
-        eval_stmt(&s.node, s.span, env, param_flows, output, scope, summaries, names);
+        eval_stmt(
+            &s.node,
+            s.span,
+            env,
+            param_flows,
+            output,
+            scope,
+            summaries,
+            suffix_index,
+        );
     }
 }
 
@@ -620,53 +686,53 @@ fn eval_stmt(
     output: &mut FlowVal,
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    names: &[String],
+    suffix_index: &HashMap<String, Option<String>>,
 ) {
     match stmt {
         Stmt::Assign { pattern, value, .. } => {
-            let val = eval_expr(&value.node, env, param_flows, scope, summaries, names);
+            let val = eval_expr(&value.node, env, param_flows, scope, summaries, suffix_index);
             bind_pattern(pattern, &val, env);
         }
         Stmt::Sample { pattern, dist } => {
-            let mut val = eval_expr(&dist.node, env, param_flows, scope, summaries, names);
+            let mut val = eval_expr(&dist.node, env, param_flows, scope, summaries, suffix_index);
             val.random = true;
             bind_pattern(pattern, &val, env);
         }
         Stmt::Recv { pattern, source, .. } => {
-            let val = eval_expr(&source.node, env, param_flows, scope, summaries, names);
+            let val = eval_expr(&source.node, env, param_flows, scope, summaries, suffix_index);
             bind_pattern(pattern, &val, env);
         }
         Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
-            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
         }
         Stmt::Print(xs) | Stmt::Log(xs) => {
             for x in xs {
-                let _ = eval_expr(&x.node, env, param_flows, scope, summaries, names);
+                let _ = eval_expr(&x.node, env, param_flows, scope, summaries, suffix_index);
             }
         }
         Stmt::Output(e) | Stmt::Yield(e) => {
-            let v = eval_expr(&e.node, env, param_flows, scope, summaries, names);
+            let v = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
             output.union_assign(&v);
         }
         Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
-            let _ = eval_expr(&msg.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&msg.node, env, param_flows, scope, summaries, suffix_index);
         }
         Stmt::Leak(args) | Stmt::Plot { args } => {
             for a in args {
-                let _ = eval_expr(&a.value.node, env, param_flows, scope, summaries, names);
+                let _ = eval_expr(&a.value.node, env, param_flows, scope, summaries, suffix_index);
             }
         }
         Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
-            let v = eval_expr(&e.node, env, param_flows, scope, summaries, names);
+            let v = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
             output.union_assign(&v);
         }
         Stmt::For {
             var, iter, body, ..
         } => {
-            let it = eval_expr(&iter.node, env, param_flows, scope, summaries, names);
+            let it = eval_expr(&iter.node, env, param_flows, scope, summaries, suffix_index);
             bind_pattern(var, &it, env);
             for _ in 0..2 {
-                eval_stmts(body, env, param_flows, output, scope, summaries, names);
+                eval_stmts(body, env, param_flows, output, scope, summaries, suffix_index);
             }
         }
         Stmt::While {
@@ -674,17 +740,17 @@ fn eval_stmt(
             expected_iters,
             body,
         } => {
-            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
             if let Some(it) = expected_iters {
-                let _ = eval_expr(&it.node, env, param_flows, scope, summaries, names);
+                let _ = eval_expr(&it.node, env, param_flows, scope, summaries, suffix_index);
             }
             for _ in 0..2 {
-                eval_stmts(body, env, param_flows, output, scope, summaries, names);
+                eval_stmts(body, env, param_flows, output, scope, summaries, suffix_index);
             }
         }
         Stmt::Loop { body } => {
             for _ in 0..2 {
-                eval_stmts(body, env, param_flows, output, scope, summaries, names);
+                eval_stmts(body, env, param_flows, output, scope, summaries, suffix_index);
             }
         }
         Stmt::If {
@@ -692,7 +758,7 @@ fn eval_stmt(
             then_branch,
             else_branch,
         } => {
-            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
             let mut then_env = env.clone();
             eval_stmts(
                 then_branch,
@@ -701,7 +767,7 @@ fn eval_stmt(
                 output,
                 scope,
                 summaries,
-                names,
+                suffix_index,
             );
             let mut else_env = env.clone();
             if let Some(eb) = else_branch {
@@ -712,13 +778,13 @@ fn eval_stmt(
                     output,
                     scope,
                     summaries,
-                    names,
+                    suffix_index,
                 );
             }
             *env = merge_envs(&then_env, &else_env);
         }
         Stmt::Match { scrutinee, arms } => {
-            let _ = eval_expr(&scrutinee.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&scrutinee.node, env, param_flows, scope, summaries, suffix_index);
             let mut merged: Option<BTreeMap<String, FlowVal>> = None;
             for (pat, body) in arms {
                 let mut arm_env = env.clone();
@@ -730,7 +796,7 @@ fn eval_stmt(
                     output,
                     scope,
                     summaries,
-                    names,
+                    suffix_index,
                 );
                 merged = Some(match merged {
                     Some(prev) => merge_envs(&prev, &arm_env),
@@ -742,18 +808,18 @@ fn eval_stmt(
             }
         }
         Stmt::Expr(e) | Stmt::StepRound { round: e } => {
-            let _ = eval_expr(&e.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
         }
         Stmt::Time { expr, iters, .. } => {
-            let _ = eval_expr(&expr.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&expr.node, env, param_flows, scope, summaries, suffix_index);
             if let Some(it) = iters {
-                let _ = eval_expr(&it.node, env, param_flows, scope, summaries, names);
+                let _ = eval_expr(&it.node, env, param_flows, scope, summaries, suffix_index);
             }
         }
         Stmt::BigO { target, vary } => {
-            let _ = eval_expr(&target.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&target.node, env, param_flows, scope, summaries, suffix_index);
             for (_, e) in vary {
-                let _ = eval_expr(&e.node, env, param_flows, scope, summaries, names);
+                let _ = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
             }
         }
         _ => {
@@ -778,7 +844,7 @@ fn resolve_callable(
     path: &[String],
     scope: &[String],
     sums: &BTreeMap<String, FunctionFlowSummary>,
-    names: &[String],
+    suffix_index: &HashMap<String, Option<String>>,
 ) -> Option<String> {
     if path.is_empty() {
         return None;
@@ -796,15 +862,8 @@ fn resolve_callable(
                 return Some(cand);
             }
         }
-        // Unique bare-name fallback (e.g. stdlib helper or unique top-level fn).
-        let mut matches = names.iter().filter(|n| {
-            n.as_str() == leaf || n.rsplit('.').next() == Some(leaf.as_str())
-        });
-        let first = matches.next()?.clone();
-        if matches.next().is_some() {
-            return None;
-        }
-        return Some(first);
+        // Unique bare-name fallback via precomputed suffix index.
+        return suffix_index.get(leaf.as_str()).and_then(|v| v.clone());
     }
     let joined = path.join(".");
     if sums.contains_key(&joined) {
@@ -820,13 +879,7 @@ fn resolve_callable(
             return Some(cand);
         }
     }
-    let suffix = format!(".{joined}");
-    let mut matches = names.iter().filter(|n| n.ends_with(&suffix));
-    let first = matches.next()?.clone();
-    if matches.next().is_some() {
-        return None;
-    }
-    Some(first)
+    suffix_index.get(joined.as_str()).and_then(|v| v.clone())
 }
 
 fn mark_params_with_sink(
@@ -929,6 +982,7 @@ pub(crate) fn map_call_args_to_params(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_call(
     callee_expr: &Expr,
     path: &[String],
@@ -937,11 +991,11 @@ fn eval_call(
     param_flows: &mut [ParamFlow],
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    names: &[String],
+    suffix_index: &HashMap<String, Option<String>>,
 ) -> FlowVal {
     let arg_vals: Vec<FlowVal> = args
         .iter()
-        .map(|a| eval_expr(&a.value.node, env, param_flows, scope, summaries, names))
+        .map(|a| eval_expr(&a.value.node, env, param_flows, scope, summaries, suffix_index))
         .collect();
 
     // Mark direct mask usage by runtime xor helpers.
@@ -953,7 +1007,7 @@ fn eval_call(
     }
 
     // 1. User or self-hosted callable summary.
-    if let Some(callee_name) = resolve_callable(path, scope, summaries, names) {
+    if let Some(callee_name) = resolve_callable(path, scope, summaries, suffix_index) {
         if let Some(sum) = summaries.get(&callee_name) {
             let mut out = FlowVal {
                 random: sum.output_is_random,
@@ -1108,11 +1162,11 @@ fn eval_expr(
     param_flows: &mut [ParamFlow],
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    names: &[String],
+    suffix_index: &HashMap<String, Option<String>>,
 ) -> FlowVal {
     match expr {
         Expr::InlineSample(inner) => {
-            let _ = eval_expr(&inner.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&inner.node, env, param_flows, scope, summaries, suffix_index);
             FlowVal {
                 random: true,
                 params: BTreeSet::new(),
@@ -1123,11 +1177,11 @@ fn eval_expr(
         Expr::Unary { expr: inner, .. }
         | Expr::Card(inner)
         | Expr::Prob(inner) => {
-            eval_expr(&inner.node, env, param_flows, scope, summaries, names)
+            eval_expr(&inner.node, env, param_flows, scope, summaries, suffix_index)
         }
         Expr::Binary { op, lhs, rhs } => {
-            let lv = eval_expr(&lhs.node, env, param_flows, scope, summaries, names);
-            let rv = eval_expr(&rhs.node, env, param_flows, scope, summaries, names);
+            let lv = eval_expr(&lhs.node, env, param_flows, scope, summaries, suffix_index);
+            let rv = eval_expr(&rhs.node, env, param_flows, scope, summaries, suffix_index);
             let is_add_mask = matches!(op, BinOp::Add | BinOp::Sub)
                 && !expr_is_multiplicative(&lhs.node)
                 && !expr_is_multiplicative(&rhs.node);
@@ -1146,7 +1200,7 @@ fn eval_expr(
             args,
         } => {
             for (_, e) in using {
-                let _ = eval_expr(&e.node, env, param_flows, scope, summaries, names);
+                let _ = eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index);
             }
             if let Some(path) = expr_path(&callee.node) {
                 eval_call(
@@ -1157,53 +1211,53 @@ fn eval_expr(
                     param_flows,
                     scope,
                     summaries,
-                    names,
+                    suffix_index,
                 )
             } else {
-                let _ = eval_expr(&callee.node, env, param_flows, scope, summaries, names);
+                let _ = eval_expr(&callee.node, env, param_flows, scope, summaries, suffix_index);
                 let mut out = FlowVal::default();
                 for a in args {
-                    let av = eval_expr(&a.value.node, env, param_flows, scope, summaries, names);
+                    let av = eval_expr(&a.value.node, env, param_flows, scope, summaries, suffix_index);
                     out.union_assign(&av);
                 }
                 out
             }
         }
         Expr::Field { base, .. } => {
-            eval_expr(&base.node, env, param_flows, scope, summaries, names)
+            eval_expr(&base.node, env, param_flows, scope, summaries, suffix_index)
         }
         Expr::Index { base, index } => {
-            let bv = eval_expr(&base.node, env, param_flows, scope, summaries, names);
-            let iv = eval_expr(&index.node, env, param_flows, scope, summaries, names);
+            let bv = eval_expr(&base.node, env, param_flows, scope, summaries, suffix_index);
+            let iv = eval_expr(&index.node, env, param_flows, scope, summaries, suffix_index);
             bv.union(&iv)
         }
         Expr::Slice { base, start, end } => {
-            let mut v = eval_expr(&base.node, env, param_flows, scope, summaries, names);
+            let mut v = eval_expr(&base.node, env, param_flows, scope, summaries, suffix_index);
             if let Some(s) = start {
-                v.union_assign(&eval_expr(&s.node, env, param_flows, scope, summaries, names));
+                v.union_assign(&eval_expr(&s.node, env, param_flows, scope, summaries, suffix_index));
             }
             if let Some(e) = end {
-                v.union_assign(&eval_expr(&e.node, env, param_flows, scope, summaries, names));
+                v.union_assign(&eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index));
             }
             v
         }
         Expr::Range { start, end, .. } => {
-            let sv = eval_expr(&start.node, env, param_flows, scope, summaries, names);
-            let ev = eval_expr(&end.node, env, param_flows, scope, summaries, names);
+            let sv = eval_expr(&start.node, env, param_flows, scope, summaries, suffix_index);
+            let ev = eval_expr(&end.node, env, param_flows, scope, summaries, suffix_index);
             sv.union(&ev)
         }
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
             let mut v = FlowVal::default();
             for x in xs {
-                v.union_assign(&eval_expr(&x.node, env, param_flows, scope, summaries, names));
+                v.union_assign(&eval_expr(&x.node, env, param_flows, scope, summaries, suffix_index));
             }
             v
         }
         Expr::Map(entries) => {
             let mut v = FlowVal::default();
             for (k, val) in entries {
-                v.union_assign(&eval_expr(&k.node, env, param_flows, scope, summaries, names));
-                v.union_assign(&eval_expr(&val.node, env, param_flows, scope, summaries, names));
+                v.union_assign(&eval_expr(&k.node, env, param_flows, scope, summaries, suffix_index));
+                v.union_assign(&eval_expr(&val.node, env, param_flows, scope, summaries, suffix_index));
             }
             v
         }
@@ -1213,16 +1267,16 @@ fn eval_expr(
         | Expr::SetComp {
             elem, iter, filter, ..
         } => {
-            let mut v = eval_expr(&iter.node, env, param_flows, scope, summaries, names);
-            v.union_assign(&eval_expr(&elem.node, env, param_flows, scope, summaries, names));
+            let mut v = eval_expr(&iter.node, env, param_flows, scope, summaries, suffix_index);
+            v.union_assign(&eval_expr(&elem.node, env, param_flows, scope, summaries, suffix_index));
             if let Some(f) = filter {
-                v.union_assign(&eval_expr(&f.node, env, param_flows, scope, summaries, names));
+                v.union_assign(&eval_expr(&f.node, env, param_flows, scope, summaries, suffix_index));
             }
             v
         }
         Expr::Lambda { body, .. } => match body {
             LambdaBody::Expr(e) => {
-                eval_expr(&e.node, env, param_flows, scope, summaries, names)
+                eval_expr(&e.node, env, param_flows, scope, summaries, suffix_index)
             }
             LambdaBody::Block(stmts) => {
                 let mut env2 = env.clone();
@@ -1234,7 +1288,7 @@ fn eval_expr(
                     &mut out,
                     scope,
                     summaries,
-                    names,
+                    suffix_index,
                 );
                 out
             }
@@ -1244,14 +1298,14 @@ fn eval_expr(
             then_expr,
             else_expr,
         } => {
-            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, names);
-            let tv = eval_expr(&then_expr.node, env, param_flows, scope, summaries, names);
-            let ev = eval_expr(&else_expr.node, env, param_flows, scope, summaries, names);
+            let _ = eval_expr(&cond.node, env, param_flows, scope, summaries, suffix_index);
+            let tv = eval_expr(&then_expr.node, env, param_flows, scope, summaries, suffix_index);
+            let ev = eval_expr(&else_expr.node, env, param_flows, scope, summaries, suffix_index);
             tv.union(&ev)
         }
         Expr::Realizes { proto, func } => {
-            let pv = eval_expr(&proto.node, env, param_flows, scope, summaries, names);
-            let fv = eval_expr(&func.node, env, param_flows, scope, summaries, names);
+            let pv = eval_expr(&proto.node, env, param_flows, scope, summaries, suffix_index);
+            let fv = eval_expr(&func.node, env, param_flows, scope, summaries, suffix_index);
             pv.union(&fv)
         }
         Expr::Indiff {
@@ -1259,10 +1313,10 @@ fn eval_expr(
             ideal,
             simulator,
         } => {
-            let mut v = eval_expr(&construction.node, env, param_flows, scope, summaries, names);
-            v.union_assign(&eval_expr(&ideal.node, env, param_flows, scope, summaries, names));
+            let mut v = eval_expr(&construction.node, env, param_flows, scope, summaries, suffix_index);
+            v.union_assign(&eval_expr(&ideal.node, env, param_flows, scope, summaries, suffix_index));
             if let Some(s) = simulator {
-                v.union_assign(&eval_expr(&s.node, env, param_flows, scope, summaries, names));
+                v.union_assign(&eval_expr(&s.node, env, param_flows, scope, summaries, suffix_index));
             }
             v
         }

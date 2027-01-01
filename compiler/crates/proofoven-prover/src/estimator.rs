@@ -36,6 +36,8 @@ pub struct ResolvedAssumptionArg {
     pub modulus_bits: Option<f64>,
     /// Canonical curve/group identifier when the argument is a curve/group.
     pub known_curve: Option<String>,
+    /// All canonical curve/group identifiers resolved from the assumption's arguments (`Kimi:RT-7-17`).
+    pub known_curves: Vec<String>,
     /// False when the argument did not resolve to any catalogued/declared symbol.
     pub resolved: bool,
     pub is_group_or_curve: bool,
@@ -71,8 +73,10 @@ pub struct RefineProfile {
     pub lambda_explicit_in_refine: bool,
     pub ro_output_bits: Option<f64>,
     pub group_param: Option<String>,
-    pub algebra_order_bits: Option<f64>,
-    pub algebra_secparam: Option<f64>,
+    /// Scoped `PrimeOrderGroup(order_bits = ...)` parameters keyed by algebra name (`DS:EXT-GW5-88`).
+    pub algebra_order_bits_by_name: BTreeMap<String, f64>,
+    /// Scoped `PrimeOrderGroup(secparam = ...)` parameters keyed by algebra name (`DS:EXT-GW5-88`).
+    pub algebra_secparam_by_name: BTreeMap<String, f64>,
     pub algebra_is_multiplicative_group: bool,
     pub algebra_is_symmetric_pairing: bool,
     pub algebra_zp_star_bits: Option<f64>,
@@ -111,6 +115,10 @@ pub struct RefineProfile {
     pub scheme_key_bits: Option<f64>,
     /// Concrete hash output bit width for CR/CRHF output-cap enforcement (`AUD-CA-2`).
     pub scheme_hash_out_bits: Option<f64>,
+    /// Concrete MAC / authentication tag width in bits for `EUF_CMA` / `sUF_CMA` / `INT_CTXT` caps (`Opus:RT-7-1`).
+    pub scheme_mac_tag_bits: Option<f64>,
+    /// Scoped numeric constant environment (`build_scoped_numeric_env`) for `const` args (`Kimi:RT-7-8/9/11`).
+    pub numeric_env: BTreeMap<String, f64>,
     /// True when the theorem has no `bound:` and no proof-hop loss to estimate.
     pub bound_missing: bool,
 }
@@ -227,7 +235,17 @@ impl RefineProfile {
                                         self.lambda = v;
                                     }
                                 }
-                                "delta" if self.delta.is_none() => self.delta = v,
+                                "delta" if self.delta.is_none() => {
+                                    if v.is_some_and(|x| !x.is_finite() || x < 1.0 - 1e-12) {
+                                        self.invalid_profile_params.push((
+                                            "delta".to_string(),
+                                            format!(
+                                                "invalid module parameter 'delta = {v:?}': must be finite and >= 1 (bound algebra assumes symbolic multipliers >= 1)"
+                                            ),
+                                        ));
+                                    }
+                                    self.delta = v;
+                                }
                                 _ => {
                                     if let Some(pv) = v {
                                         decl_env.insert(p.name.clone(), pv);
@@ -278,6 +296,18 @@ impl RefineProfile {
             self.lambda = Some(dl.min(rl));
         }
 
+        // Merge pre-seeded scoped numeric env (from `build_scoped_numeric_env`) so
+        // `const` bindings referenced in `PrimeOrderGroup(order_bits = OB)` and
+        // `assuming MLWE/LWE/DLOG/DDH/CDH/SIS(...)` resolve identically across passes.
+        for (k, v) in &self.numeric_env {
+            if k != "lambda" || self.decl_lambda.is_none() {
+                decl_env.insert(k.clone(), *v);
+            }
+        }
+        for (k, v) in &decl_env {
+            self.numeric_env.entry(k.clone()).or_insert(*v);
+        }
+
         // Pass 2: extract stub RO output width and algebra group/order parameters.
         for decl in decls {
             match &decl.node {
@@ -321,7 +351,7 @@ impl RefineProfile {
                         self.group_param = detect_curve_name(&combined);
                     }
                     self.parse_algebra_special_bounds(bounds, alias.as_ref());
-                    self.parse_prime_order_group_bounds(name, bounds, decl.span);
+                    self.parse_prime_order_group_bounds(name, bounds, decl.span, &decl_env);
                 }
                 _ => {}
             }
@@ -331,6 +361,11 @@ impl RefineProfile {
         // `TopDecl::Assumption` Real/Ideal games so assumptions like `OT_IND` with
         // `k <-$ Bits(1)` are capped to their true keyspace entropy rather than `lambda`.
         let mut num_env = build_assumption_numeric_env(decls, self.lambda);
+        for (k, v) in &self.numeric_env {
+            if k != "lambda" || self.lambda.is_none() {
+                num_env.insert(k.clone(), *v);
+            }
+        }
         for (k, v) in self
             .explicit_algebraic_params
             .iter()
@@ -411,7 +446,13 @@ impl RefineProfile {
         }
     }
 
-    fn parse_prime_order_group_bounds(&mut self, alg_name: &str, bounds: &[String], span: Span) {
+    fn parse_prime_order_group_bounds(
+        &mut self,
+        alg_name: &str,
+        bounds: &[String],
+        span: Span,
+        env: &crate::keyspace::NumericEnv,
+    ) {
         for bound in bounds {
             let trimmed = bound.trim();
             let Some(pos) = trimmed.find("PrimeOrderGroup") else {
@@ -441,20 +482,25 @@ impl RefineProfile {
                     let val = v.trim();
                     match key {
                         "order_bits" => {
-                            if let Some(num) = eval_numeric_str(val) {
-                                self.algebra_order_bits = Some(num);
+                            if let Some(num) = eval_num_with_env(val, env) {
+                                self.algebra_order_bits_by_name
+                                    .insert(alg_name.to_string(), num);
                             }
                         }
                         "secparam" => {
                             if val == "lambda" {
-                                self.algebra_secparam = Some(self.lambda.unwrap_or(128.0));
-                            } else if let Some(num) = eval_numeric_str(val) {
-                                self.algebra_secparam = Some(num);
+                                self.algebra_secparam_by_name
+                                    .insert(alg_name.to_string(), self.lambda.unwrap_or(128.0));
+                            } else if let Some(num) = eval_num_with_env(val, env) {
+                                self.algebra_secparam_by_name
+                                    .insert(alg_name.to_string(), num);
                             }
                         }
                         _ => {}
                     }
-                } else if let Some(num) = eval_numeric_str(arg) {
+                } else if arg.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    && let Some(num) = eval_num_with_env(arg, env)
+                {
                     // Bare integer literal like `PrimeOrderGroup(192)` is ambiguous between
                     // security parameter and subgroup order bits (`PrimeOrderGroup(lambda)` is NOT!).
                     let already = self
@@ -465,8 +511,10 @@ impl RefineProfile {
                         self.algebra_ambiguous_bare_ints
                             .push((alg_name.to_string(), num, span));
                     }
-                    if num >= 160.0 && self.algebra_order_bits.is_none() {
-                        self.algebra_order_bits = Some(num);
+                    if num >= 160.0 {
+                        self.algebra_order_bits_by_name
+                            .entry(alg_name.to_string())
+                            .or_insert(num);
                     }
                 }
             }
@@ -512,10 +560,12 @@ impl RefineProfile {
         match kn.as_str() {
             "delta" => {
                 let v = eval_numeric_str(val);
-                if v.is_none_or(|x| !x.is_finite() || x <= 0.0) {
+                if v.is_none_or(|x| !x.is_finite() || x < 1.0 - 1e-12) {
                     self.invalid_profile_params.push((
                         key.to_string(),
-                        format!("invalid profile parameter '{key} = {val}': must be finite and > 0"),
+                        format!(
+                            "invalid profile parameter '{key} = {val}': must be finite and >= 1 (bound algebra assumes symbolic multipliers >= 1)"
+                        ),
                     ));
                 }
                 self.delta = v;
@@ -995,29 +1045,69 @@ pub(crate) fn lookup_curve_exact(name: &str) -> Option<CurveInfo> {
     }
 }
 
-/// Split a top-level assumption disjunction `A | B | C` on `|` at delimiter depth 0.
-pub(crate) fn split_top_level_disjunction(raw: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut start = 0usize;
-    for (idx, ch) in raw.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            '|' if depth == 0 => {
-                let seg = raw[start..idx].trim();
-                if !seg.is_empty() {
-                    out.push(seg);
+/// Strip matching outer balanced parentheses around `s` only when the leading `(`
+/// matches the trailing `)`.
+fn strip_outer_balanced_parens(mut s: &str) -> &str {
+    loop {
+        let t = s.trim();
+        let bytes = t.as_bytes();
+        if bytes.len() < 2 || bytes[0] != b'(' || bytes[bytes.len() - 1] != b')' {
+            return t;
+        }
+        let mut depth = 0i32;
+        let mut wraps_whole = true;
+        for (idx, ch) in t.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 && idx + ch.len_utf8() < t.len() {
+                        wraps_whole = false;
+                        break;
+                    }
                 }
-                start = idx + ch.len_utf8();
+                _ => {}
             }
-            _ => {}
+        }
+        if wraps_whole && depth == 0 {
+            s = &t[1..t.len() - 1];
+        } else {
+            return t;
         }
     }
-    let tail = raw[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
+}
+
+/// Split a top-level assumption disjunction `A | B | C` (including nested parenthesized
+/// disjunctions such as `(A | A) | A` or `A | (B | C)`) into flat disjunct slices.
+pub(crate) fn split_top_level_disjunction(raw: &str) -> Vec<&str> {
+    fn collect<'a>(s: &'a str, out: &mut Vec<&'a str>) {
+        let stripped = strip_outer_balanced_parens(s);
+        if stripped.is_empty() {
+            return;
+        }
+        let mut depth = 0i32;
+        let mut start = 0usize;
+        let mut found_pipe = false;
+        for (idx, ch) in stripped.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                '|' if depth == 0 => {
+                    found_pipe = true;
+                    collect(&stripped[start..idx], out);
+                    start = idx + ch.len_utf8();
+                }
+                _ => {}
+            }
+        }
+        if found_pipe {
+            collect(&stripped[start..], out);
+        } else {
+            out.push(stripped);
+        }
     }
+    let mut out = Vec::new();
+    collect(raw, &mut out);
     out
 }
 
@@ -1148,7 +1238,13 @@ fn estimate_catalogued_symmetric(
                     };
                     return (out_bits * 0.5, out_bits / 3.0, lbl);
                 }
-            } else if matches!(m.id, "prf" | "owf" | "mac" | "puncturedprf" | "prg")
+            } else if m.id == "preimage" && p.kind == PrimitiveKind::Hash && out_bits > 0.0 {
+                let lbl = match p.name {
+                    "SHA512" | "SHA3_512" => "Grover/Preimage(512-bit)",
+                    _ => "Grover/Preimage(256-bit)",
+                };
+                return (out_bits, out_bits * 0.5, lbl);
+            } else if matches!(m.id, "owf" | "prg")
                 && p.kind == PrimitiveKind::Hash
                 && out_bits > 0.0
             {
@@ -1257,11 +1353,16 @@ pub fn estimate_mlwe_core_svp(n: u32, k: u32, q: u32, eta: f64) -> (f64, f64, u3
 
 /// Core-SVP screening estimator for SIS / Module-SIS `(n, k, q, beta_sis)`.
 ///
-/// Uses the Micciancio-Regev / Gama-Nguyen BKZ attack model with Chen-Nguyen root Hermite
-/// factor `ln_delta_beta(beta)`: an attack with BKZ blocksize `beta` finds a short nonzero
-/// vector of Euclidean norm `<= beta_sis` when
-/// `2 * sqrt((n * k) * ln(q) * ln_delta_beta(beta)) <= ln(beta_sis)`.
+/// Uses the Micciancio-Regev / Gama-Nguyen GSA BKZ attack model with Chen-Nguyen root
+/// Hermite factor `ln_delta_beta(beta)`:
+/// - Plain SIS (`k >= n`): `n_eq = n`, lattice dimension cap `d_max = k.min(4096)`.
+/// - Module-SIS (`k < n`, e.g. Dilithium/ML-DSA): `n_eq = n * k`, `d_max = (2 * n_eq).min(4096)`.
 ///
+/// At optimal clamped subdimension `d* = sqrt(n_eq * ln(q) / ln_delta_beta(beta)).clamp(2, d_max)`,
+/// the attack succeeds when `(d* - 1) * ln_delta_beta(beta) + (n_eq / d*) * ln(q) <= ln(beta_sis)`.
+///
+/// Candidate block size `beta` is strictly clamped to `2..=d_max`. Returns `(0.0, 0.0, 0)` when
+/// parameters are invalid or no BKZ block size within `d_max` succeeds.
 /// Costs are scored with BDGL16 classical (`0.292 * beta`) and Laarhoven quantum
 /// (`0.265 * beta`) Core-SVP models. Returns `(classical_bits, quantum_bits, bkz_beta)`.
 pub fn estimate_sis_core_svp(n: u32, k: u32, q: u64, beta_sis: f64) -> (f64, f64, u32) {
@@ -1269,23 +1370,34 @@ pub fn estimate_sis_core_svp(n: u32, k: u32, q: u64, beta_sis: f64) -> (f64, f64
     {
         return (0.0, 0.0, 0);
     }
-    let d_row = (n as f64) * (k as f64);
+    let (n_eq, d_max): (f64, usize) = if k >= n {
+        (n as f64, (k as usize).min(4096))
+    } else {
+        let neq = (n as usize).saturating_mul(k as usize);
+        (neq as f64, neq.saturating_mul(2).min(4096))
+    };
+    if d_max < 2 {
+        return (0.0, 0.0, 0);
+    }
+    let d_max_f = d_max as f64;
     let ln_q = (q as f64).ln();
     let ln_target = beta_sis.max(2.0).ln();
 
-    // Find the smallest BKZ block size `beta` in `[2, 4096]` where the attack succeeds.
+    // Find the smallest BKZ block size `beta` in `[2, d_max]` where the GSA attack succeeds.
     let succeeds = |beta: usize| -> bool {
         let ln_delta = proofoven_estimators::lwe::ln_delta_beta(beta);
-        let lhs = 2.0 * (d_row * ln_q * ln_delta).sqrt();
+        if !ln_delta.is_finite() || ln_delta <= 0.0 {
+            return false;
+        }
+        let d_star = (n_eq * ln_q / ln_delta).sqrt().clamp(2.0, d_max_f);
+        let lhs = (d_star - 1.0) * ln_delta + (n_eq / d_star) * ln_q;
         lhs <= ln_target
     };
 
     let mut lo = 2usize;
-    let mut hi = 4096usize;
+    let mut hi = d_max;
     if !succeeds(hi) {
-        let classical = 0.292 * (hi as f64);
-        let quantum = 0.265 * (hi as f64);
-        return (classical, quantum, hi as u32);
+        return (0.0, 0.0, 0);
     }
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
@@ -1471,21 +1583,30 @@ fn eval_single_assumption_term(
         &mut local_issues,
     );
 
-    // G14 (RT-7-1): Monotonic assumption-game keyspace entropy cap.
+    // G14 (RT-7-1): Monotonic assumption-game keyspace entropy cap (not applicable to
+    // lattice ring-element coefficients `u <-$ Z_q` whose dimension is `n * k`, not 1).
     let (assump_base_raw, _) = parse_assumption_parts(name);
     let assump_base_key = normalize_ident_key(&assump_base_raw);
-    let game_key_cap = profile
-        .assumption_game_key_caps
-        .get(&assump_base_key)
-        .copied()
-        .or_else(|| {
-            assump_base_raw.rsplit_once('.').and_then(|(_, suf)| {
-                profile
-                    .assumption_game_key_caps
-                    .get(&normalize_ident_key(suf))
-                    .copied()
+    let is_lattice_class = desc
+        .and_then(|d| d.meta)
+        .or_else(|| lookup_assumption_meta(&assump_base_raw))
+        .is_some_and(|m| matches!(m.class, AssumptionClass::LatticeLwe | AssumptionClass::LatticeSis));
+    let game_key_cap = if is_lattice_class {
+        None
+    } else {
+        profile
+            .assumption_game_key_caps
+            .get(&assump_base_key)
+            .copied()
+            .or_else(|| {
+                assump_base_raw.rsplit_once('.').and_then(|(_, suf)| {
+                    profile
+                        .assumption_game_key_caps
+                        .get(&normalize_ident_key(suf))
+                        .copied()
+                })
             })
-        });
+    };
     if let Some(cap) = game_key_cap {
         let cap_bits = cap.max(0.0);
         let lowered_c = cap_bits + 1e-9 < est.classical_bits;
@@ -1647,9 +1768,17 @@ pub fn estimate_theorem_with_issues_forked(
     cfg: &ProverConfig,
     forked_assumps: &BTreeSet<String>,
 ) -> (ComplexityEstimate, Vec<EstimatorIssue>) {
-    let regime = bound.classify_regime();
+    let mut regime = bound.classify_regime();
     let metric = profile.metric.unwrap_or(cfg.metric);
-    let target_bits = profile.target_bits.unwrap_or(cfg.target_bits);
+    // DS:EXT-GW5-141: Source `refine target:` may tighten an explicit CLI `--target-bits`,
+    // never weaken it.
+    let target_bits = if cfg.target_bits_explicit {
+        profile
+            .target_bits
+            .map_or(cfg.target_bits, |src_t| src_t.max(cfg.target_bits))
+    } else {
+        profile.target_bits.unwrap_or(cfg.target_bits)
+    };
     let is_quantum = profile.quantum_target || cfg.quantum;
     let delta_defined = profile.delta.is_some();
     let q_defined = profile.q.is_some();
@@ -1765,6 +1894,47 @@ pub fn estimate_theorem_with_issues_forked(
         .collect();
     for (k, v) in &profile.explicit_profile_params {
         stat_profile_params.insert(normalize_ident_key(k), v.clone());
+    }
+
+    if let Some(d) = profile.delta
+        && (!d.is_finite() || d < 1.0 - 1e-12)
+        && !profile
+            .invalid_profile_params
+            .iter()
+            .any(|(k, _)| normalize_ident_key(k) == "delta")
+    {
+        push_issue(
+            &mut issues,
+            "E_REFINE_PARAM_MISMATCH",
+            format!(
+                "invalid profile parameter 'delta = {d}': symbolic hybrid/query multipliers must be finite and >= 1"
+            ),
+            "Set `delta` in `refine ... profile:` to a finite value >= 1.".to_string(),
+        );
+    }
+
+    // FAM-27 (DS:EXT-GW5-47): Bound algebra assumes all symbolic hybrid/query multipliers
+    // referenced in the theorem's bound satisfy `>= 1`.
+    for coeff in bound.adv_terms.values() {
+        for mono in coeff.terms.keys() {
+            for var in mono.keys() {
+                if let Some(raw_val) = lookup_sub_unit_profile_multiplier(var, profile, &stat_profile_params)
+                    && !profile
+                        .invalid_profile_params
+                        .iter()
+                        .any(|(k, _)| normalize_ident_key(k) == normalize_ident_key(var))
+                {
+                    push_issue(
+                        &mut issues,
+                        "E_REFINE_PARAM_MISMATCH",
+                        format!(
+                            "invalid profile parameter '{var} = {raw_val}': symbolic hybrid/query multipliers must be finite and >= 1"
+                        ),
+                        format!("Set `{var}` in `refine ... profile:` to a finite value >= 1."),
+                    );
+                }
+            }
+        }
     }
 
     // 1. Evaluate every computational assumption term (incl. disjunction combiners `A | B`).
@@ -2292,11 +2462,51 @@ pub fn estimate_theorem_with_issues_forked(
         }
     }
 
+    // 4. Compute union-bound total across advantage terms first, then apply
+    //    FAM-26 (Opus:RT-7-1, DS:EXT-GW5-107) concrete MAC tag-size cap strictly
+    //    as an upper-bound ceiling so we never double-count `q_V / 2^tag_bits`.
     let mut total_provable = if has_negative_bound {
         0.0
     } else {
         union_bound_bits(&active_terms)
     };
+    if let Some(tag_bits) = profile.scheme_mac_tag_bits {
+        let tag_bits_pos = tag_bits.max(0.0);
+        let q_v_log2 = stat_profile_params
+            .get("qv")
+            .and_then(|s| eval_log2_numeric_str(s))
+            .filter(|v| v.is_finite())
+            .map(|v| v.max(0.0))
+            .unwrap_or(0.0);
+        let cap_c = (tag_bits_pos - q_v_log2).max(0.0);
+        let cap_q = (tag_bits_pos * 0.5 - q_v_log2).max(0.0);
+        let active_cap = if is_quantum { cap_q } else { cap_c };
+        if active_cap + 1e-9 < total_provable || regime == SecurityRegime::PerfectIT {
+            if regime == SecurityRegime::PerfectIT {
+                regime = SecurityRegime::StatisticalIT;
+            }
+            total_provable = active_cap;
+            worst_direct = if is_quantum {
+                tag_bits_pos * 0.5
+            } else {
+                tag_bits_pos
+            };
+            worst_gap = (worst_direct - active_cap).max(0.0);
+            bottleneck = format!("MacTagCap({tag_bits_pos:.0}-bit)");
+            components.push(AssumptionBitSecurity {
+                assumption: format!("MacTagCap({tag_bits_pos:.0}-bit, q_V=2^{q_v_log2:.1})"),
+                estimator: format!("TagGuessingBound({tag_bits_pos:.0}-bit)"),
+                family_id: "mac_tag_cap".to_string(),
+                direct_classical_bits: floor1(tag_bits_pos),
+                tightness_loss_bits: round1(q_v_log2),
+                provable_classical_bits: floor1(cap_c),
+                direct_quantum_bits: Some(floor1(tag_bits_pos * 0.5)),
+                provable_quantum_bits: Some(floor1(cap_q)),
+                meets_target: active_cap > 0.0 && active_cap + 1e-9 >= target_bits,
+                conditional_on: Vec::new(),
+            });
+        }
+    }
     if !total_provable.is_finite() {
         total_provable = 0.0;
         worst_direct = 0.0;
@@ -2351,10 +2561,10 @@ enum NumerShape {
     Poly { degree: usize },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct NumerVal {
     log2_val: f64,
-    degree: usize,
+    var_degrees: BTreeMap<String, i32>,
     is_zero: bool,
     is_neg: bool,
     is_monomial: bool,
@@ -2364,7 +2574,7 @@ impl NumerVal {
     fn zero() -> Self {
         Self {
             log2_val: f64::NEG_INFINITY,
-            degree: 0,
+            var_degrees: BTreeMap::new(),
             is_zero: true,
             is_neg: false,
             is_monomial: false,
@@ -2379,7 +2589,7 @@ impl NumerVal {
         } else {
             Some(Self {
                 log2_val: v.abs().log2(),
-                degree: 0,
+                var_degrees: BTreeMap::new(),
                 is_zero: false,
                 is_neg: v < 0.0,
                 is_monomial: true,
@@ -2387,18 +2597,57 @@ impl NumerVal {
         }
     }
 
-    fn from_log2(log2_v: f64, degree: usize) -> Option<Self> {
+    fn from_var_log2(log2_v: f64, var_key: String) -> Option<Self> {
         if !log2_v.is_finite() {
             return None;
         }
+        let mut var_degrees = BTreeMap::new();
+        var_degrees.insert(var_key, 1);
         Some(Self {
             log2_val: log2_v,
-            degree,
+            var_degrees,
             is_zero: false,
             is_neg: false,
             is_monomial: true,
         })
     }
+
+    fn query_degree(&self) -> usize {
+        self.var_degrees
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+}
+
+fn merge_var_degrees_max(
+    a: &BTreeMap<String, i32>,
+    b: &BTreeMap<String, i32>,
+) -> BTreeMap<String, i32> {
+    let mut out = a.clone();
+    for (k, &v) in b {
+        let entry = out.entry(k.clone()).or_insert(0);
+        if v > *entry {
+            *entry = v;
+        }
+    }
+    out.retain(|_, v| *v > 0);
+    out
+}
+
+fn merge_var_degrees_add(
+    a: &BTreeMap<String, i32>,
+    b: &BTreeMap<String, i32>,
+) -> BTreeMap<String, i32> {
+    let mut out = a.clone();
+    for (k, &v) in b {
+        let entry = out.entry(k.clone()).or_insert(0);
+        *entry = entry.saturating_add(v);
+    }
+    out.retain(|_, v| *v > 0);
+    out
 }
 
 fn log2_sum(a: f64, b: f64) -> f64 {
@@ -2475,7 +2724,7 @@ impl<'a> NumerParser<'a> {
                 }
                 NumerVal {
                     log2_val,
-                    degree: acc.degree.max(rhs.degree),
+                    var_degrees: merge_var_degrees_max(&acc.var_degrees, &rhs.var_degrees),
                     is_zero: false,
                     is_neg: acc.is_neg,
                     is_monomial: false,
@@ -2497,7 +2746,7 @@ impl<'a> NumerParser<'a> {
                     }
                     NumerVal {
                         log2_val,
-                        degree: acc.degree.max(rhs.degree),
+                        var_degrees: merge_var_degrees_max(&acc.var_degrees, &rhs.var_degrees),
                         is_zero: false,
                         is_neg: neg,
                         is_monomial: false,
@@ -2523,7 +2772,7 @@ impl<'a> NumerParser<'a> {
                     }
                     acc = NumerVal {
                         log2_val,
-                        degree: acc.degree.saturating_add(rhs.degree),
+                        var_degrees: merge_var_degrees_add(&acc.var_degrees, &rhs.var_degrees),
                         is_zero: false,
                         is_neg: acc.is_neg ^ rhs.is_neg,
                         is_monomial: acc.is_monomial && rhs.is_monomial,
@@ -2541,20 +2790,36 @@ impl<'a> NumerParser<'a> {
                     if !log2_val.is_finite() {
                         return Err("numeric overflow".to_string());
                     }
-                    // Only subtract divisor degree for a genuine positive query-variable monomial
-                    // divisor when `acc.degree >= rhs.degree`; compound expressions like
-                    // `q_H^2 * 0 + 1` or `q_H^2 - (q_H^2 - 1)` can never cancel query degree.
-                    let (degree, is_monomial) = if rhs.degree == 0 && rhs.is_monomial && !rhs.is_neg
-                    {
-                        (acc.degree, acc.is_monomial)
-                    } else if rhs.is_monomial && !rhs.is_neg && acc.degree >= rhs.degree {
-                        (acc.degree - rhs.degree, acc.is_monomial)
-                    } else {
-                        (acc.degree, false)
-                    };
+                    // DS:EXT-GW5-15 / RT-W14-29: Subtract divisor exponents ONLY per matching
+                    // variable key when `rhs` is a genuine positive monomial fully covered by
+                    // `acc.var_degrees`; `delta^2` can never cancel `q_H^2`, and compound
+                    // expressions like `q_H^2 * 0 + 1` or `q_H^2 - (q_H^2 - 1)` never cancel.
+                    let (var_degrees, is_monomial) =
+                        if rhs.var_degrees.is_empty() && rhs.is_monomial && !rhs.is_neg {
+                            (acc.var_degrees.clone(), acc.is_monomial)
+                        } else if rhs.is_monomial
+                            && !rhs.is_neg
+                            && rhs
+                                .var_degrees
+                                .iter()
+                                .all(|(k, &rv)| acc.var_degrees.get(k).copied().unwrap_or(0) >= rv)
+                        {
+                            let mut next = acc.var_degrees.clone();
+                            for (k, &rv) in &rhs.var_degrees {
+                                let rem = next.get(k).copied().unwrap_or(0) - rv;
+                                if rem <= 0 {
+                                    next.remove(k);
+                                } else {
+                                    next.insert(k.clone(), rem);
+                                }
+                            }
+                            (next, acc.is_monomial)
+                        } else {
+                            (acc.var_degrees.clone(), false)
+                        };
                     acc = NumerVal {
                         log2_val,
-                        degree,
+                        var_degrees,
                         is_zero: false,
                         is_neg: acc.is_neg ^ rhs.is_neg,
                         is_monomial,
@@ -2593,19 +2858,32 @@ impl<'a> NumerParser<'a> {
             if !log2_val.is_finite() {
                 return Err("numeric overflow".to_string());
             }
-            let (degree, is_monomial) = if exp_f < 0.0 {
-                (0, false)
+            let (var_degrees, is_monomial) = if exp_f < 0.0 {
+                (BTreeMap::new(), false)
             } else if (exp_f - exp_f.round()).abs() <= 1e-9 {
-                (
-                    base.degree.saturating_mul(exp_f.round() as usize),
-                    base.is_monomial,
-                )
+                let scale = exp_f.round().clamp(0.0, i32::MAX as f64) as i32;
+                let mut next = BTreeMap::new();
+                for (k, &v) in &base.var_degrees {
+                    let nv = v.saturating_mul(scale);
+                    if nv > 0 {
+                        next.insert(k.clone(), nv);
+                    }
+                }
+                (next, base.is_monomial)
             } else {
-                (base.degree.saturating_mul(exp_f.ceil() as usize), false)
+                let scale = exp_f.ceil().clamp(0.0, i32::MAX as f64) as i32;
+                let mut next = BTreeMap::new();
+                for (k, &v) in &base.var_degrees {
+                    let nv = v.saturating_mul(scale);
+                    if nv > 0 {
+                        next.insert(k.clone(), nv);
+                    }
+                }
+                (next, false)
             };
             Ok(NumerVal {
                 log2_val,
-                degree,
+                var_degrees,
                 is_zero: false,
                 is_neg: base.is_neg && (exp_f.round() as i64).abs() % 2 == 1,
                 is_monomial,
@@ -2693,13 +2971,15 @@ impl<'a> NumerParser<'a> {
                     self.explicit_params,
                     self.on_missing,
                 ) {
-                    return NumerVal::from_log2(log2_v, 1)
+                    return NumerVal::from_var_log2(log2_v, normalize_ident_key(ident))
                         .ok_or_else(|| format!("non-finite symbol value for '{ident}'"));
                 }
                 self.saw_missing = true;
+                let mut var_degrees = BTreeMap::new();
+                var_degrees.insert(normalize_ident_key(ident), 1);
                 return Ok(NumerVal {
                     log2_val: 0.0,
-                    degree: 1,
+                    var_degrees,
                     is_zero: false,
                     is_neg: false,
                     is_monomial: false,
@@ -2857,12 +3137,22 @@ fn eval_numer_expr_log2(
         ));
     }
     if val.is_zero && !parser.saw_missing {
-        return Ok((f64::NEG_INFINITY, NumerShape::Poly { degree: val.degree }));
+        return Ok((
+            f64::NEG_INFINITY,
+            NumerShape::Poly {
+                degree: val.query_degree(),
+            },
+        ));
     }
     if !val.log2_val.is_finite() {
         return Err("numeric overflow".to_string());
     }
-    Ok((val.log2_val, NumerShape::Poly { degree: val.degree }))
+    Ok((
+        val.log2_val,
+        NumerShape::Poly {
+            degree: val.query_degree(),
+        },
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3463,7 +3753,10 @@ fn eval_estimator_override(
                     let (c, q, lbl) = estimate_pollard_rho(&curve);
                     return Some((c, Some(q), lbl.to_string()));
                 }
-                if let Some(order_bits) = profile.algebra_order_bits {
+                let (_, assump_args) = parse_assumption_parts(name);
+                if let Some(order_bits) =
+                    lookup_algebra_param_for_assumption(&assump_args, &profile.algebra_order_bits_by_name)
+                {
                     return Some((
                         0.5 * order_bits,
                         Some(0.0),
@@ -3625,6 +3918,9 @@ fn eval_estimator_override(
                 Ok(None) => 262_144.0,
             };
             let (c, q_bits, bkz) = estimate_sis_core_svp(n, k, q, beta_sis);
+            if bkz == 0 {
+                return None;
+            }
             Some((
                 c,
                 Some(q_bits),
@@ -3661,7 +3957,10 @@ fn eval_estimator_override(
                 let (c, q_bits, lbl) = estimate_pollard_rho(&curve);
                 return Some((c, Some(q_bits), lbl.to_string()));
             }
-            if let Some(order_bits) = profile.algebra_order_bits {
+            let (_, assump_args) = parse_assumption_parts(name);
+            if let Some(order_bits) =
+                lookup_algebra_param_for_assumption(&assump_args, &profile.algebra_order_bits_by_name)
+            {
                 return Some((
                     0.5 * order_bits,
                     Some(0.0),
@@ -3807,6 +4106,7 @@ pub(crate) fn fallback_resolve_assumption_arg(raw: &str) -> ResolvedAssumptionAr
         resolved: meta.is_some(),
         ..ResolvedAssumptionArg::default()
     };
+    let mut pos_idx = 0usize;
     for arg in args {
         desc.arg_name.get_or_insert_with(|| arg.clone());
         if let Some((k, v)) = arg.split_once('=') {
@@ -3814,6 +4114,8 @@ pub(crate) fn fallback_resolve_assumption_arg(raw: &str) -> ResolvedAssumptionAr
                 .insert(key_norm(k.trim()), v.trim().to_string());
             continue;
         }
+        let cur_pos = pos_idx;
+        pos_idx += 1;
         if proofoven_ir::assumptions::is_multiplicative_zp_star_name(&arg) {
             desc.is_multiplicative_zp_star = true;
             desc.is_group_or_curve = true;
@@ -3828,14 +4130,26 @@ pub(crate) fn fallback_resolve_assumption_arg(raw: &str) -> ResolvedAssumptionAr
             continue;
         }
         if let Some(n) = eval_numeric_str(&arg).or_else(|| arg.trim().parse::<f64>().ok()) {
-            if meta.is_some_and(|m| m.class == AssumptionClass::FactoringRsa) && n >= 16.0 {
+            if meta.is_some_and(|m| m.class == AssumptionClass::FactoringRsa)
+                && n >= 16.0
+                && cur_pos == 0
+                && desc.modulus_bits.is_none()
+            {
                 desc.modulus_bits = Some(n);
                 desc.is_group_or_curve = true;
+            } else if meta.is_some_and(|m| m.id == "crhf") {
+                desc.hash_out_bits = Some(desc.hash_out_bits.map_or(n, |prev| prev.min(n)));
             }
             continue;
         }
         if let Some(c) = lookup_curve_exact(&arg) {
-            desc.known_curve = Some(c.canonical.to_string());
+            let canon = c.canonical.to_string();
+            if !desc.known_curves.iter().any(|x| x == &canon) {
+                desc.known_curves.push(canon.clone());
+            }
+            if desc.known_curve.is_none() {
+                desc.known_curve = Some(canon);
+            }
             desc.is_group_or_curve = true;
             continue;
         }
@@ -3846,7 +4160,13 @@ pub(crate) fn fallback_resolve_assumption_arg(raw: &str) -> ResolvedAssumptionAr
                 desc.hash_out_bits = Some(p.signature.tag_or_out_bits as f64);
             }
             if let Some(c) = lookup_curve_exact(p.name) {
-                desc.known_curve = Some(c.canonical.to_string());
+                let canon = c.canonical.to_string();
+                if !desc.known_curves.iter().any(|x| x == &canon) {
+                    desc.known_curves.push(canon.clone());
+                }
+                if desc.known_curve.is_none() {
+                    desc.known_curve = Some(canon);
+                }
                 desc.is_group_or_curve = true;
             }
             continue;
@@ -3925,10 +4245,133 @@ impl AssumptionEstimate {
     }
 }
 
-fn parse_numeric_args(args: &[String]) -> Vec<f64> {
+fn eval_num_with_env(raw: &str, env: &crate::keyspace::NumericEnv) -> Option<f64> {
+    crate::assumption_resolve::eval_numeric_str_with_env(raw, env)
+        .or_else(|| eval_numeric_str(raw))
+}
+
+fn eval_log2_with_env(raw: &str, env: &crate::keyspace::NumericEnv) -> Option<f64> {
+    if let Some(l2) = eval_log2_numeric_str(raw) {
+        return Some(l2);
+    }
+    eval_num_with_env(raw, env)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.log2())
+}
+
+fn parse_numeric_args_with_env(args: &[String], env: &crate::keyspace::NumericEnv) -> Vec<f64> {
     args.iter()
-        .filter_map(|a| eval_numeric_str(a).or_else(|| a.trim().parse::<f64>().ok()))
+        .filter_map(|a| eval_num_with_env(a, env).or_else(|| a.trim().parse::<f64>().ok()))
         .collect()
+}
+
+fn lookup_algebra_param_for_assumption(
+    args: &[String],
+    map: &BTreeMap<String, f64>,
+) -> Option<f64> {
+    for arg in args {
+        let val = arg
+            .split_once('=')
+            .map(|(_, v)| v.trim())
+            .unwrap_or(arg.trim());
+        if val.is_empty() {
+            continue;
+        }
+        if let Some(&bits) = map.get(val) {
+            return Some(bits);
+        }
+        let norm_val = normalize_ident_key(val);
+        if let Some((_, &bits)) = map.iter().find(|(k, _)| normalize_ident_key(k) == norm_val) {
+            return Some(bits);
+        }
+        if let Some((_, suffix)) = val.rsplit_once('.') {
+            if let Some(&bits) = map.get(suffix) {
+                return Some(bits);
+            }
+            let norm_suf = normalize_ident_key(suffix);
+            if let Some((_, &bits)) = map
+                .iter()
+                .find(|(k, _)| normalize_ident_key(k) == norm_suf)
+            {
+                return Some(bits);
+            }
+        }
+    }
+    None
+}
+
+fn is_raw_sub_unit(raw: &str) -> bool {
+    match eval_numeric_str(raw) {
+        Some(v) => !v.is_finite() || v < 1.0 - 1e-12,
+        None => eval_log2_numeric_str(raw).is_some_and(|l2| !l2.is_finite() || l2 < -1e-12),
+    }
+}
+
+fn lookup_sub_unit_profile_multiplier(
+    var: &str,
+    profile: &RefineProfile,
+    stat_profile_params: &BTreeMap<String, String>,
+) -> Option<String> {
+    let norm = normalize_ident_key(var);
+    if let Some(raw) = stat_profile_params.get(&norm) {
+        if is_raw_sub_unit(raw) {
+            return Some(raw.clone());
+        }
+        return None;
+    }
+    match norm.as_str() {
+        "delta" => profile
+            .delta
+            .filter(|&d| !d.is_finite() || d < 1.0 - 1e-12)
+            .map(|d| d.to_string()),
+        "q" => profile
+            .q
+            .filter(|&q| !q.is_finite() || q < 1.0 - 1e-12)
+            .map(|q| q.to_string()),
+        "qh" => profile
+            .q_h
+            .filter(|&q| !q.is_finite() || q < 1.0 - 1e-12)
+            .map(|q| q.to_string()),
+        _ => None,
+    }
+}
+
+/// Return the first symbolic multiplier variable referenced in `summed` or `claimed`
+/// whose profile value is finite `< 1` (or non-finite), violating bound algebra's `var >= 1`
+/// precondition (`DS:EXT-GW5-47`).
+pub(crate) fn first_sub_unit_bound_multiplier(
+    summed: &BoundExpr,
+    claimed: &BoundExpr,
+    profile: &RefineProfile,
+) -> Option<(String, String)> {
+    let mut stat_profile_params: BTreeMap<String, String> = profile
+        .explicit_params
+        .iter()
+        .filter(|(k, _)| normalize_ident_key(k) != "q")
+        .map(|(k, v)| (normalize_ident_key(k), v.clone()))
+        .collect();
+    for (k, v) in &profile.explicit_profile_params {
+        stat_profile_params.insert(normalize_ident_key(k), v.clone());
+    }
+    if let Some(d) = profile.delta
+        && (!d.is_finite() || d < 1.0 - 1e-12)
+    {
+        return Some(("delta".to_string(), d.to_string()));
+    }
+    for bound in [summed, claimed] {
+        for coeff in bound.adv_terms.values() {
+            for mono in coeff.terms.keys() {
+                for var in mono.keys() {
+                    if let Some(raw_val) =
+                        lookup_sub_unit_profile_multiplier(var, profile, &stat_profile_params)
+                    {
+                        return Some((var.clone(), raw_val));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn native_assumption_estimate(
@@ -4034,10 +4477,17 @@ fn native_assumption_estimate(
                                 .get("p")
                                 .or_else(|| d.named_params.get("pbits"))
                                 .or_else(|| d.named_params.get("bits"))
-                                .and_then(|v| parse_bit_width_str(v))
+                                .and_then(|v| {
+                                    parse_bit_width_str(v)
+                                        .or_else(|| eval_num_with_env(v, &profile.numeric_env))
+                                })
                         })
                     })
-                    .or_else(|| parse_numeric_args(&args).into_iter().find(|b| *b >= 16.0))
+                    .or_else(|| {
+                        parse_numeric_args_with_env(&args, &profile.numeric_env)
+                            .into_iter()
+                            .find(|b| *b >= 16.0)
+                    })
                     .or_else(|| {
                         args.iter()
                             .find_map(|a| extract_zp_star_bits_from_text(a))
@@ -4108,12 +4558,42 @@ fn native_assumption_estimate(
                 };
             }
 
-            let curve_info = desc
-                .and_then(|d| d.known_curve.as_deref())
-                .and_then(lookup_curve_exact)
-                .or_else(|| profile.group_param.as_deref().and_then(lookup_curve_exact));
+            // Kimi:RT-7-17: Resolve ALL curves in `desc.known_curves` (pairing check across
+            // every curve; minimum bit-security with canonical tie-break for multi-group calls).
+            let mut resolved_curves: Vec<CurveInfo> = Vec::new();
+            if let Some(d) = desc {
+                for cname in &d.known_curves {
+                    if let Some(ci) = lookup_curve_exact(cname)
+                        && !resolved_curves.iter().any(|x| x.canonical == ci.canonical)
+                    {
+                        resolved_curves.push(ci);
+                    }
+                }
+                if resolved_curves.is_empty()
+                    && let Some(cname) = d.known_curve.as_deref()
+                    && let Some(ci) = lookup_curve_exact(cname)
+                {
+                    resolved_curves.push(ci);
+                }
+            }
+            let group_arg_matches_default_g = desc
+                .and_then(|d| d.arg_name.as_deref())
+                .is_none_or(|a| {
+                    let trimmed = a.trim();
+                    trimmed.is_empty()
+                        || trimmed.eq_ignore_ascii_case("g")
+                        || !meta.requires_pairing
+                });
+            if resolved_curves.is_empty()
+                && group_arg_matches_default_g
+                && let Some(raw) = profile.group_param.as_deref()
+                && let Some(ci) = lookup_curve_exact(raw)
+            {
+                resolved_curves.push(ci);
+            }
 
-            if let Some(raw) = profile.group_param.as_deref()
+            if group_arg_matches_default_g
+                && let Some(raw) = profile.group_param.as_deref()
                 && !is_zp_star
                 && lookup_curve_exact(raw).is_none()
                 && !proofoven_ir::assumptions::is_symmetric_pairing_name(raw)
@@ -4138,8 +4618,7 @@ fn native_assumption_estimate(
             }
 
             if meta.requires_pairing
-                && let Some(ci) = curve_info
-                && !ci.pairing_friendly
+                && let Some(non_pairing) = resolved_curves.iter().find(|ci| !ci.pairing_friendly)
             {
                 push_issue_with_verdict(
                     issues,
@@ -4147,7 +4626,7 @@ fn native_assumption_estimate(
                     OvenVerdict::Burnt,
                     format!(
                         "pairing assumption '{name}' cannot be instantiated on non-pairing-friendly curve '{}'",
-                        ci.canonical
+                        non_pairing.canonical
                     ),
                     "Use a pairing-friendly curve (`BLS12-381` or `BN254`).".to_string(),
                 );
@@ -4155,15 +4634,32 @@ fn native_assumption_estimate(
                     classical_bits: 0.0,
                     quantum_bits: Some(0.0),
                     label: "Inapplicable(non-pairing-curve)".to_string(),
-                    conditional_on: vec![format!("{} is not pairing-friendly", ci.canonical)],
+                    conditional_on: vec![format!("{} is not pairing-friendly", non_pairing.canonical)],
                     keyspace_cappable: false,
                     unverified: true,
                     missing_generic_params: false,
                 };
             }
 
-            if let Some(ci) = curve_info {
-                let (c, q, label) = estimate_pollard_rho(ci.canonical);
+            if !resolved_curves.is_empty() {
+                let mut best: Option<(f64, f64, &'static str, &'static str)> = None;
+                for ci in &resolved_curves {
+                    let (c, q, label) = estimate_pollard_rho(ci.canonical);
+                    let replace = match best {
+                        None => true,
+                        Some((bc, bq, _, bname)) => {
+                            c < bc - 1e-12
+                                || ((c - bc).abs() <= 1e-12 && q < bq - 1e-12)
+                                || ((c - bc).abs() <= 1e-12
+                                    && (q - bq).abs() <= 1e-12
+                                    && ci.canonical < bname)
+                        }
+                    };
+                    if replace {
+                        best = Some((c, q, label, ci.canonical));
+                    }
+                }
+                let (c, q, label, _) = best.expect("resolved_curves is non-empty");
                 return AssumptionEstimate {
                     classical_bits: c,
                     quantum_bits: Some(q),
@@ -4174,30 +4670,44 @@ fn native_assumption_estimate(
                     missing_generic_params: false,
                 };
             }
-            if let Some(order_bits) = profile.algebra_order_bits {
-                return AssumptionEstimate {
-                    classical_bits: 0.5 * order_bits,
-                    quantum_bits: Some(0.0),
-                    label: format!("PollardRho/GGM({order_bits:.0}-bit)"),
-                    conditional_on: conditional,
-                    keyspace_cappable: false,
-                    unverified: false,
-                    missing_generic_params: false,
-                };
-            }
-            if let Some(sec) = profile.algebra_secparam {
-                return AssumptionEstimate {
-                    classical_bits: 0.5 * (2.0 * sec),
-                    quantum_bits: Some(0.0),
-                    label: format!("PollardRho/GGM(secparam={sec:.0}-bit)"),
-                    conditional_on: conditional,
-                    keyspace_cappable: false,
-                    unverified: false,
-                    missing_generic_params: false,
-                };
-            }
-            let nums = parse_numeric_args(&args);
-            if let Some(bits) = nums.first().copied().filter(|b| *b >= 16.0) {
+
+            // Explicit numeric argument (including scoped `const`, e.g. `const DSIZE = 64`
+            // in `DLOG(DSIZE)`, and tiny sizes `DDH(8)`/`DLOG(8)`) ALWAYS takes precedence
+            // over ambient algebra `order_bits`/`secparam` (`DS:EXT-GW5-46/59/88`, `Kimi:RT-7-10/11`).
+            let nums = parse_numeric_args_with_env(&args, &profile.numeric_env);
+            if let Some(bits) = nums.first().copied() {
+                if !bits.is_finite() || bits <= 0.0 {
+                    push_issue_with_verdict(
+                        issues,
+                        "E_REFINE_PARAM_MISMATCH",
+                        OvenVerdict::Burnt,
+                        format!(
+                            "invalid group order bit-length {bits} for assumption '{name}': must be finite and > 0"
+                        ),
+                        "Provide a positive group order bit-length (e.g. `Curve.P256` for 256 bits).".to_string(),
+                    );
+                    return AssumptionEstimate {
+                        classical_bits: 0.0,
+                        quantum_bits: Some(0.0),
+                        label: "Broken(invalid-group-bits)".to_string(),
+                        conditional_on: vec![format!("invalid group size `{bits}`")],
+                        keyspace_cappable: false,
+                        unverified: true,
+                        missing_generic_params: false,
+                    };
+                }
+                if bits < 16.0 {
+                    let c = 0.5 * bits.max(1.0).log2();
+                    return AssumptionEstimate {
+                        classical_bits: c,
+                        quantum_bits: Some(0.0),
+                        label: format!("PollardRho/GGM({bits:.0}-bit)"),
+                        conditional_on: conditional,
+                        keyspace_cappable: false,
+                        unverified: false,
+                        missing_generic_params: false,
+                    };
+                }
                 // AUD-EST-02: bare numeric > 521 bits is ambiguous with a Z_p^* GNFS modulus.
                 if bits > 521.0 {
                     push_issue(
@@ -4228,6 +4738,34 @@ fn native_assumption_estimate(
                     missing_generic_params: false,
                 };
             }
+
+            // Scoped lookup: consult ONLY algebras named in this assumption's arguments.
+            if let Some(order_bits) =
+                lookup_algebra_param_for_assumption(&args, &profile.algebra_order_bits_by_name)
+            {
+                return AssumptionEstimate {
+                    classical_bits: 0.5 * order_bits,
+                    quantum_bits: Some(0.0),
+                    label: format!("PollardRho/GGM({order_bits:.0}-bit)"),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                    missing_generic_params: false,
+                };
+            }
+            if let Some(sec) =
+                lookup_algebra_param_for_assumption(&args, &profile.algebra_secparam_by_name)
+            {
+                return AssumptionEstimate {
+                    classical_bits: 0.5 * (2.0 * sec),
+                    quantum_bits: Some(0.0),
+                    label: format!("PollardRho/GGM(secparam={sec:.0}-bit)"),
+                    conditional_on: conditional,
+                    keyspace_cappable: false,
+                    unverified: false,
+                    missing_generic_params: false,
+                };
+            }
             if desc.is_some_and(|d| {
                 d.is_group_or_curve || d.is_generic_symbol || d.arg_name.is_some()
             }) {
@@ -4252,10 +4790,88 @@ fn native_assumption_estimate(
             return AssumptionEstimate::missing_generic(conditional);
         }
         AssumptionClass::FactoringRsa => {
+            // DS:EXT-GW5-106: Validate explicit RSA public exponent `e` (named or 2nd positional).
+            let mut rsa_named: BTreeMap<String, String> = BTreeMap::new();
+            if let Some(d) = desc {
+                for (k, v) in &d.named_params {
+                    rsa_named.insert(key_norm(k), v.clone());
+                }
+            }
+            for a in &args {
+                if let Some((k, v)) = a.split_once('=') {
+                    rsa_named
+                        .entry(key_norm(k.trim()))
+                        .or_insert_with(|| v.trim().to_string());
+                }
+            }
+            let pos_args: Vec<&str> = args
+                .iter()
+                .filter(|a| !a.contains('='))
+                .map(String::as_str)
+                .collect();
+            let e_raw = rsa_named
+                .get("e")
+                .or_else(|| rsa_named.get("exp"))
+                .or_else(|| rsa_named.get("exponent"))
+                .or_else(|| rsa_named.get("pubexp"))
+                .map(String::as_str)
+                .or_else(|| {
+                    matches!(
+                        base_key.as_str(),
+                        "rsa" | "strongrsa" | "textbookrsa" | "rsaoaep" | "rsapss"
+                    )
+                    .then(|| pos_args.get(1).copied())
+                    .flatten()
+                });
+            if let Some(e_str) = e_raw {
+                let bad_e = match eval_num_with_env(e_str, &profile.numeric_env) {
+                    Some(ev) => {
+                        !ev.is_finite()
+                            || ev <= 1.0 + 1e-9
+                            || (ev - ev.round()).abs() > 1e-9
+                            || (ev.round() as i128) % 2 == 0
+                    }
+                    None => true,
+                };
+                if bad_e {
+                    push_issue_with_verdict(
+                        issues,
+                        "E_REFINE_PARAM_MISMATCH",
+                        OvenVerdict::Burnt,
+                        format!(
+                            "invalid RSA public exponent e = '{e_str}' for assumption '{name}': requires an odd integer e >= 3"
+                        ),
+                        "Use a valid odd RSA public exponent such as `e = 65537` (or `e = 3`).".to_string(),
+                    );
+                    return AssumptionEstimate {
+                        classical_bits: 0.0,
+                        quantum_bits: Some(0.0),
+                        label: format!("Broken(RSA-invalid-e={e_str})"),
+                        conditional_on: vec![format!("invalid RSA exponent e = {e_str}")],
+                        keyspace_cappable: false,
+                        unverified: true,
+                        missing_generic_params: false,
+                    };
+                }
+            }
             let bits = desc
                 .and_then(|d| d.modulus_bits)
+                .or_else(|| {
+                    rsa_named
+                        .get("bits")
+                        .or_else(|| rsa_named.get("n"))
+                        .or_else(|| rsa_named.get("modulus"))
+                        .or_else(|| rsa_named.get("rsabits"))
+                        .and_then(|v| eval_num_with_env(v, &profile.numeric_env))
+                        .filter(|v| *v >= 16.0)
+                })
                 .or(profile.rsa_bits)
-                .or_else(|| parse_numeric_args(&args).into_iter().find(|v| *v >= 16.0));
+                .or_else(|| {
+                    pos_args
+                        .first()
+                        .and_then(|v| eval_num_with_env(v, &profile.numeric_env))
+                        .filter(|v| *v >= 16.0)
+                });
             if let Some(bits) = bits {
                 let (c, q) = estimate_gnfs(bits);
                 return AssumptionEstimate {
@@ -4296,7 +4912,7 @@ fn native_assumption_estimate(
             return AssumptionEstimate::missing_generic(conditional);
         }
         AssumptionClass::LatticeLwe => {
-            let nums = parse_numeric_args(&args);
+            let nums = parse_numeric_args_with_env(&args, &profile.numeric_env);
             let mut n_opt: Option<u32> = None;
             let mut k_opt: Option<u32> = None;
             let mut q_log2_opt: Option<f64> = None;
@@ -4337,7 +4953,7 @@ fn native_assumption_estimate(
                 && args.iter().all(|a| !a.contains('='))
             {
                 // stdlib `MLWE(k, n, q, eta)` argument order, preserving log2_q for large moduli.
-                if let Some(kv) = eval_numeric_str(&args[0])
+                if let Some(kv) = eval_num_with_env(&args[0], &profile.numeric_env)
                     && kv.is_finite()
                     && kv >= 1.0
                     && kv <= u32::MAX as f64
@@ -4346,7 +4962,7 @@ fn native_assumption_estimate(
                     k_opt = Some(v);
                     explicit_k = Some(v);
                 }
-                if let Some(nv) = eval_numeric_str(&args[1])
+                if let Some(nv) = eval_num_with_env(&args[1], &profile.numeric_env)
                     && nv.is_finite()
                     && nv >= 1.0
                     && nv <= u32::MAX as f64
@@ -4355,8 +4971,8 @@ fn native_assumption_estimate(
                     n_opt = Some(v);
                     explicit_n = Some(v);
                 }
-                if let Some(ql2) = eval_log2_numeric_str(&args[2]) {
-                    let exact = eval_numeric_str(&args[2]).and_then(|qv| {
+                if let Some(ql2) = eval_log2_with_env(&args[2], &profile.numeric_env) {
+                    let exact = eval_num_with_env(&args[2], &profile.numeric_env).and_then(|qv| {
                         if qv.is_finite()
                             && qv >= 0.0
                             && qv <= u64::MAX as f64
@@ -4372,7 +4988,7 @@ fn native_assumption_estimate(
                     explicit_q_log2 = Some(ql2);
                     explicit_q_exact = exact;
                 }
-                if let Some(ev) = eval_numeric_str(&args[3]) {
+                if let Some(ev) = eval_num_with_env(&args[3], &profile.numeric_env) {
                     eta_opt = Some(ev);
                     explicit_eta = Some(ev);
                 }
@@ -4395,7 +5011,7 @@ fn native_assumption_estimate(
             for (k, v) in &named_map {
                 match k.as_str() {
                     "n" => {
-                        if let Some(nv) = eval_numeric_str(v)
+                        if let Some(nv) = eval_num_with_env(v, &profile.numeric_env)
                             && nv.is_finite()
                             && nv >= 1.0
                             && nv <= u32::MAX as f64
@@ -4406,7 +5022,7 @@ fn native_assumption_estimate(
                         }
                     }
                     "k" => {
-                        if let Some(kv) = eval_numeric_str(v)
+                        if let Some(kv) = eval_num_with_env(v, &profile.numeric_env)
                             && kv.is_finite()
                             && kv >= 1.0
                             && kv <= u32::MAX as f64
@@ -4417,8 +5033,8 @@ fn native_assumption_estimate(
                         }
                     }
                     "q" => {
-                        if let Some(ql2) = eval_log2_numeric_str(v) {
-                            let exact = eval_numeric_str(v).and_then(|qv| {
+                        if let Some(ql2) = eval_log2_with_env(v, &profile.numeric_env) {
+                            let exact = eval_num_with_env(v, &profile.numeric_env).and_then(|qv| {
                                 if qv.is_finite()
                                     && qv >= 0.0
                                     && qv <= u64::MAX as f64
@@ -4436,25 +5052,25 @@ fn native_assumption_estimate(
                         }
                     }
                     "eta" => {
-                        if let Some(ev) = eval_numeric_str(v) {
+                        if let Some(ev) = eval_num_with_env(v, &profile.numeric_env) {
                             eta_opt = Some(ev);
                             explicit_eta = Some(ev);
                         }
                     }
                     "sigma" => {
-                        if let Some(sv) = eval_numeric_str(v) {
+                        if let Some(sv) = eval_num_with_env(v, &profile.numeric_env) {
                             sigma_opt = Some(sv);
                             explicit_sigma = Some(sv);
                         }
                     }
                     "secretsigma" => {
-                        if let Some(sv) = eval_numeric_str(v) {
+                        if let Some(sv) = eval_num_with_env(v, &profile.numeric_env) {
                             secret_sigma_opt = Some(sv);
                             explicit_secret_sigma = Some(sv);
                         }
                     }
                     "m" => {
-                        if let Some(mv) = eval_numeric_str(v)
+                        if let Some(mv) = eval_num_with_env(v, &profile.numeric_env)
                             && mv.is_finite()
                             && mv >= 1.0
                             && mv <= usize::MAX as f64
@@ -4694,12 +5310,169 @@ fn native_assumption_estimate(
             return AssumptionEstimate::missing_generic(conditional);
         }
         AssumptionClass::LatticeSis => {
-            if let (Some(n), Some(k), Some(q), Some(beta_sis)) = (
-                profile.param_n,
-                profile.param_k,
-                profile.param_q,
-                profile.param_beta_sis,
-            ) {
+            // Kimi:RT-7-13: Parse explicit `assuming SIS(...)` / `MSIS(...)` arguments
+            // (named and positional, with scoped `NumericEnv`) as baseline parameters, and
+            // reject `refine params:` values that contradict them.
+            let mut n_opt: Option<u32> = None;
+            let mut k_opt: Option<u32> = None;
+            let mut q_opt: Option<u64> = None;
+            let mut beta_opt: Option<f64> = None;
+            let mut explicit_n: Option<u32> = None;
+            let mut explicit_k: Option<u32> = None;
+            let mut explicit_q: Option<u64> = None;
+            let mut explicit_beta: Option<f64> = None;
+
+            if args.len() == 4 && args.iter().all(|a| !a.contains('=')) {
+                if let Some(nv) = eval_num_with_env(&args[0], &profile.numeric_env)
+                    && nv.is_finite()
+                    && nv >= 1.0
+                    && nv <= u32::MAX as f64
+                {
+                    let v = nv.round() as u32;
+                    n_opt = Some(v);
+                    explicit_n = Some(v);
+                }
+                if let Some(kv) = eval_num_with_env(&args[1], &profile.numeric_env)
+                    && kv.is_finite()
+                    && kv >= 1.0
+                    && kv <= u32::MAX as f64
+                {
+                    let v = kv.round() as u32;
+                    k_opt = Some(v);
+                    explicit_k = Some(v);
+                }
+                if let Some(qv) = eval_num_with_env(&args[2], &profile.numeric_env)
+                    && qv.is_finite()
+                    && qv >= 0.0
+                    && qv <= u64::MAX as f64
+                    && (qv - qv.round()).abs() < 1e-6
+                {
+                    let v = qv.round() as u64;
+                    q_opt = Some(v);
+                    explicit_q = Some(v);
+                }
+                if let Some(bv) = eval_num_with_env(&args[3], &profile.numeric_env) {
+                    beta_opt = Some(bv);
+                    explicit_beta = Some(bv);
+                }
+            }
+
+            let mut named_map: BTreeMap<String, String> = BTreeMap::new();
+            if let Some(d) = desc {
+                for (k, v) in &d.named_params {
+                    named_map.insert(key_norm(k), v.clone());
+                }
+            }
+            for a in &args {
+                if let Some((k, v)) = a.split_once('=') {
+                    named_map
+                        .entry(key_norm(k.trim()))
+                        .or_insert_with(|| v.trim().to_string());
+                }
+            }
+            for (k, v) in &named_map {
+                match k.as_str() {
+                    "n" => {
+                        if let Some(nv) = eval_num_with_env(v, &profile.numeric_env)
+                            && nv.is_finite()
+                            && nv >= 1.0
+                            && nv <= u32::MAX as f64
+                        {
+                            let val = nv.round() as u32;
+                            n_opt = Some(val);
+                            explicit_n = Some(val);
+                        }
+                    }
+                    "k" => {
+                        if let Some(kv) = eval_num_with_env(v, &profile.numeric_env)
+                            && kv.is_finite()
+                            && kv >= 1.0
+                            && kv <= u32::MAX as f64
+                        {
+                            let val = kv.round() as u32;
+                            k_opt = Some(val);
+                            explicit_k = Some(val);
+                        }
+                    }
+                    "q" | "modulus" => {
+                        if let Some(qv) = eval_num_with_env(v, &profile.numeric_env)
+                            && qv.is_finite()
+                            && qv >= 0.0
+                            && qv <= u64::MAX as f64
+                            && (qv - qv.round()).abs() < 1e-6
+                        {
+                            let val = qv.round() as u64;
+                            q_opt = Some(val);
+                            explicit_q = Some(val);
+                        }
+                    }
+                    "beta" | "betasis" | "bound" | "norm" => {
+                        if let Some(bv) = eval_num_with_env(v, &profile.numeric_env) {
+                            beta_opt = Some(bv);
+                            explicit_beta = Some(bv);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let mut conflicts: Vec<String> = Vec::new();
+            if let (Some(decl), Some(ov)) = (explicit_n, profile.param_n)
+                && decl != ov
+            {
+                conflicts.push(format!("n (assuming={decl}, refine={ov})"));
+            }
+            if let (Some(decl), Some(ov)) = (explicit_k, profile.param_k)
+                && decl != ov
+            {
+                conflicts.push(format!("k (assuming={decl}, refine={ov})"));
+            }
+            if let (Some(decl), Some(ov)) = (explicit_q, profile.param_q)
+                && decl != ov
+            {
+                conflicts.push(format!("q (assuming={decl}, refine={ov})"));
+            }
+            if let (Some(decl), Some(ov)) = (explicit_beta, profile.param_beta_sis)
+                && (decl - ov).abs() > 1e-6
+            {
+                conflicts.push(format!("beta_sis (assuming={decl}, refine={ov})"));
+            }
+            if !conflicts.is_empty() {
+                let msg = format!(
+                    "conflicting refine parameters contradict explicitly declared assumption '{name}': {}",
+                    conflicts.join(", ")
+                );
+                push_issue(
+                    issues,
+                    "E_REFINE_PARAM_MISMATCH",
+                    msg.clone(),
+                    "Ensure `refine ... params:` matches the parameters declared in `assuming`.".to_string(),
+                );
+                conditional.push(msg);
+                return AssumptionEstimate::new(
+                    0.0,
+                    Some(0.0),
+                    "Unverified(conflicting-lattice-params)".to_string(),
+                    conditional,
+                    false,
+                    true,
+                );
+            }
+
+            if let Some(n) = profile.param_n {
+                n_opt = Some(n);
+            }
+            if let Some(k) = profile.param_k {
+                k_opt = Some(k);
+            }
+            if let Some(q) = profile.param_q {
+                q_opt = Some(q);
+            }
+            if let Some(beta) = profile.param_beta_sis {
+                beta_opt = Some(beta);
+            }
+
+            if let (Some(n), Some(k), Some(q), Some(beta_sis)) = (n_opt, k_opt, q_opt, beta_opt) {
                 if q <= 2
                     || n == 0
                     || k == 0
@@ -4726,6 +5499,25 @@ fn native_assumption_estimate(
                     };
                 }
                 let (c, q_bits, bkz) = estimate_sis_core_svp(n, k, q, beta_sis);
+                if bkz == 0 {
+                    push_issue(
+                        issues,
+                        "E_REFINE_PARAM_MISMATCH",
+                        format!(
+                            "SIS parameters (n={n}, k={k}, q={q}, beta_sis={beta_sis}) for assumption '{name}' could not be scored by GSA within lattice dimension"
+                        ),
+                        "Provide SIS parameters with a valid BKZ attack block size within lattice dimension.".to_string(),
+                    );
+                    return AssumptionEstimate {
+                        classical_bits: 0.0,
+                        quantum_bits: Some(0.0),
+                        label: "Unverified(invalid-lattice-params)".to_string(),
+                        conditional_on: vec![format!("unverifiable SIS parameters for `{name}`")],
+                        keyspace_cappable: false,
+                        unverified: true,
+                        missing_generic_params: false,
+                    };
+                }
                 return AssumptionEstimate {
                     classical_bits: c,
                     quantum_bits: Some(q_bits),
@@ -4793,6 +5585,36 @@ fn native_assumption_estimate(
             }
             if let Some(pid) = desc.and_then(|d| d.primitive_id) {
                 if let Some(p) = all_primitives().iter().find(|p| p.name == pid) {
+                    // Kimi:RT-7-15: Keyed assumptions (`PRF`, `MAC`, `PuncturedPRF`) cannot be
+                    // instantiated directly with an unkeyed hash primitive (`SHA256`, `SHA512`, `BLAKE3`, ...).
+                    if matches!(meta.id, "prf" | "mac" | "puncturedprf")
+                        && p.kind == PrimitiveKind::Hash
+                    {
+                        push_issue_with_verdict(
+                            issues,
+                            "E_REFINE_PARAM_MISMATCH",
+                            OvenVerdict::Underbaked,
+                            format!(
+                                "keyed assumption '{name}' ({}) cannot be instantiated with unkeyed hash primitive '{}'",
+                                meta.id, p.name
+                            ),
+                            format!(
+                                "Use a keyed construction such as `HMAC_{}` instead of raw unkeyed `{}`.",
+                                p.name, p.name
+                            ),
+                        );
+                        return AssumptionEstimate::new(
+                            0.0,
+                            Some(0.0),
+                            format!("Inapplicable(unkeyed-hash-{})", p.name),
+                            vec![format!(
+                                "{} is unkeyed and cannot instantiate {}",
+                                p.name, meta.id
+                            )],
+                            false,
+                            true,
+                        );
+                    }
                     let (c, q_bits, lbl) = estimate_catalogued_symmetric(p, Some(meta));
                     return AssumptionEstimate {
                         classical_bits: c,
@@ -4809,6 +5631,34 @@ fn native_assumption_estimate(
                 let (c, q_bits, lbl) = if cid == "AES192" {
                     (192.0, 96.0, "Grover/KeySearch(AES-192)")
                 } else if let Some(p) = all_primitives().iter().find(|p| p.name == cid) {
+                    if matches!(meta.id, "prf" | "mac" | "puncturedprf")
+                        && p.kind == PrimitiveKind::Hash
+                    {
+                        push_issue_with_verdict(
+                            issues,
+                            "E_REFINE_PARAM_MISMATCH",
+                            OvenVerdict::Underbaked,
+                            format!(
+                                "keyed assumption '{name}' ({}) cannot be instantiated with unkeyed hash primitive '{}'",
+                                meta.id, p.name
+                            ),
+                            format!(
+                                "Use a keyed construction such as `HMAC_{}` instead of raw unkeyed `{}`.",
+                                p.name, p.name
+                            ),
+                        );
+                        return AssumptionEstimate::new(
+                            0.0,
+                            Some(0.0),
+                            format!("Inapplicable(unkeyed-hash-{})", p.name),
+                            vec![format!(
+                                "{} is unkeyed and cannot instantiate {}",
+                                p.name, meta.id
+                            )],
+                            false,
+                            true,
+                        );
+                    }
                     estimate_catalogued_symmetric(p, Some(meta))
                 } else {
                     estimate_symmetric(&base, Some(lambda))
@@ -4823,8 +5673,91 @@ fn native_assumption_estimate(
                     missing_generic_params: false,
                 };
             }
+            // Kimi:RT-7-16: Honor explicit numeric bit-length argument (or `hash_out_bits`)
+            // on `CRHF` / `CollisionResistance` instead of falling back to GenericSymmetric/Grover 128 b.
+            if meta.id == "crhf" {
+                let crhf_bits = desc
+                    .and_then(|d| d.hash_out_bits)
+                    .or_else(|| {
+                        desc.and_then(|d| {
+                            d.named_params
+                                .get("bits")
+                                .or_else(|| d.named_params.get("out"))
+                                .or_else(|| d.named_params.get("outbits"))
+                                .or_else(|| d.named_params.get("digest"))
+                                .or_else(|| d.named_params.get("digestbits"))
+                                .or_else(|| d.named_params.get("hashbits"))
+                                .or_else(|| d.named_params.get("n"))
+                                .and_then(|v| eval_num_with_env(v, &profile.numeric_env))
+                        })
+                    })
+                    .or_else(|| {
+                        parse_numeric_args_with_env(&args, &profile.numeric_env)
+                            .into_iter()
+                            .next()
+                    })
+                    .or(profile.scheme_hash_out_bits);
+                if let Some(ob) = crhf_bits {
+                    if !ob.is_finite() || ob <= 0.0 {
+                        push_issue_with_verdict(
+                            issues,
+                            "E_REFINE_PARAM_MISMATCH",
+                            OvenVerdict::Burnt,
+                            format!(
+                                "invalid hash output width {ob} bits for assumption '{name}': must be finite and > 0"
+                            ),
+                            "Provide a positive hash output bit width (e.g. `CRHF(256)` or `CRHF(SHA256)`).".to_string(),
+                        );
+                        return AssumptionEstimate::new(
+                            0.0,
+                            Some(0.0),
+                            "Broken(CRHF-invalid-bits)".to_string(),
+                            vec![format!("invalid CRHF output width `{ob}`")],
+                            false,
+                            true,
+                        );
+                    }
+                    return AssumptionEstimate {
+                        classical_bits: ob * 0.5,
+                        quantum_bits: Some(ob / 3.0),
+                        label: format!("CollisionSearch({ob:.0}-bit)"),
+                        conditional_on: conditional,
+                        keyspace_cappable: false,
+                        unverified: false,
+                        missing_generic_params: false,
+                    };
+                }
+            }
             if let Some(sym) = &profile.sym_param {
                 let (c, q_bits, label) = if let Some(p) = lookup_stdlib_primitive(sym) {
+                    if matches!(meta.id, "prf" | "mac" | "puncturedprf")
+                        && p.kind == PrimitiveKind::Hash
+                    {
+                        push_issue_with_verdict(
+                            issues,
+                            "E_REFINE_PARAM_MISMATCH",
+                            OvenVerdict::Underbaked,
+                            format!(
+                                "keyed assumption '{name}' ({}) cannot be instantiated with unkeyed hash primitive '{}'",
+                                meta.id, p.name
+                            ),
+                            format!(
+                                "Use a keyed construction such as `HMAC_{}` instead of raw unkeyed `{}`.",
+                                p.name, p.name
+                            ),
+                        );
+                        return AssumptionEstimate::new(
+                            0.0,
+                            Some(0.0),
+                            format!("Inapplicable(unkeyed-hash-{})", p.name),
+                            vec![format!(
+                                "{} is unkeyed and cannot instantiate {}",
+                                p.name, meta.id
+                            )],
+                            false,
+                            true,
+                        );
+                    }
                     estimate_catalogued_symmetric(p, Some(meta))
                 } else {
                     estimate_symmetric(sym, Some(lambda))
@@ -4861,7 +5794,7 @@ fn classify_and_estimate_assumption(
     desc: Option<&ResolvedAssumptionArg>,
     issues: &mut Vec<EstimatorIssue>,
 ) -> AssumptionEstimate {
-    let (base, _) = parse_assumption_parts(name);
+    let (base, args) = parse_assumption_parts(name);
     let meta = desc
         .and_then(|d| d.meta)
         .or_else(|| lookup_assumption_meta(&base));
@@ -4883,6 +5816,9 @@ fn classify_and_estimate_assumption(
     }
     if let Some(d) = desc
         && !d.resolved
+        && lookup_algebra_param_for_assumption(&args, &profile.algebra_order_bits_by_name)
+            .is_none()
+        && lookup_algebra_param_for_assumption(&args, &profile.algebra_secparam_by_name).is_none()
     {
         return AssumptionEstimate {
             classical_bits: 0.0,
@@ -5222,14 +6158,6 @@ fn pattern_idents(pat: &proofoven_syntax::Pattern, out: &mut Vec<String>) {
     }
 }
 
-fn call_callee_last_name(expr: &Expr) -> Option<&str> {
-    match expr {
-        Expr::Ident(s) => Some(s.as_str()),
-        Expr::Field { field, .. } => Some(field.as_str()),
-        _ => None,
-    }
-}
-
 fn sample_dist_key_bits(
     dist: &Expr,
     pattern: Option<&proofoven_syntax::Pattern>,
@@ -5245,90 +6173,43 @@ fn sample_dist_key_bits(
     let is_key_named = bound_names
         .iter()
         .any(|v| crate::keyspace::is_key_param_name(v));
-
-    match dist {
-        Expr::Bits { width: Some(w), .. } => Some(*w as f64),
-        Expr::Call { callee, args, .. } => {
-            let last = call_callee_last_name(&callee.node)?;
-            let norm = normalize_ident_key(last);
-            match norm.as_str() {
-                "bits" | "bitvec" | "word" => {
-                    let n = args
-                        .first()
-                        .and_then(|a| crate::keyspace::eval_expr_numeric(&a.value.node, env))?;
-                    Some(n.max(0.0))
-                }
-                "bytes" => {
-                    let n = args
-                        .first()
-                        .and_then(|a| crate::keyspace::eval_expr_numeric(&a.value.node, env))?;
-                    Some((8.0 * n).max(0.0))
-                }
-                "z" | "zmod" | "zq" => {
-                    let q = args
-                        .first()
-                        .and_then(|a| crate::keyspace::eval_expr_numeric(&a.value.node, env))?;
-                    if q >= 1.0 {
-                        Some(q.log2())
-                    } else {
-                        Some(0.0)
-                    }
-                }
-                "uniform" => {
-                    let first = args.first()?;
-                    if let Expr::Range {
-                        start,
-                        end,
-                        inclusive,
-                    } = &first.value.node
-                    {
-                        let lo = crate::keyspace::eval_expr_numeric(&start.node, env)?;
-                        let hi = crate::keyspace::eval_expr_numeric(&end.node, env)?;
-                        let count = if *inclusive { hi - lo + 1.0 } else { hi - lo };
-                        if count >= 1.0 {
-                            Some(count.log2())
-                        } else {
-                            Some(0.0)
-                        }
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        }
-        Expr::Ident(name) => {
-            let norm = normalize_ident_key(name);
-            match norm.as_str() {
-                "byte" | "u8" => Some(8.0),
-                "u16" => Some(16.0),
-                "u32" => Some(32.0),
-                "u64" => Some(64.0),
-                "bit" => {
-                    if is_challenge_coin_var {
-                        None
-                    } else {
-                        Some(1.0)
-                    }
-                }
-                "bool" => {
-                    // Skip 1-bit challenge coins `b <-$ Bool` (e.g. `if b then m1 else m0`),
-                    // while capping when `Bool` is sampled directly into a key/secret variable.
-                    if is_key_named && !is_challenge_coin_var {
-                        Some(1.0)
-                    } else {
-                        None
-                    }
-                }
-                _ => norm
-                    .strip_prefix('z')
-                    .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .map(|q| if q >= 1.0 { q.log2() } else { 0.0 }),
-            }
-        }
-        _ => None,
+    let is_public_nonce_or_aad = !bound_names.is_empty()
+        && bound_names.iter().all(|v| {
+            let n = normalize_ident_key(v);
+            matches!(n.as_str(), "nonce" | "iv" | "salt" | "aad" | "ad" | "aad_b")
+                || n.starts_with("nonce")
+                || n.starts_with("aad")
+        });
+    if is_public_nonce_or_aad {
+        return None;
     }
+
+    if let Expr::Ident(name) = dist {
+        let norm = normalize_ident_key(name);
+        match norm.as_str() {
+            "bit" => {
+                return if is_challenge_coin_var {
+                    None
+                } else {
+                    Some(1.0)
+                };
+            }
+            "bool" => {
+                // Skip 1-bit challenge coins `b <-$ Bool` (e.g. `if b then m1 else m0`),
+                // while capping when `Bool` is sampled directly into a key/secret variable.
+                return if is_key_named && !is_challenge_coin_var {
+                    Some(1.0)
+                } else {
+                    None
+                };
+            }
+            _ => {}
+        }
+    }
+
+    // DS:EXT-GW5-98: Delegate all distribution entropy sizing (incl. `Z_q` with scoped
+    // `const q` and `uniform(2^16)`) to the shared keyspace estimator helper.
+    crate::keyspace::dist_bits_for_estimator(dist, env)
 }
 
 fn scan_inline_samples_expr(

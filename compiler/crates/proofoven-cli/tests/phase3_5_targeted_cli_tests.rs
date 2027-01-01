@@ -90,7 +90,7 @@ fn attack_target_json_breaks_weak_rsa_and_reports_horizon_for_strong() {
     assert_eq!(out.status.code(), Some(0), "stdout={}", String::from_utf8_lossy(&out.stdout));
     let json = parse_json(&out, "strong attack");
     let report = &json["concrete_audit"];
-    assert_eq!(report["verdict"], "Baked");
+    assert_eq!(report["verdict"], "NoAttackFound");
     assert_eq!(report["horizon"]["verdict_label"], "NO ATTACK FOUND WITHIN MODEL");
     assert_eq!(report["witnesses"].as_array().unwrap().len(), 0);
 

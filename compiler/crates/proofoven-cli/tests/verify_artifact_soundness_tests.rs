@@ -65,10 +65,7 @@ import std.assump.DDH
 module CleanL3Single(secparam lambda = 128):
   algebra G : PrimeOrderGroup(lambda)
 
-  protocol CleanPing
-    assuming DDH(G)
-    threat semi-honest
-  :
+  protocol CleanPing:
     parties: [Alice, Bob]
     round 1:
       Alice: x <-$ Z_q
@@ -486,7 +483,9 @@ fn gate1_corpus_differential_equivalence() {
     );
     // Wave 1' (Spec 15 F1/F3): Gold / Certified is reserved strictly for V3 semantic certificates (Slice 1).
     assert_eq!(gold_count, 0, "Spec 15 F1: V1/V2 corpus must award 0 Gold files");
-    assert!(silver_count >= 9, "expected >= 9 Silver files across corpus, got {silver_count}");
+    // 5 certified stdlib modules + 3 claimless broken-cipher helpers = 8 Silver files
+    // (`b12_concurrent_ros_schnorr.oven` now properly fails closed with `E_PROVER_EMPTY_PROOF`).
+    assert!(silver_count >= 8, "expected >= 8 Silver files across corpus, got {silver_count}");
     assert!(failed_count >= 15, "expected >= 15 Failed files across broken/weak/unchecked suite");
 }
 

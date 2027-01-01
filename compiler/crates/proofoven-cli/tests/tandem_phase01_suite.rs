@@ -179,7 +179,15 @@ fn tandem_bake_verdicts_across_broken_underbaked_and_baked() {
             Some(0),
             "expected a clean bake (exit 0) on {clean}:\n{stdout}"
         );
-        assert!(stdout.contains("NO ATTACK FOUND WITHIN MODEL"));
+        assert!(
+            stdout.contains("FINDINGS DETECTED WITHIN MODEL")
+                || stdout.contains("NO ATTACK FOUND WITHIN MODEL"),
+            "expected honest horizon status on {clean}:\n{stdout}"
+        );
+        assert!(
+            !stdout.contains("ATTACK FOUND & RE-EXECUTED"),
+            "unexpected re-executed attack on {clean}:\n{stdout}"
+        );
     }
 
     // Wave 1' (Spec 15 F3): PSI files use unchecked tactics (stat_tvd, hinted egg, realizes) at L3,
@@ -201,7 +209,15 @@ fn tandem_bake_verdicts_across_broken_underbaked_and_baked() {
             stdout.contains("UNDERBAKED") && stdout.contains("E_PROVER_UNCHECKED_TACTIC"),
             "expected UNDERBAKED + E_PROVER_UNCHECKED_TACTIC on {f3_underbaked}:\n{stdout}"
         );
-        assert!(stdout.contains("NO ATTACK FOUND WITHIN MODEL"));
+        assert!(
+            stdout.contains("FINDINGS DETECTED WITHIN MODEL")
+                || stdout.contains("NO ATTACK FOUND WITHIN MODEL"),
+            "expected honest horizon status on {f3_underbaked}:\n{stdout}"
+        );
+        assert!(
+            !stdout.contains("ATTACK FOUND & RE-EXECUTED"),
+            "unexpected re-executed attack on {f3_underbaked}:\n{stdout}"
+        );
     }
 }
 

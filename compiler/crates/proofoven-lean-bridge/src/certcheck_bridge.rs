@@ -2194,7 +2194,13 @@ pub fn verify_with_certcheck_and_lean(
     lean_root: &Path,
 ) -> Result<DifferentialCertReport, String> {
     let rust_start = Instant::now();
-    let rust_res = check_certificate(cert, &CheckLimits::default());
+    // Differential Rust-vs-Lean check compares verifier logic on the cert directly;
+    // standalone unbound V1 `Reduction` rejection is enforced by `CheckLimits::default()`.
+    let diff_limits = CheckLimits {
+        allow_unbound_v1_reduction: true,
+        ..CheckLimits::default()
+    };
+    let rust_res = check_certificate(cert, &diff_limits);
     let rust_elapsed_us = rust_start.elapsed().as_micros() as u64;
 
     let lean_source = emit_lean_from_cert_v1(cert);

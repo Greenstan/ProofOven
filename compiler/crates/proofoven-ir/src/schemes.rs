@@ -6,8 +6,8 @@
 
 use proofoven_syntax::lexer::{tokenize, TokenKind};
 use proofoven_syntax::{
-    Attr, BinOp, CallArg, Expr, LambdaBody, Pattern, SourceFile, Span, Spanned, Stmt, TopDecl,
-    TypeExpr, UnaryOp,
+    Attr, BinOp, CallArg, Expr, LambdaBody, Param, Pattern, SourceFile, Span, Spanned, Stmt,
+    TopDecl, TypeExpr, UnaryOp,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -336,6 +336,8 @@ pub struct SchemeMethodInfo {
     pub canon_ret: CanonType,
     pub probabilistic: bool,
     pub is_alias: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_target: Option<String>,
     pub span: Span,
 }
 
@@ -777,18 +779,71 @@ pub fn analyze_all_schemes(ast: &SourceFile) -> Vec<SchemeInfo> {
     let file_allow_missing_inverse = source_has_unattached_allow_tag(&ast.source, "scheme_missing_inverse");
     let mut root_aliases = TypeAliasTable::new();
     collect_local_type_aliases(&ast.items, &mut root_aliases);
+    let mut root_fns = BTreeMap::new();
+    collect_local_fns(&ast.items, &[], &mut root_fns);
 
     let mut results = Vec::new();
     analyze_decls_recursive(
         &ast.items,
         &[],
         &root_aliases,
+        &root_fns,
         &prob_closure,
         &flow_analysis,
         file_allow_missing_inverse,
         &mut results,
     );
     results
+}
+
+#[derive(Clone)]
+struct VisibleFn<'a> {
+    qualified_name: String,
+    params: &'a [Param],
+    ret: Option<&'a TypeExpr>,
+    body: &'a [Spanned<Stmt>],
+}
+
+fn collect_local_fns<'a>(
+    items: &'a [Spanned<TopDecl>],
+    module_prefix: &[String],
+    fns: &mut BTreeMap<String, VisibleFn<'a>>,
+) {
+    for item in items {
+        if let TopDecl::Fn {
+            name,
+            params,
+            ret,
+            body,
+            ..
+        } = &item.node
+        {
+            let qualified_name = if module_prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{}.{name}", module_prefix.join("."))
+            };
+            let entry = VisibleFn {
+                qualified_name: qualified_name.clone(),
+                params,
+                ret: ret.as_ref(),
+                body,
+            };
+            fns.insert(name.clone(), entry.clone());
+            fns.insert(qualified_name, entry);
+        }
+    }
+}
+
+fn expr_fn_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(name) => Some(name.clone()),
+        Expr::Field { base, field } => {
+            let prefix = expr_fn_path(&base.node)?;
+            Some(format!("{prefix}.{field}"))
+        }
+        _ => None,
+    }
 }
 
 fn contains_scheme_decl(items: &[Spanned<TopDecl>]) -> bool {
@@ -821,10 +876,11 @@ fn collect_local_type_aliases(items: &[Spanned<TopDecl>], aliases: &mut TypeAlia
     }
 }
 
-fn analyze_decls_recursive(
-    items: &[Spanned<TopDecl>],
+fn analyze_decls_recursive<'a>(
+    items: &'a [Spanned<TopDecl>],
     module_prefix: &[String],
     inherited_aliases: &TypeAliasTable,
+    inherited_fns: &BTreeMap<String, VisibleFn<'a>>,
     prob_closure: &BTreeSet<String>,
     flow_analysis: &ProgramFlowAnalysis,
     inherited_allow_missing_inverse: bool,
@@ -839,12 +895,15 @@ fn analyze_decls_recursive(
                 child_prefix.push(name.clone());
                 let mut child_aliases = inherited_aliases.clone();
                 collect_local_type_aliases(body, &mut child_aliases);
+                let mut child_fns = inherited_fns.clone();
+                collect_local_fns(body, &child_prefix, &mut child_fns);
                 let child_allow = inherited_allow_missing_inverse
                     || attrs_have_allow_tag(attrs, "scheme_missing_inverse");
                 analyze_decls_recursive(
                     body,
                     &child_prefix,
                     &child_aliases,
+                    &child_fns,
                     prob_closure,
                     flow_analysis,
                     child_allow,
@@ -866,6 +925,10 @@ fn analyze_decls_recursive(
                 };
                 let mut scheme_aliases = inherited_aliases.clone();
                 collect_local_type_aliases(body, &mut scheme_aliases);
+                let mut scheme_prefix = module_prefix.to_vec();
+                scheme_prefix.push(name.clone());
+                let mut scheme_fns = inherited_fns.clone();
+                collect_local_fns(body, &scheme_prefix, &mut scheme_fns);
                 let info = analyze_single_scheme(
                     name,
                     &qualified_name,
@@ -875,6 +938,7 @@ fn analyze_decls_recursive(
                     bounds,
                     body,
                     &scheme_aliases,
+                    &scheme_fns,
                     prob_closure,
                     flow_analysis,
                     inherited_allow_missing_inverse,
@@ -898,15 +962,16 @@ struct MethodRecord<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn analyze_single_scheme(
+fn analyze_single_scheme<'a>(
     name: &str,
     qualified_name: &str,
     span: Span,
     attrs: &[Attr],
     kinds: &[String],
     bounds: &[String],
-    body: &[Spanned<TopDecl>],
+    body: &'a [Spanned<TopDecl>],
     aliases: &TypeAliasTable,
+    visible_fns: &BTreeMap<String, VisibleFn<'a>>,
     prob_closure: &BTreeSet<String>,
     flow_analysis: &ProgramFlowAnalysis,
     inherited_allow_missing_inverse: bool,
@@ -914,7 +979,7 @@ fn analyze_single_scheme(
     let visible_prob = build_visible_prob_set(prob_closure, qualified_name);
 
     // 1. Collect methods (`TopDecl::Fn` and `TopDecl::SchemeAlias`)
-    let mut records: Vec<MethodRecord<'_>> = Vec::new();
+    let mut records: Vec<MethodRecord<'a>> = Vec::new();
     let mut by_role: BTreeMap<&'static str, usize> = BTreeMap::new();
 
     for member in body {
@@ -961,6 +1026,7 @@ fn analyze_single_scheme(
                         canon_ret,
                         probabilistic,
                         is_alias: false,
+                        alias_target: None,
                         span: member.span,
                     },
                     attrs: m_attrs,
@@ -974,26 +1040,71 @@ fn analyze_single_scheme(
                 value,
             } => {
                 let role_key = canonical_method_role(a_name);
-                let probabilistic = is_expr_probabilistic(&value.node, &visible_prob);
+                let resolved_fn = expr_fn_path(&value.node).and_then(|path| visible_fns.get(&path));
                 let idx = records.len();
                 if let Some(rk) = role_key {
                     by_role.entry(rk).or_insert(idx);
                 }
-                records.push(MethodRecord {
-                    info: SchemeMethodInfo {
-                        name: a_name.clone(),
-                        role_key: role_key.map(str::to_string),
-                        params: Vec::new(),
-                        ret: None,
-                        canon_ret: CanonType::Any,
-                        probabilistic,
-                        is_alias: true,
-                        span: member.span,
-                    },
-                    attrs: a_attrs,
-                    body: None,
-                    role_overrides: extract_roles_attr(a_attrs),
-                });
+                if let Some(target_fn) = resolved_fn {
+                    let param_infos: Vec<MethodParamInfo> = target_fn
+                        .params
+                        .iter()
+                        .map(|p| MethodParamInfo {
+                            name: p.name.clone(),
+                            ty: p.ty.clone(),
+                            canon_ty: p
+                                .ty
+                                .as_ref()
+                                .map(|t| canonicalize_type(t, aliases))
+                                .unwrap_or(CanonType::Any),
+                            has_default: p.default.is_some(),
+                        })
+                        .collect();
+                    let ret = target_fn.ret.cloned();
+                    let canon_ret = ret
+                        .as_ref()
+                        .map(|t| canonicalize_type(t, aliases))
+                        .unwrap_or(CanonType::Any);
+                    let q_key = format!("{qualified_name}.{a_name}");
+                    let probabilistic = prob_closure.contains(&q_key)
+                        || prob_closure.contains(&target_fn.qualified_name)
+                        || is_stmts_probabilistic(target_fn.body, &visible_prob)
+                        || is_expr_probabilistic(&value.node, &visible_prob);
+                    records.push(MethodRecord {
+                        info: SchemeMethodInfo {
+                            name: a_name.clone(),
+                            role_key: role_key.map(str::to_string),
+                            params: param_infos,
+                            ret,
+                            canon_ret,
+                            probabilistic,
+                            is_alias: false,
+                            alias_target: Some(target_fn.qualified_name.clone()),
+                            span: member.span,
+                        },
+                        attrs: a_attrs,
+                        body: Some(target_fn.body),
+                        role_overrides: extract_roles_attr(a_attrs),
+                    });
+                } else {
+                    let probabilistic = is_expr_probabilistic(&value.node, &visible_prob);
+                    records.push(MethodRecord {
+                        info: SchemeMethodInfo {
+                            name: a_name.clone(),
+                            role_key: role_key.map(str::to_string),
+                            params: Vec::new(),
+                            ret: None,
+                            canon_ret: CanonType::Any,
+                            probabilistic,
+                            is_alias: true,
+                            alias_target: None,
+                            span: member.span,
+                        },
+                        attrs: a_attrs,
+                        body: None,
+                        role_overrides: extract_roles_attr(a_attrs),
+                    });
+                }
             }
             _ => {}
         }

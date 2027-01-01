@@ -39,6 +39,30 @@ game INT_CTXT(S: SymEnc, A: adversary):
   return m_star != bot and not (c_star in Q)
 ";
 
+const STD_NOTION_IND_EAV_SRC: &str = "\
+// Standard Eavesdropper Indistinguishability (IND-EAV) security notion for SymEnc.
+// Advantage: |Pr[IND_EAV(S, A)] - 1/2|
+game IND_EAV(S: SymEnc, A: adversary):
+  k <- S.keygen()
+  (m0, m1) <- A.choose()
+  b <-$ Bool
+  c <- S.encrypt(k, if b then m1 else m0)
+  b2 <- A.guess(c)
+  return b2 == b
+";
+
+const STD_NOTION_OT_IND_SRC: &str = "\
+// Standard One-Time Indistinguishability (OT-IND) security notion for DEM / SymEnc.
+// Advantage: |Pr[OT_IND(S, A)] - 1/2|
+game OT_IND(S: SymEnc, A: adversary):
+  k <- S.keygen()
+  (m0, m1) <- A.choose()
+  b <-$ Bool
+  c <- S.encrypt(k, if b then m1 else m0)
+  b2 <- A.guess(c)
+  return b2 == b
+";
+
 /// Complete v1 catalog of standard security notions (`std.notions`, Spec 15 Sec. 3.3).
 pub const STD_NOTIONS_V1: &[StdNotionSpec] = &[
     StdNotionSpec {
@@ -130,6 +154,18 @@ pub const STD_NOTIONS_V1: &[StdNotionSpec] = &[
         applicable_kinds: &["SymEnc"],
         advantage_formula: "Pr[INT_CTXT(S, A)]",
         source: STD_NOTION_INT_CTXT_SRC,
+    },
+    StdNotionSpec {
+        name: "IND_EAV",
+        applicable_kinds: &["SymEnc"],
+        advantage_formula: "|Pr[IND_EAV(S, A)] - 1/2|",
+        source: STD_NOTION_IND_EAV_SRC,
+    },
+    StdNotionSpec {
+        name: "OT_IND",
+        applicable_kinds: &["SymEnc"],
+        advantage_formula: "|Pr[OT_IND(S, A)] - 1/2|",
+        source: STD_NOTION_OT_IND_SRC,
     },
 ];
 
@@ -271,4 +307,23 @@ pub fn parse_std_assumption(name: &str) -> Result<SourceFile, String> {
             .join("; ");
         format!("failed to parse std.assump.{}: {}", spec.name, joined)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_std_notions_are_known_and_parse() {
+        for spec in STD_NOTIONS_V1 {
+            assert!(
+                proofoven_ir::assumptions::is_known_std_notion(spec.name),
+                "STD_NOTIONS_V1 entry `{}` missing from is_known_std_notion",
+                spec.name
+            );
+            parse(spec.source).unwrap_or_else(|errs| {
+                panic!("failed to parse STD_NOTIONS_V1 entry `{}`: {errs:?}", spec.name)
+            });
+        }
+    }
 }

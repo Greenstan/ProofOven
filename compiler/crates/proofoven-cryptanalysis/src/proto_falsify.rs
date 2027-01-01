@@ -6781,9 +6781,12 @@ fn probe_linear_scalar(
     }
 
     // Model 3: affine map c = a*p + b (mod M); p2 = p1 + 1, so a = c2 - c1 mod M.
+    // A constant map (a == 0) is degenerate and not an invertible affine cipher
+    // (e.g. modular reduction helpers like `mod_q(x, q)` return `x` whenever `q > x`).
     let a = (c2 + modulus - c1) % modulus;
     let b = (c1 + modulus - mod_mul_u128(a, pts[0], modulus).unwrap_or(0)) % modulus;
-    if a != 1
+    if a != 0
+        && a != 1
         && mod_mul_u128(a, pts[1], modulus).map(|v| (v + b) % modulus) == Some(c2)
         && mod_mul_u128(a, pts[2], modulus).map(|v| (v + b) % modulus) == Some(c3)
         && mod_mul_u128(a, pts[3], modulus).map(|v| (v + b) % modulus) == Some(c4)

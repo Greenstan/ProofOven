@@ -465,11 +465,13 @@ Usage: attack [OPTIONS] [FILE]
 | Option | Description |
 | :--- | :--- |
 | `--certify-lrat` | Certify AES 4-round Wide Trail active S-box lower bound with LRAT UNSAT proof · possible values: `true`, `false` |
+| `--engine <ENGINE>` | Symbolic protocol engine (auto|tamarin|proverif|both|native) |
 | `--from-trace <FROM_TRACE>` | Extract concrete targets from a saved `.oventrace.jsonl` trace (v1/v2) |
 | `--param <KEY=VALUE>` | Override a Mode-B target parameter (`KEY=VALUE`), repeatable |
 | `--pillar <PILLAR>` | Cryptanalysis pillar (all|sym|nt|proto|equiv|reduction|zk|ros|bv) |
 | `--plugin <PLUGIN>` | Execute specific built-in or `.oven` `detector`/`attack_model` plugin(s) by ID (repeatable) |
 | `--select-key` | Deterministically select an eligible key from target candidates using policy + CRT/attack checks · possible values: `true`, `false` |
+| `--shadow` | Run experimental native symbolic engine in shadow mode alongside reference engine(s) · possible values: `true`, `false` |
 | `--sym-mode <SYM_MODE>` | Pillar 6.4c symmetric engine mode (impossible|boomerang|rot-xor|division|all) |
 | `--target <TARGET>` | Mode-B concrete target: path to target JSON / `.oven` file, or a `.oven` symbol/scenario/S-box selector |
 | `--tui` | Launch interactive Ratatui attack heatmap & witness explorer · possible values: `true`, `false` |
@@ -512,12 +514,14 @@ Usage: bake [OPTIONS] [FILE]
 | `--certify-lean` | Verify L3 certificates using live Lean 4 kernel (`lake env lean`); conflicts with --no-lean · possible values: `true`, `false` |
 | `--certify-rust` | Verify L3 certificates using pure-Rust `proofoven-certcheck` (default; sub-millisecond, no Lean required) · possible values: `true`, `false` |
 | `--emit-cert <EMIT_CERT>` | Emit canonical `ProofCertificateV1` (or `ProofCertificateV2` with `--cert-v2`) JSON certificate to this path |
+| `--engine <ENGINE>` | Symbolic protocol engine (auto|tamarin|proverif|both|native) |
 | `--export-lean <EXPORT_LEAN>` | Export emitted Lean 4 ProofCertificateV1 into this directory |
 | `--level <LEVEL>` | Target rigor level override (L0|L1|L2|L3) |
 | `--metric <METRIC>` | Concrete security metric (br-fixed|mw-workfactor) |
 | `--no-certify` | Skip Stage 4 certification entirely (both Rust and Lean; fast uncertified mode, reports ◌ PROOFED at best); conflicts with explicit certification flags · possible values: `true`, `false` |
 | `--no-lean` | Skip live Lean 4 invocation (still runs pure-Rust `proofoven-certcheck` certification); conflicts with --certify-lean/--certify-both · possible values: `true`, `false` |
 | `--quantum` | Evaluate quantum / post-quantum bit security · possible values: `true`, `false` |
+| `--shadow` | Run experimental native symbolic engine in shadow mode alongside reference engine(s) · possible values: `true`, `false` |
 | `--strict` | Exit with code 2 on PAR-BAKED (open admits) · possible values: `true`, `false` |
 | `--suggest-primitives` | Display ranked primitive suggestions for constrained `stub` declarations · possible values: `true`, `false` |
 | `--synthesize-sim` | Synthesize candidate UC/ideal-world simulator skeletons via CEGIS · possible values: `true`, `false` |

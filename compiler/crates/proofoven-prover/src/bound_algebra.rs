@@ -2965,12 +2965,30 @@ pub fn format_expr_compact(expr: &Expr) -> String {
                     l_str
                 };
                 let r_str = format_expr_compact(&rhs.node);
-                let r_wrapped = if matches!(rhs.node, Expr::Binary { .. }) {
+                let r_wrapped = if matches!(rhs.node, Expr::Binary { .. } | Expr::Unary { .. }) {
                     format!("({r_str})")
                 } else {
                     r_str
                 };
                 format!("{l_wrapped}^{r_wrapped}")
+            } else if matches!(op, BinOp::BitOr) {
+                // Keep associative disjunctions flat (`A | B | C`) instead of `((A | B) | C)`
+                // so assumption splitters handle arbitrarily nested `Adv(A | B | C)` uniformly.
+                let l_str = format_expr_compact(&lhs.node);
+                let l_wrapped = if matches!(lhs.node, Expr::Binary { op: inner_op, .. } if inner_op != BinOp::BitOr)
+                {
+                    format!("({l_str})")
+                } else {
+                    l_str
+                };
+                let r_str = format_expr_compact(&rhs.node);
+                let r_wrapped = if matches!(rhs.node, Expr::Binary { op: inner_op, .. } if inner_op != BinOp::BitOr)
+                {
+                    format!("({r_str})")
+                } else {
+                    r_str
+                };
+                format!("{l_wrapped} | {r_wrapped}")
             } else {
                 // W1-P2-20: Always parenthesize nested binary subexpressions so non-associative
                 // trees like `q / (2^lambda / q)` vs `(q / 2^lambda) / q` never collide.
@@ -2993,7 +3011,10 @@ pub fn format_expr_compact(expr: &Expr) -> String {
             let c = format_expr_compact(&callee.node);
             let a = args
                 .iter()
-                .map(|arg| format_expr_compact(&arg.value.node))
+                .map(|arg| match &arg.name {
+                    Some(name) => format!("{name}={}", format_expr_compact(&arg.value.node)),
+                    None => format_expr_compact(&arg.value.node),
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{c}({a})")
@@ -3622,9 +3643,22 @@ fn normalize_numer_expr_with_consts(
             let exp_str = if let Some(e) =
                 eval_const_exact_with_consts(&rhs.node, consts, visiting, cycle_hit)
             {
-                e.format_exact()
+                let formatted = e.format_exact();
+                if e.is_neg() || !e.is_integer() {
+                    format!("({formatted})")
+                } else {
+                    formatted
+                }
             } else {
-                format_expr_compact(&rhs.node)
+                if cycle_hit.is_some() {
+                    return (ExactRat::one(), format_expr_compact(expr));
+                }
+                let raw = format_expr_compact(&rhs.node);
+                if matches!(rhs.node, Expr::Binary { .. } | Expr::Unary { .. }) {
+                    format!("({raw})")
+                } else {
+                    raw
+                }
             };
             (ExactRat::one(), format!("{base_str}^{exp_str}"))
         }

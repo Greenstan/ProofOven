@@ -39,10 +39,11 @@ fn phase5_exotic_scorecard_24_of_24_and_mutants_caught() {
     assert_eq!(json["present_count"].as_u64(), Some(24));
     assert_eq!(json["passed_count"].as_u64(), Some(24));
     let avg = json["overall_average_score"].as_f64().unwrap_or(0.0);
-    // Wave 1' (Spec 15 F3): 9 of 24 exotic protocols use unchecked tactics (17/20), yielding 18.875 avg.
+    // Wave 1' (Spec 15 F3) + Wave 3/5 union-bound/estimator hardening:
+    // 16 exotic protocols hit Underbaked (17/20), 7 hit BurntWeak (18/20), 1 hits 20/20 -> 17.417 avg.
     assert!(
-        avg >= 18.5,
-        "expected >= 18.5 average exotic score across all 24 protocols under Wave 1' F3, got {avg}"
+        avg >= 17.4,
+        "expected >= 17.4 average exotic score across all 24 protocols under Wave 1'-5 hardening, got {avg}"
     );
 
     let protos = json["protocols"].as_array().expect("protocols array");

@@ -1116,3 +1116,41 @@ fn rt_w14_18_parenthesized_notions_match_bare_notions() {
     assert!(!witness_refutes_claim(&auth_w, "S is IND_CPA(MyAuthEnc)", "CMA", None));
     assert!(!witness_refutes_claim(&auth_w, "S is (IND_CPA(MyAuthEnc))", "CMA", None));
 }
+
+#[test]
+fn proto_affine_rejects_degenerate_zero_slope_and_still_breaks_real_affine() {
+    let mod_q_src = r#"
+level L1
+fn mod_q(x: Int, q: Int) -> Int:
+  r = x % q
+  if r < 0:
+    return r + q
+  return r
+"#;
+    let ast = parse(mod_q_src).expect("parse mod_q");
+    let compiled = lower_and_check(ast);
+    for seed in 1..=10 {
+        let rep = run_l1_falsifier_with_options(&compiled.ir, AttackOptions::with_seed(seed));
+        assert!(
+            rep.witnesses.iter().all(|w| !w.summary.contains("Affine cipher")),
+            "mod_q falsely triggered degenerate a=0 Affine cipher witness under seed {seed}: {:?}",
+            rep.witnesses
+        );
+    }
+
+    let real_affine_src = r#"
+level L1
+fn enc_affine(pt: Int, k: Int) -> Int:
+  return (3 * pt + 7) % 18446744073709551616
+"#;
+    let rep_bad = run_src(real_affine_src);
+    assert_eq!(rep_bad.verdict, OvenVerdict::Burnt);
+    assert!(
+        rep_bad
+            .witnesses
+            .iter()
+            .any(|w| w.attack_id == "BRK-23" && w.summary.contains("Affine cipher") && w.reexecuted_verified),
+        "real affine cipher must still be broken by BRK-23: {:?}",
+        rep_bad.witnesses
+    );
+}

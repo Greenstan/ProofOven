@@ -431,9 +431,18 @@ scheme UntypedShift:
         "expected W_SCHEME_ROUNDTRIP_UNTESTABLE note for UntypedShift, got: {notes:#?}"
     );
 
-    // Also verify execute_tests does not fail on untyped scheme
+    // Also verify execute_tests reports untyped scheme as inconclusive (Kimi:RT-4-22)
     let test_outcomes = run_tests_src(src, EvalOptions::default());
-    assert!(test_outcomes.is_empty());
+    assert_eq!(test_outcomes.len(), 1, "expected 1 inconclusive outcome: {test_outcomes:#?}");
+    assert!(!test_outcomes[0].passed);
+    assert!(test_outcomes[0].inconclusive);
+    assert!(
+        test_outcomes[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("W_SCHEME_ROUNDTRIP_UNTESTABLE") && e.contains("UntypedShift")),
+        "unexpected error: {test_outcomes:#?}"
+    );
 
     // Abstract L3 proof-only scheme (G.Elem) skips cleanly without failing
     let abstract_src = r#"

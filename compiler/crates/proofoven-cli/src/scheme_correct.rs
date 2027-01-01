@@ -139,7 +139,7 @@ fn concrete_scheme_kind(s: &proofoven_ir::schemes::SchemeInfo) -> Option<SchemeK
 /// extension point (PKE/KEM, Map-heavy modes, etc.); their security theorems are
 /// certified independently, while unsupported scheme obligations are surfaced as
 /// deferred warnings rather than silently accepted.
-fn is_embedded_self_hosted_stdlib(ir: &TypedIr) -> bool {
+pub(crate) fn is_embedded_self_hosted_stdlib(ir: &TypedIr) -> bool {
     let src = ir.ast.source.as_str();
     proofoven_eval::stdlib::self_hosted::list_self_hosted_modules()
         .iter()
@@ -527,7 +527,16 @@ fn reject_correct_cert(
     as_json: bool,
     cfg: &RenderConfig,
 ) -> i32 {
-    if as_json {
+    if cfg.is_sarif() {
+        let code = if err.starts_with("duplicate JSON object key") {
+            "E_CERT_DUPLICATE_JSON_KEY"
+        } else if is_correct_parse_or_prescan_error(err) {
+            "E_CERT_MALFORMED_JSON"
+        } else {
+            "E_CERT_REJECTED"
+        };
+        crate::bake::emit_verify_cert_sarif(cert_path, code, err, false, cfg);
+    } else if as_json {
         let payload = serde_json::json!({
             "ok": false,
             "accepted": false,
@@ -729,6 +738,62 @@ fn parse_correct_cert_with_rust_result(raw: &str) -> Result<ParsedCorrectCertEnt
     })
 }
 
+pub(crate) fn parse_correct_cert_for_mixed(
+    raw: &str,
+) -> Result<(ProofCertificateV3Correct, bool, Option<String>), String> {
+    let entry = parse_correct_cert_with_rust_result(raw)?;
+    Ok((entry.cert, entry.rust_ok, entry.rust_error))
+}
+
+pub(crate) fn check_correct_certs_source_binding_for_mixed(
+    certs: &[ProofCertificateV3Correct],
+    ir: &TypedIr,
+    src_path: &Path,
+) -> Vec<String> {
+    let mut mismatches = Vec::new();
+    for (idx, cert) in certs.iter().enumerate() {
+        let Some(scheme) = ir.schemes.iter().find(|s| s.qualified_name == cert.scheme_name) else {
+            mismatches.push(format!(
+                "correctness cert[{idx}]: scheme `{}` not found in source `{}`",
+                cert.scheme_name,
+                src_path.display()
+            ));
+            continue;
+        };
+        match synthesize_correct_v3_for_scheme(ir, scheme) {
+            Ok(outcome) => {
+                let Some(rc) = outcome.certificate else {
+                    mismatches.push(format!(
+                        "correctness cert[{idx}] (`{}`): source could not be lowered to a correctness certificate ({})",
+                        cert.theorem_name,
+                        outcome.failure_reason.unwrap_or_default()
+                    ));
+                    continue;
+                };
+                if rc.theorem_name != cert.theorem_name
+                    || rc.scheme_name != cert.scheme_name
+                    || rc.core_blake3 != cert.core_blake3
+                    || rc.proof.kind_label() != cert.proof.kind_label()
+                {
+                    mismatches.push(format!(
+                        "correctness cert[{idx}] (`{}`): core_blake3/name/proof mismatch against recompiled source (cert={} {}, recompiled={} {})",
+                        cert.theorem_name,
+                        cert.core_blake3,
+                        cert.proof.kind_label(),
+                        rc.core_blake3,
+                        rc.proof.kind_label()
+                    ));
+                }
+            }
+            Err(e) => mismatches.push(format!(
+                "correctness cert[{idx}] (`{}`): source scheme lowering failed: {e}",
+                cert.theorem_name
+            )),
+        }
+    }
+    mismatches
+}
+
 pub(crate) fn cmd_verify_correct_cert(
     cert_path: &Path,
     raw: &str,
@@ -818,7 +883,15 @@ pub(crate) fn cmd_verify_correct_cert(
             Ok(mismatches) if mismatches.is_empty() => {}
             Ok(mismatches) => {
                 let first = &certs[0];
-                if as_json {
+                if cfg.is_sarif() {
+                    crate::bake::emit_verify_cert_sarif(
+                        cert_path,
+                        crate::bake::E_CERT_SOURCE_MISMATCH,
+                        &mismatches.join("; "),
+                        false,
+                        cfg,
+                    );
+                } else if as_json {
                     let payload = serde_json::json!({
                         "ok": false,
                         "accepted": false,
@@ -857,7 +930,31 @@ pub(crate) fn cmd_verify_correct_cert(
                 return 3;
             }
             Err(err) => {
-                emit_io_error(&src_path.display().to_string(), &err, cfg);
+                if cfg.is_sarif() {
+                    crate::bake::emit_verify_cert_sarif(
+                        cert_path,
+                        crate::bake::E_CERT_SOURCE_MISMATCH,
+                        &err,
+                        false,
+                        cfg,
+                    );
+                } else if as_json {
+                    let payload = serde_json::json!({
+                        "ok": false,
+                        "accepted": false,
+                        "schema_version": 3,
+                        "kind": CORE_V3_CORRECT_KIND,
+                        "both": both_flag,
+                        "source_bound": true,
+                        "source_matched": false,
+                        "source_path": src_path.display().to_string(),
+                        "diagnostic_code": crate::bake::E_CERT_SOURCE_MISMATCH,
+                        "source_mismatch_reasons": vec![err],
+                    });
+                    println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                } else {
+                    emit_io_error(&src_path.display().to_string(), &err, cfg);
+                }
                 return 3;
             }
         }
@@ -885,11 +982,18 @@ pub(crate) fn cmd_verify_correct_cert(
         let root = match find_lean_root(lean_root_override) {
             Some(r) => r,
             None => {
-                emit_io_error(
-                    "verify-cert",
-                    "E_LEAN_ROOT_INVALID: `--lean` / `--both` requires a Lean 4 workspace (`lean/` or `--lean-root <dir>`)",
-                    cfg,
-                );
+                let msg = "E_LEAN_ROOT_INVALID: `--lean` / `--both` requires a Lean 4 workspace (`lean/` or `--lean-root <dir>`)";
+                if cfg.is_sarif() {
+                    crate::bake::emit_verify_cert_sarif(
+                        cert_path,
+                        "E_LEAN_ROOT_INVALID",
+                        msg,
+                        false,
+                        cfg,
+                    );
+                } else {
+                    emit_io_error("verify-cert", msg, cfg);
+                }
                 return 3;
             }
         };
@@ -926,7 +1030,29 @@ pub(crate) fn cmd_verify_correct_cert(
         } else {
             3
         };
-        if as_json {
+        if cfg.is_sarif() {
+            let code = if !agreed {
+                proofoven_lean_bridge::E_CERTCHECK_LEAN_DIVERGENCE
+            } else if !forbidden_axioms.is_empty() {
+                "E_LEAN_AXIOM_AUDIT_FAIL"
+            } else {
+                "E_CERT_REJECTED"
+            };
+            let msg = if !agreed {
+                format!(
+                    "{}: ProofCertificateV3Correct Rust/Lean disagreement",
+                    proofoven_lean_bridge::E_CERTCHECK_LEAN_DIVERGENCE
+                )
+            } else {
+                entries
+                    .iter()
+                    .filter_map(|e| e.rust_error.clone())
+                    .chain(lean_results.iter().filter_map(|r| r.error.clone()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            crate::bake::emit_verify_cert_sarif(cert_path, code, &msg, accepted && agreed, cfg);
+        } else if as_json {
             let lean_json: Vec<serde_json::Value> = lean_results
                 .iter()
                 .map(|r| {
@@ -939,9 +1065,22 @@ pub(crate) fn cmd_verify_correct_cert(
                     })
                 })
                 .collect();
+            let first_err = if !agreed {
+                Some(format!(
+                    "{}: ProofCertificateV3Correct Rust/Lean disagreement",
+                    proofoven_lean_bridge::E_CERTCHECK_LEAN_DIVERGENCE
+                ))
+            } else {
+                entries
+                    .iter()
+                    .filter_map(|e| e.rust_error.clone())
+                    .chain(lean_results.iter().filter_map(|r| r.error.clone()))
+                    .next()
+            };
             let payload = serde_json::json!({
                 "ok": accepted && agreed,
                 "accepted": accepted && agreed,
+                "error": first_err,
                 "schema_version": 3,
                 "kind": CORE_V3_CORRECT_KIND,
                 "both": both_flag,
@@ -1020,7 +1159,9 @@ pub(crate) fn cmd_verify_correct_cert(
         return exit_code;
     }
 
-    if as_json {
+    if cfg.is_sarif() {
+        crate::bake::emit_verify_cert_sarif(cert_path, "", "", true, cfg);
+    } else if as_json {
         let payload = serde_json::json!({
             "ok": true,
             "accepted": true,

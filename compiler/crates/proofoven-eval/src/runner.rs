@@ -24,9 +24,32 @@ pub fn execute_tests(ast: &SourceFile, opts: EvalOptions) -> Result<Vec<TestOutc
             .wrapping_add((idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         outcomes.push(run_single_test(&base, td, seed));
     }
-    let (auto_outcomes, _untestable_notes) = run_scheme_auto_properties(&base, ast, &opts);
+    let (auto_outcomes, untestable_notes) = run_scheme_auto_properties(&base, ast, &opts);
     outcomes.extend(auto_outcomes);
+    for note in untestable_notes {
+        let name = extract_untestable_scheme_name(&note)
+            .map(|s| format!("{s}: auto-correctness (untestable)"))
+            .unwrap_or_else(|| "auto-correctness (untestable)".to_string());
+        outcomes.push(TestOutcome {
+            name,
+            is_property: true,
+            trials: 0,
+            passed: false,
+            inconclusive: true,
+            error: Some(note),
+            shrunk_counterexample: None,
+            duration_ms: 0.0,
+            prints: Vec::new(),
+            logs: Vec::new(),
+        });
+    }
     Ok(outcomes)
+}
+
+fn extract_untestable_scheme_name(note: &str) -> Option<&str> {
+    note.split_once("scheme `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(name, _)| name)
 }
 
 /// Execute auto-generated scheme correctness properties for all testable schemes in `ast`
@@ -520,6 +543,19 @@ fn bind_output_into_params(
     }
 }
 
+fn method_is_callable(
+    session: &EvalSession,
+    scheme: &SchemeInfo,
+    method: &SchemeMethodInfo,
+) -> bool {
+    let qname = format!("{}.{}", scheme.qualified_name, method.name);
+    session.has_callable(&qname)
+        || method
+            .alias_target
+            .as_deref()
+            .is_some_and(|t| session.has_callable(t))
+}
+
 fn call_scheme_method(
     session: &mut EvalSession,
     scheme: &SchemeInfo,
@@ -528,7 +564,13 @@ fn call_scheme_method(
 ) -> Result<Value, String> {
     let args = build_method_args(method, bindings)?;
     let qname = format!("{}.{}", scheme.qualified_name, method.name);
-    session.call_fn(&qname, args)
+    if session.has_callable(&qname) {
+        session.call_fn(&qname, args)
+    } else if let Some(target) = method.alias_target.as_deref() {
+        session.call_fn(target, args)
+    } else {
+        session.call_fn(&qname, args)
+    }
 }
 
 fn check_hash_fixed_width(ret_ty: &CanonType, digest: &Value) -> Result<(), String> {
@@ -903,8 +945,7 @@ fn require_callable_method<'a>(
     let Some(m) = find_method_by_role(scheme, role) else {
         return Err(SchemeAutoResult::SkipSilent);
     };
-    let qname = format!("{}.{}", scheme.qualified_name, m.name);
-    if !base.has_callable(&qname) {
+    if !method_is_callable(base, scheme, m) {
         return Err(SchemeAutoResult::SkipUntestable(format!(
             "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` method `{}` is not callable at runtime",
             scheme.qualified_name, m.name
@@ -930,9 +971,8 @@ fn precheck_scheme_testability(
                     scheme.qualified_name
                 )));
             }
-            let kg = find_method_by_role(scheme, "keygen").filter(|m| {
-                !m.is_alias && base.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
-            });
+            let kg = find_method_by_role(scheme, "keygen")
+                .filter(|m| !m.is_alias && method_is_callable(base, scheme, m));
             let mut skip: Vec<&str> = Vec::new();
             if let Some(kg_m) = kg {
                 check_params_sampleable(scheme, kg_m, &[], base).map_err(map_untestable)?;
@@ -1016,9 +1056,8 @@ fn precheck_scheme_testability(
         SchemeKind::MAC => {
             let tag_fn = require_callable_method(base, scheme, "tag")?;
             let verify = require_callable_method(base, scheme, "verify")?;
-            let kg = find_method_by_role(scheme, "keygen").filter(|m| {
-                !m.is_alias && base.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
-            });
+            let kg = find_method_by_role(scheme, "keygen")
+                .filter(|m| !m.is_alias && method_is_callable(base, scheme, m));
             let mut skip: Vec<&str> = Vec::new();
             if let Some(kg_m) = kg {
                 check_params_sampleable(scheme, kg_m, &[], base).map_err(map_untestable)?;
@@ -1064,7 +1103,7 @@ fn precheck_scheme_testability(
             let commit = require_callable_method(base, scheme, "commit")?;
             let _opener = find_method_by_role(scheme, "open")
                 .or_else(|| find_method_by_role(scheme, "verify"))
-                .filter(|m| base.has_callable(&format!("{}.{}", scheme.qualified_name, m.name)))
+                .filter(|m| method_is_callable(base, scheme, m))
                 .ok_or_else(|| {
                     SchemeAutoResult::SkipUntestable(format!(
                         "W_SCHEME_ROUNDTRIP_UNTESTABLE: scheme `{}` (Commitment) missing callable open/verify method",
@@ -1079,10 +1118,7 @@ fn precheck_scheme_testability(
             }
             let setup = find_method_by_role(scheme, "setup")
                 .or_else(|| find_method_by_role(scheme, "keygen"))
-                .filter(|m| {
-                    !m.is_alias
-                        && base.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
-                });
+                .filter(|m| !m.is_alias && method_is_callable(base, scheme, m));
             let mut skip: Vec<&str> = Vec::new();
             if let Some(setup_m) = setup {
                 check_params_sampleable(scheme, setup_m, &[], base).map_err(map_untestable)?;
@@ -1127,10 +1163,8 @@ fn run_scheme_trial(
             let msg_name = roles.msg.as_deref().ok_or("missing msg role")?;
 
             if let (Some(kg), Some(k_name)) = (
-                find_method_by_role(scheme, "keygen").filter(|m| {
-                    !m.is_alias
-                        && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
-                }),
+                find_method_by_role(scheme, "keygen")
+                    .filter(|m| !m.is_alias && method_is_callable(session, scheme, m)),
                 roles.key.as_deref(),
             ) {
                 let mut kg_bindings = BTreeMap::new();
@@ -1301,10 +1335,8 @@ fn run_scheme_trial(
             let verify = find_method_by_role(scheme, "verify").ok_or("missing verify")?;
 
             if let (Some(kg), Some(k_name)) = (
-                find_method_by_role(scheme, "keygen").filter(|m| {
-                    !m.is_alias
-                        && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
-                }),
+                find_method_by_role(scheme, "keygen")
+                    .filter(|m| !m.is_alias && method_is_callable(session, scheme, m)),
                 roles.key.as_deref(),
             ) {
                 let mut kg_bindings = BTreeMap::new();
@@ -1408,10 +1440,7 @@ fn run_scheme_trial(
             if let (Some(setup), Some(k_name)) = (
                 find_method_by_role(scheme, "setup")
                     .or_else(|| find_method_by_role(scheme, "keygen"))
-                    .filter(|m| {
-                        !m.is_alias
-                            && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
-                    }),
+                    .filter(|m| !m.is_alias && method_is_callable(session, scheme, m)),
                 roles.key.as_deref(),
             ) {
                 let mut setup_bindings = BTreeMap::new();
@@ -1667,6 +1696,74 @@ fn run_scheme_negative_probes(
     }
 }
 
+fn value_is_trivial_key(key: &Value) -> bool {
+    match key {
+        Value::Unit | Value::Bool(_) => true,
+        Value::Byte(b) => *b <= 1,
+        Value::Int(n) => *n == 0 || *n == 1 || *n == -1,
+        Value::BigInt(b) => {
+            *b == BigInt::from(0) || *b == BigInt::from(1) || *b == BigInt::from(-1)
+        }
+        Value::ModInt { val, .. } => *val == BigInt::from(0) || *val == BigInt::from(1),
+        Value::Bytes(bs) => bs.is_empty() || (bs.len() == 1 && bs[0] <= 1),
+        Value::Str(s) => s.is_empty(),
+        _ => false,
+    }
+}
+
+/// Returns `true` when `out` directly or structurally exposes a non-trivial secret `key`:
+/// either any recursive sub-value equals `key`, or `key` is a `>= 4`-byte `Value::Bytes`
+/// appearing as a contiguous slice inside an output `Value::Bytes`.
+fn output_exposes_secret_key(out: &Value, key: &Value) -> bool {
+    if value_is_trivial_key(key) {
+        return false;
+    }
+    if stdlib::values_strict_equal(out, key) {
+        return true;
+    }
+    match out {
+        Value::Tuple(elems) | Value::List(elems) => {
+            elems.iter().any(|elem| output_exposes_secret_key(elem, key))
+        }
+        Value::Map(map) => map
+            .iter()
+            .filter(|(k, _)| !k.starts_with("__"))
+            .any(|(_, v)| output_exposes_secret_key(v, key)),
+        Value::Bytes(out_bs) => {
+            if let Value::Bytes(key_bs) = key {
+                key_bs.len() >= 4
+                    && out_bs.len() >= key_bs.len()
+                    && out_bs.windows(key_bs.len()).any(|w| w == key_bs.as_slice())
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+fn record_key_exposure(
+    exposed_keys: &mut Vec<Value>,
+    first: &mut Option<(u64, Vec<(String, Value)>)>,
+    key: &Value,
+    trial_seed: u64,
+    trace: &[(String, Value)],
+    out_label: &str,
+    out_val: &Value,
+) {
+    if !exposed_keys
+        .iter()
+        .any(|prev| stdlib::values_strict_equal(prev, key))
+    {
+        exposed_keys.push(key.clone());
+    }
+    if first.is_none() {
+        let mut tv = trace.to_vec();
+        tv.push((out_label.to_string(), out_val.clone()));
+        *first = Some((trial_seed, tv));
+    }
+}
+
 fn probe_symenc_negative(
     session: &mut EvalSession,
     scheme: &SchemeInfo,
@@ -1683,9 +1780,8 @@ fn probe_symenc_negative(
     let Some(msg_name) = roles.msg.as_deref() else {
         return Ok(());
     };
-    let kg = find_method_by_role(scheme, "keygen").filter(|m| {
-        !m.is_alias && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
-    });
+    let kg = find_method_by_role(scheme, "keygen")
+        .filter(|m| !m.is_alias && method_is_callable(session, scheme, m));
     let key_param = roles
         .key
         .as_deref()
@@ -1721,6 +1817,9 @@ fn probe_symenc_negative(
     let mut aead_nonce_accepted = 0usize;
     let mut aead_nonce_first: Option<(u64, Vec<(String, Value)>)> = None;
 
+    let mut key_exposed_keys: Vec<Value> = Vec::new();
+    let mut key_exposed_first: Option<(u64, Vec<(String, Value)>)> = None;
+
     for t in 0..TRIALS {
         let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         session.reset_for_trial(trial_seed);
@@ -1747,6 +1846,19 @@ fn probe_symenc_negative(
         let Ok(ct1) = call_scheme_method(session, scheme, enc, &bindings) else {
             continue;
         };
+        if let Some(k1) = roles.key.as_deref().and_then(|kn| bindings.get(kn)) {
+            if output_exposes_secret_key(&ct1, k1) {
+                record_key_exposure(
+                    &mut key_exposed_keys,
+                    &mut key_exposed_first,
+                    k1,
+                    trial_seed,
+                    &trace,
+                    "ct",
+                    &ct1,
+                );
+            }
+        }
 
         // 1. AEAD-specific tampering probes (ciphertext/tag, AAD, nonce/IV).
         if scheme.is_aead {
@@ -1894,9 +2006,21 @@ fn probe_symenc_negative(
         }
     }
 
+    if key_exposed_keys.len() >= 2 {
+        let (s, tv) = key_exposed_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "secret key exposure in ciphertext output: encrypt output contained the secret key across {} distinct random keys",
+                key_exposed_keys.len()
+            ),
+            tv,
+        ));
+    }
+
     if scheme.is_aead {
-        let ct_thresh = if has_delta { 2 } else { 1 };
-        if aead_ct_checked > 0 && aead_ct_accepted >= ct_thresh {
+        // @correctness(delta) covers only honest round-trip failures, NEVER forgery acceptance.
+        if aead_ct_checked > 0 && aead_ct_accepted >= 1 {
             let (s, vlabel, t_vars) = aead_ct_first.unwrap_or((base_seed, "tampered".to_string(), Vec::new()));
             return Err((
                 s,
@@ -1906,9 +2030,7 @@ fn probe_symenc_negative(
                 t_vars,
             ));
         }
-        if aead_aad_checked >= 2 && aead_aad_accepted >= 2
-            || (aead_aad_checked > 0 && !has_delta && aead_aad_accepted >= 1)
-        {
+        if aead_aad_checked > 0 && aead_aad_accepted >= 1 {
             let (s, t_vars) = aead_aad_first.unwrap_or((base_seed, Vec::new()));
             return Err((
                 s,
@@ -1970,9 +2092,8 @@ fn probe_mac_negative(
     let Some(verify) = find_method_by_role(scheme, "verify") else {
         return Ok(());
     };
-    let kg = find_method_by_role(scheme, "keygen").filter(|m| {
-        !m.is_alias && session.has_callable(&format!("{}.{}", scheme.qualified_name, m.name))
-    });
+    let kg = find_method_by_role(scheme, "keygen")
+        .filter(|m| !m.is_alias && method_is_callable(session, scheme, m));
     let key_param = roles
         .key
         .as_deref()
@@ -2002,6 +2123,8 @@ fn probe_mac_negative(
     let mut tag_first: Option<(u64, Vec<(String, Value)>)> = None;
     let mut key_accepts = 0usize;
     let mut key_first: Option<(u64, Vec<(String, Value)>)> = None;
+    let mut key_exposed_keys: Vec<Value> = Vec::new();
+    let mut key_exposed_first: Option<(u64, Vec<(String, Value)>)> = None;
 
     for t in 0..TRIALS {
         let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -2026,6 +2149,19 @@ fn probe_mac_negative(
         let Ok(tag_val) = call_scheme_method(session, scheme, tag_fn, &bindings) else {
             continue;
         };
+        if let Some(k1) = roles.key.as_deref().and_then(|kn| bindings.get(kn)) {
+            if output_exposes_secret_key(&tag_val, k1) {
+                record_key_exposure(
+                    &mut key_exposed_keys,
+                    &mut key_exposed_first,
+                    k1,
+                    trial_seed,
+                    &trace,
+                    "tag",
+                    &tag_val,
+                );
+            }
+        }
         if is_large_auth_value(&tag_val) {
             large_tag = true;
         }
@@ -2098,6 +2234,18 @@ fn probe_mac_negative(
                 }
             }
         }
+    }
+
+    if key_exposed_keys.len() >= 2 {
+        let (s, tv) = key_exposed_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "secret key exposure in MAC tag / output: tag contained the secret key across {} distinct random keys",
+                key_exposed_keys.len()
+            ),
+            tv,
+        ));
     }
 
     let thresh = if large_tag { 1 } else { 2 };
@@ -2177,6 +2325,8 @@ fn probe_sig_negative(
     let mut sig_first: Option<(u64, Vec<(String, Value)>)> = None;
     let mut pk_accepts = 0usize;
     let mut pk_first: Option<(u64, Vec<(String, Value)>)> = None;
+    let mut sk_exposed_keys: Vec<Value> = Vec::new();
+    let mut sk_exposed_first: Option<(u64, Vec<(String, Value)>)> = None;
 
     for t in 0..TRIALS {
         let trial_seed = base_seed.wrapping_add((t as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -2205,6 +2355,17 @@ fn probe_sig_negative(
         let Ok(sig_val) = call_scheme_method(session, scheme, sign, &bindings) else {
             continue;
         };
+        if output_exposes_secret_key(&sig_val, &sk1) {
+            record_key_exposure(
+                &mut sk_exposed_keys,
+                &mut sk_exposed_first,
+                &sk1,
+                trial_seed,
+                &trace,
+                "sig",
+                &sig_val,
+            );
+        }
         if is_large_auth_value(&sig_val) {
             large_sig = true;
         }
@@ -2272,6 +2433,18 @@ fn probe_sig_negative(
                 }
             }
         }
+    }
+
+    if sk_exposed_keys.len() >= 2 {
+        let (s, tv) = sk_exposed_first.unwrap_or((base_seed, Vec::new()));
+        return Err((
+            s,
+            format!(
+                "secret key exposure in signature output: sign output contained the signing key across {} distinct random keys",
+                sk_exposed_keys.len()
+            ),
+            tv,
+        ));
     }
 
     let thresh = if large_sig { 1 } else { 2 };

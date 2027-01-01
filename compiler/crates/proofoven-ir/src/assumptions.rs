@@ -249,8 +249,8 @@ pub fn lookup_assumption_meta(raw: &str) -> Option<AssumptionMeta> {
         }
         "prg" | "prgsec" => sym_meta("prg", false),
         "owf" | "owp" | "tdp" => sym_meta("owf", false),
-        "crhf" | "cr" | "collisionresistance" | "preimageresistance"
-        | "secondpreimageresistance" => sym_meta("crhf", false),
+        "crhf" | "cr" | "collisionresistance" => sym_meta("crhf", false),
+        "preimageresistance" | "secondpreimageresistance" => sym_meta("preimage", false),
         "indifferentiability" | "idealcipher" | "icm" => sym_meta("idealcipher", false),
         "indcpa" | "symindcpa" | "indcca" | "indcca1" | "indcca2" => {
             sym_meta("ind_cpa", true)
@@ -403,6 +403,9 @@ pub fn is_known_std_notion(base: &str) -> bool {
             | "kem_ind_cca"
             | "hiding"
             | "binding"
+            | "int_ctxt"
+            | "ind_eav"
+            | "ot_ind"
     )
 }
 

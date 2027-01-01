@@ -251,19 +251,19 @@ fn property_dependent_md5_critical_burns_static_while_noncritical_aad_warns() {
         "legacy static audit must render HEURISTIC (static):\n{e05_text}"
     );
 
-    // 2. E05b: non-critical MD5 in AES-GCM AAD -> NOT Burnt, emits W_BROKEN_PRIMITIVE warning
+    // 2. E05b: non-critical MD5 in AES-GCM AAD -> NOT Burnt on MD5, emits W_BROKEN_PRIMITIVE warning.
+    //    (e05b also triggers infoflow / uncovered-protocol / symbolic lowering Underbaked rc=3.)
     let e05b = "benchmarks/v2/correctness_suite/cases/perturbations/e05b_md5_noncritical_aad.oven";
     let e05b_out = run_oven(&["bake", e05b, "--format", "json"]);
     assert_eq!(
         e05b_out.status.code(),
-        Some(0),
-        "e05b non-critical MD5 must NOT burn:\n{}",
+        Some(3),
+        "e05b non-critical MD5 must NOT burn (expected Underbaked rc=3 from infoflow/uncovered protocol/lowering):\n{}",
         String::from_utf8_lossy(&e05b_out.stdout)
     );
     let e05b_j = parse_json(&e05b_out);
     assert_ne!(e05b_j["verdict"], "Burnt", "e05b must not burn: {e05b_j}");
-    // Wave 1' (Spec 15 F1): clean L3 without V3 semantic cert returns Proofed (Baked reserved for V3).
-    assert_eq!(e05b_j["verdict"], "Proofed", "e05b: {e05b_j}");
+    assert_eq!(e05b_j["verdict"], "Underbaked", "e05b: {e05b_j}");
     assert_eq!(e05b_j["v3_semantic_certified"], false);
     let diags = e05b_j["diagnostics"].as_array().expect("diagnostics");
     assert!(
@@ -271,6 +271,51 @@ fn property_dependent_md5_critical_burns_static_while_noncritical_aad_warns() {
             .iter()
             .any(|d| d["code"] == "W_BROKEN_PRIMITIVE" && d["severity"] == "Warning"),
         "expected W_BROKEN_PRIMITIVE warning on e05b: {diags:?}"
+    );
+    assert!(
+        !diags.iter().any(|d| d["code"] == "E_BROKEN_PRIMITIVE"),
+        "non-critical MD5 must not emit E_BROKEN_PRIMITIVE: {diags:?}"
+    );
+
+    // 2b. Clean non-critical MD5 inside an AEAD protocol without threat/infoflow errors -> NoClaims (rc=0) + Warning.
+    let dir_nc = temp_dir("noncrit_md5_clean");
+    let _guard_nc = DirGuard(dir_nc.clone());
+    let nc_path = dir_nc.join("noncrit_md5_clean.oven");
+    fs::write(
+        &nc_path,
+        r#"level L2
+import std.crypto.AES_GCM
+import std.legacy.MD5
+
+protocol CleanMD5AAD:
+  parties: [Alice, Bob]
+  round 1:
+    Alice:
+      nonce <-$ Bits(96)
+      aad = MD5("clean-aad" || nonce)
+      ct = AES_GCM.encrypt(k_session, nonce, aad, payload)
+    Alice -> Bob: ct
+"#,
+    )
+    .expect("write clean non-critical MD5 fixture");
+    let nc_out = run_oven(&["bake", nc_path.to_str().unwrap(), "--format", "json"]);
+    let nc_j = parse_json(&nc_out);
+    assert_eq!(
+        nc_out.status.code(),
+        Some(0),
+        "clean non-critical MD5 should not fail:\n{nc_j}"
+    );
+    assert_ne!(nc_j["verdict"], "Burnt", "{nc_j}");
+    let nc_diags = nc_j["diagnostics"].as_array().expect("diagnostics");
+    assert!(
+        nc_diags
+            .iter()
+            .any(|d| d["code"] == "W_BROKEN_PRIMITIVE" && d["severity"] == "Warning"),
+        "expected W_BROKEN_PRIMITIVE warning on clean fixture: {nc_diags:?}"
+    );
+    assert!(
+        !nc_diags.iter().any(|d| d["code"] == "E_BROKEN_PRIMITIVE"),
+        "clean non-critical MD5 must not emit E_BROKEN_PRIMITIVE: {nc_diags:?}"
     );
 
     // 3. E05b under `--strict` escalates W_BROKEN_PRIMITIVE -> E_BROKEN_PRIMITIVE (Burnt, exit 5)

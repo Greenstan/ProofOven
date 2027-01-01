@@ -174,6 +174,8 @@ pub struct TheoremProofReport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProverConfig {
     pub target_bits: f64,
+    #[serde(default)]
+    pub target_bits_explicit: bool,
     pub metric: SecurityMetric,
     pub quantum: bool,
     pub strict_l3: bool,
@@ -185,6 +187,7 @@ impl Default for ProverConfig {
     fn default() -> Self {
         Self {
             target_bits: 128.0,
+            target_bits_explicit: false,
             metric: SecurityMetric::BrFixed,
             quantum: false,
             strict_l3: false,

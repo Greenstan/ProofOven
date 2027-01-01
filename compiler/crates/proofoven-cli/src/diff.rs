@@ -166,6 +166,7 @@ fn compute_security_deltas(
 ) -> Vec<SecurityDelta> {
     let cfg = ProverConfig {
         target_bits: 128.0,
+        target_bits_explicit: false,
         metric,
         quantum: false,
         strict_l3: false,

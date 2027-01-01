@@ -1,7 +1,7 @@
 //! Key-space derivation from scheme `keygen`/key parameter types and from
 //! theorem-game key samples / keyed primitive calls.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proofoven_ir::primitives::{lookup_primitive_or_alias, PrimitiveInfo, PrimitiveKind};
 use proofoven_ir::stdlib_api::{
@@ -13,9 +13,12 @@ use crate::bound_algebra::format_expr_compact;
 use crate::estimator::eval_numeric_str;
 
 pub type NumericEnv = BTreeMap<String, f64>;
+pub type TypeAliasEnv = BTreeMap<String, TypeExpr>;
 pub type FnDefs = BTreeMap<String, (Vec<Param>, Vec<Spanned<Stmt>>)>;
 
 const MAX_CONST_BITS: usize = 4096;
+const MAX_BIT_INTERVALS: usize = 64;
+const MAX_HELPER_DEPTH: usize = 16;
 
 /// Arbitrary-width non-negative integer constant (little-endian 64-bit limbs),
 /// bounded to `MAX_CONST_BITS` so pathological shifts/exponents cannot OOM.
@@ -87,6 +90,52 @@ impl ConstBits {
             total += (w & mask).count_ones() as usize;
         }
         total
+    }
+
+    /// Return sorted non-overlapping half-open intervals `[lo, hi)` of set bits,
+    /// or `None` if there are more than `MAX_BIT_INTERVALS` disjoint runs.
+    fn set_bit_intervals(&self, max_intervals: usize) -> Option<Vec<(u64, u64)>> {
+        let mut intervals: Vec<(u64, u64)> = Vec::new();
+        let mut run_start: Option<u64> = None;
+        for (wi, &word) in self.words.iter().enumerate() {
+            let base = (wi as u64) * 64;
+            if word == 0 {
+                if let Some(st) = run_start.take() {
+                    intervals.push((st, base));
+                    if intervals.len() > max_intervals {
+                        return None;
+                    }
+                }
+                continue;
+            }
+            if word == u64::MAX {
+                if run_start.is_none() {
+                    run_start = Some(base);
+                }
+                continue;
+            }
+            for bi in 0..64u64 {
+                let is_set = (word >> bi) & 1 == 1;
+                let pos = base + bi;
+                if is_set {
+                    if run_start.is_none() {
+                        run_start = Some(pos);
+                    }
+                } else if let Some(st) = run_start.take() {
+                    intervals.push((st, pos));
+                    if intervals.len() > max_intervals {
+                        return None;
+                    }
+                }
+            }
+        }
+        if let Some(st) = run_start {
+            intervals.push((st, (self.words.len() as u64) * 64));
+            if intervals.len() > max_intervals {
+                return None;
+            }
+        }
+        Some(intervals)
     }
 
     fn get_bit(&self, idx: usize) -> bool {
@@ -532,14 +581,57 @@ pub(crate) fn type_arg_numeric(arg: &TypeArg, env: &NumericEnv) -> Option<f64> {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn eval_type_bits(ty: &TypeExpr, env: &NumericEnv) -> Option<f64> {
+    eval_type_bits_with_aliases(ty, env, &TypeAliasEnv::new())
+}
+
+pub(crate) fn eval_type_bits_with_aliases(
+    ty: &TypeExpr,
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+) -> Option<f64> {
+    let mut visited = BTreeSet::new();
+    eval_type_bits_inner(ty, env, aliases, &mut visited)
+}
+
+fn lookup_type_alias<'a>(path: &[String], aliases: &'a TypeAliasEnv) -> Option<(String, &'a TypeExpr)> {
+    let joined = path.join(".");
+    if let Some(t) = aliases.get(&joined) {
+        return Some((joined, t));
+    }
+    if let Some(last) = path.last() {
+        if let Some(t) = aliases.get(last) {
+            return Some((last.clone(), t));
+        }
+        let norm = proofoven_ir::assumptions::normalize_ident_key(last);
+        if let Some((k, t)) = aliases
+            .iter()
+            .find(|(k, _)| proofoven_ir::assumptions::normalize_ident_key(k) == norm)
+        {
+            return Some((k.clone(), t));
+        }
+    }
+    let norm_joined = proofoven_ir::assumptions::normalize_ident_key(&joined);
+    aliases
+        .iter()
+        .find(|(k, _)| proofoven_ir::assumptions::normalize_ident_key(k) == norm_joined)
+        .map(|(k, t)| (k.clone(), t))
+}
+
+fn eval_type_bits_inner(
+    ty: &TypeExpr,
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+    visited: &mut BTreeSet<String>,
+) -> Option<f64> {
     match ty {
         TypeExpr::Bits(Some(e)) => eval_expr_numeric(&e.node, env),
         TypeExpr::Bits(None) => None,
         TypeExpr::Word(e) => eval_expr_numeric(&e.node, env),
         TypeExpr::Array { elem, len } => {
             let l = len.as_ref().and_then(|e| eval_expr_numeric(&e.node, env))?;
-            let eb = eval_type_bits(elem, env)?;
+            let eb = eval_type_bits_inner(elem, env, aliases, visited)?;
             Some(l * eb)
         }
         TypeExpr::Tuple(ts) => {
@@ -548,7 +640,7 @@ pub(crate) fn eval_type_bits(ty: &TypeExpr, env: &NumericEnv) -> Option<f64> {
             }
             let mut sum = 0.0;
             for t in ts {
-                sum += eval_type_bits(t, env)?;
+                sum += eval_type_bits_inner(t, env, aliases, visited)?;
             }
             Some(sum)
         }
@@ -573,6 +665,14 @@ pub(crate) fn eval_type_bits(ty: &TypeExpr, env: &NumericEnv) -> Option<f64> {
                     }
                 }
                 _ => {
+                    if let Some((alias_key, target)) = lookup_type_alias(path, aliases) {
+                        if !visited.insert(alias_key.clone()) {
+                            return None;
+                        }
+                        let res = eval_type_bits_inner(target, env, aliases, visited);
+                        visited.remove(&alias_key);
+                        return res;
+                    }
                     if let Some(suffix) = last.strip_prefix("z") {
                         if !suffix.is_empty() {
                             if let Ok(q) = suffix.parse::<f64>() {
@@ -648,7 +748,7 @@ pub fn dist_bits(expr: &Expr, env: &NumericEnv) -> Option<f64> {
         Expr::Ident(name) => {
             let norm = proofoven_ir::assumptions::normalize_ident_key(name);
             match norm.as_str() {
-                "bool" => Some(1.0),
+                "bool" | "bit" => Some(1.0),
                 "byte" | "u8" => Some(8.0),
                 "u16" => Some(16.0),
                 "u32" => Some(32.0),
@@ -685,7 +785,10 @@ pub fn dist_bits(expr: &Expr, env: &NumericEnv) -> Option<f64> {
                     .map(|q| if q <= 1.0 { 0.0 } else { q.log2() }),
                 "uniform" => match first_expr? {
                     Expr::Range { .. } => dist_bits(first_expr?, env),
-                    _ => first.filter(|q| *q >= 1.0).map(|q| q.log2()),
+                    other => first
+                        .filter(|q| q.is_finite() && *q >= 0.0)
+                        .map(|q| if q <= 1.0 { 0.0 } else { q.log2() })
+                        .or_else(|| dist_bits(other, env)),
                 },
                 _ => None,
             }
@@ -694,30 +797,114 @@ pub fn dist_bits(expr: &Expr, env: &NumericEnv) -> Option<f64> {
     }
 }
 
+/// Shared distribution entropy resolver for `estimator.rs::sample_dist_key_bits`
+/// (`DS:EXT-GW5-98`). Resolves `Z_q` with scoped const `q`, `uniform(2^16)`,
+/// `Bits(n)`, `Bytes(n)`, `Byte`, etc.
+pub(crate) fn dist_bits_for_estimator(dist: &Expr, env: &NumericEnv) -> Option<f64> {
+    dist_bits(dist, env)
+}
+
+pub(crate) fn is_symmetric_tuple_key_scheme_kind(kind: &str) -> bool {
+    matches!(
+        proofoven_ir::assumptions::normalize_ident_key(kind).as_str(),
+        "symenc" | "mac" | "aead" | "blockcipher" | "streamcipher" | "prf" | "prp" | "kdf"
+    )
+}
+
 /// Evaluate secret-key bit length for a `keygen()`/`gen()` return type.
-/// For 2-tuples such as `(pk, sk)`, returns the minimum evaluable component
-/// so `(Bits(1024), Bits(16))` yields `16.0` (and `(sk, pk)` is equally safe).
+/// For symmetric schemes (`SymEnc`, `MAC`, `AEAD`, `BlockCipher`, `StreamCipher`,
+/// `PRF`, `PRP`, `KDF`), tuple components represent parts of a single secret key
+/// and are summed (`(Bits(8), Bits(8))` -> `16.0` b; keygen body entropy still
+/// catches duplicated/correlated elements). For asymmetric schemes (or unknown kind),
+/// returns the minimum evaluable component so `(pk, sk)` and `(sk, pk)` yield `sk`.
+#[allow(dead_code)]
 pub(crate) fn eval_secret_key_type_bits(
     ty: &TypeExpr,
-    _scheme_kind: Option<&str>,
+    scheme_kind: Option<&str>,
     env: &NumericEnv,
 ) -> Option<f64> {
-    if let TypeExpr::Tuple(ts) = ty {
+    eval_secret_key_type_bits_with_aliases(ty, scheme_kind, env, &TypeAliasEnv::new())
+}
+
+pub(crate) fn eval_secret_key_type_bits_with_aliases(
+    ty: &TypeExpr,
+    scheme_kind: Option<&str>,
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+) -> Option<f64> {
+    let resolved_tuple = match ty {
+        TypeExpr::Tuple(ts) => Some(ts),
+        TypeExpr::Named { path, .. } => {
+            let mut visited = BTreeSet::new();
+            let mut out = None;
+            if let Some((k, target)) = lookup_type_alias(path, aliases) {
+                visited.insert(k);
+                let mut cur = target;
+                while let TypeExpr::Named { path: np, .. } = cur {
+                    if let Some((nk, nt)) = lookup_type_alias(np, aliases) {
+                        if !visited.insert(nk) {
+                            return None;
+                        }
+                        cur = nt;
+                    } else {
+                        break;
+                    }
+                }
+                if let TypeExpr::Tuple(ts) = cur {
+                    out = Some(ts);
+                }
+            }
+            out
+        }
+        _ => None,
+    };
+    if let Some(ts) = resolved_tuple {
+        if scheme_kind.is_some_and(is_symmetric_tuple_key_scheme_kind) {
+            if ts.is_empty() {
+                return Some(0.0);
+            }
+            let mut sum = 0.0;
+            for t in ts {
+                sum += eval_type_bits_with_aliases(t, env, aliases)?;
+            }
+            return (sum.is_finite() && sum >= 0.0).then_some(sum);
+        }
         return ts
             .iter()
-            .filter_map(|t| eval_type_bits(t, env))
+            .filter_map(|t| eval_type_bits_with_aliases(t, env, aliases))
             .filter(|b| b.is_finite() && *b >= 0.0)
             .reduce(f64::min);
     }
-    eval_type_bits(ty, env)
+    eval_type_bits_with_aliases(ty, env, aliases)
 }
+
+#[derive(Debug, Clone, PartialEq)]
+enum SourceBits {
+    /// Sorted, merged, non-overlapping half-open bit intervals `[lo, hi)` of the original source.
+    Intervals(Vec<(u64, u64)>),
+    /// Unstructured upper bound when exact bit positions are destroyed (e.g., arithmetic/hash).
+    Cap(f64),
+}
+
+/// Maps output bit positions `[out_lo, out_lo + len)` (LSB-0) linearly to
+/// source bit positions `[src_lo, src_lo + len)` of source `src`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BitSeg {
+    out_lo: u64,
+    len: u64,
+    src: String,
+    src_lo: u64,
+}
+
+type SourceMap = BTreeMap<String, SourceBits>;
 
 #[derive(Debug, Clone)]
 struct EntropyVal {
     bits_upper: f64,
-    sources: BTreeMap<String, f64>, // unique independent sampled/param source -> max bits
+    sources: SourceMap,             // unique independent sampled/param source -> surviving bits
+    bit_map: Option<Vec<BitSeg>>,   // exact output-bit -> source-bit mapping when preserved
     expr_key: Option<String>,       // canonical expression string for identical-operand checks
-    max_width: Option<f64>,         // static width bound if known (e.g. Slice/Index/Bits)
+    max_width: Option<f64>,         // static container width bound if known
     const_bits: Option<ConstBits>,  // exact non-negative integer constant (up to MAX_CONST_BITS)
     neg_of: Option<String>,         // expr_key negated by unary `-` or `0 - x`
     const_factor: Option<ConstBits>, // known multiplicative integer factor on `x * c` / `x << s`
@@ -727,21 +914,365 @@ struct EntropyVal {
 
 type EntropyEnv = BTreeMap<String, EntropyVal>;
 
-fn combine_sources(s1: &BTreeMap<String, f64>, s2: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
-    let mut out = s1.clone();
-    for (k, &v) in s2 {
-        out.entry(k.clone())
-            .and_modify(|prev| *prev = prev.max(v))
-            .or_insert(v);
+fn merge_intervals(mut vs: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    vs.retain(|(lo, hi)| lo < hi);
+    if vs.len() <= 1 {
+        return vs;
+    }
+    vs.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(vs.len());
+    for (lo, hi) in vs {
+        if let Some(last) = out.last_mut()
+            && lo <= last.1
+        {
+            last.1 = last.1.max(hi);
+        } else {
+            out.push((lo, hi));
+        }
     }
     out
 }
 
-fn sum_sources(s: &BTreeMap<String, f64>) -> f64 {
+fn interval_bits(vs: &[(u64, u64)]) -> f64 {
+    vs.iter()
+        .map(|(lo, hi)| hi.saturating_sub(*lo) as f64)
+        .sum()
+}
+
+fn source_bits_count(sb: &SourceBits) -> f64 {
+    match sb {
+        SourceBits::Intervals(vs) => interval_bits(vs),
+        SourceBits::Cap(c) => {
+            if c.is_finite() && *c > 0.0 {
+                *c
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
+fn union_source_bits(a: &SourceBits, b: &SourceBits) -> SourceBits {
+    match (a, b) {
+        (SourceBits::Intervals(ia), SourceBits::Intervals(ib)) => {
+            let mut combined = Vec::with_capacity(ia.len() + ib.len());
+            combined.extend_from_slice(ia);
+            combined.extend_from_slice(ib);
+            let merged = merge_intervals(combined);
+            if merged.len() <= MAX_BIT_INTERVALS {
+                SourceBits::Intervals(merged)
+            } else {
+                SourceBits::Cap(interval_bits(&merged))
+            }
+        }
+        _ => SourceBits::Cap(source_bits_count(a).max(source_bits_count(b))),
+    }
+}
+
+fn combine_sources(s1: &SourceMap, s2: &SourceMap) -> SourceMap {
+    let mut out = s1.clone();
+    for (k, v) in s2 {
+        out.entry(k.clone())
+            .and_modify(|prev| *prev = union_source_bits(prev, v))
+            .or_insert_with(|| v.clone());
+    }
+    out
+}
+
+fn sum_sources(s: &SourceMap) -> f64 {
     s.values()
-        .copied()
+        .map(source_bits_count)
         .filter(|v| v.is_finite() && *v > 0.0)
         .sum()
+}
+
+fn make_source_entropy(
+    src_key: String,
+    bits: f64,
+    expr_key: Option<String>,
+) -> EntropyVal {
+    let mut sources = SourceMap::new();
+    let bit_map = if bits.is_finite() && bits > 0.0 {
+        if (bits - bits.round()).abs() < 1e-9 && bits <= (MAX_CONST_BITS as f64) {
+            let w = bits.round() as u64;
+            sources.insert(src_key.clone(), SourceBits::Intervals(vec![(0, w)]));
+            Some(vec![BitSeg {
+                out_lo: 0,
+                len: w,
+                src: src_key,
+                src_lo: 0,
+            }])
+        } else {
+            sources.insert(src_key, SourceBits::Cap(bits));
+            None
+        }
+    } else {
+        Some(Vec::new())
+    };
+    EntropyVal {
+        bits_upper: bits,
+        sources,
+        bit_map,
+        expr_key,
+        max_width: Some(bits),
+        const_bits: None,
+        neg_of: None,
+        const_factor: None,
+        tuple_elems: None,
+        list_elems: None,
+    }
+}
+
+fn bit_map_to_sources(segs: &[BitSeg]) -> SourceMap {
+    let mut raw: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    for seg in segs {
+        if seg.len == 0 {
+            continue;
+        }
+        let src_hi = seg.src_lo.saturating_add(seg.len);
+        raw.entry(seg.src.clone())
+            .or_default()
+            .push((seg.src_lo, src_hi));
+    }
+    let mut out = SourceMap::new();
+    for (k, ivs) in raw {
+        let merged = merge_intervals(ivs);
+        if merged.len() <= MAX_BIT_INTERVALS {
+            out.insert(k, SourceBits::Intervals(merged));
+        } else {
+            out.insert(k, SourceBits::Cap(interval_bits(&merged)));
+        }
+    }
+    out
+}
+
+fn intersect_intervals(a: &[(u64, u64)], b: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        let lo = a[i].0.max(b[j].0);
+        let hi = a[i].1.min(b[j].1);
+        if lo < hi {
+            out.push((lo, hi));
+        }
+        if a[i].1 < b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+fn subtract_intervals(seg: (u64, u64), cut: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let (mut cur, end) = seg;
+    let mut out = Vec::new();
+    for &(cl, ch) in cut {
+        if ch <= cur {
+            continue;
+        }
+        if cl >= end {
+            break;
+        }
+        if cl > cur {
+            out.push((cur, cl));
+        }
+        cur = cur.max(ch);
+        if cur >= end {
+            break;
+        }
+    }
+    if cur < end {
+        out.push((cur, end));
+    }
+    out
+}
+
+fn mask_bit_map(segs: &[BitSeg], mask_ivs: &[(u64, u64)]) -> Option<Vec<BitSeg>> {
+    let mut out = Vec::new();
+    for seg in segs {
+        let seg_hi = seg.out_lo.saturating_add(seg.len);
+        for (ol, oh) in intersect_intervals(&[(seg.out_lo, seg_hi)], mask_ivs) {
+            out.push(BitSeg {
+                out_lo: ol,
+                len: oh - ol,
+                src: seg.src.clone(),
+                src_lo: seg.src_lo.saturating_add(ol - seg.out_lo),
+            });
+            if out.len() > MAX_BIT_INTERVALS {
+                return None;
+            }
+        }
+    }
+    out.sort_by_key(|s| s.out_lo);
+    Some(out)
+}
+
+fn clear_mask_from_bit_map(segs: &[BitSeg], mask_ivs: &[(u64, u64)]) -> Option<Vec<BitSeg>> {
+    let mut out = Vec::new();
+    for seg in segs {
+        let seg_hi = seg.out_lo.saturating_add(seg.len);
+        for (ol, oh) in subtract_intervals((seg.out_lo, seg_hi), mask_ivs) {
+            out.push(BitSeg {
+                out_lo: ol,
+                len: oh - ol,
+                src: seg.src.clone(),
+                src_lo: seg.src_lo.saturating_add(ol - seg.out_lo),
+            });
+            if out.len() > MAX_BIT_INTERVALS {
+                return None;
+            }
+        }
+    }
+    out.sort_by_key(|s| s.out_lo);
+    Some(out)
+}
+
+fn shift_left_bit_map(segs: &[BitSeg], shift: u64, width: Option<u64>) -> Option<Vec<BitSeg>> {
+    let mut out = Vec::new();
+    for seg in segs {
+        let new_lo = seg.out_lo.checked_add(shift)?;
+        let new_hi = new_lo.checked_add(seg.len)?;
+        let (cl, ch) = match width {
+            Some(w) => (new_lo.min(w), new_hi.min(w)),
+            None => (new_lo, new_hi),
+        };
+        if cl < ch {
+            out.push(BitSeg {
+                out_lo: cl,
+                len: ch - cl,
+                src: seg.src.clone(),
+                src_lo: seg.src_lo.saturating_add(cl - new_lo),
+            });
+            if out.len() > MAX_BIT_INTERVALS {
+                return None;
+            }
+        }
+    }
+    out.sort_by_key(|s| s.out_lo);
+    Some(out)
+}
+
+fn shift_right_bit_map(segs: &[BitSeg], shift: u64) -> Option<Vec<BitSeg>> {
+    let mut out = Vec::new();
+    for seg in segs {
+        let seg_hi = seg.out_lo.saturating_add(seg.len);
+        if seg_hi <= shift {
+            continue;
+        }
+        let cl = seg.out_lo.max(shift);
+        out.push(BitSeg {
+            out_lo: cl - shift,
+            len: seg_hi - cl,
+            src: seg.src.clone(),
+            src_lo: seg.src_lo.saturating_add(cl - seg.out_lo),
+        });
+        if out.len() > MAX_BIT_INTERVALS {
+            return None;
+        }
+    }
+    out.sort_by_key(|s| s.out_lo);
+    Some(out)
+}
+
+fn slice_bit_map(segs: &[BitSeg], start: u64, width: u64) -> Option<Vec<BitSeg>> {
+    if width == 0 {
+        return Some(Vec::new());
+    }
+    let end = start.saturating_add(width);
+    let masked = mask_bit_map(segs, &[(start, end)])?;
+    shift_right_bit_map(&masked, start)
+}
+
+fn union_disjoint_bit_maps(a: &[BitSeg], b: &[BitSeg]) -> Option<Vec<BitSeg>> {
+    let mut all = Vec::with_capacity(a.len() + b.len());
+    all.extend_from_slice(a);
+    all.extend_from_slice(b);
+    all.sort_by_key(|s| (s.out_lo, s.len));
+    let mut out: Vec<BitSeg> = Vec::with_capacity(all.len());
+    for seg in all {
+        if seg.len == 0 {
+            continue;
+        }
+        if let Some(prev) = out.last_mut() {
+            let prev_hi = prev.out_lo.saturating_add(prev.len);
+            if seg.out_lo < prev_hi {
+                // Overlapping output bits: keep only if exact duplicate segment.
+                if *prev == seg {
+                    continue;
+                }
+                return None;
+            }
+            if seg.out_lo == prev_hi
+                && prev.src == seg.src
+                && prev.src_lo.saturating_add(prev.len) == seg.src_lo
+            {
+                prev.len = prev.len.saturating_add(seg.len);
+                continue;
+            }
+        }
+        out.push(seg);
+        if out.len() > MAX_BIT_INTERVALS {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn union_out_bit_width(a: &[BitSeg], b: &[BitSeg]) -> f64 {
+    let mut ivs = Vec::with_capacity(a.len() + b.len());
+    for seg in a.iter().chain(b.iter()) {
+        if seg.len > 0 {
+            ivs.push((seg.out_lo, seg.out_lo.saturating_add(seg.len)));
+        }
+    }
+    let merged = merge_intervals(ivs);
+    interval_bits(&merged)
+}
+
+fn cap_sources_total(sources: &SourceMap, cap: f64) -> SourceMap {
+    let mut out = SourceMap::new();
+    for (k, v) in sources {
+        let cur = source_bits_count(v);
+        if cur > cap {
+            out.insert(k.clone(), SourceBits::Cap(cap.max(0.0)));
+        } else {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+fn slice_entropy_val(base_ev: EntropyVal, start: u64, width: u64, expr_key: String) -> EntropyVal {
+    let wf = width as f64;
+    let max_width = Some(base_ev.max_width.map_or(wf, |prev| prev.min(wf)));
+    let (bit_map, sources) = match base_ev.bit_map.as_deref() {
+        Some(segs) => match slice_bit_map(segs, start, width) {
+            Some(sliced) => {
+                let s = bit_map_to_sources(&sliced);
+                (Some(sliced), s)
+            }
+            None => (None, cap_sources_total(&base_ev.sources, wf)),
+        },
+        None => (None, cap_sources_total(&base_ev.sources, wf)),
+    };
+    let bits_upper = cap_by_width(base_ev.bits_upper.min(sum_sources(&sources)).min(wf), max_width);
+    EntropyVal {
+        bits_upper,
+        sources,
+        bit_map,
+        expr_key: Some(expr_key),
+        max_width,
+        const_bits: base_ev.const_bits.as_ref().map(|cb| {
+            let su = usize::try_from(start).unwrap_or(MAX_CONST_BITS);
+            let wu = usize::try_from(width).unwrap_or(MAX_CONST_BITS);
+            cb.shr(su).truncate_bits(wu)
+        }),
+        neg_of: None,
+        const_factor: None,
+        tuple_elems: None,
+        list_elems: None,
+    }
 }
 
 fn cap_by_width(bits: f64, width: Option<f64>) -> f64 {
@@ -754,9 +1285,25 @@ fn cap_by_width(bits: f64, width: Option<f64>) -> f64 {
 fn zero_entropy(expr_key: Option<String>, max_width: Option<f64>) -> EntropyVal {
     EntropyVal {
         bits_upper: 0.0,
-        sources: BTreeMap::new(),
+        sources: SourceMap::new(),
+        bit_map: Some(Vec::new()),
         expr_key,
         max_width,
+        const_bits: None,
+        neg_of: None,
+        const_factor: None,
+        tuple_elems: None,
+        list_elems: None,
+    }
+}
+
+fn cutoff_entropy(expr_key: Option<String>) -> EntropyVal {
+    EntropyVal {
+        bits_upper: 0.0,
+        sources: SourceMap::new(),
+        bit_map: None,
+        expr_key,
+        max_width: None,
         const_bits: None,
         neg_of: None,
         const_factor: None,
@@ -838,6 +1385,7 @@ fn merge_entropy_val(a: &EntropyVal, b: &EntropyVal) -> EntropyVal {
     EntropyVal {
         bits_upper: weaker.bits_upper,
         sources: weaker.sources.clone(),
+        bit_map: weaker.bit_map.clone(),
         expr_key,
         max_width,
         const_bits,
@@ -882,19 +1430,23 @@ fn eval_fn_return_entropy(
     args: &[proofoven_syntax::CallArg],
     caller_entropy: &EntropyEnv,
     env: &NumericEnv,
+    aliases: &TypeAliasEnv,
     fn_defs: &FnDefs,
     depth: usize,
 ) -> Option<EntropyVal> {
-    if depth >= 4 {
-        return None;
-    }
     let full = callee_root_name(callee_expr)?;
-    let (params, body) = fn_defs
-        .get(&full)
-        .or_else(|| {
-            let short = full.rsplit('.').next().unwrap_or(&full);
-            fn_defs.get(short)
-        })?;
+    let (params, body) = fn_defs.get(&full).or_else(|| {
+        if full.contains('.') {
+            None
+        } else {
+            fn_defs.get(full.as_str())
+        }
+    })?;
+    if depth >= MAX_HELPER_DEPTH {
+        // DS:EXT-GW5-14 / Kimi:RT-7-3: fail closed at helper depth cutoff
+        // instead of returning `None` (which fell back to nominal 128 bits).
+        return Some(cutoff_entropy(Some(canonical_expr_key(callee_expr))));
+    }
     let mut fn_env = EntropyEnv::new();
     let mut pos_idx = 0usize;
     for arg in args {
@@ -906,9 +1458,14 @@ fn eval_fn_return_entropy(
             p
         };
         if let Some(pname) = bound_name {
-            if let Some(ev) =
-                expr_entropy_val(&arg.value.node, caller_entropy, env, fn_defs, depth + 1)
-            {
+            if let Some(ev) = expr_entropy_val(
+                &arg.value.node,
+                caller_entropy,
+                env,
+                aliases,
+                fn_defs,
+                depth + 1,
+            ) {
                 fn_env.insert(pname, ev);
             }
         }
@@ -921,6 +1478,7 @@ fn eval_fn_return_entropy(
         body,
         &mut fn_env,
         env,
+        aliases,
         fn_defs,
         depth + 1,
         &ns,
@@ -938,11 +1496,154 @@ fn eval_fn_return_entropy(
     merged
 }
 
+fn collect_pattern_idents(pattern: &Pattern, out: &mut BTreeSet<String>) {
+    match pattern {
+        Pattern::Ident(name) => {
+            out.insert(name.clone());
+        }
+        Pattern::Tuple(pats) => {
+            for p in pats {
+                collect_pattern_idents(p, out);
+            }
+        }
+        Pattern::Constructor { args, .. } => {
+            for p in args {
+                collect_pattern_idents(p, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_match_pattern_from_val(
+    pattern: &Pattern,
+    scrutinee_expr: &Expr,
+    ev: Option<&EntropyVal>,
+    entropy: &mut EntropyEnv,
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+    fn_defs: &FnDefs,
+    depth: usize,
+) {
+    match pattern {
+        Pattern::Ident(var) => match ev {
+            Some(val) => {
+                entropy.insert(var.clone(), val.clone());
+            }
+            None => {
+                entropy.remove(var);
+            }
+        },
+        Pattern::Wildcard | Pattern::Literal(_) => {}
+        Pattern::Tuple(pats) => {
+            if let Some(val) = ev
+                && let Some(elems) = &val.tuple_elems
+                && elems.len() == pats.len()
+            {
+                for (p, el) in pats.iter().zip(elems.iter()) {
+                    bind_match_pattern_from_val(
+                        p,
+                        scrutinee_expr,
+                        Some(el),
+                        entropy,
+                        env,
+                        aliases,
+                        fn_defs,
+                        depth,
+                    );
+                }
+            } else if let Expr::Tuple(es) = scrutinee_expr
+                && es.len() == pats.len()
+            {
+                for (p, e) in pats.iter().zip(es.iter()) {
+                    let sub_ev = expr_entropy_val(&e.node, entropy, env, aliases, fn_defs, depth);
+                    bind_match_pattern_from_val(
+                        p,
+                        &e.node,
+                        sub_ev.as_ref(),
+                        entropy,
+                        env,
+                        aliases,
+                        fn_defs,
+                        depth,
+                    );
+                }
+            } else {
+                for p in pats {
+                    bind_match_pattern_from_val(
+                        p,
+                        scrutinee_expr,
+                        ev,
+                        entropy,
+                        env,
+                        aliases,
+                        fn_defs,
+                        depth,
+                    );
+                }
+            }
+        }
+        Pattern::Constructor { args, .. } => {
+            if let Expr::Call { args: call_args, .. } = scrutinee_expr
+                && call_args.len() == args.len()
+            {
+                for (p, ca) in args.iter().zip(call_args.iter()) {
+                    let sub_ev =
+                        expr_entropy_val(&ca.value.node, entropy, env, aliases, fn_defs, depth);
+                    bind_match_pattern_from_val(
+                        p,
+                        &ca.value.node,
+                        sub_ev.as_ref().or(ev),
+                        entropy,
+                        env,
+                        aliases,
+                        fn_defs,
+                        depth,
+                    );
+                }
+            } else {
+                for p in args {
+                    bind_match_pattern_from_val(
+                        p,
+                        scrutinee_expr,
+                        ev,
+                        entropy,
+                        env,
+                        aliases,
+                        fn_defs,
+                        depth,
+                    );
+                }
+            }
+        }
+        Pattern::Index { .. } | Pattern::Field { .. } => {}
+    }
+}
+
+fn restore_pattern_scoped_vars(
+    arm_env: &mut EntropyEnv,
+    outer: &EntropyEnv,
+    pat_vars: &BTreeSet<String>,
+) {
+    for v in pat_vars {
+        match outer.get(v) {
+            Some(prev) => {
+                arm_env.insert(v.clone(), prev.clone());
+            }
+            None => {
+                arm_env.remove(v);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_fn_returns(
     stmts: &[Spanned<Stmt>],
     entropy: &mut EntropyEnv,
     env: &NumericEnv,
+    aliases: &TypeAliasEnv,
     fn_defs: &FnDefs,
     depth: usize,
     ns: &str,
@@ -959,6 +1660,19 @@ fn collect_fn_returns(
                     &value.node,
                     entropy,
                     env,
+                    aliases,
+                    fn_defs,
+                    depth,
+                );
+            }
+            Stmt::Recv { pattern, source, .. } => {
+                record_assign_pattern(
+                    pattern,
+                    None,
+                    &source.node,
+                    entropy,
+                    env,
+                    aliases,
                     fn_defs,
                     depth,
                 );
@@ -967,7 +1681,7 @@ fn collect_fn_returns(
                 record_sample_pattern(pattern, &dist.node, env, ns, next_sample_id, entropy);
             }
             Stmt::Return(Some(e)) => {
-                if let Some(ev) = expr_entropy_val(&e.node, entropy, env, fn_defs, depth) {
+                if let Some(ev) = expr_entropy_val(&e.node, entropy, env, aliases, fn_defs, depth) {
                     returns.push(ev);
                 }
             }
@@ -981,6 +1695,7 @@ fn collect_fn_returns(
                     then_branch,
                     &mut then_env,
                     env,
+                    aliases,
                     fn_defs,
                     depth,
                     ns,
@@ -994,6 +1709,7 @@ fn collect_fn_returns(
                         eb,
                         &mut else_env,
                         env,
+                        aliases,
                         fn_defs,
                         depth,
                         ns,
@@ -1004,15 +1720,30 @@ fn collect_fn_returns(
                 }
                 *entropy = merge_entropy_envs(entropy, &[then_env, else_env]);
             }
-            Stmt::Match { arms, .. } => {
+            Stmt::Match { scrutinee, arms } => {
                 if !arms.is_empty() {
+                    let scrut_ev =
+                        expr_entropy_val(&scrutinee.node, entropy, env, aliases, fn_defs, depth);
                     let mut branch_envs = Vec::with_capacity(arms.len());
-                    for (_, body) in arms {
+                    for (pat, body) in arms {
                         let mut arm_env = entropy.clone();
+                        let mut pat_vars = BTreeSet::new();
+                        collect_pattern_idents(pat, &mut pat_vars);
+                        bind_match_pattern_from_val(
+                            pat,
+                            &scrutinee.node,
+                            scrut_ev.as_ref(),
+                            &mut arm_env,
+                            env,
+                            aliases,
+                            fn_defs,
+                            depth,
+                        );
                         collect_fn_returns(
                             body,
                             &mut arm_env,
                             env,
+                            aliases,
                             fn_defs,
                             depth,
                             ns,
@@ -1020,6 +1751,7 @@ fn collect_fn_returns(
                             out_keys,
                             returns,
                         );
+                        restore_pattern_scoped_vars(&mut arm_env, entropy, &pat_vars);
                         branch_envs.push(arm_env);
                     }
                     *entropy = merge_entropy_envs(entropy, &branch_envs);
@@ -1031,6 +1763,7 @@ fn collect_fn_returns(
                     body,
                     &mut loop_env,
                     env,
+                    aliases,
                     fn_defs,
                     depth,
                     ns,
@@ -1062,10 +1795,70 @@ fn eval_const_bits_opt(expr: &Expr, env: &NumericEnv) -> Option<ConstBits> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn eval_conversion_builtin_entropy(
+    callee_expr: &Expr,
+    args: &[proofoven_syntax::CallArg],
+    entropy: &EntropyEnv,
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+    fn_defs: &FnDefs,
+    depth: usize,
+    full_expr: &Expr,
+) -> Option<EntropyVal> {
+    let full = callee_root_name(callee_expr)?;
+    let short = full.rsplit('.').next().unwrap_or(&full);
+    if fn_defs.contains_key(&full) || fn_defs.contains_key(short) {
+        return None;
+    }
+    let norm = proofoven_ir::assumptions::normalize_ident_key(short);
+    let preserves_bit_order = match norm.as_str() {
+        "int" | "nat" | "bits" | "bytes" | "word" | "byte" | "tobytesbe" | "frombytesbe" => true,
+        "tobytesle" | "frombytesle" => false,
+        _ => return None,
+    };
+    let first_arg = args.first()?;
+    let mut ev = expr_entropy_val(&first_arg.value.node, entropy, env, aliases, fn_defs, depth)?;
+    let explicit_width = match norm.as_str() {
+        "byte" => Some(8.0),
+        "bits" | "word" => args
+            .get(1)
+            .and_then(|a| eval_expr_numeric(&a.value.node, env))
+            .filter(|w| w.is_finite() && *w >= 0.0),
+        "tobytesbe" | "tobytesle" => args
+            .get(1)
+            .and_then(|a| eval_expr_numeric(&a.value.node, env))
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .map(|n| n * 8.0),
+        _ => None,
+    };
+    if !preserves_bit_order {
+        ev.bit_map = None;
+    }
+    if let Some(w) = explicit_width {
+        let wu = if w >= (MAX_CONST_BITS as f64) {
+            MAX_CONST_BITS as u64
+        } else {
+            w.round() as u64
+        };
+        if ev.max_width.is_some_and(|prev| w < prev) {
+            ev = slice_entropy_val(ev, 0, wu, canonical_expr_key(full_expr));
+        } else {
+            ev.max_width = Some(w);
+            ev.bits_upper = cap_by_width(ev.bits_upper.min(sum_sources(&ev.sources)), ev.max_width);
+            ev.expr_key = Some(canonical_expr_key(full_expr));
+        }
+    } else {
+        ev.expr_key = Some(canonical_expr_key(full_expr));
+    }
+    Some(ev)
+}
+
 fn expr_entropy_val(
     expr: &Expr,
     entropy: &EntropyEnv,
     env: &NumericEnv,
+    aliases: &TypeAliasEnv,
     fn_defs: &FnDefs,
     depth: usize,
 ) -> Option<EntropyVal> {
@@ -1073,7 +1866,11 @@ fn expr_entropy_val(
         Expr::Ident(id) => match entropy.get(id) {
             Some(ev) => Some(ev.clone()),
             None => env.get(id).map(|&v| {
-                let c = if v.is_finite() && v >= 0.0 && (v - v.round()).abs() < 1e-9 && v <= (u128::MAX as f64) {
+                let c = if v.is_finite()
+                    && v >= 0.0
+                    && (v - v.round()).abs() < 1e-9
+                    && v <= (u128::MAX as f64)
+                {
                     Some(ConstBits::from_u128(v.round() as u128))
                 } else {
                     None
@@ -1127,10 +1924,10 @@ fn expr_entropy_val(
         Expr::Tuple(xs) => {
             let elems: Option<Vec<EntropyVal>> = xs
                 .iter()
-                .map(|x| expr_entropy_val(&x.node, entropy, env, fn_defs, depth))
+                .map(|x| expr_entropy_val(&x.node, entropy, env, aliases, fn_defs, depth))
                 .collect();
             let elems = elems?;
-            let mut sources = BTreeMap::new();
+            let mut sources = SourceMap::new();
             let mut width_sum = Some(0.0);
             for el in &elems {
                 sources = combine_sources(&sources, &el.sources);
@@ -1143,6 +1940,7 @@ fn expr_entropy_val(
             Some(EntropyVal {
                 bits_upper,
                 sources,
+                bit_map: None,
                 expr_key: Some(canonical_expr_key(expr)),
                 max_width: width_sum,
                 const_bits: None,
@@ -1155,10 +1953,10 @@ fn expr_entropy_val(
         Expr::List(xs) => {
             let elems: Option<Vec<EntropyVal>> = xs
                 .iter()
-                .map(|x| expr_entropy_val(&x.node, entropy, env, fn_defs, depth))
+                .map(|x| expr_entropy_val(&x.node, entropy, env, aliases, fn_defs, depth))
                 .collect();
             let elems = elems?;
-            let mut sources = BTreeMap::new();
+            let mut sources = SourceMap::new();
             let mut width_sum = Some(0.0);
             for el in &elems {
                 sources = combine_sources(&sources, &el.sources);
@@ -1171,6 +1969,7 @@ fn expr_entropy_val(
             Some(EntropyVal {
                 bits_upper,
                 sources,
+                bit_map: None,
                 expr_key: Some(canonical_expr_key(expr)),
                 max_width: width_sum,
                 const_bits: None,
@@ -1183,14 +1982,14 @@ fn expr_entropy_val(
         Expr::Binary { op, lhs, rhs } => {
             let l_raw = canonical_expr_key(&lhs.node);
             let r_raw = canonical_expr_key(&rhs.node);
-            let l_opt = expr_entropy_val(&lhs.node, entropy, env, fn_defs, depth);
-            let r_opt = expr_entropy_val(&rhs.node, entropy, env, fn_defs, depth);
+            let l_opt = expr_entropy_val(&lhs.node, entropy, env, aliases, fn_defs, depth);
+            let r_opt = expr_entropy_val(&rhs.node, entropy, env, aliases, fn_defs, depth);
             let combined_w_max = match (
                 l_opt.as_ref().and_then(|v| v.max_width),
                 r_opt.as_ref().and_then(|v| v.max_width),
             ) {
                 (Some(lw), Some(rw)) => Some(lw.max(rw)),
-                (w, None) | (None, w) => w,
+                (Some(_), None) | (None, Some(_)) | (None, None) => None,
             };
             match op {
                 BinOp::Xor => {
@@ -1214,11 +2013,26 @@ fn expr_entropy_val(
                     let l = l_opt?;
                     let r = r_opt?;
                     let sources = combine_sources(&l.sources, &r.sources);
+                    let bit_map = match (&l.const_bits, &r.const_bits) {
+                        (Some(_), Some(_)) => Some(Vec::new()),
+                        (None, Some(_)) => l.bit_map.clone(),
+                        (Some(_), None) => r.bit_map.clone(),
+                        (None, None) => match (l.bit_map.as_deref(), r.bit_map.as_deref()) {
+                            (Some(lb), Some(rb)) => union_disjoint_bit_maps(lb, rb),
+                            _ => None,
+                        },
+                    };
                     let max_width = combined_w_max;
-                    let bits_upper = cap_by_width(sum_sources(&sources), max_width);
+                    let mut bits_upper = cap_by_width(sum_sources(&sources), max_width);
+                    if let (None, None) = (&l.const_bits, &r.const_bits)
+                        && let (Some(lb), Some(rb)) = (l.bit_map.as_deref(), r.bit_map.as_deref())
+                    {
+                        bits_upper = bits_upper.min(union_out_bit_width(lb, rb));
+                    }
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
                         const_bits: match (&l.const_bits, &r.const_bits) {
@@ -1238,6 +2052,30 @@ fn expr_entropy_val(
                         (Some(lw), Some(rw)) => Some(lw + rw),
                         _ => None,
                     };
+                    let bit_map = match (l.bit_map.as_deref(), r.bit_map.as_deref(), r.max_width) {
+                        (Some(lb), Some(rb), Some(rw))
+                            if rw.is_finite()
+                                && rw >= 0.0
+                                && (rw - rw.round()).abs() < 1e-9 =>
+                        {
+                            let rwu = rw.round() as u64;
+                            shift_left_bit_map(lb, rwu, None)
+                                .and_then(|shifted| union_disjoint_bit_maps(&shifted, rb))
+                        }
+                        _ => None,
+                    };
+                    let const_bits = match (&l.const_bits, &r.const_bits, r.max_width) {
+                        (Some(a), Some(b), Some(rw))
+                            if rw.is_finite()
+                                && rw >= 0.0
+                                && rw <= (MAX_CONST_BITS as f64)
+                                && (rw - rw.round()).abs() < 1e-9 =>
+                        {
+                            let rwu = rw.round() as usize;
+                            a.shl_checked(rwu).map(|s| s.bit_or(b))
+                        }
+                        _ => None,
+                    };
                     let sources = combine_sources(&l.sources, &r.sources);
                     let identical = same_expr_key(&l_raw, &r_raw, Some(&l), Some(&r));
                     let combined_bits = if identical {
@@ -1249,9 +2087,10 @@ fn expr_entropy_val(
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_bits: None,
+                        const_bits,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -1269,6 +2108,7 @@ fn expr_entropy_val(
                             let mut neg = r.clone();
                             neg.neg_of = r.expr_key.clone().or_else(|| Some(r_raw.clone()));
                             neg.expr_key = Some(canonical_expr_key(expr));
+                            neg.bit_map = None;
                             neg.const_bits = if r.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                                 Some(ConstBits::zero())
                             } else {
@@ -1292,6 +2132,7 @@ fn expr_entropy_val(
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map: None,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
                         const_bits: match (&l.const_bits, &r.const_bits) {
@@ -1342,6 +2183,7 @@ fn expr_entropy_val(
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map: None,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
                         const_bits: match (&l.const_bits, &r.const_bits) {
@@ -1366,29 +2208,71 @@ fn expr_entropy_val(
                             combined_w_max,
                         ));
                     }
-                    let const_bits = match (&l.const_bits, &r.const_bits) {
-                        (Some(a), Some(b)) => Some(a.bit_and(b)),
+                    if let (Some(a), Some(b)) = (&l.const_bits, &r.const_bits) {
+                        return Some(zero_const_entropy(
+                            a.bit_and(b),
+                            Some(canonical_expr_key(expr)),
+                            combined_w_max,
+                        ));
+                    }
+                    if same_expr_key(&l_raw, &r_raw, Some(&l), Some(&r)) {
+                        return Some(l);
+                    }
+                    // Kimi:RT-3-9: When one operand is a constant mask, intersect the other
+                    // operand's surviving bit provenance with the mask's set bits instead of
+                    // taking `min(x.bits_upper, mask.bits_upper = 0.0)`.
+                    let masked_pair = match (&l.const_bits, &r.const_bits) {
+                        (None, Some(m)) => Some((&l, m)),
+                        (Some(m), None) => Some((&r, m)),
                         _ => None,
                     };
-                    let mask_bits = match (&l.const_bits, &r.const_bits) {
-                        (Some(a), Some(b)) => Some(a.bit_and(b).count_ones() as f64),
-                        (Some(m), None) | (None, Some(m)) => Some(m.count_ones() as f64),
-                        (None, None) => None,
-                    };
-                    let sources = combine_sources(&l.sources, &r.sources);
-                    let mut max_width = combined_w_max;
-                    let mut bits_upper = l.bits_upper.min(r.bits_upper).min(sum_sources(&sources));
-                    if let Some(mb) = mask_bits {
-                        max_width = Some(max_width.map_or(mb, |w| w.min(mb)));
-                        bits_upper = bits_upper.min(mb);
+                    if let Some((val, mask)) = masked_pair {
+                        let mask_pop = mask.count_ones() as f64;
+                        let mask_bl = mask.bit_len() as f64;
+                        let max_width = Some(val.max_width.map_or(mask_bl, |w| w.min(mask_bl)));
+                        let (bit_map, sources) = match (
+                            val.bit_map.as_deref(),
+                            mask.set_bit_intervals(MAX_BIT_INTERVALS),
+                        ) {
+                            (Some(segs), Some(mask_ivs)) => match mask_bit_map(segs, &mask_ivs) {
+                                Some(ms) => {
+                                    let s = bit_map_to_sources(&ms);
+                                    (Some(ms), s)
+                                }
+                                None => (None, cap_sources_total(&val.sources, mask_pop)),
+                            },
+                            _ => (None, cap_sources_total(&val.sources, mask_pop)),
+                        };
+                        let bits_upper = cap_by_width(
+                            val.bits_upper.min(sum_sources(&sources)).min(mask_pop),
+                            max_width,
+                        );
+                        return Some(EntropyVal {
+                            bits_upper,
+                            sources,
+                            bit_map,
+                            expr_key: Some(canonical_expr_key(expr)),
+                            max_width,
+                            const_bits: None,
+                            neg_of: None,
+                            const_factor: None,
+                            tuple_elems: None,
+                            list_elems: None,
+                        });
                     }
-                    bits_upper = cap_by_width(bits_upper, max_width);
+                    let sources = combine_sources(&l.sources, &r.sources);
+                    let max_width = combined_w_max;
+                    let bits_upper = cap_by_width(
+                        l.bits_upper.min(r.bits_upper).min(sum_sources(&sources)),
+                        max_width,
+                    );
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map: None,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_bits,
+                        const_bits: None,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -1404,15 +2288,43 @@ fn expr_entropy_val(
                     if l.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                         return Some(r);
                     }
-                    let const_bits = match (&l.const_bits, &r.const_bits) {
-                        (Some(a), Some(b)) => Some(a.bit_or(b)),
+                    if let (Some(a), Some(b)) = (&l.const_bits, &r.const_bits) {
+                        return Some(zero_const_entropy(
+                            a.bit_or(b),
+                            Some(canonical_expr_key(expr)),
+                            combined_w_max,
+                        ));
+                    }
+                    if same_expr_key(&l_raw, &r_raw, Some(&l), Some(&r)) {
+                        return Some(l);
+                    }
+                    let const_or_pair = match (&l.const_bits, &r.const_bits) {
+                        (Some(m), None) => Some((&r, m)),
+                        (None, Some(m)) => Some((&l, m)),
                         _ => None,
                     };
-                    let sources = combine_sources(&l.sources, &r.sources);
-                    let max_width = combined_w_max;
-                    let mut bits_upper = cap_by_width(sum_sources(&sources), max_width);
-                    let cap_with_or_mask = |mask: &ConstBits, other: &EntropyVal, cur: f64| -> f64 {
-                        if let Some(w) = other.max_width
+                    if let Some((val, mask)) = const_or_pair {
+                        let max_width = combined_w_max;
+                        let (bit_map, sources) = match (
+                            val.bit_map.as_deref(),
+                            mask.set_bit_intervals(MAX_BIT_INTERVALS),
+                        ) {
+                            (Some(segs), Some(mask_ivs)) => {
+                                match clear_mask_from_bit_map(segs, &mask_ivs) {
+                                    Some(cleared) => {
+                                        let s = bit_map_to_sources(&cleared);
+                                        (Some(cleared), s)
+                                    }
+                                    None => (None, val.sources.clone()),
+                                }
+                            }
+                            _ => (None, val.sources.clone()),
+                        };
+                        let mut bits_upper = cap_by_width(
+                            val.bits_upper.min(sum_sources(&sources)),
+                            max_width,
+                        );
+                        if let Some(w) = val.max_width
                             && w.is_finite()
                             && w >= 0.0
                             && w <= MAX_CONST_BITS as f64
@@ -1420,23 +2332,41 @@ fn expr_entropy_val(
                             let wu = w.round() as usize;
                             let fixed_ones = mask.low_bits_ones_count(wu);
                             let free_bits = wu.saturating_sub(fixed_ones) as f64;
-                            cur.min(free_bits)
-                        } else {
-                            cur
+                            bits_upper = bits_upper.min(free_bits);
                         }
-                    };
-                    if let Some(m) = &l.const_bits {
-                        bits_upper = cap_with_or_mask(m, &r, bits_upper);
+                        return Some(EntropyVal {
+                            bits_upper,
+                            sources,
+                            bit_map,
+                            expr_key: Some(canonical_expr_key(expr)),
+                            max_width,
+                            const_bits: None,
+                            neg_of: None,
+                            const_factor: None,
+                            tuple_elems: None,
+                            list_elems: None,
+                        });
                     }
-                    if let Some(m) = &r.const_bits {
-                        bits_upper = cap_with_or_mask(m, &l, bits_upper);
+                    let sources = combine_sources(&l.sources, &r.sources);
+                    let bit_map = match (l.bit_map.as_deref(), r.bit_map.as_deref()) {
+                        (Some(lb), Some(rb)) => union_disjoint_bit_maps(lb, rb),
+                        _ => None,
+                    };
+                    let max_width = combined_w_max;
+                    let mut bits_upper = cap_by_width(
+                        (l.bits_upper + r.bits_upper).min(sum_sources(&sources)),
+                        max_width,
+                    );
+                    if let (Some(lb), Some(rb)) = (l.bit_map.as_deref(), r.bit_map.as_deref()) {
+                        bits_upper = bits_upper.min(union_out_bit_width(lb, rb));
                     }
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
-                        const_bits,
+                        const_bits: None,
                         neg_of: None,
                         const_factor: None,
                         tuple_elems: None,
@@ -1454,6 +2384,12 @@ fn expr_entropy_val(
                             Some("0".to_string()),
                             combined_w_max,
                         ));
+                    }
+                    if r.const_bits.as_ref().is_some_and(ConstBits::is_one) {
+                        return Some(l);
+                    }
+                    if l.const_bits.as_ref().is_some_and(ConstBits::is_one) {
+                        return Some(r);
                     }
                     let const_bits = match (&l.const_bits, &r.const_bits) {
                         (Some(a), Some(b)) => a.mul_checked(b),
@@ -1485,6 +2421,7 @@ fn expr_entropy_val(
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map: None,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
                         const_bits,
@@ -1539,6 +2476,7 @@ fn expr_entropy_val(
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map: None,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
                         const_bits: None,
@@ -1590,6 +2528,7 @@ fn expr_entropy_val(
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map: None,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width: None,
                         const_bits,
@@ -1600,8 +2539,23 @@ fn expr_entropy_val(
                     })
                 }
                 BinOp::Mod => {
+                    // DS:EXT-GW5-132 / Kimi:RT-7-2: `k % k == 0` identically.
+                    if same_expr_key(&l_raw, &r_raw, l_opt.as_ref(), r_opt.as_ref()) {
+                        return Some(zero_const_entropy(
+                            ConstBits::zero(),
+                            Some("0".to_string()),
+                            combined_w_max,
+                        ));
+                    }
                     let l = l_opt?;
                     let r = r_opt?;
+                    if l.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
+                        return Some(zero_const_entropy(
+                            ConstBits::zero(),
+                            Some("0".to_string()),
+                            Some(0.0),
+                        ));
+                    }
                     let mod_val = r
                         .const_bits
                         .clone()
@@ -1631,6 +2585,7 @@ fn expr_entropy_val(
                         return Some(EntropyVal {
                             bits_upper: cap_by_width(bits_upper, max_width),
                             sources,
+                            bit_map: None,
                             expr_key: Some(canonical_expr_key(expr)),
                             max_width,
                             const_bits: l
@@ -1644,12 +2599,19 @@ fn expr_entropy_val(
                         });
                     }
                     let sources = combine_sources(&l.sources, &r.sources);
-                    let bits_upper = cap_by_width(sum_sources(&sources), l.max_width);
+                    let max_width = match (l.max_width, r.max_width) {
+                        (Some(lw), Some(rw)) => Some(lw.min(rw)),
+                        (Some(lw), None) => Some(lw),
+                        (None, Some(rw)) => Some(rw),
+                        (None, None) => None,
+                    };
+                    let bits_upper = cap_by_width(sum_sources(&sources), max_width);
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map: None,
                         expr_key: Some(canonical_expr_key(expr)),
-                        max_width: l.max_width,
+                        max_width,
                         const_bits: None,
                         neg_of: None,
                         const_factor: None,
@@ -1665,20 +2627,42 @@ fn expr_entropy_val(
                         .as_ref()
                         .map(ConstBits::to_f64_lossy)
                         .or_else(|| eval_expr_numeric(&rhs.node, env));
-                    let sources = combine_sources(&l.sources, &r.sources);
-                    let max_width = match (l.max_width, shift) {
-                        (Some(w), Some(s)) if s.is_finite() && s >= 0.0 => Some((w - s).max(0.0)),
-                        _ => l.max_width,
+                    // Preserve the container width (matching `BinOp::Shl`): shifting right
+                    // clears the high bits of the value rather than narrowing its type width,
+                    // so `((k >> 64) << 64) | (k & 0xffffffffffffffff)` retains all 128 bits.
+                    let max_width = l.max_width;
+                    let (bit_map, sources) = match (l.bit_map.as_deref(), shift) {
+                        (Some(segs), Some(s))
+                            if s.is_finite() && s >= 0.0 && (s - s.round()).abs() < 1e-9 =>
+                        {
+                            let su = if s >= (MAX_CONST_BITS as f64) {
+                                MAX_CONST_BITS as u64
+                            } else {
+                                s.round() as u64
+                            };
+                            match shift_right_bit_map(segs, su) {
+                                Some(shifted) => {
+                                    let src = bit_map_to_sources(&shifted);
+                                    (Some(shifted), src)
+                                }
+                                None => (None, combine_sources(&l.sources, &r.sources)),
+                            }
+                        }
+                        _ => (None, combine_sources(&l.sources, &r.sources)),
                     };
                     let bits_upper = match (l.max_width, shift) {
-                        (Some(_), Some(s)) if s.is_finite() && s >= 0.0 => {
-                            cap_by_width(l.bits_upper, max_width)
+                        (Some(w), Some(s)) if w.is_finite() && s.is_finite() && s >= 0.0 => {
+                            cap_by_width(
+                                l.bits_upper.min(sum_sources(&sources)).min((w - s).max(0.0)),
+                                max_width,
+                            )
                         }
                         _ => cap_by_width(sum_sources(&sources), max_width),
                     };
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
                         const_bits: match (&l.const_bits, shift) {
@@ -1729,7 +2713,29 @@ fn expr_entropy_val(
                         }),
                         None => l.const_factor.clone(),
                     };
-                    let sources = combine_sources(&l.sources, &r.sources);
+                    let (bit_map, sources) = match (l.bit_map.as_deref(), shift_f) {
+                        (Some(segs), Some(s))
+                            if s.is_finite() && s >= 0.0 && (s - s.round()).abs() < 1e-9 =>
+                        {
+                            let su = if s >= (MAX_CONST_BITS as f64) {
+                                MAX_CONST_BITS as u64
+                            } else {
+                                s.round() as u64
+                            };
+                            let width_u = l.max_width.and_then(|w| {
+                                (w.is_finite() && w >= 0.0 && w <= (MAX_CONST_BITS as f64))
+                                    .then_some(w.round() as u64)
+                            });
+                            match shift_left_bit_map(segs, su, width_u) {
+                                Some(shifted) => {
+                                    let src = bit_map_to_sources(&shifted);
+                                    (Some(shifted), src)
+                                }
+                                None => (None, combine_sources(&l.sources, &r.sources)),
+                            }
+                        }
+                        _ => (None, combine_sources(&l.sources, &r.sources)),
+                    };
                     let mut bits_upper = cap_by_width(sum_sources(&sources), l.max_width);
                     // In ProofOven fixed-width semantics (`eval_bin_shl`), `x << s` shifts out
                     // the top `s` bits and fills the low `s` bits with zeros.
@@ -1758,6 +2764,7 @@ fn expr_entropy_val(
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width: l.max_width,
                         const_bits,
@@ -1779,6 +2786,7 @@ fn expr_entropy_val(
                     Some(EntropyVal {
                         bits_upper,
                         sources,
+                        bit_map: None,
                         expr_key: Some(canonical_expr_key(expr)),
                         max_width,
                         const_bits: None,
@@ -1791,12 +2799,13 @@ fn expr_entropy_val(
             }
         }
         Expr::Unary { op, expr: inner } => {
-            let mut ev = expr_entropy_val(&inner.node, entropy, env, fn_defs, depth)?;
+            let mut ev = expr_entropy_val(&inner.node, entropy, env, aliases, fn_defs, depth)?;
             if matches!(op, proofoven_syntax::UnaryOp::Neg) {
                 ev.neg_of = ev
                     .expr_key
                     .clone()
                     .or_else(|| Some(canonical_expr_key(&inner.node)));
+                ev.bit_map = None;
                 if !ev.const_bits.as_ref().is_some_and(ConstBits::is_zero) {
                     ev.const_bits = None;
                 }
@@ -1806,26 +2815,34 @@ fn expr_entropy_val(
             Some(ev)
         }
         Expr::Index { base, index } => {
-            let base_ev = expr_entropy_val(&base.node, entropy, env, fn_defs, depth)?;
+            let base_ev = expr_entropy_val(&base.node, entropy, env, aliases, fn_defs, depth)?;
+            let idx_opt = eval_expr_numeric(&index.node, env)
+                .filter(|f| f.is_finite() && *f >= 0.0 && (*f - f.round()).abs() < 1e-9)
+                .map(|f| f.round() as u64);
             if let Some(elems) = base_ev
                 .list_elems
                 .as_ref()
                 .or(base_ev.tuple_elems.as_ref())
-                && let Some(idx_f) = eval_expr_numeric(&index.node, env)
-                && idx_f.is_finite()
-                && idx_f >= 0.0
-                && (idx_f - idx_f.round()).abs() < 1e-9
+                && let Some(idx_u) = idx_opt
+                && let Some(el) = elems.get(idx_u as usize)
             {
-                let idx_u = idx_f.round() as usize;
-                if let Some(el) = elems.get(idx_u) {
-                    return Some(el.clone());
-                }
+                return Some(el.clone());
+            }
+            if let Some(idx_u) = idx_opt {
+                return Some(slice_entropy_val(
+                    base_ev,
+                    idx_u.saturating_mul(8),
+                    8,
+                    canonical_expr_key(expr),
+                ));
             }
             let max_width = Some(base_ev.max_width.map_or(8.0, |w| w.min(8.0)));
+            let sources = cap_sources_total(&base_ev.sources, 8.0);
             let bits_upper = base_ev.bits_upper.min(8.0);
             Some(EntropyVal {
                 bits_upper,
-                sources: base_ev.sources,
+                sources,
+                bit_map: None,
                 expr_key: Some(canonical_expr_key(expr)),
                 max_width,
                 const_bits: None,
@@ -1836,7 +2853,7 @@ fn expr_entropy_val(
             })
         }
         Expr::Slice { base, start, end } => {
-            let base_ev = expr_entropy_val(&base.node, entropy, env, fn_defs, depth)?;
+            let base_ev = expr_entropy_val(&base.node, entropy, env, aliases, fn_defs, depth)?;
             let lo = match start {
                 Some(s) => eval_expr_numeric(&s.node, env),
                 None => Some(0.0),
@@ -1845,28 +2862,23 @@ fn expr_entropy_val(
                 Some(e) => eval_expr_numeric(&e.node, env),
                 None => base_ev.max_width.map(|w| w / 8.0),
             };
-            if let (Some(lo_v), Some(hi_v)) = (lo, hi) {
-                let slice_bits = ((hi_v - lo_v).max(0.0)) * 8.0;
-                let max_width = Some(
-                    base_ev
-                        .max_width
-                        .map_or(slice_bits, |w| w.min(slice_bits)),
-                );
-                Some(EntropyVal {
-                    bits_upper: base_ev.bits_upper.min(slice_bits),
-                    sources: base_ev.sources,
-                    expr_key: Some(canonical_expr_key(expr)),
-                    max_width,
-                    const_bits: None,
-                    neg_of: None,
-                    const_factor: None,
-                    tuple_elems: None,
-                    list_elems: None,
-                })
+            if let (Some(lo_v), Some(hi_v)) = (lo, hi)
+                && lo_v.is_finite()
+                && hi_v.is_finite()
+            {
+                let start_bits = (lo_v.max(0.0) * 8.0).round() as u64;
+                let width_bits = ((hi_v - lo_v).max(0.0) * 8.0).round() as u64;
+                Some(slice_entropy_val(
+                    base_ev,
+                    start_bits,
+                    width_bits,
+                    canonical_expr_key(expr),
+                ))
             } else {
                 Some(EntropyVal {
                     bits_upper: base_ev.bits_upper,
                     sources: base_ev.sources,
+                    bit_map: None,
                     expr_key: Some(canonical_expr_key(expr)),
                     max_width: base_ev.max_width,
                     const_bits: None,
@@ -1881,16 +2893,31 @@ fn expr_entropy_val(
             if matches!(&callee.node, Expr::Ident(id) if id == "__bit_slice")
                 && args.len() == 3 =>
         {
-            // EVL-10: `a[i : w]` lowers to `__bit_slice(a, i, w)` where `w` is bit width.
-            let base_ev = expr_entropy_val(&args[0].value.node, entropy, env, fn_defs, depth)?;
-            if let Some(width_bits) =
-                eval_expr_numeric(&args[2].value.node, env).filter(|w| w.is_finite())
-            {
-                let w = width_bits.max(0.0);
-                let max_width = Some(base_ev.max_width.map_or(w, |prev| prev.min(w)));
+            // EVL-10: `a[i : w]` lowers to `__bit_slice(a, i, w)` where `i` is bit offset
+            // and `w` is bit width.
+            let base_ev =
+                expr_entropy_val(&args[0].value.node, entropy, env, aliases, fn_defs, depth)?;
+            let start_opt = eval_expr_numeric(&args[1].value.node, env)
+                .filter(|s| s.is_finite() && *s >= 0.0)
+                .map(|s| s.round() as u64);
+            let width_opt = eval_expr_numeric(&args[2].value.node, env)
+                .filter(|w| w.is_finite() && *w >= 0.0)
+                .map(|w| w.round() as u64);
+            if let (Some(start_bits), Some(width_bits)) = (start_opt, width_opt) {
+                Some(slice_entropy_val(
+                    base_ev,
+                    start_bits,
+                    width_bits,
+                    canonical_expr_key(expr),
+                ))
+            } else if let Some(width_bits) = width_opt {
+                let wf = width_bits as f64;
+                let max_width = Some(base_ev.max_width.map_or(wf, |prev| prev.min(wf)));
+                let sources = cap_sources_total(&base_ev.sources, wf);
                 Some(EntropyVal {
-                    bits_upper: base_ev.bits_upper.min(w),
-                    sources: base_ev.sources,
+                    bits_upper: cap_by_width(base_ev.bits_upper.min(wf), max_width),
+                    sources,
+                    bit_map: None,
                     expr_key: Some(canonical_expr_key(expr)),
                     max_width,
                     const_bits: None,
@@ -1903,6 +2930,7 @@ fn expr_entropy_val(
                 Some(EntropyVal {
                     bits_upper: base_ev.bits_upper,
                     sources: base_ev.sources,
+                    bit_map: None,
                     expr_key: Some(canonical_expr_key(expr)),
                     max_width: base_ev.max_width,
                     const_bits: None,
@@ -1913,9 +2941,19 @@ fn expr_entropy_val(
                 })
             }
         }
-        Expr::Call { callee, args, .. } => {
-            eval_fn_return_entropy(&callee.node, args, entropy, env, fn_defs, depth)
-        }
+        Expr::Call { callee, args, .. } => eval_conversion_builtin_entropy(
+            &callee.node,
+            args,
+            entropy,
+            env,
+            aliases,
+            fn_defs,
+            depth,
+            expr,
+        )
+        .or_else(|| {
+            eval_fn_return_entropy(&callee.node, args, entropy, env, aliases, fn_defs, depth)
+        }),
         _ => None,
     }
 }
@@ -1983,23 +3021,9 @@ fn record_sample_pattern(
                 let id = *next_sample_id;
                 *next_sample_id += 1;
                 let src_key = format!("{ns}sample#{id}");
-                let mut sources = BTreeMap::new();
-                if bits > 0.0 {
-                    sources.insert(src_key.clone(), bits);
-                }
                 entropy.insert(
                     name.clone(),
-                    EntropyVal {
-                        bits_upper: bits,
-                        sources,
-                        expr_key: Some(src_key),
-                        max_width: Some(bits),
-                        const_bits: None,
-                        neg_of: None,
-                        const_factor: None,
-                        tuple_elems: None,
-                        list_elems: None,
-                    },
+                    make_source_entropy(src_key.clone(), bits, Some(src_key)),
                 );
             } else {
                 entropy.remove(name);
@@ -2018,21 +3042,7 @@ fn record_sample_pattern(
                 let id = *next_sample_id;
                 *next_sample_id += 1;
                 let src_key = format!("{ns}sample#{id}");
-                let mut sources = BTreeMap::new();
-                if bits > 0.0 {
-                    sources.insert(src_key.clone(), bits);
-                }
-                let shared = EntropyVal {
-                    bits_upper: bits,
-                    sources,
-                    expr_key: Some(src_key),
-                    max_width: Some(bits),
-                    const_bits: None,
-                    neg_of: None,
-                    const_factor: None,
-                    tuple_elems: None,
-                    list_elems: None,
-                };
+                let shared = make_source_entropy(src_key.clone(), bits, Some(src_key));
                 for p in pats {
                     bind_shared_sample_pattern(p, &shared, entropy);
                 }
@@ -2068,23 +3078,35 @@ fn bind_tuple_pattern_from_val(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_assign_pattern(
     pattern: &Pattern,
     ty: Option<&TypeExpr>,
     value: &Expr,
     entropy: &mut EntropyEnv,
     env: &NumericEnv,
+    aliases: &TypeAliasEnv,
     fn_defs: &FnDefs,
     depth: usize,
 ) {
     match pattern {
         Pattern::Ident(var) => {
-            if let Some(mut ev) = expr_entropy_val(value, entropy, env, fn_defs, depth) {
+            if let Some(mut ev) = expr_entropy_val(value, entropy, env, aliases, fn_defs, depth) {
                 if let Some(t) = ty
-                    && let Some(w) = eval_type_bits(t, env)
+                    && let Some(w) = eval_type_bits_with_aliases(t, env, aliases)
                 {
-                    ev.max_width = Some(ev.max_width.map_or(w, |prev| prev.min(w)));
-                    ev.bits_upper = cap_by_width(ev.bits_upper, ev.max_width);
+                    if ev.max_width.is_some_and(|prev| w < prev) && w.is_finite() && w >= 0.0 {
+                        let wu = if w >= (MAX_CONST_BITS as f64) {
+                            MAX_CONST_BITS as u64
+                        } else {
+                            w.round() as u64
+                        };
+                        let key = ev.expr_key.clone().unwrap_or_default();
+                        ev = slice_entropy_val(ev, 0, wu, key);
+                    } else {
+                        ev.max_width = Some(ev.max_width.map_or(w, |prev| prev.min(w)));
+                        ev.bits_upper = cap_by_width(ev.bits_upper, ev.max_width);
+                    }
                 }
                 entropy.insert(var.clone(), ev);
             } else {
@@ -2096,9 +3118,9 @@ fn record_assign_pattern(
                 && vs.len() == pats.len()
             {
                 for (p, v) in pats.iter().zip(vs.iter()) {
-                    record_assign_pattern(p, None, &v.node, entropy, env, fn_defs, depth);
+                    record_assign_pattern(p, None, &v.node, entropy, env, aliases, fn_defs, depth);
                 }
-            } else if let Some(ev) = expr_entropy_val(value, entropy, env, fn_defs, depth) {
+            } else if let Some(ev) = expr_entropy_val(value, entropy, env, aliases, fn_defs, depth) {
                 bind_tuple_pattern_from_val(pattern, &ev, entropy);
             } else {
                 for p in pats {
@@ -2116,6 +3138,7 @@ fn visit_expr_keys(
     expr: &Expr,
     entropy: &EntropyEnv,
     env: &NumericEnv,
+    aliases: &TypeAliasEnv,
     fn_defs: &FnDefs,
     out: &mut Vec<f64>,
 ) {
@@ -2142,7 +3165,8 @@ fn visit_expr_keys(
                     };
                     if is_key_arg {
                         found_named_key = true;
-                        if let Some(ev) = expr_entropy_val(&arg.value.node, entropy, env, fn_defs, 0)
+                        if let Some(ev) =
+                            expr_entropy_val(&arg.value.node, entropy, env, aliases, fn_defs, 0)
                         {
                             out.push(ev.bits_upper);
                         }
@@ -2186,73 +3210,76 @@ fn visit_expr_keys(
                             })
                     };
                     if let Some(arg) = chosen
-                        && let Some(ev) = expr_entropy_val(&arg.value.node, entropy, env, fn_defs, 0)
+                        && let Some(ev) =
+                            expr_entropy_val(&arg.value.node, entropy, env, aliases, fn_defs, 0)
                     {
                         out.push(ev.bits_upper);
                     }
                 }
             }
             for arg in args {
-                visit_expr_keys(&arg.value.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&arg.value.node, entropy, env, aliases, fn_defs, out);
             }
             for (_, e) in using {
-                visit_expr_keys(&e.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&e.node, entropy, env, aliases, fn_defs, out);
             }
         }
         Expr::Unary { expr, .. }
         | Expr::InlineSample(expr)
         | Expr::Card(expr)
-        | Expr::Prob(expr) => visit_expr_keys(&expr.node, entropy, env, fn_defs, out),
+        | Expr::Prob(expr) => visit_expr_keys(&expr.node, entropy, env, aliases, fn_defs, out),
         Expr::Binary { lhs, rhs, .. } => {
-            visit_expr_keys(&lhs.node, entropy, env, fn_defs, out);
-            visit_expr_keys(&rhs.node, entropy, env, fn_defs, out);
+            visit_expr_keys(&lhs.node, entropy, env, aliases, fn_defs, out);
+            visit_expr_keys(&rhs.node, entropy, env, aliases, fn_defs, out);
         }
-        Expr::Field { base, .. } => visit_expr_keys(&base.node, entropy, env, fn_defs, out),
+        Expr::Field { base, .. } => visit_expr_keys(&base.node, entropy, env, aliases, fn_defs, out),
         Expr::Index { base, index } => {
-            visit_expr_keys(&base.node, entropy, env, fn_defs, out);
-            visit_expr_keys(&index.node, entropy, env, fn_defs, out);
+            visit_expr_keys(&base.node, entropy, env, aliases, fn_defs, out);
+            visit_expr_keys(&index.node, entropy, env, aliases, fn_defs, out);
         }
         Expr::Slice { base, start, end } => {
-            visit_expr_keys(&base.node, entropy, env, fn_defs, out);
+            visit_expr_keys(&base.node, entropy, env, aliases, fn_defs, out);
             if let Some(s) = start {
-                visit_expr_keys(&s.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&s.node, entropy, env, aliases, fn_defs, out);
             }
             if let Some(e) = end {
-                visit_expr_keys(&e.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&e.node, entropy, env, aliases, fn_defs, out);
             }
         }
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
             for x in xs {
-                visit_expr_keys(&x.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&x.node, entropy, env, aliases, fn_defs, out);
             }
         }
         Expr::Map(xs) => {
             for (k, v) in xs {
-                visit_expr_keys(&k.node, entropy, env, fn_defs, out);
-                visit_expr_keys(&v.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&k.node, entropy, env, aliases, fn_defs, out);
+                visit_expr_keys(&v.node, entropy, env, aliases, fn_defs, out);
             }
         }
         Expr::ListComp { elem, iter, filter, .. }
         | Expr::SetComp { elem, iter, filter, .. } => {
-            visit_expr_keys(&elem.node, entropy, env, fn_defs, out);
-            visit_expr_keys(&iter.node, entropy, env, fn_defs, out);
+            visit_expr_keys(&elem.node, entropy, env, aliases, fn_defs, out);
+            visit_expr_keys(&iter.node, entropy, env, aliases, fn_defs, out);
             if let Some(f) = filter {
-                visit_expr_keys(&f.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&f.node, entropy, env, aliases, fn_defs, out);
             }
         }
         Expr::IfExpr { cond, then_expr, else_expr } => {
-            visit_expr_keys(&cond.node, entropy, env, fn_defs, out);
-            visit_expr_keys(&then_expr.node, entropy, env, fn_defs, out);
-            visit_expr_keys(&else_expr.node, entropy, env, fn_defs, out);
+            visit_expr_keys(&cond.node, entropy, env, aliases, fn_defs, out);
+            visit_expr_keys(&then_expr.node, entropy, env, aliases, fn_defs, out);
+            visit_expr_keys(&else_expr.node, entropy, env, aliases, fn_defs, out);
         }
         _ => {}
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_stmt_keys(
     stmts: &[Spanned<Stmt>],
     entropy: &mut EntropyEnv,
     env: &NumericEnv,
+    aliases: &TypeAliasEnv,
     fn_defs: &FnDefs,
     next_sample_id: &mut usize,
     out: &mut Vec<f64>,
@@ -2260,50 +3287,64 @@ fn visit_stmt_keys(
     for s in stmts {
         match &s.node {
             Stmt::Assign { pattern, ty, value } => {
-                visit_expr_keys(&value.node, entropy, env, fn_defs, out);
-                record_assign_pattern(pattern, ty.as_ref(), &value.node, entropy, env, fn_defs, 0);
+                visit_expr_keys(&value.node, entropy, env, aliases, fn_defs, out);
+                record_assign_pattern(
+                    pattern,
+                    ty.as_ref(),
+                    &value.node,
+                    entropy,
+                    env,
+                    aliases,
+                    fn_defs,
+                    0,
+                );
             }
             Stmt::Sample { pattern, dist } => {
-                visit_expr_keys(&dist.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&dist.node, entropy, env, aliases, fn_defs, out);
                 record_sample_pattern(pattern, &dist.node, env, "", next_sample_id, entropy);
             }
-            Stmt::Recv { source, .. } => visit_expr_keys(&source.node, entropy, env, fn_defs, out),
+            Stmt::Recv { pattern, source, .. } => {
+                // DS:EXT-GW5-48: bind/overwrite pattern vars from received source entropy
+                // so `k <- 0:128` replaces stale 128-bit entropy with 0.0 b.
+                visit_expr_keys(&source.node, entropy, env, aliases, fn_defs, out);
+                record_assign_pattern(pattern, None, &source.node, entropy, env, aliases, fn_defs, 0);
+            }
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
-                visit_expr_keys(&cond.node, entropy, env, fn_defs, out)
+                visit_expr_keys(&cond.node, entropy, env, aliases, fn_defs, out)
             }
             Stmt::Print(xs) | Stmt::Log(xs) => {
                 for x in xs {
-                    visit_expr_keys(&x.node, entropy, env, fn_defs, out);
+                    visit_expr_keys(&x.node, entropy, env, aliases, fn_defs, out);
                 }
             }
             Stmt::Output(e) | Stmt::Yield(e) | Stmt::Send { msg: e, .. } | Stmt::Deliver { msg: e, .. } => {
-                visit_expr_keys(&e.node, entropy, env, fn_defs, out)
+                visit_expr_keys(&e.node, entropy, env, aliases, fn_defs, out)
             }
             Stmt::Leak(args) | Stmt::Plot { args } => {
                 for a in args {
-                    visit_expr_keys(&a.value.node, entropy, env, fn_defs, out);
+                    visit_expr_keys(&a.value.node, entropy, env, aliases, fn_defs, out);
                 }
             }
             Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
-                visit_expr_keys(&e.node, entropy, env, fn_defs, out)
+                visit_expr_keys(&e.node, entropy, env, aliases, fn_defs, out)
             }
             Stmt::For { iter, body, .. } => {
-                visit_expr_keys(&iter.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&iter.node, entropy, env, aliases, fn_defs, out);
                 let mut loop_env = entropy.clone();
-                visit_stmt_keys(body, &mut loop_env, env, fn_defs, next_sample_id, out);
+                visit_stmt_keys(body, &mut loop_env, env, aliases, fn_defs, next_sample_id, out);
                 let merged = merge_entropy_envs(entropy, &[entropy.clone(), loop_env]);
                 *entropy = merged;
             }
             Stmt::While { cond, body, .. } => {
-                visit_expr_keys(&cond.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&cond.node, entropy, env, aliases, fn_defs, out);
                 let mut loop_env = entropy.clone();
-                visit_stmt_keys(body, &mut loop_env, env, fn_defs, next_sample_id, out);
+                visit_stmt_keys(body, &mut loop_env, env, aliases, fn_defs, next_sample_id, out);
                 let merged = merge_entropy_envs(entropy, &[entropy.clone(), loop_env]);
                 *entropy = merged;
             }
             Stmt::Loop { body } => {
                 let mut loop_env = entropy.clone();
-                visit_stmt_keys(body, &mut loop_env, env, fn_defs, next_sample_id, out);
+                visit_stmt_keys(body, &mut loop_env, env, aliases, fn_defs, next_sample_id, out);
                 let merged = merge_entropy_envs(entropy, &[entropy.clone(), loop_env]);
                 *entropy = merged;
             }
@@ -2312,74 +3353,191 @@ fn visit_stmt_keys(
                 then_branch,
                 else_branch,
             } => {
-                visit_expr_keys(&cond.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&cond.node, entropy, env, aliases, fn_defs, out);
                 let mut then_env = entropy.clone();
-                visit_stmt_keys(then_branch, &mut then_env, env, fn_defs, next_sample_id, out);
+                visit_stmt_keys(then_branch, &mut then_env, env, aliases, fn_defs, next_sample_id, out);
                 let mut else_env = entropy.clone();
                 if let Some(eb) = else_branch {
-                    visit_stmt_keys(eb, &mut else_env, env, fn_defs, next_sample_id, out);
+                    visit_stmt_keys(eb, &mut else_env, env, aliases, fn_defs, next_sample_id, out);
                 }
                 let merged = merge_entropy_envs(entropy, &[then_env, else_env]);
                 *entropy = merged;
             }
             Stmt::Match { scrutinee, arms } => {
-                visit_expr_keys(&scrutinee.node, entropy, env, fn_defs, out);
+                visit_expr_keys(&scrutinee.node, entropy, env, aliases, fn_defs, out);
                 if !arms.is_empty() {
+                    let scrut_ev =
+                        expr_entropy_val(&scrutinee.node, entropy, env, aliases, fn_defs, 0);
                     let mut branch_envs = Vec::with_capacity(arms.len());
-                    for (_, body) in arms {
+                    for (pat, body) in arms {
                         let mut arm_env = entropy.clone();
-                        visit_stmt_keys(body, &mut arm_env, env, fn_defs, next_sample_id, out);
+                        let mut pat_vars = BTreeSet::new();
+                        collect_pattern_idents(pat, &mut pat_vars);
+                        bind_match_pattern_from_val(
+                            pat,
+                            &scrutinee.node,
+                            scrut_ev.as_ref(),
+                            &mut arm_env,
+                            env,
+                            aliases,
+                            fn_defs,
+                            0,
+                        );
+                        visit_stmt_keys(
+                            body,
+                            &mut arm_env,
+                            env,
+                            aliases,
+                            fn_defs,
+                            next_sample_id,
+                            out,
+                        );
+                        restore_pattern_scoped_vars(&mut arm_env, entropy, &pat_vars);
                         branch_envs.push(arm_env);
                     }
                     let merged = merge_entropy_envs(entropy, &branch_envs);
                     *entropy = merged;
                 }
             }
-            Stmt::Expr(e) => visit_expr_keys(&e.node, entropy, env, fn_defs, out),
+            Stmt::Expr(e) => visit_expr_keys(&e.node, entropy, env, aliases, fn_defs, out),
             _ => {}
         }
     }
 }
 
+fn seed_param_entropy(
+    params: &[Param],
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+) -> EntropyEnv {
+    let mut entropy = EntropyEnv::new();
+    for p in params {
+        if let Some(ty) = &p.ty
+            && let Some(bits) = eval_type_bits_with_aliases(ty, env, aliases)
+        {
+            let src_key = format!("param:{}", p.name);
+            entropy.insert(
+                p.name.clone(),
+                make_source_entropy(src_key.clone(), bits, Some(src_key)),
+            );
+        }
+    }
+    entropy
+}
+
 /// Derive the minimum key entropy observed inside a scheme method body by
 /// seeding every typed parameter with its bit width and tracing `Stmt::Sample`
 /// and `Stmt::Assign` through keyed catalog primitive calls.
+#[allow(dead_code)]
 pub(crate) fn scheme_method_keyspace_bits_with_fns(
     params: &[Param],
     body: &[Spanned<Stmt>],
     env: &NumericEnv,
     fn_defs: &FnDefs,
 ) -> Option<f64> {
-    let mut entropy = EntropyEnv::new();
-    for p in params {
-        if let Some(ty) = &p.ty
-            && let Some(bits) = eval_type_bits(ty, env)
-        {
-            let src_key = format!("param:{}", p.name);
-            let mut sources = BTreeMap::new();
-            if bits > 0.0 {
-                sources.insert(src_key.clone(), bits);
-            }
-            entropy.insert(
-                p.name.clone(),
-                EntropyVal {
-                    bits_upper: bits,
-                    sources,
-                    expr_key: Some(src_key),
-                    max_width: Some(bits),
-                    const_bits: None,
-                    neg_of: None,
-                    const_factor: None,
-                    tuple_elems: None,
-                    list_elems: None,
-                },
-            );
-        }
-    }
+    scheme_method_keyspace_bits_with_aliases(params, body, env, &TypeAliasEnv::new(), fn_defs)
+}
+
+pub(crate) fn scheme_method_keyspace_bits_with_aliases(
+    params: &[Param],
+    body: &[Spanned<Stmt>],
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+    fn_defs: &FnDefs,
+) -> Option<f64> {
+    let mut entropy = seed_param_entropy(params, env, aliases);
     let mut keys = Vec::new();
     let mut next_sample_id = 0usize;
-    visit_stmt_keys(body, &mut entropy, env, fn_defs, &mut next_sample_id, &mut keys);
+    visit_stmt_keys(
+        body,
+        &mut entropy,
+        env,
+        aliases,
+        fn_defs,
+        &mut next_sample_id,
+        &mut keys,
+    );
     keys.into_iter()
+        .filter(|b| b.is_finite() && *b >= 0.0)
+        .reduce(f64::min)
+}
+
+/// Derive the minimum return-value entropy (in bits) of a `keygen()`/`gen()`
+/// method body (`Kimi:RT-7-4`). For asymmetric schemes returning `(pk, sk)`,
+/// takes the minimum across tuple elements; for symmetric schemes, uses the
+/// deduplicated joint entropy so `(k, k)` does not double-count `k`.
+pub(crate) fn keygen_return_entropy_bits_with_aliases(
+    params: &[Param],
+    body: &[Spanned<Stmt>],
+    scheme_kind: Option<&str>,
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+    fn_defs: &FnDefs,
+) -> Option<f64> {
+    let mut entropy = seed_param_entropy(params, env, aliases);
+    let mut returns = Vec::new();
+    let mut dummy_keys = Vec::new();
+    let mut next_sample_id = 0usize;
+    collect_fn_returns(
+        body,
+        &mut entropy,
+        env,
+        aliases,
+        fn_defs,
+        0,
+        "keygen#",
+        &mut next_sample_id,
+        &mut dummy_keys,
+        &mut returns,
+    );
+    let is_sym = scheme_kind.is_some_and(is_symmetric_tuple_key_scheme_kind);
+    returns
+        .into_iter()
+        .filter_map(|ev| {
+            if !is_sym
+                && let Some(elems) = ev.tuple_elems
+            {
+                elems
+                    .into_iter()
+                    .map(|el| el.bits_upper)
+                    .filter(|b| b.is_finite() && *b >= 0.0)
+                    .reduce(f64::min)
+            } else {
+                (ev.bits_upper.is_finite() && ev.bits_upper >= 0.0).then_some(ev.bits_upper)
+            }
+        })
+        .reduce(f64::min)
+}
+
+/// Derive the minimum return-value bit-width bound of a `mac`/`tag` method body
+/// (`Opus:RT-7-1`, `DS:EXT-GW5-107`). Uses `max_width` when known, falling back
+/// to `bits_upper`.
+pub(crate) fn method_return_width_bits_with_aliases(
+    params: &[Param],
+    body: &[Spanned<Stmt>],
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+    fn_defs: &FnDefs,
+) -> Option<f64> {
+    let mut entropy = seed_param_entropy(params, env, aliases);
+    let mut returns = Vec::new();
+    let mut dummy_keys = Vec::new();
+    let mut next_sample_id = 0usize;
+    collect_fn_returns(
+        body,
+        &mut entropy,
+        env,
+        aliases,
+        fn_defs,
+        0,
+        "ret#",
+        &mut next_sample_id,
+        &mut dummy_keys,
+        &mut returns,
+    );
+    returns
+        .into_iter()
+        .filter_map(|ev| ev.max_width.or(Some(ev.bits_upper)))
         .filter(|b| b.is_finite() && *b >= 0.0)
         .reduce(f64::min)
 }
@@ -2392,10 +3550,27 @@ pub(crate) fn game_keyspace_bits_with_fns(
     env: &NumericEnv,
     fn_defs: &FnDefs,
 ) -> Option<f64> {
+    game_keyspace_bits_with_aliases(body, env, &TypeAliasEnv::new(), fn_defs)
+}
+
+pub(crate) fn game_keyspace_bits_with_aliases(
+    body: &[Spanned<Stmt>],
+    env: &NumericEnv,
+    aliases: &TypeAliasEnv,
+    fn_defs: &FnDefs,
+) -> Option<f64> {
     let mut entropy = EntropyEnv::new();
     let mut keys = Vec::new();
     let mut next_sample_id = 0usize;
-    visit_stmt_keys(body, &mut entropy, env, fn_defs, &mut next_sample_id, &mut keys);
+    visit_stmt_keys(
+        body,
+        &mut entropy,
+        env,
+        aliases,
+        fn_defs,
+        &mut next_sample_id,
+        &mut keys,
+    );
     keys.into_iter()
         .filter(|b| b.is_finite() && *b >= 0.0)
         .reduce(f64::min)

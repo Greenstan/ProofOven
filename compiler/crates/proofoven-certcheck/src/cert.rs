@@ -1,7 +1,7 @@
 //! Canonical `ProofCertificateV1` schema, deterministic resource limits (`CheckLimits`),
 //! structured `RejectReason` diagnostics, and pure-Rust L3 certificate verifier.
 
-use crate::hop::{validate_hop_evidence, HopProof};
+use crate::hop::{validate_hop_evidence, HopEvidence, HopProof};
 use crate::lrat::{check_lrat_with_limits, CnfFormula, LratStep};
 use crate::rat::{RatBound, RatError};
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,12 @@ pub struct CheckLimits {
     pub max_expr_nodes: usize,
     pub max_rat_bits: u64,
     pub max_lrat_clauses: usize,
+    #[serde(default = "default_allow_unbound_v1_reduction")]
+    pub allow_unbound_v1_reduction: bool,
+}
+
+fn default_allow_unbound_v1_reduction() -> bool {
+    false
 }
 
 impl Default for CheckLimits {
@@ -38,8 +44,18 @@ impl Default for CheckLimits {
             max_expr_nodes: 16_384,
             max_rat_bits: 4096,
             max_lrat_clauses: 65_536,
+            allow_unbound_v1_reduction: false,
         }
     }
+}
+
+/// Return `true` if any hop in a V1 certificate carries `HopEvidence::Reduction`.
+/// Unbound V1 `Reduction` certificates cannot be accepted standalone without
+/// `--source <file.oven>` binding.
+pub fn has_v1_reduction_hop(cert: &ProofCertificateV1) -> bool {
+    cert.hops
+        .iter()
+        .any(|h| matches!(h.evidence, HopEvidence::Reduction(_)))
 }
 
 /// ProofOven rigor level matching `ProofOven.Kernel.RigorLevel`.
@@ -329,6 +345,9 @@ pub enum RejectReason {
         hop_index: usize,
         theorem_name: String,
     },
+    UnboundV1Reduction {
+        detail: String,
+    },
 }
 
 impl RejectReason {
@@ -394,6 +413,7 @@ impl RejectReason {
             RejectReason::HybridTemplateFailed { .. } => "E_CERT_V2_HYBRID_TEMPLATE_FAILED",
             RejectReason::TreeForkingInvalid { .. } => "E_CERT_V2_TREE_FORKING_INVALID",
             RejectReason::LeanWitnessUnverified { .. } => "E_CERT_V2_LEAN_WITNESS_UNVERIFIED",
+            RejectReason::UnboundV1Reduction { .. } => "E_CERT_SOURCE_MISMATCH",
         }
     }
 }
@@ -679,6 +699,20 @@ pub fn check_certificate(cert: &ProofCertificateV1, limits: &CheckLimits) -> Cer
                 },
             );
         }
+    }
+
+    // 10. Refuse standalone V1 `Reduction` hops when caller requires `--source` binding
+    // (`Kimi:RT-2-1` / `FAM-43`). Checked after evidence/bound/LRAT verification so malformed
+    // or opaque reduction forgeries continue reporting their specific structural error code.
+    if !limits.allow_unbound_v1_reduction && has_v1_reduction_hop(cert) {
+        return CertCheckResult::reject(
+            receipt,
+            cert.hops.len(),
+            cert.lrat_proofs.len(),
+            RejectReason::UnboundV1Reduction {
+                detail: "V1 Reduction hops require `--source <file.oven>` binding and cannot be accepted standalone".to_string(),
+            },
+        );
     }
 
     CertCheckResult::accept(receipt, cert.hops.len(), cert.lrat_proofs.len())
@@ -1150,9 +1184,16 @@ pub(crate) fn prescan_strict_json(json: &str) -> Result<(), RejectReason> {
     }
 }
 
-/// Deserialize and verify a `ProofCertificateV1` JSON payload under default `CheckLimits`.
+/// Deserialize and verify a `ProofCertificateV1` JSON payload under default `CheckLimits`,
+/// refusing standalone unbound V1 `Reduction` hops (`E_CERT_SOURCE_MISMATCH`).
 pub fn check_certificate_json(json: &str) -> CertCheckResult {
-    check_certificate_json_with_limits(json, &CheckLimits::default())
+    check_certificate_json_with_limits(
+        json,
+        &CheckLimits {
+            allow_unbound_v1_reduction: false,
+            ..CheckLimits::default()
+        },
+    )
 }
 
 /// Deserialize and verify a `ProofCertificateV1` JSON payload under explicit `CheckLimits`.

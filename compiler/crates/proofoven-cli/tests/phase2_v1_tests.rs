@@ -195,19 +195,12 @@ refine weak_rsa:
     std::fs::write(
         &ristretto_file,
         r#"level L2
-lemma step_ddh
-  assuming DDH(G)
-  claim: H0 ~= H1
-  bound: Adv(DDH(G))
-proof:
-  H0 ~> H1 by reduce DDH(G) using Red_S | loss: Adv(DDH(G))
-
 theorem collapse_ristretto
   assuming DDH(G)
   claim: Real ~= Ideal
   bound: delta * Adv(DDH(G))
 proof:
-  Real ~> Ideal by hybrid r in 1..=delta using step_ddh | loss: delta * Adv(DDH(G))
+  Real ~> Ideal by hybrid r in 1..=delta using DDH(G) | loss: delta * Adv(DDH(G))
 
 refine collapse_ristretto:
   profile: delta = 1024, metric = br-fixed
@@ -239,19 +232,12 @@ fn estimate_reports_br_fixed_vs_mw_workfactor_and_param_fixes() {
     std::fs::write(
         &spec_file,
         r#"level L2
-lemma step_ddh
-  assuming DDH(G)
-  claim: H0 ~= H1
-  bound: Adv(DDH(G))
-proof:
-  H0 ~> H1 by reduce DDH(G) using Red_S | loss: Adv(DDH(G))
-
 theorem ddh_hybrid
   assuming DDH(G)
   claim: Real ~= Ideal
   bound: delta * Adv(DDH(G))
 proof:
-  Real ~> Ideal by hybrid r in 1..=delta using step_ddh | loss: delta * Adv(DDH(G))
+  Real ~> Ideal by hybrid r in 1..=delta using DDH(G) | loss: delta * Adv(DDH(G))
 
 refine ddh_hybrid:
   profile: delta = 1024
@@ -294,7 +280,7 @@ refine ddh_hybrid:
     assert!((mw_prov - 172.0).abs() <= 0.2, "mw_prov={mw_prov}");
     assert!((mw_gap - 20.0).abs() <= 0.2, "mw_gap={mw_gap}");
 
-    // Target higher than provable -> exit 4 + param fix suggestions
+    // Target higher than provable on Shor-broken DDH under --quantum -> exit 5 (Burnt) + param fix suggestions
     let q_out = run_oven(&[
         "estimate",
         spec_file.to_str().unwrap(),
@@ -304,9 +290,15 @@ refine ddh_hybrid:
         "--format",
         "json",
     ]);
-    assert_eq!(q_out.status.code(), Some(4));
+    assert_eq!(q_out.status.code(), Some(5));
     let q_json: serde_json::Value = serde_json::from_slice(&q_out.stdout).unwrap();
-    assert_eq!(q_json["verdict"], "BurntWeak");
+    assert_eq!(q_json["verdict"], "Burnt");
+    assert!(
+        q_json["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E_ADEQ_QUANTUM_BROKEN_ASSUMP")),
+        "expected E_ADEQ_QUANTUM_BROKEN_ASSUMP: {q_json}"
+    );
     let fixes = q_json["estimates"][0]["param_fix_suggestions"]
         .as_array()
         .unwrap();

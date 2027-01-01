@@ -1773,8 +1773,17 @@ pub fn cmd_test(
         for (file, o) in &all_rows {
             if !o.passed {
                 if o.inconclusive {
+                    let diag_code = if o
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with("W_SCHEME_ROUNDTRIP_UNTESTABLE"))
+                    {
+                        "W_SCHEME_ROUNDTRIP_UNTESTABLE"
+                    } else {
+                        "W_TEST_INCONCLUSIVE"
+                    };
                     sarif_diags.push(DiagnosticEnvelope::warning(
-                        "W_TEST_INCONCLUSIVE",
+                        diag_code,
                         proofoven_syntax::Span::default(),
                         format!(
                             "{file}: test `{}` inconclusive: {}",

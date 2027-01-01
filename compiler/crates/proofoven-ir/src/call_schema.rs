@@ -155,16 +155,22 @@ pub fn classify_verify_owner(fname: &str) -> VerifyKind {
         return VerifyKind::Unknown;
     };
     let owner_lc = owner.to_ascii_lowercase();
-    if owner_lc.contains("mac")
-        || owner_lc.contains("hmac")
-        || owner_lc.contains("cmac")
-        || owner_lc.contains("gmac")
-        || owner_lc.contains("poly1305")
-        || owner_lc.contains("tag")
+    let owner_tail = owner_lc.rsplit('.').next().unwrap_or(&owner_lc);
+    if matches!(
+        owner_tail,
+        "mac" | "hmac" | "cmac" | "gmac" | "kmac" | "poly1305" | "siphash" | "tag"
+    ) || owner_tail.starts_with("hmac")
+        || owner_tail.starts_with("cmac")
+        || owner_tail.starts_with("gmac")
+        || owner_tail.starts_with("kmac")
+        || owner_tail.starts_with("poly1305")
+        || owner_tail.starts_with("siphash")
+        || owner_tail.starts_with("mac_")
+        || owner_tail.ends_with("_mac")
+        || owner_tail.ends_with("_tag")
     {
         return VerifyKind::Mac;
     }
-    let owner_tail = owner_lc.rsplit('.').next().unwrap_or(&owner_lc);
     if matches!(
         owner_tail,
         "ds" | "sig" | "sign" | "ed25519" | "ecdsa" | "rsa_pss" | "schnorr" | "bls" | "dilithium"
@@ -400,5 +406,21 @@ pub fn hiding_key_arg_indices(fname: &str, arity: usize) -> Option<&'static [usi
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod classify_verify_owner_tests {
+    use super::{classify_verify_owner, VerifyKind};
+
+    #[test]
+    fn segment_delimited_verify_owner_avoids_substring_false_positives() {
+        assert_eq!(classify_verify_owner("Machine.verify"), VerifyKind::Unknown);
+        assert_eq!(classify_verify_owner("Stage.verify"), VerifyKind::Unknown);
+        assert_eq!(classify_verify_owner("Storage.verify"), VerifyKind::Unknown);
+        assert_eq!(classify_verify_owner("HMAC_SHA256.verify"), VerifyKind::Mac);
+        assert_eq!(classify_verify_owner("Poly1305.verify"), VerifyKind::Mac);
+        assert_eq!(classify_verify_owner("My_MAC.verify"), VerifyKind::Mac);
+        assert_eq!(classify_verify_owner("Ed25519.verify"), VerifyKind::Signature);
     }
 }

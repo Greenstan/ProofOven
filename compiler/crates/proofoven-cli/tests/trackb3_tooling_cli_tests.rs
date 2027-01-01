@@ -113,8 +113,9 @@ bench "fabricated":
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        combined.contains("failed to measure") && combined.contains("does_not_exist"),
-        "expected measurement error, got:\n{combined}"
+        combined.contains("does_not_exist")
+            && (combined.contains("failed to measure") || combined.contains("E_NAME_UNDEFINED")),
+        "expected measurement or undefined-name error, got:\n{combined}"
     );
     let _ = fs::remove_dir_all(&dir);
 }

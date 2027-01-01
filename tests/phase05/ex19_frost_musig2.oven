@@ -10,7 +10,7 @@ module EX19_FROST_MuSig2(secparam lambda = 128, t = 2, n = 3):
 
   @latex(fig = "fig:ex19-frost-musig2", style = "cryptocode")
   protocol FROST_MuSig2_Threshold
-    assuming DLOG(G), PRF(SHA256)
+    assuming DLOG(G), PRF(HMAC_SHA256)
     threat malicious static (1-of-3, PPT)
   :
     cohort Signers(3, threshold: 2)
@@ -56,7 +56,7 @@ module EX19_FROST_MuSig2(secparam lambda = 128, t = 2, n = 3):
     gpk <-$ G
     return (gpk, rho)
 
-  reduction Red_FROST_Binding(f) for PRF(SHA256):
+  reduction Red_FROST_Binding(f) for PRF(HMAC_SHA256):
     rho = f(bind_in)
     x <-$ Z_q
     gpk = x * G
@@ -67,13 +67,13 @@ module EX19_FROST_MuSig2(secparam lambda = 128, t = 2, n = 3):
     return (gpk, rho)
 
   theorem frost_euf_cma_security
-    assuming DLOG(G), PRF(SHA256)
+    assuming DLOG(G), PRF(HMAC_SHA256)
     threat malicious static (1-of-3, PPT)
     claim: Real_FROST_Sign ~= Ideal_ThresholdSign
-    bound: Adv(DLOG(G)) + Adv(PRF(SHA256))
+    bound: Adv(DLOG(G)) + Adv(PRF(HMAC_SHA256))
   proof:
     Real_FROST_Sign
-      ~> H_BindFactor        by reduce PRF(SHA256) using Red_FROST_Binding | loss: Adv(PRF(SHA256))
+      ~> H_BindFactor        by reduce PRF(HMAC_SHA256) using Red_FROST_Binding | loss: Adv(PRF(HMAC_SHA256))
       ~> Ideal_ThresholdSign by reduce DLOG(G) using Red_FROST_DL          | loss: Adv(DLOG(G))
 
   refine frost_euf_cma_security:

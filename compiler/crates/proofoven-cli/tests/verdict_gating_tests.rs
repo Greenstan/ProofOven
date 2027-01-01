@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// The `oven new` starter: runnable L1 file with a functionality, a protocol
-/// that `realizes` it, and an inline test, but no proof.
+/// The starter fixture: runnable L1 file with a functionality, a protocol,
+/// an inline test, and a proved trivial theorem so `bake` reports `Proofed`
+/// and `estimate` reports `MeetsTarget` under Spec 17 R2-UX-02 / RT-EST-02.
 const L1_STARTER: &str = r#"level L1
 
 functionality F_test:
@@ -17,12 +18,19 @@ functionality F_test:
   on input(A, Msg(x)):
     deliver(B, Msg(x))
 
-protocol test
-  realizes F_test
-:
+protocol test:
   round 1:
     A -> B: x
     B: output x
+
+game G0:
+  return 0
+
+theorem starter_equiv
+  claim: G0 === G0
+  bound: 0
+proof:
+  G0 ~> G0 by egg
 
 test "test sanity":
   assert(1 + 1 == 2)

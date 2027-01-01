@@ -1,6 +1,7 @@
 use crate::bake::{
-    certify_prover_report, extract_security_claims, gate_analysis_against_claims,
-    inject_legacy_primitive_protocol_witnesses, lower_and_check_with_level, Stage4CertOptions,
+    certify_prover_report, collect_uncovered_security_target_diags, extract_security_claims,
+    gate_analysis_against_claims, inject_legacy_primitive_protocol_witnesses,
+    lower_and_check_with_level, run_zk_bake_checks, Stage4CertOptions,
 };
 use crate::common::{
     build_eval_options, dedup_diagnostics, emit_io_error, is_valid_lean_root, level_name,
@@ -10,13 +11,15 @@ use crate::kitchen::KitchenManifest;
 use crate::mutate::run_soundness_mutant_suite;
 use crate::render::{render_card, RenderConfig};
 use proofoven_cryptanalysis::plugin_registry::DetectorRegistry;
-use proofoven_cryptanalysis::run_l1_falsifier;
+use proofoven_cryptanalysis::{run_l1_falsifier, AttackOptions};
 use proofoven_eval::EvalOptions;
 use proofoven_ir::{check_adequacy, OvenVerdict, Severity};
 use proofoven_lean_bridge::audit_axioms_and_bijection;
 use proofoven_prover::{prove_ir, ProverConfig};
 use proofoven_syntax::{Level, Spanned, TopDecl};
+use rayon::prelude::*;
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
@@ -384,9 +387,10 @@ fn verify_single_oven_file(
         details.push(format!("[{}] {}", d.code, d.message));
     }
 
-    // Stage 2: L1 Falsifier + Legacy/Broken Primitive Guardrail (claim-gated, shared with `oven bake`)
+    // Stage 2: L1 Falsifier + Legacy/Broken Primitive Guardrail + ZK AC4 checks (claim-gated, shared with `oven bake`)
     let mut analysis = run_l1_falsifier(&compiled.ir);
     inject_legacy_primitive_protocol_witnesses(&ast, &compiled.ir, &mut analysis, opts.strict);
+    let _ = run_zk_bake_checks(&ast, &compiled.ir, AttackOptions::default(), &mut analysis);
     let claims = extract_security_claims(&ast, &compiled.ir);
     let has_no_claims = claims.claims.is_empty();
     if has_no_claims {
@@ -453,6 +457,20 @@ fn verify_single_oven_file(
         }
     }
 
+    // Stage 2b: Information-flow check (parity with `oven bake` — RT-BAKE-01).
+    let infoflow_report = proofoven_prover::check_infoflow(&compiled.ir.ast, &compiled.ir);
+    let infoflow_errors: Vec<_> = infoflow_report
+        .findings
+        .iter()
+        .filter(|f| f.code == "E_INFOFLOW_SECRET_LEAK")
+        .collect();
+    for f in &infoflow_errors {
+        details.push(format!(
+            "[E_INFOFLOW_SECRET_LEAK] protocol `{}` leaks secret `{}` to `{}`",
+            f.protocol, f.variable, f.sink
+        ));
+    }
+
     // Stage 3: Game-Hop Prover & Bound Algebra
     let prover_cfg = ProverConfig {
         strict_l3: compiled.ir.level == Level::L3,
@@ -476,6 +494,21 @@ fn verify_single_oven_file(
         .filter(|d| d.severity == Severity::Error)
         .take(3)
     {
+        details.push(format!("[{}] {}", d.code, d.message));
+    }
+
+    // Shared uncovered-security-declaration gate (parity with `oven bake` — E_PROVER_EMPTY_PROOF).
+    let empty_set: BTreeSet<usize> = BTreeSet::new();
+    let empty_protos: BTreeSet<&str> = BTreeSet::new();
+    let (uncovered_diags, uncovered_underbaked) = collect_uncovered_security_target_diags(
+        &compiled.ir.ast,
+        &compiled.ir,
+        &prover_report,
+        &empty_set,
+        &empty_protos,
+        &empty_protos,
+    );
+    for d in &uncovered_diags {
         details.push(format!("[{}] {}", d.code, d.message));
     }
 
@@ -533,11 +566,16 @@ fn verify_single_oven_file(
         }
     }
     verdict = worst_verdict(verdict, prover_report.verdict);
+    if !infoflow_errors.is_empty() || uncovered_underbaked {
+        verdict = worst_verdict(verdict, OvenVerdict::Underbaked);
+    }
     if open_admits > 0 && verdict == OvenVerdict::Baked {
         verdict = OvenVerdict::ParBaked;
     }
 
     let mut total_errors = static_errors.len()
+        + infoflow_errors.len()
+        + uncovered_diags.len()
         + prover_report
             .diagnostics
             .iter()
@@ -896,21 +934,50 @@ pub fn cmd_verify_artifact(
     let mut certificates_verified = 0usize;
     let mut certificates_failed = 0usize;
 
-    for (rel_posix, file_path, source) in &oven_sources {
-        let (lvl, rep) = match verify_single_oven_file(
-            file_path,
-            rel_posix,
-            source,
-            cert_mode,
-            kitchen_min_level,
-            opts,
-        ) {
-            Ok(pair) => pair,
-            Err((err_target, err_msg)) => {
-                emit_io_error(&err_target, &err_msg, cfg);
-                return 1;
-            }
+    let per_file_results: Vec<Result<(Level, ArtifactFileReport), (String, String)>> =
+        if oven_sources.len() > 1 {
+            oven_sources
+                .par_iter()
+                .map(|(rel_posix, file_path, source)| {
+                    verify_single_oven_file(
+                        file_path,
+                        rel_posix,
+                        source,
+                        cert_mode,
+                        kitchen_min_level,
+                        opts,
+                    )
+                })
+                .collect()
+        } else {
+            oven_sources
+                .iter()
+                .map(|(rel_posix, file_path, source)| {
+                    verify_single_oven_file(
+                        file_path,
+                        rel_posix,
+                        source,
+                        cert_mode,
+                        kitchen_min_level,
+                        opts,
+                    )
+                })
+                .collect()
         };
+
+    // Collect in deterministic sorted order so the first Err matches sequential execution.
+    let per_file_results = match per_file_results
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(v) => v,
+        Err((err_target, err_msg)) => {
+            emit_io_error(&err_target, &err_msg, cfg);
+            return 1;
+        }
+    };
+
+    for (lvl, rep) in per_file_results {
         if level_rank(lvl) < level_rank(lowest_level) {
             lowest_level = lvl;
         }

@@ -210,15 +210,28 @@ fn single_hop_cert(
 #[test]
 fn valid_full_certificate_and_all_evidence_variants_accept() {
     let cert = make_valid_base_cert();
-    let res = check_certificate(&cert, &CheckLimits::default());
+    // Default CheckLimits MUST reject standalone unbound V1 `Reduction` hops.
+    let default_res = check_certificate(&cert, &CheckLimits::default());
+    assert!(!default_res.accepted, "default CheckLimits must reject unbound V1 Reduction");
+    assert_eq!(default_res.diagnostic_code.as_deref(), Some("E_CERT_SOURCE_MISMATCH"));
+
+    // With explicit source-bound opt-in, the structurally valid cert accepts.
+    let bound_limits = CheckLimits {
+        allow_unbound_v1_reduction: true,
+        ..CheckLimits::default()
+    };
+    let res = check_certificate(&cert, &bound_limits);
     assert!(res.accepted, "expected accept, got: {:?}", res.reject_reason);
     assert_eq!(res.hops_checked, 3);
     assert_eq!(res.lrat_proofs_checked, 1);
     assert_eq!(res.cert_blake3.len(), 64);
 
-    // JSON round-trip check
+    // JSON round-trip check (unbound V1 Reduction requires explicit limit opt-in per Kimi:RT-2-1)
     let json = serde_json::to_string(&cert).unwrap();
-    let res_json = check_certificate_json(&json);
+    let res_unbound = check_certificate_json(&json);
+    assert!(!res_unbound.accepted);
+    assert_eq!(res_unbound.diagnostic_code.as_deref(), Some("E_CERT_SOURCE_MISMATCH"));
+    let res_json = check_certificate_json_with_limits(&json, &bound_limits);
     assert!(res_json.accepted);
     assert_eq!(res_json.cert_blake3, res.cert_blake3);
 
@@ -1463,7 +1476,11 @@ fn tamper_47_lrat_dos_clause_limit() {
 fn tamper_48_unknown_fields_smuggling_rejected_everywhere() {
     let cert = make_valid_base_cert();
     let base_json = serde_json::to_string(&cert).unwrap();
-    assert!(check_certificate_json(&base_json).accepted);
+    let bound_limits = CheckLimits {
+        allow_unbound_v1_reduction: true,
+        ..CheckLimits::default()
+    };
+    assert!(check_certificate_json_with_limits(&base_json, &bound_limits).accepted);
 
     // 1. Top-level ProofCertificateV1 unknown field
     let smuggled_top = format!(
@@ -1773,9 +1790,13 @@ fn tamper_51_trailing_garbage_rejected_and_trailing_whitespace_accepted() {
     let cert = make_valid_base_cert();
     let json = serde_json::to_string(&cert).unwrap();
 
-    // Legal trailing RFC 8259 whitespace MUST accept
+    // Legal trailing RFC 8259 whitespace MUST accept (with explicit unbound V1 opt-in)
     let with_ws = format!("  \n\t {json} \r\n\t ");
-    assert!(check_certificate_json(&with_ws).accepted);
+    let bound_limits = CheckLimits {
+        allow_unbound_v1_reduction: true,
+        ..CheckLimits::default()
+    };
+    assert!(check_certificate_json_with_limits(&with_ws, &bound_limits).accepted);
 
     // Any trailing non-whitespace bytes MUST reject as MalformedJson
     for suffix in [" trailing", "{}", " 0", ",", " null", "\x00"] {
@@ -1953,14 +1974,21 @@ fn valid_verified_reduction_with_real_and_ideal_endpoint_traces_accepts() {
         bound_term("Adv_DDH", 1, 1),
         HopEvidence::Reduction(ev),
     );
-    let res = check_certificate(&cert, &CheckLimits::default());
+    let bound_limits = CheckLimits {
+        allow_unbound_v1_reduction: true,
+        ..CheckLimits::default()
+    };
+    let res = check_certificate(&cert, &bound_limits);
     assert!(res.accepted, "expected accept, got: {:?}", res.reject_reason);
 
-    // JSON round-trip with both endpoint traces present
+    // JSON round-trip with both endpoint traces present — standalone default rejects unbound V1 Reduction.
     let json = serde_json::to_string(&cert).unwrap();
     assert!(json.contains("\"real_endpoint_trace\""));
     assert!(json.contains("\"ideal_endpoint_trace\""));
-    let res_json = check_certificate_json(&json);
+    let res_unbound = check_certificate_json(&json);
+    assert!(!res_unbound.accepted);
+    assert_eq!(res_unbound.diagnostic_code.as_deref(), Some("E_CERT_SOURCE_MISMATCH"));
+    let res_json = check_certificate_json_with_limits(&json, &bound_limits);
     assert!(res_json.accepted, "JSON round-trip failed: {:?}", res_json.reject_reason);
 
     // Unknown field smuggled inside ReductionEndpointTrace MUST be rejected

@@ -137,13 +137,28 @@ fn cook_rust_certify_emits_lean_cert_and_verifies_with_lean4() {
     let out_dir = dir.join("out");
     fs::write(&src_path, PURE_XOR_CIPHER_OVEN).expect("write oven source");
 
-    let output = Command::new(oven_bin())
+    // Without `--verify`, `--certify` emits the Lean cert and honestly reports `not_verified`.
+    let out_unverified = Command::new(oven_bin())
         .current_dir(repo_root())
         .args(["cook", "--format", "json", "--to", "rust", "--certify", "--out"])
         .arg(&out_dir)
         .arg(&src_path)
         .output()
         .expect("run oven cook --to rust --certify");
+    assert!(out_unverified.status.success());
+    let json_unv: serde_json::Value =
+        serde_json::from_slice(&out_unverified.stdout).expect("parse JSON output");
+    assert_eq!(json_unv["cert"]["lean_status"], "not_verified");
+    assert_eq!(json_unv["cert"]["lean_verified"], false);
+
+    // With `--verify`, live Lean 4 verification runs when `lake` is available.
+    let output = Command::new(oven_bin())
+        .current_dir(repo_root())
+        .args(["cook", "--format", "json", "--to", "rust", "--certify", "--verify", "--out"])
+        .arg(&out_dir)
+        .arg(&src_path)
+        .output()
+        .expect("run oven cook --to rust --certify --verify");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -269,7 +284,7 @@ fn cook_rust_verify_aeneas_executes_charon_and_aeneas_when_pack_installed() {
     let aeneas_sh = pack_bin.join("aeneas");
     fs::write(
         &aeneas_sh,
-        "#!/bin/sh\n# Mock aeneas: emit a Lean file in -dest\ndest=\".\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-dest\" ]; then\n    shift\n    dest=\"$1\"\n  fi\n  shift\ndone\nprintf '-- Aeneas generated Lean\\n' > \"$dest/XorCipher.lean\"\nexit 0\n",
+        "#!/bin/sh\n# Mock aeneas: emit a Lean file in -dest\ndest=\".\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-dest\" ]; then\n    shift\n    dest=\"$1\"\n  fi\n  shift\ndone\nprintf '%s\\n' '-- Aeneas generated Lean' > \"$dest/XorCipher.lean\"\nexit 0\n",
     )
     .unwrap();
     fs::set_permissions(&aeneas_sh, fs::Permissions::from_mode(0o755)).unwrap();

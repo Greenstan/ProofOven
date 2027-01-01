@@ -106,6 +106,8 @@ pub struct BakeOptions<'a> {
     pub seed: Option<&'a str>,
     pub strict: bool,
     pub target_bits: f64,
+    pub target_bits_explicit: bool,
+    pub property_trials: Option<usize>,
     pub metric: SecurityMetric,
     pub quantum: bool,
     pub export_lean: Option<&'a Path>,
@@ -267,10 +269,14 @@ fn extract_single_protocol_ast(
     single_ast
 }
 
-fn protocol_has_threat_or_realizes(ir: &TypedIr, proto_name: &str) -> bool {
-    ir.proto_items
-        .iter()
-        .any(|p| p.name == proto_name && (p.threat.is_some() || p.realizes.is_some()))
+fn protocol_has_security_header(ir: &TypedIr, proto_name: &str) -> bool {
+    ir.proto_items.iter().any(|p| {
+        p.name == proto_name
+            && (p.threat.is_some()
+                || p.realizes.is_some()
+                || !p.assuming.is_empty()
+                || !p.requires.is_empty())
+    })
 }
 
 fn render_diagnostics_exit6_aware(
@@ -532,6 +538,23 @@ fn run_symbolic_engines_for_file(
                         bug_bundle_dir: None,
                         experimental_badge: false,
                     });
+                } else {
+                    let has_security_header = entry.has_security_header
+                        || protocol_has_security_header(ir, pname);
+                    if has_security_header || !claim_gated_auto {
+                        results.push(CombinedVerificationResult {
+                            protocol_name: pname.clone(),
+                            verdict: EngineVerdictKind::Unknown,
+                            fragment: SymbolicFragment::Unsupported(err.to_string()),
+                            model_digest: String::new(),
+                            tamarin_report: None,
+                            proverif_report: None,
+                            replay_verifications: Vec::new(),
+                            notes: vec![format!("symbolic lowering failed: {err}")],
+                            bug_bundle_dir: None,
+                            experimental_badge: false,
+                        });
+                    }
                 }
             }
         }
@@ -715,8 +738,12 @@ fn symbolic_results_to_witnesses(
             }
             EngineVerdictKind::Unknown => {
                 let has_sec_hdr =
-                    ir.is_some_and(|typed| protocol_has_threat_or_realizes(typed, &res.protocol_name));
-                if sym_explicit || has_sec_hdr {
+                    ir.is_some_and(|typed| protocol_has_security_header(typed, &res.protocol_name));
+                let is_lowering_failure = res
+                    .notes
+                    .iter()
+                    .any(|n| n.starts_with("symbolic lowering failed:"));
+                if sym_explicit || has_sec_hdr || is_lowering_failure {
                     let mut reasons: Vec<String> = res.notes.clone();
                     if res.tamarin_report.as_ref().is_some_and(|t| t.timed_out) {
                         reasons.push("tamarin timed out".to_string());
@@ -1144,7 +1171,7 @@ fn strip_witness_error_diags(diags: &mut Vec<DiagnosticEnvelope>, witnesses: &[A
     });
 }
 
-fn emit_verify_cert_sarif(
+pub(crate) fn emit_verify_cert_sarif(
     cert_path: &Path,
     code: &str,
     message: &str,
@@ -1869,13 +1896,25 @@ fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
     }
 }
 
+fn expr_qualified_chain(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(name) => Some(name.clone()),
+        Expr::Field { base, field } => {
+            Some(format!("{}.{field}", expr_qualified_chain(&base.node)?))
+        }
+        _ => None,
+    }
+}
+
 fn collect_expr_idents_bake(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Ident(name) => {
             out.insert(name.clone());
         }
-        Expr::Field { base, field } => {
-            out.insert(field.clone());
+        Expr::Field { base, .. } => {
+            if let Some(qname) = expr_qualified_chain(expr) {
+                out.insert(qname);
+            }
             collect_expr_idents_bake(&base.node, out);
         }
         Expr::Call {
@@ -2726,89 +2765,162 @@ pub(crate) struct ClaimSet {
 }
 
 fn parse_concrete_numeric_bound(raw: &str) -> Option<f64> {
-    // Parse numeric bounds including exact-looking powers/fractions such as
-    // `2^-128`, `1 / 2^128`, `q`-free `(1/4)`, and scientific notation.
-    fn strip_outer(s: &mut &str) {
-        while s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
-            let inner = &s[1..s.len() - 1];
-            let mut depth = 0i32;
-            let mut balanced = true;
-            for ch in inner.chars() {
-                match ch {
-                    '(' => depth += 1,
-                    ')' => {
-                        depth -= 1;
-                        if depth < 0 {
-                            balanced = false;
-                            break;
+    // Recursive-descent arithmetic parser with standard precedence and associativity:
+    //   expr    := term (('+' | '-') term)*      (left-assoc)
+    //   term    := unary (('*' | '/') unary)*    (left-assoc)
+    //   unary   := ('+' | '-') unary | power
+    //   power   := primary ('^' unary)?          (right-assoc; allows `2^-128`)
+    //   primary := '(' expr ')' | number
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+    impl<'a> Parser<'a> {
+        fn peek(&self) -> Option<u8> {
+            self.bytes.get(self.pos).copied()
+        }
+        fn parse_expr(&mut self) -> Option<f64> {
+            let mut acc = self.parse_term()?;
+            loop {
+                match self.peek() {
+                    Some(b'+') => {
+                        self.pos += 1;
+                        let rhs = self.parse_term()?;
+                        acc += rhs;
+                        if !acc.is_finite() {
+                            return None;
                         }
                     }
-                    _ => {}
+                    Some(b'-') => {
+                        self.pos += 1;
+                        let rhs = self.parse_term()?;
+                        acc -= rhs;
+                        if !acc.is_finite() {
+                            return None;
+                        }
+                    }
+                    _ => break,
                 }
             }
-            if balanced && depth == 0 {
-                *s = inner;
+            Some(acc)
+        }
+        fn parse_term(&mut self) -> Option<f64> {
+            let mut acc = self.parse_unary()?;
+            loop {
+                match self.peek() {
+                    Some(b'*') => {
+                        self.pos += 1;
+                        let rhs = self.parse_unary()?;
+                        acc *= rhs;
+                        if !acc.is_finite() {
+                            return None;
+                        }
+                    }
+                    Some(b'/') => {
+                        self.pos += 1;
+                        let rhs = self.parse_unary()?;
+                        if rhs == 0.0 || !rhs.is_finite() {
+                            return None;
+                        }
+                        acc /= rhs;
+                        if !acc.is_finite() {
+                            return None;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            Some(acc)
+        }
+        fn parse_unary(&mut self) -> Option<f64> {
+            match self.peek() {
+                Some(b'+') => {
+                    self.pos += 1;
+                    self.parse_unary()
+                }
+                Some(b'-') => {
+                    self.pos += 1;
+                    let v = -self.parse_unary()?;
+                    v.is_finite().then_some(v)
+                }
+                _ => self.parse_power(),
+            }
+        }
+        fn parse_power(&mut self) -> Option<f64> {
+            let base = self.parse_primary()?;
+            if self.peek() == Some(b'^') {
+                self.pos += 1;
+                let exp = self.parse_unary()?;
+                if !exp.is_finite() {
+                    return None;
+                }
+                let v = base.powf(exp);
+                v.is_finite().then_some(v)
             } else {
-                break;
+                Some(base)
             }
         }
-    }
-    fn top_level_op(s: &str, wanted: char) -> Option<usize> {
-        let mut depth = 0i32;
-        for (i, ch) in s.char_indices() {
-            match ch {
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth -= 1,
-                c if c == wanted && depth == 0 => return Some(i),
-                _ => {}
+        fn parse_primary(&mut self) -> Option<f64> {
+            if self.peek() == Some(b'(') {
+                self.pos += 1;
+                let v = self.parse_expr()?;
+                if self.peek() != Some(b')') {
+                    return None;
+                }
+                self.pos += 1;
+                Some(v)
+            } else {
+                self.parse_number()
             }
         }
-        None
-    }
-    fn parse_expr(s: &str) -> Option<f64> {
-        let mut s = s.trim();
-        strip_outer(&mut s);
-        if s.is_empty() {
-            return None;
-        }
-        if let Ok(v) = s.parse::<f64>()
-            && v.is_finite()
-            && v >= 0.0
-        {
-            return Some(v);
-        }
-        if let Some(i) = top_level_op(s, '/') {
-            let num = parse_expr(&s[..i])?;
-            let den = parse_expr(&s[i + 1..])?;
-            if den > 0.0 {
-                return Some(num / den);
+        fn parse_number(&mut self) -> Option<f64> {
+            let start = self.pos;
+            let mut has_digits = false;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                has_digits = true;
+                self.pos += 1;
             }
-            return None;
-        }
-        if let Some(i) = top_level_op(s, '*') {
-            let a = parse_expr(&s[..i])?;
-            let b = parse_expr(&s[i + 1..])?;
-            return Some(a * b);
-        }
-        if let Some(i) = top_level_op(s, '^') {
-            let base = parse_expr(&s[..i])?;
-            // Exponent may be negative and possibly parenthesized; parse numeric exponent separately.
-            let mut exp_s = s[i + 1..].trim();
-            strip_outer(&mut exp_s);
-            let exp = exp_s.parse::<f64>().ok()?;
-            if !exp.is_finite() {
+            if self.peek() == Some(b'.') {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    has_digits = true;
+                    self.pos += 1;
+                }
+            }
+            if !has_digits {
                 return None;
             }
-            let v = base.powf(exp);
-            if v.is_finite() && v >= 0.0 {
-                return Some(v);
+            if matches!(self.peek(), Some(b'e' | b'E')) {
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'+' | b'-')) {
+                    self.pos += 1;
+                }
+                let exp_start = self.pos;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+                if self.pos == exp_start {
+                    return None;
+                }
             }
-            return None;
+            let slice = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
+            let v = slice.parse::<f64>().ok()?;
+            v.is_finite().then_some(v)
         }
-        None
     }
     let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    parse_expr(&compact)
+    if compact.is_empty() {
+        return None;
+    }
+    let mut parser = Parser {
+        bytes: compact.as_bytes(),
+        pos: 0,
+    };
+    let val = parser.parse_expr()?;
+    if parser.pos != parser.bytes.len() || !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    Some(if val == 0.0 { 0.0 } else { val })
 }
 
 fn expr_claim_name(expr: &Expr) -> Option<String> {
@@ -2922,16 +3034,20 @@ fn collect_scheme_names_in_ast(items: &[Spanned<TopDecl>], out: &mut BTreeSet<St
 
 #[derive(Debug, Clone)]
 struct NotionClaimLoc {
-    theorem_name: String,
+    theorem_ordinal: usize,
+    qualified_theorem_name: String,
+    module_path: Option<String>,
     scheme_name: String,
     notion_raw: String,
     scheme_span: Span,
     notion_span: Span,
 }
 
-fn collect_notion_claims_in_ast(
+fn collect_notion_claims_in_ast_inner(
     items: &[Spanned<TopDecl>],
-    out: &mut BTreeMap<String, NotionClaimLoc>,
+    module_stack: &mut Vec<String>,
+    next_thm_ordinal: &mut usize,
+    out: &mut Vec<NotionClaimLoc>,
 ) {
     for item in items {
         match &item.node {
@@ -2941,6 +3057,8 @@ fn collect_notion_claims_in_ast(
             | TopDecl::Lemma {
                 name, headers, ..
             } => {
+                let ord = *next_thm_ordinal;
+                *next_thm_ordinal += 1;
                 if let Some(claim) = &headers.claim
                     && let Expr::Binary {
                         op: BinOp::IsNotion,
@@ -2952,31 +3070,47 @@ fn collect_notion_claims_in_ast(
                         .unwrap_or_else(|| "<scheme>".into());
                     let notion_raw = expr_claim_name(&rhs.node)
                         .unwrap_or_else(|| "<notion>".into());
-                    out.insert(
-                        name.clone(),
-                        NotionClaimLoc {
-                            theorem_name: name.clone(),
-                            scheme_name,
-                            notion_raw,
-                            scheme_span: lhs.span,
-                            notion_span: rhs.span,
-                        },
-                    );
+                    let module_path = (!module_stack.is_empty()).then(|| module_stack.join("."));
+                    let qualified_theorem_name = match module_path {
+                        Some(ref m) => format!("{m}.{name}"),
+                        None => name.clone(),
+                    };
+                    out.push(NotionClaimLoc {
+                        theorem_ordinal: ord,
+                        qualified_theorem_name,
+                        module_path,
+                        scheme_name,
+                        notion_raw,
+                        scheme_span: lhs.span,
+                        notion_span: rhs.span,
+                    });
                 }
             }
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
+            TopDecl::Module { name, body, .. } => {
+                module_stack.push(name.clone());
+                collect_notion_claims_in_ast_inner(body, module_stack, next_thm_ordinal, out);
+                module_stack.pop();
+            }
+            TopDecl::Algebra { body, .. }
             | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => collect_notion_claims_in_ast(body, out),
+            | TopDecl::Impl { body, .. } => {
+                collect_notion_claims_in_ast_inner(body, module_stack, next_thm_ordinal, out);
+            }
             _ => {}
         }
     }
 }
 
+fn collect_notion_claims_in_ast(items: &[Spanned<TopDecl>], out: &mut Vec<NotionClaimLoc>) {
+    let mut module_stack = Vec::new();
+    let mut next_thm_ordinal = 0usize;
+    collect_notion_claims_in_ast_inner(items, &mut module_stack, &mut next_thm_ordinal, out);
+}
+
 /// Strictly resolve every `claim: S is N` notion and scheme name against
 /// `std.notions` / declared games and declared schemes.
 pub(crate) fn validate_claim_notion_resolution(ast: &SourceFile, ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
-    let mut locs = BTreeMap::new();
+    let mut locs = Vec::new();
     collect_notion_claims_in_ast(&ast.items, &mut locs);
     if locs.is_empty() {
         return Vec::new();
@@ -3000,15 +3134,22 @@ pub(crate) fn validate_claim_notion_resolution(ast: &SourceFile, ir: &TypedIr) -
         .join(", ");
 
     let mut diags = Vec::new();
-    for loc in locs.values() {
+    for loc in &locs {
         // DEEP-AUX-04 / AUD-VERD-01: When a claim uses a module-qualified identifier
         // (e.g. `B.Foo` or `SecureMod.Cipher`), require exact module qualification —
         // NEVER fall back to bare leaf matching against another module's `A.Foo`.
         let scheme_ok = if loc.scheme_name.contains('.') {
             scheme_names.contains(&loc.scheme_name)
         } else {
+            let local_qual = loc
+                .module_path
+                .as_ref()
+                .map(|m| format!("{m}.{}", loc.scheme_name));
             let scheme_leaf = loc.scheme_name.rsplit('.').next().unwrap_or(&loc.scheme_name);
-            scheme_names.contains(&loc.scheme_name)
+            local_qual
+                .as_deref()
+                .is_some_and(|q| scheme_names.contains(q))
+                || scheme_names.contains(&loc.scheme_name)
                 || scheme_names
                     .iter()
                     .any(|n| n == scheme_leaf || n.rsplit('.').next() == Some(scheme_leaf))
@@ -3021,7 +3162,7 @@ pub(crate) fn validate_claim_notion_resolution(ast: &SourceFile, ir: &TypedIr) -
                     loc.scheme_span,
                     format!(
                         "claim scheme '{}' in '{}' (`{} is {}`) does not resolve to any declared `scheme` in scope",
-                        loc.scheme_name, loc.theorem_name, loc.scheme_name, loc.notion_raw
+                        loc.scheme_name, loc.qualified_theorem_name, loc.scheme_name, loc.notion_raw
                     ),
                 )
                 .with_cause(BurnCause::CapabilityGap)
@@ -3137,12 +3278,20 @@ fn collect_proof_item_games_and_refs(
     }
 }
 
+struct TheoremScopeEntry {
+    name: String,
+    qualified_name: String,
+    module_path: Option<String>,
+    claim_games: BTreeSet<String>,
+}
+
 struct AstScopeIndex {
     fn_refs: BTreeMap<String, BTreeSet<String>>,
     game_refs: BTreeMap<String, BTreeSet<String>>,
     scheme_refs: BTreeMap<String, BTreeSet<String>>,
     scheme_qualified_by_leaf: BTreeMap<String, Vec<String>>,
     theorem_modules: BTreeMap<String, String>,
+    theorem_entries: Vec<TheoremScopeEntry>,
     proto_refs: BTreeMap<String, BTreeSet<String>>,
     zktx_refs: BTreeMap<String, BTreeSet<String>>,
     theorem_claim_games: BTreeMap<String, BTreeSet<String>>,
@@ -3156,6 +3305,7 @@ impl AstScopeIndex {
             scheme_refs: BTreeMap::new(),
             scheme_qualified_by_leaf: BTreeMap::new(),
             theorem_modules: BTreeMap::new(),
+            theorem_entries: Vec::new(),
             proto_refs: BTreeMap::new(),
             zktx_refs: BTreeMap::new(),
             theorem_claim_games: BTreeMap::new(),
@@ -3283,9 +3433,14 @@ impl AstScopeIndex {
                     proof,
                     ..
                 } => {
-                    if !module_stack.is_empty() {
+                    let module_path = (!module_stack.is_empty()).then(|| module_stack.join("."));
+                    let qualified_name = match module_path {
+                        Some(ref m) => format!("{m}.{name}"),
+                        None => name.clone(),
+                    };
+                    if let Some(ref m) = module_path {
                         self.theorem_modules
-                            .insert(name.clone(), module_stack.join("."));
+                            .insert(qualified_name.clone(), m.clone());
                     }
                     let mut endpoints = BTreeSet::new();
                     if let Some(claim) = &headers.claim {
@@ -3297,9 +3452,15 @@ impl AstScopeIndex {
                         self.game_refs.entry(gname).or_default().extend(grefs);
                     }
                     self.theorem_claim_games
-                        .entry(name.clone())
+                        .entry(qualified_name.clone())
                         .or_default()
-                        .extend(endpoints);
+                        .extend(endpoints.clone());
+                    self.theorem_entries.push(TheoremScopeEntry {
+                        name: name.clone(),
+                        qualified_name,
+                        module_path,
+                        claim_games: endpoints,
+                    });
                 }
                 _ => {}
             }
@@ -3351,12 +3512,30 @@ fn collect_body_declared_fns_and_refs(body: &[Spanned<TopDecl>], out: &mut BTree
 /// soundness contracts). `scheme S is <Kind>` alone does not imply a security claim.
 pub(crate) fn extract_security_claims(ast: &SourceFile, ir: &TypedIr) -> ClaimSet {
     let scope_idx = AstScopeIndex::build(&ast.items);
-    let mut notion_locs = BTreeMap::new();
+    let mut notion_locs = Vec::new();
     collect_notion_claims_in_ast(&ast.items, &mut notion_locs);
+    let mut used_thm_entries = vec![false; scope_idx.theorem_entries.len()];
     let mut set = ClaimSet::default();
 
-    // 1. Explicit `theorem` / `lemma` items
-    for thm in &ir.theorem_items {
+    // 1. Explicit `theorem` / `lemma` items (paired ordinally so duplicate theorem names
+    // across modules never overwrite each other's module path or claim endpoints).
+    for (thm_idx, thm) in ir.theorem_items.iter().enumerate() {
+        let matched_ord = scope_idx
+            .theorem_entries
+            .get(thm_idx)
+            .filter(|e| !used_thm_entries[thm_idx] && e.name == thm.name)
+            .map(|_| thm_idx)
+            .or_else(|| {
+                scope_idx
+                    .theorem_entries
+                    .iter()
+                    .enumerate()
+                    .position(|(i, e)| !used_thm_entries[i] && e.name == thm.name)
+            });
+        if let Some(ord) = matched_ord {
+            used_thm_entries[ord] = true;
+        }
+        let scope_entry = matched_ord.and_then(|ord| scope_idx.theorem_entries.get(ord));
         let claim_text = thm
             .claim
             .clone()
@@ -3366,7 +3545,9 @@ pub(crate) fn extract_security_claims(ast: &SourceFile, ir: &TypedIr) -> ClaimSe
             .bound
             .as_deref()
             .and_then(parse_concrete_numeric_bound);
-        let notion_loc = notion_locs.get(&thm.name);
+        let notion_loc = matched_ord.and_then(|ord| {
+            notion_locs.iter().find(|loc| loc.theorem_ordinal == ord)
+        });
         let notion = notion_loc.map(|loc| {
             lookup_std_notion(&loc.notion_raw)
                 .map(|spec| spec.name.to_string())
@@ -3386,9 +3567,15 @@ pub(crate) fn extract_security_claims(ast: &SourceFile, ir: &TypedIr) -> ClaimSe
                 seeds.insert(loc.scheme_name.clone());
                 Some(scope_idx.transitive_closure(&seeds))
             } else {
-                let resolved_qual = scope_idx
-                    .theorem_modules
-                    .get(&thm.name)
+                let thm_mod = scope_entry
+                    .and_then(|e| {
+                        scope_idx
+                            .theorem_modules
+                            .get(&e.qualified_name)
+                            .or(e.module_path.as_ref())
+                    })
+                    .or(loc.module_path.as_ref());
+                let resolved_qual = thm_mod
                     .map(|m| format!("{m}.{}", loc.scheme_name))
                     .filter(|q| scope_idx.scheme_refs.contains_key(q));
                 let target_key = resolved_qual
@@ -3414,7 +3601,7 @@ pub(crate) fn extract_security_claims(ast: &SourceFile, ir: &TypedIr) -> ClaimSe
                 })
             }
         } else {
-            scope_idx.theorem_claim_games.get(&thm.name).and_then(|eps| {
+            scope_entry.map(|e| &e.claim_games).and_then(|eps| {
                 let mut seeds = BTreeSet::new();
                 let mut resolved_any = false;
                 for ep in eps {
@@ -3680,6 +3867,10 @@ const KEY_RECOVERY_REFUTED_NOTIONS: &[&str] = &[
     "SPRP",
     "EUF_CMA",
     "SUF_CMA",
+    "INT_CTXT",
+    "INT_PTXT",
+    "AEAD",
+    "AE",
 ];
 
 const CPA_DISTINGUISHER_REFUTED_NOTIONS: &[&str] = &[
@@ -4097,8 +4288,12 @@ fn certify_prover_report_v3(
                     .map(|(_, e)| e.clone())
                     .unwrap_or_else(|| "no certificate could be synthesized".to_string());
                 if non_v3_ok {
+                    let bound_v1_limits = CheckLimits {
+                        allow_unbound_v1_reduction: true,
+                        ..CheckLimits::default()
+                    };
                     for cert in &v1_certs {
-                        let res = check_certificate(cert, &CheckLimits::default());
+                        let res = check_certificate(cert, &bound_v1_limits);
                         let accepted = res.accepted;
                         let rej_code = res.diagnostic_code.clone();
                         let rej_reason = res.reject_reason.as_ref().map(|r| r.to_string());
@@ -5297,8 +5492,12 @@ pub(crate) fn certify_prover_report(
         {
             let t0 = Instant::now();
             let mut all_ok = !canonical_certs.is_empty();
+            let bound_v1_limits = CheckLimits {
+                allow_unbound_v1_reduction: true,
+                ..CheckLimits::default()
+            };
             for (idx, cert) in canonical_certs.iter().enumerate() {
-                let res = check_certificate(cert, &CheckLimits::default());
+                let res = check_certificate(cert, &bound_v1_limits);
                 if res.accepted {
                     certificates_verified += 1;
                 } else {
@@ -5757,15 +5956,16 @@ fn attack_options_for_seed(seed: Option<&str>) -> Result<AttackOptions, String> 
     }
 }
 
-/// AUD-ROB-1: Resolve manifest `falsify_budget_secs` and `max_steps` for `oven bake`
-/// from CLI `--manifest`/`--profile` flags or a `ProofOven.kitchen` near `file`/cwd.
-fn discover_bake_budgets(file: &Path) -> (u64, usize) {
-    let args: Vec<String> = std::env::args().collect();
+/// AUD-ROB-1: Resolve manifest `falsify_budget_secs`, `max_steps`, and explicit
+/// `exec.property_trials` for `oven bake` from CLI `--manifest`/`--profile` flags
+/// or a `ProofOven.kitchen` near `file`/cwd.
+fn discover_bake_budgets(file: &Path) -> (u64, usize, Option<usize>) {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let mut manifest_arg: Option<PathBuf> = None;
     let mut profile_arg: Option<String> = None;
     let mut i = 1usize;
     while i < args.len() {
-        let a = args[i].as_str();
+        let a = args[i].to_string_lossy();
         if a == "--manifest" && i + 1 < args.len() {
             manifest_arg = Some(PathBuf::from(&args[i + 1]));
             i += 2;
@@ -5773,7 +5973,7 @@ fn discover_bake_budgets(file: &Path) -> (u64, usize) {
         } else if let Some(v) = a.strip_prefix("--manifest=") {
             manifest_arg = Some(PathBuf::from(v));
         } else if a == "--profile" && i + 1 < args.len() {
-            profile_arg = Some(args[i + 1].clone());
+            profile_arg = Some(args[i + 1].to_string_lossy().into_owned());
             i += 2;
             continue;
         } else if let Some(v) = a.strip_prefix("--profile=") {
@@ -5782,12 +5982,23 @@ fn discover_bake_budgets(file: &Path) -> (u64, usize) {
         i += 1;
     }
 
+    let extract_trials = |loaded: &crate::kitchen::LoadedKitchen| -> Option<usize> {
+        let prof_trials = loaded
+            .resolved
+            .profile_name
+            .as_deref()
+            .and_then(|p| loaded.manifest.profile.get(p))
+            .and_then(|p| p.property_trials);
+        prof_trials.or(loaded.manifest.exec.property_trials)
+    };
+
     if let Ok(Some(loaded)) =
         crate::kitchen::discover_kitchen(manifest_arg.as_deref(), profile_arg.as_deref())
     {
         return (
             loaded.resolved.falsify_budget_secs,
             loaded.resolved.max_steps,
+            extract_trials(&loaded),
         );
     }
 
@@ -5802,12 +6013,13 @@ fn discover_bake_budgets(file: &Path) -> (u64, usize) {
             return (
                 loaded.resolved.falsify_budget_secs,
                 loaded.resolved.max_steps,
+                extract_trials(&loaded),
             );
         }
         cur = dir.parent().map(Path::to_path_buf);
     }
 
-    (15, 0)
+    (15, 0, None)
 }
 
 /// AUD-ROB-1: Run Stage 2 L1 falsifier with a hard wall-clock timeout derived from
@@ -5877,6 +6089,8 @@ fn run_inline_tests_for_bake(
     file: &Path,
     max_steps: usize,
     seed: Option<&str>,
+    property_trials: Option<usize>,
+    using_args: &[String],
 ) -> Vec<DiagnosticEnvelope> {
     let inline_count = count_inline_tests(&ast.items);
     if inline_count == 0 {
@@ -5891,12 +6105,17 @@ fn run_inline_tests_for_bake(
             eval_opts.seed = parsed;
         }
     }
+    if !using_args.is_empty()
+        && let Ok(parsed_using) = crate::common::parse_using_overrides(using_args)
+    {
+        eval_opts.using_overrides = parsed_using;
+    }
     eval_opts.base_dir = file
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.display().to_string());
     eval_opts.max_steps = if max_steps > 0 { max_steps } else { 500_000 };
-    eval_opts.default_property_trials = Some(32);
+    eval_opts.default_property_trials = property_trials.or(Some(32));
 
     let mut diags = Vec::new();
     match proofoven_eval::runner::execute_tests(ast, eval_opts) {
@@ -5969,6 +6188,8 @@ fn run_scheme_roundtrip_checks_for_bake(
     display_path: &str,
     max_steps: usize,
     seed: Option<&str>,
+    property_trials: Option<usize>,
+    using_args: &[String],
 ) -> (Vec<DiagnosticEnvelope>, Vec<AttackWitness>, Option<String>) {
     let mut roundtrip_witnesses: Vec<AttackWitness> = Vec::new();
     let mut roundtrip_diags: Vec<DiagnosticEnvelope> = Vec::new();
@@ -5985,8 +6206,16 @@ fn run_scheme_roundtrip_checks_for_bake(
                 eval_opts.seed = parsed;
             }
         }
+        if !using_args.is_empty()
+            && let Ok(parsed_using) = crate::common::parse_using_overrides(using_args)
+        {
+            eval_opts.using_overrides = parsed_using;
+        }
         if max_steps > 0 {
             eval_opts.max_steps = max_steps;
+        }
+        if let Some(trials) = property_trials {
+            eval_opts.default_property_trials = Some(trials);
         }
         property_seed_notice = Some(if used_os_seed {
             format!(
@@ -6009,7 +6238,16 @@ fn run_scheme_roundtrip_checks_for_bake(
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(|parent| parent.display().to_string());
         match proofoven_eval::runner::execute_scheme_auto_properties(ast, eval_opts) {
-            Ok((auto_outcomes, _untestable_notes)) => {
+            Ok((auto_outcomes, untestable_notes)) => {
+                if !crate::scheme_correct::is_embedded_self_hosted_stdlib(ir) {
+                    for note in untestable_notes {
+                        roundtrip_diags.push(DiagnosticEnvelope::warning(
+                            "W_SCHEME_ROUNDTRIP_UNTESTABLE",
+                            Span::default(),
+                            note,
+                        ));
+                    }
+                }
                 for outcome in auto_outcomes {
                     if !outcome.passed {
                         let scheme_prefix = outcome
@@ -6108,15 +6346,23 @@ pub(crate) fn check_source_bake_gates(
         failures.push((d.code.clone(), d.message.clone()));
     }
     let display_path = source_path.display().to_string();
-    let (roundtrip_diags, _, _) =
-        run_scheme_roundtrip_checks_for_bake(ast, ir, source_path, &display_path, max_steps, seed);
+    let (roundtrip_diags, _, _) = run_scheme_roundtrip_checks_for_bake(
+        ast,
+        ir,
+        source_path,
+        &display_path,
+        max_steps,
+        seed,
+        None,
+        &[],
+    );
     for d in roundtrip_diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
     {
         failures.push((d.code.clone(), d.message.clone()));
     }
-    let inline_test_diags = run_inline_tests_for_bake(ast, source_path, max_steps, seed);
+    let inline_test_diags = run_inline_tests_for_bake(ast, source_path, max_steps, seed, None, &[]);
     for d in inline_test_diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -6231,7 +6477,7 @@ fn run_user_plugins_for_bake(
 
 /// DEEP-SLV-05: Execute AC4 linear-first F_p solver + `UnderConstrainedCircuitDetector`
 /// on every `zk_tx` / `@circuit` declaration inside `oven bake`.
-fn run_zk_bake_checks(
+pub(crate) fn run_zk_bake_checks(
     ast: &SourceFile,
     ir: &TypedIr,
     attack_opts: AttackOptions,
@@ -6427,8 +6673,228 @@ fn is_strict_blocking_security_warning(d: &DiagnosticEnvelope) -> bool {
     )
 }
 
+fn has_untyped_scheme_param(items: &[Spanned<TopDecl>]) -> bool {
+    items.iter().any(|item| match &item.node {
+        TopDecl::Scheme { body, .. } => body.iter().any(|member| match &member.node {
+            TopDecl::Fn { params, .. } => params.iter().any(|p| p.ty.is_none()),
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => has_untyped_scheme_param(body),
+            _ => false,
+        }),
+        TopDecl::Module { body, .. }
+        | TopDecl::Algebra { body, .. }
+        | TopDecl::Impl { body, .. } => has_untyped_scheme_param(body),
+        _ => false,
+    })
+}
+
+fn theorem_passes_for_coverage(
+    thm: &proofoven_prover::TheoremProofReport,
+    is_v3_certified: bool,
+) -> bool {
+    let passes = matches!(thm.verdict, OvenVerdict::Baked | OvenVerdict::Proofed)
+        || (is_v3_certified && thm.verdict == OvenVerdict::Underbaked);
+    let has_blocking_inconc =
+        !is_v3_certified && thm.hops.iter().any(|h| h.status == HopStatus::Inconclusive);
+    passes && thm.admit_count == 0 && !has_blocking_inconc
+}
+
+fn claim_expr_mentions_ident(expr: &Expr, target: &str) -> bool {
+    match expr {
+        Expr::Ident(id) => id == target,
+        Expr::Realizes { proto, .. } => claim_expr_mentions_ident(&proto.node, target),
+        Expr::Binary { lhs, rhs, .. } => {
+            claim_expr_mentions_ident(&lhs.node, target)
+                || claim_expr_mentions_ident(&rhs.node, target)
+        }
+        Expr::Call { callee, args, .. } => {
+            claim_expr_mentions_ident(&callee.node, target)
+                || args
+                    .iter()
+                    .any(|a| claim_expr_mentions_ident(&a.value.node, target))
+        }
+        Expr::Field { base, field } => {
+            field == target || claim_expr_mentions_ident(&base.node, target)
+        }
+        _ => false,
+    }
+}
+
+fn collect_ast_theorems_for_coverage<'a>(
+    items: &'a [Spanned<TopDecl>],
+    out: &mut Vec<(&'a str, Option<&'a Spanned<Expr>>, &'a [Spanned<ProofItem>])>,
+) {
+    for it in items {
+        match &it.node {
+            TopDecl::Theorem {
+                name,
+                headers,
+                proof,
+                ..
+            }
+            | TopDecl::Lemma {
+                name,
+                headers,
+                proof,
+                ..
+            } => {
+                out.push((name.as_str(), headers.claim.as_ref(), proof.as_slice()));
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Impl { body, .. } => collect_ast_theorems_for_coverage(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn target_covered_by_proved_theorem(
+    ast: &SourceFile,
+    prover_report: &ProverReport,
+    v3_certified_indices: &BTreeSet<usize>,
+    target_name: &str,
+) -> bool {
+    let mut ast_thms = Vec::new();
+    collect_ast_theorems_for_coverage(&ast.items, &mut ast_thms);
+    let mut used_report = vec![false; prover_report.theorems.len()];
+    for (ast_name, claim_opt, proof) in ast_thms {
+        let Some(report_idx) = prover_report
+            .theorems
+            .iter()
+            .enumerate()
+            .position(|(ri, rt)| !used_report[ri] && rt.theorem_name == ast_name)
+        else {
+            continue;
+        };
+        used_report[report_idx] = true;
+        let thm_report = &prover_report.theorems[report_idx];
+        if !theorem_passes_for_coverage(thm_report, v3_certified_indices.contains(&report_idx)) {
+            continue;
+        }
+        let in_claim = claim_opt.is_some_and(|c| claim_expr_mentions_ident(&c.node, target_name));
+        let mut endpoints = BTreeSet::new();
+        let mut local_games = BTreeMap::new();
+        collect_proof_item_games_and_refs(proof, &mut local_games, &mut endpoints);
+        let in_endpoints = endpoints.iter().any(|e| {
+            e == target_name || e.rsplit('.').next() == Some(target_name)
+        });
+        if in_claim || in_endpoints {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn collect_uncovered_security_target_diags(
+    ast: &SourceFile,
+    ir: &TypedIr,
+    prover_report: &ProverReport,
+    v3_certified_indices: &BTreeSet<usize>,
+    symbolic_proved_protos: &BTreeSet<&str>,
+    symbolic_unknown_protos: &BTreeSet<&str>,
+) -> (Vec<DiagnosticEnvelope>, bool) {
+    let mut diags = Vec::new();
+    let mut any_underbaked = false;
+    for proto in &ir.proto_items {
+        let has_security_header = proto.threat.is_some()
+            || proto.realizes.is_some()
+            || !proto.assuming.is_empty()
+            || !proto.requires.is_empty();
+        if !has_security_header {
+            continue;
+        }
+        if protocol_covered_by_proved_theorem(
+            ast,
+            ir,
+            prover_report,
+            v3_certified_indices,
+            &proto.name,
+        ) {
+            continue;
+        }
+        if symbolic_proved_protos.contains(proto.name.as_str()) {
+            continue;
+        }
+        if symbolic_unknown_protos.contains(proto.name.as_str()) {
+            any_underbaked = true;
+            continue;
+        }
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_PROVER_EMPTY_PROOF",
+                OvenVerdict::Underbaked,
+                proto.span,
+                format!(
+                    "Protocol `{}` declares security headers (`threat`/`assuming`/`realizes`/`requires`) but has no covering proved theorem; cannot award PROOFED.",
+                    proto.name
+                ),
+            )
+            .with_cause(BurnCause::CapabilityGap)
+            .with_repair(format!(
+                "Add a `theorem` proving the security property of protocol `{}`.",
+                proto.name
+            )),
+        );
+        any_underbaked = true;
+    }
+    for z in &ir.zktx_items {
+        if zktx_covered_by_proved_theorem(
+            ast,
+            ir,
+            prover_report,
+            v3_certified_indices,
+            &z.name,
+        ) {
+            continue;
+        }
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_PROVER_EMPTY_PROOF",
+                OvenVerdict::Underbaked,
+                z.span,
+                format!(
+                    "ZK contract `zk_tx {}` has no covering proved soundness theorem; cannot award PROOFED.",
+                    z.name
+                ),
+            )
+            .with_cause(BurnCause::CapabilityGap)
+            .with_repair(format!(
+                "Add a soundness `theorem` for `zk_tx {}` or run `oven attack --pillar zk`.",
+                z.name
+            )),
+        );
+        any_underbaked = true;
+    }
+    (diags, any_underbaked)
+}
+
+fn protocol_covered_by_proved_theorem(
+    ast: &SourceFile,
+    _ir: &TypedIr,
+    prover_report: &ProverReport,
+    v3_certified_indices: &BTreeSet<usize>,
+    proto_name: &str,
+) -> bool {
+    target_covered_by_proved_theorem(ast, prover_report, v3_certified_indices, proto_name)
+}
+
+fn zktx_covered_by_proved_theorem(
+    ast: &SourceFile,
+    _ir: &TypedIr,
+    prover_report: &ProverReport,
+    v3_certified_indices: &BTreeSet<usize>,
+    zktx_name: &str,
+) -> bool {
+    target_covered_by_proved_theorem(ast, prover_report, v3_certified_indices, zktx_name)
+}
+
 pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 {
     let start = Instant::now();
+    if !crate::common::validate_target_bits("bake", opts.target_bits, cfg) {
+        return 1;
+    }
     let attack_opts = match attack_options_for_seed(opts.seed) {
         Ok(o) => o,
         Err(e) => {
@@ -6682,8 +7148,13 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         Vec::new()
     };
 
-    // AUD-ROB-1: Resolve manifest budgets (`falsify_budget_secs`, `max_steps`) for `oven bake`.
-    let (falsify_budget_secs, manifest_max_steps) = discover_bake_budgets(file);
+    // AUD-ROB-1: Resolve manifest budgets (`falsify_budget_secs`, `max_steps`, `exec.property_trials`) for `oven bake`.
+    let (falsify_budget_secs, manifest_max_steps, manifest_property_trials) =
+        discover_bake_budgets(file);
+    let eff_property_trials = opts.property_trials.or(manifest_property_trials);
+    let auto_using: &[String] = auto_wiring
+        .as_ref()
+        .map_or(&[], |w| w.using_args.as_slice());
 
     // Stage 2: L1 Falsifier & Cryptanalysis (Claim-Gated) with manifest wall-clock budget
     let mut analysis = run_l1_falsifier_with_budget(ir, attack_opts, falsify_budget_secs);
@@ -6724,8 +7195,14 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     let _zk_ac4_reports = run_zk_bake_checks(&loaded.ast, ir, attack_opts, &mut analysis);
 
     // R5-VRD-03: Execute declared inline `test` / `property` blocks during `oven bake`.
-    let inline_test_diags =
-        run_inline_tests_for_bake(&loaded.ast, file, manifest_max_steps, opts.seed);
+    let inline_test_diags = run_inline_tests_for_bake(
+        &loaded.ast,
+        file,
+        manifest_max_steps,
+        opts.seed,
+        eff_property_trials,
+        auto_using,
+    );
     let has_inline_test_failure = inline_test_diags
         .iter()
         .any(|d| d.severity == Severity::Error);
@@ -6751,6 +7228,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             &loaded.path,
             manifest_max_steps,
             opts.seed,
+            eff_property_trials,
+            auto_using,
         );
 
     let claims = extract_security_claims(&loaded.ast, ir);
@@ -6814,6 +7293,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         let mut all_diags = loaded.diagnostics.clone();
         all_diags.extend(infoflow_diags.clone());
+        all_diags.extend(roundtrip_diags.clone());
         let mut stage2_diags = analysis.diagnostics.clone();
         // Match Case B (`gate_analysis_against_claims`): unclaimed witnesses are demoted to
         // `W_UNCLAIMED_ATTACK_FOUND` warnings, so remove their raw `Severity::Error` entries.
@@ -6823,7 +7303,16 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             .iter()
             .any(|d| d.severity == Severity::Error);
         let has_case_a_error = all_diags.iter().any(|d| d.severity == Severity::Error);
-        if !has_attack_inconclusive && !has_infoflow_error && !has_case_a_error {
+        let has_untestable_user_scheme = !crate::scheme_correct::is_embedded_self_hosted_stdlib(ir)
+            && roundtrip_diags
+                .iter()
+                .any(|d| d.code == "W_SCHEME_ROUNDTRIP_UNTESTABLE")
+            && has_untyped_scheme_param(&loaded.ast.items);
+        if !has_attack_inconclusive
+            && !has_infoflow_error
+            && !has_case_a_error
+            && !has_untestable_user_scheme
+        {
             all_diags.push(
                 DiagnosticEnvelope::warning(
                     "W_BAKE_NO_CLAIMS",
@@ -6844,13 +7333,18 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         }
         let all_diags = dedup_diagnostics(all_diags);
 
-        // S17-A-07, RT-W14-22 & R5-VRD-04: `W_ATTACK_INCONCLUSIVE` and any `Severity::Error`
-        // (including `E_INFOFLOW_SECRET_LEAK`) must NEVER exit 0 with `○ NO CLAIMS`.
+        // S17-A-07, RT-W14-22 & R5-VRD-04: `W_ATTACK_INCONCLUSIVE`, untestable user schemes
+        // with untyped parameters, and any `Severity::Error` (including `E_INFOFLOW_SECRET_LEAK`)
+        // must NEVER exit 0 with `○ NO CLAIMS`.
         let strict_warn_blocked = opts.strict
             && all_diags
                 .iter()
                 .any(is_strict_blocking_security_warning);
-        let base_verdict = if has_attack_inconclusive || has_infoflow_error || strict_warn_blocked {
+        let base_verdict = if has_attack_inconclusive
+            || has_infoflow_error
+            || has_untestable_user_scheme
+            || strict_warn_blocked
+        {
             OvenVerdict::Underbaked
         } else {
             OvenVerdict::NoClaims
@@ -6931,6 +7425,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                     "UNKNOWN (INCONCLUSIVE): Stage 2 attack probe hit a budget/step limit"
                 } else if has_case_a_errors {
                     "blocking error diagnostic(s) detected"
+                } else if has_untestable_user_scheme {
+                    "user-defined scheme has untyped parameters and cannot be auto-tested for round-trip correctness"
                 } else if strict_warn_blocked {
                     "high-severity security warning blocked under --strict"
                 } else {
@@ -6980,6 +7476,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                     "Status   Blocked by {} error diagnostic(s).",
                     error_diags.len()
                 )
+            } else if has_untestable_user_scheme {
+                "Status   User-defined scheme has untyped parameters (W_SCHEME_ROUNDTRIP_UNTESTABLE).".to_string()
             } else if strict_warn_blocked {
                 "Status   Blocked under --strict due to high-severity security warning(s).".to_string()
             } else {
@@ -7053,7 +7551,13 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         } else if has_attack_inconclusive {
             "ProofOven Bake — UNKNOWN (INCONCLUSIVE)"
         } else if has_case_a_errors {
-            "ProofOven Bake — Underbaked"
+            match final_verdict {
+                OvenVerdict::Burnt => "ProofOven Bake — Burnt",
+                OvenVerdict::Raw => "ProofOven Bake — Static Error",
+                _ => "ProofOven Bake — Underbaked",
+            }
+        } else if has_untestable_user_scheme {
+            "ProofOven Bake — Untestable Scheme"
         } else if strict_warn_blocked {
             "ProofOven Bake — Strict Security Gate"
         } else {
@@ -7085,7 +7589,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     // Concrete scheme round-trip correctness failures unconditionally burn (never claim-gated).
     if !roundtrip_witnesses.is_empty() {
         analysis.witnesses.extend(roundtrip_witnesses);
-        analysis.diagnostics.extend(roundtrip_diags);
+        analysis.diagnostics.extend(roundtrip_diags.clone());
         analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
     }
 
@@ -7366,6 +7870,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     // Spec 15 F6: enforce full L3 rules whenever effective level (file or `--level L3`) is L3.
     let prover_cfg = ProverConfig {
         target_bits: opts.target_bits,
+        target_bits_explicit: opts.target_bits_explicit,
         metric: opts.metric,
         quantum: opts.quantum,
         strict_l3: eff_level == Level::L3,
@@ -7384,16 +7889,28 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     final_verdict = fold_error_verdict(final_verdict, &prover_report.diagnostics);
     let mut all_diags = loaded.diagnostics.clone();
     all_diags.extend(infoflow_diags.clone());
+    all_diags.extend(roundtrip_diags.clone());
     all_diags.extend(analysis.diagnostics.clone());
     all_diags.extend(prover_report.diagnostics.clone());
     all_diags = dedup_diagnostics(all_diags);
 
-    // S17-A-07: In-scope (or global) W_ATTACK_INCONCLUSIVE must never allow `◌ PROOFED` /
-    // `✓ BAKED` (`rc=0`).
+    // S17-A-07 & Opus:RT-4-1: In-scope (or global) W_ATTACK_INCONCLUSIVE AND any symbolic
+    // `Unknown` on an explicit engine run or protocol with security headers must never allow
+    // `◌ PROOFED` / `PAR-BAKED` / `✓ BAKED` (`rc=0`), even when unrelated theorems exist.
     let has_in_scope_attack_inconclusive = analysis
         .diagnostics
         .iter()
         .any(|d| attack_inconclusive_in_scope(&claims, d));
+    let has_symbolic_unknown_in_file = symbolic_pass.as_ref().is_some_and(|sp| {
+        sp.results.iter().any(|r| {
+            r.verdict == EngineVerdictKind::Unknown
+                && (sym_explicit
+                    || protocol_has_security_header(ir, &r.protocol_name)
+                    || r.notes
+                        .iter()
+                        .any(|n| n.starts_with("symbolic lowering failed:")))
+        })
+    });
     let has_native_inconclusive = sym_sel == EngineSelection::Native
         && symbolic_pass.as_ref().is_some_and(|sp| {
             sp.native_reports.iter().any(|nr| {
@@ -7403,90 +7920,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                         .any(|(_, v)| matches!(v, MsrVerdict::BudgetExhausted { .. }))
             })
         });
-    if has_in_scope_attack_inconclusive || has_native_inconclusive {
+    if has_in_scope_attack_inconclusive
+        || has_native_inconclusive
+        || has_symbolic_unknown_in_file
+    {
         final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
-    }
-
-    // R2-UX-02: Any `protocol` declaring security headers (`threat`/`assuming`/`realizes`/
-    // `requires`) with 0 proved theorems MUST NOT receive `◌ PROOFED` (`rc=0`).
-    if prover_report.theorems.is_empty() {
-        for proto in &ir.proto_items {
-            let has_security_header = proto.threat.is_some()
-                || proto.realizes.is_some()
-                || !proto.assuming.is_empty()
-                || !proto.requires.is_empty();
-            if has_security_header {
-                let symbolically_proved = eff_level < Level::L3
-                    && proto.threat.is_some()
-                    && proto.assuming.is_empty()
-                    && proto.realizes.is_none()
-                    && proto.requires.is_empty()
-                    && symbolic_pass.as_ref().is_some_and(|sp| {
-                        sp.results.iter().any(|r| {
-                            r.protocol_name == proto.name
-                                && r.verdict == EngineVerdictKind::Proved
-                                && !r.experimental_badge
-                                && (r.tamarin_report.is_some() || r.proverif_report.is_some())
-                        })
-                    });
-                let symbolically_unknown = eff_level < Level::L3
-                    && proto.threat.is_some()
-                    && proto.assuming.is_empty()
-                    && proto.realizes.is_none()
-                    && proto.requires.is_empty()
-                    && has_in_scope_attack_inconclusive
-                    && symbolic_pass.as_ref().is_some_and(|sp| {
-                        sp.results.iter().any(|r| {
-                            r.protocol_name == proto.name
-                                && r.verdict == EngineVerdictKind::Unknown
-                        })
-                    });
-                if symbolically_proved || symbolically_unknown {
-                    continue;
-                }
-                all_diags.push(
-                    DiagnosticEnvelope::error(
-                        "E_PROVER_EMPTY_PROOF",
-                        OvenVerdict::Underbaked,
-                        proto.span,
-                        format!(
-                            "Protocol `{}` declares security headers (`threat`/`assuming`/`realizes`/`requires`) but has 0 proved theorems; cannot award PROOFED.",
-                            proto.name
-                        ),
-                    )
-                    .with_cause(BurnCause::CapabilityGap)
-                    .with_repair(format!(
-                        "Add a `theorem` proving the security property of protocol `{}`.",
-                        proto.name
-                    )),
-                );
-                prover_report.verdict =
-                    combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
-                final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
-            }
-        }
-        // DEEP-SLV-05: Any `zk_tx` without a proved soundness theorem MUST NOT receive `◌ PROOFED`.
-        for z in &ir.zktx_items {
-            all_diags.push(
-                DiagnosticEnvelope::error(
-                    "E_PROVER_EMPTY_PROOF",
-                    OvenVerdict::Underbaked,
-                    z.span,
-                    format!(
-                        "ZK contract `zk_tx {}` has no proved soundness theorem; cannot award PROOFED.",
-                        z.name
-                    ),
-                )
-                .with_cause(BurnCause::CapabilityGap)
-                .with_repair(format!(
-                    "Add a soundness `theorem` for `zk_tx {}` or run `oven attack --pillar zk`.",
-                    z.name
-                )),
-            );
-            prover_report.verdict =
-                combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
-            final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
-        }
     }
 
     // S17-A-06 / GW5 FAM-05 (Kimi:RT-1-25, Kimi:RT-1-41, Opus:RT-1-9): Whenever Stage 4 V3
@@ -7682,6 +8120,53 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     let v3_outcomes = stage4.v3_outcomes;
     let v3_lean_results = stage4.v3_lean_results;
     let lean_stage_note = stage4.lean_stage_note;
+
+    // R2-UX-02 & FAM-22: Evaluated AFTER Stage 4 V3 certification so theorems certified by
+    // CoreV3 (e.g., Slice 3 `CoreV3Sim`) cover their protocol/zk_tx cleanly, while any
+    // uncovered protocol/zk_tx (even beside an unrelated decoy lemma) emits
+    // `E_PROVER_EMPTY_PROOF` (`Underbaked`, rc=3).
+    let mut symbolic_proved_protos: BTreeSet<&str> = BTreeSet::new();
+    let mut symbolic_unknown_protos: BTreeSet<&str> = BTreeSet::new();
+    if eff_level < Level::L3 {
+        if let Some(sp) = symbolic_pass.as_ref() {
+            for proto in &ir.proto_items {
+                let sym_eligible = proto.threat.is_some()
+                    && proto.assuming.is_empty()
+                    && proto.realizes.is_none()
+                    && proto.requires.is_empty();
+                if !sym_eligible {
+                    continue;
+                }
+                if sp.results.iter().any(|r| {
+                    r.protocol_name == proto.name
+                        && r.verdict == EngineVerdictKind::Proved
+                        && !r.experimental_badge
+                        && (r.tamarin_report.is_some() || r.proverif_report.is_some())
+                }) {
+                    symbolic_proved_protos.insert(proto.name.as_str());
+                } else if sp.results.iter().any(|r| {
+                    r.protocol_name == proto.name && r.verdict == EngineVerdictKind::Unknown
+                }) {
+                    symbolic_unknown_protos.insert(proto.name.as_str());
+                }
+            }
+        }
+    }
+    let (uncovered_diags, uncovered_underbaked) = collect_uncovered_security_target_diags(
+        &loaded.ast,
+        ir,
+        &prover_report,
+        &v3_certified_indices,
+        &symbolic_proved_protos,
+        &symbolic_unknown_protos,
+    );
+    if !uncovered_diags.is_empty() {
+        prover_report.verdict = combine_verdict(prover_report.verdict, OvenVerdict::Underbaked);
+        all_diags.extend(uncovered_diags);
+    }
+    if uncovered_underbaked {
+        final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
+    }
 
     // Stage 5: Concrete Bit-Security & Tightness Probe
     let complexities: Vec<_> = prover_report
@@ -8884,6 +9369,7 @@ fn resolve_concrete_request(
     from_trace: Option<&Path>,
     params: &BTreeMap<String, String>,
     select_key_requested: bool,
+    allow_auto_target_json: bool,
     attack_opts: AttackOptions,
 ) -> Result<Option<ConcreteRequest>, String> {
     if let Some(trace_path) = from_trace {
@@ -8958,7 +9444,9 @@ fn resolve_concrete_request(
         }
     }
 
-    if let Some(auto) = auto_target_json(file) {
+    if allow_auto_target_json
+        && let Some(auto) = auto_target_json(file)
+    {
         return Ok(Some(load_target_json_request(&auto, params)?));
     }
 
@@ -9447,7 +9935,7 @@ fn format_trace_equiv_lines(items: &[TraceEquivItemReport], cfg: &RenderConfig) 
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-struct Ac4CircuitReport {
+pub(crate) struct Ac4CircuitReport {
     target: String,
     prime: String,
     constraint_count: usize,
@@ -10316,12 +10804,26 @@ pub fn cmd_attack(
             return 1;
         }
     };
+    // DS:EXT-GW5-165: Never auto-discover a sibling or CWD `target.json` when explicit
+    // `--pillar`, `--engine`, `--plugin`, or `--sym-mode` is provided (unless `--target`,
+    // `--select-key`, `--param`, or `--from-trace` explicitly requests targeted concrete audit).
+    let has_explicit_audit_flag = pillar.is_some()
+        || engine.is_some()
+        || !plugins.is_empty()
+        || sym_mode.is_some();
+    let explicit_concrete_req = target.is_some()
+        || from_trace.is_some()
+        || select_key_requested
+        || !params_raw.is_empty();
+    let allow_auto_target_json = explicit_concrete_req || !has_explicit_audit_flag;
+
     let concrete_req = match resolve_concrete_request(
         file,
         target,
         from_trace,
         &param_overrides,
         select_key_requested,
+        allow_auto_target_json,
         attack_opts,
     ) {
         Ok(req) => req,
@@ -10417,59 +10919,102 @@ pub fn cmd_attack(
             return exit_code;
         }
 
-        // AUD-CLI-2: Surface Stage 1 syntax/type `Severity::Error` diagnostics (e.g.
-        // `E_SYN_AMBIGUOUS_XOR` on `a ^ k`, `E_TYPE_MISMATCH`, `E_NAME_UNDEFINED`) instead
-        // of silently returning `rc=0 [NO WITNESS]`.
-        let stage1_raw_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(l.diagnostics.clone())
+        // DS:EXT-GW5-140 & AUD-CLI-2: Collect ALL Stage-1 `Severity::Error` diagnostics
+        // (not just `verdict_impact == OvenVerdict::Raw`), compute worst failing verdict
+        // (promoting non-failing impacts to `Raw`), emit plain/JSON/SARIF, and exit with
+        // that verdict's exit code (`rc=1`/`3`/`4`/`5`). When an explicit symbolic engine
+        // was requested alongside a non-`Raw` error (e.g. `--engine tamarin` on nonce reuse),
+        // continue into the unified `AttackFinalOutcome` ladder so `ModelIllformed` still
+        // takes precedence while preserving Stage-1 diagnostics across all formats.
+        let stage1_errors: Vec<DiagnosticEnvelope> = dedup_diagnostics(l.diagnostics.clone())
             .into_iter()
-            .filter(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Raw)
+            .filter(|d| d.severity == Severity::Error)
             .collect();
-        if !stage1_raw_errors.is_empty() {
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            let exit_code = OvenVerdict::Raw.exit_code(false);
-            if cfg.is_sarif() {
-                cfg.print_json(&build_sarif("attack", &l.path, &l.source, &stage1_raw_errors));
-                return exit_code;
+        if !stage1_errors.is_empty() {
+            let mut worst = OvenVerdict::Raw;
+            let mut first = true;
+            for d in &stage1_errors {
+                let impact = match d.verdict_impact {
+                    OvenVerdict::Baked
+                    | OvenVerdict::Proofed
+                    | OvenVerdict::NoClaims
+                    | OvenVerdict::ParBaked => OvenVerdict::Raw,
+                    other => other,
+                };
+                worst = if first {
+                    first = false;
+                    impact
+                } else {
+                    combine_verdict(worst, impact)
+                };
             }
-            if cfg.is_json() {
-                cfg.print_json(&serde_json::json!({
-                    "ok": false,
-                    "verdict": OvenVerdict::Raw,
-                    "file": l.path,
-                    "pillar": pillar_norm,
-                    "plugin": plugins.first(),
-                    "plugins": plugins,
-                    "elapsed_ms": elapsed_ms,
-                    "exit_code": exit_code,
-                    "seed": format!("0x{:016x}", attack_opts.seed),
-                    "seed_source": if attack_opts.deterministic { "deterministic" } else { "os" },
-                    "diagnostics": stage1_raw_errors,
-                }));
-                return exit_code;
-            }
-            let sections = vec![
-                vec![
-                    format!("Target  {}", cfg.bold(&l.path)),
-                    "Status  Stage 1 static/type check failed; fix errors before running `oven attack`."
-                        .to_string(),
-                ],
-                render_diagnostics(&l.path, &l.source, &stage1_raw_errors, cfg),
-            ];
-            print!(
-                "{}",
-                render_card(
-                    "ProofOven Attack — Static Check Error",
-                    &format!(
-                        "{} [{:.0}ms]",
-                        cfg.verdict_badge(OvenVerdict::Raw),
-                        elapsed_ms
+            if worst == OvenVerdict::Raw || !sym_explicit {
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                let exit_code = worst.exit_code(false);
+                if cfg.is_sarif() {
+                    cfg.print_json(&build_sarif("attack", &l.path, &l.source, &stage1_errors));
+                    return exit_code;
+                }
+                if cfg.is_json() {
+                    cfg.print_json(&serde_json::json!({
+                        "ok": false,
+                        "verdict": worst,
+                        "file": l.path,
+                        "pillar": pillar_norm,
+                        "plugin": plugins.first(),
+                        "plugins": plugins,
+                        "elapsed_ms": elapsed_ms,
+                        "exit_code": exit_code,
+                        "seed": format!("0x{:016x}", attack_opts.seed),
+                        "seed_source": if attack_opts.deterministic { "deterministic" } else { "os" },
+                        "diagnostics": stage1_errors,
+                        "stage1_diagnostics": stage1_errors,
+                        "report": {
+                            "verdict": worst,
+                            "witnesses": [],
+                            "diagnostics": stage1_errors,
+                        },
+                    }));
+                    return exit_code;
+                }
+                let (card_title, status_msg) = match worst {
+                    OvenVerdict::Burnt => (
+                        "ProofOven Attack — Static Security Error",
+                        "Stage 1 static security check BURNT; fix errors before running `oven attack`.",
                     ),
-                    &sections,
-                    cfg,
-                    Some(cfg.verdict_border_rgb(OvenVerdict::Raw)),
-                )
-            );
-            return exit_code;
+                    OvenVerdict::BurntWeak => (
+                        "ProofOven Attack — Weak Security Parameter",
+                        "Stage 1 static security check flagged weak parameters or legacy primitive error.",
+                    ),
+                    OvenVerdict::Underbaked => (
+                        "ProofOven Attack — Model Adequacy Error",
+                        "Stage 1 adequacy gate blocked; fix errors before running `oven attack`.",
+                    ),
+                    _ => (
+                        "ProofOven Attack — Static Check Error",
+                        "Stage 1 static/type check failed; fix errors before running `oven attack`.",
+                    ),
+                };
+                let display_errs = sanitize_diags_for_display(&stage1_errors, worst);
+                let sections = vec![
+                    vec![
+                        format!("Target  {}", cfg.bold(&l.path)),
+                        format!("Status  {status_msg}"),
+                    ],
+                    render_diagnostics(&l.path, &l.source, &display_errs, cfg),
+                ];
+                print!(
+                    "{}",
+                    render_card(
+                        card_title,
+                        &format!("{} [{:.0}ms]", cfg.verdict_badge(worst), elapsed_ms),
+                        &sections,
+                        cfg,
+                        Some(cfg.verdict_border_rgb(worst)),
+                    )
+                );
+                return exit_code;
+            }
         }
     }
 
@@ -10805,13 +11350,24 @@ pub fn cmd_attack(
     let sym_has_illformed = symbolic_pass
         .as_ref()
         .is_some_and(|sp| sp.model_illformed && sym_explicit);
+    let sym_has_lowering_failed = symbolic_pass.as_ref().is_some_and(|sp| {
+        sp.results.iter().any(|r| {
+            r.verdict == EngineVerdictKind::Unknown
+                && r.notes
+                    .iter()
+                    .any(|n| n.starts_with("symbolic lowering failed:"))
+        })
+    });
     let sym_has_unknown = symbolic_pass.as_ref().is_some_and(|sp| {
         sp.results.iter().any(|r| {
             r.verdict == EngineVerdictKind::Unknown
                 && (sym_explicit
+                    || r.notes
+                        .iter()
+                        .any(|n| n.starts_with("symbolic lowering failed:"))
                     || loaded
                         .as_ref()
-                        .is_some_and(|l| protocol_has_threat_or_realizes(&l.ir, &r.protocol_name)))
+                        .is_some_and(|l| protocol_has_security_header(&l.ir, &r.protocol_name)))
         }) || sp.native_reports.iter().any(|nr| {
             matches!(nr.overall_verdict, MsrVerdict::BudgetExhausted { .. })
                 || nr.property_results
@@ -10888,12 +11444,155 @@ pub fn cmd_attack(
         .unwrap_or(0);
     let has_concrete_burnt = concrete_exit == 5;
     let has_concrete_weak = concrete_exit == 4;
-    let has_stage1_burnt = loaded.as_ref().is_some_and(|l| {
-        l.diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Burnt)
+    let stage1_error_diags: Vec<DiagnosticEnvelope> = loaded
+        .as_ref()
+        .map(|l| {
+            dedup_diagnostics(
+                l.diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .cloned()
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let stage1_worst_impact: Option<OvenVerdict> = stage1_error_diags.iter().fold(None, |acc, d| {
+        let impact = match d.verdict_impact {
+            OvenVerdict::Baked
+            | OvenVerdict::Proofed
+            | OvenVerdict::NoClaims
+            | OvenVerdict::ParBaked => OvenVerdict::Raw,
+            other => other,
+        };
+        Some(acc.map_or(impact, |cur| combine_verdict(cur, impact)))
     });
-    let exit_code = if sym_has_disagreement {
+    let has_stage1_burnt = stage1_worst_impact == Some(OvenVerdict::Burnt);
+
+    // Opus:RT-6-10: Single unified `AttackFinalOutcome` driving exit code, plain card
+    // title/badge/Result line/diagnostics, JSON `ok`/`verdict`/`diagnostics`, and SARIF.
+    struct AttackFinalOutcome {
+        verdict: OvenVerdict,
+        exit_code: i32,
+        ok: bool,
+        json_verdict: serde_json::Value,
+        card_title: &'static str,
+        badge: String,
+        border_rgb: (u8, u8, u8),
+        result_label: String,
+        horizon_override: Option<String>,
+        has_findings: bool,
+        has_inconclusive: bool,
+        diagnostics: Vec<DiagnosticEnvelope>,
+    }
+
+    let mut merged_diags: Vec<DiagnosticEnvelope> = stage1_error_diags.clone();
+    if let Some(ref r) = report {
+        merged_diags.extend(r.diagnostics.clone());
+        if r.diagnostics.is_empty() {
+            for w in &r.witnesses {
+                merged_diags.push(w.diagnostic.clone());
+            }
+        }
+    }
+    if let Some(ref pr) = plugin_report {
+        for f in &pr.findings {
+            let (d, _) = plugin_finding_to_diag(f);
+            merged_diags.push(d);
+        }
+    }
+    for rep in &ac4_reports {
+        match rep.status.as_str() {
+            "over_constrained_unsat" => merged_diags.push(
+                DiagnosticEnvelope::error(
+                    "E_ZK_OVERCONSTRAINED_INCONSISTENT",
+                    OvenVerdict::Burnt,
+                    Span::default(),
+                    format!("AC4 `{}`: {}", rep.target, rep.detail),
+                )
+                .with_cause(BurnCause::AttackWitness),
+            ),
+            "under_constrained" => merged_diags.push(
+                DiagnosticEnvelope::error(
+                    "E_ZK_UNCONSTRAINED_WITNESS",
+                    OvenVerdict::Burnt,
+                    Span::default(),
+                    format!("AC4 `{}`: {}", rep.target, rep.detail),
+                )
+                .with_cause(BurnCause::AttackWitness),
+            ),
+            "invalid_prime" => merged_diags.push(DiagnosticEnvelope::error(
+                "E_ZK_INVALID_MODULUS",
+                OvenVerdict::Raw,
+                Span::default(),
+                format!("AC4 `{}`: {}", rep.target, rep.detail),
+            )),
+            "unknown" => merged_diags.push(DiagnosticEnvelope::warning(
+                "W_ATTACK_INCONCLUSIVE",
+                Span::default(),
+                format!("AC4 `{}`: {}", rep.target, rep.detail),
+            )),
+            _ => {}
+        }
+    }
+    if let Some(ref evs) = equiv_results {
+        for item in evs {
+            match &item.verdict {
+                EquivVerdict::Distinguished(trace) => merged_diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_CA_ATTACK_VERIFIED",
+                        OvenVerdict::Burnt,
+                        Span::default(),
+                        format!(
+                            "Trace equivalence distinguished for protocol `{}`: {}",
+                            item.protocol, trace.summary
+                        ),
+                    )
+                    .with_cause(BurnCause::AttackWitness),
+                ),
+                EquivVerdict::Inconclusive { reason, .. } => {
+                    merged_diags.push(DiagnosticEnvelope::warning(
+                        "W_ATTACK_INCONCLUSIVE",
+                        Span::default(),
+                        format!(
+                            "Trace equivalence inconclusive for protocol `{}`: {reason}",
+                            item.protocol
+                        ),
+                    ));
+                }
+                EquivVerdict::Equivalent { .. } => {}
+            }
+        }
+    }
+    if let Some(ref ca) = file_concrete_audit {
+        merged_diags.extend(ca.diagnostics.clone());
+        if ca.diagnostics.is_empty() {
+            for w in &ca.witnesses {
+                merged_diags.push(w.diagnostic.clone());
+            }
+        }
+    }
+    if bv_failed {
+        merged_diags.push(DiagnosticEnvelope::error(
+            "E_CA_ATTACK_VERIFIED",
+            OvenVerdict::Burnt,
+            Span::default(),
+            "Bit-vector audit probe failed verification.".to_string(),
+        ));
+    }
+    if let Some(ref sp) = symbolic_pass {
+        let (_, sd) =
+            symbolic_results_to_witnesses(sp, loaded.as_ref().map(|l| &l.ir), sym_explicit);
+        merged_diags.extend(sd);
+    }
+    let merged_diags = dedup_diagnostics(merged_diags);
+
+    let sym_exit6 = if sym_has_disagreement {
+        symbolic_pass.as_ref().map(symbolic_exit6_label)
+    } else {
+        None
+    };
+
+    let outcome_exit_code = if sym_has_disagreement {
         6
     } else if sym_explicit && sym_has_unavailable {
         3
@@ -10908,9 +11607,9 @@ pub fn cmd_attack(
         OvenVerdict::Burnt.exit_code(false)
     } else if has_ac4_invalid_prime || sym_has_illformed {
         1
-    } else if has_stage1_burnt {
-        OvenVerdict::Burnt.exit_code(false)
-    } else if sym_has_unavailable {
+    } else if let Some(s1_verdict) = stage1_worst_impact {
+        s1_verdict.exit_code(false)
+    } else if sym_has_unavailable || sym_has_lowering_failed {
         3
     } else if has_concrete_weak {
         OvenVerdict::BurntWeak.exit_code(false)
@@ -10924,18 +11623,164 @@ pub fn cmd_attack(
         0
     };
 
-    let stage1_error_diags: Vec<DiagnosticEnvelope> = loaded
-        .as_ref()
-        .map(|l| {
-            dedup_diagnostics(
-                l.diagnostics
-                    .iter()
-                    .filter(|d| d.severity == Severity::Error)
-                    .cloned()
-                    .collect(),
-            )
-        })
-        .unwrap_or_default();
+    let outcome_verdict = match outcome_exit_code {
+        5 => OvenVerdict::Burnt,
+        4 => OvenVerdict::BurntWeak,
+        1 => OvenVerdict::Raw,
+        2 | 3 => OvenVerdict::Underbaked,
+        _ => OvenVerdict::Baked,
+    };
+    let outcome_has_findings = has_l1_burnt
+        || sym_has_burnt
+        || sym_has_disagreement
+        || sym_has_illformed
+        || stage1_worst_impact.is_some()
+        || has_plugin_errors
+        || has_equiv_distinguished
+        || has_ac4_findings
+        || bv_failed
+        || has_concrete_burnt
+        || has_concrete_weak
+        || has_ac4_invalid_prime;
+    let outcome_has_inconclusive = has_l1_inconclusive
+        || has_ac4_unknown
+        || sym_has_unavailable
+        || sym_has_lowering_failed
+        || has_equiv_inconclusive
+        || sym_has_unknown;
+    let outcome_horizon_override = if let Some(lbl) = sym_exit6 {
+        Some(lbl.to_string())
+    } else if outcome_exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
+        Some("MODEL ILLFORMED".to_string())
+    } else if outcome_exit_code == 3 && sym_has_unavailable {
+        Some("ENGINE UNAVAILABLE".to_string())
+    } else if outcome_exit_code == 3 && sym_has_lowering_failed {
+        Some(proofoven_cryptanalysis::witness::INCONCLUSIVE_VERDICT_LABEL.to_string())
+    } else {
+        None
+    };
+    let outcome_json_verdict = match sym_exit6 {
+        Some(lbl) => serde_json::Value::String(lbl.to_string()),
+        None if outcome_exit_code == 3 && sym_has_unavailable => {
+            serde_json::Value::String("ENGINE-UNAVAILABLE".to_string())
+        }
+        None if outcome_exit_code == 0 => serde_json::Value::Null,
+        None => serde_json::to_value(outcome_verdict).unwrap_or(serde_json::Value::Null),
+    };
+    let (outcome_badge_head, outcome_border) = if let Some(lbl) = sym_exit6 {
+        (lbl.to_string(), cfg.verdict_border_rgb(OvenVerdict::Burnt))
+    } else if sym_explicit && sym_has_unavailable {
+        ("ENGINE UNAVAILABLE".to_string(), (245, 194, 66))
+    } else if has_l1_burnt
+        || sym_has_burnt
+        || has_plugin_errors
+        || has_equiv_distinguished
+        || has_ac4_findings
+        || bv_failed
+        || has_concrete_burnt
+    {
+        (
+            "FINDINGS DETECTED".to_string(),
+            cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if has_ac4_invalid_prime || sym_has_illformed {
+        ("MODEL ILLFORMED".to_string(), (239, 68, 68))
+    } else if has_stage1_burnt {
+        (
+            "FINDINGS DETECTED".to_string(),
+            cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if stage1_worst_impact == Some(OvenVerdict::Underbaked) {
+        (
+            "UNDERBAKED".to_string(),
+            cfg.verdict_border_rgb(OvenVerdict::Underbaked),
+        )
+    } else if stage1_worst_impact == Some(OvenVerdict::BurntWeak) {
+        (
+            "WEAK KEY / POLICY WARNING".to_string(),
+            cfg.verdict_border_rgb(OvenVerdict::BurntWeak),
+        )
+    } else if sym_has_unavailable {
+        ("ENGINE UNAVAILABLE".to_string(), (245, 194, 66))
+    } else if sym_has_lowering_failed
+        || has_l1_inconclusive
+        || has_ac4_unknown
+        || has_equiv_inconclusive
+        || sym_has_unknown
+    {
+        ("INCONCLUSIVE".to_string(), (245, 194, 66))
+    } else if has_concrete_weak {
+        (
+            "WEAK KEY / POLICY WARNING".to_string(),
+            cfg.verdict_border_rgb(OvenVerdict::BurntWeak),
+        )
+    } else if sym_has_proved && !has_l1_warnings && !has_plugin_warnings {
+        ("SYMBOLIC PROVED".to_string(), (52, 211, 153))
+    } else if has_plugin_warnings || has_l1_warnings {
+        ("WARNINGS DETECTED".to_string(), (245, 194, 66))
+    } else if equiv_results.is_some() {
+        ("TRACE EQUIVALENT".to_string(), (52, 211, 153))
+    } else if bv_probe.is_some() {
+        ("QF_BV + LRAT VERIFIED".to_string(), (52, 211, 153))
+    } else if certify_lrat
+        && sym_result
+            .as_ref()
+            .is_some_and(|(_, cert, _)| !cert.lrat_proof.is_empty())
+    {
+        ("LRAT CERTIFIED".to_string(), (52, 211, 153))
+    } else {
+        ("NO WITNESS".to_string(), (52, 211, 153))
+    };
+    let outcome_result_label = if let Some(lbl) = sym_exit6 {
+        cfg.crimson(lbl)
+    } else if sym_explicit && sym_has_unavailable {
+        cfg.amber("ENGINE UNAVAILABLE")
+    } else if has_l1_burnt || sym_has_burnt {
+        cfg.crimson(&proofoven_cryptanalysis::witness::ATTACK_FOUND_VERDICT_LABEL)
+    } else if has_ac4_invalid_prime {
+        cfg.crimson("INVALID FIELD MODULUS (MODEL-ILLFORMED)")
+    } else if sym_has_illformed {
+        cfg.crimson("MODEL ILLFORMED")
+    } else if has_stage1_burnt || has_plugin_errors || has_equiv_distinguished || has_ac4_findings || bv_failed || has_concrete_burnt {
+        cfg.crimson(crate::render::FINDINGS_DETECTED_VERDICT_LABEL)
+    } else if sym_has_unavailable {
+        cfg.amber("ENGINE UNAVAILABLE")
+    } else if sym_has_lowering_failed
+        || has_l1_inconclusive
+        || has_ac4_unknown
+        || has_equiv_inconclusive
+        || sym_has_unknown
+    {
+        cfg.amber(&proofoven_cryptanalysis::witness::INCONCLUSIVE_VERDICT_LABEL)
+    } else if has_concrete_weak || stage1_worst_impact == Some(OvenVerdict::BurntWeak) {
+        cfg.orange("WEAK KEY / POLICY WARNING")
+    } else if stage1_worst_impact == Some(OvenVerdict::Underbaked) {
+        cfg.amber("UNDERBAKED")
+    } else if has_plugin_warnings || has_l1_warnings {
+        cfg.amber(&outcome_badge_head)
+    } else {
+        cfg.emerald(&outcome_badge_head)
+    };
+    let outcome = AttackFinalOutcome {
+        verdict: outcome_verdict,
+        exit_code: outcome_exit_code,
+        ok: outcome_exit_code == 0,
+        json_verdict: outcome_json_verdict,
+        card_title: "ProofOven Attack",
+        badge: format!("{outcome_badge_head} [{:.0}ms]", elapsed_ms),
+        border_rgb: outcome_border,
+        result_label: outcome_result_label,
+        horizon_override: outcome_horizon_override,
+        has_findings: outcome_has_findings,
+        has_inconclusive: outcome_has_inconclusive,
+        diagnostics: merged_diags,
+    };
+
+    let exit_code = outcome.exit_code;
+    let attack_verdict = outcome.verdict;
+    let attack_has_findings = outcome.has_findings;
+    let attack_has_inconclusive = outcome.has_inconclusive;
+
     if !stage1_error_diags.is_empty()
         && let Some(ref mut r) = report
     {
@@ -10943,13 +11788,31 @@ pub fn cmd_attack(
         merged.extend(r.diagnostics.clone());
         r.diagnostics = dedup_diagnostics(merged);
     }
-
-    let sym_exit6 = if exit_code == 6 {
-        symbolic_pass.as_ref().map(symbolic_exit6_label)
-    } else {
-        None
-    };
-
+    if let Some(ref mut r) = report {
+        if matches!(exit_code, 1..=5) {
+            r.verdict = attack_verdict;
+        }
+        reconcile_horizon_label(
+            &mut r.horizon,
+            attack_verdict,
+            attack_has_inconclusive,
+            attack_has_findings,
+        );
+        if let Some(ref ov) = outcome.horizon_override {
+            r.horizon.verdict_label = ov.clone();
+        }
+    }
+    if let Some(ref mut pr) = plugin_report {
+        reconcile_horizon_label(
+            &mut pr.epistemic_horizon,
+            attack_verdict,
+            attack_has_inconclusive,
+            attack_has_findings,
+        );
+        if let Some(ref ov) = outcome.horizon_override {
+            pr.epistemic_horizon.verdict_label = ov.clone();
+        }
+    }
     let mut pillar_horizon: Option<EpistemicHorizonReceipt> =
         if report.is_none() && plugin_report.is_none() && !horizon_notes.is_empty() {
             Some(EpistemicHorizonReceipt {
@@ -10964,73 +11827,10 @@ pub fn cmd_attack(
         } else {
             None
         };
-
-    // RT-W14-20: Reconcile all attack horizon receipts from one single source of truth.
-    let attack_has_findings = has_l1_burnt
-        || sym_has_burnt
-        || sym_has_disagreement
-        || sym_has_illformed
-        || has_stage1_burnt
-        || has_plugin_errors
-        || has_equiv_distinguished
-        || has_ac4_findings
-        || bv_failed
-        || has_concrete_burnt
-        || has_concrete_weak
-        || has_ac4_invalid_prime;
-    let attack_has_inconclusive = has_l1_inconclusive
-        || has_ac4_unknown
-        || sym_has_unavailable
-        || has_equiv_inconclusive
-        || sym_has_unknown;
-    let attack_verdict = match exit_code {
-        5 => OvenVerdict::Burnt,
-        4 => OvenVerdict::BurntWeak,
-        1 => OvenVerdict::Raw,
-        2 | 3 => OvenVerdict::Underbaked,
-        _ => OvenVerdict::Baked,
-    };
-    if let Some(ref mut r) = report {
-        if matches!(exit_code, 1..=5) {
-            r.verdict = attack_verdict;
-        }
-        reconcile_horizon_label(
-            &mut r.horizon,
-            attack_verdict,
-            attack_has_inconclusive,
-            attack_has_findings,
-        );
-        if let Some(lbl) = sym_exit6 {
-            r.horizon.verdict_label = lbl.to_string();
-        } else if exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
-            r.horizon.verdict_label = "MODEL ILLFORMED".to_string();
-        } else if exit_code == 3 && sym_has_unavailable {
-            r.horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
-        }
-    }
-    if let Some(ref mut pr) = plugin_report {
-        reconcile_horizon_label(
-            &mut pr.epistemic_horizon,
-            attack_verdict,
-            attack_has_inconclusive,
-            attack_has_findings,
-        );
-        if let Some(lbl) = sym_exit6 {
-            pr.epistemic_horizon.verdict_label = lbl.to_string();
-        } else if exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
-            pr.epistemic_horizon.verdict_label = "MODEL ILLFORMED".to_string();
-        } else if exit_code == 3 && sym_has_unavailable {
-            pr.epistemic_horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
-        }
-    }
     if let Some(ref mut h) = pillar_horizon {
         reconcile_horizon_label(h, attack_verdict, attack_has_inconclusive, attack_has_findings);
-        if let Some(lbl) = sym_exit6 {
-            h.verdict_label = lbl.to_string();
-        } else if exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
-            h.verdict_label = "MODEL ILLFORMED".to_string();
-        } else if exit_code == 3 && sym_has_unavailable {
-            h.verdict_label = "ENGINE UNAVAILABLE".to_string();
+        if let Some(ref ov) = outcome.horizon_override {
+            h.verdict_label = ov.clone();
         }
     }
     if let Some(ref mut ca) = file_concrete_audit {
@@ -11040,12 +11840,8 @@ pub fn cmd_attack(
             attack_has_inconclusive,
             attack_has_findings,
         );
-        if let Some(lbl) = sym_exit6 {
-            ca.horizon.verdict_label = lbl.to_string();
-        } else if exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
-            ca.horizon.verdict_label = "MODEL ILLFORMED".to_string();
-        } else if exit_code == 3 && sym_has_unavailable {
-            ca.horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
+        if let Some(ref ov) = outcome.horizon_override {
+            ca.horizon.verdict_label = ov.clone();
         }
     }
 
@@ -11079,115 +11875,6 @@ pub fn cmd_attack(
     }
 
     if cfg.is_sarif() {
-        // R2-CMP-04: Aggregate diagnostics from ALL attack pillars (L1 report, Stage 1
-        // errors, plugin_report, ac4_reports, equiv_results, file_concrete_audit, bv_probe)
-        // so `--format sarif` NEVER emits empty `results: []` on findings / `rc=5`.
-        let mut sarif_diags: Vec<DiagnosticEnvelope> = Vec::new();
-        if let Some(ref l) = loaded {
-            for d in &l.diagnostics {
-                if d.severity == Severity::Error {
-                    sarif_diags.push(d.clone());
-                }
-            }
-        }
-        if let Some(ref r) = report {
-            sarif_diags.extend(r.diagnostics.clone());
-            if r.diagnostics.is_empty() {
-                for w in &r.witnesses {
-                    sarif_diags.push(w.diagnostic.clone());
-                }
-            }
-        }
-        if let Some(ref pr) = plugin_report {
-            for f in &pr.findings {
-                let (d, _) = plugin_finding_to_diag(f);
-                sarif_diags.push(d);
-            }
-        }
-        for rep in &ac4_reports {
-            match rep.status.as_str() {
-                "over_constrained_unsat" => sarif_diags.push(
-                    DiagnosticEnvelope::error(
-                        "E_ZK_OVERCONSTRAINED_INCONSISTENT",
-                        OvenVerdict::Burnt,
-                        Span::default(),
-                        format!("AC4 `{}`: {}", rep.target, rep.detail),
-                    )
-                    .with_cause(BurnCause::AttackWitness),
-                ),
-                "under_constrained" => sarif_diags.push(
-                    DiagnosticEnvelope::error(
-                        "E_ZK_UNCONSTRAINED_WITNESS",
-                        OvenVerdict::Burnt,
-                        Span::default(),
-                        format!("AC4 `{}`: {}", rep.target, rep.detail),
-                    )
-                    .with_cause(BurnCause::AttackWitness),
-                ),
-                "invalid_prime" => sarif_diags.push(DiagnosticEnvelope::error(
-                    "E_ZK_INVALID_MODULUS",
-                    OvenVerdict::Raw,
-                    Span::default(),
-                    format!("AC4 `{}`: {}", rep.target, rep.detail),
-                )),
-                "unknown" => sarif_diags.push(DiagnosticEnvelope::warning(
-                    "W_ATTACK_INCONCLUSIVE",
-                    Span::default(),
-                    format!("AC4 `{}`: {}", rep.target, rep.detail),
-                )),
-                _ => {}
-            }
-        }
-        if let Some(ref evs) = equiv_results {
-            for item in evs {
-                match &item.verdict {
-                    EquivVerdict::Distinguished(trace) => sarif_diags.push(
-                        DiagnosticEnvelope::error(
-                            "E_CA_ATTACK_VERIFIED",
-                            OvenVerdict::Burnt,
-                            Span::default(),
-                            format!(
-                                "Trace equivalence distinguished for protocol `{}`: {}",
-                                item.protocol, trace.summary
-                            ),
-                        )
-                        .with_cause(BurnCause::AttackWitness),
-                    ),
-                    EquivVerdict::Inconclusive { reason, .. } => {
-                        sarif_diags.push(DiagnosticEnvelope::warning(
-                            "W_ATTACK_INCONCLUSIVE",
-                            Span::default(),
-                            format!(
-                                "Trace equivalence inconclusive for protocol `{}`: {reason}",
-                                item.protocol
-                            ),
-                        ));
-                    }
-                    EquivVerdict::Equivalent { .. } => {}
-                }
-            }
-        }
-        if let Some(ref ca) = file_concrete_audit {
-            sarif_diags.extend(ca.diagnostics.clone());
-            if ca.diagnostics.is_empty() {
-                for w in &ca.witnesses {
-                    sarif_diags.push(w.diagnostic.clone());
-                }
-            }
-        }
-        if bv_failed {
-            sarif_diags.push(DiagnosticEnvelope::error(
-                "E_CA_ATTACK_VERIFIED",
-                OvenVerdict::Burnt,
-                Span::default(),
-                "Bit-vector audit probe failed verification.".to_string(),
-            ));
-        }
-        if let Some(ref sp) = symbolic_pass {
-            let (_, sd) = symbolic_results_to_witnesses(sp, loaded.as_ref().map(|l| &l.ir), sym_explicit);
-            sarif_diags.extend(sd);
-        }
-        let sarif_diags = dedup_diagnostics(sarif_diags);
         let (target_uri, target_src) = match &loaded {
             Some(l) => (l.path.as_str(), l.source.as_str()),
             None => ("<pillar-audit>", ""),
@@ -11196,38 +11883,27 @@ pub fn cmd_attack(
             "attack",
             target_uri,
             target_src,
-            &sarif_diags,
-            exit_code,
+            &outcome.diagnostics,
+            outcome.exit_code,
             "E_CA_ATTACK_VERIFIED",
             "ProofOven attack detected a finding.",
         ));
-        return exit_code;
+        return outcome.exit_code;
     }
 
     if cfg.is_json() {
-        let json_verdict = match sym_exit6 {
-            Some(lbl) => serde_json::Value::String(lbl.to_string()),
-            None if exit_code == 3 && sym_has_unavailable => {
-                serde_json::Value::String("ENGINE-UNAVAILABLE".to_string())
-            }
-            None if exit_code == 0 => serde_json::Value::Null,
-            None => serde_json::to_value(attack_verdict).unwrap_or(serde_json::Value::Null),
-        };
         let mut report_json = report
             .as_ref()
             .and_then(|r| serde_json::to_value(r).ok())
             .unwrap_or(serde_json::Value::Null);
-        if let Some(lbl) = sym_exit6
-            && let Some(obj) = report_json.as_object_mut()
+        if let Some(obj) = report_json.as_object_mut()
+            && (sym_exit6.is_some() || matches!(outcome.exit_code, 1..=5))
         {
-            obj.insert(
-                "verdict".to_string(),
-                serde_json::Value::String(lbl.to_string()),
-            );
+            obj.insert("verdict".to_string(), outcome.json_verdict.clone());
         }
         cfg.print_json(&serde_json::json!({
-            "ok": exit_code == 0,
-            "verdict": json_verdict,
+            "ok": outcome.ok,
+            "verdict": outcome.json_verdict,
             "file": loaded.as_ref().map(|l| l.path.as_str()),
             "pillar": pillar_norm,
             "sym_mode": sym_mode_norm,
@@ -11235,9 +11911,10 @@ pub fn cmd_attack(
             "plugins": plugins,
             "certify_lrat": certify_lrat,
             "elapsed_ms": elapsed_ms,
-            "exit_code": exit_code,
+            "exit_code": outcome.exit_code,
             "seed": format!("0x{:016x}", attack_opts.seed),
             "seed_source": if attack_opts.deterministic { "deterministic" } else { "os" },
+            "diagnostics": outcome.diagnostics,
             "stage1_diagnostics": stage1_error_diags,
             "report": report_json,
             "plugin_audit": plugin_report,
@@ -11257,7 +11934,7 @@ pub fn cmd_attack(
             "horizon_notes": horizon_notes,
             "horizon": pillar_horizon,
         }));
-        return exit_code;
+        return outcome.exit_code;
     }
 
     let has_non_l1_plugin_findings = plugin_report.as_ref().is_some_and(|pr| {
@@ -11292,71 +11969,6 @@ pub fn cmd_attack(
 
     let mut sections = Vec::new();
     if let Some(ref l) = loaded {
-        let result_label = if let Some(lbl) = sym_exit6 {
-            cfg.crimson(lbl)
-        } else if sym_explicit && sym_has_unavailable {
-            cfg.amber("ENGINE UNAVAILABLE")
-        } else if has_l1_burnt || sym_has_burnt {
-            cfg.crimson(&proofoven_cryptanalysis::witness::ATTACK_FOUND_VERDICT_LABEL)
-        } else if has_ac4_invalid_prime {
-            cfg.crimson("INVALID FIELD MODULUS (MODEL-ILLFORMED)")
-        } else if sym_has_illformed {
-            cfg.crimson("MODEL ILLFORMED")
-        } else if has_stage1_burnt {
-            cfg.crimson(crate::render::FINDINGS_DETECTED_VERDICT_LABEL)
-        } else if sym_has_unavailable {
-            cfg.amber("ENGINE UNAVAILABLE")
-        } else if has_l1_inconclusive
-            || has_ac4_unknown
-            || has_equiv_inconclusive
-            || sym_has_unknown
-        {
-            cfg.amber(&proofoven_cryptanalysis::witness::INCONCLUSIVE_VERDICT_LABEL)
-        } else if let Some(ref r) = report
-            && has_l1_warnings
-            && plugin_report.as_ref().is_none_or(|pr| pr.findings.is_empty())
-        {
-            cfg.amber(&r.horizon.verdict_label)
-        } else if let Some(ref pr) = plugin_report {
-            if pr.findings.is_empty() {
-                let lbl = if let Some(ref r) = report {
-                    &r.horizon.verdict_label
-                } else {
-                    &pr.epistemic_horizon.verdict_label
-                };
-                if has_ac4_findings || has_equiv_distinguished || bv_failed || has_concrete_burnt {
-                    cfg.crimson(lbl)
-                } else if has_concrete_weak {
-                    cfg.orange(lbl)
-                } else {
-                    cfg.emerald(lbl)
-                }
-            } else if has_plugin_errors {
-                cfg.crimson(&format!(
-                    "{} ({} finding(s))",
-                    pr.epistemic_horizon.verdict_label,
-                    pr.findings.len()
-                ))
-            } else {
-                cfg.amber(&format!(
-                    "{} ({} warning(s))",
-                    pr.epistemic_horizon.verdict_label,
-                    pr.findings.len()
-                ))
-            }
-        } else if let Some(ref ca) = file_concrete_audit {
-            match ca.verdict {
-                OvenVerdict::Burnt => cfg.crimson(&ca.horizon.verdict_label),
-                OvenVerdict::BurntWeak => cfg.orange("WEAK KEY / POLICY WARNING"),
-                _ => cfg.emerald(&ca.horizon.verdict_label),
-            }
-        } else if let Some(ref r) = report {
-            cfg.emerald(&r.horizon.verdict_label)
-        } else if let Some(ref h) = pillar_horizon {
-            cfg.emerald(&h.verdict_label)
-        } else {
-            cfg.emerald("AUDIT COMPLETE")
-        };
         sections.push(vec![
             format!(
                 "Target  {}  (pillar: {}{})",
@@ -11369,7 +11981,7 @@ pub fn cmd_attack(
                 }
             ),
             format!("Digest  {}", cfg.cyan(short_digest(&l.ir.blake3_digest))),
-            format!("Result  {result_label}"),
+            format!("Result  {}", outcome.result_label),
             format!("Seed    {attack_seed_label}"),
         ]);
     } else {
@@ -11413,8 +12025,8 @@ pub fn cmd_attack(
     if let Some(ref sp) = symbolic_pass {
         sections.push(format_symbolic_engine_lines(sp, cfg));
     }
-    if let (Some(l), Some(r)) = (&loaded, &report) {
-        let errs: Vec<DiagnosticEnvelope> = r
+    if let Some(ref l) = loaded {
+        let errs: Vec<DiagnosticEnvelope> = outcome
             .diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)
@@ -11422,12 +12034,12 @@ pub fn cmd_attack(
             .collect();
         if !errs.is_empty() {
             let mut esec = vec![cfg.crimson("Diagnostics")];
-            let display_errs = sanitize_diags_for_display(&errs, attack_verdict);
+            let display_errs = sanitize_diags_for_display(&errs, outcome.verdict);
             esec.extend(render_diagnostics_exit6_aware(&l.path, &l.source, &display_errs, cfg));
             sections.push(esec);
         }
         if !cfg.quiet {
-            let inconc_warns: Vec<DiagnosticEnvelope> = r
+            let inconc_warns: Vec<DiagnosticEnvelope> = outcome
                 .diagnostics
                 .iter()
                 .filter(|d| d.severity == Severity::Warning && d.code == "W_ATTACK_INCONCLUSIVE")
@@ -11435,7 +12047,7 @@ pub fn cmd_attack(
                 .collect();
             if !inconc_warns.is_empty() {
                 let mut wsec = vec![cfg.amber("Warnings")];
-                let display_warns = sanitize_diags_for_display(&inconc_warns, attack_verdict);
+                let display_warns = sanitize_diags_for_display(&inconc_warns, outcome.verdict);
                 wsec.extend(render_diagnostics(&l.path, &l.source, &display_warns, cfg));
                 sections.push(wsec);
             }
@@ -11463,100 +12075,17 @@ pub fn cmd_attack(
         sections.push(format_horizon_lines(h, cfg));
     }
 
-    let (badge, border_rgb) = if let Some(lbl) = sym_exit6 {
-        (
-            format!("{lbl} [{:.0}ms]", elapsed_ms),
-            cfg.verdict_border_rgb(OvenVerdict::Burnt),
-        )
-    } else if sym_explicit && sym_has_unavailable {
-        (
-            format!("ENGINE UNAVAILABLE [{:.0}ms]", elapsed_ms),
-            (245, 194, 66),
-        )
-    } else if has_l1_burnt
-        || sym_has_burnt
-        || has_plugin_errors
-        || has_equiv_distinguished
-        || has_ac4_findings
-        || bv_failed
-        || has_concrete_burnt
-    {
-        (
-            format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
-            cfg.verdict_border_rgb(OvenVerdict::Burnt),
-        )
-    } else if has_ac4_invalid_prime || sym_has_illformed {
-        (
-            format!("MODEL ILLFORMED [{:.0}ms]", elapsed_ms),
-            (239, 68, 68),
-        )
-    } else if has_stage1_burnt {
-        (
-            format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
-            cfg.verdict_border_rgb(OvenVerdict::Burnt),
-        )
-    } else if sym_has_unavailable {
-        (
-            format!("ENGINE UNAVAILABLE [{:.0}ms]", elapsed_ms),
-            (245, 194, 66),
-        )
-    } else if sym_has_proved && !has_l1_warnings && !has_plugin_warnings {
-        (
-            format!("SYMBOLIC PROVED [{:.0}ms]", elapsed_ms),
-            (52, 211, 153),
-        )
-    } else if has_concrete_weak {
-        (
-            format!("WEAK KEY / POLICY WARNING [{:.0}ms]", elapsed_ms),
-            cfg.verdict_border_rgb(OvenVerdict::BurntWeak),
-        )
-    } else if has_l1_inconclusive
-        || has_ac4_unknown
-        || has_equiv_inconclusive
-        || sym_has_unknown
-    {
-        (
-            format!("INCONCLUSIVE [{:.0}ms]", elapsed_ms),
-            (245, 194, 66),
-        )
-    } else if has_plugin_warnings || has_l1_warnings {
-        (
-            format!("WARNINGS DETECTED [{:.0}ms]", elapsed_ms),
-            (245, 194, 66),
-        )
-    } else if equiv_results.is_some() {
-        (
-            format!("TRACE EQUIVALENT [{:.0}ms]", elapsed_ms),
-            (52, 211, 153),
-        )
-    } else if bv_probe.is_some() {
-        (
-            format!("QF_BV + LRAT VERIFIED [{:.0}ms]", elapsed_ms),
-            (52, 211, 153),
-        )
-    } else if certify_lrat
-        && sym_result
-            .as_ref()
-            .is_some_and(|(_, cert, _)| !cert.lrat_proof.is_empty())
-    {
-        (
-            format!("LRAT CERTIFIED [{:.0}ms]", elapsed_ms),
-            (52, 211, 153),
-        )
-    } else {
-        (format!("NO WITNESS [{:.0}ms]", elapsed_ms), (52, 211, 153))
-    };
     print!(
         "{}",
         render_card(
-            "ProofOven Attack",
-            &badge,
+            outcome.card_title,
+            &outcome.badge,
             &sections,
             cfg,
-            Some(border_rgb)
+            Some(outcome.border_rgb)
         )
     );
-    exit_code
+    outcome.exit_code
 }
 
 /// Diagnostic code emitted when `oven verify-cert --source <file.oven>` detects a
@@ -14453,6 +14982,1042 @@ fn cert_v1_requires_source_binding(cert: &proofoven_certcheck::ProofCertificateV
 
 const V1_UNBOUND_REDUCTION_MSG: &str = "V1 certificate contains Reduction hop(s) whose endpoint traces are not bound to embedded games; pass --source <file.oven> (or emit a V2/V3 certificate) to bind claims to source";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MixedCertElemKind {
+    V3Correct,
+    V3,
+    V2,
+    V1,
+}
+
+fn classify_cert_element(val: &serde_json::Value) -> Option<MixedCertElemKind> {
+    let map = val.as_object()?;
+    match map.get("schema_version").and_then(|v| v.as_u64()) {
+        Some(3) => {
+            if map.get("kind").and_then(|v| v.as_str()) == Some("correctness") {
+                Some(MixedCertElemKind::V3Correct)
+            } else {
+                Some(MixedCertElemKind::V3)
+            }
+        }
+        Some(2) => Some(MixedCertElemKind::V2),
+        Some(1) | None => Some(MixedCertElemKind::V1),
+        Some(_) => None,
+    }
+}
+
+/// Detect whether `raw` is a JSON array containing elements from at least two
+/// distinct certificate schemas (e.g. `[V3, V1]` emitted by `oven bake --emit-cert`).
+fn detect_mixed_cert_array(raw: &str) -> bool {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    if items.len() < 2 {
+        return false;
+    }
+    let mut kinds = BTreeSet::new();
+    for item in &items {
+        let Some(k) = classify_cert_element(item) else {
+            return false;
+        };
+        kinds.insert(k);
+    }
+    kinds.len() >= 2
+}
+
+fn check_mixed_v3_metadata(
+    idx: usize,
+    cert: &V3AnyCert,
+    rc: &V3AnyCert,
+    mismatches: &mut Vec<String>,
+) {
+    if rc.kind_label() != cert.kind_label() || rc.theorem_name() != cert.theorem_name() {
+        mismatches.push(format!(
+            "cert[{idx}] (`{}`): kind/name mismatch against recompiled source (cert={}/{}, recompiled={}/{})",
+            cert.theorem_name(),
+            cert.kind_label(),
+            cert.theorem_name(),
+            rc.kind_label(),
+            rc.theorem_name()
+        ));
+    }
+    match (cert, rc) {
+        (V3AnyCert::IndCpaDdh(c), V3AnyCert::IndCpaDdh(r)) => {
+            for (field, cv, rv) in [
+                ("scheme_name", c.scheme_name.as_str(), r.scheme_name.as_str()),
+                ("notion_name", c.notion_name.as_str(), r.notion_name.as_str()),
+                ("assumption_name", c.assumption_name.as_str(), r.assumption_name.as_str()),
+                ("reduction_name", c.reduction_name.as_str(), r.reduction_name.as_str()),
+                ("cost_summary", c.cost_summary.as_str(), r.cost_summary.as_str()),
+            ] {
+                if cv != rv {
+                    mismatches.push(format!(
+                        "cert[{idx}] (`{}`): metadata field `{field}` mismatch (cert=`{cv}`, recompiled=`{rv}`)",
+                        cert.theorem_name()
+                    ));
+                }
+            }
+            if c.trusted_instance != r.trusted_instance {
+                mismatches.push(format!(
+                    "cert[{idx}] (`{}`): metadata field `trusted_instance` mismatch (cert={:?}, recompiled={:?})",
+                    cert.theorem_name(),
+                    c.trusted_instance,
+                    r.trusted_instance
+                ));
+            }
+        }
+        (V3AnyCert::EufCmaMac(c), V3AnyCert::EufCmaMac(r)) => {
+            for (field, cv, rv) in [
+                ("scheme_name", c.scheme_name.as_str(), r.scheme_name.as_str()),
+                ("notion_name", c.notion_name.as_str(), r.notion_name.as_str()),
+                ("assumption_name", c.assumption_name.as_str(), r.assumption_name.as_str()),
+                ("reduction_name", c.reduction_name.as_str(), r.reduction_name.as_str()),
+                ("claimed_guess_num", c.claimed_guess_num.as_str(), r.claimed_guess_num.as_str()),
+                ("claimed_guess_den", c.claimed_guess_den.as_str(), r.claimed_guess_den.as_str()),
+            ] {
+                if cv != rv {
+                    mismatches.push(format!(
+                        "cert[{idx}] (`{}`): metadata field `{field}` mismatch (cert=`{cv}`, recompiled=`{rv}`)",
+                        cert.theorem_name()
+                    ));
+                }
+            }
+        }
+        (V3AnyCert::Simulation(c), V3AnyCert::Simulation(r)) => {
+            for (field, cv, rv) in [
+                ("protocol_name", c.protocol_name.as_str(), r.protocol_name.as_str()),
+                ("functionality_name", c.functionality_name.as_str(), r.functionality_name.as_str()),
+            ] {
+                if cv != rv {
+                    mismatches.push(format!(
+                        "cert[{idx}] (`{}`): metadata field `{field}` mismatch (cert=`{cv}`, recompiled=`{rv}`)",
+                        cert.theorem_name()
+                    ));
+                }
+            }
+            if c.declared_leakage != r.declared_leakage
+                || c.modulus != r.modulus
+                || c.total_parties != r.total_parties
+                || c.threshold != r.threshold
+            {
+                mismatches.push(format!(
+                    "cert[{idx}] (`{}`): simulation parameters mismatch against recompiled source",
+                    cert.theorem_name()
+                ));
+            }
+        }
+        (V3AnyCert::HybridKemDem(c), V3AnyCert::HybridKemDem(r)) => {
+            for (field, cv, rv) in [
+                ("theorem_name", c.theorem_name.as_str(), r.theorem_name.as_str()),
+                ("scheme_name", c.scheme_name.as_str(), r.scheme_name.as_str()),
+                ("notion_name", c.notion_name.as_str(), r.notion_name.as_str()),
+                ("kem_param", c.kem_param.as_str(), r.kem_param.as_str()),
+                ("dem_param", c.dem_param.as_str(), r.dem_param.as_str()),
+            ] {
+                if cv != rv {
+                    mismatches.push(format!(
+                        "cert[{idx}] (`{}`): metadata field `{field}` mismatch (cert=`{cv}`, recompiled=`{rv}`)",
+                        cert.theorem_name()
+                    ));
+                }
+            }
+            if c.assumptions != r.assumptions
+                || c.claimed_kem_coeff != r.claimed_kem_coeff
+                || c.claimed_dem_coeff != r.claimed_dem_coeff
+            {
+                mismatches.push(format!(
+                    "cert[{idx}] (`{}`): hybrid KEM-DEM parameters mismatch against recompiled source",
+                    cert.theorem_name()
+                ));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_verify_cert_mixed(
+    cert_path: &Path,
+    raw: &str,
+    source_path: Option<&Path>,
+    lean_root_override: Option<&Path>,
+    use_lean_or_both: bool,
+    eff_both: bool,
+    as_json: bool,
+    cfg: &RenderConfig,
+) -> i32 {
+    let t0 = Instant::now();
+    let reject_early = |code: &str, msg: &str, rc: i32| -> i32 {
+        if cfg.is_sarif() {
+            emit_verify_cert_sarif(cert_path, code, msg, false, cfg);
+        } else if as_json {
+            let payload = serde_json::json!({
+                "ok": false,
+                "accepted": false,
+                "schema_version": "mixed",
+                "mixed_bundle": true,
+                "both": eff_both,
+                "diagnostic_code": code,
+                "error": msg,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+        } else {
+            let sections = vec![vec![
+                format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+                "Schema   Mixed ProofCertificate bundle".to_string(),
+                format!("Verdict  {} ({code})", cfg.crimson("✗ REJECTED")),
+                format!("Reason   {msg}"),
+            ]];
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Verify-Cert (Mixed Bundle)",
+                    "✗ REJECTED",
+                    &sections,
+                    cfg,
+                    Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
+                )
+            );
+        }
+        rc
+    };
+
+    if raw.len() > MAX_JSON_BYTES {
+        return reject_early(
+            "E_CERT_MALFORMED_JSON",
+            &format!(
+                "strict JSON prescan rejected payload: size {} exceeds MAX_JSON_BYTES ({MAX_JSON_BYTES})",
+                raw.len()
+            ),
+            3,
+        );
+    }
+    if let Some(dup_key) = find_duplicate_json_key(raw) {
+        return reject_early(
+            "E_CERT_DUPLICATE_JSON_KEY",
+            &format!("duplicate JSON object key `{dup_key}`"),
+            3,
+        );
+    }
+    let items: Vec<serde_json::Value> = match serde_json::from_str(raw) {
+        Ok(list) => list,
+        Err(e) => {
+            return reject_early(
+                "E_CERT_MALFORMED_JSON",
+                &format!("malformed mixed certificate bundle JSON: {e}"),
+                3,
+            );
+        }
+    };
+
+    enum MixedCertPayload {
+        V3(V3AnyCert),
+        V3Correct(proofoven_certcheck::core_v3_correct::ProofCertificateV3Correct),
+        V2(ProofCertificateV2),
+        V1(ProofCertificateV1),
+    }
+    struct MixedElem {
+        idx: usize,
+        schema_label: &'static str,
+        name: String,
+        digest: String,
+        payload: MixedCertPayload,
+        rust_ok: bool,
+        rust_error: Option<String>,
+        diag_code: Option<String>,
+        unbound_v1_reduction: bool,
+        lean_ok: Option<bool>,
+        lean_error: Option<String>,
+    }
+
+    let limits = CheckLimits {
+        allow_unbound_v1_reduction: source_path.is_some(),
+        ..CheckLimits::default()
+    };
+    let mut elems: Vec<MixedElem> = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let Some(kind) = classify_cert_element(item) else {
+            return reject_early(
+                "E_CERT_MALFORMED_JSON",
+                &format!("cert[{idx}]: unrecognized certificate schema_version"),
+                3,
+            );
+        };
+        let item_raw = match serde_json::to_string(item) {
+            Ok(s) => s,
+            Err(e) => {
+                return reject_early(
+                    "E_CERT_MALFORMED_JSON",
+                    &format!("cert[{idx}]: serialization error: {e}"),
+                    3,
+                );
+            }
+        };
+        match kind {
+            MixedCertElemKind::V3Correct => {
+                match crate::scheme_correct::parse_correct_cert_for_mixed(&item_raw) {
+                    Ok((cert, rust_ok, rust_error)) => elems.push(MixedElem {
+                        idx,
+                        schema_label: "v3_correct",
+                        name: cert.theorem_name.clone(),
+                        digest: cert.core_blake3.clone(),
+                        payload: MixedCertPayload::V3Correct(cert),
+                        rust_ok,
+                        rust_error,
+                        diag_code: if rust_ok {
+                            None
+                        } else {
+                            Some("E_CERT_REJECTED".to_string())
+                        },
+                        unbound_v1_reduction: false,
+                        lean_ok: None,
+                        lean_error: None,
+                    }),
+                    Err(e) => {
+                        return reject_early(
+                            "E_CERT_MALFORMED_JSON",
+                            &format!("cert[{idx}]: {e}"),
+                            3,
+                        );
+                    }
+                }
+            }
+            MixedCertElemKind::V3 => match parse_v3_any_cert_with_rust_result(&item_raw) {
+                Ok(entry) => elems.push(MixedElem {
+                    idx,
+                    schema_label: "v3",
+                    name: entry.cert.theorem_name().to_string(),
+                    digest: entry.cert.core_blake3().to_string(),
+                    payload: MixedCertPayload::V3(entry.cert),
+                    rust_ok: entry.rust_ok,
+                    rust_error: entry.rust_error,
+                    diag_code: if entry.rust_ok {
+                        None
+                    } else {
+                        Some("E_CERT_REJECTED".to_string())
+                    },
+                    unbound_v1_reduction: false,
+                    lean_ok: None,
+                    lean_error: None,
+                }),
+                Err(e) => {
+                    return reject_early(
+                        "E_CERT_MALFORMED_JSON",
+                        &format!("cert[{idx}]: {e}"),
+                        3,
+                    );
+                }
+            },
+            MixedCertElemKind::V2 => {
+                let res = check_certificate_v2_json_with_limits(&item_raw, &limits);
+                if matches!(
+                    res.reject_reason,
+                    Some(
+                        RejectReason::DuplicateJsonKey { .. }
+                            | RejectReason::MalformedJson { .. }
+                            | RejectReason::ResourceLimitExceeded { .. }
+                    )
+                ) {
+                    let code = res
+                        .diagnostic_code
+                        .as_deref()
+                        .unwrap_or("E_CERT_MALFORMED_JSON");
+                    let msg = res
+                        .reject_reason
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "malformed V2 certificate JSON".to_string());
+                    return reject_early(code, &format!("cert[{idx}]: {msg}"), 3);
+                }
+                let cert: ProofCertificateV2 = match serde_json::from_str(&item_raw) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return reject_early(
+                            "E_CERT_MALFORMED_JSON",
+                            &format!("cert[{idx}]: malformed ProofCertificateV2 JSON: {e}"),
+                            3,
+                        );
+                    }
+                };
+                let digest = compute_cert_v2_blake3(&cert);
+                elems.push(MixedElem {
+                    idx,
+                    schema_label: "v2",
+                    name: cert.theorem_name.clone(),
+                    digest,
+                    payload: MixedCertPayload::V2(cert),
+                    rust_ok: res.accepted,
+                    rust_error: res.reject_reason.as_ref().map(ToString::to_string),
+                    diag_code: res.diagnostic_code,
+                    unbound_v1_reduction: false,
+                    lean_ok: None,
+                    lean_error: None,
+                });
+            }
+            MixedCertElemKind::V1 => {
+                let cert: ProofCertificateV1 = match serde_json::from_str(&item_raw) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return reject_early(
+                            "E_CERT_MALFORMED_JSON",
+                            &format!("cert[{idx}]: malformed ProofCertificateV1 JSON: {e}"),
+                            1,
+                        );
+                    }
+                };
+                let res = check_certificate(&cert, &limits);
+                let unbound_v1_reduction =
+                    res.accepted && source_path.is_none() && cert_v1_requires_source_binding(&cert);
+                elems.push(MixedElem {
+                    idx,
+                    schema_label: "v1",
+                    name: cert.theorem_name.clone(),
+                    digest: res.cert_blake3,
+                    payload: MixedCertPayload::V1(cert),
+                    rust_ok: res.accepted,
+                    rust_error: res.reject_reason.as_ref().map(ToString::to_string),
+                    diag_code: res.diagnostic_code,
+                    unbound_v1_reduction,
+                    lean_ok: None,
+                    lean_error: None,
+                });
+            }
+        }
+    }
+    let rust_elapsed_us = t0.elapsed().as_micros() as u64;
+
+    // Optional `--source` binding across ALL elements of the mixed bundle.
+    let mut source_typed_ir_blake3: Option<String> = None;
+    let mut source_mismatches: Vec<String> = Vec::new();
+    if let Some(src_path) = source_path {
+        let src_text = match fs::read_to_string(src_path) {
+            Ok(s) => s,
+            Err(e) => {
+                return reject_early(
+                    E_CERT_SOURCE_MISMATCH,
+                    &format!("failed to read `--source` file: {e}"),
+                    3,
+                );
+            }
+        };
+        let ast = match proofoven_syntax::parse(&src_text) {
+            Ok(a) => a,
+            Err(errs) => {
+                let joined = errs
+                    .iter()
+                    .map(|e| e.message.clone())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return reject_early(
+                    E_CERT_SOURCE_MISMATCH,
+                    &format!("failed to parse `--source` file: {joined}"),
+                    3,
+                );
+            }
+        };
+        let compiled = lower_and_check(ast);
+        let ir = &compiled.ir;
+        source_typed_ir_blake3 = Some(ir.blake3_digest.clone());
+        for (code, message) in check_source_bake_gates(
+            &compiled.ir.ast,
+            ir,
+            &compiled.diagnostics,
+            src_path,
+            0,
+            None,
+        ) {
+            source_mismatches.push(format!(
+                "source `{}` failed bake gate [{code}]: {message}",
+                src_path.display()
+            ));
+        }
+        let require_l3 = ir.level == Level::L3
+            || elems.iter().any(|e| match &e.payload {
+                MixedCertPayload::V1(c) => c.rigor_level == RigorLevel::L3,
+                MixedCertPayload::V2(c) => c.rigor_level == RigorLevel::L3,
+                MixedCertPayload::V3(_) | MixedCertPayload::V3Correct(_) => true,
+            });
+        let prover_report = prove_ir(
+            ir,
+            &ProverConfig {
+                strict_l3: require_l3,
+                ..ProverConfig::default()
+            },
+        );
+        for d in prover_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+        {
+            source_mismatches.push(format!(
+                "source `{}` failed prover check [{}]: {}",
+                src_path.display(),
+                d.code,
+                d.message
+            ));
+        }
+        for thm in &prover_report.theorems {
+            if thm.admit_count > 0 {
+                source_mismatches.push(format!(
+                    "source `{}` theorem `{}` contains {} open admit(s)",
+                    src_path.display(),
+                    thm.theorem_name,
+                    thm.admit_count
+                ));
+            }
+        }
+
+        // Check any correctness certs against recompiled schemes.
+        let corr_certs: Vec<proofoven_certcheck::core_v3_correct::ProofCertificateV3Correct> =
+            elems
+                .iter()
+                .filter_map(|e| match &e.payload {
+                    MixedCertPayload::V3Correct(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect();
+        if !corr_certs.is_empty() {
+            source_mismatches.extend(
+                crate::scheme_correct::check_correct_certs_source_binding_for_mixed(
+                    &corr_certs,
+                    ir,
+                    src_path,
+                ),
+            );
+        }
+
+        // Build per-theorem recompiled lookup for V3 and V1/V2 theorems.
+        let expected_protocol_name = expected_v1_v2_protocol_name(ir, &prover_report);
+        let ast_theorems = source_theorem_ast_decls(ir);
+        let expected_slots = expected_per_case_cert_slots(ir, &prover_report, &ast_theorems);
+        let mut covered_theorems = BTreeSet::new();
+        let has_v1 = elems
+            .iter()
+            .any(|e| matches!(e.payload, MixedCertPayload::V1(_)));
+        let has_v2 = elems
+            .iter()
+            .any(|e| matches!(e.payload, MixedCertPayload::V2(_)));
+        let (recompiled_v1, recompiled_v1_errs) =
+            emit_certcheck_v1_with_errors(ir, &prover_report, require_l3);
+        let (recompiled_v2, recompiled_v2_errs) =
+            emit_certcheck_v2_with_errors(ir, &prover_report, require_l3);
+        if has_v1 {
+            for (thm_name, err) in &recompiled_v1_errs {
+                source_mismatches.push(format!(
+                    "source `{}` theorem `{thm_name}` failed canonical V1 re-synthesis: {err}",
+                    src_path.display()
+                ));
+            }
+        }
+        if has_v2 {
+            for (thm_name, err) in &recompiled_v2_errs {
+                source_mismatches.push(format!(
+                    "source `{}` theorem `{thm_name}` failed canonical V2 re-synthesis: {err}",
+                    src_path.display()
+                ));
+            }
+        }
+        let mut used_v3_thms = vec![false; prover_report.theorems.len()];
+        let mut used_v1_slots = vec![false; expected_slots.len()];
+        let mut used_v2_slots = vec![false; expected_slots.len()];
+
+        for elem in &elems {
+            match &elem.payload {
+                MixedCertPayload::V3(cert) => {
+                    let match_idx = prover_report
+                        .theorems
+                        .iter()
+                        .enumerate()
+                        .position(|(ti, t)| {
+                            !used_v3_thms[ti] && cert_covers_theorem(cert.theorem_name(), &t.theorem_name)
+                        });
+                    let Some(ti) = match_idx else {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): V3 theorem not found in source `{}`",
+                            elem.idx,
+                            cert.theorem_name(),
+                            src_path.display()
+                        ));
+                        continue;
+                    };
+                    used_v3_thms[ti] = true;
+                    let thm = &prover_report.theorems[ti];
+                    covered_theorems.insert(thm.theorem_name.clone());
+                    let synth = synthesize_any_v3_for_theorem(ir, thm);
+                    if !synth.rust_accepted {
+                        let detail = synth
+                            .failure_reason
+                            .as_deref()
+                            .unwrap_or("recompiled source failed V3 semantic check");
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): recompiled source failed V3 verification ({detail})",
+                            elem.idx,
+                            cert.theorem_name()
+                        ));
+                    }
+                    let recompiled_digest = synth
+                        .certificate
+                        .as_ref()
+                        .map(|c| c.core_blake3())
+                        .or(synth.core_blake3.as_deref());
+                    if recompiled_digest != Some(cert.core_blake3()) {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): core_blake3 mismatch (cert={}, recompiled={})",
+                            elem.idx,
+                            cert.theorem_name(),
+                            cert.core_blake3(),
+                            recompiled_digest.unwrap_or("<none>")
+                        ));
+                    }
+                    if let Some(ref rc) = synth.certificate {
+                        check_mixed_v3_metadata(elem.idx, cert, rc, &mut source_mismatches);
+                    }
+                }
+                MixedCertPayload::V1(cert) => {
+                    check_cert_axioms_metadata(
+                        elem.idx,
+                        &cert.theorem_name,
+                        &cert.axioms,
+                        &mut source_mismatches,
+                    );
+                    if cert.typed_ir_blake3 != ir.blake3_digest {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): typed_ir_blake3 mismatch (cert={}, source={})",
+                            elem.idx, cert.theorem_name, cert.typed_ir_blake3, ir.blake3_digest
+                        ));
+                    }
+                    if cert.protocol_name != expected_protocol_name {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): protocol_name mismatch (cert=`{}`, source=`{}`)",
+                            elem.idx, cert.theorem_name, cert.protocol_name, expected_protocol_name
+                        ));
+                    }
+                    if ir.level == Level::L3 && cert.rigor_level != RigorLevel::L3 {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): rigor_level mismatch (cert={:?}, source=L3)",
+                            elem.idx, cert.theorem_name, cert.rigor_level
+                        ));
+                    } else if cert.rigor_level == RigorLevel::L3 && ir.level != Level::L3 {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): rigor_level mismatch (cert=L3, source={:?}; L3 certificates require a `level L3` source)",
+                            elem.idx, cert.theorem_name, ir.level
+                        ));
+                    }
+                    let slot_idx = expected_slots.iter().enumerate().position(|(idx_pos, slot)| {
+                        !used_v1_slots[idx_pos]
+                            && (slot.cert_name == cert.theorem_name
+                                || slot.base_theorem_name == cert.theorem_name)
+                    });
+                    let Some(si) = slot_idx else {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): V1 theorem/case not found in source `{}`",
+                            elem.idx,
+                            cert.theorem_name,
+                            src_path.display()
+                        ));
+                        continue;
+                    };
+                    used_v1_slots[si] = true;
+                    let slot = &expected_slots[si];
+                    covered_theorems.insert(slot.base_theorem_name.clone());
+                    let thm = &ir.theorem_items[slot.thm_idx];
+                    let src_assumptions: BTreeSet<String> = thm
+                        .assuming
+                        .iter()
+                        .map(|a| a.trim())
+                        .filter(|a| !a.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    let cert_assumptions: BTreeSet<String> = cert
+                        .declared_assumptions
+                        .iter()
+                        .map(|a| a.trim())
+                        .filter(|a| !a.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    if cert_assumptions != src_assumptions {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): declared_assumptions mismatch (cert={:?}, source={:?})",
+                            elem.idx, cert.theorem_name, cert_assumptions, src_assumptions
+                        ));
+                    }
+                    let mut src_bound = parse_rat_bound(thm.bound.as_deref().unwrap_or("0"));
+                    src_bound.canonicalize();
+                    let mut cert_bound = cert.claimed_bound.clone();
+                    cert_bound.canonicalize();
+                    if cert_bound != src_bound {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): claimed_bound mismatch (cert={:?}, source={:?})",
+                            elem.idx, cert.theorem_name, cert_bound, src_bound
+                        ));
+                    }
+                    if let Some(rc) = recompiled_v1
+                        .iter()
+                        .find(|r| r.theorem_name == cert.theorem_name)
+                    {
+                        if compute_cert_blake3(rc) != compute_cert_blake3(cert) {
+                            source_mismatches.push(format!(
+                                "cert[{}] (`{}`): V1 certificate digest mismatch against recompiled source",
+                                elem.idx, cert.theorem_name
+                            ));
+                        }
+                    } else {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): canonical V1 re-synthesis did not produce a matching certificate for source `{}`",
+                            elem.idx,
+                            cert.theorem_name,
+                            src_path.display()
+                        ));
+                    }
+                }
+                MixedCertPayload::V2(cert) => {
+                    check_cert_axioms_metadata(
+                        elem.idx,
+                        &cert.theorem_name,
+                        &cert.axioms,
+                        &mut source_mismatches,
+                    );
+                    if cert.typed_ir_blake3 != ir.blake3_digest {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): typed_ir_blake3 mismatch (cert={}, source={})",
+                            elem.idx, cert.theorem_name, cert.typed_ir_blake3, ir.blake3_digest
+                        ));
+                    }
+                    if cert.protocol_name != expected_protocol_name {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): protocol_name mismatch (cert=`{}`, source=`{}`)",
+                            elem.idx, cert.theorem_name, cert.protocol_name, expected_protocol_name
+                        ));
+                    }
+                    if ir.level == Level::L3 && cert.rigor_level != RigorLevel::L3 {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): rigor_level mismatch (cert={:?}, source=L3)",
+                            elem.idx, cert.theorem_name, cert.rigor_level
+                        ));
+                    } else if cert.rigor_level == RigorLevel::L3 && ir.level != Level::L3 {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): rigor_level mismatch (cert=L3, source={:?}; L3 certificates require a `level L3` source)",
+                            elem.idx, cert.theorem_name, ir.level
+                        ));
+                    }
+                    let slot_idx = expected_slots.iter().enumerate().position(|(idx_pos, slot)| {
+                        !used_v2_slots[idx_pos]
+                            && (slot.cert_name == cert.theorem_name
+                                || slot.base_theorem_name == cert.theorem_name)
+                    });
+                    let Some(si) = slot_idx else {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): V2 theorem/case not found in source `{}`",
+                            elem.idx,
+                            cert.theorem_name,
+                            src_path.display()
+                        ));
+                        continue;
+                    };
+                    used_v2_slots[si] = true;
+                    let slot = &expected_slots[si];
+                    covered_theorems.insert(slot.base_theorem_name.clone());
+                    let thm = &ir.theorem_items[slot.thm_idx];
+                    let src_assumptions: BTreeSet<String> = thm
+                        .assuming
+                        .iter()
+                        .map(|a| a.trim())
+                        .filter(|a| !a.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    let cert_assumptions: BTreeSet<String> = cert
+                        .declared_assumptions
+                        .iter()
+                        .map(|a| a.trim())
+                        .filter(|a| !a.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    if cert_assumptions != src_assumptions {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): declared_assumptions mismatch (cert={:?}, source={:?})",
+                            elem.idx, cert.theorem_name, cert_assumptions, src_assumptions
+                        ));
+                    }
+                    let mut src_bound = parse_rat_bound(thm.bound.as_deref().unwrap_or("0"));
+                    src_bound.canonicalize();
+                    let mut cert_bound = cert.claimed_bound.clone();
+                    cert_bound.canonicalize();
+                    if cert_bound != src_bound {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): claimed_bound mismatch (cert={:?}, source={:?})",
+                            elem.idx, cert.theorem_name, cert_bound, src_bound
+                        ));
+                    }
+                    if let Some(rc) = recompiled_v2
+                        .iter()
+                        .find(|r| r.theorem_name == cert.theorem_name)
+                    {
+                        if compute_cert_v2_blake3(rc) != compute_cert_v2_blake3(cert) {
+                            source_mismatches.push(format!(
+                                "cert[{}] (`{}`): V2 certificate digest mismatch against recompiled source",
+                                elem.idx, cert.theorem_name
+                            ));
+                        }
+                    } else {
+                        source_mismatches.push(format!(
+                            "cert[{}] (`{}`): canonical V2 re-synthesis did not produce a matching certificate for source `{}`",
+                            elem.idx,
+                            cert.theorem_name,
+                            src_path.display()
+                        ));
+                    }
+                }
+                MixedCertPayload::V3Correct(_) => {}
+            }
+        }
+        for thm_item in &ir.theorem_items {
+            if !covered_theorems.contains(&thm_item.name) {
+                source_mismatches.push(format!(
+                    "source `{}` declares theorem `{}` which is not covered by the mixed certificate bundle",
+                    src_path.display(),
+                    thm_item.name
+                ));
+            }
+        }
+    }
+
+    // Optional live Lean verification per element (even if Rust rejected, for parity).
+    let mut total_lean_ms: u128 = 0;
+    if use_lean_or_both {
+        let root = match find_lean_root(lean_root_override) {
+            Some(r) => r,
+            None => {
+                return reject_early(
+                    "E_LEAN_ROOT_INVALID",
+                    "E_LEAN_ROOT_INVALID: `--lean` / `--both` requires a Lean 4 workspace (`lean/` or `--lean-root <dir>`)",
+                    3,
+                );
+            }
+        };
+        for elem in &mut elems {
+            match &elem.payload {
+                MixedCertPayload::V3(cert) => {
+                    let lr = certify_any_v3_with_lean(cert, Some(&root));
+                    total_lean_ms = total_lean_ms.saturating_add(lr.elapsed_ms);
+                    let ok = lr.accepted && lr.forbidden_axioms.is_empty();
+                    elem.lean_ok = Some(ok);
+                    elem.lean_error = lr.error;
+                }
+                MixedCertPayload::V3Correct(cert) => {
+                    let lr = proofoven_lean_bridge::certify_correct_v3_with_lean(cert, Some(&root));
+                    total_lean_ms = total_lean_ms.saturating_add(lr.elapsed_ms);
+                    let ok = lr.accepted && lr.forbidden_axioms.is_empty();
+                    elem.lean_ok = Some(ok);
+                    elem.lean_error = lr.error;
+                }
+                MixedCertPayload::V2(cert) => match verify_cert_v2_differential(cert, &root) {
+                    Ok(diff) => {
+                        total_lean_ms = total_lean_ms.saturating_add(diff.lean_elapsed_ms as u128);
+                        elem.lean_ok = Some(diff.lean_ok);
+                        if !diff.lean_ok {
+                            elem.lean_error = Some(diff.lean_stderr.trim().to_string());
+                        }
+                    }
+                    Err(e) => {
+                        elem.lean_ok = Some(false);
+                        elem.lean_error = Some(e);
+                    }
+                },
+                MixedCertPayload::V1(cert) => match verify_with_certcheck_and_lean(cert, &root) {
+                    Ok(diff) => {
+                        total_lean_ms = total_lean_ms.saturating_add(diff.lean_elapsed_ms as u128);
+                        elem.lean_ok = Some(diff.lean_ok);
+                        if !diff.lean_ok {
+                            elem.lean_error = Some(diff.lean_stderr.trim().to_string());
+                        }
+                    }
+                    Err(e) => {
+                        elem.lean_ok = Some(false);
+                        elem.lean_error = Some(e);
+                    }
+                },
+            }
+        }
+    }
+
+    let all_agreed = if use_lean_or_both {
+        elems
+            .iter()
+            .all(|e| e.lean_ok.is_some_and(|l_ok| l_ok == e.rust_ok))
+    } else {
+        true
+    };
+    let all_rust_ok = elems.iter().all(|e| e.rust_ok);
+    let all_lean_ok = if use_lean_or_both {
+        elems.iter().all(|e| e.lean_ok == Some(true))
+    } else {
+        true
+    };
+    let has_unbound_v1_reduction = elems.iter().any(|e| e.unbound_v1_reduction);
+    if has_unbound_v1_reduction {
+        for e in &mut elems {
+            if e.unbound_v1_reduction {
+                e.rust_error = Some(V1_UNBOUND_REDUCTION_MSG.to_string());
+                e.diag_code = Some(E_CERT_SOURCE_MISMATCH.to_string());
+            }
+        }
+    }
+    let source_ok = source_mismatches.is_empty();
+    let all_accepted =
+        all_rust_ok && all_lean_ok && source_ok && all_agreed && !has_unbound_v1_reduction;
+    let only_v1_failed = source_ok
+        && all_agreed
+        && !all_accepted
+        && elems
+            .iter()
+            .filter(|e| {
+                !e.rust_ok
+                    || e.unbound_v1_reduction
+                    || (use_lean_or_both && e.lean_ok != Some(true))
+            })
+            .all(|e| e.schema_label == "v1");
+    let exit_code = if !all_agreed {
+        4
+    } else if all_accepted {
+        0
+    } else if only_v1_failed {
+        1
+    } else {
+        3
+    };
+    let diag_code: Option<&str> = if !all_agreed {
+        Some(E_CERTCHECK_LEAN_DIVERGENCE)
+    } else if !source_ok || has_unbound_v1_reduction {
+        Some(E_CERT_SOURCE_MISMATCH)
+    } else if !all_accepted {
+        elems
+            .iter()
+            .find_map(|e| e.diag_code.as_deref())
+            .or(Some("E_CERT_REJECTED"))
+    } else {
+        None
+    };
+
+    if cfg.is_sarif() {
+        let code = diag_code.unwrap_or("E_CERT_REJECTED");
+        let msg = if !all_agreed {
+            format!("{E_CERTCHECK_LEAN_DIVERGENCE}: mixed certificate bundle Rust/Lean disagreement")
+        } else if !source_ok {
+            source_mismatches.join("; ")
+        } else if has_unbound_v1_reduction {
+            V1_UNBOUND_REDUCTION_MSG.to_string()
+        } else {
+            elems
+                .iter()
+                .filter_map(|e| e.rust_error.clone().or_else(|| e.lean_error.clone()))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        emit_verify_cert_sarif(cert_path, code, &msg, all_accepted, cfg);
+    } else if as_json {
+        let results_json: Vec<serde_json::Value> = elems
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "index": e.idx,
+                    "schema": e.schema_label,
+                    "theorem_name": e.name,
+                    "digest": e.digest,
+                    "accepted": e.rust_ok
+                        && !e.unbound_v1_reduction
+                        && (!use_lean_or_both || e.lean_ok == Some(true)),
+                    "rust_ok": e.rust_ok && !e.unbound_v1_reduction,
+                    "rust_error": e.rust_error,
+                    "lean_ok": e.lean_ok,
+                    "lean_error": e.lean_error,
+                    "agreed": e.lean_ok.map(|l| l == e.rust_ok).unwrap_or(true),
+                    "diagnostic_code": e.diag_code,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "ok": all_accepted,
+            "accepted": all_accepted,
+            "schema_version": "mixed",
+            "mixed_bundle": true,
+            "both": eff_both,
+            "agreed": all_agreed,
+            "rust_ok": all_rust_ok && !has_unbound_v1_reduction,
+            "lean_ok": if use_lean_or_both { serde_json::Value::Bool(all_lean_ok) } else { serde_json::Value::Null },
+            "source_bound": source_path.is_some(),
+            "source_matched": source_path.is_some() && source_ok,
+            "source_path": source_path.map(|p| p.display().to_string()),
+            "source_typed_ir_blake3": source_typed_ir_blake3,
+            "source_mismatch_reasons": source_mismatches,
+            "diagnostic_code": diag_code,
+            "rust_elapsed_us": rust_elapsed_us,
+            "lean_elapsed_ms": total_lean_ms,
+            "results": results_json,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        let verdict_label = if !all_agreed {
+            cfg.crimson(E_CERTCHECK_LEAN_DIVERGENCE)
+        } else if !source_ok || has_unbound_v1_reduction {
+            cfg.crimson(&format!("✗ REJECTED ({E_CERT_SOURCE_MISMATCH})"))
+        } else if all_accepted {
+            cfg.emerald(&format!(
+                "✓ ACCEPTED (Mixed Bundle · {} cert(s))",
+                elems.len()
+            ))
+        } else {
+            cfg.crimson("✗ REJECTED (Mixed Bundle)")
+        };
+        let mut lines = vec![
+            format!("File     {}", cfg.bold(&cert_path.display().to_string())),
+            format!("Schema   Mixed ProofCertificate bundle ({} element(s))", elems.len()),
+            format!("Verdict  {verdict_label}"),
+            format!("Latency  proofoven-certcheck: {rust_elapsed_us} µs"),
+        ];
+        for e in &elems {
+            let status = if e.rust_ok && (!use_lean_or_both || e.lean_ok == Some(true)) {
+                "✓"
+            } else {
+                "✗"
+            };
+            lines.push(format!(
+                "  cert[{}] [{status}] schema={} name={} rust_ok={} lean_ok={:?}",
+                e.idx, e.schema_label, e.name, e.rust_ok, e.lean_ok
+            ));
+            if let Some(ref err) = e.rust_error {
+                lines.push(format!("    rust error: {err}"));
+            }
+            if let Some(ref err) = e.lean_error {
+                lines.push(format!("    lean error: {err}"));
+            }
+        }
+        for m in &source_mismatches {
+            lines.push(format!("  mismatch: {m}"));
+        }
+        print!(
+            "{}",
+            render_card(
+                "ProofOven Verify-Cert (Mixed Bundle)",
+                if !all_agreed {
+                    E_CERTCHECK_LEAN_DIVERGENCE
+                } else if all_accepted {
+                    "✓ ACCEPTED"
+                } else {
+                    "✗ REJECTED"
+                },
+                &[lines],
+                cfg,
+                Some(if all_accepted {
+                    (52, 211, 153)
+                } else {
+                    cfg.verdict_border_rgb(OvenVerdict::Burnt)
+                }),
+            )
+        );
+    }
+    exit_code
+}
+
 /// Standalone `oven verify-cert <cert.json> [--source <file.oven>] [--lean-root <dir>] [--rust|--lean|--both]`:
 /// auto-detects `schema_version == 1` (`ProofCertificateV1`) or `schema_version == 2`
 /// (`ProofCertificateV2`), verifies using pure-Rust `proofoven-certcheck`, optionally
@@ -14503,6 +16068,21 @@ pub fn cmd_verify_cert(
 
     let eff_both = both || (rust_flag && lean_flag);
     let use_lean_or_both = eff_both || lean_flag;
+
+    // DS:EXT-GW5-143: Mixed-schema JSON arrays (e.g. `[V3, V1]` emitted by `bake --emit-cert`)
+    // MUST dispatch per element and aggregate fail-closed across all schemas.
+    if detect_mixed_cert_array(&raw) {
+        return cmd_verify_cert_mixed(
+            cert_path,
+            &raw,
+            source_path,
+            lean_root_override,
+            use_lean_or_both,
+            eff_both,
+            as_json,
+            cfg,
+        );
+    }
 
     // Auto-detect Phase 11 Step 7 `ProofCertificateV3Correct` (`kind: "correctness"`)
     if let Some(is_array) = crate::scheme_correct::detect_correctness_cert(&raw) {
@@ -14715,8 +16295,12 @@ pub fn cmd_verify_cert(
 
         let mut reports: Vec<DifferentialCertReport> = Vec::with_capacity(certs.len());
         let mut rust_results: Vec<CertCheckResult> = Vec::with_capacity(certs.len());
+        let v1_limits = CheckLimits {
+            allow_unbound_v1_reduction: source_path.is_some(),
+            ..CheckLimits::default()
+        };
         for cert in &certs {
-            let r_res = check_certificate(cert, &CheckLimits::default());
+            let r_res = check_certificate(cert, &v1_limits);
             match verify_with_certcheck_and_lean(cert, &root) {
                 Ok(diff) => {
                     rust_results.push(r_res);
@@ -15010,9 +16594,13 @@ pub fn cmd_verify_cert(
     // Pure-Rust `proofoven-certcheck` verification (sub-millisecond, zero Lean required)
     let mut results: Vec<CertCheckResult> = Vec::with_capacity(certs.len());
     let mut latencies_us: Vec<u64> = Vec::with_capacity(certs.len());
+    let v1_limits = CheckLimits {
+        allow_unbound_v1_reduction: source_path.is_some(),
+        ..CheckLimits::default()
+    };
     for cert in &certs {
         let t0 = Instant::now();
-        let res = check_certificate(cert, &CheckLimits::default());
+        let res = check_certificate(cert, &v1_limits);
         latencies_us.push(t0.elapsed().as_micros() as u64);
         results.push(res);
     }
@@ -15177,6 +16765,16 @@ mod ev05_bound_parser_tests {
         assert!((parse_concrete_numeric_bound("2 ^ (-128)").unwrap() - 2f64.powi(-128)).abs() < 1e-300);
         assert!((parse_concrete_numeric_bound("(1/4)").unwrap() - 0.25).abs() < 1e-12);
         assert!((parse_concrete_numeric_bound("1e-38").unwrap() - 1e-38).abs() < 1e-50);
+        assert!((parse_concrete_numeric_bound("1/4 * 4").unwrap() - 1.0).abs() < 1e-12);
+        assert!((parse_concrete_numeric_bound("1/2 + 1/2").unwrap() - 1.0).abs() < 1e-12);
+        assert!((parse_concrete_numeric_bound("2 - 1").unwrap() - 1.0).abs() < 1e-12);
+        assert!((parse_concrete_numeric_bound("1/8 * 2").unwrap() - 0.25).abs() < 1e-12);
+        assert!((parse_concrete_numeric_bound("2^3^2").unwrap() - 512.0).abs() < 1e-12);
+        assert!((parse_concrete_numeric_bound("(-2)^2").unwrap() - 4.0).abs() < 1e-12);
+        assert!((parse_concrete_numeric_bound("0").unwrap() - 0.0).abs() < 1e-12);
+        assert!(parse_concrete_numeric_bound("1 / 0").is_none());
+        assert!(parse_concrete_numeric_bound("2 - 3").is_none());
+        assert!(parse_concrete_numeric_bound("1 +").is_none());
         assert!(parse_concrete_numeric_bound("q_H^2 / 2^lambda").is_none());
     }
 }

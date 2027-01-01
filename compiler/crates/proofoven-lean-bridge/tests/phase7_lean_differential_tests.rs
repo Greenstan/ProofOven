@@ -470,6 +470,10 @@ proof:
     ~> H_EtM_A   by reduce SUF_CMA(MAC) using Red_Mac | loss: Adv(SUF_CMA(MAC))
     ~> H_EtM_B   by canonicalize
     ~> Ideal_EtM by reduce IND_CPA(Enc) using Red_Enc | loss: Adv(IND_CPA(Enc))
+
+refine etm_ind_cca_l3_diff:
+  profile: lambda = 129
+  target: classical 128 bits
 "#,
         ),
         (
@@ -625,7 +629,10 @@ proof:
     let mut rust_us_samples: Vec<u64> = Vec::new();
     let mut lean_ms_samples: Vec<u64> = Vec::new();
     let root = lean_root();
-    let limits = CheckLimits::default();
+    let limits = CheckLimits {
+        allow_unbound_v1_reduction: true,
+        ..CheckLimits::default()
+    };
 
     for (label, cert) in &bench_certs {
         // Measure Rust over 100 iterations to get accurate sub-millisecond µs timing.

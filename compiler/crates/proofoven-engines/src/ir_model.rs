@@ -1867,6 +1867,43 @@ impl<'a> LowerCtx<'a> {
                                 None
                             }
                         }
+                        SymTerm::Senc { .. } if names.len() == 2 => {
+                            let is_aead_call = match &value.node {
+                                Expr::Call { callee, .. } => match &callee.node {
+                                    Expr::Ident(name) => matches!(
+                                        name.as_str(),
+                                        "AEAD_Enc" | "aead_enc" | "AES_GCM_Enc"
+                                    ),
+                                    Expr::Field { base, field } => {
+                                        let base_lc = match &base.node {
+                                            Expr::Ident(b) => b.to_ascii_lowercase(),
+                                            Expr::Field { field: sub, .. } => {
+                                                sub.to_ascii_lowercase()
+                                            }
+                                            _ => String::new(),
+                                        };
+                                        field.eq_ignore_ascii_case("encrypt")
+                                            && matches!(
+                                                base_lc.as_str(),
+                                                "aes_gcm" | "chacha20_poly1305" | "aead"
+                                            )
+                                    }
+                                    _ => false,
+                                },
+                                _ => false,
+                            };
+                            if is_aead_call {
+                                Some(vec![
+                                    term.clone(),
+                                    SymTerm::FuncApp {
+                                        name: "aead_tag".to_string(),
+                                        args: vec![term.clone()],
+                                    },
+                                ])
+                            } else {
+                                None
+                            }
+                        }
                         _ => None,
                     };
                     let Some(elems) = extracted else {
@@ -2323,6 +2360,26 @@ impl<'a> LowerCtx<'a> {
             Expr::Call { callee, args, .. } => {
                 let fname = match &callee.node {
                     Expr::Ident(s) => s.as_str(),
+                    Expr::Field { base, field } => {
+                        let base_lc = match &base.node {
+                            Expr::Ident(b) => b.to_ascii_lowercase(),
+                            Expr::Field { field: sub, .. } => sub.to_ascii_lowercase(),
+                            _ => String::new(),
+                        };
+                        if matches!(base_lc.as_str(), "aes_gcm" | "chacha20_poly1305" | "aead") {
+                            if field.eq_ignore_ascii_case("encrypt") {
+                                "AEAD_Enc"
+                            } else if field.eq_ignore_ascii_case("decrypt") {
+                                "AEAD_Dec"
+                            } else {
+                                self.unsupported.push("indirect call expression".to_string());
+                                return Ok(SymTerm::Const("c_unsupported".to_string()));
+                            }
+                        } else {
+                            self.unsupported.push("indirect call expression".to_string());
+                            return Ok(SymTerm::Const("c_unsupported".to_string()));
+                        }
+                    }
                     _ => {
                         self.unsupported.push("indirect call expression".to_string());
                         return Ok(SymTerm::Const("c_unsupported".to_string()));
@@ -4247,6 +4304,33 @@ protocol VerifyProto
             matches!(model_v.fragment, SymbolicFragment::Unsupported(_)),
             "unlowered RoleStep::Verify must be Unsupported, got {:?}",
             model_v.fragment
+        );
+    }
+
+    #[test]
+    fn aead_encrypt_two_tuple_destructuring_lowers_ct_and_tag() {
+        let src = r#"
+level L2
+protocol AeadTupleProto
+  threat active adversary (PPT)
+  parties: Alice, Bob
+:
+  round 1:
+    Alice:
+      k <-$ Bits(256)
+      nonce <-$ Bits(96)
+      aad = "hdr"
+      (ct, tag) = AES_GCM.encrypt(k, nonce, aad, payload)
+    Alice -> Bob: (nonce, ct, tag)
+"#;
+        let ast = proofoven_syntax::parse(src).expect("parse AeadTupleProto");
+        let ir = proofoven_ir::lower_and_check(ast.clone()).ir;
+        let model = lower_to_symbolic_model(&ast, &ir)
+            .expect("2-tuple destructuring of AES_GCM.encrypt should lower cleanly");
+        assert!(
+            !matches!(model.fragment, SymbolicFragment::Unsupported(_)),
+            "unexpected Unsupported fragment: {:?}",
+            model.fragment
         );
     }
 }

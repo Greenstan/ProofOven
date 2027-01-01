@@ -316,8 +316,12 @@ module DraftMod(secparam lambda = 128):
     );
     let f = l0_admit.to_str().unwrap();
 
-    // Baking at native L0 allows admit (ParBaked).
-    let l0_out = run_oven(&["bake", f, "--format", "json"]);
+    // Baking at native L0 (outside repo `ProofOven.kitchen`, which sets `[project] level = "L1"`) allows admit (ParBaked).
+    let l0_out = Command::new(oven_bin())
+        .current_dir(l0_admit.parent().expect("temp parent dir"))
+        .args(["bake", f, "--format", "json"])
+        .output()
+        .expect("failed to execute oven binary");
     let l0_j = parse_json(&l0_out);
     assert_eq!(l0_j["level"], "L0");
     assert_ne!(l0_j["verdict"], "Underbaked");

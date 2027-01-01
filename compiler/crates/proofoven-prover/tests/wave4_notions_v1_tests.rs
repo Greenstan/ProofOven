@@ -13,7 +13,7 @@ use proofoven_syntax::{parse, TopDecl};
 
 #[test]
 fn v1_catalog_counts_and_unique_names() {
-    assert_eq!(STD_NOTIONS_V1.len(), 15, "expected 15 v1 std.notions entries");
+    assert_eq!(STD_NOTIONS_V1.len(), 17, "expected 17 v1 std.notions entries (incl. IND_EAV, OT_IND)");
     assert_eq!(
         STD_ASSUMPTIONS_V1.len(),
         8,
@@ -245,10 +245,10 @@ fn applicable_kinds_are_valid_and_scheme_kind_queries_match_spec() {
     assert_eq!(pke, vec!["IND_CPA", "IND_CCA2", "OW_CPA"]);
 
     let sym = names_for("SymEnc");
-    assert_eq!(sym, vec!["Sym_IND_CPA", "PRF", "INT_CTXT"]);
+    assert_eq!(sym, vec!["Sym_IND_CPA", "PRF", "INT_CTXT", "IND_EAV", "OT_IND"]);
 
     let aead = names_for("AEAD");
-    assert_eq!(aead, vec!["Sym_IND_CPA", "PRF", "INT_CTXT"]);
+    assert_eq!(aead, vec!["Sym_IND_CPA", "PRF", "INT_CTXT", "IND_EAV", "OT_IND"]);
 
     let bc = names_for("BlockCipher");
     assert_eq!(bc, vec!["PRP", "SPRP"]);

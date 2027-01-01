@@ -7115,7 +7115,7 @@ pub fn check_adjacent_games_equiv_with_group_context(
 /// positive group params, explicit non-group params (`RT-GW1-6`), and file-level user function /
 /// declared group algebra context (`RT-GW1-6`, `RT-GW1-7`).
 #[allow(clippy::too_many_arguments)]
-pub fn check_adjacent_games_equiv_with_file_context(
+fn prepare_adjacent_games_exprs(
     g1: &[Spanned<Stmt>],
     p1: &[String],
     t1: &BTreeMap<String, String>,
@@ -7127,7 +7127,7 @@ pub fn check_adjacent_games_equiv_with_file_context(
     grp2: &BTreeSet<String>,
     non_grp2: &BTreeSet<String>,
     file_ctx: &FileLowerContext,
-) -> GameEquivResult {
+) -> (DeepCryptoExpr, DeepCryptoExpr) {
     let eff1: BTreeSet<String> = p1.iter().cloned().collect();
     let eff2: BTreeSet<String> = p2.iter().cloned().collect();
     // Opus:RT-5-3: Inline verified-pure, non-recursive straight-line helper functions before
@@ -7156,6 +7156,58 @@ pub fn check_adjacent_games_equiv_with_file_context(
     let e1 = normalize_sample_binders_for_rewrite(&cb1);
     let e2_raw = normalize_sample_binders_for_rewrite(&cb2);
     let e2 = align_outer_sample_binders(&e1, &e2_raw);
+    (e1, e2)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_adjacent_games_canon_identical_only(
+    g1: &[Spanned<Stmt>],
+    p1: &[String],
+    t1: &BTreeMap<String, String>,
+    grp1: &BTreeSet<String>,
+    non_grp1: &BTreeSet<String>,
+    g2: &[Spanned<Stmt>],
+    p2: &[String],
+    t2: &BTreeMap<String, String>,
+    grp2: &BTreeSet<String>,
+    non_grp2: &BTreeSet<String>,
+    file_ctx: &FileLowerContext,
+) -> Option<ReductionEndpointTraceIR> {
+    let (e1, e2) = prepare_adjacent_games_exprs(
+        g1, p1, t1, grp1, non_grp1, g2, p2, t2, grp2, non_grp2, file_ctx,
+    );
+    // AUD-PRV-7: Never equate games containing an empty/invalid sampling distribution.
+    if expr_has_invalid_empty_dist(&e1) || expr_has_invalid_empty_dist(&e2) {
+        return None;
+    }
+    if e1 == e2 {
+        equiv_result_to_endpoint_trace(GameEquivResult::CanonIdentical {
+            lhs_expr: e1,
+            rhs_expr: e2,
+        })
+        .ok()
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn check_adjacent_games_equiv_with_file_context(
+    g1: &[Spanned<Stmt>],
+    p1: &[String],
+    t1: &BTreeMap<String, String>,
+    grp1: &BTreeSet<String>,
+    non_grp1: &BTreeSet<String>,
+    g2: &[Spanned<Stmt>],
+    p2: &[String],
+    t2: &BTreeMap<String, String>,
+    grp2: &BTreeSet<String>,
+    non_grp2: &BTreeSet<String>,
+    file_ctx: &FileLowerContext,
+) -> GameEquivResult {
+    let (e1, e2) = prepare_adjacent_games_exprs(
+        g1, p1, t1, grp1, non_grp1, g2, p2, t2, grp2, non_grp2, file_ctx,
+    );
 
     // AUD-PRV-7: Never equate games containing an empty/invalid sampling distribution (`uniform(5..2)`).
     if expr_has_invalid_empty_dist(&e1) || expr_has_invalid_empty_dist(&e2) {
@@ -12110,6 +12162,8 @@ pub fn check_reduction_hop_with_file_context(
         };
 
     let mut best_mismatch: Option<(&'static str, String)> = None;
+    let mut inst_candidates: Vec<(Vec<Vec<Spanned<Stmt>>>, Vec<Vec<Spanned<Stmt>>>)> =
+        Vec::with_capacity(candidates.len());
 
     for (assump_real, assump_ideal) in &candidates {
         let inst_reals =
@@ -12128,11 +12182,101 @@ pub fn check_reduction_hop_with_file_context(
                     continue;
                 }
             };
+        inst_candidates.push((inst_reals, inst_ideals));
+    }
+
+    // Pass 1: Fast `CanonIdentical` pre-pass across all candidate templates so an exact
+    // additive/multiplicative match succeeds immediately without spending `egg` budget
+    // saturating mismatched assumption notations (e.g. `g^x` vs `x * G`).
+    for (inst_reals, inst_ideals) in &inst_candidates {
+        let fwd_real_ok = inst_reals.iter().find_map(|ir| {
+            check_adjacent_games_canon_identical_only(
+                from_game,
+                &p_from,
+                from_types,
+                from_groups,
+                from_non_groups,
+                ir,
+                &p_from,
+                from_types,
+                from_groups,
+                from_non_groups,
+                file_ctx,
+            )
+        });
+        if let Some(real_trace) = fwd_real_ok {
+            let fwd_ideal_ok = inst_ideals.iter().find_map(|ii| {
+                check_adjacent_games_canon_identical_only(
+                    ii,
+                    &p_to,
+                    to_types,
+                    to_groups,
+                    to_non_groups,
+                    to_game,
+                    &p_to,
+                    to_types,
+                    to_groups,
+                    to_non_groups,
+                    file_ctx,
+                )
+            });
+            if let Some(ideal_trace) = fwd_ideal_ok {
+                return ReductionCheckResult::Verified {
+                    real_trace,
+                    ideal_trace,
+                    swapped: false,
+                };
+            }
+        }
+
+        let rev_ideal_ok = inst_ideals.iter().find_map(|ii| {
+            check_adjacent_games_canon_identical_only(
+                from_game,
+                &p_from,
+                from_types,
+                from_groups,
+                from_non_groups,
+                ii,
+                &p_from,
+                from_types,
+                from_groups,
+                from_non_groups,
+                file_ctx,
+            )
+        });
+        if let Some(ideal_trace) = rev_ideal_ok {
+            let rev_real_ok = inst_reals.iter().find_map(|ir| {
+                check_adjacent_games_canon_identical_only(
+                    ir,
+                    &p_to,
+                    to_types,
+                    to_groups,
+                    to_non_groups,
+                    to_game,
+                    &p_to,
+                    to_types,
+                    to_groups,
+                    to_non_groups,
+                    file_ctx,
+                )
+            });
+            if let Some(real_trace) = rev_real_ok {
+                return ReductionCheckResult::Verified {
+                    real_trace,
+                    ideal_trace,
+                    swapped: true,
+                };
+            }
+        }
+    }
+
+    // Pass 2: Full `egg` rewrite fallback, preserving partial-match mismatch diagnostics.
+    for (inst_reals, inst_ideals) in &inst_candidates {
 
         // 1. Forward orientation: from_game == inst_real AND inst_ideal == to_game
         let mut fwd_real_ok: Option<ReductionEndpointTraceIR> = None;
         let mut fwd_real_err: Option<String> = None;
-        for ir in &inst_reals {
+        for ir in inst_reals {
             match equiv_result_to_endpoint_trace(check_adjacent_games_equiv_with_file_context(
                 from_game,
                 &p_from,
@@ -12160,7 +12304,7 @@ pub fn check_reduction_hop_with_file_context(
 
         let mut fwd_ideal_ok: Option<ReductionEndpointTraceIR> = None;
         let mut fwd_ideal_err: Option<String> = None;
-        for ii in &inst_ideals {
+        for ii in inst_ideals {
             match equiv_result_to_endpoint_trace(check_adjacent_games_equiv_with_file_context(
                 ii,
                 &p_to,
@@ -12197,7 +12341,7 @@ pub fn check_reduction_hop_with_file_context(
         // 2. Reversed orientation: from_game == inst_ideal AND inst_real == to_game
         let mut rev_ideal_ok: Option<ReductionEndpointTraceIR> = None;
         let mut rev_ideal_err: Option<String> = None;
-        for ii in &inst_ideals {
+        for ii in inst_ideals {
             match equiv_result_to_endpoint_trace(check_adjacent_games_equiv_with_file_context(
                 from_game,
                 &p_from,
@@ -12225,7 +12369,7 @@ pub fn check_reduction_hop_with_file_context(
 
         let mut rev_real_ok: Option<ReductionEndpointTraceIR> = None;
         let mut rev_real_err: Option<String> = None;
-        for ir in &inst_reals {
+        for ir in inst_reals {
             match equiv_result_to_endpoint_trace(check_adjacent_games_equiv_with_file_context(
                 ir,
                 &p_to,

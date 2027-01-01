@@ -2726,6 +2726,19 @@ impl<'a> ProofContext<'a> {
                 self.refine_map.get(name).cloned().unwrap_or_default()
             };
             let (scoped_decls, scoped_items) = scoped_decls_for_theorem(&self.ir.ast.items, span);
+            let scope_mod = scoped_items
+                .iter()
+                .rev()
+                .find_map(|item| match &item.node {
+                    TopDecl::Module { name, .. } => Some(name.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            let scoped_num_env =
+                crate::assumption_resolve::build_scoped_numeric_env(&scoped_items, scope_mod);
+            for (k, v) in scoped_num_env {
+                profile.numeric_env.insert(k, v);
+            }
             profile.merge_from_decl_defaults(&scoped_decls);
             self.register_resolved_notion_assumptions_in_profile(headers, &mut profile);
             if self.has_quantum_threat_in_scope(headers) {
@@ -2811,6 +2824,56 @@ impl<'a> ProofContext<'a> {
             }
             profile.resolved_assumptions = resolution.resolved;
             profile.scheme_key_bits = resolution.scheme_key_bits;
+            profile.scheme_hash_out_bits = resolution.scheme_hash_out_bits;
+            let claims_mac_or_int_ctxt = {
+                let is_mac_notion = |s: &str| {
+                    let base = s.split('(').next().unwrap_or(s).trim();
+                    matches!(
+                        proofoven_ir::assumptions::normalize_ident_key(base).as_str(),
+                        "eufcma" | "sufcma" | "intctxt"
+                    )
+                };
+                scheme_notion_ctx_ref.is_some_and(|(_, notion, _)| is_mac_notion(notion))
+                    || assuming_only.iter().any(|a| is_mac_notion(a))
+                    || effective_bound
+                        .adv_terms
+                        .keys()
+                        .any(|k| is_mac_notion(&k.name))
+            };
+            if claims_mac_or_int_ctxt {
+                profile.scheme_mac_tag_bits = resolution.scheme_mac_tag_bits;
+            }
+
+            // FAM-27 (DS:EXT-GW5-47): Bound algebra assumes all symbolic hybrid/query
+            // multipliers satisfy `>= 1`. Reject `delta < 1` (or any referenced multiplier `< 1`)
+            // so `0.5 * Adv` can never discharge `1 * Adv`.
+            if let Some((bad_var, bad_val)) = crate::estimator::first_sub_unit_bound_multiplier(
+                &summed_bound,
+                &effective_bound,
+                &profile,
+            ) {
+                bound_algebra_valid = false;
+                has_underbaked = true;
+                if !profile.invalid_profile_params.iter().any(|(k, _)| {
+                    proofoven_ir::assumptions::normalize_ident_key(k)
+                        == proofoven_ir::assumptions::normalize_ident_key(&bad_var)
+                }) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_REFINE_PARAM_MISMATCH",
+                            OvenVerdict::Underbaked,
+                            span,
+                            format!(
+                                "theorem '{name}' sets symbolic multiplier '{bad_var} = {bad_val}' (< 1); bound algebra requires all hybrid/query multipliers >= 1"
+                            ),
+                        )
+                        .with_cause(BurnCause::BoundFalsified)
+                        .with_repair(format!(
+                            "Set `{bad_var}` in `refine ... profile:` to a finite value >= 1."
+                        )),
+                    );
+                }
+            }
 
             // Step 1 — Warn on ambiguous bare integer `PrimeOrderGroup(N)` parameters.
             for (alg_name, num, alg_span) in &profile.algebra_ambiguous_bare_ints {
@@ -2828,12 +2891,75 @@ impl<'a> ProofContext<'a> {
                 );
             }
 
-            // Step 1 — Cross-check `PrimeOrderGroup(order_bits = N)` against `refine params: G = Curve.<X>`.
-            if let (Some(order_bits), Some(group_param)) =
-                (profile.algebra_order_bits, profile.group_param.as_deref())
-            {
-                if let Some(curve_bits) = curve_order_bits(group_param) {
-                    if (order_bits - curve_bits).abs() > 8.0 {
+            // Step 1 — Cross-check `PrimeOrderGroup(order_bits = N)` against `refine params: G = Curve.<X>`,
+            // scoped strictly to algebras referenced by this theorem's assumptions/bound.
+            if !profile.algebra_order_bits_by_name.is_empty() {
+                let mut ref_args: Vec<String> = Vec::new();
+                for assump in assuming_only
+                    .iter()
+                    .map(String::as_str)
+                    .chain(effective_bound.adv_terms.keys().map(|k| k.name.as_str()))
+                {
+                    let (_, parsed_args) = crate::estimator::parse_assumption_parts(assump);
+                    for a in parsed_args {
+                        let v = a.split_once('=').map(|(_, val)| val.trim()).unwrap_or(a.trim());
+                        if !v.is_empty() {
+                            ref_args.push(v.to_string());
+                        }
+                    }
+                }
+                let mut checked_algs: BTreeSet<String> = BTreeSet::new();
+                for arg in &ref_args {
+                    let norm_arg = proofoven_ir::assumptions::normalize_ident_key(arg);
+                    let suffix = arg.rsplit_once('.').map(|(_, s)| s);
+                    let norm_suf = suffix.map(proofoven_ir::assumptions::normalize_ident_key);
+                    let matched_alg = profile
+                        .algebra_order_bits_by_name
+                        .iter()
+                        .find(|(k, _)| {
+                            k.as_str() == arg.as_str()
+                                || proofoven_ir::assumptions::normalize_ident_key(k) == norm_arg
+                                || suffix.is_some_and(|s| k.as_str() == s)
+                                || norm_suf.as_deref().is_some_and(|ns| {
+                                    proofoven_ir::assumptions::normalize_ident_key(k) == ns
+                                })
+                        });
+                    let Some((alg_name, &order_bits)) = matched_alg else {
+                        continue;
+                    };
+                    if !checked_algs.insert(alg_name.clone()) {
+                        continue;
+                    }
+                    let explicit_curve = profile
+                        .explicit_algebraic_params
+                        .get(&norm_arg)
+                        .or_else(|| {
+                            norm_suf
+                                .as_deref()
+                                .and_then(|ns| profile.explicit_algebraic_params.get(ns))
+                        })
+                        .or_else(|| profile.explicit_algebraic_params.get("g"))
+                        .map(String::as_str);
+                    let group_param = explicit_curve
+                        .filter(|raw| curve_order_bits(raw).is_some())
+                        .or_else(|| {
+                            let other_alg_bound =
+                                profile.explicit_algebraic_params.iter().any(|(k, v)| {
+                                    k != &norm_arg
+                                        && norm_suf.as_deref() != Some(k.as_str())
+                                        && k.as_str() != "g"
+                                        && curve_order_bits(v).is_some()
+                                });
+                            if other_alg_bound {
+                                None
+                            } else {
+                                profile.group_param.as_deref()
+                            }
+                        });
+                    if let Some(gp) = group_param
+                        && let Some(curve_bits) = curve_order_bits(gp)
+                        && (order_bits - curve_bits).abs() > 8.0
+                    {
                         has_underbaked = true;
                         diags.push(
                             DiagnosticEnvelope::error(
@@ -2841,12 +2967,12 @@ impl<'a> ProofContext<'a> {
                                 OvenVerdict::Underbaked,
                                 span,
                                 format!(
-                                    "theorem '{name}' refines group to '{group_param}' (~{curve_bits:.0}-bit order) which contradicts algebra `order_bits = {order_bits:.0}`"
+                                    "theorem '{name}' refines group '{alg_name}' to '{gp}' (~{curve_bits:.0}-bit order) which contradicts algebra `order_bits = {order_bits:.0}`"
                                 ),
                             )
                             .with_cause(BurnCause::BoundFalsified)
                             .with_repair(format!(
-                                "Align `PrimeOrderGroup(order_bits = {curve_bits:.0})` or `PrimeOrderGroup(secparam = lambda)` with `params: G = {group_param}`."
+                                "Align `PrimeOrderGroup(order_bits = {curve_bits:.0})` or `PrimeOrderGroup(secparam = lambda)` with `params: {alg_name} = {gp}`."
                             )),
                         );
                     }
@@ -3029,9 +3155,7 @@ impl<'a> ProofContext<'a> {
                 && !only_unmodeled_below_target
                 && (!all_unestablished || has_concrete_game_key_cap)
                 && !est.meets_target
-                && !(est_has_hard_issue
-                    && est.overall_provable_bits > 0.0
-                    && est.overall_provable_bits + 1e-9 >= est.target_bits)
+                && est.overall_provable_bits + 1e-9 < est.target_bits
             {
                 has_weak = true;
                 let tightness_collapse = est.components.iter().any(|c| {
@@ -3075,6 +3199,28 @@ impl<'a> ProofContext<'a> {
                     d = d.with_repair(tip.clone());
                 }
                 diags.push(d);
+            } else if est.regime != SecurityRegime::PerfectIT
+                && !only_unmodeled_below_target
+                && (!all_unestablished || has_concrete_game_key_cap)
+                && !est.meets_target
+                && !est_has_hard_issue
+                && !has_underbaked
+                && !has_failure
+            {
+                has_underbaked = true;
+                diags.push(
+                    DiagnosticEnvelope::error(
+                        "E_PROVER_UNCHECKED_TACTIC",
+                        OvenVerdict::Underbaked,
+                        span,
+                        format!(
+                            "theorem '{name}' meets numeric bound ({:.1} b >= target {:.1} b) but contains an unverified/unmodeled assumption component (bottleneck: {})",
+                            est.overall_provable_bits, est.target_bits, est.bottleneck
+                        ),
+                    )
+                    .with_cause(BurnCause::CapabilityGap)
+                    .with_repair("Replace or properly declare the unmodeled assumption component."),
+                );
             }
         }
 

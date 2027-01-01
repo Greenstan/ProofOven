@@ -568,7 +568,7 @@ fn component_plot_family(component: &AssumptionBitSecurity) -> String {
     {
         return "symmetric".to_string();
     }
-    "mlwe".to_string()
+    String::new()
 }
 
 fn plot_family_for_estimates(estimates: &[ComplexityEstimate]) -> Option<String> {
@@ -578,14 +578,20 @@ fn plot_family_for_estimates(estimates: &[ComplexityEstimate]) -> Option<String>
             .iter()
             .find(|c| c.assumption == est.bottleneck && !c.family_id.trim().is_empty())
         {
-            return Some(component_plot_family(c));
+            let fam = component_plot_family(c);
+            if !fam.is_empty() {
+                return Some(fam);
+            }
         }
         if let Some(c) = est
             .components
             .iter()
             .find(|c| !c.family_id.trim().is_empty() || !c.estimator.trim().is_empty())
         {
-            return Some(component_plot_family(c));
+            let fam = component_plot_family(c);
+            if !fam.is_empty() {
+                return Some(fam);
+            }
         }
     }
     None
@@ -948,22 +954,31 @@ pub fn cmd_estimate_scheme(
         None
     };
 
-    let (braille_plot, export_notes) = if plot_opts.wants_plot_data() {
-        let (title, pts, spec) =
-            build_plot_bundle(&est.family, Some(scheme), target_bits, metric, quantum, true)
-                .expect("mlwe fallback always yields points");
-        let notes = match export_plot_files(&spec, plot_opts, cfg) {
-            Ok(n) => n,
-            Err(code) => return code,
-        };
-        let braille = if plot_opts.plot {
-            Some(render_braille_curve(&title, &pts, 48, 10, Some(target_bits)))
-        } else {
-            None
-        };
-        (braille, notes)
+    let (braille_plot, export_notes, plot_notes) = if plot_opts.wants_plot_data() {
+        match build_plot_bundle(&est.family, Some(scheme), target_bits, metric, quantum, false) {
+            Some((title, pts, spec)) => {
+                let notes = match export_plot_files(&spec, plot_opts, cfg) {
+                    Ok(n) => n,
+                    Err(code) => return code,
+                };
+                let braille = if plot_opts.plot {
+                    Some(render_braille_curve(&title, &pts, 48, 10, Some(target_bits)))
+                } else {
+                    None
+                };
+                (braille, notes, Vec::new())
+            }
+            None => (
+                None,
+                Vec::new(),
+                vec![format!(
+                    "no security curve available for family `{}`",
+                    est.family
+                )],
+            ),
+        }
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), Vec::new())
     };
 
     let verdict = if est.meets_target {
@@ -996,7 +1011,8 @@ pub fn cmd_estimate_scheme(
     }
 
     if cfg.is_json() {
-        cfg.print_json(&serde_json::json!({
+        let plot_available = plot_notes.is_empty();
+        let mut payload = serde_json::json!({
             "ok": exit_code == 0,
             "status": est_status,
             // Deprecated: problem verdict only (`null` when target met); use `status`.
@@ -1010,9 +1026,13 @@ pub fn cmd_estimate_scheme(
             "estimate": est,
             "synthesized_params": param_rec,
             "plot": braille_plot,
-            "exported_svg": plot_opts.export_svg.map(|p| p.display().to_string()),
-            "exported_pgfplots": plot_opts.export_pgfplots.map(|p| p.display().to_string()),
-        }));
+            "exported_svg": if plot_available { plot_opts.export_svg.map(|p| p.display().to_string()) } else { None },
+            "exported_pgfplots": if plot_available { plot_opts.export_pgfplots.map(|p| p.display().to_string()) } else { None },
+        });
+        if !plot_notes.is_empty() {
+            payload["plot_note"] = serde_json::Value::String(plot_notes.join("; "));
+        }
+        cfg.print_json(&payload);
         return exit_code;
     }
 
@@ -1062,6 +1082,14 @@ pub fn cmd_estimate_scheme(
         sections.push(p.lines().map(|l| l.to_string()).collect());
     }
 
+    if !plot_notes.is_empty() {
+        let mut psec = vec![cfg.amber("Plot")];
+        for note in &plot_notes {
+            psec.push(format!("  note: {note}"));
+        }
+        sections.push(psec);
+    }
+
     if !export_notes.is_empty() {
         let mut esec = vec![cfg.emerald("Plot Exports")];
         for note in export_notes {
@@ -1092,6 +1120,29 @@ pub fn cmd_estimate(
     plot_opts: &EstimatePlotOptions<'_>,
     cfg: &RenderConfig,
 ) -> i32 {
+    cmd_estimate_explicit(
+        file,
+        target_bits,
+        false,
+        metric,
+        quantum,
+        synthesize_params,
+        plot_opts,
+        cfg,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_estimate_explicit(
+    file: &Path,
+    target_bits: f64,
+    target_bits_explicit: bool,
+    metric: SecurityMetric,
+    quantum: bool,
+    synthesize_params: bool,
+    plot_opts: &EstimatePlotOptions<'_>,
+    cfg: &RenderConfig,
+) -> i32 {
     if !target_bits.is_finite() || target_bits < 0.0 || target_bits.is_sign_negative() {
         emit_io_error(
             &file.display().to_string(),
@@ -1114,6 +1165,7 @@ pub fn cmd_estimate(
 
     let prover_cfg = ProverConfig {
         target_bits,
+        target_bits_explicit,
         metric,
         quantum,
         strict_l3: false,
@@ -1179,16 +1231,28 @@ pub fn cmd_estimate(
         Level::L3 => "L3",
     };
     for (thm_idx, thm) in prover_report.theorems.iter_mut().enumerate() {
+        let is_v3_certified = v3_certified_indices.contains(&thm_idx);
         let has_unverified_inconc = thm
             .hops
             .iter()
             .any(|h| h.status == proofoven_prover::HopStatus::Inconclusive)
-            && !v3_certified_indices.contains(&thm_idx);
+            && !is_v3_certified;
+        // GW5 FAM-24 (Kimi:RT-4-11): Explicit `by admit(...)` or omitted/empty proofs
+        // must never report `meets_target: true`, `"MeetsTarget"`, or exit 0.
+        // Complete 0-admit proofs (and L2 opaque `by reduce` steps without explicit admits)
+        // emit `W_ESTIMATE_CONDITIONAL` in all formats while keeping exit 0 when numeric
+        // security meets target.
+        let has_explicit_admit_hop = thm.hops.iter().any(|h| {
+            matches!(h.status, proofoven_prover::HopStatus::Admitted)
+                && h.strategy.to_ascii_lowercase().contains("admit")
+        });
+        let has_admit_or_omitted =
+            has_explicit_admit_hop || (thm.hops.is_empty() && thm.admit_count > 0);
         let unverified_verdict = matches!(
             thm.verdict,
             OvenVerdict::Underbaked | OvenVerdict::Raw | OvenVerdict::Burnt | OvenVerdict::BurntWeak
         );
-        if has_unverified_inconc {
+        if has_unverified_inconc || has_admit_or_omitted {
             if matches!(
                 thm.verdict,
                 OvenVerdict::Baked
@@ -1207,6 +1271,8 @@ pub fn cmd_estimate(
             ) {
                 prover_report.verdict = OvenVerdict::Underbaked;
             }
+        }
+        if has_unverified_inconc {
             let bt = format!("`{}`", thm.theorem_name);
             let sq = format!("'{}'", thm.theorem_name);
             let already_has_err = stage4_diags.iter().any(|d| {
@@ -1236,10 +1302,48 @@ pub fn cmd_estimate(
                 );
             }
         }
-        if (has_unverified_inconc || unverified_verdict)
+        if has_admit_or_omitted && thm.complexity.is_none() {
+            let admit_msg = if thm.hops.is_empty() && thm.admit_count > 0 {
+                format!(
+                    "Theorem `{}` has an omitted/empty proof ({} open admit(s)); bit-security estimate is unverified.",
+                    thm.theorem_name, thm.admit_count
+                )
+            } else if thm.admit_count > 0 {
+                format!(
+                    "Theorem `{}` contains {} open admit(s); bit-security estimate is unverified.",
+                    thm.theorem_name, thm.admit_count
+                )
+            } else {
+                format!(
+                    "Theorem `{}` is unverified (ParBaked); bit-security estimate is unverified.",
+                    thm.theorem_name
+                )
+            };
+            stage4_diags.push(DiagnosticEnvelope::warning(
+                "W_ESTIMATE_CONDITIONAL",
+                Span::default(),
+                admit_msg,
+            ));
+        }
+        if (has_unverified_inconc || has_admit_or_omitted || unverified_verdict)
             && let Some(est) = thm.complexity.as_mut()
         {
             est.meets_target = false;
+            if has_admit_or_omitted
+                && !est
+                    .conditional_on
+                    .iter()
+                    .any(|x| x.contains("admit") || x.contains("omitted") || x.contains("ParBaked"))
+            {
+                let label = if thm.hops.is_empty() && thm.admit_count > 0 {
+                    format!("omitted/empty proof ({} open admit(s))", thm.admit_count)
+                } else if thm.admit_count > 0 {
+                    format!("{} open admit(s)", thm.admit_count)
+                } else {
+                    "unverified ParBaked theorem".to_string()
+                };
+                est.conditional_on.push(label);
+            }
             if has_unverified_inconc {
                 let label = if loaded.ir.level != Level::L3 {
                     format!(
@@ -1271,6 +1375,22 @@ pub fn cmd_estimate(
     for thm in &prover_report.theorems {
         all_diags.extend(thm.diagnostics.clone());
     }
+    // GW5 FAM-24 (Kimi:RT-4-11): Emit `W_ESTIMATE_CONDITIONAL` in shared `all_diags`
+    // before all format branches so plain, JSON, and SARIF all surface conditionality.
+    for est in &estimates {
+        if !est.conditional_on.is_empty() {
+            all_diags.push(DiagnosticEnvelope::warning(
+                "W_ESTIMATE_CONDITIONAL",
+                Span::default(),
+                format!(
+                    "{}: bit-security estimate ({:.1} b) is conditional/unverified on {}",
+                    est.target_name,
+                    est.overall_provable_bits,
+                    est.conditional_on.join(", ")
+                ),
+            ));
+        }
+    }
     let all_diags = dedup_diagnostics(all_diags);
     let param_rec = if synthesize_params {
         match synthesize_mlwe_params_checked(target_bits, quantum) {
@@ -1284,27 +1404,35 @@ pub fn cmd_estimate(
         None
     };
 
-    let (braille_plot, export_notes) = if plot_opts.wants_plot_data() {
+    let (braille_plot, export_notes, plot_notes) = if plot_opts.wants_plot_data() {
         let plot_family = plot_family_for_estimates(&estimates);
-        let (title, pts, spec) = match plot_family {
-            Some(key) => build_plot_bundle(&key, None, target_bits, metric, quantum, false)
-                .or_else(|| build_plot_bundle("mlwe", None, target_bits, metric, quantum, true))
-                .expect("plot bundle construction"),
-            None => build_plot_bundle("mlwe", None, target_bits, metric, quantum, true)
-                .expect("mlwe fallback always yields points"),
-        };
-        let notes = match export_plot_files(&spec, plot_opts, cfg) {
-            Ok(n) => n,
-            Err(code) => return code,
-        };
-        let braille = if plot_opts.plot {
-            Some(render_braille_curve(&title, &pts, 48, 10, Some(target_bits)))
-        } else {
-            None
-        };
-        (braille, notes)
+        let bundle = plot_family
+            .as_deref()
+            .and_then(|key| build_plot_bundle(key, None, target_bits, metric, quantum, false));
+        match bundle {
+            Some((title, pts, spec)) => {
+                let notes = match export_plot_files(&spec, plot_opts, cfg) {
+                    Ok(n) => n,
+                    Err(code) => return code,
+                };
+                let braille = if plot_opts.plot {
+                    Some(render_braille_curve(&title, &pts, 48, 10, Some(target_bits)))
+                } else {
+                    None
+                };
+                (braille, notes, Vec::new())
+            }
+            None => (
+                None,
+                Vec::new(),
+                vec![format!(
+                    "no security curve available for family `{}`",
+                    plot_family.as_deref().unwrap_or("none")
+                )],
+            ),
+        }
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), Vec::new())
     };
 
     let any_weak = estimates.iter().any(|e| !e.meets_target);
@@ -1349,6 +1477,25 @@ pub fn cmd_estimate(
     // RT-EST-01: Fold ALL `Severity::Error` diagnostics from `all_diags` (not just 5 hardcoded
     // codes) AND `prover_report.verdict` via worst-wins `verdict_rank` so a `Burnt` proof
     // can never return `ok: true` / `status: "MeetsTarget"`.
+    let has_any_explicit_admit = prover_report.theorems.iter().any(|t| {
+        t.hops.iter().any(|h| {
+            matches!(h.status, proofoven_prover::HopStatus::Admitted)
+                && h.strategy.to_ascii_lowercase().contains("admit")
+        }) || (t.hops.is_empty() && t.admit_count > 0)
+    });
+    let prover_verdict_impact = if matches!(
+        prover_report.verdict,
+        OvenVerdict::Raw
+            | OvenVerdict::Underbaked
+            | OvenVerdict::BurntWeak
+            | OvenVerdict::Burnt
+    ) {
+        Some(prover_report.verdict)
+    } else if prover_report.verdict == OvenVerdict::ParBaked && has_any_explicit_admit {
+        Some(OvenVerdict::Underbaked)
+    } else {
+        None
+    };
     let error_verdict = all_diags
         .iter()
         .filter(|d| d.severity == proofoven_ir::Severity::Error)
@@ -1362,20 +1509,11 @@ pub fn cmd_estimate(
             ) {
                 d.verdict_impact
             } else {
-                OvenVerdict::Raw
+                OvenVerdict::Underbaked
             }
         })
         .chain(stage1_error_verdict)
-        .chain(
-            matches!(
-                prover_report.verdict,
-                OvenVerdict::Raw
-                    | OvenVerdict::Underbaked
-                    | OvenVerdict::BurntWeak
-                    | OvenVerdict::Burnt
-            )
-            .then_some(prover_report.verdict),
-        )
+        .chain(prover_verdict_impact)
         .max_by_key(|v| verdict_rank(*v));
     let mut verdict = match (error_verdict, any_weak) {
         (Some(v), true) => {
@@ -1395,10 +1533,17 @@ pub fn cmd_estimate(
     }
     let (est_status, est_problem, est_badge, est_border) =
         estimate_outcome(verdict, &conditional_on, cfg);
-    let est_status_json = if verdict == OvenVerdict::NoClaims {
-        serde_json::Value::String("NoEstimates".to_string())
-    } else {
-        serde_json::to_value(est_status).unwrap_or(serde_json::Value::Null)
+    let est_status_json = match verdict {
+        OvenVerdict::NoClaims => serde_json::Value::String("NoEstimates".to_string()),
+        OvenVerdict::Underbaked | OvenVerdict::ParBaked => {
+            serde_json::Value::String("Unverified".to_string())
+        }
+        OvenVerdict::Raw => serde_json::Value::String("Raw".to_string()),
+        OvenVerdict::BurntWeak => serde_json::Value::String("BelowTarget".to_string()),
+        OvenVerdict::Burnt => serde_json::Value::String("Failed".to_string()),
+        OvenVerdict::Baked | OvenVerdict::Proofed => {
+            serde_json::to_value(est_status).unwrap_or(serde_json::Value::Null)
+        }
     };
     let (est_badge, est_border) = if verdict == OvenVerdict::NoClaims {
         (cfg.dim("○ NO ESTIMATES"), (148, 163, 184))
@@ -1446,18 +1591,6 @@ pub fn cmd_estimate(
                 }
                 diags.push(d);
             }
-            if !est.conditional_on.is_empty() {
-                diags.push(DiagnosticEnvelope::warning(
-                    "W_ESTIMATE_CONDITIONAL",
-                    Span::default(),
-                    format!(
-                        "{}: bit-security estimate ({:.1} b) is conditional/unverified on {}",
-                        est.target_name,
-                        est.overall_provable_bits,
-                        est.conditional_on.join(", ")
-                    ),
-                ));
-            }
         }
         let diags = dedup_diagnostics(diags);
         cfg.print_json(&build_sarif("estimate", &loaded.path, &loaded.source, &diags));
@@ -1465,7 +1598,8 @@ pub fn cmd_estimate(
     }
 
     if cfg.is_json() {
-        cfg.print_json(&serde_json::json!({
+        let plot_available = plot_notes.is_empty();
+        let mut payload = serde_json::json!({
             "ok": exit_code == 0,
             "status": est_status_json,
             // Deprecated: problem verdict only (`null` when target met); use `status`.
@@ -1481,9 +1615,13 @@ pub fn cmd_estimate(
             "diagnostics": all_diags,
             "synthesized_params": param_rec,
             "plot": braille_plot,
-            "exported_svg": plot_opts.export_svg.map(|p| p.display().to_string()),
-            "exported_pgfplots": plot_opts.export_pgfplots.map(|p| p.display().to_string()),
-        }));
+            "exported_svg": if plot_available { plot_opts.export_svg.map(|p| p.display().to_string()) } else { None },
+            "exported_pgfplots": if plot_available { plot_opts.export_pgfplots.map(|p| p.display().to_string()) } else { None },
+        });
+        if !plot_notes.is_empty() {
+            payload["plot_note"] = serde_json::Value::String(plot_notes.join("; "));
+        }
+        cfg.print_json(&payload);
         return exit_code;
     }
 
@@ -1514,6 +1652,14 @@ pub fn cmd_estimate(
 
     if let Some(ref p) = braille_plot {
         sections.push(p.lines().map(|l| l.to_string()).collect());
+    }
+
+    if !plot_notes.is_empty() {
+        let mut psec = vec![cfg.amber("Plot")];
+        for note in &plot_notes {
+            psec.push(format!("  note: {note}"));
+        }
+        sections.push(psec);
     }
 
     if !all_diags.is_empty() {
