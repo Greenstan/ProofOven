@@ -69,6 +69,7 @@ fn find_branch_depth_cutoff_in_stmts(stmts: &[CanonStmt]) -> Option<(usize, usiz
             } => contains_branch_depth_cutoff(cond)
                 .or_else(|| expected_iters.as_ref().and_then(contains_branch_depth_cutoff))
                 .or_else(|| find_branch_depth_cutoff_in_stmts(body)),
+            CanonStmt::LoopBarrier { dep, .. } => contains_branch_depth_cutoff(dep),
         };
         if hit.is_some() {
             return hit;
@@ -551,4 +552,191 @@ fn typed_variants_lower_to_non_colliding_deep_crypto_sexp() {
     assert!(d_arm.to_sexp().contains("$arm_assign$"));
     assert!(d_sm.to_sexp().contains("$stmt_match$"));
     assert!(d_cut.to_sexp().contains("$branch_depth_cutoff_16$"));
+}
+
+#[test]
+fn loops_emit_typed_loop_barrier_and_stay_idempotent() {
+    // 1. `for` loop mutating both loop index `i` and outer accumulator `acc`.
+    let for_src = r#"
+game ForBarrier(n):
+  i = 0
+  acc = 0
+  for i in 0..n:
+    acc = acc + i
+  return (i, acc)
+"#;
+    let sf = parse(for_src).expect("parse for barrier game");
+    let decls: Vec<&_> = sf.items.iter().collect();
+    let games = collect_game_bodies(&decls);
+    let game = canonicalize_game_decl("ForBarrier", games["ForBarrier"]);
+    assert!(!game.budget_exhausted);
+
+    let barriers: Vec<(String, String, bool)> = game
+        .stmts
+        .iter()
+        .filter_map(|s| match s {
+            CanonStmt::LoopBarrier {
+                var,
+                prev_var,
+                indexed,
+                ..
+            } => Some((var.clone(), prev_var.clone(), *indexed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        barriers.len(),
+        2,
+        "expected indexed and outer LoopBarrier nodes after for loop, got {:?}",
+        game.stmts
+    );
+    assert!(
+        barriers.iter().any(|(_, _, indexed)| *indexed),
+        "expected indexed LoopBarrier for mutated loop var, got {barriers:?}"
+    );
+    assert!(
+        barriers.iter().any(|(_, _, indexed)| !*indexed),
+        "expected non-indexed LoopBarrier for mutated outer var, got {barriers:?}"
+    );
+    assert!(
+        barriers.iter().all(|(var, prev, _)| var != prev),
+        "alpha-renaming must bind each LoopBarrier to a fresh var distinct from prev_var: {barriers:?}"
+    );
+
+    let recanon = canonicalize_canon_stmts(&game.stmts);
+    assert_eq!(recanon, game.stmts, "ForBarrier canonicalization must be idempotent");
+
+    let dbg = format!("{:?}", game.stmts);
+    let sexp = game.crypto_expr.to_sexp();
+    for legacy in ["__loop_mut", "$loop_idx_mut"] {
+        assert!(!dbg.contains(legacy), "legacy barrier leaked into CanonStmt: {dbg}");
+        assert!(!sexp.contains(legacy), "legacy barrier leaked into CryptoExpr sexp: {sexp}");
+    }
+    assert!(
+        sexp.contains("$loop_barrier$") && sexp.contains("$loop_idx_barrier$"),
+        "expected typed loop barrier heads in lowered sexp, got {sexp}"
+    );
+
+    // 2. `while` loop mutating outer variable emits non-indexed LoopBarrier and stays idempotent.
+    let while_stmts = vec![
+        CanonStmt::Assign {
+            var: "x".to_string(),
+            rhs: CanonExpr::Int(0),
+        },
+        CanonStmt::While {
+            cond: CanonExpr::Var("flag".to_string()),
+            expected_iters: None,
+            body: vec![CanonStmt::Assign {
+                var: "x".to_string(),
+                rhs: CanonExpr::Int(1),
+            }],
+        },
+        CanonStmt::Return(Some(CanonExpr::Var("x".to_string()))),
+    ];
+    let w1 = canonicalize_canon_stmts(&while_stmts);
+    let w2 = canonicalize_canon_stmts(&w1);
+    assert_eq!(w1, w2, "while LoopBarrier canonicalization must be idempotent");
+    let w_barriers = w1
+        .iter()
+        .filter(|s| matches!(s, CanonStmt::LoopBarrier { indexed: false, .. }))
+        .count();
+    assert_eq!(w_barriers, 1, "expected 1 non-indexed LoopBarrier after while, got {w1:?}");
+    let w_sexp = lower_canon_stmts_to_crypto_expr(&w1).to_sexp();
+    assert!(w_sexp.contains("$loop_barrier$"), "expected $loop_barrier$ in {w_sexp}");
+
+    // 3. Hand-constructed LoopBarrier must NOT be duplicated by canonicalize_canon_stmts.
+    let pre_barrier = vec![
+        CanonStmt::For {
+            var: "k".to_string(),
+            iter: CanonExpr::Var("n".to_string()),
+            body: vec![CanonStmt::Assign {
+                var: "y".to_string(),
+                rhs: CanonExpr::Var("k".to_string()),
+            }],
+        },
+        CanonStmt::LoopBarrier {
+            var: "y".to_string(),
+            prev_var: "y".to_string(),
+            indexed: false,
+            dep: CanonExpr::Var("n".to_string()),
+        },
+        CanonStmt::Return(Some(CanonExpr::Var("y".to_string()))),
+    ];
+    let pb = canonicalize_canon_stmts(&pre_barrier);
+    let pb_count = pb
+        .iter()
+        .filter(|s| matches!(s, CanonStmt::LoopBarrier { .. }))
+        .count();
+    assert_eq!(pb_count, 1, "existing LoopBarrier must prevent duplicate emission, got {pb:?}");
+}
+
+#[test]
+fn impure_loop_cond_and_iter_with_match_arm_assign_converge_without_barrier_blowup() {
+    let while_impure = vec![
+        CanonStmt::Assign {
+            var: "x".to_string(),
+            rhs: CanonExpr::Int(0),
+        },
+        CanonStmt::While {
+            cond: CanonExpr::Call {
+                callee: "oracle.query".to_string(),
+                args: Vec::new(),
+            },
+            expected_iters: None,
+            body: vec![CanonStmt::EffectExpr(CanonExpr::StmtMatch {
+                scrutinee: Box::new(CanonExpr::Var("flag".to_string())),
+                arms: vec![CanonExpr::MatchArmAssign {
+                    target: "x".to_string(),
+                    value: Box::new(CanonExpr::Int(1)),
+                }],
+            })],
+        },
+        CanonStmt::Return(Some(CanonExpr::Var("x".to_string()))),
+    ];
+    let w1 = canonicalize_canon_stmts(&while_impure);
+    let w2 = canonicalize_canon_stmts(&w1);
+    assert_eq!(w1, w2, "impure while + MatchArmAssign must be idempotent");
+    let w_barriers = w1
+        .iter()
+        .filter(|s| matches!(s, CanonStmt::LoopBarrier { .. }))
+        .count();
+    assert_eq!(w_barriers, 1, "must not duplicate LoopBarrier on impure while, got {w1:?}");
+    let w_while_idx = w1
+        .iter()
+        .position(|s| matches!(s, CanonStmt::While { .. }))
+        .expect("while present");
+    assert!(
+        matches!(w1.get(w_while_idx + 1), Some(CanonStmt::LoopBarrier { .. })),
+        "LoopBarrier must stay contiguous right after While, got {w1:?}"
+    );
+
+    let for_impure = vec![
+        CanonStmt::Assign {
+            var: "x".to_string(),
+            rhs: CanonExpr::Int(0),
+        },
+        CanonStmt::For {
+            var: "i".to_string(),
+            iter: CanonExpr::Call {
+                callee: "oracle.bound".to_string(),
+                args: Vec::new(),
+            },
+            body: vec![CanonStmt::EffectExpr(CanonExpr::StmtMatch {
+                scrutinee: Box::new(CanonExpr::Var("flag".to_string())),
+                arms: vec![CanonExpr::MatchArmAssign {
+                    target: "x".to_string(),
+                    value: Box::new(CanonExpr::Int(1)),
+                }],
+            })],
+        },
+        CanonStmt::Return(Some(CanonExpr::Var("x".to_string()))),
+    ];
+    let f1 = canonicalize_canon_stmts(&for_impure);
+    let f2 = canonicalize_canon_stmts(&f1);
+    assert_eq!(f1, f2, "impure for + MatchArmAssign must be idempotent");
+    let f_barriers = f1
+        .iter()
+        .filter(|s| matches!(s, CanonStmt::LoopBarrier { indexed: false, .. }))
+        .count();
+    assert_eq!(f_barriers, 1, "must not duplicate outer LoopBarrier on impure for, got {f1:?}");
 }

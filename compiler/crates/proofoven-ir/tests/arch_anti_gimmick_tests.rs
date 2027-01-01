@@ -222,7 +222,7 @@ fn collect_target_module_files(rel: &str) -> Vec<PathBuf> {
 #[test]
 fn no_synthetic_internal_prefixes() {
     let specs: &[(&str, &[&str])] = &[
-        ("proofoven-prover/src/game_lower.rs", &["__arm_assign_", "__stmt_match", "starts_with(\"__\")"]),
+        ("proofoven-prover/src/game_lower.rs", &["__arm_assign_", "__stmt_match", "starts_with(\"__\")", "__loop_mut", "$loop_idx_mut"]),
         ("proofoven-cryptanalysis/src/symbolic_msr.rs", &["__query__"]),
         ("proofoven-cryptanalysis/src/reduction_falsify.rs", &["__pow("]),
     ];

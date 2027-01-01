@@ -33,7 +33,7 @@
   },
   {
     "id": "MUT-LIVE-05-PROVER-BUDGET-EXHAUSTED",
-    "file": "compiler/crates/proofoven-prover/src/game_lower.rs",
+    "file": "compiler/crates/proofoven-prover/src/game_lower/lift_impure.rs",
     "target": "        budget_exhausted: budget.exhausted,",
     "replacement": "        budget_exhausted: false,",
     "description": "Drop fail-closed budget_exhausted propagation on CanonGame lowering cutoff",
