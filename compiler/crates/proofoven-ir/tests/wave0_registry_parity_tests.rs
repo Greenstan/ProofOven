@@ -267,7 +267,9 @@ fn test_all_active_emitted_codes_in_workspace_are_registered() {
         collect_rs_files(&src_dir, &mut rs_files);
         for file in rs_files {
             // Skip the registry itself so registered/reserved codes do not self-count as emissions.
-            if file.file_name().and_then(|n| n.to_str()) == Some("diag_registry.rs") {
+            if file.file_name().and_then(|n| n.to_str()) == Some("diag_registry.rs")
+                || file.components().any(|c| c.as_os_str() == "diag_registry")
+            {
                 continue;
             }
             let content = fs::read_to_string(&file)

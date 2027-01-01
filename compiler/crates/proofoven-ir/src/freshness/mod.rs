@@ -1,0 +1,18 @@
+//! Sink-based interprocedural freshness checking for `<-$` samples (Spec 18).
+//!
+//! Phase 1 extracts the former typechecker §14 pass into its own module and models
+//! each sample by a stable `SampleId` plus a variable -> binding map. Phase 2 adds
+//! aliases, slices, comprehensions/lambdas, and tuple/if bindings. Phase 3 consumes
+//! the shared per-parameter `ProgramFlowAnalysis` summaries from `flow.rs`.
+
+mod bindings;
+mod checker;
+mod consts;
+mod expr_check;
+mod sinks;
+mod stmt_check;
+mod types;
+
+pub use checker::scan_key_reuse;
+pub(crate) use checker::check_nonce_freshness_decls;
+pub use types::{KeyReuseFinding, ReuseOperation, ReusePolicy};

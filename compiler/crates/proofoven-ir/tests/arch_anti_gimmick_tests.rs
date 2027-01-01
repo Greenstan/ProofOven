@@ -200,6 +200,25 @@ fn no_allow_unbound_v1_reduction_in_src() {
     assert_no_hits("Invariant 1 (no allow_unbound_v1_reduction in src/)", hits);
 }
 
+fn collect_target_module_files(rel: &str) -> Vec<PathBuf> {
+    let path = crates_dir().join(rel);
+    if path.is_file() {
+        return vec![path];
+    }
+    let dir = path.with_extension("");
+    let mut files = Vec::new();
+    if dir.is_dir() {
+        collect_rs_files(&dir, &mut files);
+        files.sort();
+    }
+    assert!(
+        !files.is_empty(),
+        "expected file or split module dir missing: {}",
+        rel_display(&path)
+    );
+    files
+}
+
 #[test]
 fn no_synthetic_internal_prefixes() {
     let specs: &[(&str, &[&str])] = &[
@@ -209,9 +228,9 @@ fn no_synthetic_internal_prefixes() {
     ];
     let mut hits = Vec::new();
     for (rel, needles) in specs {
-        let path = crates_dir().join(rel);
-        assert!(path.is_file(), "expected file missing: {}", rel_display(&path));
-        hits.extend(find_needles(&path, needles));
+        for path in collect_target_module_files(rel) {
+            hits.extend(find_needles(&path, needles));
+        }
     }
     assert_no_hits("Invariant 2 (no synthetic internal prefixes)", hits);
 }
@@ -243,9 +262,9 @@ fn no_pattern_c_substring_heuristics() {
     ];
     let mut hits = Vec::new();
     for rel in targets {
-        let path = crates_dir().join(rel);
-        assert!(path.is_file(), "expected file missing: {}", rel_display(&path));
-        hits.extend(find_needles(&path, needles));
+        for path in collect_target_module_files(rel) {
+            hits.extend(find_needles(&path, needles));
+        }
     }
     assert_no_hits("Invariant 4 (no Pattern C substring heuristics)", hits);
 }
