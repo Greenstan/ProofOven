@@ -13027,7 +13027,7 @@ pub fn cmd_verify_cert(
 
 #[cfg(test)]
 mod ev05_bound_parser_tests {
-    use super::parse_concrete_numeric_bound;
+    use proofoven_pipeline::parse_concrete_numeric_bound;
 
     #[test]
     fn parses_tiny_power_and_fraction_bounds_without_1e6_collapse() {
