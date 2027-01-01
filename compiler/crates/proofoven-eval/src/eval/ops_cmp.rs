@@ -11,7 +11,7 @@ fn expr_is_int_literal(expr: &Expr) -> bool {
     matches!(expr, Expr::Int(_) | Expr::BigInt(_))
 }
 
-pub(crate) fn is_comparison_literal_expr(expr: &Expr) -> bool {
+pub(super) fn is_comparison_literal_expr(expr: &Expr) -> bool {
     matches!(
         expr,
         Expr::Int(_) | Expr::BigInt(_) | Expr::Bits { .. }

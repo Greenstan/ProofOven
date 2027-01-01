@@ -44,12 +44,16 @@ pub(super) fn is_pure_expr_with_params(expr: &CanonExpr, effect_params: &BTreeSe
         | CanonExpr::StmtMatch { .. }
         | CanonExpr::BranchDepthCutoff { .. } => false,
         CanonExpr::Call { callee, args } => {
-            if effect_params.contains(callee) {
+            let base_callee = callee
+                .split_once("$eff_")
+                .map(|(b, _)| b)
+                .unwrap_or(callee.as_str());
+            if effect_params.contains(base_callee) {
                 return false;
             }
             // DS:EXT-GW5-129: Dynamic `$apply` calls are IMPURE unless the callee is statically
             // a lambda whose body is proven pure (with its own params treated as dynamic).
-            if callee == "$apply" {
+            if base_callee == "$apply" {
                 let Some(CanonExpr::Lambda { params, body }) = args.first() else {
                     return false;
                 };
@@ -63,12 +67,12 @@ pub(super) fn is_pure_expr_with_params(expr: &CanonExpr, effect_params: &BTreeSe
                         .all(|a| is_pure_expr_with_params(a, effect_params));
             }
             // Reserved `$field$<f>` projections are pure if their base argument is pure.
-            if callee.starts_with("$field$") {
+            if base_callee.starts_with("$field$") {
                 return args
                     .iter()
                     .all(|a| is_pure_expr_with_params(a, effect_params));
             }
-            if let Some((recv, _method)) = callee.split_once('.') {
+            if let Some((recv, _method)) = base_callee.split_once('.') {
                 if effect_params.contains(recv) {
                     return false;
                 }
@@ -78,7 +82,7 @@ pub(super) fn is_pure_expr_with_params(expr: &CanonExpr, effect_params: &BTreeSe
                     return false;
                 }
             }
-            let low = callee.to_ascii_lowercase();
+            let low = base_callee.to_ascii_lowercase();
             let effectful = low.starts_with("oracle")
                 || low.starts_with("ro.")
                 || low.starts_with("__on_")

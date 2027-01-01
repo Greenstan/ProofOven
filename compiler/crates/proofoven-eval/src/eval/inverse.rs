@@ -146,7 +146,7 @@ fn compute_scheme_remap(
     Some(remap)
 }
 
-pub(crate) fn make_inverse_value(
+pub(super) fn make_inverse_value(
     target: Value,
     wrt: Option<String>,
     remap: Option<Vec<usize>>,
@@ -160,7 +160,7 @@ pub(crate) fn make_inverse_value(
     }
 }
 
-pub(crate) fn inverse_parts(
+pub(super) fn inverse_parts(
     v: &Value,
 ) -> Option<(Value, Option<String>, Option<Vec<usize>>, String)> {
     let Value::Inverse {

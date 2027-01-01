@@ -5,7 +5,8 @@ use proofoven_cryptanalysis::AttackOptions;
 use proofoven_ir::audit_types::{StageAudit, StageRunStatus};
 use proofoven_ir::{OvenVerdict, Severity};
 use proofoven_pipeline::{
-    classify_theorem_provenance, run_pure_verification_pipeline_on_ast, PurePipelineConfig,
+    classify_theorem_provenance, combine_verdict, run_pure_verification_pipeline_on_ast,
+    PurePipelineConfig,
 };
 use proofoven_syntax::Level;
 use std::collections::BTreeSet;
@@ -17,27 +18,6 @@ pub(super) fn level_rank(level: Level) -> u8 {
         Level::L1 => 1,
         Level::L2 => 2,
         Level::L3 => 3,
-    }
-}
-
-fn verdict_rank(v: OvenVerdict) -> u8 {
-    match v {
-        OvenVerdict::Baked => 0,
-        OvenVerdict::Proofed => 1,
-        OvenVerdict::NoClaims => 2,
-        OvenVerdict::ParBaked => 3,
-        OvenVerdict::Underbaked => 4,
-        OvenVerdict::BurntWeak => 5,
-        OvenVerdict::Burnt => 6,
-        OvenVerdict::Raw => 7,
-    }
-}
-
-pub(super) fn worst_verdict(a: OvenVerdict, b: OvenVerdict) -> OvenVerdict {
-    if verdict_rank(b) > verdict_rank(a) {
-        b
-    } else {
-        a
     }
 }
 
@@ -238,16 +218,15 @@ pub(super) fn verify_single_oven_file(
     for d in &l3_correct.diagnostics {
         details.push(format!("[{}] {}", d.code, d.message));
         if d.severity == Severity::Error {
-            verdict = worst_verdict(verdict, d.verdict_impact);
+            verdict = combine_verdict(verdict, d.verdict_impact);
         }
     }
     if !static_errors.is_empty() {
         let diag_worst = static_errors
             .iter()
             .map(|d| d.verdict_impact)
-            .max()
-            .unwrap_or(OvenVerdict::Burnt);
-        verdict = worst_verdict(verdict, diag_worst);
+            .fold(OvenVerdict::Baked, combine_verdict);
+        verdict = combine_verdict(verdict, diag_worst);
     }
     if !has_no_claims {
         if matches!(
@@ -259,14 +238,14 @@ pub(super) fn verify_single_oven_file(
             .iter()
             .any(|w| w.diagnostic.verdict_impact == OvenVerdict::Burnt)
         {
-            verdict = worst_verdict(verdict, out.analysis.verdict);
+            verdict = combine_verdict(verdict, out.analysis.verdict);
             if out
                 .analysis
                 .witnesses
                 .iter()
                 .any(|w| w.reexecuted_verified && w.diagnostic.verdict_impact == OvenVerdict::Burnt)
             {
-                verdict = worst_verdict(verdict, OvenVerdict::Burnt);
+                verdict = combine_verdict(verdict, OvenVerdict::Burnt);
             }
         }
     } else {
@@ -295,10 +274,10 @@ pub(super) fn verify_single_oven_file(
         verdict = proofoven_pipeline::fold_error_verdict(verdict, &stage2_diags);
     }
     if let Some(ref prover_report) = out.prover_report {
-        verdict = worst_verdict(verdict, prover_report.verdict);
+        verdict = combine_verdict(verdict, prover_report.verdict);
     }
     if infoflow_error_count > 0 || out.uncovered_underbaked {
-        verdict = worst_verdict(verdict, OvenVerdict::Underbaked);
+        verdict = combine_verdict(verdict, OvenVerdict::Underbaked);
     }
     if open_admits > 0 && verdict == OvenVerdict::Baked {
         verdict = OvenVerdict::ParBaked;
@@ -350,11 +329,11 @@ pub(super) fn verify_single_oven_file(
             details.push(format!("[{}] {}", d.code, d.message));
         }
         if let Some(impact) = s4.verdict_impact {
-            verdict = worst_verdict(verdict, impact);
+            verdict = combine_verdict(verdict, impact);
         }
         if certificates_failed > 0 && !matches!(verdict, OvenVerdict::Burnt | OvenVerdict::Underbaked)
         {
-            verdict = worst_verdict(verdict, OvenVerdict::Underbaked);
+            verdict = combine_verdict(verdict, OvenVerdict::Underbaked);
         }
     } else if theorem_count > 0 {
         cert_backend = "Uncertified".to_string();

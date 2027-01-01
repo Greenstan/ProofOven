@@ -23,13 +23,11 @@ pub(super) fn call_threshold_exp(
         return Err(format!("unknown ThresholdExp builtin `{full_name}`"));
     };
 
+    if let Some(r) = call_threshold_exp_setup(default_curve, op, pos_args, session) {
+        return r;
+    }
     match op {
-        op => {
-            if let Some(r) = call_threshold_exp_setup(default_curve, op, pos_args, session) {
-                return r;
-            }
-            match op {
-                "hom_add" => {
+        "hom_add" => {
                     if pos_args.len() != 2 {
                         return Err("ThresholdExp.hom_add(acc, delta) expects 2 arguments".to_string());
                     }
@@ -276,8 +274,6 @@ pub(super) fn call_threshold_exp(
                         )),
                     }
                 }
-                other => Err(format!("unknown ThresholdExp operation `{other}`")),
-            }
-        }
+        other => Err(format!("unknown ThresholdExp operation `{other}`")),
     }
 }

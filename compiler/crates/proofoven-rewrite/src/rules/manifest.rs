@@ -32,7 +32,7 @@ fn meta(
     }
 }
 
-/// Canonical manifest of all 152 registered, Lean-sound rewrite rules across all 4 strata.
+/// Canonical manifest of all 153 registered, Lean-sound rewrite rules across all 4 strata.
 /// Every `id` matches `theorem <id>_sound` in `lean/ProofOven/Metatheory/RewriteSoundness.lean` 1-to-1.
 pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
     use RewriteStratum::*;

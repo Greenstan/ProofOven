@@ -153,7 +153,7 @@ pub(super) enum FiniteDomain {
     Mod(i128),
 }
 
-pub(crate) enum LazyIter {
+pub(super) enum LazyIter {
     Items(std::vec::IntoIter<Value>),
     Range {
         cur: i128,

@@ -69,10 +69,13 @@ pub(crate) const LEAN_AUDIT_SAFETY_DEFS: &str = r#"  let sysrootReal ← IO.FS.r
     | .mdata _ e => isNonZeroSort e
     | .sort u => u.isNeverZero
     | _ => false
+  let isEmptyTypeHead (t : Expr) : Bool :=
+    let tf := auditStripMData (auditStripMData t).getAppFn
+    tf.isConstOf ``False || tf.isConstOf ``Empty || tf.isConstOf ``PEmpty
   let rec isCodomainOfArgAux (seenArrow : Bool) (target : Nat) : Expr → Bool
     | .mdata _ e => isCodomainOfArgAux seenArrow target e
     | .forallE _ dom body _ =>
-        if dom.hasLooseBVar target then false
+        if dom.hasLooseBVar target || isEmptyTypeHead dom || resultSortIsProp dom then false
         else isCodomainOfArgAux true (target + 1) body
     | .bvar i => seenArrow && i == target
     | _ => false
@@ -117,9 +120,6 @@ pub(crate) const LEAN_AUDIT_SAFETY_DEFS: &str = r#"  let sysrootReal ← IO.FS.r
             if !isElambda && !isSpec then false
             else
               let (doms, rawBody) := collectForallDoms [] av.type
-              let isEmptyTypeHead (t : Expr) : Bool :=
-                let tf := auditStripMData (auditStripMData t).getAppFn
-                tf.isConstOf ``False || tf.isConstOf ``Empty || tf.isConstOf ``PEmpty
               let rec peelSafeElambdaBody (depth : Nat) : Expr → Option (Nat × Expr)
                 | .mdata _ e => peelSafeElambdaBody depth e
                 | .letE _ ty _ b _ =>

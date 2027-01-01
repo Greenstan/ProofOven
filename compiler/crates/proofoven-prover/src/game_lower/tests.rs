@@ -158,3 +158,49 @@ game G_Branch:
         "expected capture-avoiding lambda alpha-rename, got {out}"
     );
 }
+
+#[test]
+fn purity_treats_eff_tagged_effect_param_and_receiver_as_impure() {
+    use super::canon_ir::CanonExpr;
+    use super::purity::is_pure_expr_with_params;
+    use std::collections::BTreeSet;
+
+    let mut eff = BTreeSet::new();
+    eff.insert("O".to_string());
+    eff.insert("A".to_string());
+    let call_eff = CanonExpr::Call {
+        callee: "O$eff_3".to_string(),
+        args: vec![],
+    };
+    assert!(!is_pure_expr_with_params(&call_eff, &eff));
+
+    let method_eff = CanonExpr::Call {
+        callee: "A.guess$eff_1".to_string(),
+        args: vec![],
+    };
+    assert!(!is_pure_expr_with_params(&method_eff, &eff));
+
+    let apply_eff = CanonExpr::Call {
+        callee: "$apply$eff_0".to_string(),
+        args: vec![CanonExpr::Var("fn_var".to_string()), CanonExpr::Int(1)],
+    };
+    assert!(!is_pure_expr_with_params(&apply_eff, &eff));
+
+    let sample_eff = CanonExpr::Call {
+        callee: "sample$eff_0".to_string(),
+        args: vec![CanonExpr::Int(8)],
+    };
+    assert!(!is_pure_expr_with_params(&sample_eff, &eff));
+
+    let assert_eff = CanonExpr::Call {
+        callee: "assert$eff_2".to_string(),
+        args: vec![CanonExpr::Bool(true)],
+    };
+    assert!(!is_pure_expr_with_params(&assert_eff, &eff));
+
+    let plain_pure = CanonExpr::Call {
+        callee: "add".to_string(),
+        args: vec![CanonExpr::Int(1), CanonExpr::Int(2)],
+    };
+    assert!(is_pure_expr_with_params(&plain_pure, &eff));
+}

@@ -79,31 +79,28 @@ pub fn run_pure_stage2_core(
 
     inject_legacy_primitive_protocol_witnesses(ast, ir, &mut analysis, cfg.strict);
 
+    let l1_ran = !stage_audits_missing_l1_note(&analysis);
     if cfg.run_zk_checks {
         let _zk_reports = run_zk_bake_checks(ast, ir, cfg.attack_opts, &mut analysis);
-        let status = if !cfg.run_falsifier && stage_audits_missing_l1_note(&analysis) {
-            StageRunStatus::Skipped {
-                reason: "run_falsifier=false (legacy+zk still ran)".to_string(),
-            }
-        } else {
-            StageRunStatus::Ran
-        };
-        stage_audits.push(StageAudit {
-            stage: "stage2_falsify_and_zk".to_string(),
-            status,
-            digest: Some(ir.blake3_digest.clone()),
-            elapsed_ms: None,
-        });
-    } else {
-        stage_audits.push(StageAudit {
-            stage: "stage2_falsify_and_zk".to_string(),
-            status: StageRunStatus::Skipped {
-                reason: "run_zk_checks=false".to_string(),
-            },
-            digest: None,
-            elapsed_ms: None,
-        });
     }
+    let status = match (l1_ran, cfg.run_zk_checks) {
+        (true, true) => StageRunStatus::Ran,
+        (true, false) => StageRunStatus::Skipped {
+            reason: "run_zk_checks=false (falsifier+legacy still ran)".to_string(),
+        },
+        (false, true) => StageRunStatus::Skipped {
+            reason: "run_falsifier=false (legacy+zk still ran)".to_string(),
+        },
+        (false, false) => StageRunStatus::Skipped {
+            reason: "run_falsifier=false, run_zk_checks=false (legacy still ran)".to_string(),
+        },
+    };
+    stage_audits.push(StageAudit {
+        stage: "stage2_falsify_and_zk".to_string(),
+        status,
+        digest: Some(ir.blake3_digest.clone()),
+        elapsed_ms: None,
+    });
 
     analysis
 }
@@ -215,4 +212,69 @@ pub fn run_pure_stage3_prove_and_coverage(
         elapsed_ms: None,
     });
     (Some(report), uncovered, any_underbaked, records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diags::lower_and_check_with_level;
+    use proofoven_syntax::parse;
+
+    #[test]
+    fn stage2_audit_reports_accurate_reason_for_all_flag_combinations() {
+        let ast = parse("fn id(x: Int) -> Int:\n    return x\n").expect("parse");
+        let compiled = lower_and_check_with_level(ast.clone(), Some(Level::L0));
+        let ir = compiled.ir;
+
+        let cfg_zk_off = PurePipelineConfig {
+            run_falsifier: true,
+            run_zk_checks: false,
+            ..PurePipelineConfig::default()
+        };
+        let mut audits = Vec::new();
+        let real_l1 = run_pure_stage2_core(&ast, &ir, None, &cfg_zk_off, &mut audits);
+        assert_eq!(audits.len(), 1);
+        assert_eq!(
+            audits[0].status,
+            StageRunStatus::Skipped {
+                reason: "run_zk_checks=false (falsifier+legacy still ran)".to_string(),
+            }
+        );
+        assert_eq!(audits[0].digest.as_deref(), Some(ir.blake3_digest.as_str()));
+
+        // Precomputed real L1 report with both flags off still reflects l1_ran = true.
+        let cfg_both_off = PurePipelineConfig {
+            run_falsifier: false,
+            run_zk_checks: false,
+            ..PurePipelineConfig::default()
+        };
+        let mut audits_pre = Vec::new();
+        let _ = run_pure_stage2_core(&ast, &ir, Some(real_l1), &cfg_both_off, &mut audits_pre);
+        assert_eq!(
+            audits_pre[0].status,
+            StageRunStatus::Skipped {
+                reason: "run_zk_checks=false (falsifier+legacy still ran)".to_string(),
+            }
+        );
+
+        // Both off without precomputed report accurately reports both disabled.
+        let mut audits_off = Vec::new();
+        let skipped_l1 = run_pure_stage2_core(&ast, &ir, None, &cfg_both_off, &mut audits_off);
+        assert_eq!(
+            audits_off[0].status,
+            StageRunStatus::Skipped {
+                reason: "run_falsifier=false, run_zk_checks=false (legacy still ran)".to_string(),
+            }
+        );
+
+        // Precomputed skipped L1 with run_falsifier=true still accurately sees l1_ran = false.
+        let mut audits_skip_pre = Vec::new();
+        let _ = run_pure_stage2_core(&ast, &ir, Some(skipped_l1), &cfg_zk_off, &mut audits_skip_pre);
+        assert_eq!(
+            audits_skip_pre[0].status,
+            StageRunStatus::Skipped {
+                reason: "run_falsifier=false, run_zk_checks=false (legacy still ran)".to_string(),
+            }
+        );
+    }
 }

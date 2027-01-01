@@ -4,7 +4,8 @@ use super::badge::{
 };
 use super::stage4::{resolve_cert_mode, ArtifactCertMode};
 use super::strict_audit::run_strict_audit;
-use super::verify_file::{level_rank, verify_single_oven_file, worst_verdict};
+use super::verify_file::{level_rank, verify_single_oven_file};
+use proofoven_pipeline::combine_verdict;
 use crate::common::{emit_io_error, level_name, parse_level};
 use crate::kitchen::KitchenManifest;
 use crate::render::RenderConfig;
@@ -314,7 +315,7 @@ pub fn cmd_verify_artifact(
         if level_rank(lvl) < level_rank(lowest_level) {
             lowest_level = lvl;
         }
-        overall_verdict = worst_verdict(overall_verdict, rep.verdict);
+        overall_verdict = combine_verdict(overall_verdict, rep.verdict);
         total_theorems += rep.theorems;
         open_admits += rep.open_admits;
         total_errors += rep.errors;

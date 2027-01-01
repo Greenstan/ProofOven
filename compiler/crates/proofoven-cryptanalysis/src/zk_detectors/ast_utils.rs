@@ -78,7 +78,7 @@ pub(super) fn collect_proto_details<'a>(
     }
 }
 
-pub(crate) fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
+pub(super) fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
     match pat {
         Pattern::Ident(s) => out.push(s.clone()),
         Pattern::Tuple(ps) | Pattern::Constructor { args: ps, .. } => {
@@ -91,7 +91,7 @@ pub(crate) fn collect_pattern_names(pat: &Pattern, out: &mut Vec<String>) {
     }
 }
 
-pub(crate) fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
+pub(super) fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
     match expr {
         Expr::Ident(s) => {
             out.insert(s.clone());
@@ -201,7 +201,7 @@ pub(crate) fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
-pub(crate) fn callee_name(expr: &Expr) -> String {
+pub(super) fn callee_name(expr: &Expr) -> String {
     match expr {
         Expr::Ident(s) => s.clone(),
         Expr::Field { base, field } => format!("{}.{}", callee_name(&base.node), field),

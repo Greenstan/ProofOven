@@ -300,7 +300,7 @@ fn eval_matrix_inv(
 }
 
 #[inline(never)]
-pub(crate) fn eval_unary_inv(v: &Value) -> Result<Value, ControlFlow> {
+pub(super) fn eval_unary_inv(v: &Value) -> Result<Value, ControlFlow> {
     match v {
         Value::BuiltinFn(tag) => Ok(Value::BuiltinFn(format!("inv:{tag}"))),
         Value::Closure { .. } => Ok(Value::BuiltinFn("inv:<closure>".to_string())),

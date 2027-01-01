@@ -383,3 +383,66 @@ open Lean
         "D4 LOW #11: expected partial_def mentioning reprFakeReprDummy, got:\n{joined}"
     );
 }
+
+#[test]
+fn c4_elambda_uninhabited_domain_rejected() {
+    let (tmp_root, _guard) = clone_lean_workspace_temp("c4_elambda_false");
+    let rogue_olean = tmp_root.join("Tests/rogue_cache/RogueElambdaFalse.olean");
+
+    let build_rogue_script = r#"
+import Lean
+open Lean
+
+#eval show IO Unit from do
+  let fooName := `ProofOven.Kernel.FakeElambdaFalseParent
+  let elamName := `ProofOven.Kernel.FakeElambdaFalseParent._elambda_7
+  let cstageName := `ProofOven.Kernel.FakeElambdaFalseParent._elambda_7._cstage1
+  let fooCi : ConstantInfo := .defnInfo {
+    name := fooName
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 0
+    hints := .abbrev
+    safety := .safe
+  }
+  -- ∀ (α : Type) (f : False → α), α : uninhabited arrow domain MUST NOT justify returning α.
+  let elamType : Expr :=
+    .forallE `α (.sort (.succ .zero))
+      (.forallE `f (.forallE `h (mkConst ``False) (.bvar 1) .default) (.bvar 1) .default)
+      .default
+  let elamCi : ConstantInfo := .axiomInfo {
+    name := elamName
+    levelParams := []
+    type := elamType
+    isUnsafe := true
+  }
+  let cstageCi : ConstantInfo := .defnInfo {
+    name := cstageName
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 0
+    hints := .abbrev
+    safety := .unsafe
+  }
+  let md : ModuleData := {
+    imports := #[{ module := `Init }]
+    constNames := #[fooName, elamName, cstageName]
+    constants := #[fooCi, elamCi, cstageCi]
+    extraConstNames := #[]
+    entries := #[]
+  }
+  saveModuleData (System.FilePath.mk "__OUT_PATH__") `RogueElambdaFalse md
+"#;
+    write_rogue_olean(&tmp_root, &rogue_olean, build_rogue_script);
+
+    let rep = audit_axioms_and_bijection(&tmp_root).expect("audit must return report");
+    assert!(
+        !rep.passed,
+        "C4 cleanup: unsound `_elambda_7 : ∀ (α : Type) (f : False → α), α` MUST fail audit: {rep:?}"
+    );
+    let joined = rep.forbidden_axioms.join("\n");
+    assert!(
+        joined.contains("custom_axiom:ProofOven.Kernel.FakeElambdaFalseParent._elambda_7"),
+        "C4 cleanup: expected custom_axiom:ProofOven.Kernel.FakeElambdaFalseParent._elambda_7, got:\n{joined}"
+    );
+}
