@@ -778,6 +778,73 @@ unknown hint names and ignored clauses fail closed with a clear diagnostic
 Aumasson textbook conformance sweeps (§8) and **before** handing the frozen
 commit to Spec 23.
 
+### 7.4 Simulation UX, Lowerer Consistency & Syntax Polish
+
+Grounded in `tests/phase11_slices234/otp_f_smt_sim_v3.oven` and
+`compiler/crates/proofoven-lean-bridge/src/certcheck_v3_slices234.rs`.
+
+**A. Implementation / Lowerer Fixes (in scope for Spec 22)**
+1. **Resolve scoped `const` / `secparam` values in lowerers instead of
+   requiring literals:**
+   - Example: `extract_z_modulus_strict`
+     (`certcheck_v3_slices234.rs:2317-2336`) only matches `Expr::Int(q)`
+     inside `Z(q)` / `ZMod(q)`, rejecting `const Q = 257; pad <-$ Z(Q)`
+     even though the syntax allows it.
+   - Audit `certcheck_v3_*.rs`, `prover.rs`, and `ir_model.rs` for similar
+     literal-only checks and thread the resolved scoped const environment
+     through them (failing closed only on genuinely non-constant or
+     out-of-range expressions).
+2. **No silent unused declarations or decorative syntax:**
+   - Warn (or error under `--strict`) on unused `secparam` / `const`
+     declarations (e.g., `secparam lambda = 128` in `otp_f_smt_sim_v3.oven`
+     is never referenced).
+   - Cross-check with §7.3 on unchecked/ignored tactic hints like
+     `by stat_tvd (otp_uniform_mask)` where `banana` is silently accepted:
+     every hint/clause must be validated against a real registry, used
+     meaningfully (in search/trace/error logs), or made optional/removed.
+3. **Type / leakage consistency on `functionality` / `simulator`:**
+   - Check whether `leakage:` declarations (e.g., `msg_len = len(msg)` when
+     `msg` is treated as a scalar in `Z(257)`) are type-checked consistently
+     against the protocol's actual message type; fail or warn on mismatches
+     rather than treating them as unrelated opaque symbols.
+
+**B. Syntax / Boilerplate Polish (propose options, do NOT decide unilaterally)**
+Audit `protocol`/`functionality`/`simulator`/`theorem` syntax for avoidable
+friction seen in `otp_f_smt_sim_v3.oven`:
+- Standalone `:` on its own line (`protocol P ... \n :`) — **verify in
+  `parser.rs` / `fmt.rs` first** whether this is actually required by the
+  grammar or just a style/formatting choice in existing `.oven` files before
+  proposing any syntax change (do not blindly alter the grammar).
+- Inconsistent `:` usage across header clauses (`parties:`, `leakage:`,
+  `claim:`, `bound:`, `proof:` vs `threat ...` and `realizes ...`).
+- Repeated boilerplate across declarations (`parties:` in both `F` and `P`,
+  `realizes` / `realizing` / `claim: P realizes F`, `threat` in both `P`
+  and `theorem`).
+- Implicit variable scoping in protocols (`pad <-$ Z(257)` shared magically
+  at protocol scope; `msg` appearing inside `Sender:` with no explicit input
+  parameter).
+
+**C. Out of Scope for Spec 22 (route to Spec 24)**
+Keep deep `CoreV3Sim` kernel expansions out of Spec 22 so Spec 22 finishes
+cleanly:
+- Distinct per-party simulator views (vs reusing one `Sim_OTP` for both
+  `corrupt(Sender)` and `corrupt(Receiver)`).
+- Full joint `(corrupt_view, honest_output)` correctness checking,
+  computational hybrid simulation, straight-line extraction, and
+  Forking/Rewinding Lemma.
+
+**D. User Decision Gate & Verification**
+- Whenever a fix has multiple valid design choices (e.g., warning vs error
+  on unused `secparam`, inline headers vs block headers, explicit
+  `Sender(msg):` vs implicit scoping, validating `stat_tvd` hints vs making
+  them optional), stop and ask the user which option they prefer with clear
+  trade-offs and a recommendation.
+- Every accepted change must include positive + negative regression tests,
+  update `keywords.rs`, `corpus/`/`examples/`/`tests/`, and
+  `scripts/sync_keywords.py --check`, and land **before** the final
+  textbook conformance sweeps (§8) and **before** Spec 23 freezes the
+  codebase.
+
 ==============================================================================
 ## 8. Phase E --- Textbook conformance sweeps
 
@@ -1142,8 +1209,8 @@ Ask before:
 - the final external audit gate (G-22); the orchestrator STOPS and waits;
 - removing or changing a user-facing feature, verdict name/meaning, syntax,
   or certificate format (including every competing syntax option in the
-  §7.2 Language Surface Reduction and §7.3 No-Op & Misleading Syntax Audit
-  tasks);
+  §7.2 Language Surface Reduction, §7.3 No-Op & Misleading Syntax Audit, and
+  §7.4 Simulation UX, Lowerer Consistency & Syntax Polish tasks);
 - marking anything `ACCEPTED-RISK`, or dropping an item a user relies on;
 - softening or removing a documented claim (including parity claims);
 - pushing, merging, or any force operation;
