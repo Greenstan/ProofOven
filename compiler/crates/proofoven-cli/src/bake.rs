@@ -1332,6 +1332,7 @@ pub(crate) struct Stage4CertOutcome {
     pub v3_semantic_certified: bool,
     pub v3_outcomes: Vec<V3TheoremOutcome>,
     pub v3_lean_results: Vec<LeanV3CertResult>,
+    pub v3_lean_verified_indices: BTreeSet<usize>,
     pub v3_failed_indices: BTreeSet<usize>,
     pub certificates_verified: usize,
     pub certificates_failed: usize,
@@ -1484,6 +1485,7 @@ fn certify_prover_report_v3(
     let mut lean_cert: Option<LeanCertResult> = None;
     let mut v3_outcomes: Vec<V3TheoremOutcome> = Vec::new();
     let mut v3_lean_results: Vec<LeanV3CertResult> = Vec::new();
+    let mut v3_lean_verified_indices: BTreeSet<usize> = BTreeSet::new();
     let mut v3_failed_indices: BTreeSet<usize> = BTreeSet::new();
     let mut v3_certs: Vec<V3AnyCert> = Vec::new();
     let mut rust_cert_results: Vec<CertCheckResult> = Vec::new();
@@ -1707,6 +1709,7 @@ fn certify_prover_report_v3(
                 let lean_ok = lean_res.accepted && lean_res.forbidden_axioms.is_empty();
                 if lean_ok {
                     certificates_verified += 1;
+                    v3_lean_verified_indices.insert(thm_idx);
                     lean_cert = Some(LeanCertResult {
                         module_name: format!("ProofOven.Cert.V3.{}", thm.theorem_name),
                         lean_source: lean_res.lean_source.clone(),
@@ -1949,6 +1952,7 @@ fn certify_prover_report_v3(
         v3_semantic_certified,
         v3_outcomes,
         v3_lean_results,
+        v3_lean_verified_indices,
         v3_failed_indices,
         certificates_verified,
         certificates_failed,
@@ -2633,6 +2637,7 @@ fn certify_prover_report_v2(
         v3_semantic_certified: false,
         v3_outcomes: Vec::new(),
         v3_lean_results: Vec::new(),
+        v3_lean_verified_indices: BTreeSet::new(),
         v3_failed_indices: BTreeSet::new(),
         certificates_verified,
         certificates_failed,
@@ -3154,6 +3159,7 @@ pub(crate) fn certify_prover_report(
         v3_semantic_certified: false,
         v3_outcomes: Vec::new(),
         v3_lean_results: Vec::new(),
+        v3_lean_verified_indices: BTreeSet::new(),
         v3_failed_indices: BTreeSet::new(),
         certificates_verified,
         certificates_failed,
@@ -4913,6 +4919,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     let v3_semantic_certified = stage4.v3_semantic_certified;
     let v3_outcomes = stage4.v3_outcomes;
     let v3_lean_results = stage4.v3_lean_results;
+    let v3_lean_verified_indices = stage4.v3_lean_verified_indices;
     let lean_stage_note = stage4.lean_stage_note;
 
     // R2-UX-02 & FAM-22: Evaluated AFTER Stage 4 V3 certification so theorems certified by
@@ -5051,7 +5058,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 };
                 let honest_tb = honest_v3_trusted_base(
                     &item.outcome.trusted_base,
-                    v3_live_lean_verified,
+                    v3_lean_verified_indices.contains(&item.theorem_index),
                 );
                 match cert {
                     V3AnyCert::IndCpaDdh(c) => {
@@ -5254,7 +5261,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             .iter()
             .enumerate()
             .map(|(thm_idx, thm)| {
-                let v3_digest = if v3_live_lean_verified {
+                let v3_digest = if v3_lean_verified_indices.contains(&thm_idx) {
                     v3_outcomes
                         .iter()
                         .find(|o| {
@@ -5271,9 +5278,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                         if r.verdict == EngineVerdictKind::Proved
                             && !r.experimental_badge
                             && !r.protocol_name.is_empty()
-                            && (thm.theorem_name == r.protocol_name
-                                || thm.theorem_name.rsplit('.').next()
-                                    == Some(r.protocol_name.as_str()))
+                            && thm.theorem_name == r.protocol_name
                         {
                             let (tool, ver) = if let Some(ref rep) = r.tamarin_report {
                                 (rep.engine.as_str(), rep.version.as_deref())
@@ -5519,7 +5524,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 }
                 let honest_tb = honest_v3_trusted_base(
                     &item.outcome.trusted_base,
-                    v3_live_lean_verified,
+                    v3_lean_verified_indices.contains(&item.theorem_index),
                 );
                 v3_sec.push(format!("  Trusted base  : {}", honest_tb.join("; ")));
                 v3_sec.push(format!("  Assumptions   : {assump_str}"));
@@ -11140,23 +11145,8 @@ fn cmd_verify_cert_v2(
     if all_accepted { 0 } else { 3 }
 }
 
-fn v1_evidence_has_reduction(ev: &proofoven_certcheck::HopEvidence) -> bool {
-    match ev {
-        proofoven_certcheck::HopEvidence::Reduction(_) => true,
-        proofoven_certcheck::HopEvidence::HybridLift { inner, .. } => {
-            v1_evidence_has_reduction(inner)
-        }
-        proofoven_certcheck::HopEvidence::CaseSplit { branches } => {
-            branches.iter().any(v1_evidence_has_reduction)
-        }
-        _ => false,
-    }
-}
-
 fn cert_v1_requires_source_binding(cert: &proofoven_certcheck::ProofCertificateV1) -> bool {
-    cert.hops
-        .iter()
-        .any(|h| v1_evidence_has_reduction(&h.evidence))
+    proofoven_certcheck::has_v1_reduction_hop(cert)
 }
 
 const V1_UNBOUND_REDUCTION_MSG: &str = "V1 certificate contains Reduction hop(s) whose endpoint traces are not bound to embedded games; pass --source <file.oven> (or emit a V2/V3 certificate) to bind claims to source";
@@ -12059,10 +12049,19 @@ fn cmd_verify_cert_mixed(
     }
 
     let source_ok = source_mismatches.is_empty();
+    let has_unbound_v1_reduction = elems.iter().any(|e| e.unbound_v1_reduction);
+    if has_unbound_v1_reduction {
+        for e in &mut elems {
+            if e.unbound_v1_reduction {
+                e.rust_ok = false;
+                e.rust_error = Some(V1_UNBOUND_REDUCTION_MSG.to_string());
+                e.diag_code = Some(E_CERT_SOURCE_MISMATCH.to_string());
+            }
+        }
+    }
     let all_agreed = if use_lean_or_both {
         elems
             .iter()
-            .filter(|e| !(e.unbound_v1_reduction && (!source_ok || source_path.is_none())))
             .all(|e| e.lean_ok.is_some_and(|l_ok| l_ok == e.rust_ok))
     } else {
         true
@@ -12073,29 +12072,19 @@ fn cmd_verify_cert_mixed(
     } else {
         true
     };
-    let has_unbound_v1_reduction = elems.iter().any(|e| e.unbound_v1_reduction);
-    if has_unbound_v1_reduction {
-        for e in &mut elems {
-            if e.unbound_v1_reduction {
-                e.rust_error = Some(V1_UNBOUND_REDUCTION_MSG.to_string());
-                e.diag_code = Some(E_CERT_SOURCE_MISMATCH.to_string());
-            }
-        }
-    }
     let all_accepted =
         all_rust_ok && all_lean_ok && source_ok && all_agreed && !has_unbound_v1_reduction;
     let only_v1_failed = source_ok
         && all_agreed
+        && !has_unbound_v1_reduction
         && !all_accepted
         && elems
             .iter()
-            .filter(|e| {
-                !e.rust_ok
-                    || e.unbound_v1_reduction
-                    || (use_lean_or_both && e.lean_ok != Some(true))
-            })
+            .filter(|e| !e.rust_ok || (use_lean_or_both && e.lean_ok != Some(true)))
             .all(|e| e.schema_label == "v1");
-    let exit_code = if !all_agreed {
+    let exit_code = if has_unbound_v1_reduction || !source_ok {
+        3
+    } else if !all_agreed {
         4
     } else if all_accepted {
         0
@@ -12104,10 +12093,10 @@ fn cmd_verify_cert_mixed(
     } else {
         3
     };
-    let diag_code: Option<&str> = if !all_agreed {
-        Some(E_CERTCHECK_LEAN_DIVERGENCE)
-    } else if !source_ok || has_unbound_v1_reduction {
+    let diag_code: Option<&str> = if has_unbound_v1_reduction || !source_ok {
         Some(E_CERT_SOURCE_MISMATCH)
+    } else if !all_agreed {
+        Some(E_CERTCHECK_LEAN_DIVERGENCE)
     } else if !all_accepted {
         elems
             .iter()
@@ -12119,12 +12108,12 @@ fn cmd_verify_cert_mixed(
 
     if cfg.is_sarif() {
         let code = diag_code.unwrap_or("E_CERT_REJECTED");
-        let msg = if !all_agreed {
-            format!("{E_CERTCHECK_LEAN_DIVERGENCE}: mixed certificate bundle Rust/Lean disagreement")
-        } else if !source_ok {
+        let msg = if !source_ok {
             source_mismatches.join("; ")
         } else if has_unbound_v1_reduction {
             V1_UNBOUND_REDUCTION_MSG.to_string()
+        } else if !all_agreed {
+            format!("{E_CERTCHECK_LEAN_DIVERGENCE}: mixed certificate bundle Rust/Lean disagreement")
         } else {
             elems
                 .iter()
@@ -12134,9 +12123,21 @@ fn cmd_verify_cert_mixed(
         };
         emit_verify_cert_sarif(cert_path, code, &msg, all_accepted, cfg);
     } else if as_json {
+        let parity_status = if has_unbound_v1_reduction {
+            "UNBOUND_V1_REDUCTION"
+        } else if all_agreed {
+            "PARITY_OK"
+        } else {
+            E_CERTCHECK_LEAN_DIVERGENCE
+        };
         let results_json: Vec<serde_json::Value> = elems
             .iter()
             .map(|e| {
+                let elem_agreed = if use_lean_or_both {
+                    e.lean_ok.is_some_and(|l| l == e.rust_ok)
+                } else {
+                    true
+                };
                 serde_json::json!({
                     "index": e.idx,
                     "schema": e.schema_label,
@@ -12149,7 +12150,7 @@ fn cmd_verify_cert_mixed(
                     "rust_error": e.rust_error,
                     "lean_ok": e.lean_ok,
                     "lean_error": e.lean_error,
-                    "agreed": e.lean_ok.map(|l| l == e.rust_ok).unwrap_or(true),
+                    "agreed": elem_agreed,
                     "diagnostic_code": e.diag_code,
                 })
             })
@@ -12161,6 +12162,7 @@ fn cmd_verify_cert_mixed(
             "mixed_bundle": true,
             "both": eff_both,
             "agreed": all_agreed,
+            "parity_status": parity_status,
             "rust_ok": all_rust_ok && !has_unbound_v1_reduction,
             "lean_ok": if use_lean_or_both { serde_json::Value::Bool(all_lean_ok) } else { serde_json::Value::Null },
             "source_bound": source_path.is_some(),
@@ -12175,10 +12177,10 @@ fn cmd_verify_cert_mixed(
         });
         println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
     } else {
-        let verdict_label = if !all_agreed {
-            cfg.crimson(E_CERTCHECK_LEAN_DIVERGENCE)
-        } else if !source_ok || has_unbound_v1_reduction {
+        let verdict_label = if !source_ok || has_unbound_v1_reduction {
             cfg.crimson(&format!("✗ REJECTED ({E_CERT_SOURCE_MISMATCH})"))
+        } else if !all_agreed {
+            cfg.crimson(E_CERTCHECK_LEAN_DIVERGENCE)
         } else if all_accepted {
             cfg.emerald(&format!(
                 "✓ ACCEPTED (Mixed Bundle · {} cert(s))",
@@ -12217,7 +12219,9 @@ fn cmd_verify_cert_mixed(
             "{}",
             render_card(
                 "ProofOven Verify-Cert (Mixed Bundle)",
-                if !all_agreed {
+                if !source_ok || has_unbound_v1_reduction {
+                    E_CERT_SOURCE_MISMATCH
+                } else if !all_agreed {
                     E_CERTCHECK_LEAN_DIVERGENCE
                 } else if all_accepted {
                     "✓ ACCEPTED"
@@ -12575,10 +12579,10 @@ pub fn cmd_verify_cert(
                     "both": eff_both,
                     "source_bound": false,
                     "source_matched": false,
-                    "rust_ok": true,
+                    "rust_ok": false,
                     "lean_ok": true,
-                    "agreed": true,
-                    "parity_status": "PARITY_OK",
+                    "agreed": false,
+                    "parity_status": "UNBOUND_V1_REDUCTION",
                     "cert_blake3": first.cert_blake3,
                     "rust_elapsed_us": total_rust_us,
                     "lean_elapsed_ms": total_lean_ms,
@@ -12610,7 +12614,7 @@ pub fn cmd_verify_cert(
                     )
                 );
             }
-            return 1;
+            return 3;
         }
 
         // Opus:RT-2-2: Verify declared `cert.axioms` is valid and covers actual live Lean
@@ -12709,7 +12713,15 @@ pub fn cmd_verify_cert(
             }
         }
 
-        let exit_code = if !all_agreed {
+        let has_unbound_v1 = rust_results.iter().any(|r| {
+            matches!(
+                r.reject_reason,
+                Some(RejectReason::UnboundV1Reduction { .. })
+            )
+        });
+        let exit_code = if has_unbound_v1 {
+            3
+        } else if !all_agreed {
             4
         } else if all_accepted {
             0
@@ -12718,7 +12730,9 @@ pub fn cmd_verify_cert(
         };
 
         if cfg.is_sarif() {
-            let code = if !all_agreed {
+            let code = if has_unbound_v1 {
+                E_CERT_SOURCE_MISMATCH
+            } else if !all_agreed {
                 E_CERTCHECK_LEAN_DIVERGENCE
             } else {
                 first_rust
@@ -12726,7 +12740,9 @@ pub fn cmd_verify_cert(
                     .as_deref()
                     .unwrap_or("E_CERT_REJECTED")
             };
-            let msg = if !all_agreed {
+            let msg = if has_unbound_v1 {
+                V1_UNBOUND_REDUCTION_MSG.to_string()
+            } else if !all_agreed {
                 format!("{E_CERTCHECK_LEAN_DIVERGENCE}: Rust/Lean disagreement")
             } else {
                 first.rust_reasons.join("; ")
@@ -12744,11 +12760,19 @@ pub fn cmd_verify_cert(
                 "rust_ok": reports.iter().all(|r| r.rust_ok),
                 "lean_ok": reports.iter().all(|r| r.lean_ok),
                 "agreed": all_agreed,
-                "parity_status": if all_agreed { "PARITY_OK" } else { E_CERTCHECK_LEAN_DIVERGENCE },
+                "parity_status": if has_unbound_v1 {
+                    "UNBOUND_V1_REDUCTION"
+                } else if all_agreed {
+                    "PARITY_OK"
+                } else {
+                    E_CERTCHECK_LEAN_DIVERGENCE
+                },
                 "cert_blake3": first.cert_blake3,
                 "rust_elapsed_us": total_rust_us,
                 "lean_elapsed_ms": total_lean_ms,
-                "diagnostic_code": if !all_agreed {
+                "diagnostic_code": if has_unbound_v1 {
+                    Some(E_CERT_SOURCE_MISMATCH.to_string())
+                } else if !all_agreed {
                     Some(E_CERTCHECK_LEAN_DIVERGENCE.to_string())
                 } else {
                     first_rust.diagnostic_code.clone()
@@ -12895,7 +12919,7 @@ pub fn cmd_verify_cert(
                 )
             );
         }
-        return 1;
+        return 3;
     }
 
     if cfg.is_sarif() {
@@ -12986,7 +13010,19 @@ pub fn cmd_verify_cert(
         );
     }
 
-    if all_accepted { 0 } else { 1 }
+    let has_unbound_v1 = results.iter().any(|r| {
+        matches!(
+            r.reject_reason,
+            Some(RejectReason::UnboundV1Reduction { .. })
+        )
+    });
+    if all_accepted {
+        0
+    } else if has_unbound_v1 {
+        3
+    } else {
+        1
+    }
 }
 
 #[cfg(test)]

@@ -616,7 +616,7 @@ fn verify_single_oven_file(
     let mut certificates_failed = 0usize;
     let mut cert_blake3: Option<String> = None;
     let mut emitted_cert_path: Option<String> = None;
-    let mut v3_live_lean_ok = false;
+    let mut v3_lean_verified_indices: BTreeSet<usize> = BTreeSet::new();
     let mut v3_core_digests: Vec<Option<String>> = vec![None; prover_report.theorems.len()];
     let mut stage4_ran = false;
 
@@ -666,11 +666,7 @@ fn verify_single_oven_file(
         certificates_failed = s4.certificates_failed;
         cert_blake3 = s4.cert_blake3;
         emitted_cert_path = s4.emitted_cert_path;
-        v3_live_lean_ok = !s4.v3_lean_results.is_empty()
-            && s4
-                .v3_lean_results
-                .iter()
-                .all(|r| r.accepted && r.forbidden_axioms.is_empty());
+        v3_lean_verified_indices = s4.v3_lean_verified_indices;
         for item in &s4.v3_outcomes {
             if item.outcome.rust_accepted
                 && !s4.v3_failed_indices.contains(&item.theorem_index)
@@ -770,7 +766,7 @@ fn verify_single_oven_file(
         .iter()
         .enumerate()
         .map(|(thm_idx, thm)| {
-            let v3_digest = if v3_live_lean_ok {
+            let v3_digest = if v3_lean_verified_indices.contains(&thm_idx) {
                 v3_core_digests.get(thm_idx).and_then(|d| d.as_deref())
             } else {
                 None

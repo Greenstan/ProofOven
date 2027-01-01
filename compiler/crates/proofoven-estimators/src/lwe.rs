@@ -164,14 +164,40 @@ fn primal_usvp_attack_log2_q(
     m_in: usize,
     metric: SecurityMetric,
 ) -> AttackEstimate {
-    let m_max = m_in.max(1);
+    if n == 0
+        || m_in == 0
+        || !log2_q.is_finite()
+        || log2_q <= 0.0
+        || !sigma.is_finite()
+        || sigma <= 0.0
+        || !secret_sigma.is_finite()
+        || secret_sigma <= 0.0
+    {
+        return AttackEstimate {
+            attack: "Primal uSVP".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            block_size_beta: None,
+            notes: format!(
+                "invalid primal uSVP parameters: n={n}, log2_q={log2_q}, sigma={sigma}, secret_sigma={secret_sigma}, m={m_in}"
+            ),
+        };
+    }
+
+    let m_max = m_in;
     let ln_q = log2_q * std::f64::consts::LN_2;
-    let zeta = if secret_sigma > 0.0 {
-        sigma / secret_sigma
-    } else {
-        1.0
-    };
-    let ln_zeta = zeta.ln();
+    let ln_zeta = sigma.ln() - secret_sigma.ln();
+    if !ln_q.is_finite() || !ln_zeta.is_finite() {
+        return AttackEstimate {
+            attack: "Primal uSVP".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            block_size_beta: None,
+            notes: format!(
+                "invalid primal uSVP parameters: non-finite log terms (log2_q={log2_q}, sigma={sigma}, secret_sigma={secret_sigma})"
+            ),
+        };
+    }
 
     // Bai-Galbraith rebalanced primal uSVP (`d = n + m + 1`, `vol = q^m * zeta^n`).
     let (mut best_d, mut best_m, mut best_beta) = search_primal_usvp(1, m_max, |m| {
@@ -464,8 +490,18 @@ fn msis_attack_core(
         };
     }
 
-    let d_row = k * 256;
-    let m_max = (k + l) * 256;
+    let (Some(d_row), Some(m_max)) = (
+        k.checked_mul(256),
+        k.checked_add(l).and_then(|kl| kl.checked_mul(256)),
+    ) else {
+        return AttackEstimate {
+            attack: attack_name.to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            block_size_beta: None,
+            notes: format!("invalid MSIS parameters: dimension overflow (k={k}, l={l}, q={q})"),
+        };
+    };
     let ln_q = (q as f64).ln();
     let ln_beta_sis_l2 = beta_sis_l2.ln();
 
@@ -568,7 +604,18 @@ pub fn self_target_msis_attack(
             ),
         };
     }
-    let beta_sis_l2 = zeta_inf * (((k + l) * 256) as f64 / 3.0).sqrt();
+    let Some(dim) = k.checked_add(l).and_then(|kl| kl.checked_mul(256)) else {
+        return AttackEstimate {
+            attack: "MSIS Unforgeability".to_string(),
+            classical_bits: 0.0,
+            quantum_bits: 0.0,
+            block_size_beta: None,
+            notes: format!(
+                "invalid SelfTargetMSIS parameters: dimension overflow (k={k}, l={l}, q={q})"
+            ),
+        };
+    };
+    let beta_sis_l2 = zeta_inf * (dim as f64 / 3.0).sqrt();
     msis_attack_core(k, l, q, beta_sis_l2, metric, "MSIS Unforgeability")
 }
 
@@ -1183,5 +1230,57 @@ mod w3_rt_tests {
             );
             assert_eq!(est.bottleneck, "Primal uSVP");
         }
+    }
+
+    #[test]
+    fn primal_usvp_and_msis_fail_closed_on_invalid_or_overflowing_inputs() {
+        for bad_sigma in [f64::NAN, 0.0, -1.0, f64::INFINITY] {
+            let p = LweParams {
+                n: 512,
+                q: 3329,
+                sigma: bad_sigma,
+                m: 512,
+                secret_sigma: 1.0,
+                name: "bad-sigma".to_string(),
+            };
+            let est = primal_usvp_attack(&p, SecurityMetric::BrFixed);
+            assert_eq!(est.classical_bits, 0.0, "sigma={bad_sigma}");
+            assert_eq!(est.quantum_bits, 0.0, "sigma={bad_sigma}");
+            assert_eq!(est.block_size_beta, None, "sigma={bad_sigma}");
+        }
+        let bad_q = LweParams {
+            n: 512,
+            q: 0,
+            sigma: 1.0,
+            m: 512,
+            secret_sigma: 1.0,
+            name: "bad-q".to_string(),
+        };
+        let est_q = primal_usvp_attack(&bad_q, SecurityMetric::BrFixed);
+        assert_eq!(est_q.classical_bits, 0.0);
+        assert_eq!(est_q.block_size_beta, None);
+
+        let bad_secret = LweParams {
+            n: 512,
+            q: 3329,
+            sigma: 1.0,
+            m: 512,
+            secret_sigma: 0.0,
+            name: "bad-secret".to_string(),
+        };
+        let est_s = primal_usvp_attack(&bad_secret, SecurityMetric::BrFixed);
+        assert_eq!(est_s.classical_bits, 0.0);
+        assert_eq!(est_s.block_size_beta, None);
+
+        let msis_ovf = msis_attack(usize::MAX, 1, 8_380_417, 100.0, SecurityMetric::BrFixed);
+        assert_eq!(msis_ovf.classical_bits, 0.0);
+        assert_eq!(msis_ovf.quantum_bits, 0.0);
+        assert_eq!(msis_ovf.block_size_beta, None);
+
+        let st_ovf =
+            self_target_msis_attack(usize::MAX, 1, 8_380_417, 100.0, SecurityMetric::BrFixed);
+        assert_eq!(st_ovf.classical_bits, 0.0);
+        assert_eq!(st_ovf.quantum_bits, 0.0);
+        assert_eq!(st_ovf.block_size_beta, None);
     }
 }

@@ -519,6 +519,57 @@ pub fn extract_qualified_theorems(lean_source: &str) -> Vec<String> {
     theorems
 }
 
+fn is_axiom_scan_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            ';' | '(' | ')' | '{' | '}' | '[' | ']' | ':' | ',' | '«' | '»'
+        )
+}
+
+/// Tokenize a Lean declaration slice into `(is_guillemet_escaped, token_text)` pairs,
+/// treating `;`, `(`, `)`, `{`, `}`, `[`, `]`, `:`, `,`, `«`, `»`, and whitespace as
+/// token boundaries so `def x := 0;axiom evil : False`, `(axiom evil : False)`, and
+/// `axiom«evil» : False` are all separated cleanly while `def «axiom» : Nat := 0` is not
+/// misread as an `axiom` keyword.
+fn scan_decl_tokens(s: &str) -> Vec<(bool, String)> {
+    let mut tokens = Vec::new();
+    let mut chars = s.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch == '«' {
+            let start = idx + ch.len_utf8();
+            let mut end = s.len();
+            while let Some((i, c)) = chars.next() {
+                if c == '»' {
+                    end = i;
+                    break;
+                }
+            }
+            let inner = &s[start..end];
+            if !inner.is_empty() {
+                tokens.push((true, inner.to_string()));
+            }
+        } else if is_axiom_scan_boundary(ch) {
+            continue;
+        } else {
+            let start = idx;
+            let mut end = s.len();
+            while let Some(&(i, c)) = chars.peek() {
+                if is_axiom_scan_boundary(c) {
+                    end = i;
+                    break;
+                }
+                chars.next();
+            }
+            let tok = &s[start..end];
+            if !tok.is_empty() {
+                tokens.push((false, tok.to_string()));
+            }
+        }
+    }
+    tokens
+}
+
 /// Extract all top-level/namespace-qualified `axiom` declarations from Lean source,
 /// skipping comments and string literals. Used to audit every `ProofOven` module so an
 /// unused custom axiom cannot hide from `#print axioms` on theorems.
@@ -578,19 +629,24 @@ pub fn extract_declared_axioms(lean_source: &str) -> Vec<String> {
             }
             continue;
         }
-        // AUD-LEAN-02: Parse arbitrary `@[...]` attribute blocks and modifiers before `axiom`,
-        // scanning every semicolon-delimited statement and inline `axiom <name>` occurrence
-        // (e.g. `def s := r##"..."## axiom evil : False`).
+        // AUD-LEAN-02 + D-4 MEDIUM #5: Parse arbitrary `@[...]` attribute blocks and modifiers
+        // before `axiom`, then tokenize using Lean delimiters (`;`, `(`, `)`, `{`, `}`, `[`, `]`,
+        // `:`, `,`, `«`, `»`, whitespace) so `def x := 0;axiom evil : False`, `(axiom evil : False)`,
+        // and `axiom«evil» : False` are all caught cleanly.
         let (decl_rest, _is_private) = strip_decl_modifiers(trimmed);
-        let decl_tokens: Vec<&str> = decl_rest.split_whitespace().collect();
+        let decl_tokens = scan_decl_tokens(decl_rest);
         let mut axiom_names: Vec<String> = Vec::new();
-        for (ti, tok) in decl_tokens.iter().enumerate() {
-            if *tok == "axiom" {
-                if let Some(name_tok) = decl_tokens.get(ti + 1) {
-                    let name = name_tok
-                        .chars()
-                        .take_while(|&c| is_ident_char(c))
-                        .collect::<String>();
+        for (ti, (is_guillemet, tok)) in decl_tokens.iter().enumerate() {
+            if !is_guillemet && tok == "axiom" {
+                if let Some((name_is_guillemet, name_tok)) = decl_tokens.get(ti + 1) {
+                    let name = if *name_is_guillemet {
+                        name_tok.clone()
+                    } else {
+                        name_tok
+                            .chars()
+                            .take_while(|&c| is_ident_char(c))
+                            .collect::<String>()
+                    };
                     if !name.is_empty() {
                         axiom_names.push(name);
                     }
@@ -1705,16 +1761,23 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
     | .mdata _ e => collectForallDoms acc e
     | .forallE _ dom body _ => collectForallDoms (acc ++ [dom]) body
     | e => (acc, e)
-  let rec exprMentionsBVar (target : Nat) : Expr → Bool
-    | .bvar i => i == target
-    | .app f a => exprMentionsBVar target f || exprMentionsBVar target a
-    | .lam _ d b _ => exprMentionsBVar target d || exprMentionsBVar (target + 1) b
-    | .forallE _ d b _ => exprMentionsBVar target d || exprMentionsBVar (target + 1) b
-    | .letE _ t v b _ =>
-        exprMentionsBVar target t || exprMentionsBVar target v || exprMentionsBVar (target + 1) b
-    | .mdata _ e => exprMentionsBVar target e
-    | .proj _ _ e => exprMentionsBVar target e
+  let rec resultSortIsProp : Expr → Bool
+    | .mdata _ e => resultSortIsProp e
+    | .forallE _ _ body _ => resultSortIsProp body
+    | .letE _ _ _ body _ => resultSortIsProp body
+    | .sort .zero => true
     | _ => false
+  let rec isNonZeroSort : Expr → Bool
+    | .mdata _ e => isNonZeroSort e
+    | .sort u => u.isNeverZero
+    | _ => false
+  let rec isCodomainOfArgAux (seenArrow : Bool) (target : Nat) : Expr → Bool
+    | .mdata _ e => isCodomainOfArgAux seenArrow target e
+    | .forallE _ _ body _ => isCodomainOfArgAux true (target + 1) body
+    | .bvar i => seenArrow && i == target
+    | _ => false
+  let isCodomainOfArg (target : Nat) (e : Expr) : Bool :=
+    isCodomainOfArgAux false target e
   let hasSafeParentWith
       (lookup : Name → Option ConstantInfo)
       (hasName : Name → Bool)
@@ -1733,37 +1796,69 @@ private partial def auditExtractRuleIdsFromExpr (env : Environment) : Expr → L
         | .defnInfo _ => !hasName (name ++ `_cstage1)
         -- In Lean 4.16.0, compiler-generated unsafe `.axiomInfo` placeholders appear ONLY for
         -- `_elambda_*` (with `isEagerLambdaLiftingName` and a `_cstage1` child) and `_spec_*`
-        -- (without `_cstage1`), and never inhabit `False`/`Empty`/`PEmpty` or an unconstrained
-        -- polymorphic/Prop binder (while allowing genuine polymorphic returns like `splitOraclePair._elambda_1`
-        -- whose return type variable `Cod : Type` appears in a later argument domain `f : Tag → Dom → Cod`).
+        -- (without `_cstage1`), and never inhabit `False`/`Empty`/`PEmpty`, a `.letE` body,
+        -- a `Prop`/predicate binder (`... → Prop`), or an unconstrained polymorphic binder.
+        -- A `.bvar` return is ONLY allowed for `_elambda_*` helpers when the referenced binder
+        -- is a non-zero `Type`/`Sort u` (`u.isNeverZero`) appearing directly as the codomain of
+        -- a later function argument `f : ... → b` (e.g. `splitOraclePair._elambda_1/_2`).
         | .axiomInfo av =>
-            let (doms, rawBody) := collectForallDoms [] av.type
-            let body := auditStripMData rawBody
-            let bfn := auditStripMData body.getAppFn
-            let badBVar : Bool :=
-              match bfn with
-              | .bvar idx =>
-                  let k := doms.length
-                  if idx >= k then true
-                  else
-                    let b := k - 1 - idx
-                    let bDom := auditStripMData (doms[b]!)
-                    if bDom == .sort .zero then true
-                    else
-                      let later := (List.range k).drop (b + 1)
-                      !(later.any fun j => exprMentionsBVar (j - 1 - b) (doms[j]!))
-              | _ => false
-            if bfn.isConstOf ``False || bfn.isConstOf ``Empty || bfn.isConstOf ``PEmpty || badBVar then
-              false
-            else
+            let isElambda : Bool :=
               match name with
               | .str _ s =>
-                  if s.startsWith "_elambda_" then
-                    Lean.Compiler.isEagerLambdaLiftingName name && hasName (name ++ `_cstage1)
-                  else if s.startsWith "_spec_" then
-                    !hasName (name ++ `_cstage1)
-                  else false
+                  s.startsWith "_elambda_" &&
+                  Lean.Compiler.isEagerLambdaLiftingName name &&
+                  hasName (name ++ `_cstage1)
               | _ => false
+            let isSpec : Bool :=
+              match name with
+              | .str _ s =>
+                  s.startsWith "_spec_" && !hasName (name ++ `_cstage1)
+              | _ => false
+            if !isElambda && !isSpec then false
+            else
+              let (doms, rawBody) := collectForallDoms [] av.type
+              let isEmptyTypeHead (t : Expr) : Bool :=
+                let tf := auditStripMData (auditStripMData t).getAppFn
+                tf.isConstOf ``False || tf.isConstOf ``Empty || tf.isConstOf ``PEmpty
+              let rec peelSafeElambdaBody (depth : Nat) : Expr → Option (Nat × Expr)
+                | .mdata _ e => peelSafeElambdaBody depth e
+                | .letE _ ty _ b _ =>
+                    if resultSortIsProp ty || isEmptyTypeHead ty then none
+                    else peelSafeElambdaBody (depth + 1) b
+                | orig@(.app f _) =>
+                    match peelSafeElambdaBody depth f with
+                    | some (d, .lam _ ty b _) =>
+                        if resultSortIsProp ty || isEmptyTypeHead ty then none
+                        else peelSafeElambdaBody (d + 1) b
+                    | some (_, _) => some (depth, orig)
+                    | none => none
+                | e => some (depth, e)
+              let peeledOpt : Option (Nat × Expr) :=
+                let body := auditStripMData rawBody
+                peelSafeElambdaBody 0 body
+              match peeledOpt with
+              | none => false
+              | some (extraDepth, body) =>
+                  let bfn := auditStripMData body.getAppFn
+                  let badHead := bfn.isConstOf ``False || bfn.isConstOf ``Empty || bfn.isConstOf ``PEmpty ||
+                    (bfn matches .letE ..) || (bfn matches .lam ..)
+                  let badBVar : Bool :=
+                    match bfn with
+                    | .bvar idx =>
+                        if !isElambda || idx < extraDepth then true
+                        else
+                          let domIdx := idx - extraDepth
+                          let k := doms.length
+                          if domIdx >= k then true
+                          else
+                            let b := k - 1 - domIdx
+                            let bDom := auditStripMData (doms[b]!)
+                            if resultSortIsProp bDom || !isNonZeroSort bDom then true
+                            else
+                              let later := (List.range k).drop (b + 1)
+                              !(later.any fun j => isCodomainOfArg (j - 1 - b) (doms[j]!))
+                    | _ => false
+                  !(badHead || badBVar)
         -- Reject `.opaqueInfo`, `.inductInfo`, `.ctorInfo`, `.thmInfo`, `.recInfo`, `.quotInfo`.
         | _ => false
       if !auxKindOk then false

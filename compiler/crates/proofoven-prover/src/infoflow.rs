@@ -1092,6 +1092,40 @@ impl InfoFlowAnalyzer {
         }
     }
 
+    fn is_user_defined_type_or_scheme(&self, canon: &str, scope: &[String]) -> bool {
+        let root = canon.split('.').next().unwrap_or(canon);
+        let head = canon.rsplit('.').next().unwrap_or(canon);
+        if root == "std" {
+            return false;
+        }
+        for depth in (0..=scope.len()).rev() {
+            let candidate = if depth == 0 {
+                canon.to_string()
+            } else {
+                format!("{}.{canon}", scope[..depth].join("."))
+            };
+            if self.user_schemes.contains(&candidate)
+                || self.struct_defs.contains_key(&candidate)
+            {
+                return true;
+            }
+            if root != canon {
+                let root_cand = if depth == 0 {
+                    root.to_string()
+                } else {
+                    format!("{}.{root}", scope[..depth].join("."))
+                };
+                if self.user_schemes.contains(&root_cand) {
+                    return true;
+                }
+            }
+        }
+        self.user_scheme_short_names.contains(root)
+            || self.user_scheme_short_names.contains(head)
+            || self.struct_defs.contains_key(canon)
+            || self.struct_defs.contains_key(head)
+    }
+
     fn is_trusted_crypto_type_resolved(
         &self,
         ty: &TypeExpr,
@@ -1104,6 +1138,9 @@ impl InfoFlowAnalyzer {
                 let canon = self.canonicalize_path_no_env(&full, scope);
                 let root = canon.split('.').next().unwrap_or(&canon);
                 let head = canon.rsplit('.').next().unwrap_or(&canon);
+                if root != "std" && self.is_user_defined_type_or_scheme(&canon, scope) {
+                    return false;
+                }
                 if root == "std"
                     || is_canonical_crypto_namespace(&canon)
                     || is_canonical_crypto_namespace(head)
@@ -2233,6 +2270,9 @@ impl InfoFlowAnalyzer {
                 if env.locally_bound.contains(name) {
                     return (false, false);
                 }
+                if self.is_shadowed_by_user_def(expr, env, scope) {
+                    return (false, false);
+                }
                 let canon = self.canonicalize_path(name, env, scope);
                 let trusted =
                     self.is_imported_std_name(name, scope) || is_canonical_crypto_namespace(&canon);
@@ -2297,6 +2337,9 @@ impl InfoFlowAnalyzer {
             {
                 return false;
             }
+        }
+        if self.is_user_defined_type_or_scheme(&canon, scope) {
+            return false;
         }
         self.is_imported_std_name(&canon, scope)
             || is_canonical_crypto_namespace(&canon)
@@ -2392,7 +2435,7 @@ impl InfoFlowAnalyzer {
                 return true;
             }
         }
-        is_hiding_path_name(&canon)
+        is_hiding_path_name(&canon, &self.schemes)
     }
 
     fn is_effective_xor_bytes_callee(&self, callee: &Expr, env: &ScopeEnv, scope: &[String]) -> bool {
@@ -2466,21 +2509,37 @@ impl InfoFlowAnalyzer {
             if self.user_fns.contains_key(path) {
                 return true;
             }
-            if !path.contains('.') {
-                for depth in (0..=scope.len()).rev() {
-                    let candidate = if depth == 0 {
-                        path.to_string()
-                    } else {
-                        format!("{}.{path}", scope[..depth].join("."))
-                    };
-                    if self.user_fns.contains_key(&candidate)
-                        || self.user_schemes.contains(&candidate)
-                    {
+            let target = path.rsplit_once('.').map_or(path, |(owner, _)| owner);
+            for depth in (0..=scope.len()).rev() {
+                let candidate = if depth == 0 {
+                    target.to_string()
+                } else {
+                    format!("{}.{target}", scope[..depth].join("."))
+                };
+                if self.user_fns.contains_key(&candidate)
+                    || self.user_schemes.contains(&candidate)
+                {
+                    return true;
+                }
+            }
+            if self.user_scheme_short_names.contains(target) {
+                return true;
+            }
+            if let Some(first) = path.split('.').next() {
+                if first != target {
+                    for depth in (0..=scope.len()).rev() {
+                        let candidate = if depth == 0 {
+                            first.to_string()
+                        } else {
+                            format!("{}.{first}", scope[..depth].join("."))
+                        };
+                        if self.user_schemes.contains(&candidate) {
+                            return true;
+                        }
+                    }
+                    if self.user_scheme_short_names.contains(first) {
                         return true;
                     }
-                }
-                if self.user_scheme_short_names.contains(path) {
-                    return true;
                 }
             }
         }
@@ -6182,7 +6241,7 @@ impl InfoFlowAnalyzer {
                         return None;
                     }
                 }
-                if is_otp_pad_deriver_path(&canon) {
+                if is_otp_pad_deriver_path(&canon, &self.schemes) {
                     args.iter()
                         .find_map(|a| self.find_fresh_mask_id_pure(&a.value.node, env, scope))
                 } else {
@@ -6215,7 +6274,7 @@ impl InfoFlowAnalyzer {
                         return None;
                     }
                 }
-                if is_otp_pad_deriver_path(&canon) {
+                if is_otp_pad_deriver_path(&canon, &self.schemes) {
                     args.iter()
                         .find_map(|a| self.find_fresh_mask_id_pure(&a.value.node, env, scope))
                 } else {
@@ -7441,13 +7500,12 @@ fn is_allowed_deriver_method(is_qualified: bool, lower_last: &str, mrole: Option
     }
 }
 
-fn is_otp_pad_deriver_path(path: &str) -> bool {
+fn is_otp_pad_deriver_path(path: &str, schemes: &BTreeMap<String, SchemeInfo>) -> bool {
     let is_qualified = path.contains('.');
     let last = path.rsplit('.').next().unwrap_or(path);
     let lower_last = last.to_ascii_lowercase();
     let mrole = canonical_method_role(&lower_last);
-    let empty_schemes = BTreeMap::new();
-    let schema = resolve_call_schema(path, 1, &empty_schemes);
+    let schema = resolve_call_schema(path, 1, schemes);
     if matches!(
         schema.role,
         PrimitiveRole::Hash | PrimitiveRole::Kdf | PrimitiveRole::Prf | PrimitiveRole::Mac
@@ -7488,18 +7546,17 @@ fn is_unkeyed_hiding_name(tail_lc: &str) -> bool {
         )
 }
 
-fn is_hiding_path_name(path: &str) -> bool {
+fn is_hiding_path_name(path: &str, schemes: &BTreeMap<String, SchemeInfo>) -> bool {
     let last = path.rsplit('.').next().unwrap_or(path);
     let lower_last = last.to_ascii_lowercase();
 
     // Hashing / ROM / KDF / PRF / HMAC and exact protocol operations only.
-    if is_otp_pad_deriver_path(path) || is_unkeyed_hiding_name(&lower_last) {
+    if is_otp_pad_deriver_path(path, schemes) || is_unkeyed_hiding_name(&lower_last) {
         return true;
     }
 
     // Exact canonical primitive classification via `proofoven_ir::scheme_roles`.
-    let empty_schemes = BTreeMap::new();
-    let schema = resolve_call_schema(path, 2, &empty_schemes);
+    let schema = resolve_call_schema(path, 2, schemes);
     let mrole = canonical_method_role(&lower_last);
     match schema.role {
         PrimitiveRole::Aead | PrimitiveRole::SymEnc => {

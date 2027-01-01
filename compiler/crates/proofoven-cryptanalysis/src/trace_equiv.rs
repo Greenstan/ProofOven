@@ -24,7 +24,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use num_bigint::{BigInt, BigUint};
-use proofoven_ir::call_schema::{classify_verify_owner, resolve_call_args_aead_flex, VerifyKind};
+use proofoven_ir::call_schema::{
+    classify_verify_owner_with_schemes, resolve_call_args_aead_flex, VerifyKind,
+};
+use proofoven_ir::schemes::SchemeKind;
 use proofoven_ir::TypedIr;
 use proofoven_syntax::{BinOp, Expr, Pattern, ProtoStmt, Spanned, Stmt, TopDecl, UnaryOp};
 #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
@@ -3423,6 +3426,7 @@ pub fn lower_oven_to_biprocess(ir: &TypedIr) -> Result<Vec<CcsaProtocolModel>, S
         return Err("no `protocol` declarations found in `.oven` IR".to_string());
     }
 
+    let all_schemes = collect_scheme_kinds(ir);
     let all_msr = lower_ir_to_msr_models(ir);
     let mut out = Vec::with_capacity(decls.len());
 
@@ -3434,6 +3438,7 @@ pub fn lower_oven_to_biprocess(ir: &TypedIr) -> Result<Vec<CcsaProtocolModel>, S
                 &scope,
                 &all_fns,
                 &all_consts,
+                &all_schemes,
             );
             let msr_models: Vec<LoweredProtocolModel> = all_msr
                 .iter()
@@ -3487,12 +3492,14 @@ pub fn lower_oven_pair_to_biprocess(
         })
         .ok_or_else(|| format!("right protocol `{right_name}` not found in `.oven` IR"))?;
 
+    let all_schemes = collect_scheme_kinds(ir);
     let (left_bp, _, left_incomplete) = lower_single_oven_protocol_to_biprocess(
         left_name,
         left_body,
         &left_scope,
         &all_fns,
         &all_consts,
+        &all_schemes,
     );
     let (right_bp, _, right_incomplete) = lower_single_oven_protocol_to_biprocess(
         right_name,
@@ -3500,6 +3507,7 @@ pub fn lower_oven_pair_to_biprocess(
         &right_scope,
         &all_fns,
         &all_consts,
+        &all_schemes,
     );
     let mut lowering_incomplete = left_incomplete;
     lowering_incomplete.extend(right_incomplete);
@@ -3819,6 +3827,7 @@ struct OvenLowerCtx {
     scope: Vec<String>,
     user_fns: BTreeMap<String, UserFnDef>,
     const_defs: BTreeMap<String, Expr>,
+    schemes: BTreeMap<String, SchemeKind>,
     const_stack: Vec<String>,
     inline_stack: Vec<String>,
     inline_expansions_used: usize,
@@ -3868,17 +3877,36 @@ impl OvenLowerCtx {
     }
 }
 
+fn collect_scheme_kinds(ir: &TypedIr) -> BTreeMap<String, SchemeKind> {
+    let mut name_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for s in &ir.schemes {
+        *name_counts.entry(s.name.as_str()).or_insert(0) += 1;
+    }
+    let mut out = BTreeMap::new();
+    for s in &ir.schemes {
+        if let Some(kind) = s.effective_kind {
+            out.insert(s.qualified_name.clone(), kind);
+            if name_counts.get(s.name.as_str()).copied() == Some(1) {
+                out.insert(s.name.clone(), kind);
+            }
+        }
+    }
+    out
+}
+
 fn lower_single_oven_protocol_to_biprocess(
     name: &str,
     body: &[Spanned<ProtoStmt>],
     scope: &[String],
     all_fns: &BTreeMap<String, UserFnDef>,
     all_consts: &BTreeMap<String, Expr>,
+    all_schemes: &BTreeMap<String, SchemeKind>,
 ) -> (BiProcess, usize, Vec<String>) {
     let mut ctx = OvenLowerCtx {
         scope: scope.to_vec(),
         user_fns: all_fns.clone(),
         const_defs: all_consts.clone(),
+        schemes: all_schemes.clone(),
         ..OvenLowerCtx::default()
     };
     lower_oven_proto_stmts(body, &mut ctx);
@@ -4665,7 +4693,7 @@ fn lower_oven_cond(
             let name = oven_callee_name(&callee.node);
             if ctx.lookup_scoped_fn(&name).is_none()
                 && using.is_empty()
-                && classify_verify_owner(&name) == VerifyKind::Mac
+                && classify_verify_owner_with_schemes(&name, &ctx.schemes) == VerifyKind::Mac
             {
                 return match resolve_call_args_aead_flex(&name, args) {
                     Ok(ordered) if ordered.len() == 3 => {
@@ -4703,7 +4731,7 @@ fn lower_oven_cond(
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let bt = lower_oven_expr_to_biterm(cond, party, ctx);
-            if classify_verify_owner(&name) != VerifyKind::Signature
+            if classify_verify_owner_with_schemes(&name, &ctx.schemes) != VerifyKind::Signature
                 && tail_lc != "diff"
                 && ctx.lookup_scoped_fn(&name).is_none()
             {
@@ -5635,7 +5663,7 @@ fn lower_oven_expr_inner(
                     BiTerm::open_sig(lowered[0].clone(), lowered[1].clone()).normalize()
                 }
                 "verify" | "verifysig" | "verify_sig" | "ds_verify" => {
-                    match classify_verify_owner(&name) {
+                    match classify_verify_owner_with_schemes(&name, &ctx.schemes) {
                         VerifyKind::Signature if lowered.len() == 3 => {
                             let norm = BiTerm::verify_sig(
                                 lowered[2].clone(),

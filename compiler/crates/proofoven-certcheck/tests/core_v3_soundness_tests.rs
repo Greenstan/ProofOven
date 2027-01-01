@@ -396,6 +396,24 @@ fn tamper_wrong_schema_version_rejected() {
 }
 
 #[test]
+fn tamper_non_ind_cpa_notion_name_rejected() {
+    let mut cert = honest_elgamal_cert();
+    cert.notion_name = "IND_CCA".to_string();
+    cert.seal_core_blake3();
+
+    let res = check_cert_v3(&cert);
+    assert!(!res.accepted, "non-IND_CPA notion_name must be rejected");
+    assert!(
+        res.error
+            .as_deref()
+            .unwrap_or("")
+            .contains("IND_CPA"),
+        "unexpected error: {:?}",
+        res.error
+    );
+}
+
+#[test]
 fn tamper_unknown_json_field_rejected() {
     let cert = honest_elgamal_cert();
     let mut val = serde_json::to_value(&cert).unwrap();

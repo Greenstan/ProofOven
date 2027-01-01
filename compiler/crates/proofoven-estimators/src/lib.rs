@@ -131,21 +131,30 @@ pub(crate) fn finalize_estimate(
     let mut bottleneck_classical = String::from("none");
     let mut bottleneck_quantum = String::from("none");
 
+    let mut classical_non_finite = false;
+    let mut quantum_non_finite = false;
+
     for atk in &attacks {
-        if atk.classical_bits < best_classical {
+        if !atk.classical_bits.is_finite() {
+            classical_non_finite = true;
+            bottleneck_classical = atk.attack.clone();
+        } else if !classical_non_finite && atk.classical_bits < best_classical {
             best_classical = atk.classical_bits;
             bottleneck_classical = atk.attack.clone();
         }
-        if atk.quantum_bits < best_quantum {
+        if !atk.quantum_bits.is_finite() {
+            quantum_non_finite = true;
+            bottleneck_quantum = atk.attack.clone();
+        } else if !quantum_non_finite && atk.quantum_bits < best_quantum {
             best_quantum = atk.quantum_bits;
             bottleneck_quantum = atk.attack.clone();
         }
     }
 
-    if !best_classical.is_finite() {
+    if classical_non_finite || !best_classical.is_finite() {
         best_classical = 0.0;
     }
-    if !best_quantum.is_finite() {
+    if quantum_non_finite || !best_quantum.is_finite() {
         best_quantum = 0.0;
     }
 
@@ -396,4 +405,58 @@ pub fn security_curve_for_family_with_metric(
 /// suitable for plotting with [`braille::render_braille_curve`].
 pub fn security_curve_for_family(family: &str, quantum: bool) -> Vec<(f64, f64)> {
     security_curve_for_family_with_metric(family, SecurityMetric::BrFixed, quantum)
+}
+
+#[cfg(test)]
+mod finalize_tests {
+    use super::*;
+
+    #[test]
+    fn finalize_estimate_fails_closed_on_non_finite_attack_bits() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let attacks = vec![
+                AttackEstimate {
+                    attack: "Healthy".to_string(),
+                    classical_bits: 128.0,
+                    quantum_bits: 96.0,
+                    block_size_beta: Some(400),
+                    notes: String::new(),
+                },
+                AttackEstimate {
+                    attack: "Corrupt".to_string(),
+                    classical_bits: bad,
+                    quantum_bits: 80.0,
+                    block_size_beta: None,
+                    notes: String::new(),
+                },
+            ];
+            let est_c =
+                finalize_estimate("test", "test", attacks, SecurityMetric::BrFixed, 100.0, false);
+            assert_eq!(est_c.classical_bits, 0.0, "bad={bad}");
+            assert_eq!(est_c.quantum_bits, 80.0, "bad={bad}");
+            assert!(!est_c.meets_target, "bad={bad}");
+
+            let q_attacks = vec![
+                AttackEstimate {
+                    attack: "Healthy".to_string(),
+                    classical_bits: 128.0,
+                    quantum_bits: 96.0,
+                    block_size_beta: Some(400),
+                    notes: String::new(),
+                },
+                AttackEstimate {
+                    attack: "CorruptQ".to_string(),
+                    classical_bits: 110.0,
+                    quantum_bits: bad,
+                    block_size_beta: None,
+                    notes: String::new(),
+                },
+            ];
+            let est_q =
+                finalize_estimate("test", "test", q_attacks, SecurityMetric::BrFixed, 80.0, true);
+            assert_eq!(est_q.classical_bits, 110.0, "bad={bad}");
+            assert_eq!(est_q.quantum_bits, 0.0, "bad={bad}");
+            assert!(!est_q.meets_target, "bad={bad}");
+        }
+    }
 }

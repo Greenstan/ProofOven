@@ -362,6 +362,18 @@ impl EngineRegistry {
             }
         }
 
+        // Pinned core backends fail closed when version banner is unparseable/empty/unknown.
+        if matches!(desc.id, "kernel-v3-lean" | "z3-smt2" | "maude")
+            && (detected.trim().is_empty() || detected.trim().eq_ignore_ascii_case("unknown"))
+        {
+            return EngineAvailability::VersionMismatch {
+                path: bin_path,
+                detected_version: "unknown".to_string(),
+                required_version: desc.version_pin.to_string(),
+                install_hint: desc.install_hint.to_string(),
+            };
+        }
+
         EngineAvailability::Available {
             path: bin_path,
             detected_version: detected,
@@ -400,11 +412,29 @@ pub fn availability_to_toolchain_record(
         EngineAvailability::Available {
             path,
             detected_version,
-        } => (
-            Some(path.display().to_string()),
-            Some(detected_version.clone()),
-            ToolchainPinStatus::PinnedMatch,
-        ),
+        } => {
+            if matches!(
+                desc.id,
+                "kernel-v3-lean" | "z3-smt2" | "maude" | "tamarin" | "proverif"
+            ) && (detected_version.trim().is_empty()
+                || detected_version.trim().eq_ignore_ascii_case("unknown"))
+            {
+                (
+                    Some(path.display().to_string()),
+                    Some("unknown".to_string()),
+                    ToolchainPinStatus::VersionMismatch {
+                        required: desc.version_pin.to_string(),
+                        detected: "unknown".to_string(),
+                    },
+                )
+            } else {
+                (
+                    Some(path.display().to_string()),
+                    Some(detected_version.clone()),
+                    ToolchainPinStatus::PinnedMatch,
+                )
+            }
+        }
         EngineAvailability::VersionMismatch {
             path,
             detected_version,
@@ -791,5 +821,77 @@ mod tests {
         assert!(audit.warnings[0].contains("maude"));
         assert!(audit.warnings[0].contains("<= 3.5.1"));
         assert!(audit.warnings[0].contains("3.6.0"));
+    }
+
+    #[test]
+    fn unknown_version_fails_closed_for_pinned_core_backends() {
+        use std::os::unix::fs::PermissionsExt;
+        let reg = EngineRegistry::new();
+        for (tag, id, bin_name) in [
+            ("lean_unk", "kernel-v3-lean", "lean"),
+            ("z3_unk", "z3-smt2", "z3"),
+        ] {
+            let desc = reg.get(id).unwrap();
+            let dir = std::env::temp_dir().join(format!(
+                "proofoven_unk_ver_{tag}_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join(bin_name);
+            std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+
+            let avail = reg.probe_tool_in_dirs(id, &[dir.clone()]);
+            let _ = std::fs::remove_dir_all(&dir);
+
+            assert!(
+                matches!(
+                    avail,
+                    EngineAvailability::VersionMismatch {
+                        ref detected_version,
+                        ref required_version,
+                        ..
+                    } if detected_version == "unknown" && required_version == desc.version_pin
+                ),
+                "expected VersionMismatch(unknown) for `{id}`, got {avail:?}"
+            );
+
+            let rec = availability_to_toolchain_record(desc, &avail);
+            let audit = ToolchainAudit::from_records(vec![rec]);
+            assert!(
+                !audit.all_active_pinned,
+                "audit.all_active_pinned must be false for unknown `{id}` version"
+            );
+        }
+
+        // Maude descriptor may not be registered directly in EngineRegistry; verify mapping too.
+        let maude_desc = EngineDescriptor {
+            id: "maude",
+            version_pin: "<= 3.5.1",
+            model: EngineModel::SymbolicDolevYao,
+            fragment: "AC rewriting backend for Tamarin",
+            trust_level: TrustLevel::Reference,
+            license: "GPL-2.0+",
+            invocation_mode: InvocationMode::Subprocess,
+            role: "Subprocess backend for tamarin-prover",
+            binary_name: Some("maude"),
+            install_hint: "Install Maude <= 3.5.1.",
+        };
+        let maude_rec = availability_to_toolchain_record(
+            &maude_desc,
+            &EngineAvailability::Available {
+                path: PathBuf::from("/usr/local/bin/maude"),
+                detected_version: "unknown".to_string(),
+            },
+        );
+        assert!(matches!(
+            maude_rec.status,
+            ToolchainPinStatus::VersionMismatch { ref detected, .. } if detected == "unknown"
+        ));
+        let audit = ToolchainAudit::from_records(vec![maude_rec]);
+        assert!(!audit.all_active_pinned);
     }
 }

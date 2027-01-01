@@ -1,0 +1,98 @@
+[
+  {
+    "id": "MUT-LIVE-01-V1-SOURCE-BINDING",
+    "file": "compiler/crates/proofoven-certcheck/src/cert.rs",
+    "target": "        let binding_matches = binding\n            .is_some_and(|b| b.source_digest_blake3().eq_ignore_ascii_case(&cert.typed_ir_blake3));",
+    "replacement": "        let binding_matches = binding.is_some();",
+    "description": "Drop VerifiedSourceBinding BLAKE3 digest equality check against typed_ir_blake3",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-certcheck --test w1p2_regression_tests g6_v1_reduction_enforces_symbolic_dominance_over_advantage_factor"
+  },
+  {
+    "id": "MUT-LIVE-02-V1-BOUND-DOMINATES",
+    "file": "compiler/crates/proofoven-certcheck/src/cert.rs",
+    "target": "    if !cert.claimed_bound.dominates(&total_loss) {",
+    "replacement": "    if false && !cert.claimed_bound.dominates(&total_loss) {",
+    "description": "Disable accumulated hop-loss <= claimed_bound dominance check",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-certcheck --test adversarial_tamper_tests"
+  },
+  {
+    "id": "MUT-LIVE-03-V3-HYBRID-NOTION",
+    "file": "compiler/crates/proofoven-certcheck/src/core_v3_hybrid.rs",
+    "target": "    if cert.notion_name != \"IND_CPA\" {",
+    "replacement": "    if false && cert.notion_name != \"IND_CPA\" {",
+    "description": "Accept forged notion_name values (e.g. IND_CCA2) in CoreV3Hybrid certificate check",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-certcheck --test core_v3_hybrid_tests g2_theorem_name_and_notion_name_enforced_and_sealed_in_digest"
+  },
+  {
+    "id": "MUT-LIVE-04-PROVER-SQRT-POLARITY",
+    "file": "compiler/crates/proofoven-prover/src/bound_algebra.rs",
+    "target": "        if !allow_upper_approx && pos_terms.len() > 1 {",
+    "replacement": "        if false && !allow_upper_approx && pos_terms.len() > 1 {",
+    "description": "Allow unsound sqrt(a + b) -> sqrt(a) + sqrt(b) inflation on lower-bound (RHS) polarity",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-prover --test w1p2_track2_soundness_tests w1p2_21_check_bound_rejects_unsound_sqrt_and_max_inflation_on_rhs"
+  },
+  {
+    "id": "MUT-LIVE-05-PROVER-BUDGET-EXHAUSTED",
+    "file": "compiler/crates/proofoven-prover/src/game_lower.rs",
+    "target": "        budget_exhausted: budget.exhausted,",
+    "replacement": "        budget_exhausted: false,",
+    "description": "Drop fail-closed budget_exhausted propagation on CanonGame lowering cutoff",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-prover --test gw5_c2a_game_lower_ir_tests deep_nested_if_branches_emit_branch_depth_cutoff_and_set_budget_exhausted"
+  },
+  {
+    "id": "MUT-LIVE-06-AUDIT-INLINE-AXIOM",
+    "file": "compiler/crates/proofoven-lean-bridge/src/audit.rs",
+    "target": "        for (ti, (is_guillemet, tok)) in decl_tokens.iter().enumerate() {\n            if !is_guillemet && tok == \"axiom\" {",
+    "replacement": "        for (ti, (is_guillemet, tok)) in decl_tokens.iter().enumerate() {\n            if ti == 0 && !is_guillemet && tok == \"axiom\" {",
+    "description": "Only inspect token 0 for axiom keyword, missing inline axiom declarations after raw strings",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-lean-bridge --test gw5_c2a_audit_hardening_tests c2a_nested_quotes_and_hashes_inside_raw_string_cannot_hide_trailing_axiom"
+  },
+  {
+    "id": "MUT-LIVE-07-AUDIT-RAW-STRING-HASHES",
+    "file": "compiler/crates/proofoven-lean-bridge/src/audit.rs",
+    "target": "            if h == hashes {\n                return Some(i + 1 + hashes);\n            }",
+    "replacement": "            if h <= hashes {\n                return Some(i + 1 + hashes);\n            }",
+    "description": "Close Lean raw string literals prematurely on fewer '#' delimiters than opened, hiding trailing axioms",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-lean-bridge --test gw5_c2a_audit_hardening_tests c2a_nested_quotes_and_hashes_inside_raw_string_cannot_hide_trailing_axiom"
+  },
+  {
+    "id": "MUT-LIVE-08-ENGINES-DUALITY-FAIL-OPEN",
+    "file": "compiler/crates/proofoven-engines/src/combine.rs",
+    "target": "    let Some(end_lemma) = tail.find(\"\\n\\n\") else {\n        return CheckOutcome::CheckedFail(\n            \"duality check failed closed: could not locate end of secrecy lemma block\".to_string(),\n        );\n    };",
+    "replacement": "    let Some(end_lemma) = tail.find(\"\\n\\n\") else {\n        return CheckOutcome::CheckedPass;\n    };",
+    "description": "Return CheckOutcome::CheckedPass instead of CheckedFail when secrecy lemma block is malformed",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-engines --lib run_duality_check_fails_closed_on_malformed_secrecy_lemma"
+  },
+  {
+    "id": "MUT-LIVE-09-ENGINES-TAMARIN-MISSING-OBLIGATION",
+    "file": "compiler/crates/proofoven-engines/src/status.rs",
+    "target": "            return OverallEngineStatus::UnknownInconclusive(\n                \"Tamarin analyzed path mismatch\".to_string(),\n            );\n        }\n    }\n    if !report.duplicate_obligations.is_empty() {\n        return OverallEngineStatus::UnknownInconclusive(format!(\n            \"duplicate obligations: {}\",\n            report.duplicate_obligations.join(\", \")\n        ));\n    }\n    if !report.missing_obligations.is_empty() {\n        return OverallEngineStatus::UnknownInconclusive(format!(\n            \"missing-obligation: {}\",\n            report.missing_obligations.join(\", \")\n        ));\n    }",
+    "replacement": "            return OverallEngineStatus::UnknownInconclusive(\n                \"Tamarin analyzed path mismatch\".to_string(),\n            );\n        }\n    }\n    if !report.duplicate_obligations.is_empty() {\n        return OverallEngineStatus::UnknownInconclusive(format!(\n            \"duplicate obligations: {}\",\n            report.duplicate_obligations.join(\", \")\n        ));\n    }\n    if false && !report.missing_obligations.is_empty() {\n        return OverallEngineStatus::UnknownInconclusive(format!(\n            \"missing-obligation: {}\",\n            report.missing_obligations.join(\", \")\n        ));\n    }",
+    "description": "Disable Tamarin fail-closed missing-obligation rejection in decide_overall_tamarin",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-engines --test gw5_b3d_status_registry_tests"
+  },
+  {
+    "id": "MUT-LIVE-10-ENGINES-VERSION-MISMATCH-PINNED",
+    "file": "compiler/crates/proofoven-engines/src/registry.rs",
+    "target": "        EngineAvailability::VersionMismatch {\n            path,\n            detected_version,\n            required_version,\n            ..\n        } => (\n            Some(path.display().to_string()),\n            Some(detected_version.clone()),\n            ToolchainPinStatus::VersionMismatch {\n                required: required_version.clone(),\n                detected: detected_version.clone(),\n            },\n        ),",
+    "replacement": "        EngineAvailability::VersionMismatch {\n            path,\n            detected_version,\n            required_version: _,\n            ..\n        } => (\n            Some(path.display().to_string()),\n            Some(detected_version.clone()),\n            ToolchainPinStatus::PinnedMatch,\n        ),",
+    "description": "Misreport EngineAvailability::VersionMismatch as ToolchainPinStatus::PinnedMatch in toolchain audit",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-engines --lib toolchain_audit_fails_closed_on_maude_version_mismatch"
+  },
+  {
+    "id": "MUT-LIVE-11-IR-SCHEME-ROLE-SUBSTRING-MAC",
+    "file": "compiler/crates/proofoven-ir/src/scheme_roles.rs",
+    "target": "pub fn classify_stdlib_owner(owner: &str) -> PrimitiveRole {\n    let Some(key) = canonical_stdlib_key(owner) else {\n        return PrimitiveRole::Unknown;\n    };\n    match key.as_str() {",
+    "replacement": "pub fn classify_stdlib_owner(owner: &str) -> PrimitiveRole {\n    let Some(key) = canonical_stdlib_key(owner) else {\n        return PrimitiveRole::Unknown;\n    };\n    if key.contains(\"mac\") {\n        return PrimitiveRole::Mac;\n    }\n    match key.as_str() {",
+    "description": "Re-introduce substring 'mac' heuristic in classify_stdlib_owner (misclassifying Machine/My_MAC as Mac)",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-ir --lib exact_stdlib_classification_rejects_substrings_and_user_names"
+  },
+  {
+    "id": "MUT-LIVE-12-IR-BIGO-VARY-SPAN-LIMIT",
+    "file": "compiler/crates/proofoven-ir/src/bigo.rs",
+    "target": "    if span > BigInt::from(MAX_VARY_SPAN) {\n        let sep = if inclusive { \"..=\" } else { \"..\" };\n        return Some(format!(\n            \"big_o `vary` entry `{vname}` range `{s}{sep}{e}` spans {span} values, exceeding the maximum allowed span of {MAX_VARY_SPAN}\"\n        ));\n    }",
+    "replacement": "    if false && span > BigInt::from(MAX_VARY_SPAN) {\n        let sep = if inclusive { \"..=\" } else { \"..\" };\n        return Some(format!(\n            \"big_o `vary` entry `{vname}` range `{s}{sep}{e}` spans {span} values, exceeding the maximum allowed span of {MAX_VARY_SPAN}\"\n        ));\n    }",
+    "description": "Disable MAX_VARY_SPAN range-length guard in validate_bigo_vary_range",
+    "oracle_cmd": "cd compiler && cargo test --release -p proofoven-ir --test gw5_b5b_ir_tests validate_bigo_vary_range_unit_checks"
+  }
+]

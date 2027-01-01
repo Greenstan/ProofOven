@@ -70,6 +70,16 @@ pub fn theorem_passes_for_coverage(thm: &TheoremProofReport, is_v3_certified: bo
     passes && thm.admit_count == 0 && !has_blocking_inconc
 }
 
+fn expr_qualified_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(id) => Some(id.clone()),
+        Expr::Field { base, field } => {
+            Some(format!("{}.{field}", expr_qualified_path(&base.node)?))
+        }
+        _ => None,
+    }
+}
+
 fn claim_expr_mentions_ident(expr: &Expr, target: &str) -> bool {
     match expr {
         Expr::Ident(id) => id == target,
@@ -85,7 +95,14 @@ fn claim_expr_mentions_ident(expr: &Expr, target: &str) -> bool {
                     .any(|a| claim_expr_mentions_ident(&a.value.node, target))
         }
         Expr::Field { base, field } => {
-            field == target || claim_expr_mentions_ident(&base.node, target)
+            if target.contains('.')
+                && let Some(prefix) = expr_qualified_path(&base.node)
+                && format!("{prefix}.{field}") == target
+            {
+                true
+            } else {
+                claim_expr_mentions_ident(&base.node, target)
+            }
         }
         _ => false,
     }
@@ -147,9 +164,7 @@ fn target_covered_by_proved_theorem(
         let mut endpoints = BTreeSet::new();
         let mut local_games = BTreeMap::new();
         collect_proof_item_games_and_refs(proof, &mut local_games, &mut endpoints);
-        let in_endpoints = endpoints
-            .iter()
-            .any(|e| e == target_name || e.rsplit('.').next() == Some(target_name));
+        let in_endpoints = endpoints.iter().any(|e| e == target_name);
         if in_claim || in_endpoints {
             return true;
         }

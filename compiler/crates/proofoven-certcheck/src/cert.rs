@@ -69,13 +69,33 @@ impl VerifiedSourceBinding {
     }
 }
 
-/// Return `true` if any hop in a V1 certificate carries `HopEvidence::Reduction`.
+fn hop_evidence_has_reduction(ev: &HopEvidence) -> bool {
+    match ev {
+        HopEvidence::Reduction(_) => true,
+        HopEvidence::HybridLift { inner, .. } => hop_evidence_has_reduction(inner),
+        HopEvidence::CaseSplit { branches } => branches.iter().any(hop_evidence_has_reduction),
+        HopEvidence::CryptoExprEquiv { .. }
+        | HopEvidence::LegacyRewriteEquiv { .. }
+        | HopEvidence::BadEvent(_)
+        | HopEvidence::Statistical(_)
+        | HopEvidence::QromO2h(_)
+        | HopEvidence::HCoeff(_)
+        | HopEvidence::Indiff(_)
+        | HopEvidence::Agm(_)
+        | HopEvidence::LeanWitness(_)
+        | HopEvidence::LratUnsat { .. }
+        | HopEvidence::Admit { .. } => false,
+    }
+}
+
+/// Return `true` if any hop in a V1 certificate carries `HopEvidence::Reduction`
+/// (directly or nested inside `HybridLift` / `CaseSplit`).
 /// Unbound V1 `Reduction` certificates cannot be accepted standalone without
 /// `--source <file.oven>` binding.
 pub fn has_v1_reduction_hop(cert: &ProofCertificateV1) -> bool {
     cert.hops
         .iter()
-        .any(|h| matches!(h.evidence, HopEvidence::Reduction(_)))
+        .any(|h| hop_evidence_has_reduction(&h.evidence))
 }
 
 /// ProofOven rigor level matching `ProofOven.Kernel.RigorLevel`.

@@ -453,7 +453,7 @@ def score_case(
                     modes=observations,
                     tracked_bug=tracked_bug,
                 )
-            if tracked_bug:
+            if tracked_bug and prim_obs.verdict == "UNKNOWN" and "UNKNOWN" not in forbidden:
                 return CaseResult(
                     case_id=case_id,
                     category=category,
@@ -625,6 +625,25 @@ def score_case(
         observations[eval_modes[0]] if eval_modes else next(iter(observations.values()))
     )
     reason = f"{prim.mode}:{prim.reason}"
+    # 3a. A case whose sidecar names a `tracked_bug` is a KNOWN-GAP (still 0 points) so that
+    #     known fail-opens / incompleteness gaps in security categories are listed explicitly
+    #     instead of being folded into the anonymous UNKNOWN count. CERTAIN-wrong results are
+    #     returned above and are never downgraded by `tracked_bug`.
+    if tracked_bug:
+        return CaseResult(
+            case_id=case_id,
+            category=category,
+            rel_path=rel_path,
+            expected_verdict=expected_top,
+            classification="KNOWN-GAP",
+            score=0,
+            primary_verdict="UNKNOWN",
+            reason=f"TRACKED({tracked_bug}):{reason}",
+            parse_ok=parse_ok,
+            test_ok=test_ok,
+            modes=observations,
+            tracked_bug=tracked_bug,
+        )
     return CaseResult(
         case_id=case_id,
         category=category,
@@ -720,6 +739,8 @@ def build_summary(results: list[CaseResult], binary: str) -> dict[str, Any]:
         kg = sum(1 for r in items if r.classification == "KNOWN-GAP")
         sc = sum(r.score for r in items)
         unk_pct = round(100.0 * unk / n, 1) if n else 0.0
+        unres = unk + kg
+        unres_pct = round(100.0 * unres / n, 1) if n else 0.0
         cat_rows.append(
             {
                 "category": cat_code,
@@ -730,7 +751,9 @@ def build_summary(results: list[CaseResult], binary: str) -> dict[str, Any]:
                 "certain_wrong": cw,
                 "unknown": unk,
                 "known_gap": kg,
+                "unresolved": unres,
                 "unknown_pct": unk_pct,
+                "unresolved_pct": unres_pct,
                 "sv_comp_score": sc,
             }
         )
@@ -774,17 +797,23 @@ def build_summary(results: list[CaseResult], binary: str) -> dict[str, Any]:
         rows = [r for r in cat_rows if r["category"] in cats]
         n = sum(r["cases"] for r in rows)
         unk = sum(r["unknown"] for r in rows)
+        kg = sum(r["known_gap"] for r in rows)
+        unres = unk + kg
         return {
             "cases": n,
             "certain_correct": sum(r["certain_correct"] for r in rows),
             "certain_wrong": sum(r["certain_wrong"] for r in rows),
             "unknown": unk,
-            "known_gap": sum(r["known_gap"] for r in rows),
+            "known_gap": kg,
+            "unresolved": unres,
             "unknown_pct": round(100.0 * unk / n, 1) if n else 0.0,
+            "unresolved_pct": round(100.0 * unres / n, 1) if n else 0.0,
             "sv_comp_score": sum(r["sv_comp_score"] for r in rows),
         }
 
+    tot_unres = tot_unk + tot_kg
     overall_unk_pct = round(100.0 * tot_unk / tot_cases, 1) if tot_cases else 0.0
+    overall_unres_pct = round(100.0 * tot_unres / tot_cases, 1) if tot_cases else 0.0
     return {
         "schema_version": "1.1",
         "binary": binary,
@@ -794,7 +823,9 @@ def build_summary(results: list[CaseResult], binary: str) -> dict[str, Any]:
             "certain_wrong": tot_cw,
             "unknown": tot_unk,
             "known_gap": tot_kg,
+            "unresolved": tot_unres,
             "unknown_pct": overall_unk_pct,
+            "unresolved_pct": overall_unres_pct,
             "sv_comp_score": tot_score,
             "parse_failures": len(parse_failures),
         },
@@ -846,7 +877,7 @@ def build_summary(results: list[CaseResult], binary: str) -> dict[str, Any]:
 def print_table(summary: dict[str, Any]) -> None:
     hdr = (
         f"{'Category':<30} {'Cases':>5} {'CERTAIN-ok':>10} "
-        f"{'CERTAIN-bad':>11} {'UNKNOWN':>7} {'GAPS':>5} {'UNK %':>7} {'SV-COMP':>8}"
+        f"{'CERTAIN-bad':>11} {'UNKNOWN':>7} {'GAPS':>5} {'UNK %':>7} {'UNRES %':>8} {'SV-COMP':>8}"
     )
     print(hdr)
     print("-" * len(hdr))
@@ -855,7 +886,7 @@ def print_table(summary: dict[str, Any]) -> None:
         print(
             f"{name:<30} {row['cases']:>5} {row['certain_correct']:>10} "
             f"{row['certain_wrong']:>11} {row['unknown']:>7} {row['known_gap']:>5} "
-            f"{row['unknown_pct']:>6.1f}% {row['sv_comp_score']:>+8d}"
+            f"{row['unknown_pct']:>6.1f}% {row['unresolved_pct']:>7.1f}% {row['sv_comp_score']:>+8d}"
         )
     print("-" * len(hdr))
     subs = summary.get("subtotals", {})
@@ -865,15 +896,23 @@ def print_table(summary: dict[str, Any]) -> None:
             print(
                 f"{label:<30} {s['cases']:>5} {s['certain_correct']:>10} "
                 f"{s['certain_wrong']:>11} {s['unknown']:>7} {s['known_gap']:>5} "
-                f"{s['unknown_pct']:>6.1f}% {s['sv_comp_score']:>+8d}"
+                f"{s['unknown_pct']:>6.1f}% {s['unresolved_pct']:>7.1f}% {s['sv_comp_score']:>+8d}"
             )
     t = summary["totals"]
     print(
         f"{'TOTAL':<30} {t['cases']:>5} {t['certain_correct']:>10} "
         f"{t['certain_wrong']:>11} {t['unknown']:>7} {t['known_gap']:>5} "
-        f"{t['unknown_pct']:>6.1f}% {t['sv_comp_score']:>+8d}"
+        f"{t['unknown_pct']:>6.1f}% {t['unresolved_pct']:>7.1f}% {t['sv_comp_score']:>+8d}"
     )
     print()
+    sec = subs.get("security_A_I")
+    if sec and sec["cases"] > 0:
+        print(
+            f"Headline Security (A–I) Unresolved Rate: "
+            f"{sec['unresolved']}/{sec['cases']} ({sec['unresolved_pct']:.1f}%) "
+            f"[UNKNOWN={sec['unknown']}, KNOWN-GAP={sec['known_gap']}, CERTAIN-wrong={sec['certain_wrong']}]"
+        )
+        print()
     if summary["parse_failure_files"]:
         print(f"Parse failures ({len(summary['parse_failure_files'])}):")
         for pf in summary["parse_failure_files"]:
@@ -899,6 +938,124 @@ def print_table(summary: dict[str, Any]) -> None:
         print("UNKNOWN breakdown by reason:")
         for reason, cnt in summary["unknown_reasons"].items():
             print(f"  - {reason}: {cnt}")
+
+
+def _make_obs(
+    mode: str,
+    verdict: str,
+    expect: list[str],
+    forbid: list[str] | None = None,
+    reason: str = "SYNTH",
+) -> ModeObservation:
+    return ModeObservation(
+        mode=mode,
+        command=["<self-test>", mode],
+        exit_code=0,
+        verdict=verdict,
+        reason=reason,
+        reexecuted_verified=False,
+        parse_error=False,
+        duration_ms=0.0,
+        expect=expect,
+        forbid=forbid or [],
+    )
+
+
+def run_self_test() -> int:
+    # 1. J..N case with tracked_bug="BUG-1" and observed false PROVED -> CERTAIN-wrong, -32
+    r1 = score_case(
+        "ST-J-FALSE-PROVED",
+        "J",
+        "J/false_proved.oven",
+        {"expected_verdict": "BURNT", "primary_mode": "bake", "tracked_bug": "BUG-1"},
+        {"bake": _make_obs("bake", "PROVED", expect=["BURNT"])},
+    )
+    assert r1.classification == "CERTAIN-wrong" and r1.score == -32, (
+        f"Case 1 failed: {r1.classification} score={r1.score}"
+    )
+
+    # 2. J..N case with tracked_bug="BUG-1" and observed false BURNT -> CERTAIN-wrong, -16
+    r2 = score_case(
+        "ST-J-FALSE-BURNT",
+        "J",
+        "J/false_burnt.oven",
+        {"expected_verdict": "PROVED", "primary_mode": "bake", "tracked_bug": "BUG-1"},
+        {"bake": _make_obs("bake", "BURNT", expect=["PROVED"])},
+    )
+    assert r2.classification == "CERTAIN-wrong" and r2.score == -16, (
+        f"Case 2 failed: {r2.classification} score={r2.score}"
+    )
+
+    # 3. J..N case with tracked_bug="BUG-1" and observed UNKNOWN (not forbidden) -> KNOWN-GAP, 0
+    r3 = score_case(
+        "ST-J-UNKNOWN-GAP",
+        "J",
+        "J/unknown_gap.oven",
+        {"expected_verdict": "PROVED", "primary_mode": "bake", "tracked_bug": "BUG-1"},
+        {"bake": _make_obs("bake", "UNKNOWN", expect=["PROVED"])},
+    )
+    assert r3.classification == "KNOWN-GAP" and r3.score == 0, (
+        f"Case 3 failed: {r3.classification} score={r3.score}"
+    )
+
+    # 4. A..I case with tracked_bug="BUG-2" and observed false PROVED -> CERTAIN-wrong, -32
+    r4 = score_case(
+        "ST-A-FALSE-PROVED",
+        "A",
+        "A/false_proved.oven",
+        {"expected_verdict": "BURNT", "primary_mode": "bake", "tracked_bug": "BUG-2"},
+        {"bake": _make_obs("bake", "PROVED", expect=["BURNT"])},
+    )
+    assert r4.classification == "CERTAIN-wrong" and r4.score == -32, (
+        f"Case 4 failed: {r4.classification} score={r4.score}"
+    )
+
+    # 5. Summary unresolved == unknown + known_gap and exact unresolved_pct
+    r5 = score_case(
+        "ST-A-UNKNOWN",
+        "A",
+        "A/unknown.oven",
+        {"expected_verdict": "PROVED", "primary_mode": "bake"},
+        {"bake": _make_obs("bake", "UNKNOWN", expect=["PROVED"])},
+    )
+    r6 = score_case(
+        "ST-A-CORRECT",
+        "A",
+        "A/correct.oven",
+        {"expected_verdict": "PROVED", "primary_mode": "bake"},
+        {"bake": _make_obs("bake", "PROVED", expect=["PROVED"])},
+    )
+    summary = build_summary([r1, r2, r3, r4, r5, r6], "<self-test>")
+    by_cat = {row["category"]: row for row in summary["categories"]}
+    assert by_cat["A"]["unresolved"] == 1
+    assert by_cat["A"]["unresolved_pct"] == round(100.0 * 1 / 3, 1)
+    assert by_cat["J"]["unresolved"] == 1
+    assert by_cat["J"]["unresolved_pct"] == round(100.0 * 1 / 3, 1)
+
+    sec = summary["subtotals"]["security_A_I"]
+    assert sec["unresolved"] == sec["unknown"] + sec["known_gap"] == 1
+    assert sec["unresolved_pct"] == round(100.0 * 1 / 3, 1)
+
+    feat = summary["subtotals"]["features_J_N"]
+    assert feat["unresolved"] == feat["unknown"] + feat["known_gap"] == 1
+    assert feat["unresolved_pct"] == round(100.0 * 1 / 3, 1)
+
+    tot = summary["totals"]
+    assert tot["unresolved"] == tot["unknown"] + tot["known_gap"] == 2
+    assert tot["unresolved_pct"] == round(100.0 * 2 / 6, 1)
+
+    print("SELF-TEST PASSED (5/5 checks):")
+    print(f"  1. {r1.case_id}: {r1.classification} score={r1.score:+d}")
+    print(f"  2. {r2.case_id}: {r2.classification} score={r2.score:+d}")
+    print(f"  3. {r3.case_id}: {r3.classification} score={r3.score:+d}")
+    print(f"  4. {r4.case_id}: {r4.classification} score={r4.score:+d}")
+    print(
+        f"  5. build_summary unresolved: A={by_cat['A']['unresolved']}/{by_cat['A']['cases']} "
+        f"({by_cat['A']['unresolved_pct']:.1f}%), "
+        f"J={by_cat['J']['unresolved']}/{by_cat['J']['cases']} ({by_cat['J']['unresolved_pct']:.1f}%), "
+        f"TOTAL={tot['unresolved']}/{tot['cases']} ({tot['unresolved_pct']:.1f}%)"
+    )
+    return 0
 
 
 def main() -> int:
@@ -947,7 +1104,15 @@ def main() -> int:
         metavar="PATH",
         help="Emit JSON summary to stdout (`--json`) or file (`--json out.json`)",
     )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run built-in scorer self-tests without invoking the binary",
+    )
     args = parser.parse_args()
+
+    if args.self_test:
+        return run_self_test()
 
     script_dir = Path(__file__).resolve().parent
     repo_root = script_dir.parent.parent.parent

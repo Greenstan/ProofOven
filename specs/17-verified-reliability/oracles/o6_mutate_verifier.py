@@ -26,6 +26,7 @@ import argparse
 import difflib
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -44,13 +45,14 @@ class MutantSpec:
     target: str
     replacement: str
     description: str
+    oracle_cmd: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class MutantResult:
     mutant_id: str
     rel_path: str
-    status: str  # KILLED | SURVIVED | BUILD_ERROR | APPLY_ERROR
+    status: str  # KILLED | SURVIVED | BUILD_ERROR | APPLY_ERROR | TIMEOUT
     detail: str
     diff_preview: str
 
@@ -244,9 +246,11 @@ def run_self_test() -> int:
 
 def run_live_campaign(
     mutants_json: Path,
-    oracle_cmd: str,
+    oracle_cmd: Optional[str],
     build_cmd: Optional[str],
     min_kill_rate: float,
+    target_dir: Optional[Path] = None,
+    from_working_tree: bool = False,
 ) -> int:
     """Run a real mutation campaign inside an isolated git worktree / temp copy."""
     raw = json.loads(mutants_json.read_text(encoding="utf-8"))
@@ -257,9 +261,24 @@ def run_live_campaign(
             target=item["target"],
             replacement=item["replacement"],
             description=item.get("description", ""),
+            oracle_cmd=item.get("oracle_cmd"),
         )
         for item in raw
     ]
+
+    missing_oracle = [m.mutant_id for m in mutants if not (m.oracle_cmd or oracle_cmd)]
+    if missing_oracle:
+        print(
+            "[FAIL] no oracle command configured (pass --oracle-cmd or set per-mutant "
+            f"`oracle_cmd`) for: {', '.join(missing_oracle)}"
+        )
+        return 1
+
+    env = os.environ.copy()
+    if target_dir is not None:
+        resolved_target_dir = target_dir.expanduser().resolve()
+        resolved_target_dir.mkdir(parents=True, exist_ok=True)
+        env["CARGO_TARGET_DIR"] = str(resolved_target_dir)
 
     tmpdir = Path(tempfile.mkdtemp(prefix="po-c3-o6-wt-"))
     wt_added = False
@@ -275,6 +294,40 @@ def run_live_campaign(
         if wt_proc.returncode == 0:
             wt_added = True
             ws = tmpdir
+            if from_working_tree:
+                st = subprocess.run(
+                    ["git", "status", "--porcelain", "-z", "--", "compiler"],
+                    capture_output=True,
+                    cwd=str(REPO_ROOT),
+                )
+                if st.returncode != 0:
+                    print(f"[FAIL] git status failed (rc={st.returncode}) with --from-working-tree")
+                    return 1
+                entries = st.stdout.split(b"\x00")
+                i = 0
+                while i < len(entries):
+                    ent = entries[i]
+                    i += 1
+                    if len(ent) < 4:
+                        continue
+                    status_code = ent[:2].decode("ascii", errors="ignore")
+                    rel = ent[3:].decode("utf-8", errors="ignore")
+                    if status_code.startswith("R") or status_code.startswith("C"):
+                        old_rel = (
+                            entries[i].decode("utf-8", errors="ignore")
+                            if i < len(entries)
+                            else None
+                        )
+                        i += 1
+                        if status_code.startswith("R") and old_rel:
+                            (ws / old_rel).unlink(missing_ok=True)
+                    src = REPO_ROOT / rel
+                    dst = ws / rel
+                    if "D" in status_code and not src.exists():
+                        dst.unlink(missing_ok=True)
+                    elif src.is_file():
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, dst)
         else:
             # Fallback: copy only the targeted files if git worktree is unavailable
             ws = tmpdir
@@ -285,11 +338,36 @@ def run_live_campaign(
                 shutil.copy2(src, dst)
 
         def live_eval(m: MutantSpec, workdir: Path) -> Tuple[str, str]:
+            cmd = m.oracle_cmd or oracle_cmd
+            if not cmd:
+                return "APPLY_ERROR", f"no oracle_cmd configured for {m.mutant_id}"
             if build_cmd:
-                b = subprocess.run(build_cmd, shell=True, cwd=str(workdir), capture_output=True, text=True, timeout=600)
+                try:
+                    b = subprocess.run(
+                        build_cmd,
+                        shell=True,
+                        cwd=str(workdir),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=600,
+                    )
+                except subprocess.TimeoutExpired:
+                    return "TIMEOUT", "build timed out after 600s"
                 if b.returncode != 0:
                     return "BUILD_ERROR", f"build failed rc={b.returncode}"
-            o = subprocess.run(oracle_cmd, shell=True, cwd=str(workdir), capture_output=True, text=True, timeout=300)
+            try:
+                o = subprocess.run(
+                    cmd,
+                    shell=True,
+                    cwd=str(workdir),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+            except subprocess.TimeoutExpired:
+                return "TIMEOUT", "oracle timed out after 300s"
             if o.returncode != 0:
                 return "KILLED", f"oracle failed rc={o.returncode}"
             return "SURVIVED", "oracle exited 0 despite mutant"
@@ -297,14 +375,26 @@ def run_live_campaign(
         results, reverts_clean = run_mutation_campaign(mutants, ws, live_eval)
         killed = sum(1 for r in results if r.status == "KILLED")
         evaluated = sum(1 for r in results if r.status in ("KILLED", "SURVIVED"))
+        non_evaluated = sum(1 for r in results if r.status not in ("KILLED", "SURVIVED"))
+        total = len(results)
         kill_rate = (100.0 * killed / evaluated) if evaluated else 0.0
         for r in results:
             print(f"  [{r.status}] {r.mutant_id} ({r.rel_path}): {r.detail}")
         print(
-            f"O6 CAMPAIGN TOTAL: killed={killed}/{evaluated} ({kill_rate:.1f}%), "
+            f"O6 CAMPAIGN TOTAL: killed={killed}/{total} (evaluated={evaluated}, "
+            f"non_evaluated={non_evaluated}, rate={kill_rate:.1f}%), "
             f"target>={min_kill_rate:.1f}%, reverts_clean={reverts_clean}"
         )
-        return 0 if (reverts_clean and evaluated > 0 and kill_rate >= min_kill_rate) else 1
+        return (
+            0
+            if (
+                reverts_clean
+                and total > 0
+                and non_evaluated == 0
+                and kill_rate >= min_kill_rate
+            )
+            else 1
+        )
     finally:
         if wt_added:
             subprocess.run(
@@ -320,22 +410,42 @@ def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Oracle O6 — Verifier Mutation Testing Harness")
     parser.add_argument("--self-test", action="store_true", help="Run isolated dry-run self-validation")
     parser.add_argument("--mutants", type=str, help="Path to JSON list of mutant specs")
-    parser.add_argument("--oracle-cmd", type=str, help="Oracle shell command executed in worktree")
+    parser.add_argument(
+        "--oracle-cmd",
+        type=str,
+        default=None,
+        help="Default oracle shell command executed in worktree (optional if every mutant sets oracle_cmd)",
+    )
     parser.add_argument("--build-cmd", type=str, default=None, help="Optional build command per mutant")
-    parser.add_argument("--min-kill-rate", type=float, default=90.0, help="Minimum required kill rate (%)")
+    parser.add_argument(
+        "--target-dir",
+        type=str,
+        default=None,
+        help="Optional CARGO_TARGET_DIR shared across build and oracle subprocesses",
+    )
+    parser.add_argument(
+        "--from-working-tree",
+        action="store_true",
+        help="Overlay modified/untracked files under compiler/ from the working tree into the detached worktree",
+    )
+    parser.add_argument("--min-kill-rate", type=float, default=90.0, help="Minimum required kill rate (%%)")
     args = parser.parse_args(argv)
 
     if args.self_test or not args.mutants:
         return run_self_test()
 
-    if not args.oracle_cmd:
-        print("[FAIL] --oracle-cmd is required when --mutants is specified")
-        return 1
-
     mpath = Path(args.mutants)
     if not mpath.is_absolute():
         mpath = REPO_ROOT / mpath
-    return run_live_campaign(mpath, args.oracle_cmd, args.build_cmd, args.min_kill_rate)
+    target_dir = Path(args.target_dir) if args.target_dir else None
+    return run_live_campaign(
+        mpath,
+        args.oracle_cmd,
+        args.build_cmd,
+        args.min_kill_rate,
+        target_dir,
+        args.from_working_tree,
+    )
 
 
 if __name__ == "__main__":

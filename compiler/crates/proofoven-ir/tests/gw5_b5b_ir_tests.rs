@@ -210,6 +210,9 @@ fn validate_bigo_vary_range_unit_checks() {
     assert!(
         validate_bigo_vary_range("n", &Expr::Int(0), &Expr::Int(MAX_VARY_SPAN), false).is_none()
     );
+    assert!(
+        validate_bigo_vary_range("n", &Expr::Int(70_000), &Expr::Int(70_001), false).is_some()
+    );
     let huge_pow = Expr::Binary {
         op: BinOp::Pow,
         lhs: Box::new(Spanned::new(Expr::Int(2), sp)),

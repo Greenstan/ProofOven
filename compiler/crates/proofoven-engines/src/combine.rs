@@ -1151,7 +1151,6 @@ pub fn run_o12_self_consistency(
     // 1. Heuristic invariance across built-in non-oracle rankings S, s, C
     //    (`--heuristic=O` requires an external `./oracle` executable).
     let mut heuristic_verdicts = Vec::new();
-    let mut definite_set = Vec::new();
     let mut vacuity_free = true;
     for h in ['S', 's', 'C'] {
         let mut h_opts = tamarin_opts.clone();
@@ -1172,9 +1171,6 @@ pub fn run_o12_self_consistency(
                     OverallEngineStatus::Unsupported(_) => "UNSUPPORTED",
                 };
                 heuristic_verdicts.push((h.to_string(), tag.to_string()));
-                if tag == "PROVED" || tag == "BURNT" {
-                    definite_set.push(tag.to_string());
-                }
             }
             Err(e) => {
                 heuristic_verdicts.push((h.to_string(), format!("ERROR:{e}")));
@@ -1182,8 +1178,7 @@ pub fn run_o12_self_consistency(
             }
         }
     }
-    let heuristic_invariance_passed = definite_set.iter().all(|v| v == &definite_set[0])
-        && !definite_set.is_empty();
+    let heuristic_invariance_passed = eval_heuristic_invariance(&heuristic_verdicts);
     if !heuristic_invariance_passed {
         details.push(format!(
             "heuristic invariance failed or inconclusive: {heuristic_verdicts:?}"
@@ -1237,6 +1232,16 @@ pub fn run_o12_self_consistency(
         consistent,
         details,
     }
+}
+
+fn eval_heuristic_invariance(heuristic_verdicts: &[(String, String)]) -> bool {
+    let Some((_, first)) = heuristic_verdicts.first() else {
+        return false;
+    };
+    if first != "PROVED" && first != "BURNT" {
+        return false;
+    }
+    heuristic_verdicts.iter().all(|(_, tag)| tag == first)
 }
 
 fn run_duality_check(
@@ -1453,5 +1458,47 @@ mod duality_fail_closed_tests {
                 "expected fail-closed diagnostic for:\n{bad}\ngot: {outcome:?}"
             );
         }
+    }
+
+    #[test]
+    fn heuristic_invariance_fails_closed_on_mixed_or_error_verdicts() {
+        let mk = |tags: &[&str]| -> Vec<(String, String)> {
+            ["S", "s", "C"]
+                .iter()
+                .zip(tags.iter())
+                .map(|(h, t)| (h.to_string(), t.to_string()))
+                .collect()
+        };
+
+        assert!(eval_heuristic_invariance(&mk(&["PROVED", "PROVED", "PROVED"])));
+        assert!(eval_heuristic_invariance(&mk(&["BURNT", "BURNT", "BURNT"])));
+
+        assert!(!eval_heuristic_invariance(&[]));
+        assert!(!eval_heuristic_invariance(&mk(&["PROVED", "BURNT", "PROVED"])));
+        assert!(!eval_heuristic_invariance(&mk(&[
+            "PROVED",
+            "UNKNOWN_INCONCLUSIVE",
+            "PROVED"
+        ])));
+        assert!(!eval_heuristic_invariance(&mk(&[
+            "PROVED",
+            "ADMITTED",
+            "PROVED"
+        ])));
+        assert!(!eval_heuristic_invariance(&mk(&[
+            "PROVED",
+            "ERROR:timeout",
+            "PROVED"
+        ])));
+        assert!(!eval_heuristic_invariance(&mk(&[
+            "PROVED",
+            "MODEL-ILLFORMED",
+            "PROVED"
+        ])));
+        assert!(!eval_heuristic_invariance(&mk(&[
+            "UNKNOWN_INCONCLUSIVE",
+            "UNKNOWN_INCONCLUSIVE",
+            "UNKNOWN_INCONCLUSIVE"
+        ])));
     }
 }

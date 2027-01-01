@@ -288,6 +288,19 @@ proof:
         "exact max(A, B) <= max(A, B) should pass, got: {:?}",
         rep_good_max.diagnostics
     );
+
+    // O6 kill guard (MUT-LIVE-04): SymCoeff::sqrt_with_polarity(false) MUST refuse
+    // to split multi-term sums (sqrt(q + 1) cannot be lower-bounded by sqrt(q) + 1).
+    let mut sym_q_plus_1 = proofoven_prover::bound_algebra::SymCoeff::var("q");
+    sym_q_plus_1.add_assign(&proofoven_prover::bound_algebra::SymCoeff::constant(1.0));
+    assert!(
+        sym_q_plus_1.sqrt_with_polarity(false).is_none(),
+        "SymCoeff::sqrt_with_polarity(false) must refuse to split multi-term sum q + 1"
+    );
+    assert!(
+        sym_q_plus_1.sqrt_with_polarity(true).is_some(),
+        "SymCoeff::sqrt_with_polarity(true) may upper-bound sqrt(q + 1)"
+    );
 }
 
 // ============================================================================

@@ -2712,3 +2712,135 @@ fn b1_review_nested_loop_kp_provenance_preserves_outer_mutation() {
         "Batch 1 review #4: nested loop MUST inherit outer loop mutation of `seed` and reject `$kp$` assign"
     );
 }
+
+#[test]
+fn d_fix_1_case_split_wrapped_v1_reduction_rejected_as_unbound() {
+    use proofoven_certcheck::{
+        check_certificate_json, has_v1_reduction_hop, ReductionEndpointTrace, RejectReason,
+    };
+
+    let lim = CheckLimits::default();
+    let one = NonNegRat::one();
+    let mut terms = BTreeMap::new();
+    terms.insert("Adv(DDH)".to_string(), one);
+    let loss = RatBound {
+        const_part: NonNegRat::zero(),
+        terms,
+    };
+    let id_trace = || ReductionEndpointTrace {
+        lhs: v("x"),
+        rhs: v("x"),
+        steps: vec![],
+    };
+    let red_ev = HopEvidence::Reduction(ReductionEvidence {
+        assumption_name: "DDH".into(),
+        adversary_name: "B".into(),
+        advantage_factor: NonNegRat::one(),
+        reduction_loss_term: loss.clone(),
+        real_endpoint_trace: Some(id_trace()),
+        ideal_endpoint_trace: Some(id_trace()),
+    });
+
+    let mut cert = ProofCertificateV1 {
+        schema_version: 1,
+        rigor_level: RigorLevel::L3,
+        protocol_name: "P".into(),
+        theorem_name: "T_case_split_red".into(),
+        typed_ir_blake3: VALID_BLAKE3.into(),
+        proof_pure_digest: String::new(),
+        claim_start: "G0".into(),
+        claim_end: "G1".into(),
+        declared_assumptions: vec!["DDH".into()],
+        claimed_bound: loss.clone(),
+        hops: vec![HopProof {
+            from_game: "G0".into(),
+            to_game: "G1".into(),
+            loss,
+            evidence: HopEvidence::CaseSplit {
+                branches: vec![red_ev.clone()],
+            },
+        }],
+        axioms: vec!["propext".into()],
+        lrat_proofs: vec![],
+    };
+    cert.seal_pure_digest();
+
+    assert!(
+        has_v1_reduction_hop(&cert),
+        "has_v1_reduction_hop must detect Reduction wrapped inside CaseSplit"
+    );
+
+    let res = check_certificate(&cert, &lim);
+    assert!(!res.accepted);
+    assert!(
+        matches!(res.reject_reason, Some(RejectReason::UnboundV1Reduction { .. })),
+        "check_certificate must reject CaseSplit(Reduction) as UnboundV1Reduction, got {:?}",
+        res.reject_reason
+    );
+    assert_eq!(
+        res.diagnostic_code.as_deref(),
+        Some("E_CERT_SOURCE_MISMATCH")
+    );
+
+    let json = serde_json::to_string(&cert).unwrap();
+    let res_json = check_certificate_json(&json);
+    assert!(!res_json.accepted);
+    assert!(
+        matches!(
+            res_json.reject_reason,
+            Some(RejectReason::UnboundV1Reduction { .. })
+        ),
+        "check_certificate_json must reject CaseSplit(Reduction) as UnboundV1Reduction, got {:?}",
+        res_json.reject_reason
+    );
+    assert_eq!(
+        res_json.diagnostic_code.as_deref(),
+        Some("E_CERT_SOURCE_MISMATCH")
+    );
+
+    let wrong_digest = blake3::hash(b"wrong-source-digest.oven").to_hex().to_string();
+    let wrong_binding = VerifiedSourceBinding::attest_verified_source(wrong_digest).unwrap();
+    let res_wrong = check_certificate_with_source_binding(&cert, &lim, &wrong_binding);
+    assert!(!res_wrong.accepted);
+    assert!(
+        matches!(
+            res_wrong.reject_reason,
+            Some(RejectReason::UnboundV1Reduction { .. })
+        ),
+        "check_certificate_with_source_binding with wrong digest must reject CaseSplit(Reduction) as UnboundV1Reduction, got {:?}",
+        res_wrong.reject_reason
+    );
+
+    let valid_binding =
+        VerifiedSourceBinding::attest_verified_source(&cert.typed_ir_blake3).unwrap();
+    let res_valid = check_certificate_with_source_binding(&cert, &lim, &valid_binding);
+    assert!(
+        res_valid.accepted,
+        "matching VerifiedSourceBinding should accept structurally valid CaseSplit(Reduction): {:?}",
+        res_valid.reject_reason
+    );
+
+    let mut cert_hybrid = cert.clone();
+    cert_hybrid.hops[0].evidence = HopEvidence::HybridLift {
+        count_expr: "q".into(),
+        inner: Box::new(red_ev),
+    };
+    assert!(
+        has_v1_reduction_hop(&cert_hybrid),
+        "has_v1_reduction_hop must detect Reduction wrapped inside HybridLift"
+    );
+
+    let mut cert_no_red = cert;
+    cert_no_red.hops[0].evidence = HopEvidence::CaseSplit {
+        branches: vec![HopEvidence::CryptoExprEquiv {
+            lhs: v("x"),
+            rhs: v("x"),
+            steps: vec![],
+            reversed: false,
+        }],
+    };
+    assert!(
+        !has_v1_reduction_hop(&cert_no_red),
+        "has_v1_reduction_hop must return false when CaseSplit contains no Reduction"
+    );
+}

@@ -19,7 +19,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use proofoven_ir::call_schema::{classify_verify_owner, resolve_call_args_aead_flex, VerifyKind};
+use proofoven_ir::call_schema::{
+    classify_verify_owner_with_schemes, resolve_call_args_aead_flex, VerifyKind,
+};
+use proofoven_ir::schemes::SchemeKind;
 use proofoven_ir::{CorruptionMode, TypedIr};
 use proofoven_syntax::{
     BinOp, CallArg, Expr, Pattern, ProtoStmt, Spanned, Stmt, TopDecl, TypeExpr, UnaryOp,
@@ -3667,6 +3670,23 @@ pub struct SymbolicProtocolReport {
     pub trust_level: String,
 }
 
+fn collect_scheme_kinds(ir: &TypedIr) -> BTreeMap<String, SchemeKind> {
+    let mut name_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for s in &ir.schemes {
+        *name_counts.entry(s.name.as_str()).or_insert(0) += 1;
+    }
+    let mut out = BTreeMap::new();
+    for s in &ir.schemes {
+        if let Some(kind) = s.effective_kind {
+            out.insert(s.qualified_name.clone(), kind);
+            if name_counts.get(s.name.as_str()).copied() == Some(1) {
+                out.insert(s.name.clone(), kind);
+            }
+        }
+    }
+    out
+}
+
 /// Lower every `protocol` declaration in a `TypedIr` into an executable MSR + Horn model.
 pub fn lower_ir_to_msr_models(ir: &TypedIr) -> Vec<LoweredProtocolModel> {
     let proto_irs: BTreeMap<String, proofoven_ir::ProtocolIr> = ir
@@ -3674,6 +3694,7 @@ pub fn lower_ir_to_msr_models(ir: &TypedIr) -> Vec<LoweredProtocolModel> {
         .into_iter()
         .map(|p| (p.name.clone(), p))
         .collect();
+    let schemes = collect_scheme_kinds(ir);
 
     let mut decls = Vec::new();
     collect_protocol_decls(&ir.ast.items, &mut decls);
@@ -3688,7 +3709,13 @@ pub fn lower_ir_to_msr_models(ir: &TypedIr) -> Vec<LoweredProtocolModel> {
         } = &decl.node
         {
             let pir = proto_irs.get(name);
-            models.push(lower_single_protocol(name, threat.as_deref(), body, pir));
+            models.push(lower_single_protocol(
+                name,
+                threat.as_deref(),
+                body,
+                pir,
+                &schemes,
+            ));
         }
     }
     models
@@ -3814,6 +3841,7 @@ struct StructuralSecretInfo {
     leaked_vars: BTreeSet<String>,
     declassified_vars: BTreeSet<String>,
     pke_parties: BTreeSet<String>,
+    schemes: BTreeMap<String, SchemeKind>,
     lowering_errors: Vec<String>,
 }
 
@@ -3840,6 +3868,7 @@ struct LowerProtoState {
     /// Maps recipient -> pending incoming messages.
     pending_in: BTreeMap<String, Vec<PendingMsg>>,
     secret_info: StructuralSecretInfo,
+    schemes: BTreeMap<String, SchemeKind>,
     rules: Vec<MsrRule>,
     horn_clauses: Vec<HornClause>,
     secrets_emitted: Vec<Term>,
@@ -3903,8 +3932,11 @@ fn lower_single_protocol(
     threat: Option<&str>,
     body: &[Spanned<ProtoStmt>],
     pir: Option<&proofoven_ir::ProtocolIr>,
+    schemes: &BTreeMap<String, SchemeKind>,
 ) -> LoweredProtocolModel {
     let mut st = LowerProtoState::default();
+    st.schemes = schemes.clone();
+    st.secret_info.schemes = schemes.clone();
     if let Some(p) = pir {
         for party in &p.parties {
             st.parties.insert(party.clone());
@@ -4774,8 +4806,13 @@ fn lower_party_block(
     if !aborted {
         for (to, msg) in outgoing {
             let mut errs = Vec::new();
-            let msg_term =
-                lower_expr_to_term(&msg.node, &local_env, &group_vars, &mut errs);
+            let msg_term = lower_expr_to_term(
+                &msg.node,
+                &local_env,
+                &group_vars,
+                &st.schemes,
+                &mut errs,
+            );
             for e in errs {
                 record_lowering_incomplete(st, e);
             }
@@ -4785,9 +4822,16 @@ fn lower_party_block(
                 HornFact::Attacker(msg_term.clone()),
             ));
             let fnames = extract_msg_field_names(&msg.node);
-            let fgroups = extract_msg_field_groups(&msg.node, &local_env, &group_vars);
-            let (pke_plaintext, pke_elem_origins) =
-                extract_pending_pke_info(&msg.node, &local_pke_pt, &local_env, &group_vars, &local_origin);
+            let fgroups =
+                extract_msg_field_groups(&msg.node, &local_env, &group_vars, &st.schemes);
+            let (pke_plaintext, pke_elem_origins) = extract_pending_pke_info(
+                &msg.node,
+                &local_pke_pt,
+                &local_env,
+                &group_vars,
+                &st.schemes,
+                &local_origin,
+            );
             st.pending_in.entry(to.clone()).or_default().push(PendingMsg {
                 from: party.to_string(),
                 field_names: fnames,
@@ -4857,6 +4901,7 @@ fn extract_pending_pke_info(
     local_pke_pt: &BTreeMap<String, (Term, Vec<Option<(String, String)>>)>,
     local_env: &BTreeMap<String, Term>,
     group_vars: &BTreeSet<String>,
+    schemes: &BTreeMap<String, SchemeKind>,
     local_origin: &BTreeMap<String, (String, String)>,
 ) -> (Option<Term>, Vec<Option<(String, String)>>) {
     match msg_expr {
@@ -4873,7 +4918,13 @@ fn extract_pending_pke_info(
                 if let Ok(resolved) = resolve_call_args_aead_flex(&name, args) {
                     if resolved.len() == 2 {
                         let mut _errs = Vec::new();
-                        let pt_term = lower_expr_to_term(resolved[1], local_env, group_vars, &mut _errs);
+                        let pt_term = lower_expr_to_term(
+                            resolved[1],
+                            local_env,
+                            group_vars,
+                            schemes,
+                            &mut _errs,
+                        );
                         let origs = extract_pke_pt_origins(resolved[1], local_origin);
                         return (Some(pt_term), origs);
                     }
@@ -4975,6 +5026,7 @@ fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bo
                                             first,
                                             ctx.local_env,
                                             ctx.group_vars,
+                                            &ctx.st.schemes,
                                             &mut errs,
                                         )
                                     } else {
@@ -5018,7 +5070,13 @@ fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bo
                 } else if idents.len() == 1 {
                     let v = &idents[0];
                     let mut errs = Vec::new();
-                    let t = lower_expr_to_term(&value.node, ctx.local_env, ctx.group_vars, &mut errs);
+                    let t = lower_expr_to_term(
+                        &value.node,
+                        ctx.local_env,
+                        ctx.group_vars,
+                        &ctx.st.schemes,
+                        &mut errs,
+                    );
                     for e in errs {
                         record_lowering_incomplete(ctx.st, e);
                     }
@@ -5027,6 +5085,7 @@ fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bo
                         ctx.local_pke_pt,
                         ctx.local_env,
                         ctx.group_vars,
+                        &ctx.st.schemes,
                         ctx.local_origin,
                     ) {
                         ctx.local_pke_pt.insert(v.clone(), (pt, origs));
@@ -5055,7 +5114,13 @@ fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bo
                     }
                 } else {
                     let mut errs = Vec::new();
-                    let t = lower_expr_to_term(&value.node, ctx.local_env, ctx.group_vars, &mut errs);
+                    let t = lower_expr_to_term(
+                        &value.node,
+                        ctx.local_env,
+                        ctx.group_vars,
+                        &ctx.st.schemes,
+                        &mut errs,
+                    );
                     for e in errs {
                         record_lowering_incomplete(ctx.st, e);
                     }
@@ -5085,8 +5150,13 @@ fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bo
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
                 ctx.st.has_verify = true;
                 let mut errs = Vec::new();
-                let cond_term =
-                    lower_expr_to_term(&cond.node, ctx.local_env, ctx.group_vars, &mut errs);
+                let cond_term = lower_expr_to_term(
+                    &cond.node,
+                    ctx.local_env,
+                    ctx.group_vars,
+                    &ctx.st.schemes,
+                    &mut errs,
+                );
                 for e in errs {
                     record_lowering_incomplete(ctx.st, e);
                 }
@@ -5152,8 +5222,13 @@ fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bo
             Stmt::Leak(args) => {
                 for a in args {
                     let mut errs = Vec::new();
-                    let t =
-                        lower_expr_to_term(&a.value.node, ctx.local_env, ctx.group_vars, &mut errs);
+                    let t = lower_expr_to_term(
+                        &a.value.node,
+                        ctx.local_env,
+                        ctx.group_vars,
+                        &ctx.st.schemes,
+                        &mut errs,
+                    );
                     for e in errs {
                         record_lowering_incomplete(ctx.st, e);
                     }
@@ -5162,18 +5237,30 @@ fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bo
             }
             Stmt::Send { msg, to } => {
                 let mut errs = Vec::new();
-                let t = lower_expr_to_term(&msg.node, ctx.local_env, ctx.group_vars, &mut errs);
+                let t = lower_expr_to_term(
+                    &msg.node,
+                    ctx.local_env,
+                    ctx.group_vars,
+                    &ctx.st.schemes,
+                    &mut errs,
+                );
                 for e in errs {
                     record_lowering_incomplete(ctx.st, e);
                 }
                 ctx.conclusions.push(MsrFact::out(t.clone()));
                 let fnames = extract_msg_field_names(&msg.node);
-                let fgroups = extract_msg_field_groups(&msg.node, ctx.local_env, ctx.group_vars);
+                let fgroups = extract_msg_field_groups(
+                    &msg.node,
+                    ctx.local_env,
+                    ctx.group_vars,
+                    &ctx.st.schemes,
+                );
                 let (pke_plaintext, pke_elem_origins) = extract_pending_pke_info(
                     &msg.node,
                     ctx.local_pke_pt,
                     ctx.local_env,
                     ctx.group_vars,
+                    &ctx.st.schemes,
                     ctx.local_origin,
                 );
                 ctx.st
@@ -5191,7 +5278,13 @@ fn lower_party_stmts(stmts: &[Spanned<Stmt>], ctx: &mut PartyLowerCtx<'_>) -> bo
             }
             Stmt::Output(expr) => {
                 let mut errs = Vec::new();
-                let t = lower_expr_to_term(&expr.node, ctx.local_env, ctx.group_vars, &mut errs);
+                let t = lower_expr_to_term(
+                    &expr.node,
+                    ctx.local_env,
+                    ctx.group_vars,
+                    &ctx.st.schemes,
+                    &mut errs,
+                );
                 for e in errs {
                     record_lowering_incomplete(ctx.st, e);
                 }
@@ -5343,6 +5436,7 @@ fn extract_msg_field_groups(
     expr: &Expr,
     env: &BTreeMap<String, Term>,
     group_vars: &BTreeSet<String>,
+    schemes: &BTreeMap<String, SchemeKind>,
 ) -> Vec<bool> {
     let mut _errs = Vec::new();
     match expr {
@@ -5356,7 +5450,7 @@ fn extract_msg_field_groups(
         Expr::Tuple(elems) => elems
             .iter()
             .map(|e| {
-                let t = lower_expr_to_term(&e.node, env, group_vars, &mut _errs);
+                let t = lower_expr_to_term(&e.node, env, group_vars, schemes, &mut _errs);
                 is_group_elem_term(&t, group_vars)
                     || matches!(&e.node, Expr::Ident(id) if group_vars.contains(id))
             })
@@ -5577,7 +5671,8 @@ fn collect_expr_key_and_declass(
                         {
                             Some(0)
                         } else if tail_lc == "verify"
-                            && classify_verify_owner(&name) == VerifyKind::Mac
+                            && classify_verify_owner_with_schemes(&name, &info.schemes)
+                                == VerifyKind::Mac
                             && resolved.len() == 3
                         {
                             Some(0)
@@ -5695,13 +5790,14 @@ fn resolve_and_lower_call_args(
     args: &[CallArg],
     env: &BTreeMap<String, Term>,
     group_vars: &BTreeSet<String>,
+    schemes: &BTreeMap<String, SchemeKind>,
     lowering_errors: &mut Vec<String>,
 ) -> Option<Vec<Term>> {
     match resolve_call_args_aead_flex(name, args) {
         Ok(resolved) => Some(
             resolved
                 .into_iter()
-                .map(|e| lower_expr_to_term(e, env, group_vars, lowering_errors))
+                .map(|e| lower_expr_to_term(e, env, group_vars, schemes, lowering_errors))
                 .collect(),
         ),
         Err(err) => {
@@ -5715,6 +5811,7 @@ fn lower_expr_to_term(
     expr: &Expr,
     env: &BTreeMap<String, Term>,
     group_vars: &BTreeSet<String>,
+    schemes: &BTreeMap<String, SchemeKind>,
     lowering_errors: &mut Vec<String>,
 ) -> Term {
     match expr {
@@ -5732,12 +5829,12 @@ fn lower_expr_to_term(
         Expr::Tuple(elems) => Term::tuple(
             elems
                 .iter()
-                .map(|e| lower_expr_to_term(&e.node, env, group_vars, lowering_errors))
+                .map(|e| lower_expr_to_term(&e.node, env, group_vars, schemes, lowering_errors))
                 .collect(),
         ),
         Expr::Binary { op, lhs, rhs } => {
-            let l = lower_expr_to_term(&lhs.node, env, group_vars, lowering_errors);
-            let r = lower_expr_to_term(&rhs.node, env, group_vars, lowering_errors);
+            let l = lower_expr_to_term(&lhs.node, env, group_vars, schemes, lowering_errors);
+            let r = lower_expr_to_term(&rhs.node, env, group_vars, schemes, lowering_errors);
             match op {
                 BinOp::Xor => Term::xor(l, r).normalize(),
                 BinOp::Pow => Term::dh_exp(l, r).normalize(),
@@ -5760,12 +5857,19 @@ fn lower_expr_to_term(
             let name = expr_callee_name(&callee.node);
             let lc = name.to_lowercase();
             let tail_lc = name.rsplit('.').next().unwrap_or(&name).to_ascii_lowercase();
-            let Some(lowered) =
-                resolve_and_lower_call_args(&name, args, env, group_vars, lowering_errors)
-            else {
+            let Some(lowered) = resolve_and_lower_call_args(
+                &name,
+                args,
+                env,
+                group_vars,
+                schemes,
+                lowering_errors,
+            ) else {
                 let raw: Vec<Term> = args
                     .iter()
-                    .map(|a| lower_expr_to_term(&a.value.node, env, group_vars, lowering_errors))
+                    .map(|a| {
+                        lower_expr_to_term(&a.value.node, env, group_vars, schemes, lowering_errors)
+                    })
                     .collect();
                 return Term::app(name, raw);
             };
@@ -5773,7 +5877,7 @@ fn lower_expr_to_term(
                 tail_lc.as_str(),
                 "verifysig" | "verify_sig" | "ds_verify" | "verify"
             ) {
-                match classify_verify_owner(&name) {
+                match classify_verify_owner_with_schemes(&name, schemes) {
                     VerifyKind::Signature => {
                         if lowered.len() == 3 {
                             // Surface convention: VerifySig(pk, msg, sig) -> Term::verify_sig(sig, msg, pk)
@@ -5944,7 +6048,13 @@ fn lower_expr_to_term(
         }
         Expr::Field { base, field } => Term::app(
             format!("field_{field}"),
-            vec![lower_expr_to_term(&base.node, env, group_vars, lowering_errors)],
+            vec![lower_expr_to_term(
+                &base.node,
+                env,
+                group_vars,
+                schemes,
+                lowering_errors,
+            )],
         ),
         _ => {
             lowering_errors.push(format!(

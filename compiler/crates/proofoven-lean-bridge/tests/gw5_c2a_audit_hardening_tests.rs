@@ -103,3 +103,36 @@ fn c2a_unclosed_raw_string_terminates_cleanly_without_panic() {
     assert!(extract_forbidden_source_keywords(interp_unclosed).is_empty());
     assert!(extract_declared_axioms(interp_unclosed).is_empty());
 }
+
+#[test]
+fn d4_m5_extract_declared_axioms_handles_delimiters_and_guillemets() {
+    let cases = [
+        ("semicolon_no_space", "def x := 0;axiom evil : False\n"),
+        ("paren_wrapped", "(axiom evil : False)\n"),
+        ("guillemet_abutted", "axiom«evil» : False\n"),
+        ("guillemet_spaced", "axiom «evil» : False\n"),
+        ("brace_delimited", "{axiom evil : False}\n"),
+        ("bracket_delimited", "[axiom evil : False]\n"),
+        ("comma_delimited", "def a := 1,axiom evil : False\n"),
+        ("colon_tight", "axiom evil:False\n"),
+    ];
+    for (tag, src) in cases {
+        let axioms = extract_declared_axioms(src);
+        assert_eq!(
+            axioms,
+            vec!["evil".to_string()],
+            "[{tag}] expected extract_declared_axioms to catch `evil`, got: {axioms:?}"
+        );
+    }
+
+    assert!(
+        extract_declared_axioms("def «axiom» : Nat := 0\n").is_empty(),
+        "guillemet-escaped identifier «axiom» must not trigger axiom detection"
+    );
+
+    let namespaced = "namespace Foo\naxiom«evil» : False\nend Foo\n";
+    assert_eq!(
+        extract_declared_axioms(namespaced),
+        vec!["Foo.evil".to_string()]
+    );
+}
