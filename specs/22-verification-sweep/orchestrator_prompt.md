@@ -650,6 +650,22 @@ feature interactions before claiming completeness:
    hybrid KEM-DEM, NSLPK/Lowe, Shamir, and a basic ZK circuit) that pass the
    full pipeline without workarounds:
    `check` → `test` → `attack` → `estimate` → `bake` → `verify-artifact` → `latex`.
+5. **Two-layer per-module specialized test suites** (after splitting
+   monoliths into focused directories/modules):
+   - **Fast colocated unit tests (`#[cfg(test)]`):** millisecond-fast tests
+     next to each file covering each function's contract, edge values (`0`,
+     `1`, `MAX`, empty, negative, non-prime, etc.), and failure modes so
+     `cargo test --lib` stays fast during iteration.
+   - **Heavy specialized integration tests (`tests/<module>_*.rs`):**
+     property-based tests, fuzzing, differential checks, and adversarial
+     mutants targeted at each subsystem directory (e.g., `bound_algebra/`,
+     `game_lower/`, `certcheck/core_v3/`, `audit/`), runnable in parallel or
+     under nightly/gate profiles.
+   - Organize around module invariants and failure classes (not brittle
+     1-to-1 mirroring of trivial helpers). For any soundness-critical
+     module, pair every directory's tests with at least one negative /
+     adversarial case (or an O6 mutant) proving the test kills weakened
+     guards.
 
 ==============================================================================
 ## 8. Phase E --- Textbook conformance sweeps
@@ -1087,10 +1103,12 @@ evidence.
    `inventory/feature_matrix.tsv` covers every existing syntax construct,
    type, operator, stdlib primitive, tactic, and security notion across all
    12 modes/backends with zero silent partial cells; the `corpus/compositions/`
-   combination tests and `corpus/golden/` end-to-end workflow specs pass on
-   a fresh release build; unsupported paths emit actionable diagnostics; and
-   new primitives, richer libraries, website work, and studio polish are kept
-   cleanly out of scope for later specs (e.g., 20, 21, 23).
+   combination tests, `corpus/golden/` end-to-end workflow specs, and
+   two-layer per-module test suites (`#[cfg(test)]` + `tests/<module>_*.rs`
+   with negative/adversarial or O6 mutant coverage on soundness modules) pass
+   on a fresh release build; unsupported paths emit actionable diagnostics;
+   and new primitives, richer libraries, website work, and studio polish are
+   kept cleanly out of scope for later specs (e.g., 20, 21, 23).
 
 ==============================================================================
 ## Appendix A --- Starting snapshot (re-verify; do not trust)
