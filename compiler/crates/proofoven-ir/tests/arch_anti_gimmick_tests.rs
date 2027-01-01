@@ -427,3 +427,20 @@ fn no_hashmap_or_hashset_in_deterministic_crates_src() {
         hits,
     );
 }
+
+#[test]
+fn no_prod_rust_file_over_1000_loc() {
+    let mut offenders = Vec::new();
+    for path in collect_crate_subdirs("src") {
+        let loc = read_file(&path).lines().count();
+        if loc > 1000 {
+            offenders.push(format!("{} ({loc} LOC)", rel_display(&path)));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "Invariant 9 (no Rust src/ file > 1,000 LOC) violated ({} file(s)):\n{}",
+        offenders.len(),
+        offenders.join("\n")
+    );
+}

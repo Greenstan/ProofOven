@@ -21,6 +21,7 @@ pub mod legacy_flow;
 pub mod legacy_reach;
 pub mod legacy_witnesses;
 pub mod stage_runner;
+pub mod stage_steps;
 pub mod zk_checks;
 
 pub use ac4_audit::{run_ac4_zk_audit, Ac4CircuitReport};
@@ -42,8 +43,12 @@ pub use diags::{
 };
 pub use legacy_witnesses::inject_legacy_primitive_protocol_witnesses;
 pub use stage_runner::{
-    classify_theorem_provenance, run_pure_verification_pipeline, PurePipelineConfig,
-    PurePipelineOutput,
+    classify_theorem_provenance, run_pure_verification_pipeline,
+    run_pure_verification_pipeline_on_ast, PurePipelineConfig, PurePipelineOutput,
+};
+pub use stage_steps::{
+    run_pure_stage1b_infoflow, run_pure_stage2_core, run_pure_stage2_gate,
+    run_pure_stage3_prove_and_coverage,
 };
 pub use zk_checks::{
     ast_has_user_plugins, infoflow_report_to_diags, plugin_finding_to_diag,

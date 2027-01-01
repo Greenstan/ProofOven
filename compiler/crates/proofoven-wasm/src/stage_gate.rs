@@ -9,21 +9,29 @@ use proofoven_cryptanalysis::witness::{
     AccessModel, AnalysisReport, AttackGoal, AttackWitness,
 };
 use proofoven_cryptanalysis::{
-    run_l1_falsifier, verify_oven_trace_equiv, AttackOptions, EquivBudget, EquivVerdict,
+    verify_oven_trace_equiv, AttackOptions, EquivBudget, EquivVerdict,
 };
 use proofoven_eval::{run_tests, EvalOptions};
 use proofoven_ir::{BurnCause, DiagnosticEnvelope, OvenVerdict, Severity, TypedIr};
 use proofoven_pipeline::{
-    ast_has_user_plugins, dedup_diagnostics, infoflow_report_to_diags, plugin_finding_to_diag,
-    run_zk_bake_checks, validate_claim_notion_resolution,
+    ast_has_user_plugins, dedup_diagnostics, plugin_finding_to_diag, run_pure_stage1b_infoflow,
+    run_pure_stage2_core, run_zk_bake_checks, validate_claim_notion_resolution, PurePipelineConfig,
 };
-use proofoven_prover::{check_infoflow, HopStatus, ProverReport};
+use proofoven_prover::{HopStatus, ProverReport};
 use proofoven_syntax::Span;
 
 /// Run ZK/AC4 circuit detectors, user `detector`/`attack_model` plugins, and
 /// `verify_oven_trace_equiv` (when `diff` protocol constructs are present),
 /// folding findings into `analysis`. Shared by `run_wasm_stage1_stage2_gate` and `attack`.
 pub(crate) fn run_extra_cryptanalysis_checks(ir: &TypedIr, analysis: &mut AnalysisReport) {
+    run_extra_cryptanalysis_checks_impl(ir, analysis, true);
+}
+
+fn run_extra_cryptanalysis_checks_impl(
+    ir: &TypedIr,
+    analysis: &mut AnalysisReport,
+    include_zk: bool,
+) {
     let attack_opts = AttackOptions::default();
 
     // 1. Validate & execute user `detector` / `attack_model` plugins.
@@ -81,7 +89,7 @@ pub(crate) fn run_extra_cryptanalysis_checks(ir: &TypedIr, analysis: &mut Analys
     }
 
     // 2. Run AC4 finite-field solver + `UnderConstrainedCircuitDetector` on `zk_tx` / `@circuit`.
-    if !ir.zktx_items.is_empty() || ast_has_circuit_items(&ir.ast.items) {
+    if include_zk && (!ir.zktx_items.is_empty() || ast_has_circuit_items(&ir.ast.items)) {
         let _ = run_zk_bake_checks(&ir.ast, ir, attack_opts, analysis);
     }
 
@@ -225,17 +233,29 @@ pub(crate) fn run_wasm_stage1_stage2_gate(
         };
     }
 
-    // Stage 1b: Fast Owl-style information-flow pre-pass.
-    let infoflow_report = check_infoflow(&compiled.ir.ast, &compiled.ir);
-    let infoflow_diags = infoflow_report_to_diags(&infoflow_report);
+    let pipeline_cfg = PurePipelineConfig {
+        strict: false,
+        ..PurePipelineConfig::default()
+    };
+    let mut stage_audits = Vec::new();
+
+    // Stage 1b: Fast Owl-style information-flow pre-pass via shared pipeline stage.
+    let (_infoflow_report, infoflow_diags) =
+        run_pure_stage1b_infoflow(&compiled.ir.ast, &compiled.ir, &pipeline_cfg, &mut stage_audits);
     all_diags.extend(env_diags_to_wasm(source, &infoflow_diags));
     let (after_infoflow_verdict, infoflow_has_errors) =
         fold_error_diagnostics(stage1_verdict, &infoflow_diags);
 
-    // Stage 2: run L1 falsifier attacks, ZK/AC4 circuit analysis, user plugins, and
-    // trace equivalence (when `diff` protocol constructs are present).
-    let mut analysis = run_l1_falsifier(&compiled.ir);
-    run_extra_cryptanalysis_checks(&compiled.ir, &mut analysis);
+    // Stage 2: run L1 falsifier, legacy primitive witnesses, and ZK/AC4 checks via
+    // shared pipeline stage, then user plugins and trace equivalence without duplicating ZK.
+    let mut analysis = run_pure_stage2_core(
+        &compiled.ir.ast,
+        &compiled.ir,
+        None,
+        &pipeline_cfg,
+        &mut stage_audits,
+    );
+    run_extra_cryptanalysis_checks_impl(&compiled.ir, &mut analysis, false);
 
     // Stage 2b: inline tests & scheme auto-properties (non-I/O, bounded steps).
     let mut test_diags = Vec::new();

@@ -1,33 +1,39 @@
 //! Unified pure Stage 1–3 verification pipeline runner (WASM-compatible).
 
-use crate::claim_extract::extract_security_claims;
-use crate::claim_gate::gate_analysis_against_claims;
 use crate::claim_types::ClaimSet;
 use crate::claim_validate::validate_claim_notion_resolution;
-use crate::coverage::collect_uncovered_security_target_diags;
 use crate::diags::{dedup_diagnostics, lower_and_check_with_level};
-use crate::legacy_witnesses::inject_legacy_primitive_protocol_witnesses;
-use crate::zk_checks::{infoflow_report_to_diags, run_zk_bake_checks};
+use crate::stage_steps::{
+    run_pure_stage1b_infoflow, run_pure_stage2_core, run_pure_stage2_gate,
+    run_pure_stage3_prove_and_coverage,
+};
 use proofoven_cryptanalysis::plugin_registry::DetectorRegistry;
-use proofoven_cryptanalysis::{run_l1_falsifier_with_options, AnalysisReport, AttackOptions};
+use proofoven_cryptanalysis::{AnalysisReport, AttackOptions, AttackWitness};
 use proofoven_ir::audit_types::{StageAudit, StageRunStatus};
 use proofoven_ir::{
-    ClaimAuditRecord, ClaimProvenance, CompileResult, DiagnosticEnvelope, OvenVerdict, Severity,
+    check_adequacy, ClaimAuditRecord, ClaimProvenance, CompileResult, DiagnosticEnvelope,
+    OvenVerdict, Severity,
 };
-use proofoven_prover::{check_infoflow, prove_ir, InfoFlowReport, ProverConfig, ProverReport};
+use proofoven_prover::{InfoFlowReport, ProverConfig, ProverReport};
 use proofoven_syntax::{Level, SourceFile};
 use std::collections::BTreeSet;
 
 /// Configuration for the pure, filesystem-free verification pipeline.
 ///
-/// Defaults are strictly fail-closed (`strict: true`, `run_zk_checks: true`,
-/// `run_infoflow: true`).
+/// Defaults are strictly fail-closed (`strict: true`, `run_adequacy: true`,
+/// `run_zk_checks: true`, `run_infoflow: true`, `run_falsifier: true`,
+/// `run_prover: true`, `strict_l3_auto: true`).
 #[derive(Debug, Clone)]
 pub struct PurePipelineConfig {
     pub level_override: Option<Level>,
     pub strict: bool,
+    pub run_adequacy: bool,
     pub run_zk_checks: bool,
     pub run_infoflow: bool,
+    pub run_falsifier: bool,
+    pub run_prover: bool,
+    pub strict_l3_auto: bool,
+    pub prover_config_override: Option<ProverConfig>,
     pub attack_opts: AttackOptions,
 }
 
@@ -36,14 +42,20 @@ impl Default for PurePipelineConfig {
         Self {
             level_override: None,
             strict: true,
+            run_adequacy: true,
             run_zk_checks: true,
             run_infoflow: true,
+            run_falsifier: true,
+            run_prover: true,
+            strict_l3_auto: true,
+            prover_config_override: None,
             attack_opts: AttackOptions::default(),
         }
     }
 }
 
-/// Aggregated output of [`run_pure_verification_pipeline`].
+/// Aggregated output of [`run_pure_verification_pipeline`] and
+/// [`run_pure_verification_pipeline_on_ast`].
 #[derive(Debug, Clone)]
 pub struct PurePipelineOutput {
     pub source_blake3: String,
@@ -53,6 +65,7 @@ pub struct PurePipelineOutput {
     pub infoflow_report: Option<InfoFlowReport>,
     pub infoflow_diags: Vec<DiagnosticEnvelope>,
     pub analysis: AnalysisReport,
+    pub unclaimed_witnesses: Vec<AttackWitness>,
     pub claims: ClaimSet,
     pub prover_report: Option<ProverReport>,
     pub uncovered_diags: Vec<DiagnosticEnvelope>,
@@ -88,7 +101,79 @@ pub fn classify_theorem_provenance(
     }
 }
 
-/// Execute Stage 1 (parse, lower, static/plugin/notion checks), Stage 1b
+/// Execute Stage 1–3 purely in memory on an already-parsed `SourceFile`.
+pub fn run_pure_verification_pipeline_on_ast(
+    ast: SourceFile,
+    source_blake3: String,
+    source_label: &str,
+    cfg: &PurePipelineConfig,
+) -> PurePipelineOutput {
+    let mut stage_audits = Vec::new();
+
+    // Stage 1: lower -> adequacy -> plugins -> notion resolution -> dedup.
+    let compiled = lower_and_check_with_level(ast.clone(), cfg.level_override);
+    let mut static_diags = compiled.diagnostics.clone();
+    if cfg.run_adequacy {
+        static_diags.extend(check_adequacy(&compiled.ir));
+        if cfg.strict && matches!(compiled.ir.level, Level::L2 | Level::L3) {
+            for d in &mut static_diags {
+                if d.code == "W_ADEQ_MISSING_PARTIES" {
+                    d.severity = Severity::Error;
+                    d.verdict_impact = OvenVerdict::Underbaked;
+                }
+            }
+        }
+    }
+    static_diags.extend(DetectorRegistry::validate_oven_plugins(&ast));
+    static_diags.extend(validate_claim_notion_resolution(&ast, &compiled.ir));
+    static_diags = dedup_diagnostics(static_diags);
+    stage_audits.push(StageAudit {
+        stage: "stage1_parse_lower_check".to_string(),
+        status: StageRunStatus::Ran,
+        digest: Some(source_blake3.clone()),
+        elapsed_ms: None,
+    });
+
+    let (infoflow_report, infoflow_diags) =
+        run_pure_stage1b_infoflow(&compiled.ir.ast, &compiled.ir, cfg, &mut stage_audits);
+    let mut analysis =
+        run_pure_stage2_core(&ast, &compiled.ir, None, cfg, &mut stage_audits);
+    let (claims, unclaimed_witnesses) =
+        run_pure_stage2_gate(&ast, &compiled.ir, source_label, &mut analysis);
+
+    let empty_idx = BTreeSet::new();
+    let empty_protos = BTreeSet::new();
+    let (prover_report, uncovered_diags, uncovered_underbaked, claim_records) =
+        run_pure_stage3_prove_and_coverage(
+            &ast,
+            &compiled.ir,
+            &static_diags,
+            &empty_idx,
+            &empty_protos,
+            &empty_protos,
+            cfg,
+            &mut stage_audits,
+        );
+
+    PurePipelineOutput {
+        source_blake3,
+        ast,
+        compiled,
+        static_diags,
+        infoflow_report,
+        infoflow_diags,
+        analysis,
+        unclaimed_witnesses,
+        claims,
+        prover_report,
+        uncovered_diags,
+        uncovered_underbaked,
+        stage_audits,
+        claim_records,
+    }
+}
+
+/// Execute Stage 1 (parse, lower, static/adequacy/plugin/notion checks), Stage 1b
 /// (information flow), Stage 2 (L1 falsifier, legacy primitive audit, AC4 ZK
 /// checks, claim gating), and Stage 3 (prover & coverage) purely in memory.
 pub fn run_pure_verification_pipeline(
@@ -102,146 +187,12 @@ pub fn run_pure_verification_pipeline(
             .collect::<Vec<_>>()
             .join("; ")
     })?;
-
-    let mut stage_audits = Vec::new();
-
-    // Stage 1: lower -> plugins -> notion resolution -> dedup.
-    let compiled = lower_and_check_with_level(ast.clone(), cfg.level_override);
-    let mut static_diags = compiled.diagnostics.clone();
-    static_diags.extend(DetectorRegistry::validate_oven_plugins(&ast));
-    static_diags.extend(validate_claim_notion_resolution(&ast, &compiled.ir));
-    static_diags = dedup_diagnostics(static_diags);
-    stage_audits.push(StageAudit {
-        stage: "stage1_parse_lower_check".to_string(),
-        status: StageRunStatus::Ran,
-        digest: Some(source_blake3.clone()),
-        elapsed_ms: None,
-    });
-
-    // Stage 1b: information-flow pre-pass.
-    let (infoflow_report, infoflow_diags) = if cfg.run_infoflow {
-        let report = check_infoflow(&compiled.ir.ast, &compiled.ir);
-        let diags = infoflow_report_to_diags(&report);
-        stage_audits.push(StageAudit {
-            stage: "stage1b_infoflow".to_string(),
-            status: StageRunStatus::Ran,
-            digest: Some(compiled.ir.blake3_digest.clone()),
-            elapsed_ms: None,
-        });
-        (Some(report), diags)
-    } else {
-        stage_audits.push(StageAudit {
-            stage: "stage1b_infoflow".to_string(),
-            status: StageRunStatus::Skipped {
-                reason: "run_infoflow=false".to_string(),
-            },
-            digest: None,
-            elapsed_ms: None,
-        });
-        (None, Vec::new())
-    };
-
-    // Stage 2: L1 falsifier + legacy witnesses + optional ZK checks + claim gating.
-    let mut analysis = run_l1_falsifier_with_options(&compiled.ir, cfg.attack_opts);
-    inject_legacy_primitive_protocol_witnesses(&ast, &compiled.ir, &mut analysis, cfg.strict);
-    if cfg.run_zk_checks {
-        let _zk_reports = run_zk_bake_checks(&ast, &compiled.ir, cfg.attack_opts, &mut analysis);
-        stage_audits.push(StageAudit {
-            stage: "stage2_falsify_and_zk".to_string(),
-            status: StageRunStatus::Ran,
-            digest: Some(compiled.ir.blake3_digest.clone()),
-            elapsed_ms: None,
-        });
-    } else {
-        stage_audits.push(StageAudit {
-            stage: "stage2_falsify_and_zk".to_string(),
-            status: StageRunStatus::Skipped {
-                reason: "run_zk_checks=false".to_string(),
-            },
-            digest: None,
-            elapsed_ms: None,
-        });
-    }
-
-    let claims = extract_security_claims(&ast, &compiled.ir);
-    if claims.claims.is_empty() {
-        if analysis.witnesses.is_empty()
-            && !analysis
-                .diagnostics
-                .iter()
-                .any(|d| d.severity == Severity::Error)
-        {
-            analysis.verdict = OvenVerdict::NoClaims;
-        }
-    } else {
-        gate_analysis_against_claims(&claims, "<memory>", &mut analysis);
-    }
-
-    // Stage 3: prover & coverage (skipped if Stage 1 produced any Raw error).
-    let has_stage1_raw_error = static_diags
-        .iter()
-        .any(|d| d.severity == Severity::Error && d.verdict_impact == OvenVerdict::Raw);
-    let (prover_report, uncovered_diags, uncovered_underbaked, claim_records) =
-        if !has_stage1_raw_error {
-            let prover_cfg = ProverConfig {
-                cli_strict: cfg.strict,
-                ..ProverConfig::default()
-            };
-            let report = prove_ir(&compiled.ir, &prover_cfg);
-            let empty_idx = BTreeSet::new();
-            let empty_protos = BTreeSet::new();
-            let (uncovered, any_underbaked) = collect_uncovered_security_target_diags(
-                &ast,
-                &compiled.ir,
-                &report,
-                &empty_idx,
-                &empty_protos,
-                &empty_protos,
-            );
-            let records = report
-                .theorems
-                .iter()
-                .map(|t| ClaimAuditRecord {
-                    target: t.theorem_name.clone(),
-                    claim: t.claimed_bound.clone(),
-                    verdict: t.verdict,
-                    provenance: classify_theorem_provenance(&t.theorem_name, t.verdict, None, None),
-                })
-                .collect();
-            stage_audits.push(StageAudit {
-                stage: "stage3_prove_and_coverage".to_string(),
-                status: StageRunStatus::Ran,
-                digest: Some(compiled.ir.blake3_digest.clone()),
-                elapsed_ms: None,
-            });
-            (Some(report), uncovered, any_underbaked, records)
-        } else {
-            stage_audits.push(StageAudit {
-                stage: "stage3_prove_and_coverage".to_string(),
-                status: StageRunStatus::Skipped {
-                    reason: "skipped due to Stage 1 errors".to_string(),
-                },
-                digest: None,
-                elapsed_ms: None,
-            });
-            (None, Vec::new(), false, Vec::new())
-        };
-
-    Ok(PurePipelineOutput {
-        source_blake3,
+    Ok(run_pure_verification_pipeline_on_ast(
         ast,
-        compiled,
-        static_diags,
-        infoflow_report,
-        infoflow_diags,
-        analysis,
-        claims,
-        prover_report,
-        uncovered_diags,
-        uncovered_underbaked,
-        stage_audits,
-        claim_records,
-    })
+        source_blake3,
+        "<memory>",
+        cfg,
+    ))
 }
 
 #[cfg(test)]

@@ -9,8 +9,10 @@ use proofoven_certcheck::{
 };
 use proofoven_ir::{lower_and_check, ClaimProvenance, DiagnosticEnvelope, OvenVerdict};
 use proofoven_lean_bridge::{emit_certcheck_v1, emit_lean_certificate};
-use proofoven_pipeline::{collect_uncovered_security_target_diags, dedup_diagnostics};
-use proofoven_prover::{prove_ir, ProverConfig};
+use proofoven_pipeline::{
+    dedup_diagnostics, run_pure_stage3_prove_and_coverage, PurePipelineConfig,
+};
+use proofoven_prover::ProverConfig;
 use proofoven_syntax::{parse, Level};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -76,19 +78,40 @@ pub(crate) fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
     cfg.target_bits = target_bits;
     cfg.quantum = quantum;
 
-    let report = prove_ir(&compiled.ir, &cfg);
-    let mut stage3_env = report.diagnostics.clone();
-    stage3_env.extend(collect_s17_a_06_inconclusive_diags(&report));
+    let pipeline_cfg = PurePipelineConfig {
+        strict: false,
+        prover_config_override: Some(cfg),
+        ..PurePipelineConfig::default()
+    };
     let empty_usize = BTreeSet::new();
     let empty_strs = BTreeSet::new();
-    let (uncovered_diags, _) = collect_uncovered_security_target_diags(
+    let mut stage_audits = Vec::new();
+    let (report_opt, uncovered_diags, _, _) = run_pure_stage3_prove_and_coverage(
         &compiled.ir.ast,
         &compiled.ir,
-        &report,
+        &[],
         &empty_usize,
         &empty_strs,
         &empty_strs,
+        &pipeline_cfg,
+        &mut stage_audits,
     );
+    let report = match report_opt {
+        Some(r) => r,
+        None => {
+            return to_json(&BakeResponse {
+                ok: false,
+                verdict: "Raw".to_string(),
+                provenance: wasm_provenance(),
+                diagnostics: all_diags,
+                report: serde_json::Value::Null,
+                lean_code: None,
+                error: Some("Stage 3 prover did not run".to_string()),
+            });
+        }
+    };
+    let mut stage3_env = report.diagnostics.clone();
+    stage3_env.extend(collect_s17_a_06_inconclusive_diags(&report));
     stage3_env.extend(uncovered_diags);
     stage3_env = dedup_diagnostics(stage3_env);
     all_diags.extend(env_diags_to_wasm(source, &stage3_env));
@@ -190,26 +213,51 @@ pub(crate) fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
         });
     }
 
-    // Stage 3: Prover
+    // Stage 3: Prover & coverage check via shared pipeline stage
     let cfg = ProverConfig {
         target_bits: 128.0,
         quantum,
         strict_l3: level == Level::L3,
         ..ProverConfig::default()
     };
-    let report = prove_ir(&compiled.ir, &cfg);
-    let mut stage3_env = report.diagnostics.clone();
-    stage3_env.extend(collect_s17_a_06_inconclusive_diags(&report));
+    let pipeline_cfg = PurePipelineConfig {
+        strict: false,
+        prover_config_override: Some(cfg),
+        ..PurePipelineConfig::default()
+    };
     let empty_usize = BTreeSet::new();
     let empty_strs = BTreeSet::new();
-    let (uncovered_diags, _) = collect_uncovered_security_target_diags(
+    let mut stage_audits = Vec::new();
+    let (report_opt, uncovered_diags, _, _) = run_pure_stage3_prove_and_coverage(
         &compiled.ir.ast,
         &compiled.ir,
-        &report,
+        &[],
         &empty_usize,
         &empty_strs,
         &empty_strs,
+        &pipeline_cfg,
+        &mut stage_audits,
     );
+    let report = match report_opt {
+        Some(r) => r,
+        None => {
+            return to_json(&BakeCertifyRustResponse {
+                ok: false,
+                verdict: "Raw".to_string(),
+                provenance: wasm_provenance(),
+                certified_rust: false,
+                level: level_str,
+                blake3_digest,
+                proof_pure_digest,
+                certificates: Vec::new(),
+                cert_results: Vec::new(),
+                diagnostics: all_diags,
+                error: Some("Stage 3 prover did not run".to_string()),
+            });
+        }
+    };
+    let mut stage3_env = report.diagnostics.clone();
+    stage3_env.extend(collect_s17_a_06_inconclusive_diags(&report));
     stage3_env.extend(uncovered_diags);
     stage3_env = dedup_diagnostics(stage3_env);
     all_diags.extend(env_diags_to_wasm(src, &stage3_env));
