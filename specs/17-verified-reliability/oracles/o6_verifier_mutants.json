@@ -41,7 +41,7 @@
   },
   {
     "id": "MUT-LIVE-06-AUDIT-INLINE-AXIOM",
-    "file": "compiler/crates/proofoven-lean-bridge/src/audit.rs",
+    "file": "compiler/crates/proofoven-lean-bridge/src/audit/source_scan.rs",
     "target": "        for (ti, (is_guillemet, tok)) in decl_tokens.iter().enumerate() {\n            if !is_guillemet && tok == \"axiom\" {",
     "replacement": "        for (ti, (is_guillemet, tok)) in decl_tokens.iter().enumerate() {\n            if ti == 0 && !is_guillemet && tok == \"axiom\" {",
     "description": "Only inspect token 0 for axiom keyword, missing inline axiom declarations after raw strings",
@@ -49,7 +49,7 @@
   },
   {
     "id": "MUT-LIVE-07-AUDIT-RAW-STRING-HASHES",
-    "file": "compiler/crates/proofoven-lean-bridge/src/audit.rs",
+    "file": "compiler/crates/proofoven-lean-bridge/src/audit/lexer.rs",
     "target": "            if h == hashes {\n                return Some(i + 1 + hashes);\n            }",
     "replacement": "            if h <= hashes {\n                return Some(i + 1 + hashes);\n            }",
     "description": "Close Lean raw string literals prematurely on fewer '#' delimiters than opened, hiding trailing axioms",
