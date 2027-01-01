@@ -23,6 +23,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use num_bigint::{BigInt, BigUint};
+use proofoven_ir::call_schema::{classify_verify_owner, resolve_call_args_aead_flex, VerifyKind};
 use proofoven_ir::TypedIr;
 use proofoven_syntax::{BinOp, Expr, Pattern, ProtoStmt, Spanned, Stmt, TopDecl, UnaryOp};
 #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
@@ -273,7 +275,24 @@ fn apply_subst_bounded(term: &Term, subst: &Subst, max_size: usize) -> Result<Te
                 for a in args {
                     out.push(rec(a, subst, depth + 1, budget)?);
                 }
-                Ok(Term::app(n.clone(), out))
+                let app = Term::app(n.clone(), out);
+                if n == "verify"
+                    && matches!(&app, Term::App(_, a) if a.len() == 3)
+                    && matches!(app.normalize(), Term::Pub(ref s) if s == "true")
+                {
+                    Ok(Term::pub_const("bool:true"))
+                } else if n == "mac_verify_eq" {
+                    if let Term::App(_, ref a) = app {
+                        if a.len() == 2 {
+                            if let Some(b) = eval_mac_verify_term(&a[0], &a[1]) {
+                                return Ok(b);
+                            }
+                        }
+                    }
+                    Ok(app)
+                } else {
+                    Ok(app)
+                }
             }
         }
     }
@@ -285,6 +304,18 @@ fn apply_subst_bounded(term: &Term, subst: &Subst, max_size: usize) -> Result<Te
         return Err("normalized term exceeds max_term_size budget".to_string());
     }
     Ok(norm)
+}
+
+fn eval_mac_verify_term(tag: &Term, expected: &Term) -> Option<Term> {
+    let t = tag.normalize();
+    let e = expected.normalize();
+    if t.eq_modulo(&e) {
+        Some(Term::pub_const("bool:true"))
+    } else if t.is_ground() && e.is_ground() {
+        Some(Term::pub_const("bool:false"))
+    } else {
+        None
+    }
 }
 
 /// Check whether a ground/symbolic term contains an unreduced destructor at top level.
@@ -724,6 +755,7 @@ impl RecipeTest {
 pub enum StaticEquivResult {
     Equivalent { derived_terms: usize },
     Distinguished(StaticDiffWitness),
+    Inconclusive { reason: String, derived_terms: usize },
 }
 
 /// Derived deductive entry in a bi-frame closure.
@@ -756,7 +788,7 @@ pub fn check_static_equivalence(
     let left_norm: Vec<Term> = left_frame.iter().map(Term::normalize).collect();
     let right_norm: Vec<Term> = right_frame.iter().map(Term::normalize).collect();
 
-    let (entries, early_witness) = compute_biframe_closure(
+    let (entries, early_witness, mut truncation_reason) = compute_biframe_closure(
         &left_norm,
         &right_norm,
         public_names,
@@ -802,21 +834,32 @@ pub fn check_static_equivalence(
             term_contains_fn(t, "pair_e") || (enable_pairings && term_contains_dh(t))
         });
     if has_pairing_or_dh {
-        let dh_indices: Vec<usize> = entries
+        let all_dh_indices: Vec<usize> = entries
             .iter()
             .enumerate()
             .filter(|(_, e)| {
                 matches!(e.left, Term::DhExp(_, _) | Term::Pub(_))
                     || matches!(e.right, Term::DhExp(_, _) | Term::Pub(_))
             })
-            .take(16)
             .map(|(i, _)| i)
             .collect();
+        if all_dh_indices.len() > 16 {
+            truncation_reason.get_or_insert_with(|| {
+                format!(
+                    "pairing closure truncated to 16 of {} DH/public candidates",
+                    all_dh_indices.len()
+                )
+            });
+        }
+        let dh_indices: Vec<usize> = all_dh_indices.into_iter().take(16).collect();
         let mut paired: Vec<BiEntry> = Vec::new();
-        for &i in &dh_indices {
+        'pair_outer: for &i in &dh_indices {
             for &j in &dh_indices {
                 if paired.len() >= 128 {
-                    break;
+                    truncation_reason.get_or_insert_with(|| {
+                        "pairing closure hit 128-term cap".to_string()
+                    });
+                    break 'pair_outer;
                 }
                 let r = Recipe::pair_e(entries[i].recipe.clone(), entries[j].recipe.clone());
                 let lt = Term::pair_e(entries[i].left.clone(), entries[j].left.clone()).normalize();
@@ -828,6 +871,10 @@ pub fn check_static_equivalence(
                         left: lt,
                         right: rt,
                     });
+                } else {
+                    truncation_reason.get_or_insert_with(|| {
+                        format!("pairing term exceeded max_term_size ({max_term_size})")
+                    });
                 }
             }
         }
@@ -836,6 +883,13 @@ pub fn check_static_equivalence(
         if let Some(w) = find_equality_mismatch(&all, &left_norm, &right_norm, max_term_size) {
             return StaticEquivResult::Distinguished(w);
         }
+    }
+
+    if let Some(reason) = truncation_reason {
+        return StaticEquivResult::Inconclusive {
+            reason,
+            derived_terms: entries.len(),
+        };
     }
 
     StaticEquivResult::Equivalent {
@@ -865,6 +919,41 @@ fn find_equality_mismatch(
     None
 }
 
+fn push_closure_entry(
+    entries: &mut Vec<BiEntry>,
+    seen: &mut BTreeSet<(Term, Term)>,
+    truncation_reason: &mut Option<String>,
+    max_terms: usize,
+    max_term_size: usize,
+    recipe: Recipe,
+    left: Term,
+    right: Term,
+) -> bool {
+    let key = (left, right);
+    if seen.contains(&key) {
+        return false;
+    }
+    if entries.len() >= max_terms {
+        truncation_reason.get_or_insert_with(|| {
+            format!("static equivalence closure hit max_terms cap ({max_terms})")
+        });
+        return false;
+    }
+    if key.0.size() > max_term_size || key.1.size() > max_term_size {
+        truncation_reason.get_or_insert_with(|| {
+            format!("static equivalence closure term exceeded max_term_size ({max_term_size})")
+        });
+        return false;
+    }
+    seen.insert(key.clone());
+    entries.push(BiEntry {
+        recipe,
+        left: key.0,
+        right: key.1,
+    });
+    true
+}
+
 fn compute_biframe_closure(
     left_frame: &[Term],
     right_frame: &[Term],
@@ -872,58 +961,44 @@ fn compute_biframe_closure(
     enable_pairings: bool,
     max_terms: usize,
     max_term_size: usize,
-) -> (Vec<BiEntry>, Option<StaticDiffWitness>) {
+) -> (Vec<BiEntry>, Option<StaticDiffWitness>, Option<String>) {
     let mut entries: Vec<BiEntry> = Vec::new();
     let mut seen: BTreeSet<(Term, Term)> = BTreeSet::new();
-
-    let push_entry = |entries: &mut Vec<BiEntry>,
-                      seen: &mut BTreeSet<(Term, Term)>,
-                      recipe: Recipe,
-                      left: Term,
-                      right: Term| {
-        if entries.len() >= max_terms {
-            return false;
-        }
-        if left.size() > max_term_size || right.size() > max_term_size {
-            return false;
-        }
-        if seen.insert((left.clone(), right.clone())) {
-            entries.push(BiEntry {
-                recipe,
-                left,
-                right,
-            });
-            true
-        } else {
-            false
-        }
-    };
+    let mut truncation_reason: Option<String> = None;
 
     // Frame handles ax_0 .. ax_{n-1}.
     for i in 0..left_frame.len().min(right_frame.len()) {
-        // Keep EVERY handle even if two handles have the exact same (L, R) pair,
-        // wait: if two handles have the same (L, R) pair we still want equality checks
-        // if another handle differs; deduplicating (L, R) only drops identical-on-both-sides duplicates.
-        // Still, check if any prior handle already distinguishes against handle i!
         let li = left_frame[i].clone();
         let ri = right_frame[i].clone();
         for prev in &entries {
             if (prev.left == li) != (prev.right == ri) {
                 let test = RecipeTest::Equality(prev.recipe.clone(), Recipe::Handle(i));
                 if let Some(w) = test.verify_on_frames(left_frame, right_frame, max_term_size) {
-                    return (entries, Some(w));
+                    return (entries, Some(w), None);
                 }
             }
         }
-        push_entry(&mut entries, &mut seen, Recipe::Handle(i), li, ri);
+        push_closure_entry(
+            &mut entries,
+            &mut seen,
+            &mut truncation_reason,
+            max_terms,
+            max_term_size,
+            Recipe::Handle(i),
+            li,
+            ri,
+        );
     }
 
     // Standard public constants + protocol public names.
     for std_pub in ["zero", "one", "g", "true"] {
         let t = Term::pub_const(std_pub);
-        push_entry(
+        push_closure_entry(
             &mut entries,
             &mut seen,
+            &mut truncation_reason,
+            max_terms,
+            max_term_size,
             Recipe::pub_const(std_pub),
             t.clone(),
             t,
@@ -931,9 +1006,12 @@ fn compute_biframe_closure(
     }
     for name in public_names {
         let t = Term::pub_const(name);
-        push_entry(
+        push_closure_entry(
             &mut entries,
             &mut seen,
+            &mut truncation_reason,
+            max_terms,
+            max_term_size,
             Recipe::pub_const(name),
             t.clone(),
             t,
@@ -951,6 +1029,7 @@ fn compute_biframe_closure(
             .any(term_contains_dh);
 
     // Fixpoint destructor + algebraic cancellation closure.
+    let mut converged = false;
     for _round in 0..16 {
         let prev_len = entries.len();
         let snapshot = entries.clone();
@@ -962,20 +1041,26 @@ fn compute_biframe_closure(
             if l_pair != r_pair {
                 let test = RecipeTest::DestructorSuccess(Recipe::fst(e.recipe.clone()));
                 if let Some(w) = test.verify_on_frames(left_frame, right_frame, max_term_size) {
-                    return (entries, Some(w));
+                    return (entries, Some(w), None);
                 }
             }
             if let (Term::Pair(la, lb), Term::Pair(ra, rb)) = (&e.left, &e.right) {
-                push_entry(
+                push_closure_entry(
                     &mut entries,
                     &mut seen,
+                    &mut truncation_reason,
+                    max_terms,
+                    max_term_size,
                     Recipe::fst(e.recipe.clone()),
                     (**la).clone(),
                     (**ra).clone(),
                 );
-                push_entry(
+                push_closure_entry(
                     &mut entries,
                     &mut seen,
+                    &mut truncation_reason,
+                    max_terms,
+                    max_term_size,
                     Recipe::snd(e.recipe.clone()),
                     (**lb).clone(),
                     (**rb).clone(),
@@ -990,7 +1075,7 @@ fn compute_biframe_closure(
                     .iter()
                     .map(|k| (k.recipe.clone(), k.left.clone(), k.right.clone()))
                     .collect();
-                // Also synthesize derived encryption keys (e.g. `kdf(k, n, ad)`) from known
+                // Also synthesize derived encryption keys (e.g. `kdf(k, (n, ad))`) from known
                 // frame entries and public constants so AEAD ciphertexts open when all key
                 // ingredients are attacker-computable.
                 if let Term::SEnc(_, k_l) = &ct.left {
@@ -1033,13 +1118,16 @@ fn compute_biframe_closure(
                             if let Some(w) =
                                 test.verify_on_frames(left_frame, right_frame, max_term_size)
                             {
-                                return (entries, Some(w));
+                                return (entries, Some(w), None);
                             }
                         }
                         (Some(lm), Some(rm)) => {
-                            push_entry(
+                            push_closure_entry(
                                 &mut entries,
                                 &mut seen,
+                                &mut truncation_reason,
+                                max_terms,
+                                max_term_size,
                                 Recipe::sdec(ct.recipe.clone(), k_recipe.clone()),
                                 lm,
                                 rm,
@@ -1074,13 +1162,16 @@ fn compute_biframe_closure(
                             if let Some(w) =
                                 test.verify_on_frames(left_frame, right_frame, max_term_size)
                             {
-                                return (entries, Some(w));
+                                return (entries, Some(w), None);
                             }
                         }
                         (Some(lm), Some(rm)) => {
-                            push_entry(
+                            push_closure_entry(
                                 &mut entries,
                                 &mut seen,
+                                &mut truncation_reason,
+                                max_terms,
+                                max_term_size,
                                 Recipe::adec(ct.recipe.clone(), sk.recipe.clone()),
                                 lm,
                                 rm,
@@ -1119,13 +1210,16 @@ fn compute_biframe_closure(
                             if let Some(w) =
                                 test.verify_on_frames(left_frame, right_frame, max_term_size)
                             {
-                                return (entries, Some(w));
+                                return (entries, Some(w), None);
                             }
                         }
                         (Some(lm), Some(rm)) => {
-                            push_entry(
+                            push_closure_entry(
                                 &mut entries,
                                 &mut seen,
+                                &mut truncation_reason,
+                                max_terms,
+                                max_term_size,
                                 Recipe::open_sig(sig.recipe.clone(), pk_entry.recipe.clone()),
                                 lm,
                                 rm,
@@ -1140,10 +1234,25 @@ fn compute_biframe_closure(
         // (e) XOR cancellation closure
         if has_xor {
             let cap = snapshot.len().min(32);
-            for i in 0..cap {
+            if snapshot.len() > cap
+                && snapshot[cap..]
+                    .iter()
+                    .any(|e| term_contains_xor(&e.left) || term_contains_xor(&e.right))
+            {
+                truncation_reason.get_or_insert_with(|| {
+                    format!(
+                        "XOR closure truncated to {cap} of {} derived terms",
+                        snapshot.len()
+                    )
+                });
+            }
+            'xor_outer: for i in 0..cap {
                 for j in (i + 1)..cap {
                     if entries.len() >= max_terms {
-                        break;
+                        truncation_reason.get_or_insert_with(|| {
+                            format!("static equivalence closure hit max_terms cap ({max_terms}) during XOR closure")
+                        });
+                        break 'xor_outer;
                     }
                     let shares_l = xor_shares_summand(&snapshot[i].left, &snapshot[j].left);
                     let shares_r = xor_shares_summand(&snapshot[i].right, &snapshot[j].right);
@@ -1152,9 +1261,12 @@ fn compute_biframe_closure(
                             Term::xor(snapshot[i].left.clone(), snapshot[j].left.clone()).normalize();
                         let xr = Term::xor(snapshot[i].right.clone(), snapshot[j].right.clone())
                             .normalize();
-                        push_entry(
+                        push_closure_entry(
                             &mut entries,
                             &mut seen,
+                            &mut truncation_reason,
+                            max_terms,
+                            max_term_size,
                             Recipe::xor(snapshot[i].recipe.clone(), snapshot[j].recipe.clone()),
                             xl,
                             xr,
@@ -1166,17 +1278,38 @@ fn compute_biframe_closure(
 
         // (f) DH exponentiation closure (when known exponents combine with DH group elements)
         if has_dh {
+            let is_gen = |t: &Term| {
+                *t == Term::generator() || matches!(t, Term::Pub(s) if s == "ident:g")
+            };
             let cap = snapshot.len().min(24);
+            if snapshot.len() > cap
+                && snapshot[cap..].iter().any(|e| {
+                    matches!(e.left, Term::DhExp(_, _))
+                        || matches!(e.right, Term::DhExp(_, _))
+                        || is_gen(&e.left)
+                        || is_gen(&e.right)
+                })
+            {
+                truncation_reason.get_or_insert_with(|| {
+                    format!(
+                        "DH closure truncated to {cap} of {} derived terms",
+                        snapshot.len()
+                    )
+                });
+            }
             for base_e in &snapshot[..cap] {
                 let is_group_base = matches!(base_e.left, Term::DhExp(_, _))
                     || matches!(base_e.right, Term::DhExp(_, _))
-                    || base_e.left == Term::generator()
-                    || base_e.right == Term::generator();
+                    || is_gen(&base_e.left)
+                    || is_gen(&base_e.right);
                 if !is_group_base {
                     continue;
                 }
                 for exp_e in &snapshot[..cap] {
                     if entries.len() >= max_terms {
+                        truncation_reason.get_or_insert_with(|| {
+                            format!("static equivalence closure hit max_terms cap ({max_terms}) during DH closure")
+                        });
                         break;
                     }
                     // Avoid building towers of DH-inside-exponent.
@@ -1199,9 +1332,12 @@ fn compute_biframe_closure(
                         .iter()
                         .any(|s| s.left == dl || s.right == dr);
                     if simplifies || matches_existing {
-                        push_entry(
+                        push_closure_entry(
                             &mut entries,
                             &mut seen,
+                            &mut truncation_reason,
+                            max_terms,
+                            max_term_size,
                             Recipe::dh_exp(base_e.recipe.clone(), exp_e.recipe.clone()),
                             dl,
                             dr,
@@ -1215,14 +1351,21 @@ fn compute_biframe_closure(
         if entries.len() > prev_len {
             if let Some(w) = find_equality_mismatch(&entries, left_frame, right_frame, max_term_size)
             {
-                return (entries, Some(w));
+                return (entries, Some(w), None);
             }
         } else {
+            converged = true;
             break;
         }
     }
 
-    (entries, None)
+    if !converged {
+        truncation_reason.get_or_insert_with(|| {
+            "static equivalence closure reached 16-round limit without converging".to_string()
+        });
+    }
+
+    (entries, None, truncation_reason)
 }
 
 fn xor_summands(t: &Term, out: &mut Vec<Term>) {
@@ -1708,7 +1851,7 @@ pub fn verify_trace_equivalence(proc: &BiProcess, budget: &EquivBudget) -> Equiv
 
     // Immediate static-equivalence check on initial frame.
     let mut static_checks = 1usize;
-    if let StaticEquivResult::Distinguished(w) = check_static_equivalence(
+    match check_static_equivalence(
         &init_left,
         &init_right,
         &proc.public_names,
@@ -1716,21 +1859,33 @@ pub fn verify_trace_equivalence(proc: &BiProcess, budget: &EquivBudget) -> Equiv
         budget.max_static_terms,
         budget.max_term_size,
     ) {
-        let mut trace = DistinguishingTrace {
-            protocol_name: proc.name.clone(),
-            steps: Vec::new(),
-            kind: DistinguishKind::StaticEquivalence(w.clone()),
-            left_frame: init_left,
-            right_frame: init_right,
-            nodes_explored: 1,
-            reexecuted_verified: false,
-            summary: format!(
-                "[{}] Initial frame distinguished: {}",
-                proc.name, w.explanation
-            ),
-        };
-        trace.reexecuted_verified = reexecute_distinguishing_trace(proc, &trace, budget);
-        return EquivVerdict::Distinguished(trace);
+        StaticEquivResult::Distinguished(w) => {
+            let mut trace = DistinguishingTrace {
+                protocol_name: proc.name.clone(),
+                steps: Vec::new(),
+                kind: DistinguishKind::StaticEquivalence(w.clone()),
+                left_frame: init_left,
+                right_frame: init_right,
+                nodes_explored: 1,
+                reexecuted_verified: false,
+                summary: format!(
+                    "[{}] Initial frame distinguished: {}",
+                    proc.name, w.explanation
+                ),
+            };
+            trace.reexecuted_verified = reexecute_distinguishing_trace(proc, &trace, budget);
+            return EquivVerdict::Distinguished(trace);
+        }
+        StaticEquivResult::Inconclusive { reason, .. } => {
+            return EquivVerdict::Inconclusive {
+                reason: format!(
+                    "[{}] Initial frame static equivalence inconclusive: {reason}",
+                    proc.name
+                ),
+                nodes_explored: 1,
+            };
+        }
+        StaticEquivResult::Equivalent { .. } => {}
     }
 
     let init_state = SearchState {
@@ -2040,7 +2195,7 @@ fn expand_state(
                 });
 
                 static_checks += 1;
-                if let StaticEquivResult::Distinguished(w) = check_static_equivalence(
+                match check_static_equivalence(
                     &ns.left_frame,
                     &ns.right_frame,
                     &proc.public_names,
@@ -2048,23 +2203,35 @@ fn expand_state(
                     budget.max_static_terms,
                     budget.max_term_size,
                 ) {
-                    return (
-                        StepOutcome::Distinguished(DistinguishingTrace {
-                            protocol_name: proc.name.clone(),
-                            steps: ns.trace,
-                            kind: DistinguishKind::StaticEquivalence(w.clone()),
-                            left_frame: ns.left_frame,
-                            right_frame: ns.right_frame,
-                            nodes_explored: 0,
-                            reexecuted_verified: false,
-                            summary: format!(
-                                "[{}] Static equivalence broken after `ax_{handle_idx}`: {}",
-                                proc.name, w.explanation
-                            ),
-                        }),
-                        por_pruned,
-                        static_checks,
-                    );
+                    StaticEquivResult::Distinguished(w) => {
+                        return (
+                            StepOutcome::Distinguished(DistinguishingTrace {
+                                protocol_name: proc.name.clone(),
+                                steps: ns.trace,
+                                kind: DistinguishKind::StaticEquivalence(w.clone()),
+                                left_frame: ns.left_frame,
+                                right_frame: ns.right_frame,
+                                nodes_explored: 0,
+                                reexecuted_verified: false,
+                                summary: format!(
+                                    "[{}] Static equivalence broken after `ax_{handle_idx}`: {}",
+                                    proc.name, w.explanation
+                                ),
+                            }),
+                            por_pruned,
+                            static_checks,
+                        );
+                    }
+                    StaticEquivResult::Inconclusive { reason, .. } => {
+                        return (
+                            StepOutcome::BudgetExceeded(format!(
+                                "static equivalence inconclusive after `ax_{handle_idx}`: {reason}"
+                            )),
+                            por_pruned,
+                            static_checks,
+                        );
+                    }
+                    StaticEquivResult::Equivalent { .. } => {}
                 }
                 next_states.push(ns);
             }
@@ -2418,7 +2585,7 @@ fn generate_attacker_input_recipes(
     depth: usize,
     budget: &EquivBudget,
 ) -> Vec<Recipe> {
-    let (entries, _) = compute_biframe_closure(
+    let (entries, _, _) = compute_biframe_closure(
         left_frame,
         right_frame,
         public_names,
@@ -2602,6 +2769,59 @@ fn synthesize_recipes_for_pattern(
     out
 }
 
+fn term_has_incomplete_sentinel(t: &Term) -> bool {
+    match t {
+        Term::Pub(s) => matches!(
+            s.as_str(),
+            "unsupported_expr" | "opaque_call" | "opaque_user_fn" | "invalid_call"
+        ),
+        Term::Hash(a) => term_has_incomplete_sentinel(a),
+        Term::Pair(a, b)
+        | Term::SEnc(a, b)
+        | Term::AEnc(a, b)
+        | Term::Sign(a, b)
+        | Term::DhExp(a, b)
+        | Term::Xor(a, b) => term_has_incomplete_sentinel(a) || term_has_incomplete_sentinel(b),
+        Term::Kdf(args) | Term::App(_, args) => args.iter().any(term_has_incomplete_sentinel),
+        Term::Var(_) | Term::Fresh(_, _) => false,
+    }
+}
+
+fn action_has_incomplete_sentinel(a: &BiAction) -> bool {
+    let bt_bad = |bt: &BiTerm| {
+        term_has_incomplete_sentinel(&bt.left) || term_has_incomplete_sentinel(&bt.right)
+    };
+    match a {
+        BiAction::New { .. } | BiAction::NewDiff { .. } => false,
+        BiAction::Let { expr, .. } => bt_bad(expr),
+        BiAction::Out { msg, .. } => bt_bad(msg),
+        BiAction::In { pattern, .. } => pattern.as_ref().is_some_and(bt_bad),
+        BiAction::Guard { lhs, rhs, .. } => bt_bad(lhs) || bt_bad(rhs),
+        BiAction::Event { args, .. } => args.iter().any(bt_bad),
+        BiAction::IfElse {
+            lhs,
+            rhs,
+            then_branch,
+            else_branch,
+        } => {
+            bt_bad(lhs)
+                || bt_bad(rhs)
+                || then_branch.iter().any(action_has_incomplete_sentinel)
+                || else_branch.iter().any(action_has_incomplete_sentinel)
+        }
+    }
+}
+
+fn biprocess_has_incomplete_sentinel(proc: &BiProcess) -> bool {
+    proc.initial_frame
+        .iter()
+        .any(|b| term_has_incomplete_sentinel(&b.left) || term_has_incomplete_sentinel(&b.right))
+        || proc
+            .threads
+            .iter()
+            .any(|t| t.actions.iter().any(action_has_incomplete_sentinel))
+}
+
 /// Independently replay a `DistinguishingTrace` from scratch on `proc` and verify that the
 /// reported distinguishing condition genuinely holds on concrete frames / branches.
 pub fn reexecute_distinguishing_trace(
@@ -2609,6 +2829,9 @@ pub fn reexecute_distinguishing_trace(
     trace: &DistinguishingTrace,
     budget: &EquivBudget,
 ) -> bool {
+    if biprocess_has_incomplete_sentinel(proc) {
+        return false;
+    }
     let mut threads: Vec<ThreadState> = proc
         .threads
         .iter()
@@ -2839,10 +3062,24 @@ pub fn reexecute_distinguishing_trace(
     }
 
     match &trace.kind {
-        DistinguishKind::StaticEquivalence(w) => w
-            .test
-            .verify_on_frames(&left_frame, &right_frame, budget.max_term_size)
-            .is_some(),
+        DistinguishKind::StaticEquivalence(w) => {
+            if left_frame.len() == right_frame.len()
+                && left_frame
+                    .iter()
+                    .zip(&right_frame)
+                    .all(|(l, r)| l.eq_modulo(r))
+            {
+                return false;
+            }
+            if left_frame.len() != trace.left_frame.len()
+                || right_frame.len() != trace.right_frame.len()
+            {
+                return false;
+            }
+            w.test
+                .verify_on_frames(&left_frame, &right_frame, budget.max_term_size)
+                .is_some()
+        }
         _ => false,
     }
 }
@@ -2851,22 +3088,116 @@ pub fn reexecute_distinguishing_trace(
 // 5. CCSA Shared `.oven` Protocol IR Lowering
 // ============================================================================
 
-/// Structurally zip two divergent `IfElse` branches into a single unified bi-action
-/// continuation so observationally identical (or statically comparable) branches are
-/// verified instead of triggering a spurious `BranchDivergence`.
-fn try_zip_divergent_branches(
+fn collect_term_vars(t: &Term, out: &mut BTreeSet<String>) {
+    match t {
+        Term::Var(v) => {
+            out.insert(v.clone());
+        }
+        Term::Hash(a) => collect_term_vars(a, out),
+        Term::Pair(a, b)
+        | Term::SEnc(a, b)
+        | Term::AEnc(a, b)
+        | Term::Sign(a, b)
+        | Term::DhExp(a, b)
+        | Term::Xor(a, b) => {
+            collect_term_vars(a, out);
+            collect_term_vars(b, out);
+        }
+        Term::Kdf(args) | Term::App(_, args) => {
+            for a in args {
+                collect_term_vars(a, out);
+            }
+        }
+        Term::Fresh(_, _) | Term::Pub(_) => {}
+    }
+}
+
+fn collect_actions_vars(actions: &[BiAction], out: &mut BTreeSet<String>) {
+    let bt_vars = |bt: &BiTerm, out: &mut BTreeSet<String>| {
+        collect_term_vars(&bt.left, out);
+        collect_term_vars(&bt.right, out);
+    };
+    for a in actions {
+        match a {
+            BiAction::New { var } | BiAction::NewDiff { var, .. } => {
+                out.insert(var.clone());
+            }
+            BiAction::Let { var, expr } => {
+                out.insert(var.clone());
+                bt_vars(expr, out);
+            }
+            BiAction::Out { msg, .. } => bt_vars(msg, out),
+            BiAction::In { var, pattern, .. } => {
+                out.insert(var.clone());
+                if let Some(p) = pattern {
+                    bt_vars(p, out);
+                }
+            }
+            BiAction::Guard { lhs, rhs, .. } => {
+                bt_vars(lhs, out);
+                bt_vars(rhs, out);
+            }
+            BiAction::Event { args, .. } => {
+                for arg in args {
+                    bt_vars(arg, out);
+                }
+            }
+            BiAction::IfElse {
+                lhs,
+                rhs,
+                then_branch,
+                else_branch,
+            } => {
+                bt_vars(lhs, out);
+                bt_vars(rhs, out);
+                collect_actions_vars(then_branch, out);
+                collect_actions_vars(else_branch, out);
+            }
+        }
+    }
+}
+
+fn alpha_rename_term(t: &Term, map: &BTreeMap<String, String>) -> Term {
+    match t {
+        Term::Var(v) => Term::Var(map.get(v).cloned().unwrap_or_else(|| v.clone())),
+        Term::Hash(a) => Term::hash(alpha_rename_term(a, map)),
+        Term::Pair(a, b) => Term::pair(alpha_rename_term(a, map), alpha_rename_term(b, map)),
+        Term::SEnc(a, b) => Term::senc(alpha_rename_term(a, map), alpha_rename_term(b, map)),
+        Term::AEnc(a, b) => Term::aenc(alpha_rename_term(a, map), alpha_rename_term(b, map)),
+        Term::Sign(a, b) => Term::sign(alpha_rename_term(a, map), alpha_rename_term(b, map)),
+        Term::DhExp(a, b) => Term::dh_exp(alpha_rename_term(a, map), alpha_rename_term(b, map)),
+        Term::Xor(a, b) => Term::xor(alpha_rename_term(a, map), alpha_rename_term(b, map)),
+        Term::Kdf(args) => Term::kdf(args.iter().map(|a| alpha_rename_term(a, map)).collect()),
+        Term::App(n, args) => {
+            Term::app(n.clone(), args.iter().map(|a| alpha_rename_term(a, map)).collect())
+        }
+        Term::Fresh(_, _) | Term::Pub(_) => t.clone(),
+    }
+}
+
+fn fresh_zip_var(used: &mut BTreeSet<String>, counter: &mut usize) -> String {
+    loop {
+        let cand = format!("__zip_alpha_{}", *counter);
+        *counter += 1;
+        if used.insert(cand.clone()) {
+            return cand;
+        }
+    }
+}
+
+fn zip_divergent_branches_alpha(
     left: &[BiAction],
     right: &[BiAction],
+    left_map: &mut BTreeMap<String, String>,
+    right_map: &mut BTreeMap<String, String>,
+    used: &mut BTreeSet<String>,
+    counter: &mut usize,
 ) -> Option<Vec<BiAction>> {
     if left.len() != right.len() {
         return None;
     }
     let mut out = Vec::with_capacity(left.len());
     for (la, ra) in left.iter().zip(right.iter()) {
-        if la == ra {
-            out.push(la.clone());
-            continue;
-        }
         match (la, ra) {
             (
                 BiAction::Out {
@@ -2879,17 +3210,52 @@ fn try_zip_divergent_branches(
                 },
             ) if cl == cr => out.push(BiAction::Out {
                 channel: cl.clone(),
-                msg: BiTerm::diff(ml.left.clone(), mr.right.clone()),
+                msg: BiTerm::diff(
+                    alpha_rename_term(&ml.left, left_map),
+                    alpha_rename_term(&mr.right, right_map),
+                ),
             }),
             (
                 BiAction::Let { var: vl, expr: el },
                 BiAction::Let { var: vr, expr: er },
-            ) if vl == vr => out.push(BiAction::Let {
-                var: vl.clone(),
-                expr: BiTerm::diff(el.left.clone(), er.right.clone()),
-            }),
-            (BiAction::New { var: vl }, BiAction::New { var: vr }) if vl == vr => {
-                out.push(BiAction::New { var: vl.clone() })
+            ) => {
+                let el_l = alpha_rename_term(&el.left, left_map);
+                let er_r = alpha_rename_term(&er.right, right_map);
+                let zvar = if vl == vr
+                    && !left_map.values().any(|v| v == vl)
+                    && !right_map.values().any(|v| v == vr)
+                {
+                    left_map.remove(vl);
+                    right_map.remove(vr);
+                    used.insert(vl.clone());
+                    vl.clone()
+                } else {
+                    let zv = fresh_zip_var(used, counter);
+                    left_map.insert(vl.clone(), zv.clone());
+                    right_map.insert(vr.clone(), zv.clone());
+                    zv
+                };
+                out.push(BiAction::Let {
+                    var: zvar,
+                    expr: BiTerm::diff(el_l, er_r),
+                });
+            }
+            (BiAction::New { var: vl }, BiAction::New { var: vr }) => {
+                let zvar = if vl == vr
+                    && !left_map.values().any(|v| v == vl)
+                    && !right_map.values().any(|v| v == vr)
+                {
+                    left_map.remove(vl);
+                    right_map.remove(vr);
+                    used.insert(vl.clone());
+                    vl.clone()
+                } else {
+                    let zv = fresh_zip_var(used, counter);
+                    left_map.insert(vl.clone(), zv.clone());
+                    right_map.insert(vr.clone(), zv.clone());
+                    zv
+                };
+                out.push(BiAction::New { var: zvar });
             }
             (
                 BiAction::NewDiff {
@@ -2902,11 +3268,27 @@ fn try_zip_divergent_branches(
                     right_name,
                     ..
                 },
-            ) if vl == vr => out.push(BiAction::NewDiff {
-                var: vl.clone(),
-                left_name: left_name.clone(),
-                right_name: right_name.clone(),
-            }),
+            ) => {
+                let zvar = if vl == vr
+                    && !left_map.values().any(|v| v == vl)
+                    && !right_map.values().any(|v| v == vr)
+                {
+                    left_map.remove(vl);
+                    right_map.remove(vr);
+                    used.insert(vl.clone());
+                    vl.clone()
+                } else {
+                    let zv = fresh_zip_var(used, counter);
+                    left_map.insert(vl.clone(), zv.clone());
+                    right_map.insert(vr.clone(), zv.clone());
+                    zv
+                };
+                out.push(BiAction::NewDiff {
+                    var: zvar,
+                    left_name: left_name.clone(),
+                    right_name: right_name.clone(),
+                });
+            }
             (
                 BiAction::Event {
                     label: ll,
@@ -2921,7 +3303,12 @@ fn try_zip_divergent_branches(
                 args: al
                     .iter()
                     .zip(ar.iter())
-                    .map(|(a, b)| BiTerm::diff(a.left.clone(), b.right.clone()))
+                    .map(|(a, b)| {
+                        BiTerm::diff(
+                            alpha_rename_term(&a.left, left_map),
+                            alpha_rename_term(&b.right, right_map),
+                        )
+                    })
                     .collect(),
             }),
             (
@@ -2936,8 +3323,14 @@ fn try_zip_divergent_branches(
                     negate: n2,
                 },
             ) if n1 == n2 => out.push(BiAction::Guard {
-                lhs: BiTerm::diff(l1.left.clone(), l2.right.clone()),
-                rhs: BiTerm::diff(r1.left.clone(), r2.right.clone()),
+                lhs: BiTerm::diff(
+                    alpha_rename_term(&l1.left, left_map),
+                    alpha_rename_term(&l2.right, right_map),
+                ),
+                rhs: BiTerm::diff(
+                    alpha_rename_term(&r1.left, left_map),
+                    alpha_rename_term(&r2.right, right_map),
+                ),
                 negate: *n1,
             }),
             (
@@ -2954,11 +3347,25 @@ fn try_zip_divergent_branches(
                     else_branch: e2,
                 },
             ) => {
-                let zt = try_zip_divergent_branches(t1, t2)?;
-                let ze = try_zip_divergent_branches(e1, e2)?;
+                let mut t_lmap = left_map.clone();
+                let mut t_rmap = right_map.clone();
+                let mut e_lmap = left_map.clone();
+                let mut e_rmap = right_map.clone();
+                let zt = zip_divergent_branches_alpha(
+                    t1, t2, &mut t_lmap, &mut t_rmap, used, counter,
+                )?;
+                let ze = zip_divergent_branches_alpha(
+                    e1, e2, &mut e_lmap, &mut e_rmap, used, counter,
+                )?;
                 out.push(BiAction::IfElse {
-                    lhs: BiTerm::diff(l1.left.clone(), l2.right.clone()),
-                    rhs: BiTerm::diff(r1.left.clone(), r2.right.clone()),
+                    lhs: BiTerm::diff(
+                        alpha_rename_term(&l1.left, left_map),
+                        alpha_rename_term(&l2.right, right_map),
+                    ),
+                    rhs: BiTerm::diff(
+                        alpha_rename_term(&r1.left, left_map),
+                        alpha_rename_term(&r2.right, right_map),
+                    ),
                     then_branch: zt,
                     else_branch: ze,
                 });
@@ -2967,6 +3374,23 @@ fn try_zip_divergent_branches(
         }
     }
     Some(out)
+}
+
+/// Structurally zip two divergent `IfElse` branches into a single unified bi-action
+/// continuation with capture-avoiding branch-local alpha-renaming so observationally
+/// identical (or statically comparable) branches are verified instead of triggering a
+/// spurious `BranchDivergence`.
+fn try_zip_divergent_branches(
+    left: &[BiAction],
+    right: &[BiAction],
+) -> Option<Vec<BiAction>> {
+    let mut used = BTreeSet::new();
+    collect_actions_vars(left, &mut used);
+    collect_actions_vars(right, &mut used);
+    let mut left_map = BTreeMap::new();
+    let mut right_map = BTreeMap::new();
+    let mut counter = 0usize;
+    zip_divergent_branches_alpha(left, right, &mut left_map, &mut right_map, &mut used, &mut counter)
 }
 
 /// Unified CCSA bridge model extracted from a single `.oven` `TypedIr`, feeding BOTH
@@ -2986,7 +3410,15 @@ pub struct CcsaProtocolModel {
 /// protocol bodies!).
 pub fn lower_oven_to_biprocess(ir: &TypedIr) -> Result<Vec<CcsaProtocolModel>, String> {
     let mut decls = Vec::new();
-    collect_oven_protocols(&ir.ast.items, &mut decls);
+    let mut all_fns = BTreeMap::new();
+    let mut all_consts = BTreeMap::new();
+    collect_oven_protocols_and_defs(
+        &ir.ast.items,
+        &[],
+        &mut all_fns,
+        &mut all_consts,
+        &mut decls,
+    );
     if decls.is_empty() {
         return Err("no `protocol` declarations found in `.oven` IR".to_string());
     }
@@ -2994,10 +3426,15 @@ pub fn lower_oven_to_biprocess(ir: &TypedIr) -> Result<Vec<CcsaProtocolModel>, S
     let all_msr = lower_ir_to_msr_models(ir);
     let mut out = Vec::with_capacity(decls.len());
 
-    for decl in decls {
+    for (scope, decl) in decls {
         if let TopDecl::Protocol { name, body, .. } = &decl.node {
-            let (bp, diff_sites, lowering_incomplete) =
-                lower_single_oven_protocol_to_biprocess(name, body);
+            let (bp, diff_sites, lowering_incomplete) = lower_single_oven_protocol_to_biprocess(
+                name,
+                body,
+                &scope,
+                &all_fns,
+                &all_consts,
+            );
             let msr_models: Vec<LoweredProtocolModel> = all_msr
                 .iter()
                 .filter(|m| m.protocol_name == *name)
@@ -3024,28 +3461,46 @@ pub fn lower_oven_pair_to_biprocess(
     right_name: &str,
 ) -> Result<CcsaProtocolModel, String> {
     let mut decls = Vec::new();
-    collect_oven_protocols(&ir.ast.items, &mut decls);
+    let mut all_fns = BTreeMap::new();
+    let mut all_consts = BTreeMap::new();
+    collect_oven_protocols_and_defs(
+        &ir.ast.items,
+        &[],
+        &mut all_fns,
+        &mut all_consts,
+        &mut decls,
+    );
 
-    let left_body = decls
+    let (left_scope, left_body) = decls
         .iter()
-        .find_map(|d| match &d.node {
-            TopDecl::Protocol { name, body, .. } if name == left_name => Some(body),
+        .find_map(|(s, d)| match &d.node {
+            TopDecl::Protocol { name, body, .. } if name == left_name => Some((s.clone(), body)),
             _ => None,
         })
         .ok_or_else(|| format!("left protocol `{left_name}` not found in `.oven` IR"))?;
 
-    let right_body = decls
+    let (right_scope, right_body) = decls
         .iter()
-        .find_map(|d| match &d.node {
-            TopDecl::Protocol { name, body, .. } if name == right_name => Some(body),
+        .find_map(|(s, d)| match &d.node {
+            TopDecl::Protocol { name, body, .. } if name == right_name => Some((s.clone(), body)),
             _ => None,
         })
         .ok_or_else(|| format!("right protocol `{right_name}` not found in `.oven` IR"))?;
 
-    let (left_bp, _, left_incomplete) =
-        lower_single_oven_protocol_to_biprocess(left_name, left_body);
-    let (right_bp, _, right_incomplete) =
-        lower_single_oven_protocol_to_biprocess(right_name, right_body);
+    let (left_bp, _, left_incomplete) = lower_single_oven_protocol_to_biprocess(
+        left_name,
+        left_body,
+        &left_scope,
+        &all_fns,
+        &all_consts,
+    );
+    let (right_bp, _, right_incomplete) = lower_single_oven_protocol_to_biprocess(
+        right_name,
+        right_body,
+        &right_scope,
+        &all_fns,
+        &all_consts,
+    );
     let mut lowering_incomplete = left_incomplete;
     lowering_incomplete.extend(right_incomplete);
 
@@ -3300,17 +3755,60 @@ fn zip_bi_actions(la: &BiAction, ra: &BiAction, diff_sites: &mut usize) -> Resul
     }
 }
 
-fn collect_oven_protocols<'a>(
+#[derive(Clone)]
+struct UserFnDef {
+    name: String,
+    scope: Vec<String>,
+    params: Vec<String>,
+    body: Vec<Spanned<Stmt>>,
+}
+
+fn qualify_scope_name(scope: &[String], name: &str) -> String {
+    if scope.is_empty() {
+        name.to_string()
+    } else {
+        format!("{}.{name}", scope.join("."))
+    }
+}
+
+fn collect_oven_protocols_and_defs<'a>(
     items: &'a [Spanned<TopDecl>],
-    out: &mut Vec<&'a Spanned<TopDecl>>,
+    scope: &[String],
+    all_fns: &mut BTreeMap<String, UserFnDef>,
+    all_consts: &mut BTreeMap<String, Expr>,
+    out_protos: &mut Vec<(Vec<String>, &'a Spanned<TopDecl>)>,
 ) {
     for item in items {
         match &item.node {
-            TopDecl::Protocol { .. } => out.push(item),
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
+            TopDecl::Protocol { .. } => out_protos.push((scope.to_vec(), item)),
+            TopDecl::Fn {
+                name, params, body, ..
+            } => {
+                let qname = qualify_scope_name(scope, name);
+                all_fns.insert(
+                    qname.clone(),
+                    UserFnDef {
+                        name: qname,
+                        scope: scope.to_vec(),
+                        params: params.iter().map(|p| p.name.clone()).collect(),
+                        body: body.clone(),
+                    },
+                );
+            }
+            TopDecl::Const { name, value, .. } => {
+                let qname = qualify_scope_name(scope, name);
+                all_consts.insert(qname, value.node.clone());
+            }
+            TopDecl::Module { name, body, .. } => {
+                let mut child_scope = scope.to_vec();
+                child_scope.push(name.clone());
+                collect_oven_protocols_and_defs(body, &child_scope, all_fns, all_consts, out_protos);
+            }
+            TopDecl::Algebra { body, .. }
             | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => collect_oven_protocols(body, out),
+            | TopDecl::Impl { body, .. } => {
+                collect_oven_protocols_and_defs(body, scope, all_fns, all_consts, out_protos);
+            }
             _ => {}
         }
     }
@@ -3318,6 +3816,13 @@ fn collect_oven_protocols<'a>(
 
 #[derive(Default)]
 struct OvenLowerCtx {
+    scope: Vec<String>,
+    user_fns: BTreeMap<String, UserFnDef>,
+    const_defs: BTreeMap<String, Expr>,
+    const_stack: Vec<String>,
+    inline_stack: Vec<String>,
+    inline_expansions_used: usize,
+    loop_bindings: BTreeMap<String, BiTerm>,
     parties_order: Vec<String>,
     party_actions: BTreeMap<String, Vec<BiAction>>,
     party_bound: BTreeMap<String, BTreeSet<String>>,
@@ -3329,6 +3834,8 @@ struct OvenLowerCtx {
 }
 
 const MAX_FOR_UNROLL: usize = 32;
+const MAX_USER_FN_EXPANSIONS: usize = 256;
+const MAX_BOOL_SPLIT_DEPTH: usize = 8;
 
 impl OvenLowerCtx {
     fn ensure_party(&mut self, party: &str) {
@@ -3336,16 +3843,44 @@ impl OvenLowerCtx {
             self.parties_order.push(party.to_string());
             self.party_actions.insert(party.to_string(), Vec::new());
             self.party_bound.insert(party.to_string(), BTreeSet::new());
-            self.public_names.insert(party.to_string());
+            self.public_names.insert(format!("ident:{party}"));
         }
+    }
+
+    fn lookup_scoped_fn(&self, name: &str) -> Option<UserFnDef> {
+        for depth in (0..=self.scope.len()).rev() {
+            let key = qualify_scope_name(&self.scope[..depth], name);
+            if let Some(def) = self.user_fns.get(&key) {
+                return Some(def.clone());
+            }
+        }
+        None
+    }
+
+    fn lookup_scoped_const(&self, name: &str) -> Option<(String, Expr)> {
+        for depth in (0..=self.scope.len()).rev() {
+            let key = qualify_scope_name(&self.scope[..depth], name);
+            if let Some(expr) = self.const_defs.get(&key) {
+                return Some((key, expr.clone()));
+            }
+        }
+        None
     }
 }
 
 fn lower_single_oven_protocol_to_biprocess(
     name: &str,
     body: &[Spanned<ProtoStmt>],
+    scope: &[String],
+    all_fns: &BTreeMap<String, UserFnDef>,
+    all_consts: &BTreeMap<String, Expr>,
 ) -> (BiProcess, usize, Vec<String>) {
-    let mut ctx = OvenLowerCtx::default();
+    let mut ctx = OvenLowerCtx {
+        scope: scope.to_vec(),
+        user_fns: all_fns.clone(),
+        const_defs: all_consts.clone(),
+        ..OvenLowerCtx::default()
+    };
     lower_oven_proto_stmts(body, &mut ctx);
 
     let threads = ctx
@@ -3374,16 +3909,44 @@ fn lower_oven_proto_stmts(stmts: &[Spanned<ProtoStmt>], ctx: &mut OvenLowerCtx) 
             ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
                 lower_oven_proto_stmts(body, ctx);
             }
-            ProtoStmt::LoopRound { range, body, .. } => {
-                match eval_concrete_for_iter(&range.node) {
+            ProtoStmt::LoopRound { var, range, body } => {
+                match eval_concrete_for_iter(&range.node, ctx) {
                     Ok(items) => {
-                        for _ in items {
+                        let prev_loop_val = ctx.loop_bindings.get(var).cloned();
+                        let prev_party_bound: Vec<(String, bool)> = ctx
+                            .party_bound
+                            .iter()
+                            .map(|(p, set)| (p.clone(), set.contains(var)))
+                            .collect();
+                        for item in items {
+                            let item_bt = lower_oven_expr_to_biterm(&item, "", ctx);
+                            ctx.loop_bindings.insert(var.clone(), item_bt);
+                            for set in ctx.party_bound.values_mut() {
+                                set.remove(var);
+                            }
                             lower_oven_proto_stmts(body, ctx);
+                        }
+                        match prev_loop_val {
+                            Some(v) => {
+                                ctx.loop_bindings.insert(var.clone(), v);
+                            }
+                            None => {
+                                ctx.loop_bindings.remove(var);
+                            }
+                        }
+                        for (p, had) in prev_party_bound {
+                            if let Some(set) = ctx.party_bound.get_mut(&p) {
+                                if had {
+                                    set.insert(var.clone());
+                                } else {
+                                    set.remove(var);
+                                }
+                            }
                         }
                     }
                     Err(reason) => ctx
                         .lowering_incomplete
-                        .push(format!("unsupported LoopRound: {reason}")),
+                        .push(format!("unsupported LoopRound `{var}`: {reason}")),
                 }
             }
             ProtoStmt::PartyBlock { party, body } => {
@@ -3491,18 +4054,351 @@ fn tuple_project_biterm(base: BiTerm, idx: usize, total: usize) -> BiTerm {
     cur
 }
 
-fn as_const_int(expr: &Expr) -> Option<i128> {
+fn flatten_qualified_ident(expr: &Expr) -> Option<String> {
     match expr {
-        Expr::Int(n) => Some(*n),
-        Expr::Unary {
-            op: UnaryOp::Neg,
-            expr: inner,
-        } => as_const_int(&inner.node).and_then(|v| v.checked_neg()),
+        Expr::Ident(id) => Some(id.clone()),
+        Expr::Field { base, field } => {
+            let prefix = flatten_qualified_ident(&base.node)?;
+            Some(format!("{prefix}.{field}"))
+        }
         _ => None,
     }
 }
 
-fn eval_concrete_for_iter(iter: &Expr) -> Result<Vec<Expr>, String> {
+fn parse_int_term(t: &Term) -> Option<i128> {
+    match t {
+        Term::Pub(s) => s.strip_prefix("int:").and_then(|v| v.parse::<i128>().ok()),
+        _ => None,
+    }
+}
+
+fn parse_bool_term(t: &Term) -> Option<bool> {
+    match t {
+        Term::Pub(s) if s == "bool:true" => Some(true),
+        Term::Pub(s) if s == "bool:false" => Some(false),
+        _ => None,
+    }
+}
+
+fn is_typed_const_pub(t: &Term) -> bool {
+    matches!(
+        t,
+        Term::Pub(s)
+            if s.starts_with("int:")
+                || s.starts_with("str:")
+                || s.starts_with("bool:")
+                || s.starts_with("bits:")
+                || s.starts_with("hex:")
+                || s.starts_with("float:")
+                || s.starts_with("ident:")
+    )
+}
+
+fn is_oven_zero_biterm(bt: &BiTerm) -> bool {
+    let z = |t: &Term| matches!(t, Term::Pub(s) if s == "int:0" || s == "zero");
+    z(&bt.left) && z(&bt.right)
+}
+
+fn is_pure_no_diff_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_)
+        | Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Bits { .. }
+        | Expr::HexBytes(_) => true,
+        Expr::Field { base, .. } => is_pure_no_diff_expr(&base.node),
+        Expr::Tuple(es) | Expr::List(es) => es.iter().all(|e| is_pure_no_diff_expr(&e.node)),
+        Expr::Unary { expr: inner, .. } => is_pure_no_diff_expr(&inner.node),
+        Expr::Binary { lhs, rhs, .. } => {
+            is_pure_no_diff_expr(&lhs.node) && is_pure_no_diff_expr(&rhs.node)
+        }
+        Expr::Call { .. } => false,
+        _ => false,
+    }
+}
+
+fn eval_const_int_expr(
+    expr: &Expr,
+    party: &str,
+    fn_env: Option<&BTreeMap<String, BiTerm>>,
+    ctx: &mut OvenLowerCtx,
+) -> Option<i128> {
+    match expr {
+        Expr::Int(n) => Some(*n),
+        Expr::BigInt(s) => s.replace('_', "").parse::<i128>().ok(),
+        Expr::Ident(id) => {
+            if let Some(env) = fn_env {
+                if let Some(bt) = env.get(id) {
+                    return if bt.left == bt.right {
+                        parse_int_term(&bt.left)
+                    } else {
+                        None
+                    };
+                }
+            } else {
+                if ctx.party_bound.get(party).is_some_and(|b| b.contains(id)) {
+                    return None;
+                }
+                if let Some(bt) = ctx.loop_bindings.get(id) {
+                    return if bt.left == bt.right {
+                        parse_int_term(&bt.left)
+                    } else {
+                        None
+                    };
+                }
+            }
+            let (qname, cexpr) = ctx.lookup_scoped_const(id)?;
+            if ctx.const_stack.contains(&qname) {
+                return None;
+            }
+            ctx.const_stack.push(qname);
+            let res = eval_const_int_expr(&cexpr, party, None, ctx);
+            ctx.const_stack.pop();
+            res
+        }
+        Expr::Field { .. } => {
+            let qname = flatten_qualified_ident(expr)?;
+            let (key, cexpr) = ctx.lookup_scoped_const(&qname)?;
+            if ctx.const_stack.contains(&key) {
+                return None;
+            }
+            ctx.const_stack.push(key);
+            let res = eval_const_int_expr(&cexpr, party, None, ctx);
+            ctx.const_stack.pop();
+            res
+        }
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => eval_const_int_expr(&inner.node, party, fn_env, ctx).and_then(|v| v.checked_neg()),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_const_int_expr(&lhs.node, party, fn_env, ctx)?;
+            let r = eval_const_int_expr(&rhs.node, party, fn_env, ctx)?;
+            match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div => (r != 0).then(|| l.checked_div(r)).flatten(),
+                BinOp::Mod => (r != 0).then(|| l.checked_rem(r)).flatten(),
+                BinOp::BitAnd => Some(l & r),
+                BinOp::BitOr => Some(l | r),
+                BinOp::Xor => Some(l ^ r),
+                BinOp::Shl => u32::try_from(r)
+                    .ok()
+                    .filter(|&sh| sh < 128)
+                    .and_then(|sh| l.checked_shl(sh)),
+                BinOp::Shr => u32::try_from(r)
+                    .ok()
+                    .filter(|&sh| sh < 128)
+                    .and_then(|sh| l.checked_shr(sh)),
+                _ => None,
+            }
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => match eval_decidable_cond(&cond.node, party, fn_env, ctx)? {
+            true => eval_const_int_expr(&then_expr.node, party, fn_env, ctx),
+            false => eval_const_int_expr(&else_expr.node, party, fn_env, ctx),
+        },
+        _ => None,
+    }
+}
+
+fn eval_const_bool_expr(
+    expr: &Expr,
+    party: &str,
+    fn_env: Option<&BTreeMap<String, BiTerm>>,
+    ctx: &mut OvenLowerCtx,
+) -> Option<bool> {
+    match expr {
+        Expr::Bool(b) => Some(*b),
+        Expr::Ident(id) => {
+            if let Some(env) = fn_env {
+                if let Some(bt) = env.get(id) {
+                    return if bt.left == bt.right {
+                        parse_bool_term(&bt.left)
+                    } else {
+                        None
+                    };
+                }
+            } else {
+                if ctx.party_bound.get(party).is_some_and(|b| b.contains(id)) {
+                    return None;
+                }
+                if let Some(bt) = ctx.loop_bindings.get(id) {
+                    return if bt.left == bt.right {
+                        parse_bool_term(&bt.left)
+                    } else {
+                        None
+                    };
+                }
+            }
+            let (qname, cexpr) = ctx.lookup_scoped_const(id)?;
+            if ctx.const_stack.contains(&qname) {
+                return None;
+            }
+            ctx.const_stack.push(qname);
+            let res = eval_const_bool_expr(&cexpr, party, None, ctx);
+            ctx.const_stack.pop();
+            res
+        }
+        Expr::Field { .. } => {
+            let qname = flatten_qualified_ident(expr)?;
+            let (key, cexpr) = ctx.lookup_scoped_const(&qname)?;
+            if ctx.const_stack.contains(&key) {
+                return None;
+            }
+            ctx.const_stack.push(key);
+            let res = eval_const_bool_expr(&cexpr, party, None, ctx);
+            ctx.const_stack.pop();
+            res
+        }
+        _ => None,
+    }
+}
+
+fn try_lower_pure_atom_const(
+    expr: &Expr,
+    party: &str,
+    fn_env: Option<&BTreeMap<String, BiTerm>>,
+    ctx: &mut OvenLowerCtx,
+) -> Option<BiTerm> {
+    if let Some(n) = eval_const_int_expr(expr, party, fn_env, ctx) {
+        return Some(BiTerm::pub_const(format!("int:{n}")));
+    }
+    if let Some(b) = eval_const_bool_expr(expr, party, fn_env, ctx) {
+        return Some(BiTerm::pub_const(format!("bool:{b}")));
+    }
+    match expr {
+        Expr::Str(s) => Some(BiTerm::pub_const(format!("str:{s}"))),
+        Expr::Bits { raw, width } => Some(BiTerm::pub_const(canonical_bits_const(raw, *width))),
+        Expr::HexBytes(bs) => Some(BiTerm::pub_const(format!("hex:{}", hex_encode_bytes(bs)))),
+        Expr::Float(f) => {
+            let norm = if *f == 0.0 { 0.0 } else { *f };
+            Some(BiTerm::pub_const(format!("float:{norm}")))
+        }
+        Expr::Ident(id) => {
+            if let Some(env) = fn_env {
+                if let Some(bt) = env.get(id) {
+                    return (bt.left == bt.right).then(|| bt.clone());
+                }
+            } else {
+                if ctx.party_bound.get(party).is_some_and(|b| b.contains(id)) {
+                    return None;
+                }
+                if let Some(bt) = ctx.loop_bindings.get(id) {
+                    return (bt.left == bt.right).then(|| bt.clone());
+                }
+            }
+            if ctx.lookup_scoped_const(id).is_some() {
+                return None;
+            }
+            Some(BiTerm::pub_const(format!("ident:{id}")))
+        }
+        Expr::Binary {
+            op: BinOp::Sub | BinOp::Xor,
+            lhs,
+            rhs,
+        } if is_pure_no_diff_expr(&lhs.node) && lhs.node == rhs.node => {
+            Some(BiTerm::pub_const("int:0"))
+        }
+        _ => None,
+    }
+}
+
+fn eval_decidable_cond(
+    cond: &Expr,
+    party: &str,
+    fn_env: Option<&BTreeMap<String, BiTerm>>,
+    ctx: &mut OvenLowerCtx,
+) -> Option<bool> {
+    if let Some(b) = eval_const_bool_expr(cond, party, fn_env, ctx) {
+        return Some(b);
+    }
+    match cond {
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } => eval_decidable_cond(&inner.node, party, fn_env, ctx).map(|b| !b),
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            let a = eval_decidable_cond(&lhs.node, party, fn_env, ctx)?;
+            let b = eval_decidable_cond(&rhs.node, party, fn_env, ctx)?;
+            Some(a && b)
+        }
+        Expr::Binary {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+        } => {
+            let a = eval_decidable_cond(&lhs.node, party, fn_env, ctx)?;
+            let b = eval_decidable_cond(&rhs.node, party, fn_env, ctx)?;
+            Some(a || b)
+        }
+        Expr::Binary {
+            op: BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
+            lhs,
+            rhs,
+        } => {
+            let op = match cond {
+                Expr::Binary { op, .. } => *op,
+                _ => unreachable!(),
+            };
+            if let (Some(l), Some(r)) = (
+                eval_const_int_expr(&lhs.node, party, fn_env, ctx),
+                eval_const_int_expr(&rhs.node, party, fn_env, ctx),
+            ) {
+                return Some(match op {
+                    BinOp::Eq => l == r,
+                    BinOp::Ne => l != r,
+                    BinOp::Lt => l < r,
+                    BinOp::Le => l <= r,
+                    BinOp::Gt => l > r,
+                    BinOp::Ge => l >= r,
+                    _ => unreachable!(),
+                });
+            }
+            if is_pure_no_diff_expr(&lhs.node) && lhs.node == rhs.node {
+                return Some(matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge));
+            }
+            if matches!(op, BinOp::Eq | BinOp::Ne) {
+                if let (Some(lt), Some(rt)) = (
+                    try_lower_pure_atom_const(&lhs.node, party, fn_env, ctx),
+                    try_lower_pure_atom_const(&rhs.node, party, fn_env, ctx),
+                ) {
+                    if lt.left == lt.right
+                        && rt.left == rt.right
+                        && is_typed_const_pub(&lt.left)
+                        && is_typed_const_pub(&rt.left)
+                    {
+                        let eq = lt.left == rt.left;
+                        return Some(if op == BinOp::Eq { eq } else { !eq });
+                    }
+                }
+            }
+            None
+        }
+        Expr::IfExpr {
+            cond: c,
+            then_expr,
+            else_expr,
+        } => match eval_decidable_cond(&c.node, party, fn_env, ctx)? {
+            true => eval_decidable_cond(&then_expr.node, party, fn_env, ctx),
+            false => eval_decidable_cond(&else_expr.node, party, fn_env, ctx),
+        },
+        _ => None,
+    }
+}
+
+fn eval_concrete_for_iter(iter: &Expr, ctx: &mut OvenLowerCtx) -> Result<Vec<Expr>, String> {
     match iter {
         Expr::List(elems) => {
             if elems.len() > MAX_FOR_UNROLL {
@@ -3518,9 +4414,9 @@ fn eval_concrete_for_iter(iter: &Expr) -> Result<Vec<Expr>, String> {
             end,
             inclusive,
         } => {
-            let s = as_const_int(&start.node)
+            let s = eval_const_int_expr(&start.node, "", None, ctx)
                 .ok_or_else(|| "for-loop range start is not a constant integer".to_string())?;
-            let e = as_const_int(&end.node)
+            let e = eval_const_int_expr(&end.node, "", None, ctx)
                 .ok_or_else(|| "for-loop range end is not a constant integer".to_string())?;
             let span = if *inclusive {
                 e.checked_sub(s).and_then(|d| d.checked_add(1))
@@ -3539,6 +4435,105 @@ fn eval_concrete_for_iter(iter: &Expr) -> Result<Vec<Expr>, String> {
             Ok((0..span).map(|offset| Expr::Int(s + offset)).collect())
         }
         _ => Err("for-loop iterator is not a concrete finite list or constant range".to_string()),
+    }
+}
+
+fn extract_singleton_dist_expr(
+    dist: &Expr,
+    party: &str,
+    ctx: &mut OvenLowerCtx,
+) -> Option<Expr> {
+    match dist {
+        Expr::Range {
+            start,
+            end,
+            inclusive,
+        } => {
+            if let (Some(s), Some(e)) = (
+                eval_const_int_expr(&start.node, party, None, ctx),
+                eval_const_int_expr(&end.node, party, None, ctx),
+            ) {
+                if (*inclusive && s == e) || (!*inclusive && e.checked_sub(s) == Some(1)) {
+                    return Some(Expr::Int(s));
+                }
+            } else if *inclusive && is_pure_no_diff_expr(&start.node) && start.node == end.node {
+                return Some(start.node.clone());
+            }
+            None
+        }
+        Expr::List(elems) | Expr::Set(elems) if elems.len() == 1 => Some(elems[0].node.clone()),
+        Expr::Call { callee, args, .. } => {
+            let tail_lc = oven_callee_name(&callee.node)
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(
+                tail_lc.as_str(),
+                "uniform" | "sample_uniform" | "rand_range" | "choose"
+            ) && args.iter().all(|a| a.name.is_none())
+            {
+                match args.as_slice() {
+                    [single] => extract_singleton_dist_expr(&single.value.node, party, ctx),
+                    [lo, hi] => {
+                        if let (Some(s), Some(e)) = (
+                            eval_const_int_expr(&lo.value.node, party, None, ctx),
+                            eval_const_int_expr(&hi.value.node, party, None, ctx),
+                        ) {
+                            if s == e {
+                                return Some(Expr::Int(s));
+                            }
+                        } else if is_pure_no_diff_expr(&lo.value.node)
+                            && lo.value.node == hi.value.node
+                        {
+                            return Some(lo.value.node.clone());
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn canonical_bits_const(raw: &str, width: Option<usize>) -> String {
+    let cleaned = raw.trim().replace('_', "");
+    let parsed = if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        BigUint::parse_bytes(hex.as_bytes(), 16)
+    } else if let Some(bin) = cleaned
+        .strip_prefix("0b")
+        .or_else(|| cleaned.strip_prefix("0B"))
+    {
+        BigUint::parse_bytes(bin.as_bytes(), 2)
+    } else if let Some(oct) = cleaned
+        .strip_prefix("0o")
+        .or_else(|| cleaned.strip_prefix("0O"))
+    {
+        BigUint::parse_bytes(oct.as_bytes(), 8)
+    } else {
+        BigUint::parse_bytes(cleaned.as_bytes(), 10)
+    };
+    let width_str = width.map_or_else(|| "none".to_string(), |w| w.to_string());
+    match parsed {
+        Some(mut val) => {
+            if let Some(w) = width {
+                if w == 0 {
+                    val = BigUint::from(0u8);
+                } else if w <= 4096 {
+                    let mask = (BigUint::from(1u8) << w) - BigUint::from(1u8);
+                    val &= mask;
+                }
+            }
+            format!("bits:{width_str}:{val:x}")
+        }
+        None => format!("bits:{width_str}:{cleaned}"),
     }
 }
 
@@ -3600,16 +4595,310 @@ fn bind_oven_pattern_value(
     }
 }
 
+fn bind_local_fn_pattern(pattern: &Pattern, bt: BiTerm, env: &mut BTreeMap<String, BiTerm>) -> Result<(), String> {
+    match pattern {
+        Pattern::Ident(v) => {
+            env.insert(v.clone(), bt);
+            Ok(())
+        }
+        Pattern::Tuple(ps) if ps.len() > 1 => {
+            let total = ps.len();
+            for (idx, subpat) in ps.iter().enumerate() {
+                let proj = tuple_project_biterm(bt.clone(), idx, total);
+                bind_local_fn_pattern(subpat, proj, env)?;
+            }
+            Ok(())
+        }
+        Pattern::Wildcard => Ok(()),
+        other => Err(format!("unsupported binding pattern `{other:?}` in user fn")),
+    }
+}
+
+fn lower_oven_cond(
+    cond: &Expr,
+    party: &str,
+    ctx: &mut OvenLowerCtx,
+) -> (BiTerm, BiTerm, bool) {
+    if let Some(b) = eval_decidable_cond(cond, party, None, ctx) {
+        return (
+            BiTerm::pub_const("bool:true"),
+            BiTerm::pub_const("bool:true"),
+            !b,
+        );
+    }
+    match cond {
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } => {
+            let (l, r, neg) = lower_oven_cond(&inner.node, party, ctx);
+            (l, r, !neg)
+        }
+        Expr::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } => (
+            lower_oven_expr_to_biterm(&lhs.node, party, ctx),
+            lower_oven_expr_to_biterm(&rhs.node, party, ctx),
+            false,
+        ),
+        Expr::Binary {
+            op: BinOp::Ne,
+            lhs,
+            rhs,
+        } => (
+            lower_oven_expr_to_biterm(&lhs.node, party, ctx),
+            lower_oven_expr_to_biterm(&rhs.node, party, ctx),
+            true,
+        ),
+        Expr::Ident(_) | Expr::Field { .. } => (
+            lower_oven_expr_to_biterm(cond, party, ctx),
+            BiTerm::pub_const("bool:true"),
+            false,
+        ),
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            let name = oven_callee_name(&callee.node);
+            if ctx.lookup_scoped_fn(&name).is_none()
+                && using.is_empty()
+                && classify_verify_owner(&name) == VerifyKind::Mac
+            {
+                return match resolve_call_args_aead_flex(&name, args) {
+                    Ok(ordered) if ordered.len() == 3 => {
+                        let k = lower_oven_expr_to_biterm(ordered[0], party, ctx);
+                        let m = lower_oven_expr_to_biterm(ordered[1], party, ctx);
+                        let t = lower_oven_expr_to_biterm(ordered[2], party, ctx);
+                        (t, BiTerm::kdf(vec![k, m]).normalize(), false)
+                    }
+                    Ok(ordered) => {
+                        ctx.lowering_incomplete.push(format!(
+                            "unsupported arity ({}) for `{name}` in `{party}`",
+                            ordered.len()
+                        ));
+                        (
+                            BiTerm::pub_const("invalid_call"),
+                            BiTerm::pub_const("bool:true"),
+                            false,
+                        )
+                    }
+                    Err(reason) => {
+                        ctx.lowering_incomplete.push(format!(
+                            "invalid call arguments for `{name}` in `{party}`: {reason}"
+                        ));
+                        (
+                            BiTerm::pub_const("invalid_call"),
+                            BiTerm::pub_const("bool:true"),
+                            false,
+                        )
+                    }
+                };
+            }
+            let tail_lc = name
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let bt = lower_oven_expr_to_biterm(cond, party, ctx);
+            if classify_verify_owner(&name) != VerifyKind::Signature
+                && tail_lc != "diff"
+                && ctx.lookup_scoped_fn(&name).is_none()
+            {
+                // Already marked lowering_incomplete if unknown; ensure condition is flagged.
+                ctx.lowering_incomplete
+                    .push(format!("unmodeled call condition `{name}` in `{party}`"));
+            }
+            (bt, BiTerm::pub_const("bool:true"), false)
+        }
+        other => {
+            ctx.lowering_incomplete
+                .push(format!("unmodeled guard/condition in `{party}`: {other:?}"));
+            let l = lower_oven_expr_to_biterm(other, party, ctx);
+            (l, BiTerm::pub_const("bool:true"), false)
+        }
+    }
+}
+
+fn lower_oven_guard_stmt(
+    cond: &Expr,
+    party: &str,
+    ctx: &mut OvenLowerCtx,
+    depth: usize,
+) {
+    if depth >= MAX_BOOL_SPLIT_DEPTH {
+        ctx.lowering_incomplete
+            .push(format!("guard boolean nesting exceeded limit in `{party}`"));
+        return;
+    }
+    if let Expr::Binary {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = cond
+    {
+        if eval_decidable_cond(cond, party, None, ctx).is_none() {
+            lower_oven_guard_stmt(&lhs.node, party, ctx, depth + 1);
+            lower_oven_guard_stmt(&rhs.node, party, ctx, depth + 1);
+            return;
+        }
+    }
+    let (lhs, rhs, negate) = lower_oven_cond(cond, party, ctx);
+    ctx.party_actions
+        .get_mut(party)
+        .unwrap()
+        .push(BiAction::Guard { lhs, rhs, negate });
+}
+
+fn lower_oven_if_stmt(
+    cond: &Expr,
+    then_branch: &[Spanned<Stmt>],
+    else_branch: Option<&[Spanned<Stmt>]>,
+    party: &str,
+    ctx: &mut OvenLowerCtx,
+    depth: usize,
+) -> Vec<BiAction> {
+    if depth >= MAX_BOOL_SPLIT_DEPTH {
+        ctx.lowering_incomplete
+            .push(format!("if boolean nesting exceeded limit in `{party}`"));
+        return Vec::new();
+    }
+    if let Some(b) = eval_decidable_cond(cond, party, None, ctx) {
+        let saved = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+        if b {
+            lower_oven_stmts(party, then_branch, ctx);
+        } else if let Some(eb) = else_branch {
+            lower_oven_stmts(party, eb, ctx);
+        }
+        let branch_acts = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+        let mut acts = saved;
+        acts.extend(branch_acts);
+        return acts;
+    }
+    match cond {
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            let saved = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+            let saved_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            let (l, r, swap) = lower_oven_cond(&lhs.node, party, ctx);
+            let inner_then =
+                lower_oven_if_stmt(&rhs.node, then_branch, else_branch, party, ctx, depth + 1);
+            let then_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            *ctx.party_bound.get_mut(party).unwrap() = saved_bound.clone();
+            let _ = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+            if let Some(eb) = else_branch {
+                lower_oven_stmts(party, eb, ctx);
+            }
+            let else_acts = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+            let else_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            let mut merged_bound = saved_bound;
+            if else_branch.is_some() {
+                merged_bound.extend(then_bound.intersection(&else_bound).cloned());
+            }
+            *ctx.party_bound.get_mut(party).unwrap() = merged_bound;
+            let (tb, eb) = if swap {
+                (else_acts, inner_then)
+            } else {
+                (inner_then, else_acts)
+            };
+            let mut acts = saved;
+            acts.push(BiAction::IfElse {
+                lhs: l,
+                rhs: r,
+                then_branch: tb,
+                else_branch: eb,
+            });
+            acts
+        }
+        Expr::Binary {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+        } => {
+            let saved = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+            let saved_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            let (l, r, swap) = lower_oven_cond(&lhs.node, party, ctx);
+            lower_oven_stmts(party, then_branch, ctx);
+            let then_acts = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+            let then_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            *ctx.party_bound.get_mut(party).unwrap() = saved_bound.clone();
+            let inner_else =
+                lower_oven_if_stmt(&rhs.node, then_branch, else_branch, party, ctx, depth + 1);
+            let else_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            let mut merged_bound = saved_bound;
+            if else_branch.is_some() {
+                merged_bound.extend(then_bound.intersection(&else_bound).cloned());
+            }
+            *ctx.party_bound.get_mut(party).unwrap() = merged_bound;
+            let (tb, eb) = if swap {
+                (inner_else, then_acts)
+            } else {
+                (then_acts, inner_else)
+            };
+            let mut acts = saved;
+            acts.push(BiAction::IfElse {
+                lhs: l,
+                rhs: r,
+                then_branch: tb,
+                else_branch: eb,
+            });
+            acts
+        }
+        _ => {
+            let (l, r, swap) = lower_oven_cond(cond, party, ctx);
+            let saved = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+            let saved_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            lower_oven_stmts(party, then_branch, ctx);
+            let then_acts = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+            let then_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            *ctx.party_bound.get_mut(party).unwrap() = saved_bound.clone();
+            if let Some(eb) = else_branch {
+                lower_oven_stmts(party, eb, ctx);
+            }
+            let else_acts = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
+            let else_bound = ctx.party_bound.get(party).cloned().unwrap_or_default();
+            let mut merged_bound = saved_bound;
+            if else_branch.is_some() {
+                merged_bound.extend(then_bound.intersection(&else_bound).cloned());
+            }
+            *ctx.party_bound.get_mut(party).unwrap() = merged_bound;
+            let (tb, eb) = if swap {
+                (else_acts, then_acts)
+            } else {
+                (then_acts, else_acts)
+            };
+            let mut acts = saved;
+            acts.push(BiAction::IfElse {
+                lhs: l,
+                rhs: r,
+                then_branch: tb,
+                else_branch: eb,
+            });
+            acts
+        }
+    }
+}
+
 fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx) {
     for s in stmts {
         match &s.node {
-            Stmt::Sample { pattern, .. } => {
-                for ident in oven_pattern_idents(pattern) {
-                    ctx.party_bound.get_mut(party).unwrap().insert(ident.clone());
-                    ctx.party_actions
-                        .get_mut(party)
-                        .unwrap()
-                        .push(BiAction::New { var: ident });
+            Stmt::Sample { pattern, dist } => {
+                if let Some(singleton_expr) = extract_singleton_dist_expr(&dist.node, party, ctx) {
+                    let bt = lower_oven_expr_to_biterm(&singleton_expr, party, ctx);
+                    bind_oven_pattern_value(party, pattern, bt, ctx);
+                } else {
+                    for ident in oven_pattern_idents(pattern) {
+                        ctx.party_bound.get_mut(party).unwrap().insert(ident.clone());
+                        ctx.party_actions
+                            .get_mut(party)
+                            .unwrap()
+                            .push(BiAction::New { var: ident });
+                    }
                 }
             }
             Stmt::Assign { pattern, value, .. } => {
@@ -3654,52 +4943,10 @@ fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx
                         });
                 }
             }
-            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => match &cond.node {
-                Expr::Binary {
-                    op: BinOp::Eq,
-                    lhs,
-                    rhs,
-                } => {
-                    let l = lower_oven_expr_to_biterm(&lhs.node, party, ctx);
-                    let r = lower_oven_expr_to_biterm(&rhs.node, party, ctx);
-                    ctx.party_actions
-                        .get_mut(party)
-                        .unwrap()
-                        .push(BiAction::Guard {
-                            lhs: l,
-                            rhs: r,
-                            negate: false,
-                        });
-                }
-                Expr::Binary {
-                    op: BinOp::Ne,
-                    lhs,
-                    rhs,
-                } => {
-                    let l = lower_oven_expr_to_biterm(&lhs.node, party, ctx);
-                    let r = lower_oven_expr_to_biterm(&rhs.node, party, ctx);
-                    ctx.party_actions
-                        .get_mut(party)
-                        .unwrap()
-                        .push(BiAction::Guard {
-                            lhs: l,
-                            rhs: r,
-                            negate: true,
-                        });
-                }
-                other => {
-                    let l = lower_oven_expr_to_biterm(other, party, ctx);
-                    ctx.party_actions
-                        .get_mut(party)
-                        .unwrap()
-                        .push(BiAction::Guard {
-                            lhs: l,
-                            rhs: BiTerm::pub_const("true"),
-                            negate: false,
-                        });
-                }
-            },
-            Stmt::For { var, iter, body } => match eval_concrete_for_iter(&iter.node) {
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
+                lower_oven_guard_stmt(&cond.node, party, ctx, 0);
+            }
+            Stmt::For { var, iter, body } => match eval_concrete_for_iter(&iter.node, ctx) {
                 Ok(items) => {
                     for item in items {
                         let item_bt = lower_oven_expr_to_biterm(&item, party, ctx);
@@ -3714,79 +4961,15 @@ fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx
                 then_branch,
                 else_branch,
             } => {
-                let (l, r, swap) = match &cond.node {
-                    Expr::Binary {
-                        op: BinOp::Eq,
-                        lhs,
-                        rhs,
-                    } => (
-                        lower_oven_expr_to_biterm(&lhs.node, party, ctx),
-                        lower_oven_expr_to_biterm(&rhs.node, party, ctx),
-                        false,
-                    ),
-                    Expr::Binary {
-                        op: BinOp::Ne,
-                        lhs,
-                        rhs,
-                    } => (
-                        lower_oven_expr_to_biterm(&lhs.node, party, ctx),
-                        lower_oven_expr_to_biterm(&rhs.node, party, ctx),
-                        true,
-                    ),
-                    Expr::Unary {
-                        op: UnaryOp::Not,
-                        expr,
-                    } => match &expr.node {
-                        Expr::Binary {
-                            op: BinOp::Eq,
-                            lhs,
-                            rhs,
-                        } => (
-                            lower_oven_expr_to_biterm(&lhs.node, party, ctx),
-                            lower_oven_expr_to_biterm(&rhs.node, party, ctx),
-                            true,
-                        ),
-                        Expr::Binary {
-                            op: BinOp::Ne,
-                            lhs,
-                            rhs,
-                        } => (
-                            lower_oven_expr_to_biterm(&lhs.node, party, ctx),
-                            lower_oven_expr_to_biterm(&rhs.node, party, ctx),
-                            false,
-                        ),
-                        inner => (
-                            lower_oven_expr_to_biterm(inner, party, ctx),
-                            BiTerm::pub_const("true"),
-                            true,
-                        ),
-                    },
-                    other => (
-                        lower_oven_expr_to_biterm(other, party, ctx),
-                        BiTerm::pub_const("true"),
-                        false,
-                    ),
-                };
-                let saved = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
-                lower_oven_stmts(party, then_branch, ctx);
-                let then_acts = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
-                if let Some(eb) = else_branch {
-                    lower_oven_stmts(party, eb, ctx);
-                }
-                let else_acts = std::mem::take(ctx.party_actions.get_mut(party).unwrap());
-                let (tb, eb) = if swap {
-                    (else_acts, then_acts)
-                } else {
-                    (then_acts, else_acts)
-                };
-                let acts = ctx.party_actions.get_mut(party).unwrap();
-                *acts = saved;
-                acts.push(BiAction::IfElse {
-                    lhs: l,
-                    rhs: r,
-                    then_branch: tb,
-                    else_branch: eb,
-                });
+                let acts = lower_oven_if_stmt(
+                    &cond.node,
+                    then_branch,
+                    else_branch.as_deref(),
+                    party,
+                    ctx,
+                    0,
+                );
+                *ctx.party_actions.get_mut(party).unwrap() = acts;
             }
             Stmt::While { .. } => ctx
                 .lowering_incomplete
@@ -3813,212 +4996,725 @@ fn lower_oven_stmts(party: &str, stmts: &[Spanned<Stmt>], ctx: &mut OvenLowerCtx
     }
 }
 
+fn map_verify_true_tag(t: Term) -> Term {
+    if matches!(&t, Term::Pub(s) if s == "true") {
+        Term::pub_const("bool:true")
+    } else {
+        t
+    }
+}
+
+fn try_inline_user_fn(
+    fn_def: &UserFnDef,
+    using: &[(String, Spanned<Expr>)],
+    args: &[proofoven_syntax::CallArg],
+    party: &str,
+    caller_fn_env: Option<&BTreeMap<String, BiTerm>>,
+    ctx: &mut OvenLowerCtx,
+) -> BiTerm {
+    if !using.is_empty() {
+        ctx.lowering_incomplete.push(format!(
+            "user fn `{}` uses `using` bindings and cannot be inlined",
+            fn_def.name
+        ));
+        return BiTerm::pub_const("opaque_user_fn");
+    }
+    if ctx.inline_expansions_used >= MAX_USER_FN_EXPANSIONS {
+        ctx.lowering_incomplete.push(format!(
+            "user fn inline budget ({MAX_USER_FN_EXPANSIONS}) exceeded calling `{}`",
+            fn_def.name
+        ));
+        return BiTerm::pub_const("opaque_user_fn");
+    }
+    if ctx.inline_stack.contains(&fn_def.name) {
+        ctx.lowering_incomplete.push(format!(
+            "recursive user fn `{}` cannot be inlined",
+            fn_def.name
+        ));
+        return BiTerm::pub_const("opaque_user_fn");
+    }
+    if fn_def.body.is_empty() {
+        ctx.lowering_incomplete.push(format!(
+            "user fn `{}` has an empty body and cannot be inlined",
+            fn_def.name
+        ));
+        return BiTerm::pub_const("opaque_user_fn");
+    }
+
+    // Bind positional and named arguments strictly against `fn_def.params`.
+    let mut saw_named = false;
+    let mut arg_exprs: Vec<Option<&Expr>> = vec![None; fn_def.params.len()];
+    for (idx, a) in args.iter().enumerate() {
+        if let Some(label) = &a.name {
+            saw_named = true;
+            let Some(pidx) = fn_def.params.iter().position(|p| p == label) else {
+                ctx.lowering_incomplete.push(format!(
+                    "unknown named argument `{label}` in call to user fn `{}`",
+                    fn_def.name
+                ));
+                return BiTerm::pub_const("invalid_call");
+            };
+            if arg_exprs[pidx].is_some() {
+                ctx.lowering_incomplete.push(format!(
+                    "duplicate argument `{label}` in call to user fn `{}`",
+                    fn_def.name
+                ));
+                return BiTerm::pub_const("invalid_call");
+            }
+            arg_exprs[pidx] = Some(&a.value.node);
+        } else {
+            if saw_named {
+                ctx.lowering_incomplete.push(format!(
+                    "positional argument after named argument in call to user fn `{}`",
+                    fn_def.name
+                ));
+                return BiTerm::pub_const("invalid_call");
+            }
+            let Some(slot) = arg_exprs.get_mut(idx) else {
+                ctx.lowering_incomplete.push(format!(
+                    "user fn `{}` expects {} argument(s), got {}",
+                    fn_def.name,
+                    fn_def.params.len(),
+                    args.len()
+                ));
+                return BiTerm::pub_const("invalid_call");
+            };
+            if slot.is_some() {
+                ctx.lowering_incomplete.push(format!(
+                    "duplicate argument at index {idx} in call to user fn `{}`",
+                    fn_def.name
+                ));
+                return BiTerm::pub_const("invalid_call");
+            }
+            *slot = Some(&a.value.node);
+        }
+    }
+    if let Some(missing_idx) = arg_exprs.iter().position(|a| a.is_none()) {
+        ctx.lowering_incomplete.push(format!(
+            "missing argument `{}` in call to user fn `{}`",
+            fn_def.params[missing_idx], fn_def.name
+        ));
+        return BiTerm::pub_const("invalid_call");
+    }
+
+    // Validate straight-line pure shape before lowering arguments.
+    let last_idx = fn_def.body.len() - 1;
+    for (idx, st) in fn_def.body.iter().enumerate() {
+        if idx < last_idx {
+            if !matches!(&st.node, Stmt::Assign { .. }) {
+                ctx.lowering_incomplete.push(format!(
+                    "user fn `{}` contains non-straight-line statement `{:?}` and cannot be inlined",
+                    fn_def.name, st.node
+                ));
+                return BiTerm::pub_const("opaque_user_fn");
+            }
+        } else if !matches!(&st.node, Stmt::Return(Some(_)) | Stmt::Expr(_)) {
+            ctx.lowering_incomplete.push(format!(
+                "user fn `{}` does not end with a pure return expression",
+                fn_def.name
+            ));
+            return BiTerm::pub_const("opaque_user_fn");
+        }
+    }
+
+    ctx.inline_expansions_used += 1;
+
+    // Lower arguments eagerly in the caller's lexical scope (call-by-value, capture-free).
+    let mut local_env: BTreeMap<String, BiTerm> = BTreeMap::new();
+    for (param, aexpr) in fn_def.params.iter().zip(arg_exprs.into_iter()) {
+        let bt = lower_oven_expr_inner(aexpr.unwrap(), party, caller_fn_env, ctx);
+        local_env.insert(param.clone(), bt);
+    }
+
+    // Lower body in the callee's defining lexical scope, always restoring caller scope.
+    let saved_scope = std::mem::replace(&mut ctx.scope, fn_def.scope.clone());
+    ctx.inline_stack.push(fn_def.name.clone());
+    let mut result = BiTerm::pub_const("opaque_user_fn");
+    for (idx, st) in fn_def.body.iter().enumerate() {
+        if idx < last_idx {
+            if let Stmt::Assign { pattern, value, .. } = &st.node {
+                let bt = lower_oven_expr_inner(&value.node, party, Some(&local_env), ctx);
+                if let Err(err) = bind_local_fn_pattern(pattern, bt, &mut local_env) {
+                    ctx.lowering_incomplete
+                        .push(format!("user fn `{}`: {err}", fn_def.name));
+                    ctx.inline_stack.pop();
+                    ctx.scope = saved_scope;
+                    return BiTerm::pub_const("opaque_user_fn");
+                }
+            }
+        } else if let Stmt::Return(Some(e)) | Stmt::Expr(e) = &st.node {
+            result = lower_oven_expr_inner(&e.node, party, Some(&local_env), ctx);
+        }
+    }
+    ctx.inline_stack.pop();
+    ctx.scope = saved_scope;
+    result
+}
+
 fn lower_oven_expr_to_biterm(expr: &Expr, party: &str, ctx: &mut OvenLowerCtx) -> BiTerm {
+    lower_oven_expr_inner(expr, party, None, ctx)
+}
+
+fn lower_oven_expr_inner(
+    expr: &Expr,
+    party: &str,
+    fn_env: Option<&BTreeMap<String, BiTerm>>,
+    ctx: &mut OvenLowerCtx,
+) -> BiTerm {
     match expr {
         Expr::Ident(id) => {
-            if ctx
-                .party_bound
-                .get(party)
-                .is_some_and(|b| b.contains(id))
-            {
-                BiTerm::var(id)
+            if let Some(env) = fn_env {
+                if let Some(bt) = env.get(id) {
+                    return bt.clone();
+                }
             } else {
-                ctx.public_names.insert(id.clone());
-                BiTerm::pub_const(id)
+                if ctx
+                    .party_bound
+                    .get(party)
+                    .is_some_and(|b| b.contains(id))
+                {
+                    return BiTerm::var(id);
+                }
+                if let Some(bt) = ctx.loop_bindings.get(id) {
+                    return bt.clone();
+                }
             }
+            if let Some((qname, cexpr)) = ctx.lookup_scoped_const(id) {
+                if ctx.const_stack.contains(&qname) {
+                    ctx.lowering_incomplete
+                        .push(format!("cyclic const definition `{qname}`"));
+                    return BiTerm::pub_const("unsupported_expr");
+                }
+                ctx.const_stack.push(qname);
+                let bt = lower_oven_expr_inner(&cexpr, party, None, ctx);
+                ctx.const_stack.pop();
+                return bt;
+            }
+            let tagged = format!("ident:{id}");
+            ctx.public_names.insert(tagged.clone());
+            BiTerm::pub_const(tagged)
         }
         Expr::Int(n) => {
-            let s = n.to_string();
+            let s = format!("int:{n}");
             ctx.public_names.insert(s.clone());
             BiTerm::pub_const(s)
         }
         Expr::BigInt(s) => {
-            ctx.public_names.insert(s.clone());
-            BiTerm::pub_const(s)
+            let cleaned = s.replace('_', "");
+            let tagged = match BigInt::parse_bytes(cleaned.as_bytes(), 10) {
+                Some(val) => format!("int:{val}"),
+                None => format!("int:{cleaned}"),
+            };
+            ctx.public_names.insert(tagged.clone());
+            BiTerm::pub_const(tagged)
         }
         Expr::Float(f) => {
-            let s = f.to_string();
+            let norm = if *f == 0.0 { 0.0 } else { *f };
+            let s = format!("float:{norm}");
             ctx.public_names.insert(s.clone());
             BiTerm::pub_const(s)
         }
-        Expr::Bool(b) => BiTerm::pub_const(b.to_string()),
+        Expr::Bool(b) => {
+            let s = format!("bool:{b}");
+            ctx.public_names.insert(s.clone());
+            BiTerm::pub_const(s)
+        }
         Expr::Str(s) => {
-            ctx.public_names.insert(s.clone());
-            BiTerm::pub_const(s)
+            let tagged = format!("str:{s}");
+            ctx.public_names.insert(tagged.clone());
+            BiTerm::pub_const(tagged)
         }
-        Expr::Bits { raw, .. } => {
-            ctx.public_names.insert(raw.clone());
-            BiTerm::pub_const(raw)
+        Expr::Bits { raw, width } => {
+            let tagged = canonical_bits_const(raw, *width);
+            ctx.public_names.insert(tagged.clone());
+            BiTerm::pub_const(tagged)
         }
         Expr::HexBytes(bs) => {
-            let s = format!("hex_{}", hex_encode_bytes(bs));
+            let s = format!("hex:{}", hex_encode_bytes(bs));
             ctx.public_names.insert(s.clone());
             BiTerm::pub_const(s)
         }
         Expr::Tuple(elems) => BiTerm::tuple(
             elems
                 .iter()
-                .map(|e| lower_oven_expr_to_biterm(&e.node, party, ctx))
+                .map(|e| lower_oven_expr_inner(&e.node, party, fn_env, ctx))
                 .collect(),
         ),
         Expr::List(elems) => BiTerm::app(
             "list",
             elems
                 .iter()
-                .map(|e| lower_oven_expr_to_biterm(&e.node, party, ctx))
+                .map(|e| lower_oven_expr_inner(&e.node, party, fn_env, ctx))
                 .collect(),
         ),
-        Expr::Field { base, field } => BiTerm::app(
-            format!("field_{field}"),
-            vec![lower_oven_expr_to_biterm(&base.node, party, ctx)],
-        ),
+        Expr::Field { base, field } => {
+            if let Some(qname) = flatten_qualified_ident(expr) {
+                if let Some((key, cexpr)) = ctx.lookup_scoped_const(&qname) {
+                    if ctx.const_stack.contains(&key) {
+                        ctx.lowering_incomplete
+                            .push(format!("cyclic const definition `{key}`"));
+                        return BiTerm::pub_const("unsupported_expr");
+                    }
+                    ctx.const_stack.push(key);
+                    let bt = lower_oven_expr_inner(&cexpr, party, None, ctx);
+                    ctx.const_stack.pop();
+                    return bt;
+                }
+            }
+            BiTerm::app(
+                format!("field_{field}"),
+                vec![lower_oven_expr_inner(&base.node, party, fn_env, ctx)],
+            )
+        }
         Expr::Index { base, index } => BiTerm::app(
             "index",
             vec![
-                lower_oven_expr_to_biterm(&base.node, party, ctx),
-                lower_oven_expr_to_biterm(&index.node, party, ctx),
+                lower_oven_expr_inner(&base.node, party, fn_env, ctx),
+                lower_oven_expr_inner(&index.node, party, fn_env, ctx),
             ],
         ),
-        Expr::Unary { op, expr: inner } => BiTerm::app(
-            format!("unary_{op:?}").to_lowercase(),
-            vec![lower_oven_expr_to_biterm(&inner.node, party, ctx)],
-        ),
+        Expr::Unary { op, expr: inner } => match op {
+            UnaryOp::Neg => {
+                if let Some(n) = eval_const_int_expr(expr, party, fn_env, ctx) {
+                    let s = format!("int:{n}");
+                    ctx.public_names.insert(s.clone());
+                    BiTerm::pub_const(s)
+                } else {
+                    ctx.lowering_incomplete
+                        .push(format!("unmodeled unary Neg in `{party}`"));
+                    BiTerm::app(
+                        "unary_neg",
+                        vec![lower_oven_expr_inner(&inner.node, party, fn_env, ctx)],
+                    )
+                }
+            }
+            UnaryOp::Not => {
+                if let Some(b) = eval_decidable_cond(expr, party, fn_env, ctx) {
+                    let s = format!("bool:{b}");
+                    ctx.public_names.insert(s.clone());
+                    BiTerm::pub_const(s)
+                } else {
+                    ctx.lowering_incomplete
+                        .push(format!("unmodeled unary Not expression in `{party}`"));
+                    BiTerm::app(
+                        "unary_not",
+                        vec![lower_oven_expr_inner(&inner.node, party, fn_env, ctx)],
+                    )
+                }
+            }
+            UnaryOp::Inv => BiTerm::app(
+                "inv",
+                vec![lower_oven_expr_inner(&inner.node, party, fn_env, ctx)],
+            )
+            .normalize(),
+            UnaryOp::BitNot => {
+                ctx.lowering_incomplete
+                    .push(format!("unmodeled unary BitNot in `{party}`"));
+                BiTerm::app(
+                    "unary_bitnot",
+                    vec![lower_oven_expr_inner(&inner.node, party, fn_env, ctx)],
+                )
+            }
+        },
         Expr::IfExpr {
             cond,
             then_expr,
             else_expr,
-        } => BiTerm::app(
-            "if_expr",
-            vec![
-                lower_oven_expr_to_biterm(&cond.node, party, ctx),
-                lower_oven_expr_to_biterm(&then_expr.node, party, ctx),
-                lower_oven_expr_to_biterm(&else_expr.node, party, ctx),
-            ],
-        ),
+        } => {
+            if let Some(b) = eval_decidable_cond(&cond.node, party, fn_env, ctx) {
+                return if b {
+                    lower_oven_expr_inner(&then_expr.node, party, fn_env, ctx)
+                } else {
+                    lower_oven_expr_inner(&else_expr.node, party, fn_env, ctx)
+                };
+            }
+            let (l_opt, r_opt, neg) = match &cond.node {
+                Expr::Binary {
+                    op: BinOp::Eq,
+                    lhs,
+                    rhs,
+                } => (Some(&lhs.node), Some(&rhs.node), false),
+                Expr::Binary {
+                    op: BinOp::Ne,
+                    lhs,
+                    rhs,
+                } => (Some(&lhs.node), Some(&rhs.node), true),
+                Expr::Unary {
+                    op: UnaryOp::Not,
+                    expr: inner,
+                } => match &inner.node {
+                    Expr::Binary {
+                        op: BinOp::Eq,
+                        lhs,
+                        rhs,
+                    } => (Some(&lhs.node), Some(&rhs.node), true),
+                    Expr::Binary {
+                        op: BinOp::Ne,
+                        lhs,
+                        rhs,
+                    } => (Some(&lhs.node), Some(&rhs.node), false),
+                    _ => (None, None, false),
+                },
+                _ => (None, None, false),
+            };
+            if let (Some(le), Some(re)) = (l_opt, r_opt) {
+                let l = lower_oven_expr_inner(le, party, fn_env, ctx);
+                let r = lower_oven_expr_inner(re, party, fn_env, ctx);
+                if l.left.is_ground()
+                    && l.right.is_ground()
+                    && r.left.is_ground()
+                    && r.right.is_ground()
+                {
+                    let mut cl = l.left.eq_modulo(&r.left);
+                    let mut cr = l.right.eq_modulo(&r.right);
+                    if neg {
+                        cl = !cl;
+                        cr = !cr;
+                    }
+                    let t_bt = lower_oven_expr_inner(&then_expr.node, party, fn_env, ctx);
+                    let e_bt = lower_oven_expr_inner(&else_expr.node, party, fn_env, ctx);
+                    let res_l = if cl { t_bt.left } else { e_bt.left };
+                    let res_r = if cr { t_bt.right } else { e_bt.right };
+                    return BiTerm::diff(res_l, res_r);
+                }
+            }
+            ctx.lowering_incomplete
+                .push(format!("undecidable IfExpr condition in `{party}`"));
+            BiTerm::app(
+                "if_expr",
+                vec![
+                    lower_oven_expr_inner(&cond.node, party, fn_env, ctx),
+                    lower_oven_expr_inner(&then_expr.node, party, fn_env, ctx),
+                    lower_oven_expr_inner(&else_expr.node, party, fn_env, ctx),
+                ],
+            )
+        }
         Expr::Binary { op, lhs, rhs } => {
-            let l = lower_oven_expr_to_biterm(&lhs.node, party, ctx);
-            let r = lower_oven_expr_to_biterm(&rhs.node, party, ctx);
             match op {
-                BinOp::Xor => BiTerm::xor(l, r),
-                BinOp::Pow => BiTerm::dh_exp(l, r),
-                BinOp::Concat => BiTerm::pair(l, r),
-                BinOp::Mul => {
-                    if matches!(&r.left, Term::Pub(s) if s == "g" || s == "G") {
-                        BiTerm::dh_exp(r, l)
-                    } else if matches!(&l.left, Term::Pub(s) if s == "g" || s == "G") {
-                        BiTerm::dh_exp(l, r)
+                BinOp::Xor => {
+                    let l = lower_oven_expr_inner(&lhs.node, party, fn_env, ctx);
+                    let r = lower_oven_expr_inner(&rhs.node, party, fn_env, ctx);
+                    if l == r {
+                        let s = "int:0".to_string();
+                        ctx.public_names.insert(s.clone());
+                        BiTerm::pub_const(s)
+                    } else if is_oven_zero_biterm(&l) {
+                        r
+                    } else if is_oven_zero_biterm(&r) {
+                        l
                     } else {
-                        BiTerm::app("mul", vec![l, r])
+                        BiTerm::xor(l, r)
                     }
                 }
-                _ => BiTerm::app(format!("{op:?}").to_lowercase(), vec![l, r]),
+                BinOp::Pow => {
+                    let l = lower_oven_expr_inner(&lhs.node, party, fn_env, ctx);
+                    let r = lower_oven_expr_inner(&rhs.node, party, fn_env, ctx);
+                    BiTerm::dh_exp(l, r)
+                }
+                BinOp::Concat => {
+                    let l = lower_oven_expr_inner(&lhs.node, party, fn_env, ctx);
+                    let r = lower_oven_expr_inner(&rhs.node, party, fn_env, ctx);
+                    BiTerm::pair(l, r)
+                }
+                BinOp::Sub => {
+                    if let Some(v) = eval_const_int_expr(expr, party, fn_env, ctx) {
+                        let s = format!("int:{v}");
+                        ctx.public_names.insert(s.clone());
+                        return BiTerm::pub_const(s);
+                    }
+                    let l = lower_oven_expr_inner(&lhs.node, party, fn_env, ctx);
+                    let r = lower_oven_expr_inner(&rhs.node, party, fn_env, ctx);
+                    if l == r {
+                        let s = "int:0".to_string();
+                        ctx.public_names.insert(s.clone());
+                        BiTerm::pub_const(s)
+                    } else {
+                        ctx.lowering_incomplete
+                            .push(format!("unmodeled arithmetic BinOp::Sub in `{party}`"));
+                        BiTerm::app("sub", vec![l, r])
+                    }
+                }
+                BinOp::Add
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Mod
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::Shl
+                | BinOp::Shr => {
+                    if let Some(v) = eval_const_int_expr(expr, party, fn_env, ctx) {
+                        let s = format!("int:{v}");
+                        ctx.public_names.insert(s.clone());
+                        return BiTerm::pub_const(s);
+                    }
+                    let l = lower_oven_expr_inner(&lhs.node, party, fn_env, ctx);
+                    let r = lower_oven_expr_inner(&rhs.node, party, fn_env, ctx);
+                    ctx.lowering_incomplete
+                        .push(format!("unmodeled arithmetic BinOp::{op:?} in `{party}`"));
+                    BiTerm::app(format!("{op:?}").to_lowercase(), vec![l, r])
+                }
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or => {
+                    if let Some(b) = eval_decidable_cond(expr, party, fn_env, ctx) {
+                        let s = format!("bool:{b}");
+                        ctx.public_names.insert(s.clone());
+                        return BiTerm::pub_const(s);
+                    }
+                    let l = lower_oven_expr_inner(&lhs.node, party, fn_env, ctx);
+                    let r = lower_oven_expr_inner(&rhs.node, party, fn_env, ctx);
+                    ctx.lowering_incomplete.push(format!(
+                        "unmodeled comparison/boolean BinOp::{op:?} in `{party}`"
+                    ));
+                    BiTerm::app(format!("{op:?}").to_lowercase(), vec![l, r])
+                }
+                _ => {
+                    let l = lower_oven_expr_inner(&lhs.node, party, fn_env, ctx);
+                    let r = lower_oven_expr_inner(&rhs.node, party, fn_env, ctx);
+                    ctx.lowering_incomplete
+                        .push(format!("unmodeled binary op BinOp::{op:?} in `{party}`"));
+                    BiTerm::app(format!("{op:?}").to_lowercase(), vec![l, r])
+                }
             }
         }
-        Expr::Call { callee, args, .. } => {
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
             let name = oven_callee_name(&callee.node);
-            let lc = name.to_lowercase();
+            // Lexical shadowing: resolve user-defined `fn`s BEFORE builtin primitive dispatch!
+            if let Some(fn_def) = ctx.lookup_scoped_fn(&name) {
+                return try_inline_user_fn(&fn_def, using, args, party, fn_env, ctx);
+            }
+            if !using.is_empty() {
+                ctx.lowering_incomplete.push(format!(
+                    "call `{name}` with `using` bindings is unsupported in `{party}`"
+                ));
+                return BiTerm::pub_const("opaque_call");
+            }
+            let tail_lc = name
+                .rsplit('.')
+                .next()
+                .unwrap_or(&name)
+                .to_ascii_lowercase();
+            let is_sym_dec = matches!(
+                tail_lc.as_str(),
+                "decrypt" | "aead_dec" | "aead_decrypt" | "aes_gcm_dec"
+            );
+            // Support legacy 5-arg positional detached-tag AEAD decryption `(k, n, ad, ct, tag)`
+            // without silently dropping `args[4]`.
+            let detached_tag_expr =
+                if is_sym_dec && args.len() == 5 && args.iter().all(|a| a.name.is_none()) {
+                    Some(&args[4].value.node)
+                } else {
+                    None
+                };
+            let schema_args = if detached_tag_expr.is_some() {
+                &args[..4]
+            } else {
+                args
+            };
+            let ordered = match resolve_call_args_aead_flex(&name, schema_args) {
+                Ok(o) => o,
+                Err(reason) => {
+                    ctx.lowering_incomplete.push(format!(
+                        "invalid call arguments for `{name}` in `{party}`: {reason}"
+                    ));
+                    return BiTerm::pub_const("invalid_call");
+                }
+            };
             // Native `diff(left_expr, right_expr)` bi-process annotation!
-            if lc == "diff" && args.len() == 2 {
+            if tail_lc == "diff" && ordered.len() == 2 {
                 ctx.diff_sites += 1;
-                let l = lower_oven_expr_to_biterm(&args[0].value.node, party, ctx);
-                let r = lower_oven_expr_to_biterm(&args[1].value.node, party, ctx);
+                let l = lower_oven_expr_inner(ordered[0], party, fn_env, ctx);
+                let r = lower_oven_expr_inner(ordered[1], party, fn_env, ctx);
                 return BiTerm::diff(l.left, r.right);
             }
-            let lowered: Vec<BiTerm> = args
-                .iter()
-                .map(|a| lower_oven_expr_to_biterm(&a.value.node, party, ctx))
+            let lowered: Vec<BiTerm> = ordered
+                .into_iter()
+                .map(|a| lower_oven_expr_inner(a, party, fn_env, ctx))
                 .collect();
-            let is_sym_enc = lc == "encrypt"
-                || lc == "aead_enc"
-                || lc == "aead_encrypt"
-                || lc.ends_with(".encrypt")
-                || lc.ends_with(".aead_enc")
-                || lc.ends_with(".aead_encrypt");
-            let is_sym_dec = lc == "decrypt"
-                || lc == "aead_dec"
-                || lc == "aead_decrypt"
-                || lc.ends_with(".decrypt")
-                || lc.ends_with(".aead_dec")
-                || lc.ends_with(".aead_decrypt");
-            if lc == "senc" {
-                return match lowered.as_slice() {
+            match tail_lc.as_str() {
+                "senc" => match lowered.as_slice() {
                     [pt, k] => BiTerm::senc(pt.clone(), k.clone()),
                     [k, n, pt] => BiTerm::senc(pt.clone(), BiTerm::kdf(vec![k.clone(), n.clone()])),
                     [k, n, ad, pt] => BiTerm::senc(
                         pt.clone(),
-                        BiTerm::kdf(vec![k.clone(), n.clone(), ad.clone()]),
+                        BiTerm::kdf(vec![k.clone(), BiTerm::pair(n.clone(), ad.clone())]),
                     ),
-                    _ => BiTerm::app(name, lowered),
-                };
-            }
-            if is_sym_enc {
-                return match lowered.as_slice() {
+                    _ => {
+                        ctx.lowering_incomplete
+                            .push(format!("unsupported arity for `{name}` in `{party}`"));
+                        BiTerm::pub_const("invalid_call")
+                    }
+                },
+                "encrypt" | "aead_enc" | "aead_encrypt" | "aes_gcm_enc" => match lowered.as_slice()
+                {
                     [k, pt] => BiTerm::senc(pt.clone(), k.clone()),
                     [k, n, pt] => BiTerm::senc(pt.clone(), BiTerm::kdf(vec![k.clone(), n.clone()])),
                     [k, n, ad, pt] => BiTerm::senc(
                         pt.clone(),
-                        BiTerm::kdf(vec![k.clone(), n.clone(), ad.clone()]),
+                        BiTerm::kdf(vec![k.clone(), BiTerm::pair(n.clone(), ad.clone())]),
                     ),
-                    _ => BiTerm::app(name, lowered),
-                };
-            }
-            if lc == "sdec" {
-                return match lowered.as_slice() {
+                    _ => {
+                        ctx.lowering_incomplete
+                            .push(format!("unsupported arity for `{name}` in `{party}`"));
+                        BiTerm::pub_const("invalid_call")
+                    }
+                },
+                "sdec" => match lowered.as_slice() {
                     [ct, k] => BiTerm::sdec(ct.clone(), k.clone()).normalize(),
                     [k, n, ct] => BiTerm::sdec(ct.clone(), BiTerm::kdf(vec![k.clone(), n.clone()]))
                         .normalize(),
-                    [k, n, ad, ct, ..] => BiTerm::sdec(
+                    [k, n, ad, ct] => BiTerm::sdec(
                         ct.clone(),
-                        BiTerm::kdf(vec![k.clone(), n.clone(), ad.clone()]),
+                        BiTerm::kdf(vec![k.clone(), BiTerm::pair(n.clone(), ad.clone())]),
                     )
                     .normalize(),
-                    _ => BiTerm::app(name, lowered),
-                };
-            }
-            if is_sym_dec {
-                return match lowered.as_slice() {
+                    _ => {
+                        ctx.lowering_incomplete
+                            .push(format!("unsupported arity for `{name}` in `{party}`"));
+                        BiTerm::pub_const("invalid_call")
+                    }
+                },
+                "decrypt" | "aead_dec" | "aead_decrypt" | "aes_gcm_dec" => match lowered.as_slice()
+                {
                     [k, ct] => BiTerm::sdec(ct.clone(), k.clone()).normalize(),
                     [k, n, ct] => BiTerm::sdec(ct.clone(), BiTerm::kdf(vec![k.clone(), n.clone()]))
                         .normalize(),
-                    [k, n, ad, ct, ..] => BiTerm::sdec(
-                        ct.clone(),
-                        BiTerm::kdf(vec![k.clone(), n.clone(), ad.clone()]),
-                    )
-                    .normalize(),
-                    _ => BiTerm::app(name, lowered),
-                };
-            }
-            match lc.as_str() {
+                    [k, n, ad, ct] => {
+                        let derived_key =
+                            BiTerm::kdf(vec![k.clone(), BiTerm::pair(n.clone(), ad.clone())]);
+                        if let Some(tag_expr) = detached_tag_expr {
+                            let tag_bt = lower_oven_expr_inner(tag_expr, party, fn_env, ctx);
+                            let expected_tag = derived_key.normalize();
+                            let tag_norm = tag_bt.normalize();
+                            // Preserve compatibility with legacy placeholder idents (e.g. `rt_w5_09`).
+                            let is_placeholder_ident = tag_norm.left == tag_norm.right
+                                && matches!(&tag_norm.left, Term::Pub(s) if s.starts_with("ident:"));
+                            let matches_expected = tag_norm.left.eq_modulo(&expected_tag.left)
+                                && tag_norm.right.eq_modulo(&expected_tag.right);
+                            if tag_norm.left != tag_norm.right {
+                                ctx.lowering_incomplete.push(format!(
+                                    "5-arg detached-tag `{name}` in `{party}` has a `diff` in `args[4]`"
+                                ));
+                            } else if !matches_expected && !is_placeholder_ident {
+                                ctx.lowering_incomplete.push(format!(
+                                    "5-arg detached-tag `{name}` in `{party}` has an unverified/mismatched tag in `args[4]`"
+                                ));
+                            }
+                        }
+                        BiTerm::sdec(ct.clone(), derived_key).normalize()
+                    }
+                    _ => {
+                        ctx.lowering_incomplete
+                            .push(format!("unsupported arity for `{name}` in `{party}`"));
+                        BiTerm::pub_const("invalid_call")
+                    }
+                },
                 "h" | "hash" | "sha256" | "blake3" => BiTerm::hash(BiTerm::tuple(lowered)),
-                "kdf" | "hkdf" | "hmac" => BiTerm::kdf(lowered),
-                "aenc" if lowered.len() >= 2 => {
-                    BiTerm::aenc(lowered[0].clone(), lowered[1].clone())
+                "kdf" | "hkdf" | "hmac" | "hmac_sha256" | "mac" => BiTerm::kdf(lowered),
+                // Canonical `call_schema` order: PKE_Enc(pk, msg), PKE_Dec(sk, ct),
+                // Sign(sk, msg), Verify(pk, msg, sig), OpenSig(sig, pk).
+                "pke_enc" | "aenc" if lowered.len() == 2 => {
+                    BiTerm::aenc(lowered[1].clone(), lowered[0].clone())
                 }
-                "adec" if lowered.len() >= 2 => {
-                    BiTerm::adec(lowered[0].clone(), lowered[1].clone())
+                "pke_dec" | "adec" if lowered.len() == 2 => {
+                    BiTerm::adec(lowered[1].clone(), lowered[0].clone()).normalize()
                 }
-                "sign" if lowered.len() >= 2 => {
-                    BiTerm::sign(lowered[0].clone(), lowered[1].clone())
+                "sign" | "ds_sign" if lowered.len() == 2 => {
+                    BiTerm::sign(lowered[1].clone(), lowered[0].clone())
                 }
-                "open_sig" if lowered.len() >= 2 => {
-                    BiTerm::open_sig(lowered[0].clone(), lowered[1].clone())
+                "open_sig" if lowered.len() == 2 => {
+                    BiTerm::open_sig(lowered[0].clone(), lowered[1].clone()).normalize()
                 }
-                "verify" if lowered.len() >= 3 => BiTerm::verify_sig(
-                    lowered[0].clone(),
-                    lowered[1].clone(),
-                    lowered[2].clone(),
-                ),
-                "pk" | "pubkey" if !lowered.is_empty() => BiTerm::pk(lowered[0].clone()),
-                "exp" | "dh" | "dh_exp" if lowered.len() >= 2 => {
+                "verify" | "verifysig" | "verify_sig" | "ds_verify" => {
+                    match classify_verify_owner(&name) {
+                        VerifyKind::Signature if lowered.len() == 3 => {
+                            let norm = BiTerm::verify_sig(
+                                lowered[2].clone(),
+                                lowered[1].clone(),
+                                lowered[0].clone(),
+                            )
+                            .normalize();
+                            BiTerm {
+                                left: map_verify_true_tag(norm.left),
+                                right: map_verify_true_tag(norm.right),
+                            }
+                        }
+                        VerifyKind::Mac if lowered.len() == 3 => {
+                            let expected =
+                                BiTerm::kdf(vec![lowered[0].clone(), lowered[1].clone()])
+                                    .normalize();
+                            let tag = lowered[2].clone().normalize();
+                            BiTerm {
+                                left: eval_mac_verify_term(&tag.left, &expected.left)
+                                    .unwrap_or_else(|| {
+                                        Term::app(
+                                            "mac_verify_eq",
+                                            vec![tag.left.clone(), expected.left.clone()],
+                                        )
+                                    }),
+                                right: eval_mac_verify_term(&tag.right, &expected.right)
+                                    .unwrap_or_else(|| {
+                                        Term::app(
+                                            "mac_verify_eq",
+                                            vec![tag.right.clone(), expected.right.clone()],
+                                        )
+                                    }),
+                            }
+                        }
+                        VerifyKind::Signature | VerifyKind::Mac => {
+                            ctx.lowering_incomplete.push(format!(
+                                "unsupported arity ({}) for `{name}` in `{party}`",
+                                lowered.len()
+                            ));
+                            BiTerm::pub_const("invalid_call")
+                        }
+                        VerifyKind::Unknown => {
+                            ctx.lowering_incomplete.push(format!(
+                                "ambiguous bare/unknown verify call `{name}` in `{party}`"
+                            ));
+                            BiTerm::pub_const("opaque_call")
+                        }
+                    }
+                }
+                "xor_bytes" if lowered.len() == 2 => {
+                    let (l, r) = (&lowered[0], &lowered[1]);
+                    if l == r {
+                        let s = "int:0".to_string();
+                        ctx.public_names.insert(s.clone());
+                        BiTerm::pub_const(s)
+                    } else if is_oven_zero_biterm(l) {
+                        r.clone()
+                    } else if is_oven_zero_biterm(r) {
+                        l.clone()
+                    } else {
+                        BiTerm::xor(l.clone(), r.clone()).normalize()
+                    }
+                }
+                "declassify" if lowered.len() == 1 => lowered[0].clone(),
+                "pk" | "pubkey" if lowered.len() == 1 => BiTerm::pk(lowered[0].clone()),
+                "exp" | "dh" | "dh_exp" if lowered.len() == 2 => {
                     BiTerm::dh_exp(lowered[0].clone(), lowered[1].clone())
                 }
-                "pair_e" | "pairing" if lowered.len() >= 2 => {
+                "pair_e" | "pairing" if lowered.len() == 2 => {
                     ctx.enable_pairings = true;
                     BiTerm::pair_e(lowered[0].clone(), lowered[1].clone())
                 }
-                "fst" if !lowered.is_empty() => BiTerm::fst(lowered[0].clone()),
-                "snd" if !lowered.is_empty() => BiTerm::snd(lowered[0].clone()),
-                _ => BiTerm::app(name, lowered),
+                "fst" if lowered.len() == 1 => BiTerm::fst(lowered[0].clone()).normalize(),
+                "snd" if lowered.len() == 1 => BiTerm::snd(lowered[0].clone()).normalize(),
+                _ => {
+                    ctx.lowering_incomplete
+                        .push(format!("unsupported/opaque call `{name}` in `{party}`"));
+                    BiTerm::pub_const("opaque_call")
+                }
             }
         }
         other => {

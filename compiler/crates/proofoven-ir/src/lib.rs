@@ -4,6 +4,7 @@ pub mod adequacy;
 pub mod assumptions;
 pub mod attrs;
 pub mod bigo;
+pub mod call_schema;
 pub mod diag;
 pub mod diag_registry;
 pub mod flow;

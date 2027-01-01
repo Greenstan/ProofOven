@@ -24,10 +24,13 @@ use proofoven_cryptanalysis::symmetric_trails::{
 use proofoven_cryptanalysis::trace_equiv::{
     verify_oven_trace_equiv, DistinguishKind, EquivBudget, EquivVerdict,
 };
-use proofoven_cryptanalysis::symbolic_msr::{analyze_ir_symbolic, MsrBudget, SymbolicProtocolReport};
+use proofoven_cryptanalysis::symbolic_msr::{
+    analyze_ir_symbolic, MsrBudget, MsrVerdict, SymbolicProtocolReport,
+};
 use proofoven_engines::{
-    lower_named_protocol, verify_symbolic_protocol, CombinedVerificationResult, EngineSelection,
-    EngineVerdictKind, OverallEngineStatus, ParsedEngineReport, SymbolicFragment, VerifyOptions,
+    lower_named_protocol, verify_symbolic_protocol, CombinedVerificationResult, EngineAvailability,
+    EngineRegistry, EngineSelection, EngineVerdictKind, OverallEngineStatus, ParsedEngineReport,
+    SymbolicFragment, VerifyOptions,
 };
 use proofoven_cryptanalysis::targeted::{
     audit_targets, select_key, AttackBudget, AuditPolicy, CheckStatus, ConcreteAuditReport,
@@ -363,6 +366,81 @@ fn run_symbolic_engines_for_file(
     let mut proto_entries = Vec::new();
     let mut path_prefix = Vec::new();
     collect_protocol_entries_with_network(&ast.items, &mut path_prefix, &mut proto_entries);
+
+    // Kimi:RT-6-12: When the user explicitly requests Tamarin/ProVerif/Both,
+    // probe availability upfront even when `proto_entries` is empty so missing
+    // binaries fail closed with exit 3 (`E_ENGINE_UNAVAILABLE`) instead of
+    // silently returning native `BRK-23` or `NoClaims` `ok:true`.
+    if explicit
+        && matches!(
+            selection,
+            EngineSelection::Tamarin | EngineSelection::ProVerif | EngineSelection::Both
+        )
+    {
+        let reg = EngineRegistry::new();
+        let required_ids: &[&str] = match selection {
+            EngineSelection::Tamarin => &["tamarin"],
+            EngineSelection::ProVerif => &["proverif"],
+            EngineSelection::Both => &["tamarin", "proverif"],
+            _ => &[],
+        };
+        let mut missing_notes = Vec::new();
+        for id in required_ids {
+            match reg.probe_tool(id) {
+                EngineAvailability::Available { .. } | EngineAvailability::BuiltIn => {}
+                EngineAvailability::Unavailable {
+                    binary,
+                    install_hint,
+                } => {
+                    missing_notes.push(format!(
+                        "UNKNOWN(ENGINE-UNAVAILABLE({binary})): required engine `{id}` is unavailable: {install_hint}"
+                    ));
+                }
+                EngineAvailability::VersionMismatch {
+                    path,
+                    detected_version,
+                    required_version,
+                    install_hint,
+                } => {
+                    missing_notes.push(format!(
+                        "UNKNOWN(ENGINE-UNAVAILABLE({id})): found incompatible version `{detected_version}` at {} (required {required_version}): {install_hint}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        if !missing_notes.is_empty() {
+            let target_name = proto_entries
+                .first()
+                .map(|e| e.name.clone())
+                .unwrap_or_else(|| "<file>".to_string());
+            return Some(SymbolicEnginePassOutput {
+                engine_requested: engine_label.to_string(),
+                shadow_enabled: shadow,
+                results: vec![CombinedVerificationResult {
+                    protocol_name: target_name,
+                    verdict: EngineVerdictKind::EngineUnavailable,
+                    fragment: SymbolicFragment::Unsupported(
+                        "requested symbolic engine unavailable".to_string(),
+                    ),
+                    model_digest: String::new(),
+                    tamarin_report: None,
+                    proverif_report: None,
+                    replay_verifications: Vec::new(),
+                    notes: missing_notes,
+                    bug_bundle_dir: None,
+                    experimental_badge: false,
+                }],
+                native_reports: Vec::new(),
+                shadow_reports: Vec::new(),
+                shadow_notes: Vec::new(),
+                disagreement_or_replay_failed: false,
+                unavailable: true,
+                model_illformed: false,
+            });
+        }
+    }
+
     if proto_entries.is_empty() && !explicit && !shadow {
         return None;
     }
@@ -586,7 +664,9 @@ fn symbolic_results_to_witnesses(
                 ));
             }
             EngineVerdictKind::EngineUnavailable => {
-                if sym_explicit {
+                let requires_external =
+                    sym_explicit || !matches!(res.fragment, SymbolicFragment::Unsupported(_));
+                if requires_external {
                     diags.push(DiagnosticEnvelope::error(
                         "E_ENGINE_UNAVAILABLE",
                         OvenVerdict::Underbaked,
@@ -662,6 +742,188 @@ fn symbolic_results_to_witnesses(
                 }
             }
             EngineVerdictKind::Proved => {}
+        }
+    }
+
+    // Opus:RT-6-7, DS:EXT-GW5-51, Kimi:RT-1-12: Fold every `native_reports` entry
+    // produced under `--engine native` into concrete witnesses/diagnostics so
+    // `AttackFound` exits 5 (BURNT), `BudgetExhausted` exits 2 (INCONCLUSIVE in
+    // attack / Underbaked in bake), and `Verified` stays explicitly `[EXPERIMENTAL]`.
+    fn push_native_attack(
+        witnesses: &mut Vec<AttackWitness>,
+        diags: &mut Vec<DiagnosticEnvelope>,
+        nr: &SymbolicProtocolReport,
+        steps: &[proofoven_cryptanalysis::symbolic_msr::MsrTraceStep],
+        property_violated: &str,
+        attacker_knowledge_witness: &Option<proofoven_cryptanalysis::symbolic_msr::Term>,
+    ) {
+        let attack_id = format!("SYM-NATIVE-MSR-{property_violated}");
+        let derived_term = attacker_knowledge_witness.as_ref().map(ToString::to_string);
+        let summary = format!(
+            "[EXPERIMENTAL-NATIVE-MSR] Symbolic attack found by `{}` on `{}` (property `{}`){}.",
+            nr.engine_id,
+            nr.protocol_name,
+            property_violated,
+            derived_term
+                .as_deref()
+                .map(|t| format!(": derived `{t}`"))
+                .unwrap_or_default()
+        );
+        let trace_steps: Vec<String> = steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let acts = if s.actions.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " [{}]",
+                        s.actions
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                format!("{}. {}{}", i + 1, s.rule_name, acts)
+            })
+            .collect();
+        let diag = DiagnosticEnvelope::error(
+            "E_CA_ATTACK_VERIFIED",
+            OvenVerdict::Burnt,
+            Span::default(),
+            summary.clone(),
+        )
+        .with_cause(BurnCause::AttackWitness)
+        .with_repair(
+            "Inspect the [EXPERIMENTAL-NATIVE-MSR] attack trace and confirm with Tamarin/ProVerif (`--engine both`).",
+        );
+        diags.push(diag.clone());
+        witnesses.push(AttackWitness {
+            attack_id,
+            attack_class: "SymbolicProtocolAttack".to_string(),
+            target_name: nr.protocol_name.clone(),
+            summary,
+            // Native MSR traces are not independently replayed (unlike Tamarin/ProVerif replay_verifications).
+            reexecuted_verified: false,
+            trace_steps,
+            recovered_secret: derived_term.clone(),
+            observed_advantage: Some(1.0),
+            claimed_bound: Some(0.0),
+            goal: Some(if derived_term.is_some() {
+                AttackGoal::MessageRecovery
+            } else {
+                AttackGoal::Forgery
+            }),
+            access_model: Some(AccessModel::ActiveProtocol),
+            queries: None,
+            data_bytes: None,
+            repair_recipe: vec![
+                "Inspect the [EXPERIMENTAL-NATIVE-MSR] attack trace and strengthen peer authentication, freshness, or secret protection.".to_string(),
+            ],
+            diagnostic: diag,
+        });
+    }
+
+    for nr in &pass.native_reports {
+        let mut has_prop_attack = false;
+        let mut has_prop_budget_exhausted = false;
+        let overall_is_budget_exhausted =
+            matches!(&nr.overall_verdict, MsrVerdict::BudgetExhausted { .. });
+
+        for (prop_name, verdict) in &nr.property_results {
+            match verdict {
+                MsrVerdict::AttackFound {
+                    steps,
+                    property_violated,
+                    attacker_knowledge_witness,
+                } => {
+                    has_prop_attack = true;
+                    push_native_attack(
+                        &mut witnesses,
+                        &mut diags,
+                        nr,
+                        steps,
+                        property_violated,
+                        attacker_knowledge_witness,
+                    );
+                }
+                MsrVerdict::BudgetExhausted {
+                    states_explored,
+                    reason,
+                } => {
+                    has_prop_budget_exhausted = true;
+                    if !overall_is_budget_exhausted {
+                        let mut d = DiagnosticEnvelope::warning(
+                            "W_ATTACK_INCONCLUSIVE",
+                            Span::default(),
+                            format!(
+                                "[{}] [EXPERIMENTAL-NATIVE-MSR] Native bounded MSR engine returned BudgetExhausted (INCONCLUSIVE) on protocol `{}` property `{}` after {} state(s): {reason}",
+                                nr.protocol_name, nr.protocol_name, prop_name, states_explored
+                            ),
+                        );
+                        d.verdict_impact = OvenVerdict::Underbaked;
+                        diags.push(d);
+                    }
+                }
+                MsrVerdict::Verified { .. } => {}
+            }
+        }
+
+        match &nr.overall_verdict {
+            MsrVerdict::AttackFound {
+                steps,
+                property_violated,
+                attacker_knowledge_witness,
+            } => {
+                if !has_prop_attack {
+                    push_native_attack(
+                        &mut witnesses,
+                        &mut diags,
+                        nr,
+                        steps,
+                        property_violated,
+                        attacker_knowledge_witness,
+                    );
+                }
+            }
+            MsrVerdict::BudgetExhausted {
+                states_explored,
+                reason,
+            } => {
+                let mut d = DiagnosticEnvelope::warning(
+                    "W_ATTACK_INCONCLUSIVE",
+                    Span::default(),
+                    format!(
+                        "[{}] [EXPERIMENTAL-NATIVE-MSR] Native bounded MSR engine returned BudgetExhausted (INCONCLUSIVE) on protocol `{}` after {} state(s): {reason}",
+                        nr.protocol_name, nr.protocol_name, states_explored
+                    ),
+                );
+                d.verdict_impact = OvenVerdict::Underbaked;
+                diags.push(d);
+            }
+            MsrVerdict::Verified {
+                states_explored,
+                max_depth_reached,
+            } => {
+                if !has_prop_attack && !has_prop_budget_exhausted {
+                    let mut note = DiagnosticEnvelope::warning(
+                        "N_NATIVE_MSR_EXPERIMENTAL_VERIFIED",
+                        Span::default(),
+                        format!(
+                            "[{}] [EXPERIMENTAL] Native bounded MSR engine ({}, trust={}) found no violation for `{}` within {} state(s) and max_depth={}; this is NOT a Tamarin/ProVerif proof.",
+                            nr.protocol_name,
+                            nr.engine_id,
+                            nr.trust_level,
+                            nr.protocol_name,
+                            states_explored,
+                            max_depth_reached
+                        ),
+                    );
+                    note.severity = Severity::Note;
+                    diags.push(note);
+                }
+            }
         }
     }
     (witnesses, diags)
@@ -747,10 +1009,53 @@ fn format_symbolic_engine_lines(
         }
     }
     for nr in &pass.native_reports {
-        lines.push(format!(
-            "  [EXPERIMENTAL] `{}` ({}, trust={}): {:?}",
-            nr.protocol_name, nr.engine_id, nr.trust_level, nr.overall_verdict
-        ));
+        match &nr.overall_verdict {
+            MsrVerdict::AttackFound {
+                steps,
+                property_violated,
+                attacker_knowledge_witness,
+            } => {
+                let wit = attacker_knowledge_witness
+                    .as_ref()
+                    .map(|t| format!(", witness={t}"))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "  [{}] `{}` ({}, trust={}): ATTACK on `{}` ({} step(s){wit})",
+                    cfg.crimson("EXPERIMENTAL-NATIVE-MSR"),
+                    nr.protocol_name,
+                    nr.engine_id,
+                    nr.trust_level,
+                    property_violated,
+                    steps.len()
+                ));
+            }
+            MsrVerdict::BudgetExhausted {
+                states_explored,
+                reason,
+            } => {
+                lines.push(format!(
+                    "  [{}] `{}` ({}, trust={}): INCONCLUSIVE / BudgetExhausted after {} state(s): {reason}",
+                    cfg.amber("EXPERIMENTAL-NATIVE-MSR"),
+                    nr.protocol_name,
+                    nr.engine_id,
+                    nr.trust_level,
+                    states_explored
+                ));
+            }
+            MsrVerdict::Verified {
+                states_explored,
+                max_depth_reached,
+            } => {
+                lines.push(format!(
+                    "  [{}] `{}` ({}, trust={}): verified within bounded MSR model ({} state(s), max_depth={max_depth_reached}; NOT Tamarin/ProVerif)",
+                    cfg.amber("EXPERIMENTAL"),
+                    nr.protocol_name,
+                    nr.engine_id,
+                    nr.trust_level,
+                    states_explored
+                ));
+            }
+        }
     }
     for sn in &pass.shadow_notes {
         lines.push(format!("  {sn}"));
@@ -6478,6 +6783,10 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                         "E_ENGINE_DISAGREEMENT" | "E_ENGINE_REPLAY_FAILED"
                     )
                     || (d.code == "E_ENGINE_UNAVAILABLE" && sym_explicit)
+                    || (sym_explicit
+                        && sym_sel == EngineSelection::Native
+                        && d.code == "E_CA_ATTACK_VERIFIED"
+                        && d.message.contains("[EXPERIMENTAL-NATIVE-MSR]"))
                     || d.code
                         .strip_prefix("E_")
                         .is_some_and(|rest| rest.starts_with("ZK_") || rest.starts_with("POLICY_")))
@@ -6486,7 +6795,12 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             .as_ref()
             .is_some_and(|sp| sp.model_illformed && sym_explicit)
         || analysis.witnesses.iter().any(|w| {
-            w.diagnostic.severity == Severity::Error && is_protocol_reduction_or_legacy_witness(w)
+            w.diagnostic.severity == Severity::Error
+                && (is_protocol_reduction_or_legacy_witness(w)
+                    || (sym_explicit
+                        && sym_sel == EngineSelection::Native
+                        && w.attack_id.starts_with("SYM-NATIVE-MSR-")
+                        && w.diagnostic.code == "E_CA_ATTACK_VERIFIED"))
         });
     let has_attack_inconclusive = analysis
         .diagnostics
@@ -6508,7 +6822,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         let has_infoflow_error = infoflow_diags
             .iter()
             .any(|d| d.severity == Severity::Error);
-        if !has_attack_inconclusive && !has_infoflow_error {
+        let has_case_a_error = all_diags.iter().any(|d| d.severity == Severity::Error);
+        if !has_attack_inconclusive && !has_infoflow_error && !has_case_a_error {
             all_diags.push(
                 DiagnosticEnvelope::warning(
                     "W_BAKE_NO_CLAIMS",
@@ -6567,6 +6882,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         );
         if let Some(lbl) = sym_exit6 {
             analysis.horizon.verdict_label = lbl.to_string();
+        } else if exit_code == 3 && symbolic_pass.as_ref().is_some_and(|sp| sp.unavailable) {
+            analysis.horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
         }
 
         let (nc_lean, nc_cert) = crate::scheme_correct::apply_correctness_artifacts(
@@ -6583,6 +6900,12 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             cfg.print_json(&build_sarif("bake", &loaded.path, &loaded.source, &all_diags));
             return exit_code;
         }
+        let error_diags: Vec<_> = all_diags
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .cloned()
+            .collect();
+        let has_case_a_errors = !error_diags.is_empty();
         if cfg.is_json() {
             let json_verdict = match sym_exit6 {
                 Some(lbl) => serde_json::Value::String(lbl.to_string()),
@@ -6592,6 +6915,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "ok": exit_code == 0,
                 "stage": if sym_exit6.is_some() {
                     "symbolic_engines"
+                } else if has_infoflow_error {
+                    "infoflow"
                 } else if has_attack_inconclusive {
                     "falsifier"
                 } else {
@@ -6600,8 +6925,12 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 "verdict": json_verdict,
                 "reason_class": if has_attack_inconclusive { serde_json::Value::String("INCONCLUSIVE".to_string()) } else { serde_json::Value::Null },
                 "certification_backend": "Uncertified",
-                "uncertified_reason": if has_attack_inconclusive {
+                "uncertified_reason": if has_infoflow_error {
+                    "information-flow secret leak(s) detected"
+                } else if has_attack_inconclusive {
                     "UNKNOWN (INCONCLUSIVE): Stage 2 attack probe hit a budget/step limit"
+                } else if has_case_a_errors {
+                    "blocking error diagnostic(s) detected"
                 } else if strict_warn_blocked {
                     "high-severity security warning blocked under --strict"
                 } else {
@@ -6642,8 +6971,15 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 cfg.cyan(short_digest(&ir.blake3_digest)),
                 cfg.dim(short_digest(&ir.proof_pure_digest))
             ),
-            if has_attack_inconclusive {
+            if has_infoflow_error {
+                "Status   Blocked by information-flow secret leak(s).".to_string()
+            } else if has_attack_inconclusive {
                 "Status   UNKNOWN (INCONCLUSIVE): attack stage hit a budget/evaluator limit; cannot exit clean.".to_string()
+            } else if has_case_a_errors {
+                format!(
+                    "Status   Blocked by {} error diagnostic(s).",
+                    error_diags.len()
+                )
             } else if strict_warn_blocked {
                 "Status   Blocked under --strict due to high-severity security warning(s).".to_string()
             } else {
@@ -6652,10 +6988,14 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                     analysis.witnesses.len()
                 )
             },
-            format!(
-                "Hint     Run `oven attack {}` for full cryptanalysis, or declare a `theorem` claim (for example `claim: S is IND_CPA`) or a protocol with security headers.",
-                loaded.path
-            ),
+            if has_infoflow_error {
+                "Hint     Fix the information-flow secret leak(s) below, or declare a `theorem` proving simulator security (`CoreV3Sim`).".to_string()
+            } else {
+                format!(
+                    "Hint     Run `oven attack {}` for full cryptanalysis, or declare a `theorem` claim (for example `claim: S is IND_CPA`) or a protocol with security headers.",
+                    loaded.path
+                )
+            },
         ];
         let mut sections = vec![header];
         if let Some(ref w) = auto_wiring
@@ -6675,6 +7015,17 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                 ssec.extend(entry_lines);
             }
             sections.push(ssec);
+        }
+        if !error_diags.is_empty() {
+            let mut esec = vec![cfg.crimson("Diagnostics")];
+            let display_errors = sanitize_diags_for_display(&error_diags, final_verdict);
+            esec.extend(render_diagnostics_exit6_aware(
+                &loaded.path,
+                &loaded.source,
+                &display_errors,
+                cfg,
+            ));
+            sections.push(esec);
         }
         let warnings: Vec<_> = all_diags
             .iter()
@@ -6697,8 +7048,12 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         let sym_exit6_title = sym_exit6.map(|lbl| format!("ProofOven Bake — {lbl}"));
         let card_title = if let Some(ref t) = sym_exit6_title {
             t.as_str()
+        } else if has_infoflow_error {
+            "ProofOven Bake — Information-Flow Leak"
         } else if has_attack_inconclusive {
             "ProofOven Bake — UNKNOWN (INCONCLUSIVE)"
+        } else if has_case_a_errors {
+            "ProofOven Bake — Underbaked"
         } else if strict_warn_blocked {
             "ProofOven Bake — Strict Security Gate"
         } else {
@@ -6795,6 +7150,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         );
         if let Some(lbl) = sym_exit6 {
             analysis.horizon.verdict_label = lbl.to_string();
+        } else if exit_code == 3 && symbolic_pass.as_ref().is_some_and(|sp| sp.unavailable) {
+            analysis.horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
         }
         if cfg.is_sarif() {
             let mut all_diags = loaded.diagnostics.clone();
@@ -6902,6 +7259,44 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                     )
                 );
             }
+        } else if exit_code == 3 && symbolic_pass.as_ref().is_some_and(|sp| sp.unavailable) {
+            let mut sections = vec![vec![
+                format!("Target   {}", cfg.bold(&loaded.path)),
+                format!("Verdict  {}", cfg.amber("ENGINE UNAVAILABLE")),
+                "Status   Required symbolic protocol engine is unavailable (no silent fallback)."
+                    .to_string(),
+            ]];
+            let errs: Vec<_> = display_analysis
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .cloned()
+                .collect();
+            if !errs.is_empty() {
+                let mut esec = vec![cfg.crimson("Diagnostics")];
+                let display_errs = sanitize_diags_for_display(&errs, OvenVerdict::Underbaked);
+                esec.extend(render_diagnostics_exit6_aware(
+                    &loaded.path,
+                    &loaded.source,
+                    &display_errs,
+                    cfg,
+                ));
+                sections.push(esec);
+            }
+            if let Some(ref sp) = symbolic_pass {
+                sections.push(format_symbolic_engine_lines(sp, cfg));
+            }
+            sections.push(format_horizon_lines(&display_analysis.horizon, cfg));
+            print!(
+                "{}",
+                render_card(
+                    "ProofOven Bake — ENGINE UNAVAILABLE",
+                    &format!("ENGINE UNAVAILABLE [{:.0}ms]", elapsed_ms),
+                    &sections,
+                    cfg,
+                    Some((245, 194, 66)),
+                )
+            );
         } else {
             print!(
                 "{}",
@@ -6928,6 +7323,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                     )
                 } else if sp.unavailable {
                     ("ENGINE UNAVAILABLE".to_string(), (245, 194, 66))
+                } else if !sp.native_reports.is_empty() {
+                    (
+                        format!("{} native [EXPERIMENTAL]", sp.native_reports.len()),
+                        (245, 194, 66),
+                    )
                 } else {
                     (
                         format!("{} result(s)", sp.results.len()),
@@ -6994,7 +7394,16 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         .diagnostics
         .iter()
         .any(|d| attack_inconclusive_in_scope(&claims, d));
-    if has_in_scope_attack_inconclusive {
+    let has_native_inconclusive = sym_sel == EngineSelection::Native
+        && symbolic_pass.as_ref().is_some_and(|sp| {
+            sp.native_reports.iter().any(|nr| {
+                matches!(nr.overall_verdict, MsrVerdict::BudgetExhausted { .. })
+                    || nr.property_results
+                        .iter()
+                        .any(|(_, v)| matches!(v, MsrVerdict::BudgetExhausted { .. }))
+            })
+        });
+    if has_in_scope_attack_inconclusive || has_native_inconclusive {
         final_verdict = combine_verdict(final_verdict, OvenVerdict::Underbaked);
     }
 
@@ -7468,6 +7877,8 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     );
     if let Some(lbl) = sym_exit6 {
         analysis.horizon.verdict_label = lbl.to_string();
+    } else if exit_code == 3 && symbolic_pass.as_ref().is_some_and(|sp| sp.unavailable) {
+        analysis.horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
     }
 
     if cfg.is_sarif() {
@@ -10381,12 +10792,16 @@ pub fn cmd_attack(
     let sym_has_disagreement = symbolic_pass
         .as_ref()
         .is_some_and(|sp| sp.disagreement_or_replay_failed);
-    let sym_has_burnt = symbolic_pass
-        .as_ref()
-        .is_some_and(|sp| sp.results.iter().any(|r| r.verdict == EngineVerdictKind::Burnt));
-    let sym_has_unavailable = symbolic_pass
-        .as_ref()
-        .is_some_and(|sp| sp.unavailable && sym_explicit);
+    let sym_has_burnt = symbolic_pass.as_ref().is_some_and(|sp| {
+        sp.results.iter().any(|r| r.verdict == EngineVerdictKind::Burnt)
+            || sp.native_reports.iter().any(|nr| {
+                matches!(nr.overall_verdict, MsrVerdict::AttackFound { .. })
+                    || nr.property_results
+                        .iter()
+                        .any(|(_, v)| matches!(v, MsrVerdict::AttackFound { .. }))
+            })
+    });
+    let sym_has_unavailable = symbolic_pass.as_ref().is_some_and(|sp| sp.unavailable);
     let sym_has_illformed = symbolic_pass
         .as_ref()
         .is_some_and(|sp| sp.model_illformed && sym_explicit);
@@ -10397,6 +10812,11 @@ pub fn cmd_attack(
                     || loaded
                         .as_ref()
                         .is_some_and(|l| protocol_has_threat_or_realizes(&l.ir, &r.protocol_name)))
+        }) || sp.native_reports.iter().any(|nr| {
+            matches!(nr.overall_verdict, MsrVerdict::BudgetExhausted { .. })
+                || nr.property_results
+                    .iter()
+                    .any(|(_, v)| matches!(v, MsrVerdict::BudgetExhausted { .. }))
         })
     });
     let sym_has_proved = symbolic_pass
@@ -10475,6 +10895,8 @@ pub fn cmd_attack(
     });
     let exit_code = if sym_has_disagreement {
         6
+    } else if sym_explicit && sym_has_unavailable {
+        3
     } else if has_l1_burnt
         || sym_has_burnt
         || has_plugin_errors
@@ -10846,6 +11268,7 @@ pub fn cmd_attack(
 
     if has_l1_burnt
         && !sym_has_disagreement
+        && !(sym_explicit && sym_has_unavailable)
         && !sym_has_illformed
         && !has_ac4_invalid_prime
         && !has_non_l1_plugin_findings
@@ -10871,6 +11294,8 @@ pub fn cmd_attack(
     if let Some(ref l) = loaded {
         let result_label = if let Some(lbl) = sym_exit6 {
             cfg.crimson(lbl)
+        } else if sym_explicit && sym_has_unavailable {
+            cfg.amber("ENGINE UNAVAILABLE")
         } else if has_l1_burnt || sym_has_burnt {
             cfg.crimson(&proofoven_cryptanalysis::witness::ATTACK_FOUND_VERDICT_LABEL)
         } else if has_ac4_invalid_prime {
@@ -11042,6 +11467,11 @@ pub fn cmd_attack(
         (
             format!("{lbl} [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if sym_explicit && sym_has_unavailable {
+        (
+            format!("ENGINE UNAVAILABLE [{:.0}ms]", elapsed_ms),
+            (245, 194, 66),
         )
     } else if has_l1_burnt
         || sym_has_burnt
