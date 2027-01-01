@@ -1,0 +1,389 @@
+use super::assign::assign_map_field;
+use super::session::EvalSession;
+use super::types::{ControlFlow, LazyIter};
+use super::value_helpers::is_enum_variant;
+use crate::stdlib::{dist, math, values_equal, values_equal_with_literal};
+use crate::value::Value;
+use proofoven_syntax::{Expr, Pattern, Spanned, Stmt};
+
+impl EvalSession {
+    #[inline(never)]
+    pub(super) fn eval_stmt_for(&mut self, var: &Pattern, iter: &Spanned<Expr>, body: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
+        let mut it = self.eval_iterable_lazy(iter)?;
+        let mut last = Value::Unit;
+        while let Some(item) = it.next_value() {
+            self.tick()?;
+            self.bind_pattern_assign(var, item)?;
+            match self.eval_block_cf(body) {
+                Ok(v) => last = v,
+                Err(ControlFlow::Continue) => continue,
+                Err(ControlFlow::Break(v)) => return Ok(v.unwrap_or(Value::Unit)),
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(last)
+    }
+
+    #[inline(never)]
+    pub(super) fn eval_stmt_while(&mut self, cond: &Spanned<Expr>, body: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
+        let mut last = Value::Unit;
+        while self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)? {
+            self.tick()?;
+            match self.eval_block_cf(body) {
+                Ok(v) => last = v,
+                Err(ControlFlow::Continue) => continue,
+                Err(ControlFlow::Break(v)) => return Ok(v.unwrap_or(Value::Unit)),
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(last)
+    }
+
+    #[inline(never)]
+    pub(super) fn eval_stmt_loop(&mut self, body: &[Spanned<Stmt>]) -> Result<Value, ControlFlow> {
+        loop {
+            self.tick()?;
+            match self.eval_block_cf(body) {
+                Ok(_) => {}
+                Err(ControlFlow::Continue) => continue,
+                Err(ControlFlow::Break(v)) => return Ok(v.unwrap_or(Value::Unit)),
+                Err(other) => return Err(other),
+            }
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn eval_stmt_if(&mut self, cond: &Spanned<Expr>, then_branch: &[Spanned<Stmt>], else_branch: Option<&[Spanned<Stmt>]>) -> Result<Value, ControlFlow> {
+        if self.eval_expr_cf(cond)?.as_bool().map_err(ControlFlow::Error)? {
+            self.eval_block_cf(then_branch)
+        } else if let Some(eb) = else_branch {
+            self.eval_block_cf(eb)
+        } else {
+            Ok(Value::Unit)
+        }
+    }
+
+    #[inline(never)]
+    fn find_match_arm(
+        &mut self,
+        scrutinee: &Spanned<Expr>,
+        arms: &[(Pattern, Vec<Spanned<Stmt>>)],
+    ) -> Result<(usize, Vec<(String, Value)>), ControlFlow> {
+        let val = self.eval_expr_cf(scrutinee)?;
+        for (idx, (pat, _body)) in arms.iter().enumerate() {
+            let mut bindings = Vec::new();
+            if self.match_pattern(pat, &val, &mut bindings)? {
+                return Ok((idx, bindings));
+            }
+        }
+        Err(ControlFlow::Error(format!("non-exhaustive match on {val}")))
+    }
+
+    #[inline(never)]
+    pub(super) fn eval_stmt_match(&mut self, scrutinee: &Spanned<Expr>, arms: &[(Pattern, Vec<Spanned<Stmt>>)]) -> Result<Value, ControlFlow> {
+        let (arm_idx, bindings) = self.find_match_arm(scrutinee, arms)?;
+        let body = &arms[arm_idx].1;
+        if bindings.is_empty() {
+            return self.eval_block_cf(body);
+        }
+        self.push_scope();
+        for (k, v) in bindings {
+            self.define_local(k, v);
+        }
+        let res = self.eval_block_cf(body);
+        self.pop_scope();
+        res
+    }
+
+    #[inline(never)]
+    pub(super) fn eval_stmt_step_round(&mut self, round: &Spanned<Expr>) -> Result<Value, ControlFlow> {
+        let r = self.eval_expr_cf(round)?.as_i128().map_err(ControlFlow::Error)? as u64;
+        self.current_round = r;
+        self.record_trace("step_round", format!("round {r}"));
+        Ok(Value::Int(r as i128))
+    }
+
+    pub(super) fn eval_iterable_lazy(&mut self, expr: &Spanned<Expr>) -> Result<LazyIter, ControlFlow> {
+        let v = self.eval_expr_cf(expr)?;
+        if dist::is_range_value(&v) {
+            let (start, end, inclusive, reversed) =
+                dist::range_bounds(&v).map_err(ControlFlow::Error)?;
+            return Ok(LazyIter::range(start, end, inclusive, reversed));
+        }
+        let items = match v {
+            Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => xs,
+            Value::Bytes(bs) => bs.into_iter().map(Value::Byte).collect(),
+            Value::Matrix {
+                rows, cols, data, ..
+            } => {
+                let mut out = Vec::with_capacity(rows);
+                for r in 0..rows {
+                    out.push(Value::List(data[r * cols..(r + 1) * cols].to_vec()));
+                }
+                out
+            }
+            Value::Str(s) => s.chars().map(|c| Value::Str(c.to_string())).collect(),
+            other => {
+                return Err(ControlFlow::Error(format!(
+                    "value of type {} is not iterable",
+                    other.type_name()
+                )))
+            }
+        };
+        Ok(LazyIter::Items(items.into_iter()))
+    }
+
+    #[allow(dead_code)]
+    fn eval_iterable(&mut self, expr: &Spanned<Expr>) -> Result<Vec<Value>, ControlFlow> {
+        let mut it = self.eval_iterable_lazy(expr)?;
+        if let Some(len) = it.range_count() {
+            if len > dist::MAX_RANGE_MATERIALIZE as u128 {
+                return Err(ControlFlow::Error(format!(
+                    "range length {len} exceeds materialization limit ({})",
+                    dist::MAX_RANGE_MATERIALIZE
+                )));
+            }
+        }
+        let mut out = Vec::new();
+        while let Some(v) = it.next_value() {
+            if out.len() >= dist::MAX_RANGE_MATERIALIZE {
+                return Err(ControlFlow::Error(format!(
+                    "range length exceeds materialization limit ({})",
+                    dist::MAX_RANGE_MATERIALIZE
+                )));
+            }
+            out.push(v);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn bind_pattern_assign(&mut self, pat: &Pattern, val: Value) -> Result<(), ControlFlow> {
+        match pat {
+            Pattern::Ident(name) => {
+                if name != "_" {
+                    self.set_var(name.clone(), val);
+                }
+                Ok(())
+            }
+            Pattern::Wildcard => Ok(()),
+            Pattern::Tuple(pats) => {
+                let items = match val {
+                    Value::Tuple(xs) | Value::List(xs) => xs,
+                    other => {
+                        return Err(ControlFlow::Error(format!(
+                            "cannot destructure {} into tuple pattern",
+                            other.type_name()
+                        )))
+                    }
+                };
+                if items.len() != pats.len() {
+                    return Err(ControlFlow::Error(format!(
+                        "tuple destructuring length mismatch: expected {}, got {}",
+                        pats.len(),
+                        items.len()
+                    )));
+                }
+                for (p, item) in pats.iter().zip(items.into_iter()) {
+                    self.bind_pattern_assign(p, item)?;
+                }
+                Ok(())
+            }
+            Pattern::Index { base, index } => {
+                let iv = self.eval_expr_cf(index)?;
+                let mut container = self
+                    .lookup_var(base)
+                    .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {base}")))?;
+                match &mut container {
+                    Value::Map(m) => {
+                        let k = match iv {
+                            Value::Str(s) => s,
+                            other => other.to_display_string(),
+                        };
+                        m.insert(k, val);
+                    }
+                    Value::List(xs) => {
+                        let idx = iv.as_i128().map_err(ControlFlow::Error)?;
+                        let i = if idx < 0 {
+                            (xs.len() as i128 + idx) as usize
+                        } else {
+                            idx as usize
+                        };
+                        if i < xs.len() {
+                            xs[i] = val;
+                        } else if i == xs.len() {
+                            // Supports sequential array construction like AES expand_key_128: `w[i] = ...`
+                            xs.push(val);
+                        } else {
+                            return Err(ControlFlow::Error(format!(
+                                "list index {idx} out of bounds (len {})",
+                                xs.len()
+                            )));
+                        }
+                    }
+                    Value::Bytes(bs) => {
+                        let idx = iv.as_i128().map_err(ControlFlow::Error)?;
+                        let i = if idx < 0 {
+                            (bs.len() as i128 + idx) as usize
+                        } else {
+                            idx as usize
+                        };
+                        let b = val.as_u8().map_err(ControlFlow::Error)?;
+                        if i < bs.len() {
+                            bs[i] = b;
+                        } else if i == bs.len() {
+                            bs.push(b);
+                        } else {
+                            return Err(ControlFlow::Error(format!("bytes index {idx} out of bounds")));
+                        }
+                    }
+                    Value::Matrix {
+                        field,
+                        rows,
+                        cols,
+                        data,
+                    } => {
+                        let idx = iv.as_i128().map_err(ControlFlow::Error)?;
+                        let i = if idx < 0 {
+                            (*rows as i128 + idx) as usize
+                        } else {
+                            idx as usize
+                        };
+                        if i >= *rows {
+                            return Err(ControlFlow::Error(format!(
+                                "matrix row index {idx} out of bounds (rows {})",
+                                *rows
+                            )));
+                        }
+                        let new_row = match val {
+                            Value::List(xs) if xs.len() == *cols => xs,
+                            Value::Bytes(bs) if bs.len() == *cols => {
+                                bs.into_iter().map(Value::Byte).collect()
+                            }
+                            other => {
+                                return Err(ControlFlow::Error(format!(
+                                    "matrix row assignment expects list of length {}, got {}",
+                                    *cols,
+                                    other.type_name()
+                                )))
+                            }
+                        };
+                        for (c, cell) in new_row.into_iter().enumerate() {
+                            let v = match field {
+                                Some(fd) => math::coerce_into_field_desc(fd, &cell)
+                                    .unwrap_or(cell),
+                                None => cell,
+                            };
+                            data[i * *cols + c] = v;
+                        }
+                    }
+                    other => {
+                        return Err(ControlFlow::Error(format!(
+                            "cannot index-assign into {}",
+                            other.type_name()
+                        )))
+                    }
+                }
+                self.set_var(base.clone(), container);
+                Ok(())
+            }
+            Pattern::Field { base, field } => {
+                let mut obj = self
+                    .lookup_var(base)
+                    .ok_or_else(|| ControlFlow::Error(format!("undefined variable: {base}")))?;
+                match &mut obj {
+                    Value::Map(m) => {
+                        assign_map_field(m, field, val, &self.structs)
+                            .map_err(ControlFlow::Error)?;
+                    }
+                    other => {
+                        return Err(ControlFlow::Error(format!(
+                            "cannot field-assign on {}",
+                            other.type_name()
+                        )))
+                    }
+                }
+                self.set_var(base.clone(), obj);
+                Ok(())
+            }
+            _ => Err(ControlFlow::Error(format!(
+                "unsupported assignment pattern: {pat:?}"
+            ))),
+        }
+    }
+
+    fn match_pattern(
+        &mut self,
+        pat: &Pattern,
+        val: &Value,
+        bindings: &mut Vec<(String, Value)>,
+    ) -> Result<bool, ControlFlow> {
+        match pat {
+            Pattern::Wildcard => Ok(true),
+            Pattern::Ident(name) => {
+                // If ident matches an existing nullary enum variant, compare equality!
+                if let Some(existing) = self.lookup_var(name) {
+                    if is_enum_variant(&existing) {
+                        return Ok(values_equal(&existing, val));
+                    }
+                }
+                if name != "_" {
+                    bindings.push((name.clone(), val.clone()));
+                }
+                Ok(true)
+            }
+            Pattern::Literal(lit_expr) => {
+                let lit = self.eval_expr_cf(lit_expr)?;
+                Ok(values_equal_with_literal(&lit, val).unwrap_or(false))
+            }
+            Pattern::Tuple(pats) => {
+                let Value::Tuple(xs) = val else {
+                    return Ok(false);
+                };
+                if xs.len() != pats.len() {
+                    return Ok(false);
+                }
+                for (p, x) in pats.iter().zip(xs.iter()) {
+                    if !self.match_pattern(p, x, bindings)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Field { base, field } => {
+                if let Some(Value::Map(enum_map)) = self.lookup_var(base) {
+                    if let Some(variant) = enum_map.get(field) {
+                        return Ok(values_equal(variant, val));
+                    }
+                }
+                Ok(false)
+            }
+            Pattern::Constructor { name, args } => {
+                let Value::Map(m) = val else {
+                    return Ok(false);
+                };
+                let is_var = matches!(m.get("__type"), Some(Value::Str(t)) if t == "Variant");
+                if !is_var {
+                    return Ok(false);
+                }
+                let vname = m.get("__name").and_then(|v| v.as_str().ok()).unwrap_or("");
+                let full_match = vname == name || name.ends_with(&format!(".{vname}"));
+                if !full_match {
+                    return Ok(false);
+                }
+                let Some(Value::List(vargs)) = m.get("args") else {
+                    return Ok(args.is_empty());
+                };
+                if vargs.len() != args.len() {
+                    return Ok(false);
+                }
+                for (p, a) in args.iter().zip(vargs.iter()) {
+                    if !self.match_pattern(p, a, bindings)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Index { .. } => Ok(false),
+        }
+    }
+}

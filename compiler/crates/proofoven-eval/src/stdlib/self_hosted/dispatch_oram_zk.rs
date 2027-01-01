@@ -1,0 +1,345 @@
+use crate::eval::EvalSession;
+use crate::stdlib::crypto;
+use crate::stdlib::{bigint_to_value, value_to_bigint};
+use crate::value::Value;
+use std::collections::BTreeMap;
+
+use super::dispatch::find_named;
+use super::registry::{MOD_FRONTIER_ADV, MOD_ZK_HELPERS};
+use super::runtime::invoke_self_hosted_fn;
+
+pub(super) fn call(
+    canonical_name: &str,
+    pos_args: &[Value],
+    named_args: &[(String, Value)],
+    session: &mut EvalSession,
+) -> Option<Result<Value, String>> {
+    let res = match canonical_name {
+        "PathORAM.init" => (|| {
+            if pos_args.len() != 2 {
+                return Err(
+                    "PathORAM.init(num_blocks, bucket_size) expects 2 arguments".to_string()
+                );
+            }
+            let nb = pos_args[0].as_i128()?;
+            let bz = pos_args[1].as_i128()?;
+            if nb <= 0 || bz <= 0 {
+                return Err(
+                    "PathORAM.init requires positive num_blocks and bucket_size".to_string()
+                );
+            }
+            invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "oram_init",
+                vec![Value::Int(nb), Value::Int(bz)],
+                session,
+            )
+        })(),
+        "PathORAM.access" => (|| {
+            if pos_args.len() < 3 || pos_args.len() > 4 {
+                return Err(
+                    "PathORAM.access(state, op, addr, data?) expects 3 or 4 arguments".to_string(),
+                );
+            }
+            let Value::Map(sm) = &pos_args[0] else {
+                return Err("PathORAM.access expects state map from PathORAM.init".to_string());
+            };
+            let op_str = pos_args[1].as_str()?;
+            let op_lower = if op_str == "read" || op_str == "write" {
+                op_str.to_string()
+            } else {
+                op_str.to_ascii_lowercase()
+            };
+            if op_lower != "read" && op_lower != "write" {
+                return Err(format!(
+                    "PathORAM.access op must be \"read\" or \"write\", got \"{op_lower}\""
+                ));
+            }
+            let num_blocks = sm
+                .get("num_blocks")
+                .ok_or("missing num_blocks")?
+                .as_i128()?;
+            let bucket_size = sm
+                .get("bucket_size")
+                .ok_or("missing bucket_size")?
+                .as_i128()?;
+            let height_i = sm.get("height").ok_or("missing height")?.as_i128()?;
+            let num_leaves = sm
+                .get("num_leaves")
+                .ok_or("missing num_leaves")?
+                .as_i128()?;
+            let addr = pos_args[2].as_i128()?;
+            if addr < 0 || addr >= num_blocks {
+                return Err("PathORAM.access addr out of bounds".to_string());
+            }
+            let Value::List(pm_vec) = sm.get("pos_map").ok_or("missing pos_map")? else {
+                return Err("invalid pos_map".to_string());
+            };
+            let old_leaf = pm_vec
+                .get(addr as usize)
+                .ok_or("invalid pos_map")?
+                .as_i128()?;
+            let Value::List(tree_vec) = sm.get("tree").ok_or("missing tree")? else {
+                return Err("invalid tree".to_string());
+            };
+            let Value::List(stash_vec) = sm.get("stash").ok_or("missing stash")? else {
+                return Err("invalid stash".to_string());
+            };
+            let height = usize::try_from(height_i).map_err(|_| "invalid height".to_string())?;
+            let base_leaf = 1usize << height;
+            let old_leaf_node = base_leaf + (old_leaf as usize);
+            // Validate & collect only the (height + 1) buckets along P(old_leaf)
+            let mut path_buckets = Vec::with_capacity(height + 1);
+            for level in 0..=height {
+                let node = old_leaf_node >> (height - level);
+                let bkt = tree_vec
+                    .get(node.saturating_sub(1))
+                    .ok_or("invalid tree bucket")?;
+                let Value::List(entries) = bkt else {
+                    return Err("invalid tree bucket".to_string());
+                };
+                let mut norm_entries = Vec::with_capacity(entries.len());
+                for e in entries {
+                    match e {
+                        Value::Tuple(t) if t.len() == 2 && matches!(t[0], Value::Int(_)) => {
+                            norm_entries.push(e.clone());
+                        }
+                        Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
+                            let b_addr = t[0].as_i128()?;
+                            norm_entries.push(Value::Tuple(vec![Value::Int(b_addr), t[1].clone()]));
+                        }
+                        _ => return Err("invalid bucket block entry".to_string()),
+                    }
+                }
+                path_buckets.push(Value::List(norm_entries));
+            }
+            let mut norm_stash = Vec::with_capacity(stash_vec.len());
+            for e in stash_vec {
+                match e {
+                    Value::Tuple(t) if t.len() == 2 && matches!(t[0], Value::Int(_)) => {
+                        norm_stash.push(e.clone());
+                    }
+                    Value::Tuple(t) | Value::List(t) if t.len() == 2 => {
+                        let b_addr = t[0].as_i128()?;
+                        norm_stash.push(Value::Tuple(vec![Value::Int(b_addr), t[1].clone()]));
+                    }
+                    _ => return Err("invalid stash entry".to_string()),
+                }
+            }
+            let data = pos_args.get(3).cloned().unwrap_or(Value::Unit);
+            let res = invoke_self_hosted_fn(
+                MOD_FRONTIER_ADV,
+                "oram_access_path",
+                vec![
+                    Value::Int(bucket_size),
+                    Value::Int(height_i),
+                    Value::Int(num_leaves),
+                    Value::Int(old_leaf),
+                    Value::List(pm_vec.clone()),
+                    Value::List(path_buckets),
+                    Value::List(norm_stash),
+                    Value::Bool(op_lower == "write"),
+                    Value::Int(addr),
+                    data,
+                ],
+                session,
+            )?;
+            let Value::Tuple(mut parts) = res else {
+                return Err("oram_access_path internal error".to_string());
+            };
+            let stash_len = parts.pop().unwrap();
+            let leaf_path = parts.pop().unwrap();
+            let read_val = parts.pop().unwrap();
+            let new_stash = parts.pop().unwrap();
+            let Value::List(tree_updates) = parts.pop().unwrap() else {
+                return Err("oram_access_path invalid tree_updates".to_string());
+            };
+            let new_pos_map = parts.pop().unwrap();
+            let mut new_tree = tree_vec.clone();
+            for u in tree_updates {
+                if let Value::Tuple(mut pair) = u {
+                    let placed = pair.pop().unwrap();
+                    let idx = pair.pop().unwrap().as_i128()? as usize;
+                    new_tree[idx] = placed;
+                }
+            }
+            let mut new_state = BTreeMap::new();
+            new_state.insert(
+                "__type".to_string(),
+                Value::Str("PathORAMState".to_string()),
+            );
+            new_state.insert("num_blocks".to_string(), Value::Int(num_blocks));
+            new_state.insert("bucket_size".to_string(), Value::Int(bucket_size));
+            new_state.insert("height".to_string(), Value::Int(height_i));
+            new_state.insert("num_leaves".to_string(), Value::Int(num_leaves));
+            new_state.insert("pos_map".to_string(), new_pos_map);
+            new_state.insert("tree".to_string(), Value::List(new_tree));
+            new_state.insert("stash".to_string(), new_stash);
+            Ok(Value::Tuple(vec![
+                Value::Map(new_state),
+                read_val,
+                leaf_path,
+                stash_len,
+            ]))
+        })(),
+
+        // --- 10. SigmaBullets, ZKP, Merkle & Goldreich-Levin (`zk_and_helpers.oven`) ---
+        "ZKP.sim_prove" => crypto::sim_prove_zkp_call(pos_args, &mut session.rng),
+        "ZKP.prove" | "SigmaBullets.prove" => (|| {
+            let (tag, stmt, wit) = if pos_args.len() == 2 {
+                (
+                    Value::Str("sigma".to_string()),
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                )
+            } else {
+                let tag = pos_args
+                    .first()
+                    .map(|v| match v {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    })
+                    .unwrap_or_default();
+                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
+                let wit = pos_args.get(2).cloned().unwrap_or(Value::Unit);
+                (Value::Str(tag), stmt, wit)
+            };
+            invoke_self_hosted_fn(MOD_ZK_HELPERS, "sigma_prove", vec![tag, stmt, wit], session)
+        })(),
+        "ZKP.verify" | "SigmaBullets.verify" => (|| {
+            let (tag, stmt, proof) = if pos_args.len() == 2 {
+                (
+                    Value::Str("sigma".to_string()),
+                    pos_args[0].clone(),
+                    pos_args[1].clone(),
+                )
+            } else {
+                let tag = pos_args
+                    .first()
+                    .map(|v| match v {
+                        Value::Str(s) => s.clone(),
+                        other => other.to_display_string(),
+                    })
+                    .unwrap_or_default();
+                let stmt = pos_args.get(1).cloned().unwrap_or(Value::Unit);
+                let proof = pos_args.get(2).cloned().unwrap_or(Value::Unit);
+                (Value::Str(tag), stmt, proof)
+            };
+            // STD-06: Chaum-Pedersen DLEQ proofs emitted by `ThresholdExp.partial_dec_with_proof`
+            // are verified directly by Layer-0 `crypto::call("ZKP.verify", ...)`.
+            if matches!(
+                &proof,
+                Value::Map(m) if matches!(m.get("__type"), Some(Value::Str(t)) if t == "DLEQProof")
+            ) {
+                return crate::stdlib::crypto::call("ZKP.verify", pos_args, named_args, session)
+                    .unwrap_or(Ok(Value::Bool(false)));
+            }
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "sigma_verify",
+                vec![tag, stmt, proof],
+                session,
+            )
+        })(),
+        "SigmaBullets.pedersen_commit" => (|| {
+            if pos_args.len() != 2 {
+                return Err("SigmaBullets.pedersen_commit(v, r) expects 2 scalars".to_string());
+            }
+            let v = bigint_to_value(value_to_bigint(&pos_args[0])?);
+            let r = bigint_to_value(value_to_bigint(&pos_args[1])?);
+            invoke_self_hosted_fn(MOD_ZK_HELPERS, "sigma_pedersen_commit", vec![v, r], session)
+        })(),
+        "SigmaBullets.prove_ipa" => (|| {
+            if pos_args.len() != 2 {
+                return Err("SigmaBullets.prove_ipa(a_vec, b_vec) expects 2 lists".to_string());
+            }
+            let (Value::List(a_vals), Value::List(b_vals)) = (&pos_args[0], &pos_args[1]) else {
+                return Err("SigmaBullets.prove_ipa expects list arguments".to_string());
+            };
+            let mut a_norm = Vec::with_capacity(a_vals.len());
+            for v in a_vals {
+                a_norm.push(bigint_to_value(value_to_bigint(v)?));
+            }
+            let mut b_norm = Vec::with_capacity(b_vals.len());
+            for v in b_vals {
+                b_norm.push(bigint_to_value(value_to_bigint(v)?));
+            }
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "sigma_prove_ipa",
+                vec![Value::List(a_norm), Value::List(b_norm)],
+                session,
+            )
+        })(),
+        "SigmaBullets.verify_ipa" => (|| {
+            if pos_args.len() == 1 {
+                invoke_self_hosted_fn(
+                    MOD_ZK_HELPERS,
+                    "sigma_verify_ipa",
+                    vec![
+                        pos_args[0].clone(),
+                        Value::Bool(false),
+                        Value::Bytes(Vec::new()),
+                    ],
+                    session,
+                )
+            } else if pos_args.len() == 2 {
+                let commit_bytes = pos_args[0].as_bytes()?;
+                invoke_self_hosted_fn(
+                    MOD_ZK_HELPERS,
+                    "sigma_verify_ipa",
+                    vec![
+                        pos_args[1].clone(),
+                        Value::Bool(true),
+                        Value::Bytes(commit_bytes),
+                    ],
+                    session,
+                )
+            } else {
+                Err("SigmaBullets.verify_ipa(proof) expects 1 or 2 args".to_string())
+            }
+        })(),
+        "merkle_root" => (|| {
+            let leaves_val = pos_args
+                .first()
+                .ok_or("merkle_root(leaves) expects a list of leaves")?;
+            if !matches!(leaves_val, Value::List(_) | Value::Tuple(_)) {
+                return Err(format!(
+                    "merkle_root expects a list of leaves, got {}",
+                    leaves_val.type_name()
+                ));
+            }
+            let device = find_named(named_args, "device")
+                .and_then(|v| v.as_str().ok())
+                .unwrap_or(session.opts.device.as_str())
+                .to_string();
+            if let Some(w) = crate::gpu_kernels::device_fallback_warning(&device) {
+                if !session.warnings.contains(&w) {
+                    session.warnings.push(w.clone());
+                }
+                session.logs.push(w);
+            }
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "merkle_root_eval",
+                vec![leaves_val.clone()],
+                session,
+            )
+        })(),
+        "goldreich_levin_bit" => (|| {
+            if pos_args.len() != 2 {
+                return Err("goldreich_levin_bit(x, r) expects 2 arguments".to_string());
+            }
+            invoke_self_hosted_fn(
+                MOD_ZK_HELPERS,
+                "goldreich_levin_bit_eval",
+                vec![pos_args[0].clone(), pos_args[1].clone()],
+                session,
+            )
+        })(),
+
+
+        _ => return None,
+    };
+    Some(res)
+}
