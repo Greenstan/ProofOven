@@ -3054,9 +3054,9 @@ pub fn synthesize_ideal_steps(ddh_ideal_composed: &CoreProg) -> Result<Vec<CoreS
     }
 
     // Identify the challenge coin variable `b` from the final `ReturnBool(EqBool(out, b))`.
-    let CoreStmt::ReturnBool {
+    let Some(CoreStmt::ReturnBool {
         expr: CoreExpr::EqBool(lhs, rhs),
-    } = cur.last().expect("len >= 2")
+    }) = cur.last()
     else {
         return Err(
             "ddh_ideal_composed must return `EqBool(out, b)` for ideal coin-pairing".to_string(),

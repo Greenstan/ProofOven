@@ -1,6 +1,6 @@
 //! LRAT proof representation, ASCII serializer, and independent RUP checker.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -68,10 +68,9 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
     }
 
     let orig_count = formula.clauses.len();
-    let cap = orig_count.saturating_add(proof.steps.len());
     // Coordinate-compress variable IDs so sparse huge literals (e.g. `i32::MAX`)
     // or inflated `formula.num_vars` never trigger unbounded allocations.
-    let mut var_to_idx: HashMap<u32, usize> = HashMap::new();
+    let mut var_to_idx: BTreeMap<u32, usize> = BTreeMap::new();
     let mut intern = |lit: Lit| -> Result<(usize, bool), String> {
         if lit == 0 || lit == i32::MIN {
             return Err(format!("invalid literal {lit}"));
@@ -82,7 +81,7 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
         Ok((idx, lit > 0))
     };
 
-    let mut db: HashMap<usize, Vec<(usize, bool)>> = HashMap::with_capacity(cap);
+    let mut db: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
     for (idx, clause) in formula.clauses.iter().enumerate() {
         let mut dedup = Vec::with_capacity(clause.len());
         for &lit in clause {
@@ -209,8 +208,12 @@ pub fn verify_lrat(formula: &CnfFormula, proof: &LratProof) -> Result<(), String
                         break;
                     }
                     1 => {
-                        let (var, is_pos) =
-                            unit_lit.expect("unassigned_count == 1 implies Some(lit)");
+                        let Some((var, is_pos)) = unit_lit else {
+                            return Err(format!(
+                                "step {}: internal error: unit hint clause {} missing literal",
+                                step.id, hint_id
+                            ));
+                        };
                         let val: i8 = if is_pos { 1 } else { -1 };
                         assignment[var] = val;
                         trail.push(var);

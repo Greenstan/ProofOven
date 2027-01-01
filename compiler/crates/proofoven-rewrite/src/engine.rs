@@ -861,11 +861,15 @@ pub fn replay_trace_with_facts(
         ));
     }
 
-    let last_after = parse_expr(&trace.steps.last().unwrap().after)?;
+    let last_step = trace
+        .steps
+        .last()
+        .ok_or_else(|| "trace unexpectedly empty".to_string())?;
+    let last_after = parse_expr(&last_step.after)?;
     if !alpha_equiv(expected_end, &last_after) {
         return Err(format!(
             "trace end '{}' does not match {} '{}'",
-            trace.steps.last().unwrap().after,
+            last_step.after,
             if trace.reversed { "lhs" } else { "rhs" },
             if trace.reversed { &trace.lhs } else { &trace.rhs }
         ));

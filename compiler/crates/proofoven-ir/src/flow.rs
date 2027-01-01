@@ -16,7 +16,7 @@ use crate::stdlib_api;
 use proofoven_syntax::{
     Attr, BinOp, CallArg, Expr, LambdaBody, Pattern, SourceFile, Span, Spanned, Stmt, TopDecl,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// Extensible freshness-policy lattice per parameter (Spec 18 Phase 3 hook).
@@ -95,11 +95,11 @@ impl FunctionFlowSummary {
 #[derive(Debug, Clone, Default)]
 pub struct ProgramFlowAnalysis {
     summaries: BTreeMap<String, FunctionFlowSummary>,
-    suffix_index: HashMap<String, Option<String>>,
+    suffix_index: BTreeMap<String, Option<String>>,
 }
 
-fn build_suffix_index<'a>(keys: impl IntoIterator<Item = &'a str>) -> HashMap<String, Option<String>> {
-    let mut index: HashMap<String, Option<String>> = HashMap::new();
+fn build_suffix_index<'a>(keys: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, Option<String>> {
+    let mut index: BTreeMap<String, Option<String>> = BTreeMap::new();
     for key in keys {
         for (idx, b) in key.bytes().enumerate() {
             if b == b'.' && idx + 1 < key.len() {
@@ -529,7 +529,7 @@ fn solve_fixpoint(
 fn analyze_callable(
     def: &CallableDef<'_>,
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    suffix_index: &HashMap<String, Option<String>>,
+    suffix_index: &BTreeMap<String, Option<String>>,
 ) -> FunctionFlowSummary {
     let mut env: BTreeMap<String, FlowVal> = BTreeMap::new();
     for (i, p) in def.params.iter().enumerate() {
@@ -626,7 +626,7 @@ fn eval_stmts(
     output: &mut FlowVal,
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    suffix_index: &HashMap<String, Option<String>>,
+    suffix_index: &BTreeMap<String, Option<String>>,
 ) {
     for s in stmts {
         eval_stmt(
@@ -686,7 +686,7 @@ fn eval_stmt(
     output: &mut FlowVal,
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    suffix_index: &HashMap<String, Option<String>>,
+    suffix_index: &BTreeMap<String, Option<String>>,
 ) {
     match stmt {
         Stmt::Assign { pattern, value, .. } => {
@@ -844,7 +844,7 @@ fn resolve_callable(
     path: &[String],
     scope: &[String],
     sums: &BTreeMap<String, FunctionFlowSummary>,
-    suffix_index: &HashMap<String, Option<String>>,
+    suffix_index: &BTreeMap<String, Option<String>>,
 ) -> Option<String> {
     if path.is_empty() {
         return None;
@@ -991,7 +991,7 @@ fn eval_call(
     param_flows: &mut [ParamFlow],
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    suffix_index: &HashMap<String, Option<String>>,
+    suffix_index: &BTreeMap<String, Option<String>>,
 ) -> FlowVal {
     let arg_vals: Vec<FlowVal> = args
         .iter()
@@ -1162,7 +1162,7 @@ fn eval_expr(
     param_flows: &mut [ParamFlow],
     scope: &[String],
     summaries: &BTreeMap<String, FunctionFlowSummary>,
-    suffix_index: &HashMap<String, Option<String>>,
+    suffix_index: &BTreeMap<String, Option<String>>,
 ) -> FlowVal {
     match expr {
         Expr::InlineSample(inner) => {

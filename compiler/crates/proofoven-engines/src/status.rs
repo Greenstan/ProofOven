@@ -1265,7 +1265,7 @@ impl<'a> PvParser<'a> {
             }
         }
         if items.len() == 1 {
-            Some(items.pop().unwrap())
+            items.pop()
         } else {
             Some(PvFormula::Or(items))
         }
@@ -1282,7 +1282,7 @@ impl<'a> PvParser<'a> {
             }
         }
         if items.len() == 1 {
-            Some(items.pop().unwrap())
+            items.pop()
         } else {
             Some(PvFormula::And(items))
         }
@@ -1429,7 +1429,7 @@ impl<'a> PvParser<'a> {
                 return None;
             }
             return if items.len() == 1 {
-                Some(items.pop().unwrap())
+                items.pop()
             } else {
                 Some(PvTerm::Tuple(items))
             };
@@ -1541,10 +1541,11 @@ fn alpha_normalize_pv_formula_inner(
                 }
             }
             if flat.len() == 1 {
-                flat.pop().unwrap()
-            } else {
-                PvFormula::Or(flat)
+                if let Some(only) = flat.pop() {
+                    return only;
+                }
             }
+            PvFormula::Or(flat)
         }
         PvFormula::And(items) => {
             let mut flat = Vec::new();
@@ -1555,10 +1556,11 @@ fn alpha_normalize_pv_formula_inner(
                 }
             }
             if flat.len() == 1 {
-                flat.pop().unwrap()
-            } else {
-                PvFormula::And(flat)
+                if let Some(only) = flat.pop() {
+                    return only;
+                }
             }
+            PvFormula::And(flat)
         }
         PvFormula::Not(inner) => {
             PvFormula::Not(Box::new(alpha_normalize_pv_formula_inner(inner, var_map)))

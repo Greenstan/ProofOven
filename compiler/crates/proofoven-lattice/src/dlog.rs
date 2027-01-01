@@ -1,7 +1,7 @@
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 fn mod_norm(a: &BigInt, n: &BigInt) -> BigInt {
     let r = a % n;
@@ -30,7 +30,7 @@ pub fn bsgs_mod_p(g: &BigInt, h: &BigInt, p: &BigInt, order_bound: u64) -> Optio
         return None; // memory safety cap
     }
 
-    let mut table: HashMap<BigInt, u64> = HashMap::with_capacity(m as usize);
+    let mut table: BTreeMap<BigInt, u64> = BTreeMap::new();
     let mut cur = BigInt::one();
     for j in 0..m {
         table.entry(cur.clone()).or_insert(j);

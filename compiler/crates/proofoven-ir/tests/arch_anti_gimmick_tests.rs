@@ -251,9 +251,23 @@ fn no_pattern_c_substring_heuristics() {
 }
 
 #[test]
-fn no_unwrap_or_expect_in_certcheck_and_estimators_prod() {
+fn no_unwrap_or_expect_in_zero_unwrap_crates_prod() {
+    const ZERO_UNWRAP_CRATES: &[&str] = &[
+        "proofoven-certcheck",
+        "proofoven-estimators",
+        "proofoven-wasm",
+        "proofoven-latex",
+        "proofoven-lattice",
+        "proofoven-lean-bridge",
+        "proofoven-ir",
+        "proofoven-rewrite",
+        "proofoven-solver",
+        "proofoven-prover",
+        "proofoven-engines",
+        "proofoven-pipeline",
+    ];
     let mut hits = Vec::new();
-    for crate_name in ["proofoven-certcheck", "proofoven-estimators"] {
+    for crate_name in ZERO_UNWRAP_CRATES {
         let mut files = Vec::new();
         collect_rs_files(&crates_dir().join(crate_name).join("src"), &mut files);
         for path in files {
@@ -270,7 +284,10 @@ fn no_unwrap_or_expect_in_certcheck_and_estimators_prod() {
             }
         }
     }
-    assert_no_hits("Invariant 5 (no .unwrap()/.expect() in certcheck/estimators prod)", hits);
+    assert_no_hits(
+        "Invariant 5 (no .unwrap()/.unwrap_err()/.expect()/panic!() in 12 zero-unwrap crates prod)",
+        hits,
+    );
 }
 
 #[test]
@@ -345,4 +362,49 @@ fn no_bare_ignore_without_spec17_justification() {
         }
     }
     assert_no_hits("Invariant 7 (no bare #[ignore] without // IGNORED(SPEC17-)", hits);
+}
+
+#[test]
+fn no_hashmap_or_hashset_in_deterministic_crates_src() {
+    const DETERMINISTIC_CRATES: &[&str] = &[
+        "proofoven-certcheck",
+        "proofoven-prover",
+        "proofoven-estimators",
+        "proofoven-engines",
+        "proofoven-cryptanalysis",
+        "proofoven-rewrite",
+        "proofoven-ir",
+        "proofoven-lean-bridge",
+        "proofoven-solver",
+        "proofoven-pipeline",
+        "proofoven-lattice",
+        "proofoven-latex",
+    ];
+    let mut hits = Vec::new();
+    for crate_name in DETERMINISTIC_CRATES {
+        let mut files = Vec::new();
+        collect_rs_files(&crates_dir().join(crate_name).join("src"), &mut files);
+        for path in files {
+            // Strip comments, normal strings, char literals, and raw strings (r#"..."#, r##"..."##, ...)
+            // so embedded Lean 4 `Std.HashMap` templates inside raw strings are ignored.
+            let code_only = strip_rust(&read_file(&path), true);
+            for (line_no, line) in strip_cfg_test_items(&code_only) {
+                let b = line.as_bytes();
+                let mut found = false;
+                for i in 0..b.len() {
+                    if is_word_at(b, i, b"HashMap") || is_word_at(b, i, b"HashSet") {
+                        found = true;
+                        break;
+                    }
+                }
+                if found {
+                    hits.push(format!("{}:{}: {}", rel_display(&path), line_no, line.trim()));
+                }
+            }
+        }
+    }
+    assert_no_hits(
+        "Invariant 8 (no HashMap/HashSet in non-test src/ of 12 deterministic crates)",
+        hits,
+    );
 }

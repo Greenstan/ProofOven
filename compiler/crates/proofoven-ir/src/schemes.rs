@@ -4093,20 +4093,18 @@ fn check_short_nonce_warnings(
             })
         });
         if !has_wide_nonce_param && max_bits < MIN_NONCE_ENTROPY_BITS {
-            let (var, bits, sp) = used_samples
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .expect("non-empty used_samples");
-            warnings.push(SchemeDiag {
-                code: "W_SCHEME_SHORT_NONCE".to_string(),
-                is_error: false,
-                message: format!(
-                    "{kind_label} scheme '{scheme_name}': sampled randomness `{var}` in `{}` provides only {bits:.1} bits of entropy, below the minimum {MIN_NONCE_ENTROPY_BITS:.0}-bit nonce/IV threshold",
-                    enc.info.name
-                ),
-                repair: "Sample a fresh nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR/signatures/KEM (at minimum >= 64 bits).".to_string(),
-                span: *sp,
-            });
+            if let Some((var, bits, sp)) = used_samples.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+                warnings.push(SchemeDiag {
+                    code: "W_SCHEME_SHORT_NONCE".to_string(),
+                    is_error: false,
+                    message: format!(
+                        "{kind_label} scheme '{scheme_name}': sampled randomness `{var}` in `{}` provides only {bits:.1} bits of entropy, below the minimum {MIN_NONCE_ENTROPY_BITS:.0}-bit nonce/IV threshold",
+                        enc.info.name
+                    ),
+                    repair: "Sample a fresh nonce/IV with at least 96 bits for AES-GCM/ChaCha20-Poly1305 or 128 bits for CBC/CTR/signatures/KEM (at minimum >= 64 bits).".to_string(),
+                    span: *sp,
+                });
+            }
         }
     }
 }

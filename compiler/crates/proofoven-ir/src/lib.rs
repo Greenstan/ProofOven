@@ -16,6 +16,7 @@ pub mod lower;
 pub mod names;
 pub mod protocol_check;
 pub mod primitives;
+pub mod provenance;
 pub mod resolve;
 pub mod scheme_roles;
 pub mod schemes;
@@ -35,6 +36,9 @@ pub use primitives::{
     all_primitives, lookup_primitive, lookup_weak_or_broken_primitive, scan_legacy_primitives,
     CapTag, LegacyPrimitiveFinding, PrimitiveInfo, PrimitiveKind, PrimitiveStatus, SignatureSpec,
     ViewTrait,
+};
+pub use provenance::{
+    ClaimAuditRecord, ClaimProvenance, ToolchainAudit, ToolchainPinStatus, ToolchainRecord,
 };
 pub use resolve::{
     curated_combinators, expand_cap_closure, resolve_primitive, resolve_program_stubs,

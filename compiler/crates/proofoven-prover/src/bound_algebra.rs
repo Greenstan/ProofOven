@@ -2647,8 +2647,7 @@ fn parse_bound_ast_polarity(
                 if let Some(cyc) = cycle_hit {
                     return invalid_cyclic_const_bound(&cyc);
                 }
-                let half = ExactRat::from_ratio(1, 2).unwrap();
-                if exp_r == half {
+                if ExactRat::from_ratio(1, 2).is_some_and(|half| exp_r == half) {
                     return apply_sqrt(
                         parse_bound_ast_polarity(&lhs.node, upper, consts, visiting),
                         upper,
@@ -2676,30 +2675,31 @@ fn parse_bound_ast_polarity(
                             && base_b.adv_terms.is_empty()
                             && base_b.exact_stat_terms.len() == 1
                         {
-                            let (st, c) = base_b.exact_stat_terms.iter().next().unwrap();
-                            if !c.is_neg() {
-                                if let StatTerm::Pow2Ratio { numer, pow2_sym } = st {
-                                    if let Some(new_b) = pow2_sym
-                                        .parse::<u32>()
-                                        .ok()
-                                        .and_then(|b| b.checked_mul(exp_u))
-                                        .filter(|&nb| nb <= 16_384)
-                                    {
-                                        if let (Some(np), Some(new_c)) = (
-                                            parse_numer_as_poly(numer)
-                                                .and_then(|p| p.pow_u32(exp_u)),
-                                            c.pow_i32(exp_i),
-                                        ) {
-                                            let (nf, n_str) = poly_to_coeff_and_numer(&np);
-                                            let mut out = BoundExpr::zero();
-                                            out.insert_stat_term(
-                                                StatTerm::Pow2Ratio {
-                                                    numer: n_str,
-                                                    pow2_sym: new_b.to_string(),
-                                                },
-                                                new_c.mul(&nf),
-                                            );
-                                            return out;
+                            if let Some((st, c)) = base_b.exact_stat_terms.iter().next() {
+                                if !c.is_neg() {
+                                    if let StatTerm::Pow2Ratio { numer, pow2_sym } = st {
+                                        if let Some(new_b) = pow2_sym
+                                            .parse::<u32>()
+                                            .ok()
+                                            .and_then(|b| b.checked_mul(exp_u))
+                                            .filter(|&nb| nb <= 16_384)
+                                        {
+                                            if let (Some(np), Some(new_c)) = (
+                                                parse_numer_as_poly(numer)
+                                                    .and_then(|p| p.pow_u32(exp_u)),
+                                                c.pow_i32(exp_i),
+                                            ) {
+                                                let (nf, n_str) = poly_to_coeff_and_numer(&np);
+                                                let mut out = BoundExpr::zero();
+                                                out.insert_stat_term(
+                                                    StatTerm::Pow2Ratio {
+                                                        numer: n_str,
+                                                        pow2_sym: new_b.to_string(),
+                                                    },
+                                                    new_c.mul(&nf),
+                                                );
+                                                return out;
+                                            }
                                         }
                                     }
                                 }
@@ -3591,12 +3591,13 @@ fn poly_to_coeff_and_numer(poly: &SymCoeff) -> (ExactRat, String) {
         return (ExactRat::zero(), "0".to_string());
     }
     if poly.exact_terms.len() == 1 {
-        let (mono, val) = poly.exact_terms.iter().next().unwrap();
-        let mstr = format_mono(mono);
-        if mstr.is_empty() {
-            return (val.clone(), "1".to_string());
+        if let Some((mono, val)) = poly.exact_terms.iter().next() {
+            let mstr = format_mono(mono);
+            if mstr.is_empty() {
+                return (val.clone(), "1".to_string());
+            }
+            return (val.clone(), mstr);
         }
-        return (val.clone(), mstr);
     }
     (ExactRat::one(), poly.format_inline())
 }

@@ -78,10 +78,10 @@ impl SliceRange {
     }
 
     fn union(&self, other: &SliceRange) -> SliceRange {
-        if self.start.is_none() || other.start.is_none() {
+        let (Some(a_start), Some(b_start)) = (self.start, other.start) else {
             return SliceRange::unknown();
-        }
-        let start = Some(self.start.unwrap().min(other.start.unwrap()));
+        };
+        let start = Some(a_start.min(b_start));
         let end = match (self.end, other.end) {
             (Some(a), Some(b)) => Some(a.max(b)),
             _ => None,
@@ -126,11 +126,10 @@ impl NonceEnv {
     /// Merge only recorded uses from another environment (comprehension/lambda bodies).
     fn absorb_uses_from(&mut self, other: &NonceEnv) {
         for (id, info) in &other.samples {
-            if !self.samples.contains_key(id) {
+            let Some(entry) = self.samples.get_mut(id) else {
                 self.samples.insert(*id, info.clone());
                 continue;
-            }
-            let entry = self.samples.get_mut(id).unwrap();
+            };
             for (sp, desc, range) in &info.sink_uses {
                 if !entry
                     .sink_uses

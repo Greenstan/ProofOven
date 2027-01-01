@@ -144,7 +144,7 @@ impl VarHeap {
 
     fn pop(&mut self, activity: &[f64]) -> Option<usize> {
         let first = *self.heap.first()?;
-        let last = self.heap.pop().expect("heap non-empty");
+        let last = self.heap.pop()?;
         self.pos[first] = usize::MAX;
         if !self.heap.is_empty() {
             self.heap[0] = last;
@@ -599,7 +599,7 @@ impl CdclSolver {
 
     /// 1-UIP conflict analysis at `current_level() > 0`.
     /// Returns `(learned_clause, backtrack_level, exact_lrat_hints)`.
-    fn analyze(&mut self, mut confl_idx: usize) -> (Vec<Lit>, usize, Vec<usize>) {
+    fn analyze(&mut self, mut confl_idx: usize) -> Option<(Vec<Lit>, usize, Vec<usize>)> {
         let dl = self.current_level();
         debug_assert!(dl > 0);
 
@@ -660,7 +660,13 @@ impl CdclSolver {
             }
 
             p_opt = Some(next_p);
-            confl_idx = self.reason[var].expect("non-UIP literal at current level must have a reason");
+            let Some(reason_idx) = self.reason[var] else {
+                for v in seen_vars {
+                    self.seen[v] = false;
+                }
+                return None;
+            };
+            confl_idx = reason_idx;
         }
 
         // Clear all `seen` marks.
@@ -691,7 +697,7 @@ impl CdclSolver {
         let mut hints = self.collect_level0_hints(&l0_seeds);
         hints.extend(res_chain.into_iter().rev());
 
-        (learned, bt_level, hints)
+        Some((learned, bt_level, hints))
     }
 
     fn backtrack(&mut self, target_level: usize) {
@@ -700,7 +706,9 @@ impl CdclSolver {
         }
         let target_trail_len = self.trail_lim[target_level];
         while self.trail.len() > target_trail_len {
-            let lit = self.trail.pop().expect("trail non-empty");
+            let Some(lit) = self.trail.pop() else {
+                break;
+            };
             let var = lit.unsigned_abs() as usize;
             self.assigns[var] = 0;
             self.reason[var] = None;
@@ -755,7 +763,9 @@ impl CdclSolver {
                     return SatResult::Unknown;
                 }
 
-                let (learned, bt_level, hints) = self.analyze(confl_idx);
+                let Some((learned, bt_level, hints)) = self.analyze(confl_idx) else {
+                    return SatResult::Unknown;
+                };
                 let lrat_id = self.emit_step(learned.clone(), hints);
 
                 self.backtrack(bt_level);

@@ -1,0 +1,17 @@
+[package]
+name = "proofoven-pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+proofoven-syntax = { path = "../proofoven-syntax" }
+proofoven-ir = { path = "../proofoven-ir" }
+proofoven-eval = { path = "../proofoven-eval", default-features = false }
+proofoven-prover = { path = "../proofoven-prover" }
+proofoven-cryptanalysis = { path = "../proofoven-cryptanalysis", default-features = false }
+proofoven-solver = { path = "../proofoven-solver", default-features = false }
+num-bigint.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true

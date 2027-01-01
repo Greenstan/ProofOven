@@ -1,8 +1,4 @@
-use crate::bake::{
-    certify_prover_report, collect_uncovered_security_target_diags, extract_security_claims,
-    gate_analysis_against_claims, inject_legacy_primitive_protocol_witnesses,
-    lower_and_check_with_level, run_zk_bake_checks, Stage4CertOptions,
-};
+use crate::bake::{certify_prover_report, Stage4CertOptions};
 use crate::common::{
     build_eval_options, dedup_diagnostics, emit_io_error, is_valid_lean_root, level_name,
     parse_level,
@@ -13,8 +9,14 @@ use crate::render::{render_card, RenderConfig};
 use proofoven_cryptanalysis::plugin_registry::DetectorRegistry;
 use proofoven_cryptanalysis::{run_l1_falsifier, AttackOptions};
 use proofoven_eval::EvalOptions;
-use proofoven_ir::{check_adequacy, OvenVerdict, Severity};
+use proofoven_ir::audit_types::{StageAudit, StageRunStatus};
+use proofoven_ir::{check_adequacy, ClaimAuditRecord, OvenVerdict, Severity, ToolchainAudit};
 use proofoven_lean_bridge::audit_axioms_and_bijection;
+use proofoven_pipeline::{
+    classify_theorem_provenance, collect_uncovered_security_target_diags, extract_security_claims,
+    gate_analysis_against_claims, inject_legacy_primitive_protocol_witnesses,
+    lower_and_check_with_level, run_zk_bake_checks,
+};
 use proofoven_prover::{prove_ir, ProverConfig};
 use proofoven_syntax::{Level, Spanned, TopDecl};
 use rayon::prelude::*;
@@ -60,6 +62,12 @@ pub struct ArtifactFileReport {
     pub cert_blake3: Option<String>,
     pub emitted_cert_path: Option<String>,
     pub details: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_audits: Vec<StageAudit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claim_provenance: Vec<ClaimAuditRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolchain_audit: Option<ToolchainAudit>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,6 +117,12 @@ pub struct ArtifactBadgeV1 {
     pub badge_svg_path: Option<String>,
     pub files: Vec<ArtifactFileReport>,
     pub elapsed_ms: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_audits: Vec<StageAudit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claim_provenance: Vec<ClaimAuditRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolchain_audit: Option<ToolchainAudit>,
 }
 
 fn xml_escape(s: &str) -> String {
@@ -343,7 +357,7 @@ fn verify_single_oven_file(
                 Level::L0,
                 ArtifactFileReport {
                     path: rel_posix.to_string(),
-                    blake3: file_hash,
+                    blake3: file_hash.clone(),
                     level: "L0".to_string(),
                     verdict: OvenVerdict::Raw,
                     theorems: 0,
@@ -360,6 +374,14 @@ fn verify_single_oven_file(
                     cert_blake3: None,
                     emitted_cert_path: None,
                     details,
+                    stage_audits: vec![StageAudit {
+                        stage: "stage1_parse_lower_check".to_string(),
+                        status: StageRunStatus::Ran,
+                        digest: Some(file_hash),
+                        elapsed_ms: None,
+                    }],
+                    claim_provenance: Vec::new(),
+                    toolchain_audit: None,
                 },
             ));
         }
@@ -594,6 +616,9 @@ fn verify_single_oven_file(
     let mut certificates_failed = 0usize;
     let mut cert_blake3: Option<String> = None;
     let mut emitted_cert_path: Option<String> = None;
+    let mut v3_live_lean_ok = false;
+    let mut v3_core_digests: Vec<Option<String>> = vec![None; prover_report.theorems.len()];
+    let mut stage4_ran = false;
 
     let stage12_clean = static_errors.is_empty()
         && !matches!(
@@ -602,6 +627,7 @@ fn verify_single_oven_file(
         );
 
     if !prover_report.theorems.is_empty() && stage12_clean {
+        stage4_ran = true;
         let emit_cert_file: Option<PathBuf> = opts.emit_certs.map(|dir| {
             let rel_no_ext = rel_posix.strip_suffix(".oven").unwrap_or(rel_posix);
             dir.join(format!("{rel_no_ext}.cert.json"))
@@ -640,6 +666,23 @@ fn verify_single_oven_file(
         certificates_failed = s4.certificates_failed;
         cert_blake3 = s4.cert_blake3;
         emitted_cert_path = s4.emitted_cert_path;
+        v3_live_lean_ok = !s4.v3_lean_results.is_empty()
+            && s4
+                .v3_lean_results
+                .iter()
+                .all(|r| r.accepted && r.forbidden_axioms.is_empty());
+        for item in &s4.v3_outcomes {
+            if item.outcome.rust_accepted
+                && !s4.v3_failed_indices.contains(&item.theorem_index)
+                && let Some(slot) = v3_core_digests.get_mut(item.theorem_index)
+            {
+                *slot = item
+                    .outcome
+                    .certificate
+                    .as_ref()
+                    .map(|c| c.core_blake3().to_string());
+            }
+        }
         for d in &s4.diagnostics {
             if d.severity == Severity::Error {
                 total_errors += 1;
@@ -675,6 +718,77 @@ fn verify_single_oven_file(
         );
     }
 
+    let stage_audits = vec![
+        StageAudit {
+            stage: "stage1_parse_lower_check".to_string(),
+            status: StageRunStatus::Ran,
+            digest: Some(file_hash.clone()),
+            elapsed_ms: None,
+        },
+        StageAudit {
+            stage: "stage1b_infoflow".to_string(),
+            status: StageRunStatus::Ran,
+            digest: Some(compiled.ir.blake3_digest.clone()),
+            elapsed_ms: None,
+        },
+        StageAudit {
+            stage: "stage2_falsify_and_zk".to_string(),
+            status: StageRunStatus::Ran,
+            digest: Some(compiled.ir.blake3_digest.clone()),
+            elapsed_ms: None,
+        },
+        StageAudit {
+            stage: "stage3_prove_and_coverage".to_string(),
+            status: StageRunStatus::Ran,
+            digest: Some(compiled.ir.blake3_digest.clone()),
+            elapsed_ms: None,
+        },
+        if stage4_ran {
+            StageAudit {
+                stage: "stage4_certify".to_string(),
+                status: StageRunStatus::Ran,
+                digest: cert_blake3.clone(),
+                elapsed_ms: None,
+            }
+        } else {
+            StageAudit {
+                stage: "stage4_certify".to_string(),
+                status: StageRunStatus::Skipped {
+                    reason: if prover_report.theorems.is_empty() {
+                        "no theorems to certify".to_string()
+                    } else {
+                        "skipped due to earlier errors".to_string()
+                    },
+                },
+                digest: None,
+                elapsed_ms: None,
+            }
+        },
+    ];
+    let claim_provenance: Vec<ClaimAuditRecord> = prover_report
+        .theorems
+        .iter()
+        .enumerate()
+        .map(|(thm_idx, thm)| {
+            let v3_digest = if v3_live_lean_ok {
+                v3_core_digests.get(thm_idx).and_then(|d| d.as_deref())
+            } else {
+                None
+            };
+            ClaimAuditRecord {
+                target: thm.theorem_name.clone(),
+                claim: thm.claimed_bound.clone(),
+                verdict: thm.verdict,
+                provenance: classify_theorem_provenance(
+                    &thm.theorem_name,
+                    thm.verdict,
+                    v3_digest,
+                    None,
+                ),
+            }
+        })
+        .collect();
+
     Ok((
         compiled.ir.level,
         ArtifactFileReport {
@@ -702,6 +816,9 @@ fn verify_single_oven_file(
             cert_blake3,
             emitted_cert_path,
             details,
+            stage_audits,
+            claim_provenance,
+            toolchain_audit: None,
         },
     ))
 }
@@ -994,10 +1111,13 @@ pub fn cmd_verify_artifact(
         file_reports.push(rep);
     }
 
-    let strict_audit = if opts.strict {
-        Some(run_strict_audit(opts.lean_root, opts.no_lean))
+    let (strict_audit, toolchain_audit) = if opts.strict {
+        (
+            Some(run_strict_audit(opts.lean_root, opts.no_lean)),
+            Some(proofoven_engines::EngineRegistry::default().build_toolchain_audit()),
+        )
     } else {
-        None
+        (None, None)
     };
     let strict_failed = strict_audit.as_ref().is_some_and(|s| !s.passed)
         || (opts.strict && open_admits > 0);
@@ -1079,6 +1199,86 @@ pub fn cmd_verify_artifact(
         structurally_checked_l3,
     );
 
+    let any_stage_ran = |stage: &str| {
+        file_reports.iter().any(|f| {
+            f.stage_audits
+                .iter()
+                .any(|a| a.stage == stage && a.status == StageRunStatus::Ran)
+        })
+    };
+    let badge_stage_audits = vec![
+        StageAudit {
+            stage: "stage1_parse_lower_check".to_string(),
+            status: StageRunStatus::Ran,
+            digest: Some(artifact_blake3.clone()),
+            elapsed_ms: None,
+        },
+        StageAudit {
+            stage: "stage1b_infoflow".to_string(),
+            status: if any_stage_ran("stage1b_infoflow") {
+                StageRunStatus::Ran
+            } else {
+                StageRunStatus::Skipped {
+                    reason: "skipped due to parse errors".to_string(),
+                }
+            },
+            digest: any_stage_ran("stage1b_infoflow").then(|| artifact_blake3.clone()),
+            elapsed_ms: None,
+        },
+        StageAudit {
+            stage: "stage2_falsify_and_zk".to_string(),
+            status: if any_stage_ran("stage2_falsify_and_zk") {
+                StageRunStatus::Ran
+            } else {
+                StageRunStatus::Skipped {
+                    reason: "skipped due to parse errors".to_string(),
+                }
+            },
+            digest: any_stage_ran("stage2_falsify_and_zk").then(|| artifact_blake3.clone()),
+            elapsed_ms: None,
+        },
+        StageAudit {
+            stage: "stage3_prove_and_coverage".to_string(),
+            status: if any_stage_ran("stage3_prove_and_coverage") {
+                StageRunStatus::Ran
+            } else {
+                StageRunStatus::Skipped {
+                    reason: "skipped due to parse errors".to_string(),
+                }
+            },
+            digest: any_stage_ran("stage3_prove_and_coverage").then(|| artifact_blake3.clone()),
+            elapsed_ms: None,
+        },
+        StageAudit {
+            stage: "stage4_certify".to_string(),
+            status: if any_stage_ran("stage4_certify") {
+                StageRunStatus::Ran
+            } else {
+                StageRunStatus::Skipped {
+                    reason: "no eligible theorems to certify".to_string(),
+                }
+            },
+            digest: any_stage_ran("stage4_certify").then(|| artifact_blake3.clone()),
+            elapsed_ms: None,
+        },
+        StageAudit {
+            stage: "strict_audit".to_string(),
+            status: if opts.strict {
+                StageRunStatus::Ran
+            } else {
+                StageRunStatus::Skipped {
+                    reason: "strict mode not enabled".to_string(),
+                }
+            },
+            digest: opts.strict.then(|| artifact_blake3.clone()),
+            elapsed_ms: None,
+        },
+    ];
+    let badge_claim_provenance: Vec<ClaimAuditRecord> = file_reports
+        .iter()
+        .flat_map(|f| f.claim_provenance.iter().cloned())
+        .collect();
+
     let mut receipt = ArtifactBadgeV1 {
         schema: "ArtifactBadgeV1",
         ok,
@@ -1110,6 +1310,9 @@ pub fn cmd_verify_artifact(
         badge_svg_path: None,
         files: file_reports,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        stage_audits: badge_stage_audits,
+        claim_provenance: badge_claim_provenance,
+        toolchain_audit,
     };
 
     if let Some(svg_path) = opts.out_badge {

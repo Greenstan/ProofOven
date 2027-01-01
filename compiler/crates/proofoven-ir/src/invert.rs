@@ -387,13 +387,13 @@ impl<'a> Deriver<'a> {
             }
             _ => {
                 let refs = self.expr_data_refs(&output_expr.node, &data_vars);
-                if refs.len() != 1 {
+                let mut refs_iter = refs.into_iter();
+                let (Some(state_var), None) = (refs_iter.next(), refs_iter.next()) else {
                     return Err(NotInvertible::new(
                         "output expression must depend on exactly one data-path variable (or be a tuple of data variables)",
                         output_span,
                     ));
-                }
-                let state_var = refs.into_iter().next().unwrap();
+                };
                 let inv_expr = self.invert_transform(
                     &output_expr,
                     &Target::Var(state_var.clone()),
@@ -1900,7 +1900,7 @@ impl<'a> Deriver<'a> {
                 let n = BigInt::one() << (w as usize);
                 euler_phi(&n).unwrap_or_else(|| BigInt::one() << (w.saturating_sub(1) as usize))
             }
-            TyKind::Byte => euler_phi(&BigInt::from(256u32)).unwrap(),
+            TyKind::Byte => euler_phi(&BigInt::from(256u32)).unwrap_or_else(|| BigInt::from(128u32)),
             _ => {
                 return Err(NotInvertible::new(
                     "power-map inversion requires a field or ring with a known group order",
@@ -2618,22 +2618,24 @@ impl<'a> Deriver<'a> {
                                 perm_vec[i] = j as u64;
                                 mapping[j as usize] = Some(i);
                             }
-                            if ok && mapping.iter().all(|m| m.is_some()) {
-                                let inv_arr: Vec<u64> = mapping
-                                    .iter()
-                                    .map(|m| m.unwrap() as u64)
-                                    .collect();
-                                let mut out = Vec::with_capacity(n);
-                                for inv_i in mapping.into_iter().map(|m| m.unwrap()) {
-                                    out.push(sp(Expr::Index {
-                                        base: Box::new(value_expr.clone()),
-                                        index: Box::new(sp(Expr::Int(inv_i as i128))),
-                                    }));
+                            if ok {
+                                if let Some(inv_usize) =
+                                    mapping.into_iter().collect::<Option<Vec<usize>>>()
+                                {
+                                    let inv_arr: Vec<u64> =
+                                        inv_usize.iter().map(|&inv_i| inv_i as u64).collect();
+                                    let mut out = Vec::with_capacity(n);
+                                    for inv_i in inv_usize {
+                                        out.push(sp(Expr::Index {
+                                            base: Box::new(value_expr.clone()),
+                                            index: Box::new(sp(Expr::Int(inv_i as i128))),
+                                        }));
+                                    }
+                                    return Ok(Some((
+                                        sp(Expr::List(out)),
+                                        Some((perm_vec, inv_arr)),
+                                    )));
                                 }
-                                return Ok(Some((
-                                    sp(Expr::List(out)),
-                                    Some((perm_vec, inv_arr)),
-                                )));
                             }
                         }
                     }
@@ -2760,13 +2762,17 @@ impl<'a> Deriver<'a> {
                     }
                     let target_var = if refs.contains(v) {
                         v.clone()
-                    } else if refs.len() == 1 {
-                        refs.iter().next().unwrap().clone()
                     } else {
-                        return Err(NotInvertible::new(
-                            format!("assignment to `{v}` is not a single-variable reversible transformation"),
-                            span,
-                        ));
+                        let mut refs_iter = refs.iter();
+                        match (refs_iter.next(), refs_iter.next()) {
+                            (Some(only), None) => only.clone(),
+                            _ => {
+                                return Err(NotInvertible::new(
+                                    format!("assignment to `{v}` is not a single-variable reversible transformation"),
+                                    span,
+                                ));
+                            }
+                        }
                     };
                     let Some(cur) = active.first().cloned() else {
                         return Err(NotInvertible::new("no active data state to invert", span));
@@ -3149,13 +3155,10 @@ fn is_probabilistic_builtin(name: &str) -> bool {
 }
 
 fn extract_output(body: &[Spanned<Stmt>]) -> Option<(Vec<Spanned<Stmt>>, Spanned<Expr>, Span)> {
-    if body.is_empty() {
-        return None;
-    }
-    let last = body.last().unwrap();
+    let (last, rest) = body.split_last()?;
     match &last.node {
-        Stmt::Return(Some(e)) => Some((body[..body.len() - 1].to_vec(), e.clone(), last.span)),
-        Stmt::Expr(e) => Some((body[..body.len() - 1].to_vec(), e.clone(), last.span)),
+        Stmt::Return(Some(e)) => Some((rest.to_vec(), e.clone(), last.span)),
+        Stmt::Expr(e) => Some((rest.to_vec(), e.clone(), last.span)),
         _ => None,
     }
 }

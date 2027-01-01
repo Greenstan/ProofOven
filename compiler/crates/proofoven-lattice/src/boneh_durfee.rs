@@ -262,8 +262,10 @@ fn zpoly_pseudo_rem(a: &[BigInt], b: &[BigInt]) -> ZPoly {
     let db = div.len() - 1;
     let lb = &div[db];
     while rem.len() >= div.len() {
+        let Some(lead) = rem.last().cloned() else {
+            break;
+        };
         let shift = rem.len() - div.len();
-        let lead = rem.last().unwrap().clone();
         for c in &mut rem {
             *c *= lb;
         }

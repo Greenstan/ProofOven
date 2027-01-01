@@ -1,5 +1,5 @@
 use crate::LeanCertResult;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,10 +9,10 @@ use std::time::Instant;
 /// Strict Lean 4 foundation axiom whitelist permitted under `StrictClassical`.
 pub const ALLOWED_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 
-static CERT_CACHE: OnceLock<Mutex<HashMap<String, LeanCertResult>>> = OnceLock::new();
+static CERT_CACHE: OnceLock<Mutex<BTreeMap<String, LeanCertResult>>> = OnceLock::new();
 
-fn cert_cache() -> &'static Mutex<HashMap<String, LeanCertResult>> {
-    CERT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn cert_cache() -> &'static Mutex<BTreeMap<String, LeanCertResult>> {
+    CERT_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 /// Compute the BLAKE3 cache key for a Lean 4 source file.

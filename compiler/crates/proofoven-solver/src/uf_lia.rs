@@ -595,7 +595,9 @@ pub fn solve_lra(constraints: &[ArithConstraint], budget: SolverBudget) -> LraRe
 
         // Single-variable constraint: directly tighten variable bounds.
         if diff.coeffs.len() == 1 {
-            let (vname, coeff) = diff.coeffs.iter().next().expect("len == 1");
+            let Some((vname, coeff)) = diff.coeffs.iter().next() else {
+                continue;
+            };
             if coeff.is_zero() {
                 continue;
             }
@@ -758,10 +760,12 @@ pub fn solve_lra(constraints: &[ArithConstraint], budget: SolverBudget) -> LraRe
             ));
         };
 
-        let target_val = if is_below_lower {
-            lower[basic_id].clone().expect("lower bound exists")
+        let Some(target_val) = (if is_below_lower {
+            lower[basic_id].clone()
         } else {
-            upper[basic_id].clone().expect("upper bound exists")
+            upper[basic_id].clone()
+        }) else {
+            return LraResult::Unknown;
         };
 
         // theta = (target_val - vals[basic_id]) / pivot_coeff
@@ -779,7 +783,9 @@ pub fn solve_lra(constraints: &[ArithConstraint], budget: SolverBudget) -> LraRe
         }
 
         // Pivot `(basic_id, nb_id)` in the tableau.
-        let mut leaving_row = tableau.remove(&basic_id).expect("basic_id in tableau");
+        let Some(mut leaving_row) = tableau.remove(&basic_id) else {
+            return LraResult::Unknown;
+        };
         leaving_row.remove(&nb_id);
 
         let inv_pivot = pivot_coeff.recip();
@@ -1246,10 +1252,13 @@ pub fn solve_uflia(
     }
     for members in class_shared.values() {
         if members.len() >= 2 {
-            let first_expr =
-                shared_term_to_linexpr(&base_cc.nodes[members[0]]).expect("shared term");
+            let Some(first_expr) = shared_term_to_linexpr(&base_cc.nodes[members[0]]) else {
+                return UfliaResult::Unknown;
+            };
             for &m in &members[1..] {
-                let m_expr = shared_term_to_linexpr(&base_cc.nodes[m]).expect("shared term");
+                let Some(m_expr) = shared_term_to_linexpr(&base_cc.nodes[m]) else {
+                    return UfliaResult::Unknown;
+                };
                 base_arith.push(ArithConstraint::eq(first_expr.clone(), m_expr));
             }
         }
@@ -1435,10 +1444,13 @@ pub fn solve_uflia(
                 for lit in candidates {
                     match lit {
                         ArrLit::Eq(a, b) => {
-                            let ea = shared_term_to_linexpr(&base_cc.nodes[a])
-                                .expect("shared term");
-                            let eb = shared_term_to_linexpr(&base_cc.nodes[b])
-                                .expect("shared term");
+                            let (Some(ea), Some(eb)) = (
+                                shared_term_to_linexpr(&base_cc.nodes[a]),
+                                shared_term_to_linexpr(&base_cc.nodes[b]),
+                            ) else {
+                                hit_budget = true;
+                                break;
+                            };
                             let both_int = shared_term_is_int(&base_cc.nodes[a], &int_var_set)
                                 && shared_term_is_int(&base_cc.nodes[b], &int_var_set);
 
@@ -1470,10 +1482,13 @@ pub fn solve_uflia(
                             prefix_eqs.push(ArithConstraint::eq(ea, eb));
                         }
                         ArrLit::Ne(a, b) => {
-                            let ea = shared_term_to_linexpr(&base_cc.nodes[a])
-                                .expect("shared term");
-                            let eb = shared_term_to_linexpr(&base_cc.nodes[b])
-                                .expect("shared term");
+                            let (Some(ea), Some(eb)) = (
+                                shared_term_to_linexpr(&base_cc.nodes[a]),
+                                shared_term_to_linexpr(&base_cc.nodes[b]),
+                            ) else {
+                                hit_budget = true;
+                                break;
+                            };
 
                             let mut eq_branch = node_arith.clone();
                             eq_branch.extend(prefix_eqs.iter().cloned());

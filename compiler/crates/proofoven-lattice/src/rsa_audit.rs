@@ -1048,15 +1048,20 @@ fn poly_gcd_mod(
         std::mem::swap(&mut a, &mut b);
     }
     while !(b.len() == 1 && b[0].is_zero()) {
-        let Some(lc_inv) = mod_inv(b.last().unwrap(), n) else {
-            let lc = b.last().unwrap();
+        let Some(lc) = b.last() else {
+            return Err(None);
+        };
+        let Some(lc_inv) = mod_inv(lc, n) else {
             let g = lc.gcd(n);
             return Err(verify_factor_pair(n, g));
         };
         let mut r = a.clone();
         while r.len() >= b.len() && !(r.len() == 1 && r[0].is_zero()) {
+            let Some(r_last) = r.last() else {
+                break;
+            };
             let shift = r.len() - b.len();
-            let lead = mod_norm(r.last().unwrap(), n);
+            let lead = mod_norm(r_last, n);
             let q = mod_norm(&(lead * &lc_inv), n);
             if q.is_zero() {
                 break;

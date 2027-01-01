@@ -1,36 +1,37 @@
 #![forbid(unsafe_code)]
 
-use proofoven_cryptanalysis::plugin_registry::{DetectorRegistry, PluginFinding};
+use proofoven_cryptanalysis::plugin_registry::DetectorRegistry;
 use proofoven_cryptanalysis::symbolic_msr::{analyze_ir_symbolic, MsrBudget, SymbolicProtocolReport};
 use proofoven_cryptanalysis::witness::{
     AccessModel, AnalysisReport, AttackGoal, AttackWitness,
 };
-use proofoven_cryptanalysis::zk_detectors::UnderConstrainedCircuitDetector;
 use proofoven_cryptanalysis::{
     attack_summary, run_l1_falsifier, verify_oven_trace_equiv, AttackOptions, EquivBudget,
     EquivVerdict,
 };
 use proofoven_eval::{eval_expr, roast_file, run_tests, EvalOptions, EvalSession, Value};
-use proofoven_ir::assumptions::is_known_std_notion;
-use proofoven_ir::diag_registry::lookup_diagnostic;
 use proofoven_ir::{
     lookup_primitive, lower_and_check, resolve_primitive, resolve_program_stubs, BurnCause,
-    DiagnosticEnvelope, OvenVerdict, PrimitiveInfo, PrimitiveKind, PrimitiveStatus,
-    RankedCandidate, RejectedCandidate, ResolveOptions, ResolveOutcome, ResolveQuery, Severity,
-    ThreatLevel, TypedIr,
+    ClaimProvenance, DiagnosticEnvelope, OvenVerdict, PrimitiveInfo, PrimitiveKind,
+    PrimitiveStatus, RankedCandidate, RejectedCandidate, ResolveOptions, ResolveOutcome,
+    ResolveQuery, Severity, ThreatLevel, TypedIr,
 };
 use proofoven_latex::{export_latex, LatexStyle};
 use proofoven_certcheck::{
     check_certificate, check_certificate_json, CertCheckResult, CheckLimits, ProofCertificateV1,
 };
 use proofoven_lean_bridge::{emit_certcheck_v1, emit_lean_certificate};
+use proofoven_pipeline::{
+    ast_has_user_plugins, collect_uncovered_security_target_diags, dedup_diagnostics,
+    infoflow_report_to_diags, plugin_finding_to_diag, run_zk_bake_checks,
+    validate_claim_notion_resolution,
+};
 use proofoven_prover::{
-    check_infoflow, lookup_std_notion, prove_ir, ComplexityEstimate, HopStatus, ProverConfig,
-    ProverReport, TheoremProofReport, STD_NOTIONS_V1,
+    check_infoflow, prove_ir, ComplexityEstimate, HopStatus, ProverConfig, ProverReport,
 };
 use proofoven_syntax::{
-    parse, parse_expr, BinOp, Expr, LambdaBody, Level, Param, ParseError, ProofItem, ProtoStmt,
-    SourceFile, Span, Spanned, Stmt, StubLaw, TopDecl, TypeExpr,
+    parse, parse_expr, Expr, LambdaBody, Level, Param, ParseError, ProtoStmt, Span, Spanned, Stmt,
+    StubLaw, TopDecl, TypeExpr,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,7 +159,7 @@ pub fn check(source: &str) -> String {
         &compiled.ir.ast,
         &compiled.ir,
     ));
-    env_diags = dedup_env_diags(env_diags);
+    env_diags = dedup_diagnostics(env_diags);
     let (_, has_s1_err) = fold_error_diagnostics(OvenVerdict::NoClaims, &env_diags);
     let diagnostics = env_diags_to_wasm(source, &env_diags);
     let has_errors = has_s1_err || diagnostics.iter().any(|d| d.severity == "error");
@@ -320,10 +321,18 @@ pub fn roast(source: &str, seed_hex: &str, expr: &str) -> String {
     })
 }
 
+fn wasm_provenance() -> ClaimProvenance {
+    ClaimProvenance::AssumedOrUnchecked {
+        reason: "browser WASM subset (EXPERIMENTAL — no live Lean 4 or external engines)"
+            .to_string(),
+    }
+}
+
 #[derive(Serialize)]
 struct BakeResponse {
     ok: bool,
     verdict: String,
+    pub provenance: ClaimProvenance,
     diagnostics: Vec<WasmDiag>,
     report: serde_json::Value,
     lean_code: Option<String>,
@@ -402,225 +411,6 @@ fn invalid_target_bits_diag(msg: &str) -> WasmDiag {
         col: 1,
         hint: Some("Pass a finite non-negative target_bits value (e.g. 128.0).".to_string()),
     }
-}
-
-fn dedup_env_diags(diags: Vec<DiagnosticEnvelope>) -> Vec<DiagnosticEnvelope> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::with_capacity(diags.len());
-    for d in diags {
-        let key = (
-            d.code.clone(),
-            d.primary_span.start,
-            d.primary_span.end,
-            d.message.clone(),
-        );
-        if seen.insert(key) {
-            out.push(d);
-        }
-    }
-    out
-}
-
-fn expr_claim_name(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Ident(s) => Some(s.clone()),
-        Expr::Field { base, field } => expr_claim_name(&base.node).map(|b| format!("{b}.{field}")),
-        Expr::Call { callee, .. } => expr_claim_name(&callee.node),
-        _ => None,
-    }
-}
-
-fn collect_games_in_ast(items: &[Spanned<TopDecl>], out: &mut BTreeSet<String>) {
-    for item in items {
-        match &item.node {
-            TopDecl::Game { name, .. } => {
-                out.insert(name.clone());
-            }
-            TopDecl::Assumption { games, .. } => collect_games_in_ast(games, out),
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => collect_games_in_ast(body, out),
-            _ => {}
-        }
-    }
-}
-
-fn collect_scheme_names_in_ast_qualified(
-    items: &[Spanned<TopDecl>],
-    prefix: &[String],
-    out: &mut BTreeSet<String>,
-) {
-    for item in items {
-        match &item.node {
-            TopDecl::Scheme { name, body, .. } => {
-                out.insert(name.clone());
-                if !prefix.is_empty() {
-                    out.insert(format!("{}.{name}", prefix.join(".")));
-                }
-                let mut next = prefix.to_vec();
-                next.push(name.clone());
-                collect_scheme_names_in_ast_qualified(body, &next, out);
-            }
-            TopDecl::SchemeAlias { name, .. } => {
-                out.insert(name.clone());
-                if !prefix.is_empty() {
-                    out.insert(format!("{}.{name}", prefix.join(".")));
-                }
-            }
-            TopDecl::Module { name, body, .. } => {
-                let mut next = prefix.to_vec();
-                next.push(name.clone());
-                collect_scheme_names_in_ast_qualified(body, &next, out);
-            }
-            TopDecl::Algebra { body, .. } | TopDecl::Impl { body, .. } => {
-                collect_scheme_names_in_ast_qualified(body, prefix, out);
-            }
-            _ => {}
-        }
-    }
-}
-
-struct NotionClaimLoc {
-    theorem_name: String,
-    scheme_name: String,
-    notion_raw: String,
-    scheme_span: Span,
-    notion_span: Span,
-}
-
-fn collect_notion_claims_in_ast(
-    items: &[Spanned<TopDecl>],
-    out: &mut BTreeMap<String, NotionClaimLoc>,
-) {
-    for item in items {
-        match &item.node {
-            TopDecl::Theorem { name, headers, .. } | TopDecl::Lemma { name, headers, .. } => {
-                if let Some(claim) = &headers.claim
-                    && let Expr::Binary {
-                        op: BinOp::IsNotion,
-                        lhs,
-                        rhs,
-                    } = &claim.node
-                {
-                    let scheme_name =
-                        expr_claim_name(&lhs.node).unwrap_or_else(|| "<scheme>".to_string());
-                    let notion_raw =
-                        expr_claim_name(&rhs.node).unwrap_or_else(|| "<notion>".to_string());
-                    out.insert(
-                        name.clone(),
-                        NotionClaimLoc {
-                            theorem_name: name.clone(),
-                            scheme_name,
-                            notion_raw,
-                            scheme_span: lhs.span,
-                            notion_span: rhs.span,
-                        },
-                    );
-                }
-            }
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => collect_notion_claims_in_ast(body, out),
-            _ => {}
-        }
-    }
-}
-
-/// Strictly resolve every `claim: S is N` notion and scheme name against
-/// `is_known_std_notion` / `std.notions` / declared games and declared schemes,
-/// matching CLI `check` and `bake` parity.
-fn validate_claim_notion_resolution(ast: &SourceFile, ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
-    let mut locs = BTreeMap::new();
-    collect_notion_claims_in_ast(&ast.items, &mut locs);
-    if locs.is_empty() {
-        return Vec::new();
-    }
-    let mut declared_games = BTreeSet::new();
-    collect_games_in_ast(&ast.items, &mut declared_games);
-    let mut scheme_names = BTreeSet::new();
-    for s in &ir.schemes {
-        scheme_names.insert(s.name.clone());
-        scheme_names.insert(s.qualified_name.clone());
-    }
-    collect_scheme_names_in_ast_qualified(&ast.items, &[], &mut scheme_names);
-
-    let registered_list = STD_NOTIONS_V1
-        .iter()
-        .map(|n| n.name)
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let mut diags = Vec::new();
-    for loc in locs.values() {
-        let scheme_ok = if loc.scheme_name.contains('.') {
-            scheme_names.contains(&loc.scheme_name)
-        } else {
-            let scheme_leaf = loc.scheme_name.rsplit('.').next().unwrap_or(&loc.scheme_name);
-            scheme_names.contains(&loc.scheme_name)
-                || scheme_names
-                    .iter()
-                    .any(|n| n == scheme_leaf || n.rsplit('.').next() == Some(scheme_leaf))
-        };
-        if !scheme_ok {
-            diags.push(
-                DiagnosticEnvelope::error(
-                    "E_PROVER_UNBOUND_GAME",
-                    OvenVerdict::Underbaked,
-                    loc.scheme_span,
-                    format!(
-                        "claim scheme '{}' in '{}' (`{} is {}`) does not resolve to any declared `scheme` in scope",
-                        loc.scheme_name, loc.theorem_name, loc.scheme_name, loc.notion_raw
-                    ),
-                )
-                .with_cause(BurnCause::CapabilityGap)
-                .with_repair(format!(
-                    "Declare `scheme {} is <Kind>:` in scope before stating `claim: {} is {}`.",
-                    loc.scheme_name, loc.scheme_name, loc.notion_raw
-                )),
-            );
-        }
-
-        let raw = loc.notion_raw.trim();
-        let stripped = raw.strip_prefix("std.notions.").unwrap_or(raw);
-        let is_std = is_known_std_notion(raw) || lookup_std_notion(raw).is_some();
-        let is_declared_game = declared_games.iter().any(|g| {
-            g == raw
-                || g.eq_ignore_ascii_case(raw)
-                || g == stripped
-                || g.eq_ignore_ascii_case(stripped)
-        });
-        if !is_std && !is_declared_game {
-            diags.push(
-                DiagnosticEnvelope::error(
-                    "E_PROVER_UNKNOWN_NOTION",
-                    OvenVerdict::Underbaked,
-                    loc.notion_span,
-                    format!(
-                        "unknown security notion '{}' in claim `{} is {}` (not registered in std.notions and not a declared `game` notion in scope); registered std.notions are: {}",
-                        raw, loc.scheme_name, raw, registered_list
-                    ),
-                )
-                .with_cause(BurnCause::CapabilityGap)
-                .with_repair(format!(
-                    "Use a registered std.notions notion (e.g. IND_CPA, IND_CCA2, EUF_CMA, PRP, SPRP) or declare `game {raw}:` in scope."
-                )),
-            );
-        }
-    }
-    diags
-}
-
-fn ast_has_user_plugins(items: &[Spanned<TopDecl>]) -> bool {
-    items.iter().any(|item| match &item.node {
-        TopDecl::Detector { .. } | TopDecl::AttackModel { .. } => true,
-        TopDecl::Module { body, .. }
-        | TopDecl::Algebra { body, .. }
-        | TopDecl::Scheme { body, .. }
-        | TopDecl::Impl { body, .. } => ast_has_user_plugins(body),
-        _ => false,
-    })
 }
 
 fn ast_has_circuit_items(items: &[Spanned<TopDecl>]) -> bool {
@@ -846,40 +636,6 @@ fn ast_has_diff_construct(items: &[Spanned<TopDecl>]) -> bool {
     })
 }
 
-fn registered_plugin_diag_code(code: &str, is_error: bool) -> String {
-    if lookup_diagnostic(code).is_some() {
-        code.to_string()
-    } else if is_error {
-        "E_DET_USER_PLUGIN".to_string()
-    } else {
-        "W_HEURISTIC_FINDING".to_string()
-    }
-}
-
-fn plugin_finding_to_diag(f: &PluginFinding) -> (DiagnosticEnvelope, bool) {
-    let sev_low = f.severity.trim().to_ascii_lowercase();
-    let is_error =
-        f.reexecuted_verified || matches!(sev_low.as_str(), "error" | "critical" | "burnt");
-    let code = registered_plugin_diag_code(&f.code, is_error);
-    let msg = format!("[plugin `{}` on `{}`] {}", f.strategy_id, f.target, f.message);
-    let mut d = if is_error {
-        DiagnosticEnvelope::error(code, OvenVerdict::Burnt, Span::default(), msg)
-            .with_cause(BurnCause::AttackWitness)
-    } else if matches!(sev_low.as_str(), "info" | "note") {
-        let mut note = DiagnosticEnvelope::warning(code, Span::default(), msg);
-        note.severity = Severity::Note;
-        note
-    } else {
-        DiagnosticEnvelope::warning(code, Span::default(), msg)
-    };
-    if let Some(ref hint) = f.repair_hint
-        && !hint.is_empty()
-    {
-        d = d.with_repair(hint.clone());
-    }
-    (d, is_error)
-}
-
 fn promote_verdict(cur: OvenVerdict, next: OvenVerdict) -> OvenVerdict {
     if next > cur { next } else { cur }
 }
@@ -944,70 +700,9 @@ fn run_extra_cryptanalysis_checks(ir: &TypedIr, analysis: &mut AnalysisReport) {
         }
     }
 
-    // 2. Run 3-tier AC4-style F_p + SAT dual-witness ZK circuit analysis on `zk_tx` / `@circuit`.
+    // 2. Run AC4 finite-field solver + `UnderConstrainedCircuitDetector` on `zk_tx` / `@circuit`.
     if !ir.zktx_items.is_empty() || ast_has_circuit_items(&ir.ast.items) {
-        let zk_findings = UnderConstrainedCircuitDetector::new().analyze(&ir.ast, ir);
-        for f in zk_findings {
-            let span = ir
-                .zktx_items
-                .iter()
-                .find(|z| z.name == f.target)
-                .map(|z| z.span)
-                .unwrap_or_default();
-            let sev_low = f.severity.trim().to_ascii_lowercase();
-            let is_error = matches!(sev_low.as_str(), "error" | "critical" | "burnt");
-            let code = if !f.code.trim().is_empty() {
-                f.code.clone()
-            } else if is_error {
-                "E_ZK_UNCONSTRAINED_WITNESS".to_string()
-            } else {
-                "W_HEURISTIC_FINDING".to_string()
-            };
-            let mut msg = format!("ZK circuit `{}`: {}", f.target, f.message);
-            if let Some(ref ce) = f.counterexample {
-                msg.push_str(&format!(" (counterexample: {ce})"));
-            }
-            if is_error {
-                let mut diag = DiagnosticEnvelope::error(code, OvenVerdict::Burnt, span, msg)
-                    .with_cause(BurnCause::AttackWitness);
-                if !f.repair_hint.is_empty() {
-                    diag = diag.with_repair(f.repair_hint.clone());
-                }
-                let witness = AttackWitness {
-                    attack_id: format!("ZK-{}", f.code),
-                    attack_class: "ZkCircuitDefect".to_string(),
-                    target_name: f.target.clone(),
-                    summary: f.message.clone(),
-                    reexecuted_verified: f.counterexample.is_some(),
-                    trace_steps: vec![format!(
-                        "UnderConstrainedCircuitDetector flagged `{}` on witness `{}`",
-                        f.target, f.witness_var
-                    )],
-                    recovered_secret: f.counterexample.clone(),
-                    observed_advantage: Some(1.0),
-                    claimed_bound: Some(0.0),
-                    goal: Some(AttackGoal::SoundnessBreak),
-                    access_model: Some(AccessModel::StaticAudit),
-                    queries: None,
-                    data_bytes: None,
-                    repair_recipe: if f.repair_hint.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![f.repair_hint.clone()]
-                    },
-                    diagnostic: diag.clone(),
-                };
-                analysis.witnesses.push(witness);
-                analysis.diagnostics.push(diag);
-                analysis.verdict = promote_verdict(analysis.verdict, OvenVerdict::Burnt);
-            } else {
-                let mut diag = DiagnosticEnvelope::warning(code, span, msg);
-                if !f.repair_hint.is_empty() {
-                    diag = diag.with_repair(f.repair_hint.clone());
-                }
-                analysis.diagnostics.push(diag);
-            }
-        }
+        let _ = run_zk_bake_checks(&ir.ast, ir, attack_opts, analysis);
     }
 
     // 3. Run trace-equivalence verification when `diff` protocol constructs are present.
@@ -1087,211 +782,6 @@ fn run_extra_cryptanalysis_checks(ir: &TypedIr, analysis: &mut AnalysisReport) {
     }
 }
 
-fn find_theorem_decl<'a>(
-    items: &'a [Spanned<TopDecl>],
-    theorem_name: &str,
-) -> Option<&'a TopDecl> {
-    for item in items {
-        match &item.node {
-            TopDecl::Theorem { name, .. } | TopDecl::Lemma { name, .. }
-                if name == theorem_name =>
-            {
-                return Some(&item.node);
-            }
-            TopDecl::Module { body, .. }
-            | TopDecl::Algebra { body, .. }
-            | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => {
-                if let Some(found) = find_theorem_decl(body, theorem_name) {
-                    return Some(found);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn proof_items_walk(items: &[Spanned<ProofItem>], pred: &mut impl FnMut(&Expr) -> bool) -> bool {
-    items.iter().any(|item| match &item.node {
-        ProofItem::Case { using, body, .. } => {
-            using.as_ref().is_some_and(|e| expr_walk(&e.node, pred))
-                || proof_items_walk(body, pred)
-        }
-        ProofItem::Game { base, body, .. } => {
-            base.as_ref().is_some_and(|e| expr_walk(&e.node, pred))
-                || stmts_walk(body, pred)
-        }
-        ProofItem::HopChain { start, hops } => {
-            expr_walk(&start.node, pred)
-                || hops.iter().any(|h| {
-                    expr_walk(&h.target.node, pred)
-                        || h.loss.as_ref().is_some_and(|e| expr_walk(&e.node, pred))
-                        || h.strategy.args.iter().any(|e| expr_walk(&e.node, pred))
-                        || h.strategy
-                            .loss
-                            .as_ref()
-                            .is_some_and(|e| expr_walk(&e.node, pred))
-                })
-        }
-        ProofItem::ByStrategy(strategy) => {
-            strategy.args.iter().any(|e| expr_walk(&e.node, pred))
-                || strategy
-                    .loss
-                    .as_ref()
-                    .is_some_and(|e| expr_walk(&e.node, pred))
-        }
-        ProofItem::CheckBound { lhs, rhs } => {
-            expr_walk(&lhs.node, pred) || expr_walk(&rhs.node, pred)
-        }
-        ProofItem::Stmt(st) => stmt_walk(st, pred),
-    })
-}
-
-fn ident_matches_target(ident: &str, target: &str) -> bool {
-    ident == target || ident.rsplit('.').next() == Some(target)
-}
-
-fn text_has_ident_token(text: &str, target: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|tok| tok == target)
-}
-
-fn theorem_references_target(
-    ast: &SourceFile,
-    thm: &TheoremProofReport,
-    target_name: &str,
-) -> bool {
-    if thm
-        .sim_claim
-        .as_ref()
-        .is_some_and(|sc| ident_matches_target(&sc.protocol_name, target_name))
-    {
-        return true;
-    }
-    if thm
-        .scheme_notion_claim
-        .as_ref()
-        .is_some_and(|sc| ident_matches_target(&sc.scheme_name, target_name))
-    {
-        return true;
-    }
-    if thm.hops.iter().any(|h| {
-        text_has_ident_token(&h.from_game, target_name)
-            || text_has_ident_token(&h.to_game, target_name)
-    }) {
-        return true;
-    }
-    let Some(decl) = find_theorem_decl(&ast.items, &thm.theorem_name) else {
-        return false;
-    };
-    let (headers, proof) = match decl {
-        TopDecl::Theorem { headers, proof, .. } | TopDecl::Lemma { headers, proof, .. } => {
-            (headers, proof)
-        }
-        _ => return false,
-    };
-    let mut matches_target = |e: &Expr| -> bool {
-        match e {
-            Expr::Ident(s) => ident_matches_target(s, target_name),
-            Expr::Field { field, .. } => field == target_name,
-            _ => false,
-        }
-    };
-    headers
-        .claim
-        .as_ref()
-        .is_some_and(|c| expr_walk(&c.node, &mut matches_target))
-        || headers
-            .requires
-            .iter()
-            .any(|e| expr_walk(&e.node, &mut matches_target))
-        || headers
-            .assuming
-            .iter()
-            .any(|e| expr_walk(&e.node, &mut matches_target))
-        || proof_items_walk(proof, &mut matches_target)
-}
-
-fn theorem_passes_without_admit(thm: &TheoremProofReport) -> bool {
-    thm.admit_count == 0
-        && !is_failing_verdict(thm.verdict)
-        && thm.verdict != OvenVerdict::ParBaked
-        && !thm.hops.iter().any(|h| {
-            matches!(
-                h.status,
-                HopStatus::Admitted | HopStatus::Failed | HopStatus::Inconclusive
-            )
-        })
-}
-
-/// Per-target `R2-UX-02` empty-proof gate: every `protocol` with security headers
-/// (`threat`/`realizes`/`assuming`/`requires`) and every `zk_tx` must be individually
-/// covered by a passing 0-admit theorem referencing that target (no bypass via an
-/// unrelated decoy lemma).
-fn collect_r2_ux_02_empty_proof_diags(
-    ir: &TypedIr,
-    report: &ProverReport,
-) -> Vec<DiagnosticEnvelope> {
-    let mut diags = Vec::new();
-    for proto in &ir.proto_items {
-        let has_security_header = proto.threat.is_some()
-            || proto.realizes.is_some()
-            || !proto.assuming.is_empty()
-            || !proto.requires.is_empty();
-        if !has_security_header {
-            continue;
-        }
-        let covered = report
-            .theorems
-            .iter()
-            .any(|t| theorem_passes_without_admit(t) && theorem_references_target(&ir.ast, t, &proto.name));
-        if !covered {
-            diags.push(
-                DiagnosticEnvelope::error(
-                    "E_PROVER_EMPTY_PROOF",
-                    OvenVerdict::Underbaked,
-                    proto.span,
-                    format!(
-                        "Protocol `{}` declares security headers (`threat`/`assuming`/`realizes`/`requires`) but has no passing 0-admit theorem proving it; cannot award PROOFED.",
-                        proto.name
-                    ),
-                )
-                .with_cause(BurnCause::CapabilityGap)
-                .with_repair(format!(
-                    "Add a passing 0-admit `theorem` referencing protocol `{}`.",
-                    proto.name
-                )),
-            );
-        }
-    }
-    for z in &ir.zktx_items {
-        let covered = report
-            .theorems
-            .iter()
-            .any(|t| theorem_passes_without_admit(t) && theorem_references_target(&ir.ast, t, &z.name));
-        if !covered {
-            diags.push(
-                DiagnosticEnvelope::error(
-                    "E_PROVER_EMPTY_PROOF",
-                    OvenVerdict::Underbaked,
-                    z.span,
-                    format!(
-                        "ZK contract `zk_tx {}` has no passing 0-admit soundness theorem; cannot award PROOFED.",
-                        z.name
-                    ),
-                )
-                .with_cause(BurnCause::CapabilityGap)
-                .with_repair(format!(
-                    "Add a passing 0-admit soundness `theorem` referencing `zk_tx {}`.",
-                    z.name
-                )),
-            );
-        }
-    }
-    diags
-}
-
 /// `S17-A-06` gate: WASM does not run CoreV3 / Lean certification, so any theorem retaining
 /// `HopStatus::Inconclusive` fails closed as `Underbaked` (`E_PROVER_UNCHECKED_TACTIC`).
 fn collect_s17_a_06_inconclusive_diags(report: &ProverReport) -> Vec<DiagnosticEnvelope> {
@@ -1338,7 +828,7 @@ fn run_wasm_stage1_stage2_gate(
         &compiled.ir.ast,
         &compiled.ir,
     ));
-    stage1_env = dedup_env_diags(stage1_env);
+    stage1_env = dedup_diagnostics(stage1_env);
 
     let mut all_diags = env_diags_to_wasm(source, &stage1_env);
     let (stage1_verdict, stage1_has_errors) =
@@ -1357,23 +847,7 @@ fn run_wasm_stage1_stage2_gate(
 
     // Stage 1b: Fast Owl-style information-flow pre-pass.
     let infoflow_report = check_infoflow(&compiled.ir.ast, &compiled.ir);
-    let infoflow_diags: Vec<DiagnosticEnvelope> = infoflow_report
-        .findings
-        .iter()
-        .map(|f| {
-            let msg = format!(
-                "[protocol `{}`] secret `{}` flows to sink `{}`: {} (hint: {})",
-                f.protocol, f.variable, f.sink, f.message, f.repair_hint
-            );
-            if f.code == "E_INFOFLOW_SECRET_LEAK" {
-                DiagnosticEnvelope::error(&f.code, OvenVerdict::Underbaked, f.span, msg)
-                    .with_cause(BurnCause::SecretEscape)
-                    .with_repair(f.repair_hint.clone())
-            } else {
-                DiagnosticEnvelope::warning(&f.code, f.span, msg)
-            }
-        })
-        .collect();
+    let infoflow_diags = infoflow_report_to_diags(&infoflow_report);
     all_diags.extend(env_diags_to_wasm(source, &infoflow_diags));
     let (after_infoflow_verdict, infoflow_has_errors) =
         fold_error_diagnostics(stage1_verdict, &infoflow_diags);
@@ -1443,7 +917,7 @@ fn run_wasm_stage1_stage2_gate(
         }
     }
 
-    let mut stage2_env = dedup_env_diags(analysis.diagnostics.clone());
+    let mut stage2_env = dedup_diagnostics(analysis.diagnostics.clone());
     stage2_env.extend(test_diags);
     all_diags.extend(env_diags_to_wasm(source, &stage2_env));
 
@@ -1499,6 +973,7 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
             return to_json(&BakeResponse {
                 ok: false,
                 verdict: "Raw".to_string(),
+                provenance: wasm_provenance(),
                 diagnostics: vec![invalid_target_bits_diag(&msg)],
                 report: serde_json::Value::Null,
                 lean_code: None,
@@ -1513,6 +988,7 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
             return to_json(&BakeResponse {
                 ok: false,
                 verdict: "Raw".to_string(),
+                provenance: wasm_provenance(),
                 diagnostics: parse_errors_to_diags(source, &errs),
                 report: serde_json::Value::Null,
                 lean_code: None,
@@ -1528,6 +1004,7 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
         return to_json(&BakeResponse {
             ok: false,
             verdict: format!("{:?}", gate.verdict),
+            provenance: wasm_provenance(),
             diagnostics: all_diags,
             report: gate.stage2_report.unwrap_or(serde_json::Value::Null),
             lean_code: None,
@@ -1542,8 +1019,18 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
     let report = prove_ir(&compiled.ir, &cfg);
     let mut stage3_env = report.diagnostics.clone();
     stage3_env.extend(collect_s17_a_06_inconclusive_diags(&report));
-    stage3_env.extend(collect_r2_ux_02_empty_proof_diags(&compiled.ir, &report));
-    stage3_env = dedup_env_diags(stage3_env);
+    let empty_usize = BTreeSet::new();
+    let empty_strs = BTreeSet::new();
+    let (uncovered_diags, _) = collect_uncovered_security_target_diags(
+        &compiled.ir.ast,
+        &compiled.ir,
+        &report,
+        &empty_usize,
+        &empty_strs,
+        &empty_strs,
+    );
+    stage3_env.extend(uncovered_diags);
+    stage3_env = dedup_diagnostics(stage3_env);
     all_diags.extend(env_diags_to_wasm(source, &stage3_env));
 
     let (folded_verdict, stage3_has_errors) =
@@ -1561,6 +1048,7 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
     to_json(&BakeResponse {
         ok,
         verdict: format!("{final_verdict:?}"),
+        provenance: wasm_provenance(),
         diagnostics: all_diags,
         report: serde_json::to_value(&report).unwrap_or(serde_json::Value::Null),
         lean_code,
@@ -1572,6 +1060,7 @@ pub fn bake_l2(source: &str, target_bits: f64, quantum: bool) -> String {
 struct AttackResponse {
     ok: bool,
     verdict: String,
+    pub provenance: ClaimProvenance,
     summary: String,
     witnesses: serde_json::Value,
     horizon: serde_json::Value,
@@ -1587,6 +1076,7 @@ pub fn attack(source: &str) -> String {
             return to_json(&AttackResponse {
                 ok: false,
                 verdict: "RAW".to_string(),
+                provenance: wasm_provenance(),
                 summary: "Parse failed".to_string(),
                 witnesses: serde_json::Value::Array(vec![]),
                 horizon: serde_json::Value::Null,
@@ -1606,7 +1096,7 @@ pub fn attack(source: &str) -> String {
     let summary = attack_summary(&analysis);
     let mut all_env = compiled.diagnostics.clone();
     all_env.extend(analysis.diagnostics.clone());
-    all_env = dedup_env_diags(all_env);
+    all_env = dedup_diagnostics(all_env);
     let all_diags = env_diags_to_wasm(source, &all_env);
 
     let (folded_s1, _) = fold_error_diagnostics(analysis.verdict, &compiled.diagnostics);
@@ -1628,6 +1118,7 @@ pub fn attack(source: &str) -> String {
     to_json(&AttackResponse {
         ok,
         verdict: format!("{final_verdict:?}"),
+        provenance: wasm_provenance(),
         summary,
         witnesses: serde_json::to_value(&analysis.witnesses).unwrap_or(serde_json::Value::Array(vec![])),
         horizon: serde_json::to_value(&analysis.horizon).unwrap_or(serde_json::Value::Null),
@@ -1639,6 +1130,7 @@ pub fn attack(source: &str) -> String {
 #[derive(Serialize)]
 struct EstimateResponse {
     ok: bool,
+    pub provenance: ClaimProvenance,
     estimates: serde_json::Value,
     diagnostics: Vec<WasmDiag>,
     error: Option<String>,
@@ -1651,6 +1143,7 @@ pub fn estimate(source: &str, target_bits: f64, quantum: bool) -> String {
         Err(msg) => {
             return to_json(&EstimateResponse {
                 ok: false,
+                provenance: wasm_provenance(),
                 estimates: serde_json::Value::Array(vec![]),
                 diagnostics: vec![invalid_target_bits_diag(&msg)],
                 error: Some(msg),
@@ -1663,6 +1156,7 @@ pub fn estimate(source: &str, target_bits: f64, quantum: bool) -> String {
         Err(errs) => {
             return to_json(&EstimateResponse {
                 ok: false,
+                provenance: wasm_provenance(),
                 estimates: serde_json::Value::Array(vec![]),
                 diagnostics: parse_errors_to_diags(source, &errs),
                 error: Some("Syntax error in .oven source".to_string()),
@@ -1725,13 +1219,22 @@ pub fn estimate(source: &str, target_bits: f64, quantum: bool) -> String {
         extra_diags.extend(thm.diagnostics.clone());
     }
 
-    let omitted_diags = collect_r2_ux_02_empty_proof_diags(&compiled.ir, &prover_report);
+    let empty_usize = BTreeSet::new();
+    let empty_strs = BTreeSet::new();
+    let (omitted_diags, _) = collect_uncovered_security_target_diags(
+        &compiled.ir.ast,
+        &compiled.ir,
+        &prover_report,
+        &empty_usize,
+        &empty_strs,
+        &empty_strs,
+    );
     let has_omitted_proof = !omitted_diags.is_empty();
 
     all_env.extend(prover_report.diagnostics.clone());
     all_env.extend(extra_diags);
     all_env.extend(omitted_diags);
-    all_env = dedup_env_diags(all_env);
+    all_env = dedup_diagnostics(all_env);
 
     let estimates: Vec<ComplexityEstimate> = prover_report
         .theorems
@@ -1750,6 +1253,7 @@ pub fn estimate(source: &str, target_bits: f64, quantum: bool) -> String {
 
     to_json(&EstimateResponse {
         ok,
+        provenance: wasm_provenance(),
         estimates: serde_json::to_value(&estimates).unwrap_or(serde_json::Value::Array(vec![])),
         diagnostics: env_diags_to_wasm(source, &all_env),
         error: None,
@@ -2594,6 +2098,7 @@ pub fn verify_cert(cert_json: &str) -> String {
 struct BakeCertifyRustResponse {
     ok: bool,
     verdict: String,
+    pub provenance: ClaimProvenance,
     certified_rust: bool,
     level: String,
     blake3_digest: Option<String>,
@@ -2614,6 +2119,7 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
             return to_json(&BakeCertifyRustResponse {
                 ok: false,
                 verdict: "Raw".to_string(),
+                provenance: wasm_provenance(),
                 certified_rust: false,
                 level: "L0".to_string(),
                 blake3_digest: None,
@@ -2639,6 +2145,7 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
         return to_json(&BakeCertifyRustResponse {
             ok: false,
             verdict: format!("{:?}", gate.verdict),
+            provenance: wasm_provenance(),
             certified_rust: false,
             level: level_str,
             blake3_digest,
@@ -2660,8 +2167,18 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
     let report = prove_ir(&compiled.ir, &cfg);
     let mut stage3_env = report.diagnostics.clone();
     stage3_env.extend(collect_s17_a_06_inconclusive_diags(&report));
-    stage3_env.extend(collect_r2_ux_02_empty_proof_diags(&compiled.ir, &report));
-    stage3_env = dedup_env_diags(stage3_env);
+    let empty_usize = BTreeSet::new();
+    let empty_strs = BTreeSet::new();
+    let (uncovered_diags, _) = collect_uncovered_security_target_diags(
+        &compiled.ir.ast,
+        &compiled.ir,
+        &report,
+        &empty_usize,
+        &empty_strs,
+        &empty_strs,
+    );
+    stage3_env.extend(uncovered_diags);
+    stage3_env = dedup_diagnostics(stage3_env);
     all_diags.extend(env_diags_to_wasm(src, &stage3_env));
 
     let (folded_verdict, stage3_has_errors) =
@@ -2712,6 +2229,7 @@ pub fn bake_and_certify_rust(src: &str, quantum: bool) -> String {
     to_json(&BakeCertifyRustResponse {
         ok,
         verdict,
+        provenance: wasm_provenance(),
         certified_rust,
         level: level_str,
         blake3_digest,

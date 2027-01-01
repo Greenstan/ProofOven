@@ -14,6 +14,7 @@ members = [
     "crates/proofoven-lattice",
     "crates/proofoven-solver",
     "crates/proofoven-latex",
+    "crates/proofoven-pipeline",
     "crates/proofoven-cli",
     "crates/proofoven-wasm",
 ]

@@ -829,7 +829,7 @@ pub fn estimate_outcome(
 }
 
 pub fn dedup_diagnostics(diags: Vec<DiagnosticEnvelope>) -> Vec<DiagnosticEnvelope> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for d in diags {
         let key = (

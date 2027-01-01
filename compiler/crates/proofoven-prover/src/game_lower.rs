@@ -780,20 +780,25 @@ fn decode_opaque_args(
 fn sexp_list_to_crypto_expr(head: &str, mut args: Vec<DeepCryptoExpr>) -> Result<DeepCryptoExpr, String> {
     // Special binder forms: `(sample x D body)` and `(game_let x rhs body)`
     if head == "sample" && args.len() == 3 {
-        let body = args.pop().unwrap();
-        let dist = normalize_sample_dist(&expr_to_atom_name(&args.pop().unwrap()));
-        let var = expr_to_atom_name(&args.pop().unwrap());
+        let (Some(body), Some(dist_expr), Some(var_expr)) = (args.pop(), args.pop(), args.pop())
+        else {
+            return Err("malformed sample expression".to_string());
+        };
+        let dist = normalize_sample_dist(&expr_to_atom_name(&dist_expr));
+        let var = expr_to_atom_name(&var_expr);
         return Ok(DeepCryptoExpr::Sample(var, dist, Box::new(body)));
     }
     if (head == "game_let" || head == "let" || head == "letBind") && args.len() == 3 {
-        let body = args.pop().unwrap();
-        let rhs = args.pop().unwrap();
-        let var = expr_to_atom_name(&args.pop().unwrap());
+        let (Some(body), Some(rhs), Some(var_expr)) = (args.pop(), args.pop(), args.pop()) else {
+            return Err("malformed let expression".to_string());
+        };
+        let var = expr_to_atom_name(&var_expr);
         return Ok(DeepCryptoExpr::LetBind(var, Box::new(rhs), Box::new(body)));
     }
     if head == "opaque" && args.len() == 2 {
-        let args_list = args.pop().unwrap();
-        let fn_expr = args.pop().unwrap();
+        let (Some(args_list), Some(fn_expr)) = (args.pop(), args.pop()) else {
+            return Err("malformed opaque expression".to_string());
+        };
         let fn_name = expr_to_atom_name(&fn_expr);
         let mut out_args = Vec::new();
         decode_opaque_args(args_list, &mut out_args)?;
@@ -818,7 +823,9 @@ fn sexp_list_to_crypto_expr(head: &str, mut args: Vec<DeepCryptoExpr>) -> Result
             _ => None,
         };
         if let Some(op) = un_op {
-            let e = args.pop().unwrap();
+            let Some(e) = args.pop() else {
+                return Err(format!("missing operand for unary op `{head}`"));
+            };
             return Ok(DeepCryptoExpr::UnOp(op, Box::new(e)));
         }
     }
@@ -863,8 +870,9 @@ fn sexp_list_to_crypto_expr(head: &str, mut args: Vec<DeepCryptoExpr>) -> Result
             _ => None,
         };
         if let Some(op) = bin_op {
-            let rhs = args.pop().unwrap();
-            let lhs = args.pop().unwrap();
+            let (Some(rhs), Some(lhs)) = (args.pop(), args.pop()) else {
+                return Err(format!("missing operands for binary op `{head}`"));
+            };
             return Ok(DeepCryptoExpr::BinOp(op, Box::new(lhs), Box::new(rhs)));
         }
     }
@@ -1186,7 +1194,7 @@ fn canonical_bits_hex(raw: &str) -> String {
             carry >>= 8;
         }
     }
-    while bytes_le.len() > 1 && *bytes_le.last().unwrap() == 0 {
+    while bytes_le.len() > 1 && bytes_le.last() == Some(&0) {
         bytes_le.pop();
     }
     if bytes_le.len() == 1 && bytes_le[0] == 0 {
@@ -8546,8 +8554,12 @@ fn stmt_binding_ident(stmt: &Stmt) -> Option<&str> {
 
 fn insert_stmt_preserving_return(stmts: &mut Vec<Spanned<Stmt>>, new_stmt: Spanned<Stmt>) {
     if matches!(new_stmt.node, Stmt::Return(_)) {
-        if matches!(stmts.last().map(|s| &s.node), Some(Stmt::Return(_))) {
-            *stmts.last_mut().unwrap() = new_stmt;
+        if let Some(last) = stmts.last_mut() {
+            if matches!(last.node, Stmt::Return(_)) {
+                *last = new_stmt;
+            } else {
+                stmts.push(new_stmt);
+            }
         } else {
             stmts.push(new_stmt);
         }
@@ -13032,14 +13044,14 @@ pub fn check_reduction_hop_with_file_context(
         }
 
         // Track the most informative mismatch (prefer a partial match that pinpoints a single bad endpoint!).
-        if fwd_real_ok.is_some() && fwd_ideal_err.is_some() {
-            best_mismatch = Some(("ideal", fwd_ideal_err.unwrap()));
-        } else if fwd_ideal_ok.is_some() && fwd_real_err.is_some() {
-            best_mismatch = Some(("real", fwd_real_err.unwrap()));
-        } else if rev_real_ok.is_some() && rev_ideal_err.is_some() {
-            best_mismatch = Some(("ideal", rev_ideal_err.unwrap()));
-        } else if rev_ideal_ok.is_some() && rev_real_err.is_some() {
-            best_mismatch = Some(("real", rev_real_err.unwrap()));
+        if let (Some(_), Some(err)) = (fwd_real_ok.as_ref(), fwd_ideal_err.as_ref()) {
+            best_mismatch = Some(("ideal", err.clone()));
+        } else if let (Some(_), Some(err)) = (fwd_ideal_ok.as_ref(), fwd_real_err.as_ref()) {
+            best_mismatch = Some(("real", err.clone()));
+        } else if let (Some(_), Some(err)) = (rev_real_ok.as_ref(), rev_ideal_err.as_ref()) {
+            best_mismatch = Some(("ideal", err.clone()));
+        } else if let (Some(_), Some(err)) = (rev_ideal_ok.as_ref(), rev_real_err.as_ref()) {
+            best_mismatch = Some(("real", err.clone()));
         } else if best_mismatch.is_none() {
             best_mismatch = Some((
                 "real",

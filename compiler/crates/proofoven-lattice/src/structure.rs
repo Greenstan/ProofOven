@@ -196,10 +196,9 @@ pub(crate) fn hnf_mod_det(basis: &[Vec<BigInt>], det_abs: &BigInt) -> Vec<Vec<Bi
         }
 
         // Extract the unique row with non-zero entry at `col`
-        let piv_idx = work
-            .iter()
-            .position(|row| !row[col].is_zero())
-            .expect("virtual row guarantees positive pivot");
+        let Some(piv_idx) = work.iter().position(|row| !row[col].is_zero()) else {
+            break;
+        };
         let pivot_row = work.swap_remove(piv_idx);
         let h_cc = pivot_row[col].clone();
 
@@ -283,10 +282,9 @@ pub(crate) fn hnf_mod_q(rows: &[Vec<BigInt>], n: usize, q: &BigInt) -> Vec<Vec<B
             }
         }
 
-        let piv_idx = work
-            .iter()
-            .position(|row| !row[col].is_zero())
-            .expect("q * e_col guarantees positive pivot");
+        let Some(piv_idx) = work.iter().position(|row| !row[col].is_zero()) else {
+            break;
+        };
         let pivot_row = work.swap_remove(piv_idx);
         let h_cc = pivot_row[col].clone();
 

@@ -5,6 +5,7 @@
 //! mode, and live binary probe logic. GPL tools (`tamarin-prover`, `maude`,
 //! `proverif`) are invoked strictly as external subprocesses.
 
+use proofoven_ir::{ToolchainAudit, ToolchainPinStatus, ToolchainRecord};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -366,6 +367,71 @@ impl EngineRegistry {
             detected_version: detected,
         }
     }
+
+    /// Probe the core external verification backends registered in this registry
+    /// (`kernel-v3-lean`, `tamarin`, `proverif`, `z3-smt2`, and `maude` if
+    /// registered) and return an aggregated [`ToolchainAudit`].
+    pub fn build_toolchain_audit(&self) -> ToolchainAudit {
+        const CORE_EXTERNAL_IDS: &[&str] = &[
+            "kernel-v3-lean",
+            "tamarin",
+            "proverif",
+            "z3-smt2",
+            "maude",
+        ];
+        let mut records = Vec::new();
+        for id in CORE_EXTERNAL_IDS {
+            if let Some(desc) = self.get(id) {
+                let avail = self.probe_tool(id);
+                records.push(availability_to_toolchain_record(desc, &avail));
+            }
+        }
+        ToolchainAudit::from_records(records)
+    }
+}
+
+/// Convert an [`EngineDescriptor`] and its live [`EngineAvailability`] probe
+/// result into a structured [`ToolchainRecord`] for provenance auditing.
+pub fn availability_to_toolchain_record(
+    desc: &EngineDescriptor,
+    avail: &EngineAvailability,
+) -> ToolchainRecord {
+    let (binary, detected_version, status) = match avail {
+        EngineAvailability::Available {
+            path,
+            detected_version,
+        } => (
+            Some(path.display().to_string()),
+            Some(detected_version.clone()),
+            ToolchainPinStatus::PinnedMatch,
+        ),
+        EngineAvailability::VersionMismatch {
+            path,
+            detected_version,
+            required_version,
+            ..
+        } => (
+            Some(path.display().to_string()),
+            Some(detected_version.clone()),
+            ToolchainPinStatus::VersionMismatch {
+                required: required_version.clone(),
+                detected: detected_version.clone(),
+            },
+        ),
+        EngineAvailability::Unavailable { binary, .. } => (
+            Some(binary.clone()),
+            None,
+            ToolchainPinStatus::Unavailable,
+        ),
+        EngineAvailability::BuiltIn => (None, None, ToolchainPinStatus::BuiltIn),
+    };
+    ToolchainRecord {
+        tool_id: desc.id.to_string(),
+        binary,
+        required_pin: desc.version_pin.to_string(),
+        detected_version,
+        status,
+    }
 }
 
 /// Build a `PATH` environment string prepending standard user toolchain bins so
@@ -605,5 +671,125 @@ mod tests {
         assert_eq!(parse_tamarin_semver("tamarin-prover 1.12.0, (C)"), Some((1, 12, 0)));
         assert_eq!(parse_tamarin_semver("tamarin-prover 1.4.0"), Some((1, 4, 0)));
         assert_eq!(parse_tamarin_semver("tamarin-prover 1.11"), Some((1, 11, 0)));
+    }
+
+    #[test]
+    fn availability_to_toolchain_record_maps_all_four_variants() {
+        let reg = EngineRegistry::new();
+        let tamarin = reg.get("tamarin").unwrap();
+        let builtin_desc = reg.get("estimator-tables").unwrap();
+
+        let avail_rec = availability_to_toolchain_record(
+            tamarin,
+            &EngineAvailability::Available {
+                path: PathBuf::from("/usr/local/bin/tamarin-prover"),
+                detected_version: "tamarin-prover 1.12.0".to_string(),
+            },
+        );
+        assert_eq!(
+            avail_rec,
+            ToolchainRecord {
+                tool_id: "tamarin".to_string(),
+                binary: Some("/usr/local/bin/tamarin-prover".to_string()),
+                required_pin: tamarin.version_pin.to_string(),
+                detected_version: Some("tamarin-prover 1.12.0".to_string()),
+                status: ToolchainPinStatus::PinnedMatch,
+            }
+        );
+
+        let mismatch_rec = availability_to_toolchain_record(
+            tamarin,
+            &EngineAvailability::VersionMismatch {
+                path: PathBuf::from("/usr/local/bin/tamarin-prover"),
+                detected_version: "tamarin-prover 1.4.0".to_string(),
+                required_version: ">= 1.12.0".to_string(),
+                install_hint: tamarin.install_hint.to_string(),
+            },
+        );
+        assert_eq!(
+            mismatch_rec,
+            ToolchainRecord {
+                tool_id: "tamarin".to_string(),
+                binary: Some("/usr/local/bin/tamarin-prover".to_string()),
+                required_pin: tamarin.version_pin.to_string(),
+                detected_version: Some("tamarin-prover 1.4.0".to_string()),
+                status: ToolchainPinStatus::VersionMismatch {
+                    required: ">= 1.12.0".to_string(),
+                    detected: "tamarin-prover 1.4.0".to_string(),
+                },
+            }
+        );
+
+        let unavail_rec = availability_to_toolchain_record(
+            tamarin,
+            &EngineAvailability::Unavailable {
+                binary: "tamarin-prover".to_string(),
+                install_hint: tamarin.install_hint.to_string(),
+            },
+        );
+        assert_eq!(
+            unavail_rec,
+            ToolchainRecord {
+                tool_id: "tamarin".to_string(),
+                binary: Some("tamarin-prover".to_string()),
+                required_pin: tamarin.version_pin.to_string(),
+                detected_version: None,
+                status: ToolchainPinStatus::Unavailable,
+            }
+        );
+
+        let builtin_rec =
+            availability_to_toolchain_record(builtin_desc, &EngineAvailability::BuiltIn);
+        assert_eq!(
+            builtin_rec,
+            ToolchainRecord {
+                tool_id: "estimator-tables".to_string(),
+                binary: None,
+                required_pin: builtin_desc.version_pin.to_string(),
+                detected_version: None,
+                status: ToolchainPinStatus::BuiltIn,
+            }
+        );
+    }
+
+    #[test]
+    fn toolchain_audit_fails_closed_on_maude_version_mismatch() {
+        let maude_desc = EngineDescriptor {
+            id: "maude",
+            version_pin: "<= 3.5.1",
+            model: EngineModel::SymbolicDolevYao,
+            fragment: "AC rewriting backend for Tamarin",
+            trust_level: TrustLevel::Reference,
+            license: "GPL-2.0+",
+            invocation_mode: InvocationMode::Subprocess,
+            role: "Subprocess backend for tamarin-prover",
+            binary_name: Some("maude"),
+            install_hint: "Install Maude <= 3.5.1.",
+        };
+        let maude_mismatch = availability_to_toolchain_record(
+            &maude_desc,
+            &EngineAvailability::VersionMismatch {
+                path: PathBuf::from("/usr/local/bin/maude"),
+                detected_version: "3.6.0".to_string(),
+                required_version: "<= 3.5.1".to_string(),
+                install_hint: maude_desc.install_hint.to_string(),
+            },
+        );
+        let reg = EngineRegistry::new();
+        let proverif = reg.get("proverif").unwrap();
+        let proverif_ok = availability_to_toolchain_record(
+            proverif,
+            &EngineAvailability::Available {
+                path: PathBuf::from("/usr/local/bin/proverif"),
+                detected_version: "Proverif 2.05".to_string(),
+            },
+        );
+
+        let audit = ToolchainAudit::from_records(vec![proverif_ok, maude_mismatch]);
+        assert!(!audit.all_active_pinned);
+        assert_eq!(audit.warnings.len(), 1);
+        assert!(audit.warnings[0].contains("maude"));
+        assert!(audit.warnings[0].contains("<= 3.5.1"));
+        assert!(audit.warnings[0].contains("3.6.0"));
     }
 }

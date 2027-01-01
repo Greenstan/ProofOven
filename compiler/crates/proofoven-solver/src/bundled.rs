@@ -79,8 +79,8 @@ fn canonical_clause_key(lits: &[i32]) -> Vec<i32> {
 #[cfg(feature = "bundled-cadical")]
 struct CadicalLratTracer {
     next_derived_id: usize,
-    pending_orig: std::collections::HashMap<Vec<i32>, VecDeque<usize>>,
-    id_map: std::collections::HashMap<i64, usize>,
+    pending_orig: std::collections::BTreeMap<Vec<i32>, VecDeque<usize>>,
+    id_map: std::collections::BTreeMap<i64, usize>,
     steps: Vec<LratStep>,
     derived_empty: bool,
     incompatible_step: bool,
@@ -90,12 +90,12 @@ struct CadicalLratTracer {
 impl CadicalLratTracer {
     fn new(
         orig_count: usize,
-        pending_orig: std::collections::HashMap<Vec<i32>, VecDeque<usize>>,
+        pending_orig: std::collections::BTreeMap<Vec<i32>, VecDeque<usize>>,
     ) -> Self {
         Self {
             next_derived_id: orig_count + 1,
             pending_orig,
-            id_map: std::collections::HashMap::with_capacity(orig_count * 2 + 16),
+            id_map: std::collections::BTreeMap::new(),
             steps: Vec::new(),
             derived_empty: false,
             incompatible_step: false,
@@ -187,8 +187,8 @@ fn run_cadical_once(
     // Pre-filter tautologies and deduplicate literals while preserving exact 1-based
     // original clause IDs so CaDiCaL skipping/eliding tautologies never drifts IDs.
     let mut prepared: Vec<Vec<i32>> = Vec::with_capacity(formula.clauses.len());
-    let mut pending_orig: std::collections::HashMap<Vec<i32>, VecDeque<usize>> =
-        std::collections::HashMap::with_capacity(formula.clauses.len());
+    let mut pending_orig: std::collections::BTreeMap<Vec<i32>, VecDeque<usize>> =
+        std::collections::BTreeMap::new();
     for (idx, clause) in formula.clauses.iter().enumerate() {
         let mut dedup: Vec<i32> = Vec::with_capacity(clause.len());
         let mut is_taut = false;

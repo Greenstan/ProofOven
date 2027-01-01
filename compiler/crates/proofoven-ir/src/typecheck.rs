@@ -973,7 +973,9 @@ fn build_fn_secret_summaries(
         let mut changed = false;
         let prev = summaries.clone();
         for (name, f) in fn_map {
-            let entry = summaries.get_mut(name).unwrap();
+            let Some(entry) = summaries.get_mut(name) else {
+                continue;
+            };
             // 1. Check whether body returns secret even with no extra tainted arguments
             if !entry.always_returns_secret {
                 let mut st = SecretState::default();

@@ -259,9 +259,17 @@ impl SymbolicProtocolModel {
     /// Deterministic BLAKE3 digest of this lowered symbolic model (used in bug
     /// bundles and combined verdict provenance).
     pub fn model_digest(&self) -> String {
-        let bytes = serde_json::to_vec(self)
-            .expect("SymbolicProtocolModel must serialize deterministically");
-        blake3::hash(&bytes).to_hex().to_string()
+        match serde_json::to_vec(self) {
+            Ok(bytes) => blake3::hash(&bytes).to_hex().to_string(),
+            Err(err) => {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"proofoven:model_digest:serde_error:");
+                hasher.update(err.to_string().as_bytes());
+                hasher.update(b":");
+                hasher.update(format!("{self:?}").as_bytes());
+                hasher.finalize().to_hex().to_string()
+            }
+        }
     }
 }
 
@@ -2484,12 +2492,17 @@ impl<'a> LowerCtx<'a> {
         for expr in ordered_exprs {
             largs.push(self.lower_expr(party, expr, env, adec_env, fw_set, depth)?);
         }
+        let missing_arg = |slot: &str| {
+            ModelError::UnsupportedConstruct(format!(
+                "`{fname}` missing required argument `{slot}`"
+            ))
+        };
         match fname {
             "PKE_Enc" | "aenc" => {
                 self.flags.has_pke = true;
                 let mut it = largs.into_iter();
-                let pk = it.next().unwrap();
-                let msg = it.next().unwrap();
+                let pk = it.next().ok_or_else(|| missing_arg("pk"))?;
+                let msg = it.next().ok_or_else(|| missing_arg("msg"))?;
                 Ok(SymTerm::Aenc {
                     msg: Box::new(msg),
                     pk: Box::new(pk),
@@ -2498,8 +2511,8 @@ impl<'a> LowerCtx<'a> {
             "PKE_Dec" | "adec" => {
                 self.flags.has_pke = true;
                 let mut it = largs.into_iter();
-                let sk = it.next().unwrap();
-                let ct = it.next().unwrap();
+                let sk = it.next().ok_or_else(|| missing_arg("sk"))?;
+                let ct = it.next().ok_or_else(|| missing_arg("ct"))?;
                 Ok(SymTerm::Adec {
                     ct: Box::new(ct),
                     sk: Box::new(sk),
@@ -2509,8 +2522,8 @@ impl<'a> LowerCtx<'a> {
                 // Canonical order from `resolve_call_args`: (msg, key)
                 self.flags.has_senc = true;
                 let mut it = largs.into_iter();
-                let msg = it.next().unwrap();
-                let key = it.next().unwrap();
+                let msg = it.next().ok_or_else(|| missing_arg("msg"))?;
+                let key = it.next().ok_or_else(|| missing_arg("key"))?;
                 Ok(SymTerm::Senc {
                     msg: Box::new(msg),
                     key: Box::new(key),
@@ -2520,8 +2533,8 @@ impl<'a> LowerCtx<'a> {
                 // Canonical order from `resolve_call_args`: (ct, key)
                 self.flags.has_senc = true;
                 let mut it = largs.into_iter();
-                let ct = it.next().unwrap();
-                let key = it.next().unwrap();
+                let ct = it.next().ok_or_else(|| missing_arg("ct"))?;
+                let key = it.next().ok_or_else(|| missing_arg("key"))?;
                 Ok(SymTerm::Sdec {
                     ct: Box::new(ct),
                     key: Box::new(key),
@@ -2530,19 +2543,22 @@ impl<'a> LowerCtx<'a> {
             "encrypt" | "AEAD_Enc" | "aead_enc" | "AES_GCM_Enc" => {
                 self.flags.has_senc = true;
                 let mut it = largs.into_iter();
-                let key = it.next().unwrap();
+                let key = it.next().ok_or_else(|| missing_arg("key"))?;
                 if it.len() == 1 {
-                    let msg = it.next().unwrap();
+                    let msg = it.next().ok_or_else(|| missing_arg("msg"))?;
                     Ok(SymTerm::Senc {
                         msg: Box::new(msg),
                         key: Box::new(key),
                     })
                 } else {
-                    let nonce = it.next().unwrap();
+                    let nonce = it.next().ok_or_else(|| missing_arg("nonce"))?;
                     let (ad, msg) = if it.len() == 2 {
-                        (Some(it.next().unwrap()), it.next().unwrap())
+                        (
+                            Some(it.next().ok_or_else(|| missing_arg("ad"))?),
+                            it.next().ok_or_else(|| missing_arg("msg"))?,
+                        )
                     } else {
-                        (None, it.next().unwrap())
+                        (None, it.next().ok_or_else(|| missing_arg("msg"))?)
                     };
                     self.flags.has_hmac = true;
                     let ctx = match ad {
@@ -2562,19 +2578,22 @@ impl<'a> LowerCtx<'a> {
             "decrypt" | "AEAD_Dec" | "aead_dec" | "AES_GCM_Dec" => {
                 self.flags.has_senc = true;
                 let mut it = largs.into_iter();
-                let key = it.next().unwrap();
+                let key = it.next().ok_or_else(|| missing_arg("key"))?;
                 if it.len() == 1 {
-                    let ct = it.next().unwrap();
+                    let ct = it.next().ok_or_else(|| missing_arg("ct"))?;
                     Ok(SymTerm::Sdec {
                         ct: Box::new(ct),
                         key: Box::new(key),
                     })
                 } else {
-                    let nonce = it.next().unwrap();
+                    let nonce = it.next().ok_or_else(|| missing_arg("nonce"))?;
                     let (ad, ct) = if it.len() >= 2 {
-                        (Some(it.next().unwrap()), it.next().unwrap())
+                        (
+                            Some(it.next().ok_or_else(|| missing_arg("ad"))?),
+                            it.next().ok_or_else(|| missing_arg("ct"))?,
+                        )
                     } else {
-                        (None, it.next().unwrap())
+                        (None, it.next().ok_or_else(|| missing_arg("ct"))?)
                     };
                     self.flags.has_hmac = true;
                     let ctx = match ad {
@@ -2603,8 +2622,8 @@ impl<'a> LowerCtx<'a> {
             "HMAC_SHA256" | "HMAC" | "KDF" | "hmac" | "kdf" => {
                 self.flags.has_hmac = true;
                 let mut it = largs.into_iter();
-                let key = it.next().unwrap();
-                let msg = it.next().unwrap();
+                let key = it.next().ok_or_else(|| missing_arg("key"))?;
+                let msg = it.next().ok_or_else(|| missing_arg("msg"))?;
                 Ok(SymTerm::Hmac {
                     key: Box::new(key),
                     msg: Box::new(msg),
@@ -2613,8 +2632,8 @@ impl<'a> LowerCtx<'a> {
             "Sign" | "sign" => {
                 self.flags.has_sign = true;
                 let mut it = largs.into_iter();
-                let sk = it.next().unwrap();
-                let msg = it.next().unwrap();
+                let sk = it.next().ok_or_else(|| missing_arg("sk"))?;
+                let msg = it.next().ok_or_else(|| missing_arg("msg"))?;
                 Ok(SymTerm::Sign {
                     msg: Box::new(msg),
                     sk: Box::new(sk),
@@ -2633,8 +2652,8 @@ impl<'a> LowerCtx<'a> {
             "xor_bytes" => {
                 self.flags.has_xor = true;
                 let mut it = largs.into_iter();
-                let lhs = it.next().unwrap();
-                let rhs = it.next().unwrap();
+                let lhs = it.next().ok_or_else(|| missing_arg("lhs"))?;
+                let rhs = it.next().ok_or_else(|| missing_arg("rhs"))?;
                 Ok(SymTerm::Xor {
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
@@ -2644,8 +2663,8 @@ impl<'a> LowerCtx<'a> {
             "diff" => {
                 self.flags.has_diff = true;
                 let mut it = largs.into_iter();
-                let left = it.next().unwrap();
-                let right = it.next().unwrap();
+                let left = it.next().ok_or_else(|| missing_arg("left"))?;
+                let right = it.next().ok_or_else(|| missing_arg("right"))?;
                 Ok(SymTerm::Diff {
                     left: Box::new(left),
                     right: Box::new(right),

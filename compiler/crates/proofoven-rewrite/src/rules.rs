@@ -11,8 +11,8 @@ use egg::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
-fn var(name: &str) -> Var {
-    Var::from_str(name).expect("valid egg pattern variable")
+fn var(name: &str) -> Option<Var> {
+    Var::from_str(name).ok()
 }
 
 fn rule_hash(
@@ -479,27 +479,30 @@ pub fn rule_manifest() -> Vec<RewriteRuleMeta> {
 #[derive(Debug, Clone)]
 struct SortGuard {
     root_sort: Sort,
-    var_sorts: Vec<(Var, Sort)>,
+    var_sorts: Option<Vec<(Var, Sort)>>,
 }
 
 impl SortGuard {
     fn uniform(sort: Sort, vars: &[&str]) -> Self {
         Self {
             root_sort: sort,
-            var_sorts: vars.iter().map(|v| (var(v), sort)).collect(),
+            var_sorts: vars.iter().map(|v| var(v).map(|vr| (vr, sort))).collect(),
         }
     }
 
     fn mixed(root_sort: Sort, vars: &[(&str, Sort)]) -> Self {
         Self {
             root_sort,
-            var_sorts: vars.iter().map(|(v, s)| (var(v), *s)).collect(),
+            var_sorts: vars.iter().map(|(v, s)| var(v).map(|vr| (vr, *s))).collect(),
         }
     }
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, eclass: egg::Id, subst: &Subst) -> bool {
+        let Some(var_sorts) = &self.var_sorts else {
+            return false;
+        };
         let is_gid_class = |id: egg::Id| -> bool {
             egraph[id].nodes.iter().any(|n| matches!(n, CryptoLang::GId))
         };
@@ -522,8 +525,7 @@ impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
         // GroupGT inputs cannot enter Pairing.
         let target_group_sort = if self.root_sort == Sort::Group
             && (egraph[eclass].data.sort == Sort::GroupGT
-                || self
-                    .var_sorts
+                || var_sorts
                     .iter()
                     .any(|(v, s)| *s == Sort::Group && egraph[subst[*v]].data.sort == Sort::GroupGT))
         {
@@ -575,7 +577,7 @@ impl Condition<CryptoLang, CryptoAnalysis> for SortGuard {
         {
             return false;
         }
-        for (v, expected) in &self.var_sorts {
+        for (v, expected) in var_sorts {
             let exp = resolve_expected(*expected);
             if !eff_sort(subst[*v], exp).is_compatible(exp) {
                 return false;
@@ -609,8 +611,8 @@ impl Condition<CryptoLang, CryptoAnalysis> for NeverGuard {
 #[derive(Debug, Clone)]
 struct GroupExpOrderGuard {
     sort_guard: SortGuard,
-    base_var: Option<Var>,
-    exp_vars: Vec<Var>,
+    base_var: Option<Option<Var>>,
+    exp_vars: Vec<Option<Var>>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for GroupExpOrderGuard {
@@ -623,13 +625,18 @@ impl Condition<CryptoLang, CryptoAnalysis> for GroupExpOrderGuard {
         if !self.sort_guard.check(egraph, eclass, subst) {
             return false;
         }
-        let base_order = self.base_var.and_then(|bv| {
-            egraph[subst[bv]]
+        let base_order = match self.base_var {
+            Some(Some(bv)) => egraph[subst[bv]]
                 .data
                 .symbol
-                .and_then(|s| parse_group_order_tag(s.as_str()))
-        });
+                .and_then(|s| parse_group_order_tag(s.as_str())),
+            Some(None) => return false,
+            None => None,
+        };
         for &ev in &self.exp_vars {
+            let Some(ev) = ev else {
+                return false;
+            };
             if let Some(DomainType::ZMod(q) | DomainType::ZqStar(q)) = egraph[subst[ev]].data.domain {
                 if let DomainSize::Concrete(c) = q {
                     if base_order != Some(c) {
@@ -646,7 +653,7 @@ impl Condition<CryptoLang, CryptoAnalysis> for GroupExpOrderGuard {
 /// NTT polynomial/vector domain (never a bare integer scalar, `0`, or arbitrary untyped list).
 #[derive(Debug, Clone)]
 struct NttPolyGuard {
-    x: Var,
+    x: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for NttPolyGuard {
@@ -656,11 +663,14 @@ impl Condition<CryptoLang, CryptoAnalysis> for NttPolyGuard {
         eclass: egg::Id,
         subst: &Subst,
     ) -> bool {
+        let Some(x) = self.x else {
+            return false;
+        };
         let sg = SortGuard::uniform(Sort::ZMod, &["?x"]);
         if !sg.check(egraph, eclass, subst) {
             return false;
         }
-        let xid = subst[self.x];
+        let xid = subst[x];
         if egraph[xid].data.constant.is_some() {
             return false;
         }
@@ -680,9 +690,9 @@ impl Condition<CryptoLang, CryptoAnalysis> for NttPolyGuard {
 /// (`pure_vars`) to be pure (`RT2-2-3`).
 #[derive(Debug, Clone)]
 struct DistinctConstTagsGuard {
-    t1: Var,
-    t2: Var,
-    pure_vars: Vec<Var>,
+    t1: Option<Var>,
+    t2: Option<Var>,
+    pure_vars: Vec<Option<Var>>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for DistinctConstTagsGuard {
@@ -693,12 +703,18 @@ impl Condition<CryptoLang, CryptoAnalysis> for DistinctConstTagsGuard {
         subst: &Subst,
     ) -> bool {
         for &pv in &self.pure_vars {
+            let Some(pv) = pv else {
+                return false;
+            };
             if !egraph.analysis.facts.is_pure_eclass(egraph, subst[pv]) {
                 return false;
             }
         }
-        let id1 = subst[self.t1];
-        let id2 = subst[self.t2];
+        let (Some(t1), Some(t2)) = (self.t1, self.t2) else {
+            return false;
+        };
+        let id1 = subst[t1];
+        let id2 = subst[t2];
         if id1 == id2 {
             return false;
         }
@@ -719,7 +735,7 @@ impl Condition<CryptoLang, CryptoAnalysis> for DistinctConstTagsGuard {
 /// Guard requiring all specified metavariables to be pure (`RT2-2-3`).
 #[derive(Debug, Clone)]
 struct PureVarsGuard {
-    vars: Vec<Var>,
+    vars: Vec<Option<Var>>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for PureVarsGuard {
@@ -729,9 +745,9 @@ impl Condition<CryptoLang, CryptoAnalysis> for PureVarsGuard {
         _eclass: egg::Id,
         subst: &Subst,
     ) -> bool {
-        self.vars
-            .iter()
-            .all(|&v| egraph.analysis.facts.is_pure_eclass(egraph, subst[v]))
+        self.vars.iter().all(|&v| {
+            v.is_some_and(|v| egraph.analysis.facts.is_pure_eclass(egraph, subst[v]))
+        })
     }
 }
 
@@ -751,11 +767,11 @@ pub(crate) fn extract_canonical_key_pair_id<'a>(role: &str, name: &'a str) -> Op
 /// provenance tags with matching `<id>`, AND requires all `pure_vars` to be pure (`DEEP-KRN-13`, `RT3-2-1`).
 #[derive(Debug, Clone)]
 struct KeyPairGuard {
-    pk: Var,
-    sk: Var,
+    pk: Option<Var>,
+    sk: Option<Var>,
     pk_role: &'static str,
     sk_role: &'static str,
-    pure_vars: Vec<Var>,
+    pure_vars: Vec<Option<Var>>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for KeyPairGuard {
@@ -766,14 +782,20 @@ impl Condition<CryptoLang, CryptoAnalysis> for KeyPairGuard {
         subst: &Subst,
     ) -> bool {
         for &pv in &self.pure_vars {
+            let Some(pv) = pv else {
+                return false;
+            };
             if !egraph.analysis.facts.is_pure_eclass(egraph, subst[pv]) {
                 return false;
             }
         }
-        let Some(pk_sym) = egraph[subst[self.pk]].data.symbol else {
+        let (Some(pk), Some(sk)) = (self.pk, self.sk) else {
             return false;
         };
-        let Some(sk_sym) = egraph[subst[self.sk]].data.symbol else {
+        let Some(pk_sym) = egraph[subst[pk]].data.symbol else {
+            return false;
+        };
+        let Some(sk_sym) = egraph[subst[sk]].data.symbol else {
             return false;
         };
         match (
@@ -791,10 +813,10 @@ impl Condition<CryptoLang, CryptoAnalysis> for KeyPairGuard {
 /// when `?x != ?y`, `?x ∉ fv(?e)`, and `?y ∉ fv(?d)`.
 #[derive(Debug, Clone)]
 struct EffectSampleSwapGuard {
-    x: Var,
-    d: Var,
-    y: Var,
-    e: Var,
+    x: Option<Var>,
+    d: Option<Var>,
+    y: Option<Var>,
+    e: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for EffectSampleSwapGuard {
@@ -804,19 +826,22 @@ impl Condition<CryptoLang, CryptoAnalysis> for EffectSampleSwapGuard {
         _eclass: egg::Id,
         subst: &Subst,
     ) -> bool {
-        let Some(sx) = egraph[subst[self.x]].data.symbol else {
+        let (Some(x), Some(d), Some(y), Some(e)) = (self.x, self.d, self.y, self.e) else {
             return false;
         };
-        let Some(sy) = egraph[subst[self.y]].data.symbol else {
+        let Some(sx) = egraph[subst[x]].data.symbol else {
             return false;
         };
-        if sx == sy || subst[self.x] == subst[self.y] {
+        let Some(sy) = egraph[subst[y]].data.symbol else {
+            return false;
+        };
+        if sx == sy || subst[x] == subst[y] {
             return false;
         }
-        if egraph[subst[self.e]].data.free_vars.contains(&sx) {
+        if egraph[subst[e]].data.free_vars.contains(&sx) {
             return false;
         }
-        if egraph[subst[self.d]].data.free_vars.contains(&sy) {
+        if egraph[subst[d]].data.free_vars.contains(&sy) {
             return false;
         }
         true
@@ -835,16 +860,19 @@ enum MaskElimKind {
 
 #[derive(Debug, Clone)]
 struct MaskElimGuard {
-    key: Var,
-    msg: Var,
-    dist: Var,
+    key: Option<Var>,
+    msg: Option<Var>,
+    dist: Option<Var>,
     kind: MaskElimKind,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for MaskElimGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let key_id = subst[self.key];
-        let msg_id = subst[self.msg];
+        let (Some(key), Some(msg), Some(dist)) = (self.key, self.msg, self.dist) else {
+            return false;
+        };
+        let key_id = subst[key];
+        let msg_id = subst[msg];
         let Some(key_sym) = egraph[key_id].data.symbol else {
             return false;
         };
@@ -855,7 +883,7 @@ impl Condition<CryptoLang, CryptoAnalysis> for MaskElimGuard {
         if msg_count != 0 {
             return false;
         }
-        let Some(dist_sym) = egraph[subst[self.dist]].data.symbol else {
+        let Some(dist_sym) = egraph[subst[dist]].data.symbol else {
             return false;
         };
         let Some(key_dom) = parse_dist_token(dist_sym.as_str()) else {
@@ -917,19 +945,24 @@ fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
 /// `?r` must be a bare symbol, not free in `?g` or `?x`, and multiplicity == 1 in body.
 #[derive(Debug, Clone)]
 struct GExpBlindGuard {
-    rand: Var,
-    base: Var,
-    exp_other: Var,
-    dist: Var,
+    rand: Option<Var>,
+    base: Option<Var>,
+    exp_other: Option<Var>,
+    dist: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for GExpBlindGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(r_sym) = egraph[subst[self.rand]].data.symbol else {
+        let (Some(rand), Some(base), Some(exp_other), Some(dist)) =
+            (self.rand, self.base, self.exp_other, self.dist)
+        else {
             return false;
         };
-        let base_d = &egraph[subst[self.base]].data;
-        let other_d = &egraph[subst[self.exp_other]].data;
+        let Some(r_sym) = egraph[subst[rand]].data.symbol else {
+            return false;
+        };
+        let base_d = &egraph[subst[base]].data;
+        let other_d = &egraph[subst[exp_other]].data;
         if base_d.free_vars.contains(&r_sym) || other_d.free_vars.contains(&r_sym) {
             return false;
         }
@@ -938,7 +971,7 @@ impl Condition<CryptoLang, CryptoAnalysis> for GExpBlindGuard {
         if extra != 0 {
             return false;
         }
-        let Some(dist_sym) = egraph[subst[self.dist]].data.symbol else {
+        let Some(dist_sym) = egraph[subst[dist]].data.symbol else {
             return false;
         };
         let Some(DomainType::ZMod(q)) = parse_dist_token(dist_sym.as_str()) else {
@@ -965,21 +998,24 @@ impl Condition<CryptoLang, CryptoAnalysis> for GExpBlindGuard {
 /// `?k` must be a bare symbol and must not appear free in `?body`.
 #[derive(Debug, Clone)]
 struct DeadSampleGuard {
-    key: Var,
-    body: Var,
-    dist: Var,
+    key: Option<Var>,
+    body: Option<Var>,
+    dist: Option<Var>,
     bitvec: bool,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for DeadSampleGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(k_sym) = egraph[subst[self.key]].data.symbol else {
+        let (Some(key), Some(body), Some(dist)) = (self.key, self.body, self.dist) else {
             return false;
         };
-        if egraph[subst[self.body]].data.free_vars.contains(&k_sym) {
+        let Some(k_sym) = egraph[subst[key]].data.symbol else {
+            return false;
+        };
+        if egraph[subst[body]].data.free_vars.contains(&k_sym) {
             return false;
         }
-        let Some(dist_sym) = egraph[subst[self.dist]].data.symbol else {
+        let Some(dist_sym) = egraph[subst[dist]].data.symbol else {
             return false;
         };
         match (self.bitvec, parse_dist_token(dist_sym.as_str())) {
@@ -996,21 +1032,24 @@ impl Condition<CryptoLang, CryptoAnalysis> for DeadSampleGuard {
 /// appear free in `?body`.
 #[derive(Debug, Clone)]
 struct UnusedSampleGuard {
-    key: Var,
-    dist: Var,
-    body: Var,
+    key: Option<Var>,
+    dist: Option<Var>,
+    body: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for UnusedSampleGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(k_sym) = egraph[subst[self.key]].data.symbol else {
+        let (Some(key), Some(dist), Some(body)) = (self.key, self.dist, self.body) else {
             return false;
         };
-        let dist_id = subst[self.dist];
+        let Some(k_sym) = egraph[subst[key]].data.symbol else {
+            return false;
+        };
+        let dist_id = subst[dist];
         if egraph[dist_id].data.is_uniform {
             return false;
         }
-        if egraph[subst[self.body]].data.free_vars.contains(&k_sym) {
+        if egraph[subst[body]].data.free_vars.contains(&k_sym) {
             return false;
         }
         // Only eliminate non-uniform unused samples when the distribution is provably pure
@@ -1029,20 +1068,23 @@ impl Condition<CryptoLang, CryptoAnalysis> for UnusedSampleGuard {
 /// Unknown / ZMod / BitVec (not Group / Dist / Pkg / Conflict).
 #[derive(Debug, Clone)]
 struct RotGuard {
-    val: Var,
-    shift: Var,
+    val: Option<Var>,
+    shift: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for RotGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, eclass: egg::Id, subst: &Subst) -> bool {
+        let (Some(val), Some(shift)) = (self.val, self.shift) else {
+            return false;
+        };
         if !egraph[eclass].data.sort.is_compatible(Sort::BitVec) {
             return false;
         }
-        if !egraph[subst[self.val]].data.sort.is_compatible(Sort::BitVec) {
+        if !egraph[subst[val]].data.sort.is_compatible(Sort::BitVec) {
             return false;
         }
         matches!(
-            egraph[subst[self.shift]].data.sort,
+            egraph[subst[shift]].data.sort,
             Sort::Unknown | Sort::ZMod | Sort::BitVec
         )
     }
@@ -1052,27 +1094,30 @@ impl Condition<CryptoLang, CryptoAnalysis> for RotGuard {
 /// `?a` and `?b` must be distinct bare symbols, `?a` not free in `?db`, `?b` not free in `?da`.
 #[derive(Debug, Clone)]
 struct SampleCommuteGuard {
-    a: Var,
-    da: Var,
-    b: Var,
-    db: Var,
+    a: Option<Var>,
+    da: Option<Var>,
+    b: Option<Var>,
+    db: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for SampleCommuteGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(sa) = egraph[subst[self.a]].data.symbol else {
+        let (Some(a), Some(da), Some(b), Some(db)) = (self.a, self.da, self.b, self.db) else {
             return false;
         };
-        let Some(sb) = egraph[subst[self.b]].data.symbol else {
+        let Some(sa) = egraph[subst[a]].data.symbol else {
             return false;
         };
-        if sa == sb || subst[self.a] == subst[self.b] {
+        let Some(sb) = egraph[subst[b]].data.symbol else {
+            return false;
+        };
+        if sa == sb || subst[a] == subst[b] {
             return false;
         }
-        if egraph[subst[self.db]].data.free_vars.contains(&sa) {
+        if egraph[subst[db]].data.free_vars.contains(&sa) {
             return false;
         }
-        if egraph[subst[self.da]].data.free_vars.contains(&sb) {
+        if egraph[subst[da]].data.free_vars.contains(&sb) {
             return false;
         }
         true
@@ -1083,19 +1128,22 @@ impl Condition<CryptoLang, CryptoAnalysis> for SampleCommuteGuard {
 /// `?t1` and `?t2` must be distinct domain tag symbols (rejects colliding tags `t == t`).
 #[derive(Debug, Clone)]
 struct DistinctTagsGuard {
-    t1: Var,
-    t2: Var,
+    t1: Option<Var>,
+    t2: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for DistinctTagsGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(s1) = egraph[subst[self.t1]].data.symbol else {
+        let (Some(t1), Some(t2)) = (self.t1, self.t2) else {
             return false;
         };
-        let Some(s2) = egraph[subst[self.t2]].data.symbol else {
+        let Some(s1) = egraph[subst[t1]].data.symbol else {
             return false;
         };
-        s1 != s2 && subst[self.t1] != subst[self.t2]
+        let Some(s2) = egraph[subst[t2]].data.symbol else {
+            return false;
+        };
+        s1 != s2 && subst[t1] != subst[t2]
     }
 }
 
@@ -1190,27 +1238,30 @@ impl Condition<CryptoLang, CryptoAnalysis> for MbaExpandGuard {
 /// AND `fresh(?a) ∧ fresh(?b) ∧ indep(?a, ?b)` provably derived in `egraph.analysis.facts`.
 #[derive(Debug, Clone)]
 struct RelationalFreshCommGuard {
-    a: Var,
-    ea: Var,
-    b: Var,
-    eb: Var,
+    a: Option<Var>,
+    ea: Option<Var>,
+    b: Option<Var>,
+    eb: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for RelationalFreshCommGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(sa) = egraph[subst[self.a]].data.symbol else {
+        let (Some(a), Some(ea), Some(b), Some(eb)) = (self.a, self.ea, self.b, self.eb) else {
             return false;
         };
-        let Some(sb) = egraph[subst[self.b]].data.symbol else {
+        let Some(sa) = egraph[subst[a]].data.symbol else {
             return false;
         };
-        if sa == sb || subst[self.a] == subst[self.b] {
+        let Some(sb) = egraph[subst[b]].data.symbol else {
+            return false;
+        };
+        if sa == sb || subst[a] == subst[b] {
             return false;
         }
-        if egraph[subst[self.eb]].data.free_vars.contains(&sa) {
+        if egraph[subst[eb]].data.free_vars.contains(&sa) {
             return false;
         }
-        if egraph[subst[self.ea]].data.free_vars.contains(&sb) {
+        if egraph[subst[ea]].data.free_vars.contains(&sb) {
             return false;
         }
         let facts = &egraph.analysis.facts;
@@ -1223,19 +1274,22 @@ impl Condition<CryptoLang, CryptoAnalysis> for RelationalFreshCommGuard {
 /// provably derived in `egraph.analysis.facts`.
 #[derive(Debug, Clone)]
 struct RelationalDisjointTablesGuard {
-    t1: Var,
-    t2: Var,
+    t1: Option<Var>,
+    t2: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for RelationalDisjointTablesGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(s1) = egraph[subst[self.t1]].data.symbol else {
+        let (Some(t1), Some(t2)) = (self.t1, self.t2) else {
             return false;
         };
-        let Some(s2) = egraph[subst[self.t2]].data.symbol else {
+        let Some(s1) = egraph[subst[t1]].data.symbol else {
             return false;
         };
-        if s1 == s2 || subst[self.t1] == subst[self.t2] {
+        let Some(s2) = egraph[subst[t2]].data.symbol else {
+            return false;
+        };
+        if s1 == s2 || subst[t1] == subst[t2] {
             return false;
         }
         egraph.analysis.facts.are_disjoint(s1, s2)
@@ -1247,22 +1301,25 @@ impl Condition<CryptoLang, CryptoAnalysis> for RelationalDisjointTablesGuard {
 /// all free variables of `?body` in `egraph.analysis.facts`.
 #[derive(Debug, Clone)]
 struct RelationalIndepDropGuard {
-    x: Var,
-    e: Var,
-    body: Var,
+    x: Option<Var>,
+    e: Option<Var>,
+    body: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for RelationalIndepDropGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(sx) = egraph[subst[self.x]].data.symbol else {
+        let (Some(x), Some(e), Some(body)) = (self.x, self.e, self.body) else {
             return false;
         };
-        let body_fvs = &egraph[subst[self.body]].data.free_vars;
+        let Some(sx) = egraph[subst[x]].data.symbol else {
+            return false;
+        };
+        let body_fvs = &egraph[subst[body]].data.free_vars;
         if body_fvs.contains(&sx) {
             return false;
         }
         let facts = &egraph.analysis.facts;
-        facts.is_pure_eclass(egraph, subst[self.e]) && facts.is_indep_of_vars(sx, body_fvs)
+        facts.is_pure_eclass(egraph, subst[e]) && facts.is_indep_of_vars(sx, body_fvs)
     }
 }
 
@@ -1270,20 +1327,23 @@ impl Condition<CryptoLang, CryptoAnalysis> for RelationalIndepDropGuard {
 /// requires `?x` unused in `?body` AND `?e` provably `pure` in `egraph.analysis.facts`.
 #[derive(Debug, Clone)]
 struct RelationalPureDeadAssignGuard {
-    x: Var,
-    e: Var,
-    body: Var,
+    x: Option<Var>,
+    e: Option<Var>,
+    body: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for RelationalPureDeadAssignGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(sx) = egraph[subst[self.x]].data.symbol else {
+        let (Some(x), Some(e), Some(body)) = (self.x, self.e, self.body) else {
             return false;
         };
-        if egraph[subst[self.body]].data.free_vars.contains(&sx) {
+        let Some(sx) = egraph[subst[x]].data.symbol else {
+            return false;
+        };
+        if egraph[subst[body]].data.free_vars.contains(&sx) {
             return false;
         }
-        egraph.analysis.facts.is_pure_eclass(egraph, subst[self.e])
+        egraph.analysis.facts.is_pure_eclass(egraph, subst[e])
     }
 }
 
@@ -1291,20 +1351,23 @@ impl Condition<CryptoLang, CryptoAnalysis> for RelationalPureDeadAssignGuard {
 /// `?x` and `?y` must be bare symbols, `?y` not free in `?e`, and `?y` fresh (not reused).
 #[derive(Debug, Clone)]
 struct GameAlphaRenameGuard {
-    x: Var,
-    y: Var,
-    e: Var,
+    x: Option<Var>,
+    y: Option<Var>,
+    e: Option<Var>,
 }
 
 impl Condition<CryptoLang, CryptoAnalysis> for GameAlphaRenameGuard {
     fn check(&self, egraph: &mut EGraph<CryptoLang, CryptoAnalysis>, _eclass: egg::Id, subst: &Subst) -> bool {
-        let Some(_sx) = egraph[subst[self.x]].data.symbol else {
+        let (Some(x), Some(y), Some(e)) = (self.x, self.y, self.e) else {
             return false;
         };
-        let Some(sy) = egraph[subst[self.y]].data.symbol else {
+        let Some(_sx) = egraph[subst[x]].data.symbol else {
             return false;
         };
-        if egraph[subst[self.e]].data.free_vars.contains(&sy) {
+        let Some(sy) = egraph[subst[y]].data.symbol else {
+            return false;
+        };
+        if egraph[subst[e]].data.free_vars.contains(&sy) {
             return false;
         }
         !egraph.analysis.facts.is_reused(sy)
@@ -1333,8 +1396,8 @@ impl Condition<CryptoLang, CryptoAnalysis> for ItreeUnrollGuard {
     }
 }
 
-fn pat(s: &str) -> Pattern<CryptoLang> {
-    s.parse().expect("valid CryptoLang pattern")
+fn pat(s: &str) -> Option<Pattern<CryptoLang>> {
+    s.parse().ok()
 }
 
 fn count_pat_vars_rec(
@@ -1417,12 +1480,12 @@ impl Condition<CryptoLang, CryptoAnalysis> for TrueGuard {
     }
 }
 
-fn mk_rw(name: &str, lhs: &str, rhs: &str) -> Rewrite<CryptoLang, CryptoAnalysis> {
-    let lhs_pat = pat(lhs);
-    let rhs_pat = pat(rhs);
+fn mk_rw(name: &str, lhs: &str, rhs: &str) -> Option<Rewrite<CryptoLang, CryptoAnalysis>> {
+    let lhs_pat = pat(lhs)?;
+    let rhs_pat = pat(rhs)?;
     let pure_vars = non_linear_meta_vars_ast(&lhs_pat.ast, &rhs_pat.ast);
     if pure_vars.is_empty() {
-        Rewrite::new(name, lhs_pat, rhs_pat).expect("valid rewrite rule")
+        Rewrite::new(name, lhs_pat, rhs_pat).ok()
     } else {
         let applier = ConditionalApplier {
             condition: PureNonLinearGuard {
@@ -1431,7 +1494,7 @@ fn mk_rw(name: &str, lhs: &str, rhs: &str) -> Rewrite<CryptoLang, CryptoAnalysis
             },
             applier: rhs_pat,
         };
-        Rewrite::new(name, lhs_pat, applier).expect("valid purity-guarded rewrite rule")
+        Rewrite::new(name, lhs_pat, applier).ok()
     }
 }
 
@@ -1440,19 +1503,19 @@ fn mk_cond_rw<C>(
     lhs: &str,
     rhs: &str,
     cond: C,
-) -> Rewrite<CryptoLang, CryptoAnalysis>
+) -> Option<Rewrite<CryptoLang, CryptoAnalysis>>
 where
     C: Condition<CryptoLang, CryptoAnalysis> + Send + Sync + 'static,
 {
-    let lhs_pat = pat(lhs);
-    let rhs_pat = pat(rhs);
+    let lhs_pat = pat(lhs)?;
+    let rhs_pat = pat(rhs)?;
     let pure_vars = non_linear_meta_vars_ast(&lhs_pat.ast, &rhs_pat.ast);
     if pure_vars.is_empty() {
         let applier = ConditionalApplier {
             condition: cond,
             applier: rhs_pat,
         };
-        Rewrite::new(name, lhs_pat, applier).expect("valid conditional rewrite rule")
+        Rewrite::new(name, lhs_pat, applier).ok()
     } else {
         let applier = ConditionalApplier {
             condition: PureNonLinearGuard {
@@ -1461,7 +1524,7 @@ where
             },
             applier: rhs_pat,
         };
-        Rewrite::new(name, lhs_pat, applier).expect("valid purity-guarded conditional rewrite rule")
+        Rewrite::new(name, lhs_pat, applier).ok()
     }
 }
 
@@ -1883,7 +1946,10 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                     ],
                 ),
             ),
-        ],
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         Distributional => vec![
             mk_cond_rw(
                 "rw_otp_mask_elim",
@@ -2035,7 +2101,10 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(uniform_filt ?pred)",
                 NeverGuard,
             ),
-        ],
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         OracleRom => vec![
             mk_rw("rw_ro_lazy_eager", "(eager_ro ?tag ?x)", "(lazy_ro ?tag ?x)"),
             mk_rw(
@@ -2148,7 +2217,10 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(lazy_perm ?tag ?x)",
                 "(sim_perm ?tag ?x)",
             ),
-        ],
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         PackageHop => vec![
             mk_cond_rw(
                 "rw_ssp_comp_assoc",
@@ -2304,7 +2376,10 @@ pub fn rules_for_stratum(stratum: RewriteStratum) -> Vec<Rewrite<CryptoLang, Cry
                 "(ggm_handle ?sigma ?x)",
                 "(ggm_encode ?sigma ?x)",
             ),
-        ],
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
     }
 }
 
@@ -2353,6 +2428,9 @@ pub fn effect_sample_swap_rules() -> Vec<Rewrite<CryptoLang, CryptoAnalysis>> {
             },
         ),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 // Keep unused import check clean if Applier isn't directly referenced elsewhere.

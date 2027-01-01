@@ -823,7 +823,10 @@ impl Lowerer {
                         self.bound_c_vars.remove(&msg_binder);
                         self.bound_c_vars.remove(&idx_binder);
                         let body = body_res?;
-                        cs = comp_opt.unwrap();
+                        cs = comp_opt.ok_or_else(|| {
+                            "comprehension state unexpectedly missing after lowering body"
+                                .to_string()
+                        })?;
                         if cs.used_msg && cs.used_key {
                             let key_var = env
                                 .get(&cs.key_src)

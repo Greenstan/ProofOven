@@ -45,7 +45,7 @@ impl ExactDist {
     }
 
     pub fn is_zero_tvd(&self, other: &ExactDist) -> bool {
-        tvd(self, other).0 == 0
+        checked_tvd(self, other).is_some_and(|(num, _)| num == 0)
     }
 }
 
@@ -62,37 +62,43 @@ fn abs_diff_u128(a: u128, b: u128) -> u128 {
     a.abs_diff(b)
 }
 
-/// Exact rational Total Variation Distance `TVD(p, q) = (1/2) * sum_x |p(x) - q(x)|`
-/// returned as a reduced fraction `(numerator, denominator)`. Zero floating-point error.
-pub fn tvd(p: &ExactDist, q: &ExactDist) -> (u128, u128) {
+fn checked_tvd(p: &ExactDist, q: &ExactDist) -> Option<(u128, u128)> {
+    if p.total == 0 || q.total == 0 {
+        return None;
+    }
     let g = gcd_u128(p.total, q.total);
     let scale_p = q.total / g;
     let scale_q = p.total / g;
-    let common_denom = p.total
-        .checked_mul(scale_p)
-        .expect("finite domain denominator overflow");
+    let common_denom = p.total.checked_mul(scale_p)?;
 
     let mut l1_num: u128 = 0;
     for (val, wp) in &p.weights {
         let wq = q.weights.get(val).copied().unwrap_or(0);
-        let sp = wp.checked_mul(scale_p).expect("weight overflow");
-        let sq = wq.checked_mul(scale_q).expect("weight overflow");
-        l1_num = l1_num.checked_add(abs_diff_u128(sp, sq)).expect("L1 sum overflow");
+        let sp = wp.checked_mul(scale_p)?;
+        let sq = wq.checked_mul(scale_q)?;
+        l1_num = l1_num.checked_add(abs_diff_u128(sp, sq))?;
     }
     for (val, wq) in &q.weights {
         if !p.weights.contains_key(val) {
-            let sq = wq.checked_mul(scale_q).expect("weight overflow");
-            l1_num = l1_num.checked_add(sq).expect("L1 sum overflow");
+            let sq = wq.checked_mul(scale_q)?;
+            l1_num = l1_num.checked_add(sq)?;
         }
     }
 
-    let denom = common_denom.checked_mul(2).expect("TVD denominator overflow");
+    let denom = common_denom.checked_mul(2)?;
     let red = gcd_u128(l1_num, denom);
     if red == 0 {
-        (0, 1)
+        Some((0, 1))
     } else {
-        (l1_num / red, denom / red)
+        Some((l1_num / red, denom / red))
     }
+}
+
+/// Exact rational Total Variation Distance `TVD(p, q) = (1/2) * sum_x |p(x) - q(x)|`
+/// returned as a reduced fraction `(numerator, denominator)`. Zero floating-point error.
+/// Fails closed to `(1, 1)` on overflow or zero total mass.
+pub fn tvd(p: &ExactDist, q: &ExactDist) -> (u128, u128) {
+    checked_tvd(p, q).unwrap_or((1, 1))
 }
 
 /// Exhaustively evaluate the exact discrete probability distribution of a `CryptoLang` s-expression.
@@ -125,7 +131,7 @@ pub fn verify_equiv_finite(
 ) -> Result<(u128, u128), String> {
     let dl = eval_dist(lhs, domain, env)?;
     let dr = eval_dist(rhs, domain, env)?;
-    Ok(tvd(&dl, &dr))
+    checked_tvd(&dl, &dr).ok_or_else(|| "TVD rational overflow or zero total mass".to_string())
 }
 
 fn combine_binary<F>(
@@ -349,7 +355,6 @@ fn eval_node(
             };
             let d = eval_node(expr, *dist, domain, env)?;
             let mut merged_weights = BTreeMap::new();
-            let mut total_denom: Option<u128> = None;
             let mut branches = Vec::new();
             for (val, w) in &d.weights {
                 let mut inner_env = env.clone();
@@ -379,10 +384,9 @@ fn eval_node(
                 .total
                 .checked_mul(lcm_body)
                 .ok_or_else(|| "sample total denominator overflow".to_string())?;
-            total_denom.get_or_insert(tot);
             Ok(ExactDist {
                 weights: merged_weights,
-                total: total_denom.unwrap(),
+                total: tot,
             })
         }
         CryptoLang::DeadSample(body) => eval_node(expr, *body, domain, env),

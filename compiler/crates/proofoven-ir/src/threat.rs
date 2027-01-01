@@ -615,7 +615,9 @@ fn read_quoted_string(input: &str, open_idx: usize) -> Result<(String, usize), T
         if b == b'"' {
             return Ok((out, i + 1));
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

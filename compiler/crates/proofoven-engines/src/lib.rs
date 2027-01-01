@@ -35,8 +35,9 @@ pub use proverif::{
     ProVerifExecError, ProVerifRunOptions, TranslatedProVerif,
 };
 pub use registry::{
-    augmented_path_env, find_executable_in_dirs, parse_proverif_version, parse_tamarin_version,
-    EngineAvailability, EngineDescriptor, EngineModel, EngineRegistry, InvocationMode, TrustLevel,
+    augmented_path_env, availability_to_toolchain_record, find_executable_in_dirs,
+    parse_proverif_version, parse_tamarin_version, EngineAvailability, EngineDescriptor,
+    EngineModel, EngineRegistry, InvocationMode, TrustLevel,
 };
 pub use replay::{replay_symbolic_attack, ReplayVerification};
 pub use status::{

@@ -1472,10 +1472,15 @@ fn try_emit_theorem_v2(
             });
         let (claim_start, claim_end) = match claim_endpoints {
             Some((lhs, rhs)) => (lhs, rhs),
-            None => (
-                hops.first().unwrap().from_game.clone(),
-                hops.last().unwrap().to_game.clone(),
-            ),
+            None => match (hops.first(), hops.last()) {
+                (Some(first), Some(last)) => (first.from_game.clone(), last.to_game.clone()),
+                _ => {
+                    return Err(format!(
+                        "theorem '{}' produced no hops for V2 certificate",
+                        thm.theorem_name
+                    ));
+                }
+            },
         };
         let theorem_name = if multi_case {
             format!("{}__{}", thm.theorem_name, sanitize_ident(&case_name))

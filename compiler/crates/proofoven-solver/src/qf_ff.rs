@@ -778,12 +778,14 @@ pub fn groebner_basis(
         }
 
         // Normal selection strategy: pick pair with smallest LCM total degree.
-        let best_idx = pairs
+        let Some(best_idx) = pairs
             .iter()
             .enumerate()
             .min_by_key(|&(_, &(deg, i, j))| (deg, i, j))
             .map(|(idx, _)| idx)
-            .expect("non-empty pairs");
+        else {
+            break;
+        };
         let (lcm_deg, i, j) = pairs.swap_remove(best_idx);
 
         if lcm_deg > budget.max_degree {
@@ -1808,11 +1810,17 @@ fn sparse_rref_fp(
         }
 
         // Choose pivot column minimizing (nonlinear_frequency, column_fill_degree, col_id).
-        let pcol = *row_ref
+        let Some(&pcol) = row_ref
             .coeffs
             .keys()
             .min_by_key(|&&c| (nl_var_freq[c], col_rows[c].len(), c))
-            .expect("non-empty row");
+        else {
+            return Err(Ac4Result::Unknown {
+                reason: "internal error: empty pivot row during F_p elimination".to_string(),
+                linear_eliminated_count: 0,
+                nonlinear_core_size: 0,
+            });
+        };
 
         // Scale pivot row so `coeffs[pcol] == 1`.
         let lead = row_ref.coeffs[&pcol].clone();
@@ -1824,7 +1832,13 @@ fn sparse_rref_fp(
                     nonlinear_core_size: 0,
                 });
             };
-            let r_mut = rows[rid].as_mut().expect("pivot row present");
+            let Some(r_mut) = rows[rid].as_mut() else {
+                return Err(Ac4Result::Unknown {
+                    reason: "internal error: missing pivot row during F_p elimination".to_string(),
+                    linear_eliminated_count: 0,
+                    nonlinear_core_size: 0,
+                });
+            };
             for val in r_mut.coeffs.values_mut() {
                 *val = mod_mul(val, &inv, prime);
             }
@@ -1832,7 +1846,13 @@ fn sparse_rref_fp(
         }
 
         let (pivot_non_pivot, pivot_rhs, pivot_prov_id) = {
-            let pr = rows[rid].as_ref().expect("pivot row present");
+            let Some(pr) = rows[rid].as_ref() else {
+                return Err(Ac4Result::Unknown {
+                    reason: "internal error: missing pivot row during F_p elimination".to_string(),
+                    linear_eliminated_count: 0,
+                    nonlinear_core_size: 0,
+                });
+            };
             let non_piv: Vec<(usize, BigInt)> = pr
                 .coeffs
                 .iter()
@@ -2277,11 +2297,9 @@ fn compute_determined_closure(
             if und_vars_of_poly[idx].len() != 1 {
                 continue;
             }
-            let v = und_vars_of_poly[idx]
-                .iter()
-                .next()
-                .expect("len == 1")
-                .clone();
+            let Some(v) = und_vars_of_poly[idx].iter().next().cloned() else {
+                continue;
+            };
             let p = &polys[idx];
             if poly_uniquely_defines_var(p, &v, &determined, prime).is_some() {
                 mark_determined(
@@ -2342,7 +2360,10 @@ fn compute_determined_closure(
                     continue;
                 }
                 if und_deg == 1 && !has_det {
-                    let vn = und_var.expect("und_deg == 1");
+                    let Some(vn) = und_var else {
+                        ok = false;
+                        break;
+                    };
                     let updated = match row_coeffs.get(vn) {
                         Some(prev) => mod_add(prev, c, prime),
                         None => mod_norm(c, prime),
@@ -2586,11 +2607,9 @@ fn check_finite_domain_uniqueness(
         if und_vars_of_poly[idx].len() != 1 {
             continue;
         }
-        let target = und_vars_of_poly[idx]
-            .iter()
-            .next()
-            .expect("len == 1")
-            .clone();
+        let Some(target) = und_vars_of_poly[idx].iter().next().cloned() else {
+            continue;
+        };
         if let Some((exp, _)) = poly_uniquely_defines_var(&polys[idx], &target, &known_vars, prime)
             && known_vars.insert(target.clone())
         {
@@ -2836,7 +2855,9 @@ fn probe_universal_counterexample(
             if cvars.len() != 1 || coeff_poly.total_degree() == 0 {
                 continue;
             }
-            let pv = cvars.into_iter().next().expect("len == 1");
+            let Some(pv) = cvars.into_iter().next() else {
+                continue;
+            };
             if let Some(coeffs) = poly_as_univariate_coeffs(&coeff_poly, &pv)
                 && let Some(roots) = univariate_roots(&coeffs, prime, budget.max_steps.min(1_000))
             {

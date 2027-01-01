@@ -2090,59 +2090,73 @@ pub fn estimate_theorem_with_issues_forked(
             } else {
                 direct_c
             };
-            let winner = evaluated
-                .iter()
-                .max_by(|a, b| {
-                    a.active_provable
-                        .total_cmp(&b.active_provable)
-                        .then_with(|| a.provable_c.total_cmp(&b.provable_c))
-                })
-                .expect("disjuncts.len() >= 2");
-            let (label, status, key_cap_derived) = if !combined_hard {
-                (
-                    format!("HybridOr({} via {})", winner.est.label, winner.name),
-                    EstimateStatus::Ok,
-                    winner.est.key_cap_derived,
-                )
-            } else {
-                let picked = evaluated
-                    .iter()
-                    .find(|d| d.comp_hard && !d.est.status.is_broken())
-                    .or_else(|| evaluated.iter().find(|d| d.comp_hard))
-                    .unwrap_or(winner);
-                (
-                    picked.est.label.clone(),
-                    picked.est.status.clone(),
-                    picked.est.key_cap_derived,
-                )
-            };
-            let cond = if combined_hard {
-                let mut merged = Vec::new();
-                for d in &evaluated {
-                    for c in &d.est.conditional_on {
-                        if !merged.iter().any(|x| x == c) {
-                            merged.push(c.clone());
+            if let Some(winner) = evaluated.iter().max_by(|a, b| {
+                a.active_provable
+                    .total_cmp(&b.active_provable)
+                    .then_with(|| a.provable_c.total_cmp(&b.provable_c))
+            }) {
+                let (label, status, key_cap_derived) = if !combined_hard {
+                    (
+                        format!("HybridOr({} via {})", winner.est.label, winner.name),
+                        EstimateStatus::Ok,
+                        winner.est.key_cap_derived,
+                    )
+                } else {
+                    let picked = evaluated
+                        .iter()
+                        .find(|d| d.comp_hard && !d.est.status.is_broken())
+                        .or_else(|| evaluated.iter().find(|d| d.comp_hard))
+                        .unwrap_or(winner);
+                    (
+                        picked.est.label.clone(),
+                        picked.est.status.clone(),
+                        picked.est.key_cap_derived,
+                    )
+                };
+                let cond = if combined_hard {
+                    let mut merged = Vec::new();
+                    for d in &evaluated {
+                        for c in &d.est.conditional_on {
+                            if !merged.iter().any(|x| x == c) {
+                                merged.push(c.clone());
+                            }
                         }
                     }
-                }
-                merged
+                    merged
+                } else {
+                    winner.est.conditional_on.clone()
+                };
+                (
+                    label,
+                    status,
+                    key_cap_derived,
+                    winner.family_id.clone(),
+                    direct_c,
+                    direct_q,
+                    provable_c,
+                    provable_q,
+                    active_provable,
+                    active_direct,
+                    combined_hard,
+                    cond,
+                )
             } else {
-                winner.est.conditional_on.clone()
-            };
-            (
-                label,
-                status,
-                key_cap_derived,
-                winner.family_id.clone(),
-                direct_c,
-                direct_q,
-                provable_c,
-                provable_q,
-                active_provable,
-                active_direct,
-                combined_hard,
-                cond,
-            )
+                // `disjuncts.len() >= 2` ensures `evaluated` is non-empty; fail closed otherwise.
+                (
+                    "Unresolved(empty-disjunction)".to_string(),
+                    EstimateStatus::inapplicable("empty-disjunction"),
+                    false,
+                    String::new(),
+                    0.0,
+                    None,
+                    0.0,
+                    None,
+                    0.0,
+                    0.0,
+                    true,
+                    vec!["disjunction evaluation produced no results".to_string()],
+                )
+            }
         };
 
         for c in &comp_cond {
@@ -2884,7 +2898,13 @@ impl<'a> NumerParser<'a> {
                 if exp_val.is_neg { -mag } else { mag }
             };
             if exp_f == 0.0 {
-                return Ok(NumerVal::from_num(1.0).expect("1.0 is finite"));
+                return Ok(NumerVal {
+                    log2_val: 0.0,
+                    var_degrees: BTreeMap::new(),
+                    is_zero: false,
+                    is_neg: false,
+                    is_monomial: true,
+                });
             }
             if base.is_zero {
                 if exp_f < 0.0 {
@@ -4721,7 +4741,19 @@ fn native_assumption_estimate(
                         best = Some((c, q, label, ci.canonical));
                     }
                 }
-                let (c, q, label, _) = best.expect("resolved_curves is non-empty");
+                let Some((c, q, label, _)) = best else {
+                    return AssumptionEstimate {
+                        classical_bits: 0.0,
+                        quantum_bits: Some(0.0),
+                        label: "Unresolved(no-curve-estimate)".to_string(),
+                        status: EstimateStatus::inapplicable("no-curve-estimate"),
+                        key_cap_derived: false,
+                        conditional_on: conditional,
+                        keyspace_cappable: false,
+                        unverified: true,
+                        missing_generic_params: false,
+                    };
+                };
                 return AssumptionEstimate {
                     classical_bits: c,
                     quantum_bits: Some(q),

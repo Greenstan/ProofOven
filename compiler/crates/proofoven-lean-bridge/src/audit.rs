@@ -42,7 +42,9 @@ pub fn strip_comments_and_strings(src: &str) -> String {
             out.push('«');
             i += '«'.len_utf8();
             while i < bytes.len() {
-                let ch = src[i..].chars().next().unwrap();
+                let Some(ch) = src[i..].chars().next() else {
+                    break;
+                };
                 out.push(ch);
                 i += ch.len_utf8();
                 if ch == '»' {
@@ -108,7 +110,9 @@ pub fn strip_comments_and_strings(src: &str) -> String {
             }
         }
 
-        let ch = src[i..].chars().next().unwrap();
+        let Some(ch) = src[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -229,7 +233,9 @@ fn skip_lean_string_literal(src: &str, start: usize, is_interp: bool, out: &mut 
                             i += '\u{00bb}'.len_utf8();
                             break;
                         }
-                        let ch = src[i..].chars().next().unwrap();
+                        let Some(ch) = src[i..].chars().next() else {
+                            break;
+                        };
                         if ch == '\n' {
                             out.push('\n');
                         }
