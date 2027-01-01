@@ -57,7 +57,7 @@
   },
   {
     "id": "MUT-LIVE-08-ENGINES-DUALITY-FAIL-OPEN",
-    "file": "compiler/crates/proofoven-engines/src/combine.rs",
+    "file": "compiler/crates/proofoven-engines/src/combine/o12.rs",
     "target": "    let Some(end_lemma) = tail.find(\"\\n\\n\") else {\n        return CheckOutcome::CheckedFail(\n            \"duality check failed closed: could not locate end of secrecy lemma block\".to_string(),\n        );\n    };",
     "replacement": "    let Some(end_lemma) = tail.find(\"\\n\\n\") else {\n        return CheckOutcome::CheckedPass;\n    };",
     "description": "Return CheckOutcome::CheckedPass instead of CheckedFail when secrecy lemma block is malformed",
@@ -65,7 +65,7 @@
   },
   {
     "id": "MUT-LIVE-09-ENGINES-TAMARIN-MISSING-OBLIGATION",
-    "file": "compiler/crates/proofoven-engines/src/status.rs",
+    "file": "compiler/crates/proofoven-engines/src/status/tamarin.rs",
     "target": "            return OverallEngineStatus::UnknownInconclusive(\n                \"Tamarin analyzed path mismatch\".to_string(),\n            );\n        }\n    }\n    if !report.duplicate_obligations.is_empty() {\n        return OverallEngineStatus::UnknownInconclusive(format!(\n            \"duplicate obligations: {}\",\n            report.duplicate_obligations.join(\", \")\n        ));\n    }\n    if !report.missing_obligations.is_empty() {\n        return OverallEngineStatus::UnknownInconclusive(format!(\n            \"missing-obligation: {}\",\n            report.missing_obligations.join(\", \")\n        ));\n    }",
     "replacement": "            return OverallEngineStatus::UnknownInconclusive(\n                \"Tamarin analyzed path mismatch\".to_string(),\n            );\n        }\n    }\n    if !report.duplicate_obligations.is_empty() {\n        return OverallEngineStatus::UnknownInconclusive(format!(\n            \"duplicate obligations: {}\",\n            report.duplicate_obligations.join(\", \")\n        ));\n    }\n    if false && !report.missing_obligations.is_empty() {\n        return OverallEngineStatus::UnknownInconclusive(format!(\n            \"missing-obligation: {}\",\n            report.missing_obligations.join(\", \")\n        ));\n    }",
     "description": "Disable Tamarin fail-closed missing-obligation rejection in decide_overall_tamarin",
