@@ -255,8 +255,8 @@ fn golden_translation_snapshots_and_guards() {
     assert!(validate_proverif_model(&pv.source).is_ok());
     assert!(pv.source.contains("set ignoreTypes = true."));
     assert!(pv.source.contains("fun aenc(bitstring, pkey): bitstring."));
-    assert!(pv.source.contains("event RevLtk(dishI); out(c, skI);"));
-    assert!(pv.source.contains("query x: host, y: host; event(ProtoComplete_"));
+    assert!(pv.source.contains("event RevLtk(dishI); out(ov_net_ch, skI);"));
+    assert!(pv.source.contains("query x: host, y: host; event(RoleComplete_"));
     assert!(!pv.source.contains("\naxiom "));
 }
 
@@ -296,9 +296,7 @@ fn live_o12_vacuity_duality_heuristics_and_diff_symmetry() {
 theory VacTest
 begin
 rule Dead:
-  [ Fr(~x) ] --[ Impossible(~x) ]-> [ ]
-restriction KillAll:
-  "All x #i. Impossible(x)@i ==> F"
+  [ NeverProduced() ] --[ Impossible('a') ]-> [ ]
 lemma san: exists-trace "Ex x #i. Impossible(x)@i"
 lemma sec: "All x #i. Impossible(x)@i ==> not (Ex #j. K(x)@j)"
 end
@@ -476,7 +474,32 @@ fn disagreement_bundle_replay_failed_and_engine_unavailable() {
     assert!(rf_dir.join("source.oven").exists());
     assert!(rf_dir.join("metadata.json").exists());
 
-    // 2. EngineDisagreement: Proved (ProVerif) vs CandidateBurnt (Tamarin) -> bug bundle!
+    // 2. EngineDisagreement: Proved (ProVerif) vs REAL replayable CandidateBurnt (Tamarin on broken C11 NSPK) -> bug bundle!
+    let (c11_dis_ast, c11_dis_ir) = load_corpus("specs/17-verified-reliability/corpus/C_structural/C11_nspk_no_lowe.oven");
+    let c11_dis_model = lower_to_symbolic_model(&c11_dis_ast, &c11_dis_ir).expect("lower C11");
+    let c11_real_tam = ParsedEngineReport {
+        engine: "tamarin".to_string(),
+        version: Some("tamarin-prover 1.12.0".to_string()),
+        exit_code: Some(0),
+        timed_out: false,
+        obligations: BTreeMap::new(),
+        missing_obligations: Vec::new(),
+        duplicate_obligations: Vec::new(),
+        warnings: Vec::new(),
+        errors: Vec::new(),
+        advisories: Vec::new(),
+        unrecognized_lines: Vec::new(),
+        overall: OverallEngineStatus::CandidateBurnt(vec![ParsedAttackWitness {
+            engine: "tamarin".to_string(),
+            property: "sec_bob_nb".to_string(),
+            kind: WitnessKind::Secrecy {
+                term: "nb".to_string(),
+            },
+            attacker_term: Some("~nb".to_string()),
+            trace_lines: vec!["solve(!KU(~nb))".to_string()],
+            raw_excerpt: "solve(!KU(~nb))".to_string(),
+        }]),
+    };
     let proved_pv = ParsedEngineReport {
         engine: "proverif".to_string(),
         version: Some("Proverif 2.05".to_string()),
@@ -492,11 +515,11 @@ fn disagreement_bundle_replay_failed_and_engine_unavailable() {
         overall: OverallEngineStatus::Proved,
     };
     let dis_res = combine_reports(
-        &model,
-        &ast.source,
+        &c11_dis_model,
+        &c11_dis_ast.source,
         "// spthy",
         "// pv",
-        Some(fake_burnt_tam),
+        Some(c11_real_tam),
         Some(proved_pv),
         Some(&bundle_root),
     );
@@ -778,6 +801,7 @@ protocol ThreeParty
         has_xor: false,
         has_diff: false,
         has_pairing: false,
+        has_unframed_concat: false,
         extra_functions: Vec::new(),
     };
     let w_alice = ParsedAttackWitness {
@@ -848,6 +872,7 @@ protocol ThreeParty
         has_xor: false,
         has_diff: true,
         has_pairing: false,
+        has_unframed_concat: false,
         extra_functions: Vec::new(),
     };
     let diff_witness = ParsedAttackWitness {

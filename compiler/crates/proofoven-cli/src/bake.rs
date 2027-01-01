@@ -27,7 +27,7 @@ use proofoven_cryptanalysis::trace_equiv::{
 use proofoven_cryptanalysis::symbolic_msr::{analyze_ir_symbolic, MsrBudget, SymbolicProtocolReport};
 use proofoven_engines::{
     lower_named_protocol, verify_symbolic_protocol, CombinedVerificationResult, EngineSelection,
-    EngineVerdictKind, SymbolicFragment, VerifyOptions,
+    EngineVerdictKind, OverallEngineStatus, ParsedEngineReport, SymbolicFragment, VerifyOptions,
 };
 use proofoven_cryptanalysis::targeted::{
     audit_targets, select_key, AttackBudget, AuditPolicy, CheckStatus, ConcreteAuditReport,
@@ -150,9 +150,17 @@ fn parse_engine_selection(raw: Option<&str>) -> Result<(EngineSelection, bool, S
     }
 }
 
-fn collect_protocol_names_with_network(
+struct CollectedProtocolEntry {
+    name: String,
+    path: Vec<usize>,
+    is_top_level: bool,
+    has_security_header: bool,
+}
+
+fn collect_protocol_entries_with_network(
     items: &[proofoven_syntax::Spanned<proofoven_syntax::TopDecl>],
-    out: &mut Vec<String>,
+    prefix: &mut Vec<usize>,
+    out: &mut Vec<CollectedProtocolEntry>,
 ) {
     use proofoven_syntax::{ProtoStmt, Stmt, TopDecl};
     fn proto_has_send(body: &[proofoven_syntax::Spanned<ProtoStmt>]) -> bool {
@@ -168,17 +176,145 @@ fn collect_protocol_names_with_network(
             _ => false,
         })
     }
-    for item in items {
+    for (idx, item) in items.iter().enumerate() {
+        prefix.push(idx);
         match &item.node {
-            TopDecl::Protocol { name, body, .. } if proto_has_send(body) => {
-                out.push(name.clone());
+            TopDecl::Protocol {
+                name,
+                realizes,
+                requires,
+                assuming,
+                threat,
+                body,
+                ..
+            } if proto_has_send(body) => {
+                let has_security_header = threat.is_some()
+                    || realizes.is_some()
+                    || !assuming.is_empty()
+                    || !requires.is_empty();
+                out.push(CollectedProtocolEntry {
+                    name: name.clone(),
+                    path: prefix.clone(),
+                    is_top_level: prefix.len() == 1,
+                    has_security_header,
+                });
             }
             TopDecl::Module { body, .. }
             | TopDecl::Algebra { body, .. }
             | TopDecl::Scheme { body, .. }
-            | TopDecl::Impl { body, .. } => collect_protocol_names_with_network(body, out),
+            | TopDecl::Impl { body, .. } => {
+                collect_protocol_entries_with_network(body, prefix, out);
+            }
             _ => {}
         }
+        prefix.pop();
+    }
+}
+
+fn filter_protocols_for_entry(
+    items: &[proofoven_syntax::Spanned<proofoven_syntax::TopDecl>],
+    prefix: &mut Vec<usize>,
+    entry: &CollectedProtocolEntry,
+) -> Vec<proofoven_syntax::Spanned<proofoven_syntax::TopDecl>> {
+    use proofoven_syntax::TopDecl;
+    let mut kept = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        prefix.push(idx);
+        let is_target = prefix.as_slice() == entry.path.as_slice();
+        match &item.node {
+            TopDecl::Protocol { .. } => {
+                // Keep the selected protocol in place inside its enclosing Module
+                // (or Algebra/Scheme/Impl container) so container-local `fn`
+                // declarations stay in scope for symbolic lowering; drop siblings.
+                if is_target {
+                    kept.push(item.clone());
+                }
+            }
+            TopDecl::Module { .. }
+            | TopDecl::Algebra { .. }
+            | TopDecl::Scheme { .. }
+            | TopDecl::Impl { .. } => {
+                let mut cloned = item.clone();
+                match &mut cloned.node {
+                    TopDecl::Module { body, .. }
+                    | TopDecl::Algebra { body, .. }
+                    | TopDecl::Scheme { body, .. }
+                    | TopDecl::Impl { body, .. } => {
+                        *body = filter_protocols_for_entry(body, prefix, entry);
+                    }
+                    _ => {}
+                }
+                kept.push(cloned);
+            }
+            _ => kept.push(item.clone()),
+        }
+        prefix.pop();
+    }
+    kept
+}
+
+fn extract_single_protocol_ast(
+    ast: &proofoven_syntax::SourceFile,
+    entry: &CollectedProtocolEntry,
+) -> proofoven_syntax::SourceFile {
+    let mut prefix = Vec::new();
+    let filtered_items = filter_protocols_for_entry(&ast.items, &mut prefix, entry);
+    let mut single_ast = ast.clone();
+    single_ast.items = filtered_items;
+    single_ast
+}
+
+fn protocol_has_threat_or_realizes(ir: &TypedIr, proto_name: &str) -> bool {
+    ir.proto_items
+        .iter()
+        .any(|p| p.name == proto_name && (p.threat.is_some() || p.realizes.is_some()))
+}
+
+fn render_diagnostics_exit6_aware(
+    filename: &str,
+    source: &str,
+    diags: &[DiagnosticEnvelope],
+    cfg: &RenderConfig,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut others = Vec::new();
+    for d in diags {
+        match d.code.as_str() {
+            "E_ENGINE_DISAGREEMENT" | "E_ENGINE_REPLAY_FAILED" => {
+                let tag = if d.code == "E_ENGINE_REPLAY_FAILED" {
+                    "REPLAY-FAILED"
+                } else {
+                    "ENGINE-DISAGREEMENT"
+                };
+                lines.push(format!(
+                    "[{}] (error · {}) {}",
+                    cfg.crimson(&d.code),
+                    cfg.crimson(tag),
+                    d.message
+                ));
+            }
+            _ => others.push(d.clone()),
+        }
+    }
+    if !others.is_empty() {
+        lines.extend(render_diagnostics(filename, source, &others, cfg));
+    }
+    lines
+}
+
+fn symbolic_exit6_label(sp: &SymbolicEnginePassOutput) -> &'static str {
+    let has_disagreement = sp
+        .results
+        .iter()
+        .any(|r| r.verdict == EngineVerdictKind::EngineDisagreement);
+    let has_replay_failed = sp
+        .results
+        .iter()
+        .any(|r| r.verdict == EngineVerdictKind::ReplayFailed);
+    match (has_disagreement, has_replay_failed) {
+        (true, true) => "ENGINE-DISAGREEMENT / REPLAY-FAILED",
+        (false, true) => "REPLAY-FAILED",
+        _ => "ENGINE-DISAGREEMENT",
     }
 }
 
@@ -224,9 +360,10 @@ fn run_symbolic_engines_for_file(
     engine_label: &str,
     claim_gated_auto: bool,
 ) -> Option<SymbolicEnginePassOutput> {
-    let mut proto_names = Vec::new();
-    collect_protocol_names_with_network(&ast.items, &mut proto_names);
-    if proto_names.is_empty() && !explicit && !shadow {
+    let mut proto_entries = Vec::new();
+    let mut path_prefix = Vec::new();
+    collect_protocol_entries_with_network(&ast.items, &mut path_prefix, &mut proto_entries);
+    if proto_entries.is_empty() && !explicit && !shadow {
         return None;
     }
 
@@ -252,26 +389,34 @@ fn run_symbolic_engines_for_file(
     let mut unavailable = false;
     let mut model_illformed = false;
 
-    for pname in &proto_names {
+    for entry in &proto_entries {
+        let pname = &entry.name;
         if !explicit && protocol_covered_by_theorem(ast, pname) {
             continue;
         }
         if claim_gated_auto && !explicit {
-            let has_security_header = ir
-                .proto_items
-                .iter()
-                .find(|p| p.name == *pname)
-                .is_some_and(|p| {
-                    p.threat.is_some()
-                        || p.realizes.is_some()
-                        || !p.assuming.is_empty()
-                        || !p.requires.is_empty()
-                });
+            let has_security_header = entry.has_security_header
+                || ir
+                    .proto_items
+                    .iter()
+                    .find(|p| p.name == *pname)
+                    .is_some_and(|p| {
+                        p.threat.is_some()
+                            || p.realizes.is_some()
+                            || !p.assuming.is_empty()
+                            || !p.requires.is_empty()
+                    });
             if !has_security_header {
                 continue;
             }
         }
-        let lowered = lower_named_protocol(ast, ir, pname);
+        let owned_single_ast = if proto_entries.len() == 1 && entry.is_top_level {
+            None
+        } else {
+            Some(extract_single_protocol_ast(ast, entry))
+        };
+        let target_ast = owned_single_ast.as_ref().unwrap_or(ast);
+        let lowered = lower_named_protocol(target_ast, ir, pname);
         match lowered {
             Ok(model) => {
                 if !explicit && matches!(model.fragment, SymbolicFragment::Unsupported(_)) {
@@ -283,22 +428,7 @@ fn run_symbolic_engines_for_file(
                 let mut opts = VerifyOptions::default();
                 opts.selection = selection;
                 opts.timeout = Duration::from_secs(30);
-                let res = if proto_names.len() == 1 {
-                    verify_symbolic_protocol(ast, ir, &opts)
-                } else {
-                    let filtered_items: Vec<_> = ast
-                        .items
-                        .iter()
-                        .filter(|it| match &it.node {
-                            proofoven_syntax::TopDecl::Protocol { name, .. } => name == pname,
-                            _ => true,
-                        })
-                        .cloned()
-                        .collect();
-                    let mut single_ast = ast.clone();
-                    single_ast.items = filtered_items;
-                    verify_symbolic_protocol(&single_ast, ir, &opts)
-                };
+                let res = verify_symbolic_protocol(target_ast, ir, &opts);
                 match res.verdict {
                     EngineVerdictKind::EngineDisagreement | EngineVerdictKind::ReplayFailed => {
                         disagreement_or_replay_failed = true;
@@ -364,6 +494,7 @@ fn run_symbolic_engines_for_file(
 
 fn symbolic_results_to_witnesses(
     pass: &SymbolicEnginePassOutput,
+    ir: Option<&TypedIr>,
     sym_explicit: bool,
 ) -> (Vec<AttackWitness>, Vec<DiagnosticEnvelope>) {
     let mut witnesses = Vec::new();
@@ -430,7 +561,7 @@ fn symbolic_results_to_witnesses(
                     .unwrap_or_default();
                 diags.push(DiagnosticEnvelope::error(
                     "E_ENGINE_DISAGREEMENT",
-                    OvenVerdict::Burnt,
+                    OvenVerdict::Underbaked,
                     Span::default(),
                     format!(
                         "ENGINE-DISAGREEMENT on protocol `{}`: reference engines produced conflicting definite verdicts{bundle}",
@@ -446,7 +577,7 @@ fn symbolic_results_to_witnesses(
                     .unwrap_or_default();
                 diags.push(DiagnosticEnvelope::error(
                     "E_ENGINE_REPLAY_FAILED",
-                    OvenVerdict::Burnt,
+                    OvenVerdict::Underbaked,
                     Span::default(),
                     format!(
                         "REPLAY-FAILED on protocol `{}`: candidate symbolic attack failed independent Dolev-Yao replay{bundle}",
@@ -502,7 +633,35 @@ fn symbolic_results_to_witnesses(
                     ));
                 }
             }
-            EngineVerdictKind::Proved | EngineVerdictKind::Unknown => {}
+            EngineVerdictKind::Unknown => {
+                let has_sec_hdr =
+                    ir.is_some_and(|typed| protocol_has_threat_or_realizes(typed, &res.protocol_name));
+                if sym_explicit || has_sec_hdr {
+                    let mut reasons: Vec<String> = res.notes.clone();
+                    if res.tamarin_report.as_ref().is_some_and(|t| t.timed_out) {
+                        reasons.push("tamarin timed out".to_string());
+                    }
+                    if res.proverif_report.as_ref().is_some_and(|p| p.timed_out) {
+                        reasons.push("proverif timed out".to_string());
+                    }
+                    let detail = if reasons.is_empty() {
+                        "symbolic engine returned Unknown / analysis incomplete".to_string()
+                    } else {
+                        reasons.join("; ")
+                    };
+                    let mut d = DiagnosticEnvelope::warning(
+                        "W_ATTACK_INCONCLUSIVE",
+                        Span::default(),
+                        format!(
+                            "[{}] Symbolic engine returned UNKNOWN (INCONCLUSIVE) on protocol `{}`: {detail}",
+                            res.protocol_name, res.protocol_name
+                        ),
+                    );
+                    d.verdict_impact = OvenVerdict::Underbaked;
+                    diags.push(d);
+                }
+            }
+            EngineVerdictKind::Proved => {}
         }
     }
     (witnesses, diags)
@@ -512,33 +671,46 @@ fn format_symbolic_engine_lines(
     pass: &SymbolicEnginePassOutput,
     cfg: &RenderConfig,
 ) -> Vec<String> {
+    let fmt_rep = |r: &ParsedEngineReport| {
+        format!(
+            "{} ({})",
+            r.engine,
+            r.version.as_deref().unwrap_or("unknown")
+        )
+    };
     let mut lines = vec![cfg.bold("Symbolic Protocol Engines")];
     for res in &pass.results {
-        let eng_str = match (&res.tamarin_report, &res.proverif_report) {
-            (Some(t), Some(p)) => format!(
-                "{} ({}) + {} ({})",
-                t.engine,
-                t.version.as_deref().unwrap_or("unknown"),
-                p.engine,
-                p.version.as_deref().unwrap_or("unknown")
-            ),
-            (Some(t), None) => format!(
-                "{} ({})",
-                t.engine,
-                t.version.as_deref().unwrap_or("unknown")
-            ),
-            (None, Some(p)) => format!(
-                "{} ({})",
-                p.engine,
-                p.version.as_deref().unwrap_or("unknown")
-            ),
-            (None, None) => {
-                if res.experimental_badge {
-                    "native [EXPERIMENTAL]".to_string()
-                } else {
-                    "none".to_string()
-                }
+        let eng_parts: Vec<String> = if res.verdict == EngineVerdictKind::Proved {
+            let mut provers = Vec::new();
+            if let Some(t) = &res.tamarin_report
+                && matches!(t.overall, OverallEngineStatus::Proved)
+            {
+                provers.push(fmt_rep(t));
             }
+            if let Some(p) = &res.proverif_report
+                && matches!(p.overall, OverallEngineStatus::Proved)
+            {
+                provers.push(fmt_rep(p));
+            }
+            provers
+        } else {
+            let mut ran = Vec::new();
+            if let Some(t) = &res.tamarin_report {
+                ran.push(fmt_rep(t));
+            }
+            if let Some(p) = &res.proverif_report {
+                ran.push(fmt_rep(p));
+            }
+            ran
+        };
+        let eng_str = if eng_parts.is_empty() {
+            if res.experimental_badge {
+                "native [EXPERIMENTAL]".to_string()
+            } else {
+                "none".to_string()
+            }
+        } else {
+            eng_parts.join(" + ")
         };
         let badge = match res.verdict {
             EngineVerdictKind::Proved => cfg.emerald("PROVED"),
@@ -561,8 +733,17 @@ fn format_symbolic_engine_lines(
         if let Some(ref dir) = res.bug_bundle_dir {
             lines.push(format!("    bug bundle: {}", dir.display()));
         }
+        let proverif_version_missing = res
+            .proverif_report
+            .as_ref()
+            .is_some_and(|p| p.version.is_none());
         for n in &res.notes {
-            lines.push(format!("    note: {n}"));
+            let sanitized = if proverif_version_missing && n.contains("PROVED by proverif (2.05,") {
+                n.replace("PROVED by proverif (2.05,", "PROVED by proverif (unknown,")
+            } else {
+                n.clone()
+            };
+            lines.push(format!("    note: {sanitized}"));
         }
     }
     for nr in &pass.native_reports {
@@ -6220,7 +6401,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         true,
     );
     if let Some(ref sp) = symbolic_pass {
-        let (sw, sd) = symbolic_results_to_witnesses(sp, sym_explicit);
+        let (sw, sd) = symbolic_results_to_witnesses(sp, Some(ir), sym_explicit);
         if !sw.is_empty() {
             analysis.verdict = combine_verdict(analysis.verdict, OvenVerdict::Burnt);
             analysis.witnesses.extend(sw);
@@ -6372,6 +6553,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             }
         });
         let exit_code = sym_exit_override.unwrap_or_else(|| final_verdict.exit_code(opts.strict));
+        let sym_exit6 = if exit_code == 6 {
+            symbolic_pass.as_ref().map(symbolic_exit6_label)
+        } else {
+            None
+        };
         reconcile_horizon_label(
             &mut analysis.horizon,
             final_verdict,
@@ -6379,6 +6565,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             !analysis.witnesses.is_empty()
                 || all_diags.iter().any(|d| d.severity == Severity::Error),
         );
+        if let Some(lbl) = sym_exit6 {
+            analysis.horizon.verdict_label = lbl.to_string();
+        }
 
         let (nc_lean, nc_cert) = crate::scheme_correct::apply_correctness_artifacts(
             &l3_correct,
@@ -6395,10 +6584,20 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             return exit_code;
         }
         if cfg.is_json() {
+            let json_verdict = match sym_exit6 {
+                Some(lbl) => serde_json::Value::String(lbl.to_string()),
+                None => serde_json::to_value(final_verdict).unwrap_or(serde_json::Value::Null),
+            };
             cfg.print_json(&serde_json::json!({
                 "ok": exit_code == 0,
-                "stage": if has_attack_inconclusive { "falsifier" } else { "no_claims" },
-                "verdict": final_verdict,
+                "stage": if sym_exit6.is_some() {
+                    "symbolic_engines"
+                } else if has_attack_inconclusive {
+                    "falsifier"
+                } else {
+                    "no_claims"
+                },
+                "verdict": json_verdict,
                 "reason_class": if has_attack_inconclusive { serde_json::Value::String("INCONCLUSIVE".to_string()) } else { serde_json::Value::Null },
                 "certification_backend": "Uncertified",
                 "uncertified_reason": if has_attack_inconclusive {
@@ -6495,14 +6694,19 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             sections.push(format_symbolic_engine_lines(sp, cfg));
         }
         sections.push(format_horizon_lines(&analysis.horizon, cfg));
-        let card_title = if has_attack_inconclusive {
+        let sym_exit6_title = sym_exit6.map(|lbl| format!("ProofOven Bake — {lbl}"));
+        let card_title = if let Some(ref t) = sym_exit6_title {
+            t.as_str()
+        } else if has_attack_inconclusive {
             "ProofOven Bake — UNKNOWN (INCONCLUSIVE)"
         } else if strict_warn_blocked {
             "ProofOven Bake — Strict Security Gate"
         } else {
             "ProofOven Bake — No Security Claims"
         };
-        let card_badge = if has_attack_inconclusive {
+        let card_badge = if let Some(lbl) = sym_exit6 {
+            format!("{lbl} [{:.0}ms]", elapsed_ms)
+        } else if has_attack_inconclusive {
             format!("UNKNOWN (INCONCLUSIVE) [{:.0}ms]", elapsed_ms)
         } else {
             format!("{} [{:.0}ms]", cfg.verdict_badge(final_verdict), elapsed_ms)
@@ -6570,6 +6774,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             }
         });
         let exit_code = sym_exit_override.unwrap_or_else(|| final_verdict.exit_code(opts.strict));
+        let sym_exit6 = if exit_code == 6 {
+            symbolic_pass.as_ref().map(symbolic_exit6_label)
+        } else {
+            None
+        };
         reconcile_horizon_label(
             &mut analysis.horizon,
             final_verdict,
@@ -6584,6 +6793,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                     .iter()
                     .any(|d| d.severity == Severity::Error),
         );
+        if let Some(lbl) = sym_exit6 {
+            analysis.horizon.verdict_label = lbl.to_string();
+        }
         if cfg.is_sarif() {
             let mut all_diags = loaded.diagnostics.clone();
             all_diags.extend(infoflow_diags.clone());
@@ -6597,10 +6809,14 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
             all_diags.extend(infoflow_diags.clone());
             all_diags.extend(analysis.diagnostics.clone());
             let all_diags = dedup_diagnostics(all_diags);
+            let json_verdict = match sym_exit6 {
+                Some(lbl) => serde_json::Value::String(lbl.to_string()),
+                None => serde_json::to_value(final_verdict).unwrap_or(serde_json::Value::Null),
+            };
             cfg.print_json(&serde_json::json!({
                 "ok": false,
-                "stage": "falsifier",
-                "verdict": final_verdict,
+                "stage": if sym_exit6.is_some() { "symbolic_engines" } else { "falsifier" },
+                "verdict": json_verdict,
                 "exit_code": exit_code,
                 "file": loaded.path,
                 "level": level_name(eff_level),
@@ -6639,47 +6855,96 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         merged_diags.extend(infoflow_diags.clone());
         merged_diags.extend(analysis.diagnostics.clone());
         display_analysis.diagnostics = dedup_diagnostics(merged_diags);
-        print!(
-            "{}",
-            render_burnt_card(
-                "ProofOven Bake — Burnt Forensics",
-                &loaded.path,
-                &loaded.source,
-                &display_analysis,
-                elapsed_ms,
-                cfg,
-            )
-        );
-        if let Some(ref sp) = symbolic_pass {
-            let ssec = format_symbolic_engine_lines(sp, cfg);
-            let (sym_badge, sym_rgb) = if sp.disagreement_or_replay_failed {
-                (
-                    "DISAGREEMENT / REPLAY FAILED".to_string(),
-                    cfg.verdict_border_rgb(OvenVerdict::Burnt),
-                )
-            } else if sp.model_illformed {
-                (
-                    "MODEL ILLFORMED".to_string(),
-                    cfg.verdict_border_rgb(OvenVerdict::Raw),
-                )
-            } else if sp.unavailable {
-                ("ENGINE UNAVAILABLE".to_string(), (245, 194, 66))
-            } else {
-                (
-                    format!("{} result(s)", sp.results.len()),
-                    (125, 211, 252),
-                )
-            };
+        if let Some(lbl) = sym_exit6 {
+            let mut sections = vec![vec![
+                format!("Target   {}", cfg.bold(&loaded.path)),
+                format!("Verdict  {}", cfg.crimson(lbl)),
+                format!(
+                    "Status   Reference symbolic engines did not confirm a verified attack or proof ({lbl})."
+                ),
+            ]];
+            let errs: Vec<_> = display_analysis
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .cloned()
+                .collect();
+            if !errs.is_empty() {
+                let mut esec = vec![cfg.crimson("Diagnostics")];
+                let display_errs = sanitize_diags_for_display(&errs, OvenVerdict::Underbaked);
+                esec.extend(render_diagnostics_exit6_aware(&loaded.path, &loaded.source, &display_errs, cfg));
+                sections.push(esec);
+            }
+            if let Some(ref sp) = symbolic_pass {
+                sections.push(format_symbolic_engine_lines(sp, cfg));
+            }
+            sections.push(format_horizon_lines(&display_analysis.horizon, cfg));
             print!(
                 "{}",
                 render_card(
-                    "ProofOven Symbolic Protocol Engines",
-                    &sym_badge,
-                    &[ssec],
+                    &format!("ProofOven Bake — {lbl}"),
+                    &format!("{lbl} [{:.0}ms]", elapsed_ms),
+                    &sections,
                     cfg,
-                    Some(sym_rgb),
+                    Some(cfg.verdict_border_rgb(OvenVerdict::Burnt)),
                 )
             );
+            if !display_analysis.witnesses.is_empty() {
+                print!(
+                    "{}",
+                    render_burnt_card(
+                        "ProofOven Bake — Additional Witness Forensics",
+                        &loaded.path,
+                        &loaded.source,
+                        &display_analysis,
+                        elapsed_ms,
+                        cfg,
+                    )
+                );
+            }
+        } else {
+            print!(
+                "{}",
+                render_burnt_card(
+                    "ProofOven Bake — Burnt Forensics",
+                    &loaded.path,
+                    &loaded.source,
+                    &display_analysis,
+                    elapsed_ms,
+                    cfg,
+                )
+            );
+            if let Some(ref sp) = symbolic_pass {
+                let ssec = format_symbolic_engine_lines(sp, cfg);
+                let (sym_badge, sym_rgb) = if sp.disagreement_or_replay_failed {
+                    (
+                        symbolic_exit6_label(sp).to_string(),
+                        cfg.verdict_border_rgb(OvenVerdict::Burnt),
+                    )
+                } else if sp.model_illformed {
+                    (
+                        "MODEL ILLFORMED".to_string(),
+                        cfg.verdict_border_rgb(OvenVerdict::Raw),
+                    )
+                } else if sp.unavailable {
+                    ("ENGINE UNAVAILABLE".to_string(), (245, 194, 66))
+                } else {
+                    (
+                        format!("{} result(s)", sp.results.len()),
+                        (125, 211, 252),
+                    )
+                };
+                print!(
+                    "{}",
+                    render_card(
+                        "ProofOven Symbolic Protocol Engines",
+                        &sym_badge,
+                        &[ssec],
+                        cfg,
+                        Some(sym_rgb),
+                    )
+                );
+            }
         }
         if !synthesized_sims.is_empty() {
             let ssec = format_synthesized_sim_lines(&synthesized_sims, cfg);
@@ -6755,7 +7020,19 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
                                 && (r.tamarin_report.is_some() || r.proverif_report.is_some())
                         })
                     });
-                if symbolically_proved {
+                let symbolically_unknown = eff_level < Level::L3
+                    && proto.threat.is_some()
+                    && proto.assuming.is_empty()
+                    && proto.realizes.is_none()
+                    && proto.requires.is_empty()
+                    && has_in_scope_attack_inconclusive
+                    && symbolic_pass.as_ref().is_some_and(|sp| {
+                        sp.results.iter().any(|r| {
+                            r.protocol_name == proto.name
+                                && r.verdict == EngineVerdictKind::Unknown
+                        })
+                    });
+                if symbolically_proved || symbolically_unknown {
                     continue;
                 }
                 all_diags.push(
@@ -7177,6 +7454,11 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         }
     });
     let exit_code = sym_exit_override.unwrap_or_else(|| final_verdict.exit_code(opts.strict));
+    let sym_exit6 = if exit_code == 6 {
+        symbolic_pass.as_ref().map(symbolic_exit6_label)
+    } else {
+        None
+    };
     reconcile_horizon_label(
         &mut analysis.horizon,
         final_verdict,
@@ -7184,6 +7466,9 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
         !analysis.witnesses.is_empty()
             || all_diags.iter().any(|d| d.severity == Severity::Error),
     );
+    if let Some(lbl) = sym_exit6 {
+        analysis.horizon.verdict_label = lbl.to_string();
+    }
 
     if cfg.is_sarif() {
         cfg.print_json(&build_sarif("bake", &loaded.path, &loaded.source, &all_diags));
@@ -7191,17 +7476,25 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     }
 
     if cfg.is_json() {
-        let stage = match final_verdict {
-            OvenVerdict::Burnt if lean_cert.as_ref().is_some_and(|c| !c.verified || !c.axiom_audit_clean) => "lean",
-            OvenVerdict::Burnt if !rust_cert_results.is_empty() || !differential_reports.is_empty() => "certcheck",
-            OvenVerdict::Burnt | OvenVerdict::Underbaked => "prover",
-            OvenVerdict::BurntWeak => "complexity",
-            _ => "certify",
+        let stage = if sym_exit6.is_some() {
+            "symbolic_engines"
+        } else {
+            match final_verdict {
+                OvenVerdict::Burnt if lean_cert.as_ref().is_some_and(|c| !c.verified || !c.axiom_audit_clean) => "lean",
+                OvenVerdict::Burnt if !rust_cert_results.is_empty() || !differential_reports.is_empty() => "certcheck",
+                OvenVerdict::Burnt | OvenVerdict::Underbaked => "prover",
+                OvenVerdict::BurntWeak => "complexity",
+                _ => "certify",
+            }
+        };
+        let json_verdict = match sym_exit6 {
+            Some(lbl) => serde_json::Value::String(lbl.to_string()),
+            None => serde_json::to_value(final_verdict).unwrap_or(serde_json::Value::Null),
         };
         cfg.print_json(&serde_json::json!({
             "ok": exit_code == 0,
             "stage": stage,
-            "verdict": final_verdict,
+            "verdict": json_verdict,
             "certification_backend": certification_backend,
             "cert_schema_version": stage4.cert_schema_version,
             "v3_semantic_certified": v3_semantic_certified,
@@ -7469,7 +7762,7 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     if !errs.is_empty() {
         let mut esec = vec![cfg.crimson("Diagnostics")];
         let display_errs = sanitize_diags_for_display(&errs, final_verdict);
-        esec.extend(render_diagnostics(&loaded.path, &loaded.source, &display_errs, cfg));
+        esec.extend(render_diagnostics_exit6_aware(&loaded.path, &loaded.source, &display_errs, cfg));
         sections.push(esec);
     }
 
@@ -7490,17 +7783,27 @@ pub fn cmd_bake(file: &Path, opts: &BakeOptions<'_>, cfg: &RenderConfig) -> i32 
     }
     sections.push(format_horizon_lines(&analysis.horizon, cfg));
 
-    let title = match final_verdict {
-        OvenVerdict::BurntWeak => "ProofOven Bake — Weak Bit-Security",
-        OvenVerdict::Burnt => "ProofOven Bake — Burnt Forensics",
-        _ => "ProofOven Bake",
+    let sym_exit6_title = sym_exit6.map(|lbl| format!("ProofOven Bake — {lbl}"));
+    let title = if let Some(ref t) = sym_exit6_title {
+        t.as_str()
+    } else {
+        match final_verdict {
+            OvenVerdict::BurntWeak => "ProofOven Bake — Weak Bit-Security",
+            OvenVerdict::Burnt => "ProofOven Bake — Burnt Forensics",
+            _ => "ProofOven Bake",
+        }
+    };
+    let badge = if let Some(lbl) = sym_exit6 {
+        format!("{lbl} [{:.0}ms]", elapsed_ms)
+    } else {
+        format!("{} [{:.0}ms]", cfg.verdict_badge(final_verdict), elapsed_ms)
     };
 
     print!(
         "{}",
         render_card(
             title,
-            &format!("{} [{:.0}ms]", cfg.verdict_badge(final_verdict), elapsed_ms),
+            &badge,
             &sections,
             cfg,
             Some(cfg.verdict_border_rgb(final_verdict))
@@ -10068,7 +10371,7 @@ pub fn cmd_attack(
         None
     };
     if let (Some(sp), Some(r)) = (&symbolic_pass, &mut report) {
-        let (sw, sd) = symbolic_results_to_witnesses(sp, sym_explicit);
+        let (sw, sd) = symbolic_results_to_witnesses(sp, loaded.as_ref().map(|l| &l.ir), sym_explicit);
         if !sw.is_empty() {
             r.verdict = combine_verdict(r.verdict, OvenVerdict::Burnt);
             r.witnesses.extend(sw);
@@ -10088,11 +10391,13 @@ pub fn cmd_attack(
         .as_ref()
         .is_some_and(|sp| sp.model_illformed && sym_explicit);
     let sym_has_unknown = symbolic_pass.as_ref().is_some_and(|sp| {
-        sym_explicit
-            && sp
-                .results
-                .iter()
-                .any(|r| r.verdict == EngineVerdictKind::Unknown)
+        sp.results.iter().any(|r| {
+            r.verdict == EngineVerdictKind::Unknown
+                && (sym_explicit
+                    || loaded
+                        .as_ref()
+                        .is_some_and(|l| protocol_has_threat_or_realizes(&l.ir, &r.protocol_name)))
+        })
     });
     let sym_has_proved = symbolic_pass
         .as_ref()
@@ -10172,7 +10477,6 @@ pub fn cmd_attack(
         6
     } else if has_l1_burnt
         || sym_has_burnt
-        || has_stage1_burnt
         || has_plugin_errors
         || has_equiv_distinguished
         || has_ac4_findings
@@ -10182,6 +10486,8 @@ pub fn cmd_attack(
         OvenVerdict::Burnt.exit_code(false)
     } else if has_ac4_invalid_prime || sym_has_illformed {
         1
+    } else if has_stage1_burnt {
+        OvenVerdict::Burnt.exit_code(false)
     } else if sym_has_unavailable {
         3
     } else if has_concrete_weak {
@@ -10194,6 +10500,32 @@ pub fn cmd_attack(
         2
     } else {
         0
+    };
+
+    let stage1_error_diags: Vec<DiagnosticEnvelope> = loaded
+        .as_ref()
+        .map(|l| {
+            dedup_diagnostics(
+                l.diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .cloned()
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    if !stage1_error_diags.is_empty()
+        && let Some(ref mut r) = report
+    {
+        let mut merged = stage1_error_diags.clone();
+        merged.extend(r.diagnostics.clone());
+        r.diagnostics = dedup_diagnostics(merged);
+    }
+
+    let sym_exit6 = if exit_code == 6 {
+        symbolic_pass.as_ref().map(symbolic_exit6_label)
+    } else {
+        None
     };
 
     let mut pillar_horizon: Option<EpistemicHorizonReceipt> =
@@ -10233,16 +10565,26 @@ pub fn cmd_attack(
         5 => OvenVerdict::Burnt,
         4 => OvenVerdict::BurntWeak,
         1 => OvenVerdict::Raw,
-        2 => OvenVerdict::Underbaked,
+        2 | 3 => OvenVerdict::Underbaked,
         _ => OvenVerdict::Baked,
     };
     if let Some(ref mut r) = report {
+        if matches!(exit_code, 1..=5) {
+            r.verdict = attack_verdict;
+        }
         reconcile_horizon_label(
             &mut r.horizon,
             attack_verdict,
             attack_has_inconclusive,
             attack_has_findings,
         );
+        if let Some(lbl) = sym_exit6 {
+            r.horizon.verdict_label = lbl.to_string();
+        } else if exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
+            r.horizon.verdict_label = "MODEL ILLFORMED".to_string();
+        } else if exit_code == 3 && sym_has_unavailable {
+            r.horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
+        }
     }
     if let Some(ref mut pr) = plugin_report {
         reconcile_horizon_label(
@@ -10251,9 +10593,23 @@ pub fn cmd_attack(
             attack_has_inconclusive,
             attack_has_findings,
         );
+        if let Some(lbl) = sym_exit6 {
+            pr.epistemic_horizon.verdict_label = lbl.to_string();
+        } else if exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
+            pr.epistemic_horizon.verdict_label = "MODEL ILLFORMED".to_string();
+        } else if exit_code == 3 && sym_has_unavailable {
+            pr.epistemic_horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
+        }
     }
     if let Some(ref mut h) = pillar_horizon {
         reconcile_horizon_label(h, attack_verdict, attack_has_inconclusive, attack_has_findings);
+        if let Some(lbl) = sym_exit6 {
+            h.verdict_label = lbl.to_string();
+        } else if exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
+            h.verdict_label = "MODEL ILLFORMED".to_string();
+        } else if exit_code == 3 && sym_has_unavailable {
+            h.verdict_label = "ENGINE UNAVAILABLE".to_string();
+        }
     }
     if let Some(ref mut ca) = file_concrete_audit {
         reconcile_horizon_label(
@@ -10262,6 +10618,13 @@ pub fn cmd_attack(
             attack_has_inconclusive,
             attack_has_findings,
         );
+        if let Some(lbl) = sym_exit6 {
+            ca.horizon.verdict_label = lbl.to_string();
+        } else if exit_code == 1 && (sym_has_illformed || has_ac4_invalid_prime) {
+            ca.horizon.verdict_label = "MODEL ILLFORMED".to_string();
+        } else if exit_code == 3 && sym_has_unavailable {
+            ca.horizon.verdict_label = "ENGINE UNAVAILABLE".to_string();
+        }
     }
 
     if tui && !cfg.is_json() && !cfg.is_sarif() {
@@ -10399,23 +10762,8 @@ pub fn cmd_attack(
             ));
         }
         if let Some(ref sp) = symbolic_pass {
-            let (_, sd) = symbolic_results_to_witnesses(sp, sym_explicit);
+            let (_, sd) = symbolic_results_to_witnesses(sp, loaded.as_ref().map(|l| &l.ir), sym_explicit);
             sarif_diags.extend(sd);
-            if sym_explicit {
-                for res in &sp.results {
-                    if res.verdict == EngineVerdictKind::Unknown {
-                        sarif_diags.push(DiagnosticEnvelope::warning(
-                            "W_ATTACK_INCONCLUSIVE",
-                            Span::default(),
-                            format!(
-                                "UNKNOWN on protocol `{}`: {}",
-                                res.protocol_name,
-                                res.notes.join("; ")
-                            ),
-                        ));
-                    }
-                }
-            }
         }
         let sarif_diags = dedup_diagnostics(sarif_diags);
         let (target_uri, target_src) = match &loaded {
@@ -10435,27 +10783,29 @@ pub fn cmd_attack(
     }
 
     if cfg.is_json() {
-        let stage1_error_diags: Vec<DiagnosticEnvelope> = loaded
+        let json_verdict = match sym_exit6 {
+            Some(lbl) => serde_json::Value::String(lbl.to_string()),
+            None if exit_code == 3 && sym_has_unavailable => {
+                serde_json::Value::String("ENGINE-UNAVAILABLE".to_string())
+            }
+            None if exit_code == 0 => serde_json::Value::Null,
+            None => serde_json::to_value(attack_verdict).unwrap_or(serde_json::Value::Null),
+        };
+        let mut report_json = report
             .as_ref()
-            .map(|l| {
-                dedup_diagnostics(
-                    l.diagnostics
-                        .iter()
-                        .filter(|d| d.severity == Severity::Error)
-                        .cloned()
-                        .collect(),
-                )
-            })
-            .unwrap_or_default();
-        if !stage1_error_diags.is_empty()
-            && let Some(ref mut r) = report
+            .and_then(|r| serde_json::to_value(r).ok())
+            .unwrap_or(serde_json::Value::Null);
+        if let Some(lbl) = sym_exit6
+            && let Some(obj) = report_json.as_object_mut()
         {
-            let mut merged = stage1_error_diags.clone();
-            merged.extend(r.diagnostics.clone());
-            r.diagnostics = dedup_diagnostics(merged);
+            obj.insert(
+                "verdict".to_string(),
+                serde_json::Value::String(lbl.to_string()),
+            );
         }
         cfg.print_json(&serde_json::json!({
             "ok": exit_code == 0,
+            "verdict": json_verdict,
             "file": loaded.as_ref().map(|l| l.path.as_str()),
             "pillar": pillar_norm,
             "sym_mode": sym_mode_norm,
@@ -10467,7 +10817,7 @@ pub fn cmd_attack(
             "seed": format!("0x{:016x}", attack_opts.seed),
             "seed_source": if attack_opts.deterministic { "deterministic" } else { "os" },
             "stage1_diagnostics": stage1_error_diags,
-            "report": report,
+            "report": report_json,
             "plugin_audit": plugin_report,
             "ac4_audit": if ac4_reports.is_empty() { serde_json::Value::Null } else { serde_json::to_value(&ac4_reports).unwrap_or(serde_json::Value::Null) },
             "trace_equiv": equiv_results,
@@ -10495,6 +10845,9 @@ pub fn cmd_attack(
     });
 
     if has_l1_burnt
+        && !sym_has_disagreement
+        && !sym_has_illformed
+        && !has_ac4_invalid_prime
         && !has_non_l1_plugin_findings
         && !certify_lrat
         && file_concrete_audit.is_none()
@@ -10516,10 +10869,18 @@ pub fn cmd_attack(
 
     let mut sections = Vec::new();
     if let Some(ref l) = loaded {
-        let result_label = if has_l1_burnt {
+        let result_label = if let Some(lbl) = sym_exit6 {
+            cfg.crimson(lbl)
+        } else if has_l1_burnt || sym_has_burnt {
             cfg.crimson(&proofoven_cryptanalysis::witness::ATTACK_FOUND_VERDICT_LABEL)
         } else if has_ac4_invalid_prime {
             cfg.crimson("INVALID FIELD MODULUS (MODEL-ILLFORMED)")
+        } else if sym_has_illformed {
+            cfg.crimson("MODEL ILLFORMED")
+        } else if has_stage1_burnt {
+            cfg.crimson(crate::render::FINDINGS_DETECTED_VERDICT_LABEL)
+        } else if sym_has_unavailable {
+            cfg.amber("ENGINE UNAVAILABLE")
         } else if has_l1_inconclusive
             || has_ac4_unknown
             || has_equiv_inconclusive
@@ -10627,6 +10988,34 @@ pub fn cmd_attack(
     if let Some(ref sp) = symbolic_pass {
         sections.push(format_symbolic_engine_lines(sp, cfg));
     }
+    if let (Some(l), Some(r)) = (&loaded, &report) {
+        let errs: Vec<DiagnosticEnvelope> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .cloned()
+            .collect();
+        if !errs.is_empty() {
+            let mut esec = vec![cfg.crimson("Diagnostics")];
+            let display_errs = sanitize_diags_for_display(&errs, attack_verdict);
+            esec.extend(render_diagnostics_exit6_aware(&l.path, &l.source, &display_errs, cfg));
+            sections.push(esec);
+        }
+        if !cfg.quiet {
+            let inconc_warns: Vec<DiagnosticEnvelope> = r
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Warning && d.code == "W_ATTACK_INCONCLUSIVE")
+                .cloned()
+                .collect();
+            if !inconc_warns.is_empty() {
+                let mut wsec = vec![cfg.amber("Warnings")];
+                let display_warns = sanitize_diags_for_display(&inconc_warns, attack_verdict);
+                wsec.extend(render_diagnostics(&l.path, &l.source, &display_warns, cfg));
+                sections.push(wsec);
+            }
+        }
+    }
     if !horizon_notes.is_empty() {
         let mut nsec = vec![cfg.bold("Horizon Notes")];
         for n in &horizon_notes {
@@ -10649,9 +11038,9 @@ pub fn cmd_attack(
         sections.push(format_horizon_lines(h, cfg));
     }
 
-    let (badge, border_rgb) = if sym_has_disagreement {
+    let (badge, border_rgb) = if let Some(lbl) = sym_exit6 {
         (
-            format!("ENGINE DISAGREEMENT [{:.0}ms]", elapsed_ms),
+            format!("{lbl} [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::Burnt),
         )
     } else if has_l1_burnt
@@ -10666,15 +11055,20 @@ pub fn cmd_attack(
             format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
             cfg.verdict_border_rgb(OvenVerdict::Burnt),
         )
-    } else if sym_has_unavailable {
-        (
-            format!("ENGINE UNAVAILABLE [{:.0}ms]", elapsed_ms),
-            (245, 194, 66),
-        )
     } else if has_ac4_invalid_prime || sym_has_illformed {
         (
             format!("MODEL ILLFORMED [{:.0}ms]", elapsed_ms),
             (239, 68, 68),
+        )
+    } else if has_stage1_burnt {
+        (
+            format!("FINDINGS DETECTED [{:.0}ms]", elapsed_ms),
+            cfg.verdict_border_rgb(OvenVerdict::Burnt),
+        )
+    } else if sym_has_unavailable {
+        (
+            format!("ENGINE UNAVAILABLE [{:.0}ms]", elapsed_ms),
+            (245, 194, 66),
         )
     } else if sym_has_proved && !has_l1_warnings && !has_plugin_warnings {
         (

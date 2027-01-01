@@ -26,13 +26,13 @@ pub use combine::{
     CombinedVerificationResult, EngineSelection, EngineVerdictKind, O12Report, VerifyOptions,
 };
 pub use ir_model::{
-    escape_string_tag, lower_named_protocol, lower_to_symbolic_model, sanitize_ident, ModelError,
-    ProtocolRole, RecvExpect, RecvPatternItem, RoleStep, SecurityObligation, SymTerm,
-    SymbolicFragment, SymbolicProtocolModel, ThreatModel,
+    escape_string_tag, lower_named_protocol, lower_to_symbolic_model, resolve_call_args,
+    sanitize_ident, ModelError, ProtocolRole, RecvExpect, RecvPatternItem, RoleStep,
+    SecurityObligation, SymTerm, SymbolicFragment, SymbolicProtocolModel, ThreatModel,
 };
 pub use proverif::{
-    run_proverif, translate_to_proverif, validate_proverif_model, ProVerifExecError,
-    ProVerifRunOptions, TranslatedProVerif,
+    run_proverif, translate_to_proverif, translate_to_proverif_with_mode, validate_proverif_model,
+    ProVerifExecError, ProVerifRunOptions, TranslatedProVerif,
 };
 pub use registry::{
     augmented_path_env, find_executable_in_dirs, parse_proverif_version, parse_tamarin_version,
@@ -41,10 +41,10 @@ pub use registry::{
 pub use replay::{replay_symbolic_attack, ReplayVerification};
 pub use status::{
     parse_cryptoverif_status, parse_lean4_status, parse_proverif_status, parse_smtlib2_status,
-    parse_tamarin_status, ObligationKind, ObligationStatus, OverallEngineStatus,
-    ParsedAttackWitness, ParsedEngineReport, WitnessKind,
+    parse_tamarin_status, parse_tamarin_status_for_file, ObligationKind, ObligationStatus,
+    OverallEngineStatus, ParsedAttackWitness, ParsedEngineReport, WitnessKind,
 };
 pub use tamarin::{
-    run_tamarin, swap_diff_in_model, translate_to_tamarin, validate_tamarin_model,
-    TamarinExecError, TamarinRunOptions, TranslatedTamarin,
+    run_tamarin, swap_diff_in_model, translate_to_tamarin, translate_to_tamarin_with_mode,
+    validate_tamarin_model, TamarinExecError, TamarinRunOptions, TranslatedTamarin,
 };

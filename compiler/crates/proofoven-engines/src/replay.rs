@@ -186,7 +186,9 @@ fn multiset_diff(sup: &[DTerm], sub: &[DTerm]) -> Option<Vec<DTerm>> {
 
 /// Decide whether the Dolev–Yao intruder can construct `target` from saturated knowledge `know`.
 fn can_derive(know: &BTreeSet<DTerm>, target: &DTerm, depth: usize) -> bool {
-    if know.contains(target) {
+    // Kimi:RT-6-15: check direct membership and public base atoms BEFORE the depth cutoff
+    // so leaves at `depth == 0` are never falsely rejected as underivable.
+    if know.contains(target) || matches!(target, DTerm::Const(_) | DTerm::Agent(_)) {
         return true;
     }
     if depth == 0 {
@@ -240,56 +242,109 @@ fn can_derive(know: &BTreeSet<DTerm>, target: &DTerm, depth: usize) -> bool {
 /// Saturate Dolev–Yao intruder analysis closure:
 /// `Unpair`, `Adec`, `Sdec` (using full `can_derive` for derived keys such as DH/HMAC),
 /// `Sign` message extraction (when `pk(sk)` is known), and AC `Xor` cancellation.
+///
+/// Kimi:RT-6-9: decomposes all tuples/pairs/ciphertexts/signatures first and tracks the
+/// `MAX_KNOW_SIZE` cap against non-`Const` protocol terms so filler `Const` atoms can
+/// never crowd out cleartext nonces, keys, or compound terms.
+/// Kimi:RT-6-8: cancels known/derivable constituent terms out of `DTerm::Xor` in addition
+/// to pairwise XOR cancellation.
 fn saturate_intruder(initial: &BTreeSet<DTerm>) -> BTreeSet<DTerm> {
     let mut know = initial.clone();
     for _round in 0..10 {
         let before = know.len();
         let snapshot: Vec<DTerm> = know.iter().cloned().collect();
-        let mut to_add: Vec<DTerm> = Vec::new();
+        let mut priority_add: Vec<DTerm> = Vec::new();
+        let mut const_add: Vec<DTerm> = Vec::new();
+        let mut push_derived = |t: DTerm| {
+            if matches!(t, DTerm::Const(_)) {
+                const_add.push(t);
+            } else {
+                priority_add.push(t);
+            }
+        };
 
+        // 1. Decompose all tuples/pairs/ciphertexts/signatures first.
         for term in &snapshot {
             match term {
                 DTerm::Tuple(items) => {
                     for it in items {
-                        to_add.push(it.clone());
+                        push_derived(it.clone());
                     }
                 }
                 DTerm::Aenc { msg, pk } => {
                     if let DTerm::Pk(sk_box) = pk.as_ref() {
                         if can_derive(&know, sk_box, MAX_DERIVE_DEPTH) {
-                            to_add.push(msg.as_ref().clone());
+                            push_derived(msg.as_ref().clone());
                         }
                     }
                 }
                 DTerm::Senc { msg, key } => {
                     if can_derive(&know, key, MAX_DERIVE_DEPTH) {
-                        to_add.push(msg.as_ref().clone());
+                        push_derived(msg.as_ref().clone());
                     }
                 }
                 DTerm::Sign { msg, sk } => {
                     let pk = DTerm::Pk(sk.clone());
                     if can_derive(&know, &pk, 2) {
-                        to_add.push(msg.as_ref().clone());
+                        push_derived(msg.as_ref().clone());
                     }
                 }
                 _ => {}
             }
         }
 
-        // Pairwise XOR cancellation (bounded to avoid combinatorial blowup).
+        // 2. Single-term XOR cancellation against all known/derivable non-XOR and XOR items
+        //    (e.g. `Xor(a, b)` + `b` => `a`, `Xor(a, b, c)` + `b` + `c` => `a`).
         let xors: Vec<DTerm> = snapshot
             .iter()
             .filter(|t| matches!(t, DTerm::Xor(_)))
             .cloned()
             .collect();
-        for i in 0..xors.len().min(24) {
-            for j in (i + 1)..xors.len().min(24) {
-                let c = DTerm::xor_canonical(xors[i].clone(), xors[j].clone());
-                to_add.push(c);
+        for xor_term in &xors {
+            if let DTerm::Xor(items) = xor_term {
+                let mut rem = Vec::new();
+                let mut removed_any = false;
+                for it in items {
+                    if can_derive(&know, it, MAX_DERIVE_DEPTH) {
+                        removed_any = true;
+                    } else {
+                        rem.push(it.clone());
+                    }
+                }
+                if removed_any {
+                    let reduced = if rem.len() == 1 {
+                        rem.remove(0)
+                    } else {
+                        DTerm::Xor(rem)
+                    };
+                    push_derived(reduced);
+                }
             }
         }
 
-        for t in to_add {
+        // 3. Pairwise XOR cancellation (bounded to avoid combinatorial blowup).
+        for i in 0..xors.len().min(24) {
+            for j in (i + 1)..xors.len().min(24) {
+                let c = DTerm::xor_canonical(xors[i].clone(), xors[j].clone());
+                push_derived(c);
+            }
+        }
+
+        // Insert non-Const protocol terms first, bounding only non-Const count by MAX_KNOW_SIZE
+        // so filler Const atoms can never starve derived protocol secrets/keys/terms.
+        let mut non_const_len = know
+            .iter()
+            .filter(|t| !matches!(t, DTerm::Const(_)))
+            .count();
+        for t in priority_add {
+            if non_const_len >= MAX_KNOW_SIZE {
+                break;
+            }
+            if know.insert(t) {
+                non_const_len += 1;
+            }
+        }
+        for t in const_add {
             if know.len() >= MAX_KNOW_SIZE {
                 break;
             }
@@ -489,6 +544,9 @@ struct SessionState {
     emitted_running: bool,
     emitted_commit: bool,
     honest_session: bool,
+    /// Kimi:RT-3-2: permanently tainted once this session is initialized with or binds a
+    /// dishonest peer (e.g. `DishonestI`) or runs as `DishonestI`.
+    interacted_with_dishonest: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -497,6 +555,7 @@ struct EmittedEvent {
     role_name: String,
     self_agent: String,
     peer_agent: String,
+    interacted_with_dishonest: bool,
     tuple: DTerm,
 }
 
@@ -818,9 +877,8 @@ fn eval_term(
             EvalOutcome::Ok(DTerm::xor_canonical(l, r))
         }
         SymTerm::Diff { left, right } => match diff_left {
-            Some(true) => eval_term(left, role, sess, model, diff_left),
+            Some(true) | None => eval_term(left, role, sess, model, diff_left),
             Some(false) => eval_term(right, role, sess, model, diff_left),
-            None => EvalOutcome::Fail,
         },
         SymTerm::Eq { lhs, rhs } => {
             let EvalOutcome::Ok(l) = eval_term(lhs, role, sess, model, diff_left) else {
@@ -893,8 +951,13 @@ fn match_recv_pattern(
             },
             RecvPatternItem::BindPeer => match val {
                 DTerm::Agent(a) => {
-                    *peer = Some(a.clone());
-                    true
+                    // Kimi:RT-3-2: `peer_agent` is immutable once bound — reject mismatches.
+                    if let Some(existing) = peer.as_deref() {
+                        existing == a.as_str()
+                    } else {
+                        *peer = Some(a.clone());
+                        true
+                    }
                 }
                 _ => false,
             },
@@ -985,10 +1048,24 @@ fn recv_candidates(
                 }
             }
         }
-    }
-    for t in know {
-        if match_recv_pattern(expect, t, sess).is_some() {
-            push(t.clone());
+        // Kimi:RT-6-16: prioritize non-Const protocol terms (fresh nonces, keys, tuples,
+        // ciphertexts, hashes, HMACs, signatures, DH/XOR terms, agent names) ahead of
+        // arbitrary Const atoms so Const sorting never truncates real protocol traffic.
+        for t in know {
+            if !matches!(t, DTerm::Const(_)) && match_recv_pattern(expect, t, sess).is_some() {
+                push(t.clone());
+            }
+        }
+        for t in know {
+            if matches!(t, DTerm::Const(_)) && match_recv_pattern(expect, t, sess).is_some() {
+                push(t.clone());
+            }
+        }
+    } else {
+        for t in know {
+            if match_recv_pattern(expect, t, sess).is_some() {
+                push(t.clone());
+            }
         }
     }
 
@@ -1094,7 +1171,12 @@ fn recv_candidates(
         RecvExpect::RawVar => {}
     }
 
-    out.truncate(12);
+    let cap = if matches!(expect, RecvExpect::RawVar) {
+        64
+    } else {
+        12
+    };
+    out.truncate(cap);
     out
 }
 
@@ -1290,6 +1372,7 @@ fn maybe_emit_running(
             role_name: role.name.clone(),
             self_agent: sess.self_agent.clone(),
             peer_agent: peer,
+            interacted_with_dishonest: sess.interacted_with_dishonest,
             tuple,
         });
     }
@@ -1329,6 +1412,7 @@ fn maybe_emit_commit(
             role_name: role.name.clone(),
             self_agent: sess.self_agent.clone(),
             peer_agent: peer,
+            interacted_with_dishonest: sess.interacted_with_dishonest,
             tuple,
         });
     }
@@ -1343,7 +1427,10 @@ fn check_goal(state: &SimState, goal: &ReplayGoal<'_>) -> Option<(String, Vec<St
         } => {
             for sess in &state.sessions {
                 // Must be THAT exact role on an honest session (neither self nor peer is DishonestI)!
-                if !sess.honest_session || sess.self_agent == DISHONEST_I {
+                if !sess.honest_session
+                    || sess.interacted_with_dishonest
+                    || sess.self_agent == DISHONEST_I
+                {
                     continue;
                 }
                 if sess.peer_agent.as_deref() == Some(DISHONEST_I) || sess.peer_agent.is_none() {
@@ -1377,7 +1464,10 @@ fn check_goal(state: &SimState, goal: &ReplayGoal<'_>) -> Option<(String, Vec<St
             let mut running_counts: BTreeMap<(String, String, DTerm), usize> = BTreeMap::new();
             let mut commit_counts: BTreeMap<(String, String, DTerm), usize> = BTreeMap::new();
             for ev in &state.events {
-                if ev.self_agent == DISHONEST_I || ev.peer_agent == DISHONEST_I {
+                if ev.interacted_with_dishonest
+                    || ev.self_agent == DISHONEST_I
+                    || ev.peer_agent == DISHONEST_I
+                {
                     continue;
                 }
                 if !ev.is_commit && ev.role_name == *running_role {
@@ -1474,6 +1564,8 @@ fn make_session(
     };
     let mut env = BTreeMap::new();
     env.insert("__role_name".to_string(), DTerm::Const(role.name.clone()));
+    let interacted_with_dishonest =
+        self_agent == DISHONEST_I || peer_agent.as_deref() == Some(DISHONEST_I);
     SessionState {
         id,
         role_idx,
@@ -1485,6 +1577,7 @@ fn make_session(
         emitted_running: false,
         emitted_commit: false,
         honest_session: self_agent != DISHONEST_I,
+        interacted_with_dishonest,
     }
 }
 
@@ -1530,7 +1623,12 @@ fn dfs_search(
                 continue;
             };
             let mut next = cur.clone();
-            next.sessions[si].peer_agent = new_peer;
+            if next.sessions[si].peer_agent.is_none() {
+                next.sessions[si].peer_agent = new_peer;
+            }
+            if next.sessions[si].peer_agent.as_deref() == Some(DISHONEST_I) {
+                next.sessions[si].interacted_with_dishonest = true;
+            }
             next.sessions[si].env.insert(msg_var.clone(), cand.clone());
             if matches!(
                 expect,
@@ -1557,17 +1655,22 @@ fn dfs_search(
     None
 }
 
+enum ScheduleOutcome {
+    Found(String, Vec<String>),
+    NotFound { budget_exhausted: bool },
+}
+
 fn run_schedules(
     model: &SymbolicProtocolModel,
     schedules: Vec<Vec<SessionState>>,
     goal: &ReplayGoal<'_>,
-) -> Option<(String, Vec<String>)> {
+) -> ScheduleOutcome {
     let base_know = initial_knowledge(model);
-    let mut nodes_left = MAX_DFS_NODES;
+    let mut budget_exhausted = false;
     for sessions in schedules {
-        if nodes_left == 0 {
-            break;
-        }
+        // Kimi:RT-6-17: each schedule gets its own fresh MAX_DFS_NODES budget so an
+        // expensive earlier schedule cannot starve later MitM/replay schedules.
+        let mut nodes_left = MAX_DFS_NODES;
         let state = SimState {
             sessions,
             know: base_know.clone(),
@@ -1575,51 +1678,118 @@ fn run_schedules(
             ks_events: Vec::new(),
             trace: Vec::new(),
         };
-        if let Some(hit) = dfs_search(model, state, goal, &mut nodes_left) {
-            return Some(hit);
+        if let Some((derived, steps)) = dfs_search(model, state, goal, &mut nodes_left) {
+            return ScheduleOutcome::Found(derived, steps);
+        }
+        if nodes_left == 0 {
+            budget_exhausted = true;
         }
     }
-    None
+    ScheduleOutcome::NotFound { budget_exhausted }
+}
+
+fn honest_peer_for<'a>(
+    model: &'a SymbolicProtocolModel,
+    agents: &'a [String],
+    r_idx: usize,
+) -> Option<&'a str> {
+    let role = &model.roles[r_idx];
+    if let Some(peer_name) = role.peer_role.as_deref() {
+        if let Some(pi) = model.roles.iter().position(|r| r.name == peer_name) {
+            return Some(agents[pi].as_str());
+        }
+        return Some(peer_name);
+    }
+    Some(agents[(r_idx + 1) % agents.len()].as_str())
 }
 
 fn build_attack_schedules(model: &SymbolicProtocolModel) -> Vec<Vec<SessionState>> {
     let agents = honest_agents(model);
-    let h0 = &agents[0];
-    let h1 = &agents[1];
+    let n = model.roles.len();
     let malicious = model.threat == ThreatModel::MaliciousActive;
     let mut schedules = Vec::new();
 
-    if model.roles.len() == 1 {
-        schedules.push(vec![make_session(model, 0, 0, h0, Some(h1))]);
+    if n == 1 {
+        schedules.push(vec![make_session(model, 0, 0, &agents[0], Some(&agents[1]))]);
         return schedules;
     }
 
-    // Schedule 1: Honest session pair (catches plaintext leaks, unauth DH MitM, keystream reuse).
-    schedules.push(vec![
-        make_session(model, 0, 0, h0, Some(h1)),
-        make_session(model, 1, 1, h1, Some(h0)),
-    ]);
+    // DS:EXT-GW5-06: Schedule 1 covers ALL roles 0..n honestly (generalizes beyond 2 roles).
+    let honest_all: Vec<SessionState> = (0..n)
+        .map(|r_idx| {
+            make_session(
+                model,
+                r_idx,
+                r_idx,
+                &agents[r_idx],
+                honest_peer_for(model, &agents, r_idx),
+            )
+        })
+        .collect();
+    schedules.push(honest_all);
 
     if malicious {
-        // Schedule 2: Initiator talks to dishonest insider I, responder thinks peer is initiator
-        // (catches Lowe's 1995/1996 MitM on NSPK without responder ID; blocked on NSLPK!).
-        schedules.push(vec![
-            make_session(model, 0, 0, h0, Some(DISHONEST_I)),
-            make_session(model, 1, 1, h1, Some(h0)),
-        ]);
-        // Schedule 3: Two responder sessions alongside one initiator session
-        // (catches stateless ticket/MAC replay breaking injective agreement, e.g. C13!).
-        schedules.push(vec![
-            make_session(model, 0, 0, h0, Some(h1)),
-            make_session(model, 1, 1, h1, Some(h0)),
-            make_session(model, 2, 1, h1, Some(h0)),
-        ]);
-        // Schedule 4: Two initiator sessions with responder interacting with dishonest insider I.
-        schedules.push(vec![
-            make_session(model, 0, 0, h0, Some(h1)),
-            make_session(model, 1, 0, h0, Some(h1)),
-            make_session(model, 2, 1, h1, Some(DISHONEST_I)),
-        ]);
+        if n == 2 {
+            let h0 = &agents[0];
+            let h1 = &agents[1];
+            // Schedule 2: Initiator talks to dishonest insider I, responder thinks peer is initiator
+            // (catches Lowe's 1995/1996 MitM on NSPK without responder ID; blocked on NSLPK!).
+            schedules.push(vec![
+                make_session(model, 0, 0, h0, Some(DISHONEST_I)),
+                make_session(model, 1, 1, h1, Some(h0)),
+            ]);
+            // Schedule 3: Two responder sessions alongside one initiator session
+            // (catches stateless ticket/MAC replay breaking injective agreement, e.g. C13!).
+            schedules.push(vec![
+                make_session(model, 0, 0, h0, Some(h1)),
+                make_session(model, 1, 1, h1, Some(h0)),
+                make_session(model, 2, 1, h1, Some(h0)),
+            ]);
+            // Schedule 4: Two initiator sessions with responder interacting with dishonest insider I.
+            schedules.push(vec![
+                make_session(model, 0, 0, h0, Some(h1)),
+                make_session(model, 1, 0, h0, Some(h1)),
+                make_session(model, 2, 1, h1, Some(DISHONEST_I)),
+            ]);
+        } else {
+            // 3+ party malicious schedules covering all roles 0..n:
+            // (a) Single role interacting with dishonest insider I while all other roles run honestly.
+            for dishonest_idx in 0..n {
+                let sched = (0..n)
+                    .map(|r_idx| {
+                        let peer = if r_idx == dishonest_idx {
+                            Some(DISHONEST_I)
+                        } else {
+                            honest_peer_for(model, &agents, r_idx)
+                        };
+                        make_session(model, r_idx, r_idx, &agents[r_idx], peer)
+                    })
+                    .collect();
+                schedules.push(sched);
+            }
+            // (b) Duplicate session of each role alongside all 0..n honest roles (replay / agreement).
+            for dup_idx in 0..n {
+                let mut sched: Vec<SessionState> = (0..n)
+                    .map(|r_idx| {
+                        make_session(
+                            model,
+                            r_idx,
+                            r_idx,
+                            &agents[r_idx],
+                            honest_peer_for(model, &agents, r_idx),
+                        )
+                    })
+                    .collect();
+                sched.push(make_session(
+                    model,
+                    n,
+                    dup_idx,
+                    &agents[dup_idx],
+                    honest_peer_for(model, &agents, dup_idx),
+                ));
+                schedules.push(sched);
+            }
+        }
     }
 
     schedules
@@ -1633,23 +1803,31 @@ fn replay_keystream_unique(
     _nonce_var: &str,
 ) -> ReplayVerification {
     let schedules = build_attack_schedules(model);
-    if let Some((derived, steps)) = run_schedules(model, schedules, &ReplayGoal::KeystreamUnique) {
-        ReplayVerification {
+    match run_schedules(model, schedules, &ReplayGoal::KeystreamUnique) {
+        ScheduleOutcome::Found(derived, steps) => ReplayVerification {
             engine: witness.engine.clone(),
             property: witness.property.clone(),
             reexecuted_verified: true,
             replay_steps: steps,
             derived_term: Some(derived),
             failure_reason: None,
-        }
-    } else {
-        ReplayVerification {
-            engine: witness.engine.clone(),
-            property: witness.property.clone(),
-            reexecuted_verified: false,
-            replay_steps: Vec::new(),
-            derived_term: None,
-            failure_reason: Some("no (key, nonce) keystream reuse observed during concrete replay".to_string()),
+        },
+        ScheduleOutcome::NotFound { budget_exhausted } => {
+            let reason = if budget_exhausted {
+                format!(
+                    "replay DFS budget exhausted ({MAX_DFS_NODES} nodes/schedule); no (key, nonce) keystream reuse observed during concrete replay"
+                )
+            } else {
+                "no (key, nonce) keystream reuse observed during concrete replay".to_string()
+            };
+            ReplayVerification {
+                engine: witness.engine.clone(),
+                property: witness.property.clone(),
+                reexecuted_verified: false,
+                replay_steps: Vec::new(),
+                derived_term: None,
+                failure_reason: Some(reason),
+            }
         }
     }
 }
@@ -1665,26 +1843,35 @@ fn replay_secrecy_violation(
         target_var,
     };
     let schedules = build_attack_schedules(model);
-    if let Some((derived, steps)) = run_schedules(model, schedules, &goal) {
-        ReplayVerification {
+    match run_schedules(model, schedules, &goal) {
+        ScheduleOutcome::Found(derived, steps) => ReplayVerification {
             engine: witness.engine.clone(),
             property: witness.property.clone(),
             reexecuted_verified: true,
             replay_steps: steps,
             derived_term: Some(derived),
             failure_reason: None,
-        }
-    } else {
-        ReplayVerification {
-            engine: witness.engine.clone(),
-            property: witness.property.clone(),
-            reexecuted_verified: false,
-            replay_steps: Vec::new(),
-            derived_term: None,
-            failure_reason: Some(format!(
-                "concrete Dolev-Yao replay could not derive `{target_var}` for honest `{target_role}` in `{}`",
-                model.name
-            )),
+        },
+        ScheduleOutcome::NotFound { budget_exhausted } => {
+            let reason = if budget_exhausted {
+                format!(
+                    "replay DFS budget exhausted ({MAX_DFS_NODES} nodes/schedule); concrete Dolev-Yao replay could not derive `{target_var}` for honest `{target_role}` in `{}`",
+                    model.name
+                )
+            } else {
+                format!(
+                    "concrete Dolev-Yao replay could not derive `{target_var}` for honest `{target_role}` in `{}`",
+                    model.name
+                )
+            };
+            ReplayVerification {
+                engine: witness.engine.clone(),
+                property: witness.property.clone(),
+                reexecuted_verified: false,
+                replay_steps: Vec::new(),
+                derived_term: None,
+                failure_reason: Some(reason),
+            }
         }
     }
 }
@@ -1704,26 +1891,35 @@ fn replay_agreement_violation(
         run_vars,
     };
     let schedules = build_attack_schedules(model);
-    if let Some((derived, steps)) = run_schedules(model, schedules, &goal) {
-        ReplayVerification {
+    match run_schedules(model, schedules, &goal) {
+        ScheduleOutcome::Found(derived, steps) => ReplayVerification {
             engine: witness.engine.clone(),
             property: witness.property.clone(),
             reexecuted_verified: true,
             replay_steps: steps,
             derived_term: Some(derived),
             failure_reason: None,
-        }
-    } else {
-        ReplayVerification {
-            engine: witness.engine.clone(),
-            property: witness.property.clone(),
-            reexecuted_verified: false,
-            replay_steps: Vec::new(),
-            derived_term: None,
-            failure_reason: Some(format!(
-                "concrete Dolev-Yao replay did not find an injective agreement violation ({commit_role} -> {running_role}) in `{}`",
-                model.name
-            )),
+        },
+        ScheduleOutcome::NotFound { budget_exhausted } => {
+            let reason = if budget_exhausted {
+                format!(
+                    "replay DFS budget exhausted ({MAX_DFS_NODES} nodes/schedule); concrete Dolev-Yao replay did not find an injective agreement violation ({commit_role} -> {running_role}) in `{}`",
+                    model.name
+                )
+            } else {
+                format!(
+                    "concrete Dolev-Yao replay did not find an injective agreement violation ({commit_role} -> {running_role}) in `{}`",
+                    model.name
+                )
+            };
+            ReplayVerification {
+                engine: witness.engine.clone(),
+                property: witness.property.clone(),
+                reexecuted_verified: false,
+                replay_steps: Vec::new(),
+                derived_term: None,
+                failure_reason: Some(reason),
+            }
         }
     }
 }
@@ -1819,16 +2015,14 @@ fn execute_diff_projection(
     left: bool,
 ) -> Result<(Vec<DTerm>, BTreeSet<DTerm>), String> {
     let agents = honest_agents(model);
-    let h0 = &agents[0];
-    let h1 = &agents[1];
     let mut know = initial_knowledge(model);
     let mut sessions: Vec<SessionState> = model
         .roles
         .iter()
         .enumerate()
         .map(|(idx, _)| {
-            let (s, p) = if idx == 0 { (h0, h1) } else { (h1, h0) };
-            make_session(model, idx, idx, s, Some(p))
+            let peer = honest_peer_for(model, &agents, idx);
+            make_session(model, idx, idx, &agents[idx], peer)
         })
         .collect();
     let mut outs = Vec::new();
@@ -1905,7 +2099,12 @@ fn execute_diff_projection(
                         if let Some((new_peer, binds)) =
                             match_recv_pattern(&expect, &cand, &sessions[si])
                         {
-                            sessions[si].peer_agent = new_peer;
+                            if sessions[si].peer_agent.is_none() {
+                                sessions[si].peer_agent = new_peer;
+                            }
+                            if sessions[si].peer_agent.as_deref() == Some(DISHONEST_I) {
+                                sessions[si].interacted_with_dishonest = true;
+                            }
                             sessions[si].env.insert(msg_var.clone(), cand);
                             if matches!(
                                 expect,
@@ -1988,6 +2187,30 @@ fn distinguish_worlds(
         }
     }
 
+    // 2b. Flattened tuple-component equality-pattern test across outputs (catches nested and
+    //     cross-tuple equalities such as `((H(m0), a), (H(m0), b))` vs `((H(m1), a), (H(m0), b))`).
+    let mut flat_l = Vec::new();
+    let mut flat_r = Vec::new();
+    for o in outs_l {
+        flatten_tuple_components(o, &mut flat_l, MAX_DERIVE_DEPTH, 64);
+    }
+    for o in outs_r {
+        flatten_tuple_components(o, &mut flat_r, MAX_DERIVE_DEPTH, 64);
+    }
+    if flat_l.len() == flat_r.len() {
+        for i in 0..flat_l.len() {
+            for j in (i + 1)..flat_l.len() {
+                let eq_l = flat_l[i] == flat_l[j];
+                let eq_r = flat_r[i] == flat_r[j];
+                if eq_l != eq_r {
+                    return Some(format!(
+                        "flattened component equality comp[{i}] == comp[{j}] yields {eq_l} on Left vs {eq_r} on Right"
+                    ));
+                }
+            }
+        }
+    }
+
     // 3. Distinguisher checks whether a public/previously known term appears in one world's outputs.
     for (idx, (l, r)) in outs_l.iter().zip(outs_r.iter()).enumerate() {
         let l_is_pub = is_attacker_distinguishable_atom(l);
@@ -2002,6 +2225,26 @@ fn distinguish_worlds(
     }
 
     None
+}
+
+fn flatten_tuple_components<'a>(
+    term: &'a DTerm,
+    out: &mut Vec<&'a DTerm>,
+    depth: usize,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    if depth > 0 {
+        if let DTerm::Tuple(xs) = term {
+            for x in xs {
+                flatten_tuple_components(x, out, depth - 1, limit);
+            }
+            return;
+        }
+    }
+    out.push(term);
 }
 
 fn is_attacker_distinguishable_atom(t: &DTerm) -> bool {
@@ -2038,6 +2281,19 @@ fn distinguish_term(
         (DTerm::Tuple(xs), DTerm::Tuple(ys)) => {
             if xs.len() != ys.len() {
                 return Some(format!("tuple arity differs ({} vs {})", xs.len(), ys.len()));
+            }
+            // Kimi:RT-6-11: intra-tuple equality-pattern distinguisher
+            // (catches `(H(m0), H(m0))` vs `(H(m1), H(m0))`).
+            for i in 0..xs.len() {
+                for j in (i + 1)..xs.len() {
+                    let eq_l = xs[i] == xs[j];
+                    let eq_r = ys[i] == ys[j];
+                    if eq_l != eq_r {
+                        return Some(format!(
+                            "intra-tuple equality test tuple[{i}] == tuple[{j}] yields {eq_l} on Left vs {eq_r} on Right"
+                        ));
+                    }
+                }
             }
             for (i, (x, y)) in xs.iter().zip(ys.iter()).enumerate() {
                 if let Some(m) = distinguish_term(x, know_l, y, know_r, depth - 1) {

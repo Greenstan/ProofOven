@@ -329,10 +329,12 @@ impl EngineRegistry {
         let detected = detect_tool_version(desc.id, &bin_path, search_dirs)
             .unwrap_or_else(|| "unknown".to_string());
 
-        // Tamarin guard (RT-W5-07): enforce pinned minimum version >= 1.12.0.
+        // Tamarin guard (RT-W5-07, Opus:RT-6-2, DS:EXT-GW5-65, Kimi:RT-6-7):
+        // fail closed — unparseable/empty/timeout version banner returns VersionMismatch.
         if desc.id == "tamarin" {
-            if let Some(ver) = parse_tamarin_semver(&detected) {
-                if ver < (1, 12, 0) {
+            match parse_tamarin_semver(&detected) {
+                Some(ver) if ver >= (1, 12, 0) => {}
+                _ => {
                     return EngineAvailability::VersionMismatch {
                         path: bin_path,
                         detected_version: detected,
@@ -343,10 +345,12 @@ impl EngineRegistry {
             }
         }
 
-        // ProVerif guard P3 (`models/proverif.md`): pin minimum version >= 2.05.
+        // ProVerif guard P3 (`models/proverif.md`, Opus:RT-6-2, DS:EXT-GW5-65, Q3.8:EXT-GW5-06):
+        // fail closed — unparseable/empty/timeout version banner returns VersionMismatch.
         if desc.id == "proverif" {
-            if let Some((maj, min)) = parse_proverif_version(&detected) {
-                if (maj, min) < (2, 5) {
+            match parse_proverif_version(&detected) {
+                Some((maj, min)) if (maj, min) >= (2, 5) => {}
+                _ => {
                     return EngineAvailability::VersionMismatch {
                         path: bin_path,
                         detected_version: detected,

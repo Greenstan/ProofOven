@@ -135,6 +135,11 @@ pub fn verify_symbolic_protocol(
         };
     }
 
+    let has_trace_obs = model
+        .obligations
+        .iter()
+        .any(|o| !matches!(o, crate::ir_model::SecurityObligation::DiffEquiv { .. }));
+    let run_additive_trace = model.has_diff && has_trace_obs;
     let run_tam = match opts.selection {
         EngineSelection::Auto => model.fragment.runs_tamarin(),
         EngineSelection::Tamarin | EngineSelection::Both => true,
@@ -157,7 +162,11 @@ pub fn verify_symbolic_protocol(
     let mut tam_src = String::new();
     let mut tam_report = None;
     if run_tam {
-        match translate_to_tamarin(&model) {
+        // When `diff(...)` is present alongside trace secrecy/agreement obligations (`FAM-11`),
+        // run trace-mode FIRST (`diff_mode = false`) so a dead `diff(kp, kp)` can never mask a
+        // trace attack, then only run diff-mode if trace-mode did not find a verified violation.
+        let primary_diff_mode = model.has_diff && !run_additive_trace;
+        match crate::tamarin::translate_to_tamarin_with_mode(&model, primary_diff_mode) {
             Ok(tr) => {
                 tam_src = tr.source.clone();
                 let mut t_opts = opts.tamarin_opts.clone();
@@ -166,7 +175,85 @@ pub fn verify_symbolic_protocol(
                     t_opts.diff_mode = true;
                 }
                 match run_tamarin(&tr.source, &tr.expected_obligations, &t_opts) {
-                    Ok(rep) => tam_report = Some(rep),
+                    Ok(mut rep) => {
+                        if run_additive_trace
+                            && !matches!(rep.overall, OverallEngineStatus::CandidateBurnt(_))
+                        {
+                            match crate::tamarin::translate_to_tamarin_with_mode(&model, true) {
+                                Ok(dtr) => {
+                                    let mut d_opts = opts.tamarin_opts.clone();
+                                    d_opts.timeout = opts.timeout;
+                                    d_opts.diff_mode = true;
+                                    match run_tamarin(
+                                        &dtr.source,
+                                        &dtr.expected_obligations,
+                                        &d_opts,
+                                    ) {
+                                        Ok(drep) => {
+                                            merge_additive_diff_report(
+                                                &mut rep,
+                                                drep,
+                                                dtr.source,
+                                                &mut tam_src,
+                                            );
+                                        }
+                                        Err(TamarinExecError::Unavailable {
+                                            binary,
+                                            install_hint,
+                                        }) => {
+                                            return CombinedVerificationResult {
+                                                protocol_name: model.name.clone(),
+                                                verdict: EngineVerdictKind::EngineUnavailable,
+                                                fragment: model.fragment.clone(),
+                                                model_digest: model.model_digest(),
+                                                tamarin_report: None,
+                                                proverif_report: None,
+                                                replay_verifications: Vec::new(),
+                                                notes: vec![format!(
+                                                    "UNKNOWN(ENGINE-UNAVAILABLE({binary})): {install_hint}"
+                                                )],
+                                                bug_bundle_dir: None,
+                                                experimental_badge: false,
+                                            };
+                                        }
+                                        Err(TamarinExecError::GuardRejected(msg)) => {
+                                            let note_msg = format!(
+                                                "Tamarin diff-mode safety guard rejected model: {msg}"
+                                            );
+                                            apply_diff_overall(
+                                                &mut rep,
+                                                OverallEngineStatus::ModelIllformed(msg),
+                                            );
+                                            extend_unique(&mut rep.errors, vec![note_msg.clone()]);
+                                            notes.push(note_msg);
+                                        }
+                                        Err(TamarinExecError::Io(msg)) => {
+                                            let err_msg = format!("diff-mode I/O error: {msg}");
+                                            apply_diff_overall(
+                                                &mut rep,
+                                                OverallEngineStatus::UnknownInconclusive(
+                                                    err_msg.clone(),
+                                                ),
+                                            );
+                                            extend_unique(&mut rep.errors, vec![err_msg.clone()]);
+                                            notes.push(format!("Tamarin {err_msg}"));
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    let err_msg =
+                                        format!("Tamarin diff-mode translation failed: {err}");
+                                    apply_diff_overall(
+                                        &mut rep,
+                                        OverallEngineStatus::ModelIllformed(err_msg.clone()),
+                                    );
+                                    extend_unique(&mut rep.errors, vec![err_msg.clone()]);
+                                    notes.push(err_msg);
+                                }
+                            }
+                        }
+                        tam_report = Some(rep);
+                    }
                     Err(TamarinExecError::Unavailable {
                         binary,
                         install_hint,
@@ -236,13 +323,106 @@ pub fn verify_symbolic_protocol(
     let mut pv_src = String::new();
     let mut pv_report = None;
     if run_pv {
-        match translate_to_proverif(&model, false) {
+        let primary_diff_mode = model.has_diff && !run_additive_trace;
+        match crate::proverif::translate_to_proverif_with_mode(&model, false, primary_diff_mode)
+            .map_err(crate::ir_model::ModelError::UnsupportedConstruct)
+        {
             Ok(tr) => {
                 pv_src = tr.source.clone();
                 let mut p_opts = opts.proverif_opts.clone();
                 p_opts.timeout = opts.timeout;
                 match run_proverif(&tr.source, &tr.expected_obligations, &p_opts) {
-                    Ok(rep) => pv_report = Some(rep),
+                    Ok(mut rep) => {
+                        if run_additive_trace
+                            && !matches!(rep.overall, OverallEngineStatus::CandidateBurnt(_))
+                        {
+                            match crate::proverif::translate_to_proverif_with_mode(
+                                &model, false, true,
+                            ) {
+                                Ok(dtr) => {
+                                    let mut d_opts = opts.proverif_opts.clone();
+                                    d_opts.timeout = opts.timeout;
+                                    match run_proverif(
+                                        &dtr.source,
+                                        &dtr.expected_obligations,
+                                        &d_opts,
+                                    ) {
+                                        Ok(drep) => {
+                                            merge_additive_diff_report(
+                                                &mut rep,
+                                                drep,
+                                                dtr.source,
+                                                &mut pv_src,
+                                            );
+                                        }
+                                        Err(ProVerifExecError::Unavailable {
+                                            binary,
+                                            install_hint,
+                                        }) => {
+                                            return CombinedVerificationResult {
+                                                protocol_name: model.name.clone(),
+                                                verdict: EngineVerdictKind::EngineUnavailable,
+                                                fragment: model.fragment.clone(),
+                                                model_digest: model.model_digest(),
+                                                tamarin_report: tam_report,
+                                                proverif_report: None,
+                                                replay_verifications: Vec::new(),
+                                                notes: vec![format!(
+                                                    "UNKNOWN(ENGINE-UNAVAILABLE({binary})): {install_hint}"
+                                                )],
+                                                bug_bundle_dir: None,
+                                                experimental_badge: false,
+                                            };
+                                        }
+                                        Err(ProVerifExecError::GuardRejected(msg)) => {
+                                            let note_msg = format!(
+                                                "ProVerif diff-mode safety guard rejected model: {msg}"
+                                            );
+                                            apply_diff_overall(
+                                                &mut rep,
+                                                OverallEngineStatus::ModelIllformed(msg),
+                                            );
+                                            extend_unique(&mut rep.errors, vec![note_msg.clone()]);
+                                            notes.push(note_msg);
+                                        }
+                                        Err(ProVerifExecError::Io(msg)) => {
+                                            let err_msg = format!("diff-mode I/O error: {msg}");
+                                            apply_diff_overall(
+                                                &mut rep,
+                                                OverallEngineStatus::UnknownInconclusive(
+                                                    err_msg.clone(),
+                                                ),
+                                            );
+                                            extend_unique(&mut rep.errors, vec![err_msg.clone()]);
+                                            notes.push(format!("ProVerif {err_msg}"));
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    if is_proverif_unsupported_exclusion(&model, &err) {
+                                        apply_diff_overall(
+                                            &mut rep,
+                                            OverallEngineStatus::Unsupported(err.clone()),
+                                        );
+                                        notes.push(format!(
+                                            "ProVerif diff-mode marked UNSUPPORTED (translation): {err}"
+                                        ));
+                                    } else {
+                                        let err_msg = format!(
+                                            "ProVerif diff-mode translation failed: {err}"
+                                        );
+                                        apply_diff_overall(
+                                            &mut rep,
+                                            OverallEngineStatus::ModelIllformed(err_msg.clone()),
+                                        );
+                                        extend_unique(&mut rep.errors, vec![err_msg.clone()]);
+                                        notes.push(err_msg);
+                                    }
+                                }
+                            }
+                        }
+                        pv_report = Some(rep);
+                    }
                     Err(ProVerifExecError::Unavailable {
                         binary,
                         install_hint,
@@ -293,18 +473,46 @@ pub fn verify_symbolic_protocol(
                 }
             }
             Err(err) => {
-                return CombinedVerificationResult {
-                    protocol_name: model.name.clone(),
-                    verdict: EngineVerdictKind::ModelIllformed,
-                    fragment: model.fragment.clone(),
-                    model_digest: model.model_digest(),
-                    tamarin_report: tam_report,
-                    proverif_report: None,
-                    replay_verifications: Vec::new(),
-                    notes: vec![format!("ProVerif translation failed: {err}")],
-                    bug_bundle_dir: None,
-                    experimental_badge: false,
-                };
+                // DS:EXT-GW5-38: treat ProVerif's unsupported-XOR / unsupported-construct error
+                // as `OverallEngineStatus::Unsupported` (not `ModelIllformed`) so Tamarin's real
+                // verified attack is never masked when both engines are requested.
+                let is_unsupported_xor_or_construct = matches!(
+                    &err,
+                    crate::ir_model::ModelError::UnsupportedConstruct(msg)
+                        if is_proverif_unsupported_exclusion(&model, msg)
+                );
+                if is_unsupported_xor_or_construct {
+                    notes.push(format!(
+                        "ProVerif marked UNSUPPORTED (translation): {err}"
+                    ));
+                    pv_report = Some(ParsedEngineReport {
+                        engine: "proverif".to_string(),
+                        version: None,
+                        exit_code: None,
+                        timed_out: false,
+                        obligations: std::collections::BTreeMap::new(),
+                        missing_obligations: Vec::new(),
+                        duplicate_obligations: Vec::new(),
+                        warnings: Vec::new(),
+                        errors: Vec::new(),
+                        advisories: Vec::new(),
+                        unrecognized_lines: Vec::new(),
+                        overall: OverallEngineStatus::Unsupported(err.to_string()),
+                    });
+                } else {
+                    return CombinedVerificationResult {
+                        protocol_name: model.name.clone(),
+                        verdict: EngineVerdictKind::ModelIllformed,
+                        fragment: model.fragment.clone(),
+                        model_digest: model.model_digest(),
+                        tamarin_report: tam_report,
+                        proverif_report: None,
+                        replay_verifications: Vec::new(),
+                        notes: vec![format!("ProVerif translation failed: {err}")],
+                        bug_bundle_dir: None,
+                        experimental_badge: false,
+                    };
+                }
             }
         }
     }
@@ -342,7 +550,148 @@ pub fn combine_reports(
     let tam_overall = tamarin_report.as_ref().map(|r| &r.overall);
     let pv_overall = proverif_report.as_ref().map(|r| &r.overall);
 
-    // 1. Check for ModelIllformed from either engine first.
+    let tam_proved = matches!(tam_overall, Some(OverallEngineStatus::Proved));
+    let pv_proved = matches!(pv_overall, Some(OverallEngineStatus::Proved));
+
+    // 1. Kimi:RT-6-3, DS:EXT-GW5-38, Kimi:RT-6-10, Kimi:RT-4-1:
+    //    Collect ALL CandidateBurnt witnesses and run mandatory independent Dolev-Yao replay
+    //    BEFORE checking ModelIllformed, Unsupported, Admitted, SanityFail, or EngineDisagreement
+    //    so real verified attacks are never masked and unverified witnesses never raise spurious
+    //    EngineDisagreement.
+    let mut all_witnesses = Vec::new();
+    if let Some(OverallEngineStatus::CandidateBurnt(ws)) = tam_overall {
+        all_witnesses.extend(ws.iter().cloned());
+    }
+    if let Some(OverallEngineStatus::CandidateBurnt(ws)) = pv_overall {
+        all_witnesses.extend(ws.iter().cloned());
+    }
+    if !all_witnesses.is_empty() {
+        for w in &all_witnesses {
+            let rv = replay_symbolic_attack(model, w);
+            replay_verifications.push(rv);
+        }
+        let any_verified = replay_verifications.iter().any(|r| r.reexecuted_verified);
+        // Kimi:RT-4-1: never silently swallow failed replay reasons when another witness verified.
+        for fr in replay_verifications.iter().filter(|r| !r.reexecuted_verified) {
+            notes.push(format!(
+                "replay failed for engine={} property=`{}`: {}",
+                fr.engine,
+                fr.property,
+                fr.failure_reason.as_deref().unwrap_or("unspecified failure")
+            ));
+        }
+        if !any_verified {
+            notes.push(
+                "REPLAY-FAILED: candidate attack witness(es) failed independent Dolev-Yao replay"
+                    .to_string(),
+            );
+            if matches!(
+                tam_overall,
+                Some(OverallEngineStatus::ModelIllformed(_) | OverallEngineStatus::Unsupported(_))
+            ) {
+                notes.push(format!("other engine (tamarin) status: {tam_overall:?}"));
+            }
+            if matches!(
+                pv_overall,
+                Some(OverallEngineStatus::ModelIllformed(_) | OverallEngineStatus::Unsupported(_))
+            ) {
+                notes.push(format!("other engine (proverif) status: {pv_overall:?}"));
+            }
+            let bundle = write_bug_bundle(
+                bundle_root,
+                "replay_failed",
+                &digest,
+                oven_source,
+                spthy_source,
+                pv_source,
+                tamarin_report.as_ref(),
+                proverif_report.as_ref(),
+                &replay_verifications,
+                &notes,
+            );
+            return CombinedVerificationResult {
+                protocol_name: model.name.clone(),
+                verdict: EngineVerdictKind::ReplayFailed,
+                fragment: model.fragment.clone(),
+                model_digest: digest,
+                tamarin_report,
+                proverif_report,
+                replay_verifications,
+                notes,
+                bug_bundle_dir: bundle,
+                experimental_badge: false,
+            };
+        }
+        if tam_proved || pv_proved {
+            notes.push(format!(
+                "ENGINE-DISAGREEMENT on `{}`: verified attack replayed while other engine reported PROVED (tamarin={tam_overall:?}, proverif={pv_overall:?})",
+                model.name
+            ));
+            let bundle = write_bug_bundle(
+                bundle_root,
+                "disagreement",
+                &digest,
+                oven_source,
+                spthy_source,
+                pv_source,
+                tamarin_report.as_ref(),
+                proverif_report.as_ref(),
+                &replay_verifications,
+                &notes,
+            );
+            return CombinedVerificationResult {
+                protocol_name: model.name.clone(),
+                verdict: EngineVerdictKind::EngineDisagreement,
+                fragment: model.fragment.clone(),
+                model_digest: digest,
+                tamarin_report,
+                proverif_report,
+                replay_verifications,
+                notes,
+                bug_bundle_dir: bundle,
+                experimental_badge: false,
+            };
+        }
+        notes.push("attack witness independently replayed and verified".to_string());
+        if matches!(
+            tam_overall,
+            Some(
+                OverallEngineStatus::ModelIllformed(_)
+                    | OverallEngineStatus::Unsupported(_)
+                    | OverallEngineStatus::Admitted(_)
+            )
+        ) {
+            notes.push(format!(
+                "tamarin did not confirm (attack already verified by replay): {tam_overall:?}"
+            ));
+        }
+        if matches!(
+            pv_overall,
+            Some(
+                OverallEngineStatus::ModelIllformed(_)
+                    | OverallEngineStatus::Unsupported(_)
+                    | OverallEngineStatus::Admitted(_)
+            )
+        ) {
+            notes.push(format!(
+                "proverif did not confirm (attack already verified by replay): {pv_overall:?}"
+            ));
+        }
+        return CombinedVerificationResult {
+            protocol_name: model.name.clone(),
+            verdict: EngineVerdictKind::Burnt,
+            fragment: model.fragment.clone(),
+            model_digest: digest,
+            tamarin_report,
+            proverif_report,
+            replay_verifications,
+            notes,
+            bug_bundle_dir: None,
+            experimental_badge: false,
+        };
+    }
+
+    // 2. Check for ModelIllformed from either engine when no verified attack witness exists.
     if let Some(OverallEngineStatus::ModelIllformed(reason)) = tam_overall {
         notes.push(format!("tamarin reported MODEL-ILLFORMED: {reason}"));
         return CombinedVerificationResult {
@@ -374,104 +723,130 @@ pub fn combine_reports(
         };
     }
 
-    // 2. Check for conflicting definite answers: PROVED vs CandidateBurnt -> ENGINE-DISAGREEMENT!
-    let tam_proved = matches!(tam_overall, Some(OverallEngineStatus::Proved));
-    let pv_proved = matches!(pv_overall, Some(OverallEngineStatus::Proved));
-    let tam_burnt = matches!(tam_overall, Some(OverallEngineStatus::CandidateBurnt(_)));
-    let pv_burnt = matches!(pv_overall, Some(OverallEngineStatus::CandidateBurnt(_)));
-
-    if (tam_proved && pv_burnt) || (pv_proved && tam_burnt) {
-        notes.push(format!(
-            "ENGINE-DISAGREEMENT on `{}`: tamarin={tam_overall:?}, proverif={pv_overall:?}",
-            model.name
-        ));
-        let bundle = write_bug_bundle(
-            bundle_root,
-            "disagreement",
-            &digest,
-            oven_source,
-            spthy_source,
-            pv_source,
-            tamarin_report.as_ref(),
-            proverif_report.as_ref(),
-            &replay_verifications,
-            &notes,
-        );
+    // 3. Kimi:RT-1-8 & Opus:RT-6-1: NEVER demote admitted axioms or failed O12 sanity
+    //    from either engine to advisory and return `Proved`.
+    let tam_sanity_fail = tamarin_report
+        .as_ref()
+        .map(report_sanity_failures)
+        .unwrap_or_default();
+    let pv_sanity_fail = proverif_report
+        .as_ref()
+        .map(report_sanity_failures)
+        .unwrap_or_default();
+    if !tam_sanity_fail.is_empty() || !pv_sanity_fail.is_empty() {
+        let has_explicit_sanity_fail = [&tamarin_report, &proverif_report]
+            .into_iter()
+            .flatten()
+            .any(|rep| {
+                rep.obligations
+                    .values()
+                    .any(|s| matches!(s, crate::status::ObligationStatus::SanityFail { .. }))
+            });
+        if !tam_sanity_fail.is_empty() {
+            notes.push(format!(
+                "tamarin failed O12 sanity check: {}",
+                tam_sanity_fail.join("; ")
+            ));
+        }
+        if !pv_sanity_fail.is_empty() {
+            notes.push(format!(
+                "proverif failed O12 sanity check: {}",
+                pv_sanity_fail.join("; ")
+            ));
+        }
         return CombinedVerificationResult {
             protocol_name: model.name.clone(),
-            verdict: EngineVerdictKind::EngineDisagreement,
+            verdict: if has_explicit_sanity_fail {
+                EngineVerdictKind::ModelIllformed
+            } else {
+                EngineVerdictKind::Unknown
+            },
             fragment: model.fragment.clone(),
             model_digest: digest,
             tamarin_report,
             proverif_report,
             replay_verifications,
             notes,
-            bug_bundle_dir: bundle,
+            bug_bundle_dir: None,
             experimental_badge: false,
         };
     }
 
-    // 3. Collect candidate attack witnesses and run independent replay!
-    let mut all_witnesses = Vec::new();
-    if let Some(OverallEngineStatus::CandidateBurnt(ws)) = tam_overall {
-        all_witnesses.extend(ws.iter().cloned());
-    }
-    if let Some(OverallEngineStatus::CandidateBurnt(ws)) = pv_overall {
-        all_witnesses.extend(ws.iter().cloned());
-    }
-    if !all_witnesses.is_empty() {
-        for w in &all_witnesses {
-            let rv = replay_symbolic_attack(model, w);
-            replay_verifications.push(rv);
+    let tam_admitted = tamarin_report
+        .as_ref()
+        .map(report_admitted_items)
+        .unwrap_or_default();
+    let pv_admitted = proverif_report
+        .as_ref()
+        .map(report_admitted_items)
+        .unwrap_or_default();
+    if !tam_admitted.is_empty() || !pv_admitted.is_empty() {
+        if !tam_admitted.is_empty() {
+            notes.push(format!(
+                "tamarin reported admitted axiom(s): {}; refusing to return PROVED",
+                tam_admitted.join("; ")
+            ));
         }
-        let any_verified = replay_verifications.iter().any(|r| r.reexecuted_verified);
-        if any_verified {
-            notes.push("attack witness independently replayed and verified".to_string());
-            return CombinedVerificationResult {
-                protocol_name: model.name.clone(),
-                verdict: EngineVerdictKind::Burnt,
-                fragment: model.fragment.clone(),
-                model_digest: digest,
-                tamarin_report,
-                proverif_report,
-                replay_verifications,
-                notes,
-                bug_bundle_dir: None,
-                experimental_badge: false,
-            };
-        } else {
-            notes.push(
-                "REPLAY-FAILED: candidate attack witness(es) failed independent Dolev-Yao replay"
-                    .to_string(),
-            );
-            let bundle = write_bug_bundle(
-                bundle_root,
-                "replay_failed",
-                &digest,
-                oven_source,
-                spthy_source,
-                pv_source,
-                tamarin_report.as_ref(),
-                proverif_report.as_ref(),
-                &replay_verifications,
-                &notes,
-            );
-            return CombinedVerificationResult {
-                protocol_name: model.name.clone(),
-                verdict: EngineVerdictKind::ReplayFailed,
-                fragment: model.fragment.clone(),
-                model_digest: digest,
-                tamarin_report,
-                proverif_report,
-                replay_verifications,
-                notes,
-                bug_bundle_dir: bundle,
-                experimental_badge: false,
-            };
+        if !pv_admitted.is_empty() {
+            notes.push(format!(
+                "proverif reported admitted axiom(s): {}; refusing to return PROVED",
+                pv_admitted.join("; ")
+            ));
         }
+        return CombinedVerificationResult {
+            protocol_name: model.name.clone(),
+            verdict: EngineVerdictKind::Unknown,
+            fragment: model.fragment.clone(),
+            model_digest: digest,
+            tamarin_report,
+            proverif_report,
+            replay_verifications,
+            notes,
+            bug_bundle_dir: None,
+            experimental_badge: false,
+        };
     }
 
-    // 4. Both PROVED or PROVED + UNKNOWN(NO-PROOF | INCONCLUSIVE) -> PROVED (with provenance).
+    // 4. Kimi:RT-1-7: zero security obligations must NEVER return `Proved`.
+    if model.obligations.is_empty() {
+        notes.push("protocol has 0 security obligations".to_string());
+        return CombinedVerificationResult {
+            protocol_name: model.name.clone(),
+            verdict: EngineVerdictKind::Unknown,
+            fragment: model.fragment.clone(),
+            model_digest: digest,
+            tamarin_report,
+            proverif_report,
+            replay_verifications,
+            notes,
+            bug_bundle_dir: None,
+            experimental_badge: false,
+        };
+    }
+
+    // Kimi:RT-1-35: Refuse to award `Proved` when the protocol uses unframed variable-length
+    // concatenation (`||`) lowered as injective tuple pairing; verified `Burnt` attacks remain.
+    if model.has_unframed_concat && (tam_proved || pv_proved) {
+        notes.push(
+            "unframed concatenation (`||`) cannot be soundly proved under injective symbolic tuple pairing; use fixed-width inputs or injective transcript encoding".to_string(),
+        );
+        return CombinedVerificationResult {
+            protocol_name: model.name.clone(),
+            verdict: EngineVerdictKind::Unknown,
+            fragment: model.fragment.clone(),
+            model_digest: digest,
+            tamarin_report,
+            proverif_report,
+            replay_verifications,
+            notes,
+            bug_bundle_dir: None,
+            experimental_badge: false,
+        };
+    }
+
+    // 5. Both PROVED or PROVED + UNKNOWN(NO-PROOF | INCONCLUSIVE | UNSUPPORTED) -> PROVED.
+    //    Opus:RT-6-1: only list the proving engine(s) as PROVED; never imply an Unknown engine proved it.
+    //    Opus:RT-6-5: default missing version to `"unknown"`, never hardcoded `"2.05"`.
     if tam_proved || pv_proved {
         if let Some(rep) = &tamarin_report {
             if matches!(rep.overall, OverallEngineStatus::Proved) {
@@ -481,18 +856,18 @@ pub fn combine_reports(
                     &digest[..12.min(digest.len())]
                 ));
             } else {
-                notes.push(format!("advisory (tamarin): {:?}", rep.overall));
+                notes.push(format!("tamarin did NOT prove (status: {:?})", rep.overall));
             }
         }
         if let Some(rep) = &proverif_report {
             if matches!(rep.overall, OverallEngineStatus::Proved) {
                 notes.push(format!(
                     "PROVED by proverif ({}, digest={})",
-                    rep.version.as_deref().unwrap_or("2.05"),
+                    rep.version.as_deref().unwrap_or("unknown"),
                     &digest[..12.min(digest.len())]
                 ));
             } else {
-                notes.push(format!("advisory (proverif): {:?}", rep.overall));
+                notes.push(format!("proverif did NOT prove (status: {:?})", rep.overall));
             }
         }
         return CombinedVerificationResult {
@@ -527,6 +902,145 @@ pub fn combine_reports(
     }
 }
 
+fn is_proverif_unsupported_exclusion(model: &SymbolicProtocolModel, err: &str) -> bool {
+    let msg_lower = err.to_ascii_lowercase();
+    model.has_xor
+        || model.has_pairing
+        || msg_lower.contains("xor")
+        || msg_lower.contains("keystreamunique")
+        || msg_lower.contains("pairing")
+}
+
+fn obligation_status_severity(status: &crate::status::ObligationStatus) -> u8 {
+    match status {
+        crate::status::ObligationStatus::SanityPass { .. }
+        | crate::status::ObligationStatus::Proved { .. } => 0,
+        crate::status::ObligationStatus::UnknownNoProof { .. }
+        | crate::status::ObligationStatus::UnknownInconclusive { .. } => 1,
+        crate::status::ObligationStatus::Admitted { .. } => 2,
+        crate::status::ObligationStatus::SanityFail { .. } => 3,
+        crate::status::ObligationStatus::ModelIllformed { .. } => 4,
+        crate::status::ObligationStatus::CandidateBurnt { .. } => 5,
+    }
+}
+
+fn overall_status_severity(status: &OverallEngineStatus) -> u8 {
+    match status {
+        OverallEngineStatus::Proved => 0,
+        OverallEngineStatus::Unsupported(_) => 1,
+        OverallEngineStatus::UnknownNoProof(_) => 2,
+        OverallEngineStatus::UnknownInconclusive(_) => 3,
+        OverallEngineStatus::Admitted(_) => 4,
+        OverallEngineStatus::ModelIllformed(_) => 5,
+        OverallEngineStatus::CandidateBurnt(_) => 6,
+    }
+}
+
+fn apply_diff_overall(base: &mut ParsedEngineReport, diff_overall: OverallEngineStatus) -> bool {
+    if overall_status_severity(&diff_overall) > overall_status_severity(&base.overall) {
+        base.overall = diff_overall;
+        true
+    } else {
+        false
+    }
+}
+
+fn extend_unique(target: &mut Vec<String>, extra: Vec<String>) {
+    for item in extra {
+        if !target.contains(&item) {
+            target.push(item);
+        }
+    }
+}
+
+fn merge_additive_diff_report(
+    base: &mut ParsedEngineReport,
+    diff: ParsedEngineReport,
+    diff_source: String,
+    active_source: &mut String,
+) {
+    for (k, v) in diff.obligations {
+        match base.obligations.get(&k) {
+            Some(existing)
+                if obligation_status_severity(&v) <= obligation_status_severity(existing) => {}
+            _ => {
+                base.obligations.insert(k, v);
+            }
+        }
+    }
+    extend_unique(&mut base.warnings, diff.warnings);
+    extend_unique(&mut base.errors, diff.errors);
+    extend_unique(&mut base.advisories, diff.advisories);
+    extend_unique(&mut base.missing_obligations, diff.missing_obligations);
+    extend_unique(&mut base.duplicate_obligations, diff.duplicate_obligations);
+    extend_unique(&mut base.unrecognized_lines, diff.unrecognized_lines);
+    let diff_is_burnt = matches!(diff.overall, OverallEngineStatus::CandidateBurnt(_));
+    if apply_diff_overall(base, diff.overall) && diff_is_burnt {
+        *active_source = diff_source;
+    }
+}
+
+fn report_admitted_items(rep: &ParsedEngineReport) -> Vec<String> {
+    let mut items = Vec::new();
+    if let OverallEngineStatus::Admitted(list) = &rep.overall {
+        items.extend(list.iter().cloned());
+    }
+    for (name, status) in &rep.obligations {
+        if let crate::status::ObligationStatus::Admitted { items: ob_items } = status {
+            for it in ob_items {
+                items.push(format!("{name}: {it}"));
+            }
+        }
+    }
+    items
+}
+
+fn report_sanity_failures(rep: &ParsedEngineReport) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (name, status) in &rep.obligations {
+        if let crate::status::ObligationStatus::SanityFail { detail } = status {
+            failures.push(format!("{name}: {detail}"));
+        }
+    }
+    if let OverallEngineStatus::UnknownInconclusive(reason) = &rep.overall {
+        let lower = reason.to_ascii_lowercase();
+        if lower.contains("sanity-failed")
+            || lower.contains("sanity fail")
+            || lower.contains("vacuous")
+        {
+            failures.push(reason.clone());
+        }
+    }
+    failures
+}
+
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        match builder.create(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "bug bundle path is not a regular directory",
+            ));
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_bug_bundle(
     bundle_root: Option<&Path>,
@@ -540,12 +1054,14 @@ fn write_bug_bundle(
     replays: &[ReplayVerification],
     notes: &[String],
 ) -> Option<PathBuf> {
-    let base_dir = bundle_root
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("proofoven_bug_bundles"));
+    // Opus:RT-6-4: write bug bundles into a private user-scoped 0700 directory (pid-scoped
+    // default under temp_dir, never predictable world-readable `/tmp/proofoven_bug_bundles`).
+    let base_dir = bundle_root.map(PathBuf::from).unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("proofoven_bug_bundles_{}", std::process::id()))
+    });
     let short_hash = &digest[..12.min(digest.len())];
     let dir = base_dir.join(format!("{prefix}_{short_hash}"));
-    if std::fs::create_dir_all(&dir).is_err() {
+    if create_private_dir(&base_dir).is_err() || create_private_dir(&dir).is_err() {
         return None;
     }
     let _ = std::fs::write(dir.join("source.oven"), oven_source);

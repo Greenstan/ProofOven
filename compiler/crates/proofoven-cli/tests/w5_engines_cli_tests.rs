@@ -305,8 +305,10 @@ fn rt_w5_04_bake_stage2_engine_disagreement_exits_6_all_formats() {
     ));
     std::fs::create_dir_all(&tmp).expect("create tmp dir");
 
-    // Shim Tamarin: report `verified` for `exists-trace` sanity lemmas and `falsified` for
-    // `all-traces` security lemmas so Stage 2 sees a `CandidateBurnt` result.
+    // Shim Tamarin: emit a replayable witness block for `sec_bob_nb` before
+    // `summary of summaries:`, mark `exists-trace` sanity lemmas and other
+    // `all-traces` lemmas `verified`, and mark `sec_bob_nb` `falsified` so
+    // Stage 2 replays Lowe's attack on C11 and gets a verified `Burnt` verdict.
     write_executable_shim(
         &tmp,
         "tamarin-prover",
@@ -319,7 +321,20 @@ case "$1" in
 esac
 last=""
 for a in "$@"; do last="$a"; done
+while IFS= read -r line; do
+  case "$line" in
+    "lemma sec_bob_nb:"*)
+      echo "lemma sec_bob_nb:"
+      echo "  solve(!KU(~nb))"
+      echo "end"
+      echo ""
+      break
+      ;;
+  esac
+done < "$last"
 echo "summary of summaries:"
+echo ""
+echo "analyzed: $last"
 echo ""
 while IFS= read -r line; do
   case "$line" in
@@ -331,7 +346,14 @@ while IFS= read -r line; do
           echo "  ${name} (exists-trace): verified (2 steps)"
           ;;
         *)
-          echo "  ${name} (all-traces): falsified - found trace (3 steps)"
+          case "$name" in
+            sec_bob_nb)
+              echo "  ${name} (all-traces): falsified - found trace (3 steps)"
+              ;;
+            *)
+              echo "  ${name} (all-traces): verified (2 steps)"
+              ;;
+          esac
           ;;
       esac
       ;;
@@ -342,8 +364,10 @@ exit 0
 "#,
     );
 
-    // Shim ProVerif: report `is true.` for every `query` so ProVerif returns `Proved` and
-    // conflicts with Tamarin's `CandidateBurnt` -> `EngineDisagreement` (exit code 6).
+    // Shim ProVerif: mark reachability-sanity queries `is false.` (reachable)
+    // and security queries (`attacker(` or `inj-event(`) `is true.` so ProVerif
+    // parses as `OverallEngineStatus::Proved` and conflicts with Tamarin's
+    // replayed `Burnt` -> `EngineDisagreement` (exit code 6).
     write_executable_shim(
         &tmp,
         "proverif",
@@ -373,10 +397,13 @@ while IFS= read -r line; do
           ;;
       esac
       case "$body" in
-        *==\>*)
+        *attacker\(*|*inj-event\(*)
           echo "Query ${body} is true."
           ;;
-        event\(*)
+        *event\(*==\>*)
+          echo "Query ${body} is false."
+          ;;
+        *event\(*)
           echo "Query not ${body} is false."
           ;;
         *)
@@ -391,14 +418,14 @@ exit 0
 "#,
     );
 
-    let g05 = "specs/17-verified-reliability/corpus/G_literature/G05_nslpk_fixed_standing.oven";
+    let c11 = "specs/17-verified-reliability/corpus/C_structural/C11_nspk_no_lowe.oven";
     let path_env = format!("{}", tmp.display());
 
     let plain = Command::new(env!("CARGO_BIN_EXE_oven"))
         .current_dir(repo_root())
         .env("PATH", &path_env)
         .env("HOME", "/nonexistent-po-w5-home")
-        .args(["bake", "--engine", "both", "--no-lean", "--format", "plain", g05])
+        .args(["bake", "--engine", "both", "--no-lean", "--format", "plain", c11])
         .output()
         .expect("run bake plain");
     let plain_out = String::from_utf8_lossy(&plain.stdout);
@@ -419,7 +446,7 @@ exit 0
         .current_dir(repo_root())
         .env("PATH", &path_env)
         .env("HOME", "/nonexistent-po-w5-home")
-        .args(["bake", "--engine", "both", "--no-lean", "--format", "json", g05])
+        .args(["bake", "--engine", "both", "--no-lean", "--format", "json", c11])
         .output()
         .expect("run bake json");
     assert_eq!(
@@ -440,7 +467,7 @@ exit 0
         .current_dir(repo_root())
         .env("PATH", &path_env)
         .env("HOME", "/nonexistent-po-w5-home")
-        .args(["bake", "--engine", "both", "--no-lean", "--format", "sarif", g05])
+        .args(["bake", "--engine", "both", "--no-lean", "--format", "sarif", c11])
         .output()
         .expect("run bake sarif");
     assert_eq!(

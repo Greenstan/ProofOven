@@ -17,7 +17,9 @@ use crate::registry::{
     augmented_path_env, parse_tamarin_semver, parse_tamarin_version, EngineAvailability,
     EngineRegistry,
 };
-use crate::status::{parse_tamarin_status, ObligationKind, ParsedEngineReport};
+use crate::status::{
+    parse_tamarin_status_for_file, ObligationKind, ParsedEngineReport,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -85,11 +87,37 @@ impl std::fmt::Display for TamarinExecError {
 
 impl std::error::Error for TamarinExecError {}
 
-/// Static safety validator enforcing Tamarin `#917` defect guard:
+const CANONICAL_EQUALITY_RESTRICTION_NAME: &str = "Equality";
+const CANONICAL_EQUALITY_RESTRICTION_FORMULA: &str = "All x y #i. Eq(x, y) @ i ==> x = y";
+const CANONICAL_ONE_KEY_RESTRICTION_NAME: &str = "OneKeyPerAgent";
+const CANONICAL_ONE_KEY_RESTRICTION_FORMULA: &str = "All A #i #j. Reg(A)@i & Reg(A)@j ==> #i = #j";
+
+fn is_canonical_restriction(name: &str, formula: &str) -> bool {
+    let trimmed = formula.trim();
+    if name == CANONICAL_EQUALITY_RESTRICTION_NAME {
+        return trimmed == CANONICAL_EQUALITY_RESTRICTION_FORMULA;
+    }
+    if name == CANONICAL_ONE_KEY_RESTRICTION_NAME {
+        return trimmed == CANONICAL_ONE_KEY_RESTRICTION_FORMULA;
+    }
+    if let Some(k) = name.strip_prefix("OneShkPerPair_") {
+        if !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            let expected =
+                format!("All A B #i #j. RegShk_{k}(A, B)@i & RegShk_{k}(A, B)@j ==> #i = #j");
+            return trimmed == expected;
+        }
+    }
+    false
+}
+
+/// Static safety validator enforcing Tamarin `#917` defect guard and
+/// canonical restriction allowlisting:
 /// - Rejects any `last(` call inside any `restriction <name>: "..."` block
 ///   (quote-aware comment-stripped scan with escaped-quote handling inside
 ///   restriction formulas so comments or `\"` cannot evade or spoof detection).
 /// - Rejects raw `axiom` declarations (deprecated & unverified).
+/// - Rejects any `restriction` other than the exact canonical restrictions
+///   emitted by this translator (`Equality`, `OneKeyPerAgent`, `OneShkPerPair_<k>`).
 pub fn validate_tamarin_model(source: &str) -> Result<(), String> {
     let stripped = strip_spthy_comments(source);
     let bytes = stripped.as_bytes();
@@ -123,7 +151,25 @@ pub fn validate_tamarin_model(source: &str) -> Result<(), String> {
             }
             if word == "restriction" {
                 let mut j = i;
-                while j < len && bytes[j] != b'"' {
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let name_start = j;
+                while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                let rname = &stripped[name_start..j];
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if rname.is_empty() || j >= len || bytes[j] != b':' {
+                    return Err(
+                        "Tamarin #917 guard: malformed `restriction` header (expected `restriction <name>: \"...\"`)"
+                            .to_string(),
+                    );
+                }
+                j += 1;
+                while j < len && bytes[j].is_ascii_whitespace() {
                     j += 1;
                 }
                 if j >= len || bytes[j] != b'"' {
@@ -136,6 +182,11 @@ pub fn validate_tamarin_model(source: &str) -> Result<(), String> {
                 if contains_last_atom(formula) {
                     return Err(format!(
                         "Tamarin #917 guard: `last(...)` forbidden inside restriction formula `{formula}`"
+                    ));
+                }
+                if !is_canonical_restriction(rname, formula) {
+                    return Err(format!(
+                        "Tamarin guard: unauthorized restriction `{rname}` forbidden (only canonical generated restrictions allowed)"
                     ));
                 }
                 i = end_after_quote;
@@ -340,8 +391,25 @@ fn swap_diff_in_term(term: &mut SymTerm) {
 }
 
 /// Translate an audited `SymbolicProtocolModel` into a self-contained Tamarin `.spthy` theory.
+///
+/// Defaults to `--diff` mode when `model.has_diff` is `true`, and trace mode otherwise.
 pub fn translate_to_tamarin(
     model: &SymbolicProtocolModel,
+) -> Result<TranslatedTamarin, ModelError> {
+    translate_to_tamarin_with_mode(model, model.has_diff)
+}
+
+/// Translate an audited `SymbolicProtocolModel` into a self-contained Tamarin `.spthy` theory
+/// with explicit trace (`diff_mode = false`) vs observational-equivalence (`diff_mode = true`)
+/// mode (`FAM-11`).
+///
+/// - When `diff_mode == false`: renders `SymTerm::Diff { left, .. }` as `left` so trace secrecy
+///   and agreement lemmas remain verifiable, and omits `DiffEquiv` from `expected_obligations`.
+/// - When `diff_mode == true`: renders `SymTerm::Diff { left, right }` as `diff(left, right)`
+///   and includes `Observational_equivalence` (plus sanity and trace lemmas) for `--diff` mode.
+pub fn translate_to_tamarin_with_mode(
+    model: &SymbolicProtocolModel,
+    diff_mode: bool,
 ) -> Result<TranslatedTamarin, ModelError> {
     if model.roles.len() > 2 {
         return Err(ModelError::UnsupportedConstruct(format!(
@@ -409,9 +477,9 @@ pub fn translate_to_tamarin(
         out.push_str(
             "rule Register_pk:\n  [ Fr(~sk) ]\n  --[ Reg($A) ]->\n  [ !Ltk($A, ~sk), !Pk($A, pk(~sk)), Out(pk(~sk)) ]\n\n",
         );
-        out.push_str(
-            "restriction OneKeyPerAgent:\n  \"All A #i #j. Reg(A)@i & Reg(A)@j ==> #i = #j\"\n\n",
-        );
+        out.push_str(&format!(
+            "restriction {CANONICAL_ONE_KEY_RESTRICTION_NAME}:\n  \"{CANONICAL_ONE_KEY_RESTRICTION_FORMULA}\"\n\n"
+        ));
         if malicious {
             out.push_str(
                 "rule Reveal_ltk:\n  [ !Ltk($A, sk) ]\n  --[ RevLtk($A) ]->\n  [ Out(sk) ]\n\n",
@@ -470,6 +538,7 @@ pub fn translate_to_tamarin(
     let mut commit_events: BTreeMap<String, String> = BTreeMap::new(); // role -> Commit_<Role>
     let mut complete_events: Vec<(String, String)> = Vec::new(); // (role, ProtoComplete_<Role>)
     let mut ks_action_emitted = false;
+    let mut has_assert_eq = false;
     let mut emit_roles_rules = String::new();
 
     // Pre-index secrecy obligations by role & var
@@ -529,6 +598,7 @@ pub fn translate_to_tamarin(
         let segments = split_role_into_rule_segments(&role.steps);
 
         let mut env_terms: BTreeMap<String, String> = BTreeMap::new();
+        let mut recv_plaintexts: BTreeMap<String, String> = BTreeMap::new();
         let mut fresh_vars: BTreeSet<String> = BTreeSet::new();
         let mut bound_vars: BTreeSet<String> = BTreeSet::new();
         let mut state_vars: Vec<String> = vec![self_id.clone()];
@@ -560,7 +630,15 @@ pub fn translate_to_tamarin(
             let mut need_own_sk = false;
             let mut need_peer_pk = false;
             let mut seg_shks = BTreeSet::new();
-            scan_segment_needs(seg, role, model, &mut need_own_sk, &mut need_peer_pk, &mut seg_shks);
+            scan_segment_needs(
+                seg,
+                role,
+                model,
+                diff_mode,
+                &mut need_own_sk,
+                &mut need_peer_pk,
+                &mut seg_shks,
+            );
 
             if need_own_sk && !sk_loaded {
                 let sk_var = format!("sk_{}", role.safe_name.to_ascii_lowercase());
@@ -578,7 +656,6 @@ pub fn translate_to_tamarin(
             let mut seg_recv_vars: Vec<String> = Vec::new();
             let mut pending_in_actions: Vec<String> = Vec::new();
             let mut seg_out_tag: Option<(String, String)> = None;
-            let mut seg_assert_eqs: Vec<(SymTerm, SymTerm)> = Vec::new();
 
             for step in seg {
                 match step {
@@ -618,26 +695,23 @@ pub fn translate_to_tamarin(
                             }
                             RecvExpect::AencTuple { items } => {
                                 let mut parts = Vec::new();
+                                let mut untagged_parts = Vec::new();
                                 if let Some(t) = &tag {
                                     parts.push(format!("'{t}'"));
                                 }
                                 for it in items {
-                                    match it {
+                                    let rendered_item = match it {
                                         RecvPatternItem::CheckVar(v) => {
-                                            parts.push(
-                                                env_terms.get(v).cloned().unwrap_or_else(|| v.clone()),
-                                            );
+                                            env_terms.get(v).cloned().unwrap_or_else(|| v.clone())
                                         }
-                                        RecvPatternItem::CheckPeer => {
-                                            parts.push(peer_id.clone());
-                                        }
+                                        RecvPatternItem::CheckPeer => peer_id.clone(),
                                         RecvPatternItem::BindPeer => {
                                             knows_peer = true;
                                             if !state_vars.contains(&peer_id) {
                                                 state_vars.push(peer_id.clone());
                                                 state_known.insert(peer_id.clone());
                                             }
-                                            parts.push(peer_id.clone());
+                                            peer_id.clone()
                                         }
                                         RecvPatternItem::BindVar(v) => {
                                             bound_vars.insert(v.clone());
@@ -646,10 +720,18 @@ pub fn translate_to_tamarin(
                                                 state_vars.push(v.clone());
                                             }
                                             seg_recv_vars.push(v.clone());
-                                            parts.push(v.clone());
+                                            v.clone()
                                         }
-                                    }
+                                    };
+                                    untagged_parts.push(rendered_item.clone());
+                                    parts.push(rendered_item);
                                 }
+                                let plain_repr = if untagged_parts.len() == 1 {
+                                    untagged_parts[0].clone()
+                                } else {
+                                    format!("<{}>", untagged_parts.join(", "))
+                                };
+                                recv_plaintexts.insert(msg_var.clone(), plain_repr);
                                 let ct = format!("aenc(<{}>, pk({sk_var}))", parts.join(", "));
                                 if let Some(t) = &tag {
                                     for it in items {
@@ -691,6 +773,7 @@ pub fn translate_to_tamarin(
                                         v.clone()
                                     }
                                 };
+                                recv_plaintexts.insert(msg_var.clone(), inner.clone());
                                 if let Some(t) = &tag {
                                     format!("aenc(<'{t}', {inner}>, pk({sk_var}))")
                                 } else {
@@ -731,8 +814,27 @@ pub fn translate_to_tamarin(
                         premises.push(format!("In({in_pat})"));
                     }
                     RoleStep::Bind { var, term } => {
-                        // Skip redundant `x = PKE_Dec(sk, m)` since `In(aenc(...))` already matched.
-                        if matches!(term, SymTerm::Adec { .. }) {
+                        // Skip redundant `x = PKE_Dec(sk, m)` since `In(aenc(...))` already matched,
+                        // but preserve the matched plaintext alias in `env_terms` when `var` is not
+                        // already resolvable (so `RoleStep::Output` referencing e.g. `nb_check`
+                        // never emits an unbound variable in Tamarin).
+                        if let SymTerm::Adec { ct, .. } = term {
+                            if lookup_term_expr(var, &env_terms).is_none()
+                                && var
+                                    .strip_suffix("i_rec")
+                                    .and_then(|s| env_terms.get(&format!("{s}_i")))
+                                    .is_none()
+                                && var
+                                    .strip_suffix("r_rec")
+                                    .and_then(|s| env_terms.get(&format!("{s}_r")))
+                                    .is_none()
+                            {
+                                if let SymTerm::Var(ct_var) = ct.as_ref() {
+                                    if let Some(plain) = recv_plaintexts.get(ct_var) {
+                                        env_terms.insert(var.clone(), plain.clone());
+                                    }
+                                }
+                            }
                             continue;
                         }
                         let tag = send_tags.get(&(role.name.clone(), var.clone())).map(String::as_str);
@@ -744,12 +846,34 @@ pub fn translate_to_tamarin(
                             &self_id,
                             &peer_id,
                             tag,
+                            diff_mode,
                         );
                         env_terms.insert(var.clone(), rendered);
                         bound_vars.insert(var.clone());
                     }
                     RoleStep::AssertEq { lhs, rhs } => {
-                        seg_assert_eqs.push((lhs.clone(), rhs.clone()));
+                        has_assert_eq = true;
+                        let lhs_t = render_tamarin_term(
+                            lhs,
+                            role,
+                            model,
+                            &env_terms,
+                            &self_id,
+                            &peer_id,
+                            None,
+                            diff_mode,
+                        );
+                        let rhs_t = render_tamarin_term(
+                            rhs,
+                            role,
+                            model,
+                            &env_terms,
+                            &self_id,
+                            &peer_id,
+                            None,
+                            diff_mode,
+                        );
+                        actions.push(format!("Eq({lhs_t}, {rhs_t})"));
                     }
                     RoleStep::Send { msg_var, msg, .. } => {
                         let tag = send_tags
@@ -763,8 +887,8 @@ pub fn translate_to_tamarin(
                             &self_id,
                             &peer_id,
                             tag.as_deref(),
+                            diff_mode,
                         );
-                        // For C13 ticket verification, bind `assert(ticket == expected)` cleanly in receiver.
                         if let Some(t) = tag {
                             let out_name = format!("OUT_{r_safe}_{rule_idx}");
                             actions.push(format!("{out_name}({rendered})"));
@@ -780,7 +904,17 @@ pub fn translate_to_tamarin(
                         ks_action_emitted = true;
                     }
                     RoleStep::Output { term } => {
-                        let _ = term;
+                        let rendered = render_tamarin_term(
+                            term,
+                            role,
+                            model,
+                            &env_terms,
+                            &self_id,
+                            &peer_id,
+                            None,
+                            diff_mode,
+                        );
+                        actions.push(format!("RoleOutput({self_id}, {rendered})"));
                     }
                     RoleStep::Verify { cond } => {
                         return Err(ModelError::UnsupportedConstruct(format!(
@@ -819,32 +953,6 @@ pub fn translate_to_tamarin(
                     env_terms.insert(skey.clone(), skey.clone());
                     if !state_vars.contains(skey) {
                         state_vars.push(skey.clone());
-                    }
-                }
-            }
-
-            // Rewrite `In(<k_ab, $A, ticket>)` when a following `AssertEq` checks `ticket == hmac(...)`
-            // using identifier-boundary-safe token replacement (RT-W5-12).
-            if !seg_assert_eqs.is_empty() {
-                for (lhs, rhs) in &seg_assert_eqs {
-                    if let SymTerm::Var(ticket_var) = lhs {
-                        let rhs_t = render_tamarin_term(
-                            rhs,
-                            role,
-                            model,
-                            &env_terms,
-                            &self_id,
-                            &peer_id,
-                            None,
-                        );
-                        for p in &mut premises {
-                            if p.starts_with("In(<") {
-                                let replaced = replace_ident_token(p, ticket_var, &rhs_t);
-                                if replaced != *p {
-                                    *p = replaced;
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -946,9 +1054,25 @@ pub fn translate_to_tamarin(
         }
     }
 
+    if has_assert_eq {
+        out.push_str(&format!(
+            "restriction {CANONICAL_EQUALITY_RESTRICTION_NAME}:\n  \"{CANONICAL_EQUALITY_RESTRICTION_FORMULA}\"\n\n"
+        ));
+    }
+
     out.push_str(&emit_roles_rules);
 
     let mut expected_obligations: Vec<(String, ObligationKind)> = Vec::new();
+    let mut emitted_lemma_ids: BTreeSet<String> = BTreeSet::new();
+    let mut record_lemma_id = |raw_id: &str| -> Result<String, ModelError> {
+        let sanitized = sanitize_ident(raw_id)?;
+        if !emitted_lemma_ids.insert(sanitized.clone()) {
+            return Err(ModelError::UnsupportedConstruct(format!(
+                "duplicate Tamarin lemma identifier `{sanitized}`"
+            )));
+        }
+        Ok(sanitized)
+    };
 
     // Emit checked `[sources]` lemma whenever aenc partial-deconstruction pairs exist
     if !source_in_checks.is_empty() && !source_out_actions.is_empty() {
@@ -961,11 +1085,12 @@ pub fn translate_to_tamarin(
             }
         }
         if !disjuncts.is_empty() {
+            let types_id = record_lemma_id("types")?;
             out.push_str(&format!(
-                "lemma types [sources]:\n  \"{}\"\n\n",
+                "lemma {types_id} [sources]:\n  \"{}\"\n\n",
                 disjuncts.join("\n   & ")
             ));
-            expected_obligations.push(("types".to_string(), ObligationKind::SecurityAllTraces));
+            expected_obligations.push((types_id, ObligationKind::SecurityAllTraces));
         }
     }
 
@@ -997,7 +1122,8 @@ pub fn translate_to_tamarin(
 
     // Mandatory `exists-trace` sanity lemmas (vacuity defense, plan/engines.md §3.2)
     for (rname, comp) in &complete_events {
-        let lemma_name = format!("sanity_exec_{}", sanitize_ident(&rname.to_ascii_lowercase())?);
+        let raw_lemma_name = format!("sanity_exec_{}", sanitize_ident(&rname.to_ascii_lowercase())?);
+        let lemma_name = record_lemma_id(&raw_lemma_name)?;
         let guard = not_rev_guard("A", "B");
         if guard.is_empty() {
             out.push_str(&format!(
@@ -1019,7 +1145,9 @@ pub fn translate_to_tamarin(
                 if emitted_sec_ids.contains(id) {
                     let act = &sec_events[id];
                     if sanity_facts_emitted.insert(act.clone()) {
-                        let sname = format!("sanity_ant_{}", sanitize_ident(&id.to_ascii_lowercase())?);
+                        let raw_sname =
+                            format!("sanity_ant_{}", sanitize_ident(&id.to_ascii_lowercase())?);
+                        let sname = record_lemma_id(&raw_sname)?;
                         out.push_str(&format!(
                             "lemma {sname}: exists-trace\n  \"Ex A B s #i. {act}(A, B, s)@i\"\n\n"
                         ));
@@ -1031,7 +1159,9 @@ pub fn translate_to_tamarin(
                 if emitted_commit_roles.contains(commit_role) {
                     let cname = &commit_events[commit_role];
                     if sanity_facts_emitted.insert(cname.clone()) {
-                        let sname = format!("sanity_ant_{}", sanitize_ident(&id.to_ascii_lowercase())?);
+                        let raw_sname =
+                            format!("sanity_ant_{}", sanitize_ident(&id.to_ascii_lowercase())?);
+                        let sname = record_lemma_id(&raw_sname)?;
                         out.push_str(&format!(
                             "lemma {sname}: exists-trace\n  \"Ex A B t #i. {cname}(A, B, t)@i\"\n\n"
                         ));
@@ -1041,7 +1171,9 @@ pub fn translate_to_tamarin(
             }
             SecurityObligation::KeystreamUnique { id, .. } => {
                 if ks_action_emitted && sanity_facts_emitted.insert("UseKeystream".to_string()) {
-                    let sname = format!("sanity_ant_{}", sanitize_ident(&id.to_ascii_lowercase())?);
+                    let raw_sname =
+                        format!("sanity_ant_{}", sanitize_ident(&id.to_ascii_lowercase())?);
+                    let sname = record_lemma_id(&raw_sname)?;
                     out.push_str(&format!(
                         "lemma {sname}: exists-trace\n  \"Ex k pn #i. UseKeystream(k, pn)@i\"\n\n"
                     ));
@@ -1053,6 +1185,7 @@ pub fn translate_to_tamarin(
     }
 
     // Emit security `all-traces` lemmas — fail closed if ANY derived obligation failed to emit (RT-W5-01).
+    let mut emitted_obs_equiv = false;
     for ob in &model.obligations {
         match ob {
             SecurityObligation::Secrecy { id, .. } => {
@@ -1061,6 +1194,7 @@ pub fn translate_to_tamarin(
                         "failed to emit Secrecy obligation `{id}` in Tamarin model"
                     )));
                 }
+                let lemma_id = record_lemma_id(id)?;
                 let act = &sec_events[id];
                 let rg = rev_guard("A", "B");
                 let rhs = if rg.is_empty() {
@@ -1069,9 +1203,9 @@ pub fn translate_to_tamarin(
                     format!("not (Ex #j. K(s)@j) | {rg}")
                 };
                 out.push_str(&format!(
-                    "lemma {id}:\n  \"All A B s #i. {act}(A, B, s)@i ==> {rhs}\"\n\n"
+                    "lemma {lemma_id}:\n  \"All A B s #i. {act}(A, B, s)@i ==> {rhs}\"\n\n"
                 ));
-                expected_obligations.push((id.clone(), ObligationKind::SecurityAllTraces));
+                expected_obligations.push((lemma_id, ObligationKind::SecurityAllTraces));
             }
             SecurityObligation::InjectiveAgreement {
                 id,
@@ -1088,6 +1222,7 @@ pub fn translate_to_tamarin(
                         emitted_running_roles.contains(running_role)
                     )));
                 }
+                let lemma_id = record_lemma_id(id)?;
                 let cname = &commit_events[commit_role];
                 let rname = &running_events[running_role];
                 let rg = rev_guard("A", "B");
@@ -1100,9 +1235,9 @@ pub fn translate_to_tamarin(
                     format!("{core} | {rg}")
                 };
                 out.push_str(&format!(
-                    "lemma {id}:\n  \"All A B t #i. {cname}(A, B, t)@i ==> {rhs}\"\n\n"
+                    "lemma {lemma_id}:\n  \"All A B t #i. {cname}(A, B, t)@i ==> {rhs}\"\n\n"
                 ));
-                expected_obligations.push((id.clone(), ObligationKind::SecurityAllTraces));
+                expected_obligations.push((lemma_id, ObligationKind::SecurityAllTraces));
             }
             SecurityObligation::KeystreamUnique { id, .. } => {
                 if !ks_action_emitted {
@@ -1110,23 +1245,31 @@ pub fn translate_to_tamarin(
                         "failed to emit KeystreamUnique obligation `{id}` in Tamarin model"
                     )));
                 }
+                let lemma_id = record_lemma_id(id)?;
                 out.push_str(&format!(
-                    "lemma {id}:\n  \"All k pn #i #j. UseKeystream(k, pn)@i & UseKeystream(k, pn)@j ==> #i = #j\"\n\n"
+                    "lemma {lemma_id}:\n  \"All k pn #i #j. UseKeystream(k, pn)@i & UseKeystream(k, pn)@j ==> #i = #j\"\n\n"
                 ));
-                expected_obligations.push((id.clone(), ObligationKind::SecurityAllTraces));
+                expected_obligations.push((lemma_id, ObligationKind::SecurityAllTraces));
             }
             SecurityObligation::DiffEquiv { id } => {
+                if !diff_mode {
+                    continue;
+                }
                 if !model.has_diff {
                     return Err(ModelError::UnsupportedConstruct(format!(
                         "failed to emit DiffEquiv obligation `{id}`: model has no diff site"
                     )));
                 }
-                expected_obligations.push((
-                    "Observational_equivalence".to_string(),
-                    ObligationKind::Equivalence,
-                ));
+                let obs_id = record_lemma_id("Observational_equivalence")?;
+                expected_obligations.push((obs_id, ObligationKind::Equivalence));
+                emitted_obs_equiv = true;
             }
         }
+    }
+
+    if diff_mode && model.has_diff && !emitted_obs_equiv {
+        let obs_id = record_lemma_id("Observational_equivalence")?;
+        expected_obligations.push((obs_id, ObligationKind::Equivalence));
     }
 
     out.push_str("end\n");
@@ -1136,7 +1279,7 @@ pub fn translate_to_tamarin(
         source: out,
         expected_obligations,
         model_digest: model.model_digest(),
-        is_diff: model.has_diff,
+        is_diff: diff_mode && model.has_diff,
     })
 }
 
@@ -1201,6 +1344,7 @@ fn scan_segment_needs(
     seg: &[RoleStep],
     role: &ProtocolRole,
     model: &SymbolicProtocolModel,
+    diff_mode: bool,
     need_own_sk: &mut bool,
     need_peer_pk: &mut bool,
     shks: &mut BTreeSet<String>,
@@ -1215,11 +1359,11 @@ fn scan_segment_needs(
             RoleStep::Bind { term, .. }
             | RoleStep::Send { msg: term, .. }
             | RoleStep::Output { term } => {
-                scan_term_needs(term, role, model, need_own_sk, need_peer_pk, shks);
+                scan_term_needs(term, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
             }
             RoleStep::AssertEq { lhs, rhs } => {
-                scan_term_needs(lhs, role, model, need_own_sk, need_peer_pk, shks);
-                scan_term_needs(rhs, role, model, need_own_sk, need_peer_pk, shks);
+                scan_term_needs(lhs, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+                scan_term_needs(rhs, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
             }
             _ => {}
         }
@@ -1230,6 +1374,7 @@ fn scan_term_needs(
     term: &SymTerm,
     role: &ProtocolRole,
     model: &SymbolicProtocolModel,
+    diff_mode: bool,
     need_own_sk: &mut bool,
     need_peer_pk: &mut bool,
     shks: &mut BTreeSet<String>,
@@ -1245,55 +1390,60 @@ fn scan_term_needs(
         }
         SymTerm::Tuple(vs) => {
             for v in vs {
-                scan_term_needs(v, role, model, need_own_sk, need_peer_pk, shks);
+                scan_term_needs(v, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
             }
         }
         SymTerm::Aenc { msg, pk } => {
-            scan_term_needs(msg, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(pk, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(msg, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(pk, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
         }
         SymTerm::Adec { ct, sk } => {
-            scan_term_needs(ct, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(sk, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(ct, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(sk, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
         }
         SymTerm::Senc { msg, key } => {
-            scan_term_needs(msg, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(key, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(msg, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(key, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
         }
         SymTerm::Sdec { ct, key } => {
-            scan_term_needs(ct, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(key, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(ct, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(key, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
         }
-        SymTerm::Hash(x) => scan_term_needs(x, role, model, need_own_sk, need_peer_pk, shks),
+        SymTerm::Hash(x) => {
+            scan_term_needs(x, role, model, diff_mode, need_own_sk, need_peer_pk, shks)
+        }
         SymTerm::Hmac { key, msg } => {
-            scan_term_needs(key, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(msg, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(key, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(msg, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
         }
         SymTerm::Sign { msg, sk } => {
-            scan_term_needs(msg, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(sk, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(msg, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(sk, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
         }
         SymTerm::DhExp { base, exp } => {
-            scan_term_needs(base, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(exp, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(base, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(exp, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
         }
         SymTerm::Xor { lhs, rhs } | SymTerm::Eq { lhs, rhs } => {
-            scan_term_needs(lhs, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(rhs, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(lhs, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(rhs, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
         }
         SymTerm::Diff { left, right } => {
-            scan_term_needs(left, role, model, need_own_sk, need_peer_pk, shks);
-            scan_term_needs(right, role, model, need_own_sk, need_peer_pk, shks);
+            scan_term_needs(left, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            if diff_mode {
+                scan_term_needs(right, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
+            }
         }
         SymTerm::FuncApp { args, .. } => {
             for a in args {
-                scan_term_needs(a, role, model, need_own_sk, need_peer_pk, shks);
+                scan_term_needs(a, role, model, diff_mode, need_own_sk, need_peer_pk, shks);
             }
         }
         _ => {}
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_tamarin_term(
     term: &SymTerm,
     role: &ProtocolRole,
@@ -1302,6 +1452,7 @@ fn render_tamarin_term(
     self_id: &str,
     peer_id: &str,
     msg_tag: Option<&str>,
+    diff_mode: bool,
 ) -> String {
     match term {
         SymTerm::Var(v) => {
@@ -1361,7 +1512,9 @@ fn render_tamarin_term(
         SymTerm::Tuple(items) => {
             let parts: Vec<String> = items
                 .iter()
-                .map(|i| render_tamarin_term(i, role, model, env, self_id, peer_id, None))
+                .map(|i| {
+                    render_tamarin_term(i, role, model, env, self_id, peer_id, None, diff_mode)
+                })
                 .collect();
             format!("<{}>", parts.join(", "))
         }
@@ -1369,83 +1522,92 @@ fn render_tamarin_term(
             let m = match (msg_tag, msg.as_ref()) {
                 (Some(tag), SymTerm::Tuple(items)) => {
                     let mut parts = vec![format!("'{tag}'")];
-                    parts.extend(
-                        items
-                            .iter()
-                            .map(|i| render_tamarin_term(i, role, model, env, self_id, peer_id, None)),
-                    );
+                    parts.extend(items.iter().map(|i| {
+                        render_tamarin_term(i, role, model, env, self_id, peer_id, None, diff_mode)
+                    }));
                     format!("<{}>", parts.join(", "))
                 }
                 (Some(tag), other) => format!(
                     "<'{tag}', {}>",
-                    render_tamarin_term(other, role, model, env, self_id, peer_id, None)
+                    render_tamarin_term(other, role, model, env, self_id, peer_id, None, diff_mode)
                 ),
-                (None, other) => render_tamarin_term(other, role, model, env, self_id, peer_id, None),
+                (None, other) => {
+                    render_tamarin_term(other, role, model, env, self_id, peer_id, None, diff_mode)
+                }
             };
-            let k = render_tamarin_term(pk, role, model, env, self_id, peer_id, None);
+            let k = render_tamarin_term(pk, role, model, env, self_id, peer_id, None, diff_mode);
             format!("aenc({m}, {k})")
         }
         SymTerm::Adec { ct, sk } => {
-            let c = render_tamarin_term(ct, role, model, env, self_id, peer_id, None);
-            let k = render_tamarin_term(sk, role, model, env, self_id, peer_id, None);
+            let c = render_tamarin_term(ct, role, model, env, self_id, peer_id, None, diff_mode);
+            let k = render_tamarin_term(sk, role, model, env, self_id, peer_id, None, diff_mode);
             format!("adec({c}, {k})")
         }
         SymTerm::Senc { msg, key } => {
-            let m = render_tamarin_term(msg, role, model, env, self_id, peer_id, None);
-            let k = render_tamarin_term(key, role, model, env, self_id, peer_id, None);
+            let m = render_tamarin_term(msg, role, model, env, self_id, peer_id, None, diff_mode);
+            let k = render_tamarin_term(key, role, model, env, self_id, peer_id, None, diff_mode);
             format!("senc({m}, {k})")
         }
         SymTerm::Sdec { ct, key } => {
-            let c = render_tamarin_term(ct, role, model, env, self_id, peer_id, None);
-            let k = render_tamarin_term(key, role, model, env, self_id, peer_id, None);
+            let c = render_tamarin_term(ct, role, model, env, self_id, peer_id, None, diff_mode);
+            let k = render_tamarin_term(key, role, model, env, self_id, peer_id, None, diff_mode);
             format!("sdec({c}, {k})")
         }
         SymTerm::Hash(x) => {
             format!(
                 "h({})",
-                render_tamarin_term(x, role, model, env, self_id, peer_id, None)
+                render_tamarin_term(x, role, model, env, self_id, peer_id, None, diff_mode)
             )
         }
         SymTerm::Hmac { key, msg } => format!(
             "hmac({}, {})",
-            render_tamarin_term(key, role, model, env, self_id, peer_id, None),
-            render_tamarin_term(msg, role, model, env, self_id, peer_id, None)
+            render_tamarin_term(key, role, model, env, self_id, peer_id, None, diff_mode),
+            render_tamarin_term(msg, role, model, env, self_id, peer_id, None, diff_mode)
         ),
         SymTerm::Sign { msg, sk } => format!(
             "sign({}, {})",
-            render_tamarin_term(msg, role, model, env, self_id, peer_id, None),
-            render_tamarin_term(sk, role, model, env, self_id, peer_id, None)
+            render_tamarin_term(msg, role, model, env, self_id, peer_id, None, diff_mode),
+            render_tamarin_term(sk, role, model, env, self_id, peer_id, None, diff_mode)
         ),
         SymTerm::DhExp { base, exp } => format!(
             "{}^{}",
-            render_tamarin_term(base, role, model, env, self_id, peer_id, None),
-            render_tamarin_term(exp, role, model, env, self_id, peer_id, None)
+            render_tamarin_term(base, role, model, env, self_id, peer_id, None, diff_mode),
+            render_tamarin_term(exp, role, model, env, self_id, peer_id, None, diff_mode)
         ),
         SymTerm::Xor { lhs, rhs } => format!(
             "({} XOR {})",
-            render_tamarin_term(lhs, role, model, env, self_id, peer_id, None),
-            render_tamarin_term(rhs, role, model, env, self_id, peer_id, None)
+            render_tamarin_term(lhs, role, model, env, self_id, peer_id, None, diff_mode),
+            render_tamarin_term(rhs, role, model, env, self_id, peer_id, None, diff_mode)
         ),
-        SymTerm::Diff { left, right } => format!(
-            "diff({}, {})",
-            render_tamarin_term(left, role, model, env, self_id, peer_id, None),
-            render_tamarin_term(right, role, model, env, self_id, peer_id, None)
-        ),
+        SymTerm::Diff { left, right } => {
+            if diff_mode {
+                format!(
+                    "diff({}, {})",
+                    render_tamarin_term(left, role, model, env, self_id, peer_id, None, diff_mode),
+                    render_tamarin_term(right, role, model, env, self_id, peer_id, None, diff_mode)
+                )
+            } else {
+                render_tamarin_term(left, role, model, env, self_id, peer_id, None, diff_mode)
+            }
+        }
         SymTerm::Eq { lhs, rhs } => format!(
             "({} = {})",
-            render_tamarin_term(lhs, role, model, env, self_id, peer_id, None),
-            render_tamarin_term(rhs, role, model, env, self_id, peer_id, None)
+            render_tamarin_term(lhs, role, model, env, self_id, peer_id, None, diff_mode),
+            render_tamarin_term(rhs, role, model, env, self_id, peer_id, None, diff_mode)
         ),
         SymTerm::FuncApp { name, args } => {
             let rendered: Vec<String> = args
                 .iter()
-                .map(|a| render_tamarin_term(a, role, model, env, self_id, peer_id, None))
+                .map(|a| {
+                    render_tamarin_term(a, role, model, env, self_id, peer_id, None, diff_mode)
+                })
                 .collect();
             format!("{name}({})", rendered.join(", "))
         }
     }
 }
 
+#[cfg(test)]
 fn replace_ident_token(input: &str, target: &str, replacement: &str) -> String {
     if target.is_empty() {
         return input.to_string();
@@ -1549,11 +1711,13 @@ pub fn run_tamarin(
     // Ensure derivcheck timeout is never 0 (guard T3).
     let deriv_timeout = opts.derivcheck_timeout_secs.max(1);
 
+    const INSTALL_HINT: &str =
+        "Install tamarin-prover 1.12.0 and Maude <= 3.5.1 into PATH or ~/.local/bin.";
     let (bin_path, detected_version) = if let Some(ov) = &opts.binary_override {
         if !ov.exists() {
             return Err(TamarinExecError::Unavailable {
                 binary: ov.display().to_string(),
-                install_hint: "Install tamarin-prover 1.12.0 and Maude <= 3.5.1 into PATH or ~/.local/bin.".to_string(),
+                install_hint: INSTALL_HINT.to_string(),
             });
         }
         let mut ver_cmd = Command::new(ov);
@@ -1562,20 +1726,40 @@ pub fn run_tamarin(
             .env("PATH", augmented_path_env())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let probed = run_command_with_timeout(ver_cmd, Duration::from_secs(5))
-            .ok()
-            .and_then(|(out, err, _, _)| parse_tamarin_version(&format!("{out}\n{err}")));
-        if let Some(ref v) = probed {
-            if let Some(sv) = parse_tamarin_semver(v) {
-                if sv < (1, 12, 0) {
-                    return Err(TamarinExecError::Unavailable {
-                        binary: format!("tamarin-prover ({v}, need >= 1.12.0)"),
-                        install_hint: "Install tamarin-prover 1.12.0 and Maude <= 3.5.1 into PATH or ~/.local/bin.".to_string(),
-                    });
+        let (out, err, _ver_code, ver_timed_out) =
+            run_command_with_timeout(ver_cmd, Duration::from_secs(5)).map_err(|e| {
+                TamarinExecError::Unavailable {
+                    binary: format!("{} (version probe failed: {e})", ov.display()),
+                    install_hint: INSTALL_HINT.to_string(),
                 }
+            })?;
+        if ver_timed_out {
+            return Err(TamarinExecError::Unavailable {
+                binary: format!("{} (version probe timed out)", ov.display()),
+                install_hint: INSTALL_HINT.to_string(),
+            });
+        }
+        let Some(v) = parse_tamarin_version(&format!("{out}\n{err}")) else {
+            return Err(TamarinExecError::Unavailable {
+                binary: format!("{} (missing or unrecognized version banner)", ov.display()),
+                install_hint: INSTALL_HINT.to_string(),
+            });
+        };
+        match parse_tamarin_semver(&v) {
+            Some(sv) if sv >= (1, 12, 0) => (ov.clone(), Some(v)),
+            Some(_) => {
+                return Err(TamarinExecError::Unavailable {
+                    binary: format!("tamarin-prover ({v}, need >= 1.12.0)"),
+                    install_hint: INSTALL_HINT.to_string(),
+                });
+            }
+            None => {
+                return Err(TamarinExecError::Unavailable {
+                    binary: format!("tamarin-prover ({v}, unparseable version; need >= 1.12.0)"),
+                    install_hint: INSTALL_HINT.to_string(),
+                });
             }
         }
-        (ov.clone(), probed)
     } else {
         let reg = EngineRegistry::new();
         let avail = match &opts.search_dirs {
@@ -1640,12 +1824,13 @@ pub fn run_tamarin(
     let (stdout, stderr, exit_code, timed_out) = run_command_with_timeout(cmd, opts.timeout)
         .map_err(TamarinExecError::Io)?;
 
-    let mut report = parse_tamarin_status(
+    let mut report = parse_tamarin_status_for_file(
         &stdout,
         &stderr,
         exit_code,
         timed_out,
         expected_obligations,
+        spthy_path.to_str(),
     );
     if report
         .version
@@ -1657,25 +1842,69 @@ pub fn run_tamarin(
     Ok(report)
 }
 
-/// Shared non-deadlocking subprocess runner with wall-clock timeout and clean kill.
+fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: R) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = pipe;
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    rx
+}
+
+fn drain_receiver(rx: &std::sync::mpsc::Receiver<Vec<u8>>, budget: Duration) -> String {
+    let mut out = Vec::new();
+    let deadline = Instant::now() + budget;
+    loop {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(rem) {
+            Ok(chunk) => out.extend_from_slice(&chunk),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn kill_child_subtree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id().to_string();
+        let _ = Command::new("pkill")
+            .args(["-KILL", "-P", &pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Shared non-deadlocking subprocess runner with wall-clock timeout, child-subtree
+/// cleanup, and bounded pipe draining (never blocks on `join()` if a grandchild
+/// holds stdout/stderr open).
 pub(crate) fn run_command_with_timeout(
     mut cmd: Command,
     timeout: Duration,
 ) -> Result<(String, String, Option<i32>, bool), String> {
     let mut child = cmd.spawn().map_err(|e| format!("failed to spawn: {e}"))?;
-    let mut stdout_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
-    let mut stderr_pipe = child.stderr.take().ok_or("missing stderr pipe")?;
+    let stdout_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
+    let stderr_pipe = child.stderr.take().ok_or("missing stderr pipe")?;
 
-    let out_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let err_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
-    });
+    let out_rx = spawn_pipe_reader(stdout_pipe);
+    let err_rx = spawn_pipe_reader(stderr_pipe);
 
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
@@ -1685,6 +1914,15 @@ pub(crate) fn run_command_with_timeout(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
+                    #[cfg(unix)]
+                    {
+                        let pid = child.id().to_string();
+                        let _ = Command::new("pkill")
+                            .args(["-KILL", "-P", &pid])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
                     let _ = child.kill();
                     let st = child.wait().ok();
                     break st;
@@ -1692,15 +1930,15 @@ pub(crate) fn run_command_with_timeout(
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_child_subtree(&mut child);
                 return Err(format!("wait error: {e}"));
             }
         }
     };
 
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    let drain_budget = Duration::from_millis(500);
+    let stdout = drain_receiver(&out_rx, drain_budget);
+    let stderr = drain_receiver(&err_rx, drain_budget);
     Ok((stdout, stderr, status.and_then(|s| s.code()), timed_out))
 }
 
