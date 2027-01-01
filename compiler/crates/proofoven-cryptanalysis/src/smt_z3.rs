@@ -58,7 +58,8 @@ fn read_pipe_bounded<R: Read>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
 }
 
 /// Parse SMT-LIB 2.6 stdout/stderr strictly and fail closed on errors, non-zero
-/// exit status, or ambiguous multi-verdict output (`AUD-SLV-66`).
+/// exit status, stderr diagnostics, unexpected output, or ambiguous multi-verdict
+/// output (`AUD-SLV-66`, `Kimi:RT-6-13`).
 fn parse_smt_outcome(
     success: bool,
     status_desc: &str,
@@ -85,38 +86,67 @@ fn parse_smt_outcome(
 
     let mut statuses: Vec<&str> = Vec::new();
     let mut error_lines: Vec<&str> = Vec::new();
+    let mut other_lines: Vec<&str> = Vec::new();
     for raw in stdout.lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
-        if line.starts_with("(error") || line.starts_with("(Error") {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("(error")
+            || lower.starts_with("error:")
+            || lower.starts_with("error ")
+            || lower == "error"
+            || lower.contains("parse error")
+            || lower.starts_with("unsupported")
+            || lower.starts_with("warning:")
+            || lower.starts_with("warning ")
+        {
             error_lines.push(line);
         } else if matches!(line, "sat" | "unsat" | "unknown") {
             statuses.push(line);
+        } else {
+            other_lines.push(line);
         }
     }
 
     if !error_lines.is_empty() {
-        return Ok(SmtOutcome::Unknown(format!(
+        return Err(format!(
             "solver reported error: {}",
             error_lines.join("; ")
-        )));
+        ));
     }
     if !stderr.is_empty() {
-        return Ok(SmtOutcome::Unknown(format!(
-            "solver emitted stderr diagnostic: {stderr}"
-        )));
+        return Err(format!("solver emitted stderr diagnostic: {stderr}"));
     }
 
     if statuses.len() != 1 {
-        return Ok(SmtOutcome::Unknown(stdout.to_string()));
+        return Err(format!(
+            "solver returned ambiguous or missing status (expected exactly 1, got {}): {stdout}",
+            statuses.len()
+        ));
     }
 
     match statuses[0] {
         "sat" => Ok(SmtOutcome::Sat(stdout.to_string())),
-        "unsat" => Ok(SmtOutcome::Unsat),
-        _ => Ok(SmtOutcome::Unknown(stdout.to_string())),
+        "unsat" => {
+            if !other_lines.is_empty() {
+                return Err(format!(
+                    "solver emitted unexpected output after unsat: {}",
+                    other_lines.join("; ")
+                ));
+            }
+            Ok(SmtOutcome::Unsat)
+        }
+        _ => {
+            if !other_lines.is_empty() {
+                return Err(format!(
+                    "solver emitted unexpected output with unknown: {}",
+                    other_lines.join("; ")
+                ));
+            }
+            Ok(SmtOutcome::Unknown(stdout.to_string()))
+        }
     }
 }
 
@@ -233,6 +263,25 @@ pub fn run_z3_smt2(script: &str) -> Result<SmtOutcome, String> {
     run_z3_smt2_with_timeout(script, DEFAULT_Z3_TIMEOUT)
 }
 
+/// Run a two-step SMT-LIB query that checks satisfiability first and only requests
+/// `(get-value ...)` when the solver returns `sat` (`Kimi:RT-6-18`).
+///
+/// Never appends `(get-value ...)` unconditionally after `(check-sat)`, avoiding
+/// Z3 exit status 1 with `(error "model is not available")` on `unsat`.
+fn run_z3_check_sat_with_model(base_script: &str, model_vars: &[&str]) -> Result<SmtOutcome, String> {
+    let check_script = format!("{base_script}\n(check-sat)\n");
+    match run_z3_smt2(&check_script)? {
+        SmtOutcome::Sat(_) if !model_vars.is_empty() => {
+            let model_script = format!(
+                "{base_script}\n(check-sat)\n(get-value ({}))\n",
+                model_vars.join(" ")
+            );
+            run_z3_smt2(&model_script)
+        }
+        other => Ok(other),
+    }
+}
+
 /// Bounded 2-round SMT replay check in `QF_LIA`:
 /// asks whether an adversary can send a replayed round tag `r2 <= last_round_1`
 /// and still have the honest receiver accept (`accepted = true`).
@@ -242,7 +291,7 @@ pub fn smt_check_replay(has_replay_guard: bool) -> Result<SmtOutcome, String> {
     } else {
         "(assert (= accepted true))"
     };
-    let smt = format!(
+    let base = format!(
         r#"(set-logic QF_LIA)
 (declare-const last_round_0 Int)
 (declare-const r1 Int)
@@ -255,12 +304,9 @@ pub fn smt_check_replay(has_replay_guard: bool) -> Result<SmtOutcome, String> {
 ; Replay condition: adversary replays an earlier round tag (r2 <= last_round_1)
 (assert (and (>= r2 1) (<= r2 last_round_1)))
 {guard_assert}
-(assert accepted)
-(check-sat)
-(get-value (r1 last_round_1 r2 accepted))
-"#
+(assert accepted)"#
     );
-    run_z3_smt2(&smt)
+    run_z3_check_sat_with_model(&base, &["r1", "last_round_1", "r2", "accepted"])
 }
 
 /// Exact rational reduction bound violation check in `QF_LRA`:
@@ -274,16 +320,13 @@ pub fn smt_check_bound_violation(
     if obs_den == 0 || claimed_den == 0 {
         return Err("zero denominator in SMT rational check".to_string());
     }
-    let smt = format!(
+    let base = format!(
         r#"(set-logic QF_LRA)
 (declare-const adv Real)
 (declare-const bound Real)
 (assert (= adv (/ {obs_num}.0 {obs_den}.0)))
 (assert (= bound (/ {claimed_num}.0 {claimed_den}.0)))
-(assert (> adv bound))
-(check-sat)
-(get-value (adv bound))
-"#
+(assert (> adv bound))"#
     );
-    run_z3_smt2(&smt)
+    run_z3_check_sat_with_model(&base, &["adv", "bound"])
 }

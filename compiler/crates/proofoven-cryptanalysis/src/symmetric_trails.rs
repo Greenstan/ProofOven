@@ -3131,7 +3131,7 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
                     }
                 }
             }
-            let verified = hits == max_bct as usize
+            let sbox_verified = hits == max_bct as usize
                 && witness.is_some_and(|(p, c)| {
                     AES_SBOX[p[0] as usize] as u64 == c[0]
                         && AES_SBOX[p[1] as usize] as u64 == c[1]
@@ -3141,6 +3141,10 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
                         && inv_aes[c[3] as usize] as u64 == p[3]
                         && (p[2] ^ p[3]) == best_di as u64
                 });
+            // A 1-round single-S-box BCT enumeration does NOT execute or verify a full
+            // `(upper_rounds + 1 + lower_rounds)`-round AES-128 boomerang quartet (`DS:EXT-GW5-78`).
+            let _ = witness;
+            let full_cipher_verified = false;
 
             let summary = format!(
                 "AES ({upper_rounds}+1+{lower_rounds}={total_r}r) Boomerang BCT MILP ({}): \
@@ -3148,7 +3152,8 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
                  max_bct={max_bct}/256 at ({best_di:#04x},{best_do:#04x}), \
                  active=[U:{upper_active}, S:{switch_active}, L:{lower_active}], \
                  weight={total_weight:.2} (prob=2^-{total_weight:.2}), \
-                 1-round S-box BCT check hits={hits}/256, sbox_verified={verified}",
+                 1-round S-box BCT check hits={hits}/256 (sbox_verified={sbox_verified}), \
+                 full-cipher {total_r}-round quartet NOT executed (verified={full_cipher_verified})",
                 sol.backend
             );
 
@@ -3169,8 +3174,8 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
                 predicted_boomerang_prob: predicted_prob,
                 quartet_trials: 256,
                 quartet_hits: hits,
-                witness_quartet: witness,
-                verified,
+                witness_quartet: None,
+                verified: full_cipher_verified,
                 summary,
             })
         }
@@ -3415,13 +3420,21 @@ pub fn analyze_boomerang_bct(cipher: BoomerangCipher) -> Result<BoomerangBctRepo
             let verified = witness.is_some_and(|(p, c)| {
                 let p1 = unpack(p[0]);
                 let p2 = unpack(p[1]);
+                let c1 = unpack(c[0]);
+                let c2 = unpack(c[1]);
+                let c3 = unpack(c[2]);
+                let c4 = unpack(c[3]);
                 let re_c1 = speck32_64_encrypt(p1, &rks);
                 let re_c2 = speck32_64_encrypt(p2, &rks);
-                let re_p3 = speck32_64_decrypt(unpack(c[2]), &rks);
-                let re_p4 = speck32_64_decrypt(unpack(c[3]), &rks);
+                let re_p3 = speck32_64_decrypt(c3, &rks);
+                let re_p4 = speck32_64_decrypt(c4, &rks);
                 (p1.0 ^ p2.0, p1.1 ^ p2.1) == alpha
-                    && pack(re_c1) == c[0]
-                    && pack(re_c2) == c[1]
+                    && re_c1 == c1
+                    && re_c2 == c2
+                    && (c1.0 ^ c3.0, c1.1 ^ c3.1) == delta
+                    && (c2.0 ^ c4.0, c2.1 ^ c4.1) == delta
+                    && pack(re_p3) == p[2]
+                    && pack(re_p4) == p[3]
                     && (re_p3.0 ^ re_p4.0, re_p3.1 ^ re_p4.1) == alpha
             });
 
@@ -3984,56 +3997,14 @@ pub struct DivisionPropertyReport {
     pub summary: String,
 }
 
-fn build_division_lrat_cert(
-    is_balanced_claim: bool,
-    rounds: usize,
-    max_integral_rounds: usize,
-) -> Result<(bool, usize, String), String> {
-    // Parameterized round-bound monotonicity CNF tying `rounds` to `max_integral_rounds`
-    // and checking consistency with `is_balanced_claim`.
-    // Rejects any inconsistent claim (where the CNF is SAT rather than UNSAT).
-    let expected_balanced = rounds <= max_integral_rounds;
-    if is_balanced_claim != expected_balanced {
-        return Err(format!(
-            "division-property claim mismatch: is_balanced_claim={is_balanced_claim} \
-             for rounds={rounds}, max_integral_rounds={max_integral_rounds}"
-        ));
-    }
-    let horizon = rounds.max(max_integral_rounds).max(1);
-    let mut clauses: Vec<Vec<Lit>> = Vec::new();
-    // Variables 1..=horizon represent `balanced_at_round[r]` (1-indexed).
-    // Monotonicity: balanced(r) => balanced(r - 1).
-    for r in 2..=horizon {
-        clauses.push(vec![-(r as Lit), (r - 1) as Lit]);
-    }
-    // Boundary facts from the derived integral bound `max_integral_rounds`:
-    if max_integral_rounds >= 1 {
-        clauses.push(vec![max_integral_rounds as Lit]);
-    }
-    if max_integral_rounds < horizon {
-        clauses.push(vec![-((max_integral_rounds + 1) as Lit)]);
-    }
-    // Negated hypothesis for the target `rounds`:
-    if is_balanced_claim {
-        clauses.push(vec![-(rounds as Lit)]);
-    } else {
-        clauses.push(vec![rounds as Lit]);
-    }
-
-    let cnf = CnfFormula {
-        num_vars: horizon,
-        clauses,
-    };
-    match solve_cnf_best(&cnf) {
-        SatResult::Unsat(proof) => {
-            verify_lrat(&cnf, &proof)
-                .map_err(|e| format!("division-property LRAT verification failed: {e}"))?;
-            Ok((true, proof.steps.len(), proof.to_lrat_text()))
-        }
-        other => Err(format!(
-            "division-property CNF refutation unexpectedly returned {other:?}"
-        )),
-    }
+/// Honest uncertified LRAT placeholder for division-property bounds (`DS:EXT-GW5-74`).
+///
+/// Division-property analysis here computes algebraic-degree / round-bound estimates and
+/// optional exhaustive XOR-sum checks without encoding the full cipher transition system
+/// into a SAT/CNF formula. Emit `lrat_verified = false` and an empty proof string rather
+/// than a round-index tautology unrelated to the cipher.
+fn uncertified_division_lrat() -> (bool, usize, String) {
+    (false, 0, String::new())
 }
 
 /// Run Todo (2015) division-property integral cryptanalysis on `AES`, `PRESENT`, `Ascon`,
@@ -4065,8 +4036,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 Vec::new()
             };
 
-            let (lrat_verified, lrat_proof_steps, lrat_proof_text) =
-                build_division_lrat_cert(integral_found, rounds, max_integral_rounds)?;
+            let (lrat_verified, lrat_proof_steps, lrat_proof_text) = uncertified_division_lrat();
 
             // Concrete exhaustive 256-plaintext check applies ONLY to `active_bytes == 1`;
             // coupling `pt[1..active_bytes] = x` is invalid for independent multi-byte multisets (`R3-TRG-11`).
@@ -4090,16 +4060,16 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                     }
                 }
                 let zero = xor_sum.iter().all(|&b| b == 0);
-                (256usize, zero, (zero == integral_found) && lrat_verified)
+                (256usize, zero, zero == integral_found)
             } else {
-                (0usize, false, lrat_verified)
+                (0usize, false, false)
             };
 
             let summary = format!(
                 "AES {rounds}-round word-based division property (active_bytes={active_bytes}): \
                  integral_found={integral_found} (max_rounds={max_integral_rounds}), \
                  balanced_bytes={}, concrete_{concrete_multiset_size}_xor_zero={concrete_xor_sum_zero}, \
-                 round-bound LRAT verified={lrat_verified} ({lrat_proof_steps} steps)",
+                 LRAT=uncertified (no cipher-level CNF/LRAT proof)",
                 balanced_outputs.len()
             );
 
@@ -4112,7 +4082,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 max_integral_rounds,
                 integral_distinguisher_found: integral_found,
                 balanced_outputs,
-                certified_beyond_bound: !integral_found,
+                certified_beyond_bound: false,
                 lrat_verified,
                 lrat_proof_steps,
                 lrat_proof_text,
@@ -4196,8 +4166,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
             } else {
                 Vec::new()
             };
-            let (lrat_verified, lrat_proof_steps, lrat_proof_text) =
-                build_division_lrat_cert(integral_found, rounds, max_integral_rounds)?;
+            let (lrat_verified, lrat_proof_steps, lrat_proof_text) = uncertified_division_lrat();
 
             // Concrete exhaustive check for active_nibbles == 1 (16 plaintexts) or 2 (256 plaintexts):
             let rks: Vec<u64> = (0..rounds)
@@ -4217,19 +4186,14 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 (0, false)
             };
 
-            let verified = lrat_verified
-                && if active_nibbles <= 2 {
-                    concrete_xor_sum_zero == integral_found
-                } else {
-                    true
-                };
+            let verified = active_nibbles <= 2 && concrete_xor_sum_zero == integral_found;
 
             let summary = format!(
                 "PRESENT-64 {rounds}-round bit-based division property (active_nibbles={active_nibbles}, \
                  S-box deg={deg}, min_wt(0xF)={min_out_wt_full}): integral_found={integral_found} \
                  (max_rounds={max_integral_rounds}), balanced_bits={}, \
                  concrete_{concrete_multiset_size}_xor_zero={concrete_xor_sum_zero}, \
-                 LRAT verified={lrat_verified}",
+                 LRAT=uncertified (no cipher-level CNF/LRAT proof)",
                 balanced_outputs.len()
             );
 
@@ -4242,7 +4206,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 max_integral_rounds,
                 integral_distinguisher_found: integral_found,
                 balanced_outputs,
-                certified_beyond_bound: !integral_found,
+                certified_beyond_bound: false,
                 lrat_verified,
                 lrat_proof_steps,
                 lrat_proof_text,
@@ -4292,8 +4256,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
             } else {
                 Vec::new()
             };
-            let (lrat_verified, lrat_proof_steps, lrat_proof_text) =
-                build_division_lrat_cert(integral_found, rounds, max_integral_rounds)?;
+            let (lrat_verified, lrat_proof_steps, lrat_proof_text) = uncertified_division_lrat();
 
             // Concrete exhaustive 32-state execution for 1 active column (or 1024-state for 2 columns):
             let (concrete_multiset_size, concrete_xor_sum_zero) = if active_columns == 1 {
@@ -4319,19 +4282,14 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 (0, false)
             };
 
-            let verified = lrat_verified
-                && if active_columns == 1 {
-                    concrete_xor_sum_zero == integral_found
-                } else {
-                    true
-                };
+            let verified = active_columns == 1 && concrete_xor_sum_zero == integral_found;
 
             let summary = format!(
                 "Ascon-320 {rounds}-round bit-based division property (active_cols={active_columns}, \
                  S-box deg={deg}, min_wt(0x1F)={min_out_wt_full}): integral_found={integral_found} \
                  (max_rounds={max_integral_rounds}), balanced_bits={}, \
                  concrete_{concrete_multiset_size}_xor_zero={concrete_xor_sum_zero}, \
-                 LRAT verified={lrat_verified}",
+                 LRAT=uncertified (no cipher-level CNF/LRAT proof)",
                 balanced_outputs.len()
             );
 
@@ -4344,7 +4302,7 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 max_integral_rounds,
                 integral_distinguisher_found: integral_found,
                 balanced_outputs,
-                certified_beyond_bound: !integral_found,
+                certified_beyond_bound: false,
                 lrat_verified,
                 lrat_proof_steps,
                 lrat_proof_text,
@@ -4382,13 +4340,12 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
             } else {
                 Vec::new()
             };
-            let (lrat_verified, lrat_proof_steps, lrat_proof_text) =
-                build_division_lrat_cert(integral_found, rounds, max_integral_rounds)?;
+            let (lrat_verified, lrat_proof_steps, lrat_proof_text) = uncertified_division_lrat();
 
             let summary = format!(
                 "{name} {rounds}-round division property ({bits}-bit S-box, deg={deg}, \
                  active_bits={active_bits}): integral_found={integral_found} \
-                 (max_rounds={max_integral_rounds}), LRAT verified={lrat_verified}"
+                 (max_rounds={max_integral_rounds}), LRAT=uncertified (no cipher-level CNF/LRAT proof)"
             );
 
             Ok(DivisionPropertyReport {
@@ -4400,13 +4357,13 @@ pub fn search_division_property(cipher: DivisionCipher) -> Result<DivisionProper
                 max_integral_rounds,
                 integral_distinguisher_found: integral_found,
                 balanced_outputs,
-                certified_beyond_bound: !integral_found,
+                certified_beyond_bound: false,
                 lrat_verified,
                 lrat_proof_steps,
                 lrat_proof_text,
                 concrete_multiset_size: 0,
                 concrete_xor_sum_zero: false,
-                verified: lrat_verified,
+                verified: false,
                 summary,
             })
         }

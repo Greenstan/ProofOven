@@ -3,7 +3,10 @@ use crate::render::{make_table, render_card, RenderConfig};
 use comfy_table::{Cell, Color};
 use proofoven_ir::analyze_bigo;
 use proofoven_prover::{estimate_ir, ProverConfig, SecurityMetric};
-use proofoven_syntax::ast::{Expr, Spanned, TopDecl};
+use proofoven_syntax::ast::{
+    BinOp, CallArg, Expr, LambdaBody, Param, Pattern, Spanned, Stmt, TopDecl, TypeArg, TypeExpr,
+    UnaryOp,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -55,22 +58,501 @@ pub struct SecurityDelta {
     pub v2_bottleneck: Option<String>,
 }
 
+fn compact_unary_op(op: UnaryOp) -> &'static str {
+    match op {
+        UnaryOp::Neg => "-",
+        UnaryOp::BitNot => "~",
+        UnaryOp::Not => "not ",
+        UnaryOp::Inv => "^-1",
+    }
+}
+
+fn compact_bin_op(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Pow => "**",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        BinOp::ClMul => "clmul",
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::RotL => "<<<",
+        BinOp::RotR => ">>>",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+        BinOp::Concat => "||",
+        BinOp::Inter => "inter",
+        BinOp::Union => "union",
+        BinOp::BitAnd => "&",
+        BinOp::Xor => "xor",
+        BinOp::BitOr => "|",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::In => "in",
+        BinOp::Indist => "~=",
+        BinOp::IndistComp => "~=c",
+        BinOp::IndistStat => "~=s",
+        BinOp::IndistPerf => "~=p",
+        BinOp::IsNotion => "is",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+        BinOp::Implies => "=>",
+        BinOp::Iff => "<=>",
+        BinOp::Tensor => "tensor",
+        BinOp::After => "after",
+    }
+}
+
+fn compact_type_arg(arg: &TypeArg) -> String {
+    match arg {
+        TypeArg::Type(t) => compact_type_expr(t),
+        TypeArg::Expr(e) => compact_expr(&e.node),
+        TypeArg::Named { name, value } => format!("{name}={}", compact_type_arg(value)),
+        TypeArg::Star => "*".to_string(),
+    }
+}
+
+fn compact_type_expr(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { path, args } => {
+            if args.is_empty() {
+                path.join(".")
+            } else {
+                let a: Vec<String> = args.iter().map(compact_type_arg).collect();
+                format!("{}[{}]", path.join("."), a.join(", "))
+            }
+        }
+        TypeExpr::Bits(None) => "Bits".to_string(),
+        TypeExpr::Bits(Some(e)) => format!("Bits({})", compact_expr(&e.node)),
+        TypeExpr::Word(e) => format!("Word({})", compact_expr(&e.node)),
+        TypeExpr::Array { elem, len: None } => format!("Array[{}]", compact_type_expr(elem)),
+        TypeExpr::Array {
+            elem,
+            len: Some(len),
+        } => format!(
+            "Array[{}; {}]",
+            compact_type_expr(elem),
+            compact_expr(&len.node)
+        ),
+        TypeExpr::Tuple(items) => {
+            let parts: Vec<String> = items.iter().map(compact_type_expr).collect();
+            format!("({})", parts.join(", "))
+        }
+        TypeExpr::Fn { params, ret } => {
+            let ps: Vec<String> = params.iter().map(compact_type_expr).collect();
+            format!("fn({}) -> {}", ps.join(", "), compact_type_expr(ret))
+        }
+        TypeExpr::Circuit { input, output } => format!(
+            "Circuit({}, {})",
+            compact_type_expr(input),
+            compact_type_expr(output)
+        ),
+        TypeExpr::Share { inner, threshold } => format!(
+            "Share({}, {})",
+            compact_type_expr(inner),
+            compact_expr(&threshold.node)
+        ),
+    }
+}
+
+fn compact_param(p: &Param) -> String {
+    let mut s = String::new();
+    if p.is_secparam {
+        s.push_str("secparam ");
+    }
+    if p.is_const {
+        s.push_str("const ");
+    }
+    s.push_str(&p.name);
+    if let Some(ref ty) = p.ty {
+        s.push_str(": ");
+        s.push_str(&compact_type_expr(ty));
+    }
+    if let Some(ref d) = p.default {
+        s.push_str(" = ");
+        s.push_str(&compact_expr(&d.node));
+    }
+    s
+}
+
+fn compact_pattern(pat: &Pattern) -> String {
+    match pat {
+        Pattern::Ident(name) => name.clone(),
+        Pattern::Wildcard => "_".to_string(),
+        Pattern::Tuple(items) => {
+            let parts: Vec<String> = items.iter().map(compact_pattern).collect();
+            format!("({})", parts.join(", "))
+        }
+        Pattern::Index { base, index } => format!("{base}[{}]", compact_expr(&index.node)),
+        Pattern::Field { base, field } => format!("{base}.{field}"),
+        Pattern::Literal(e) => compact_expr(&e.node),
+        Pattern::Constructor { name, args } => {
+            if args.is_empty() {
+                name.clone()
+            } else {
+                let parts: Vec<String> = args.iter().map(compact_pattern).collect();
+                format!("{name}({})", parts.join(", "))
+            }
+        }
+    }
+}
+
+fn compact_call_arg(arg: &CallArg) -> String {
+    match &arg.name {
+        Some(n) => format!("{n}={}", compact_expr(&arg.value.node)),
+        None => compact_expr(&arg.value.node),
+    }
+}
+
+fn compact_stmt(stmt: &Stmt) -> String {
+    match stmt {
+        Stmt::Assign { pattern, ty, value } => match ty {
+            Some(t) => format!(
+                "{}: {} = {}",
+                compact_pattern(pattern),
+                compact_type_expr(t),
+                compact_expr(&value.node)
+            ),
+            None => format!(
+                "{} = {}",
+                compact_pattern(pattern),
+                compact_expr(&value.node)
+            ),
+        },
+        Stmt::Sample { pattern, dist } => {
+            format!("{} <-$ {}", compact_pattern(pattern), compact_expr(&dist.node))
+        }
+        Stmt::Recv {
+            pattern,
+            source,
+            from_recv,
+        } => format!(
+            "{} {} {}",
+            compact_pattern(pattern),
+            if *from_recv { "<- recv" } else { "<-" },
+            compact_expr(&source.node)
+        ),
+        Stmt::Verify { cond, abort_msg } => match abort_msg {
+            Some(m) => format!("verify {} else abort {m:?}", compact_expr(&cond.node)),
+            None => format!("verify {}", compact_expr(&cond.node)),
+        },
+        Stmt::Assert { cond, msg } => match msg {
+            Some(m) => format!("assert({}, {m:?})", compact_expr(&cond.node)),
+            None => format!("assert({})", compact_expr(&cond.node)),
+        },
+        Stmt::Print(args) => {
+            let ps: Vec<String> = args.iter().map(|a| compact_expr(&a.node)).collect();
+            format!("print({})", ps.join(", "))
+        }
+        Stmt::Log(args) => {
+            let ps: Vec<String> = args.iter().map(|a| compact_expr(&a.node)).collect();
+            format!("log({})", ps.join(", "))
+        }
+        Stmt::Output(e) => format!("output {}", compact_expr(&e.node)),
+        Stmt::Deliver { party, msg } => format!("deliver({party}, {})", compact_expr(&msg.node)),
+        Stmt::Leak(args) => {
+            let ps: Vec<String> = args.iter().map(compact_call_arg).collect();
+            format!("leak({})", ps.join(", "))
+        }
+        Stmt::Send { msg, to } => format!("send {} to {to}", compact_expr(&msg.node)),
+        Stmt::Yield(e) => format!("yield {}", compact_expr(&e.node)),
+        Stmt::Return(None) => "return".to_string(),
+        Stmt::Return(Some(e)) => format!("return {}", compact_expr(&e.node)),
+        Stmt::Abort(None) => "abort".to_string(),
+        Stmt::Abort(Some(m)) => format!("abort {m:?}"),
+        Stmt::Break(None) => "break".to_string(),
+        Stmt::Break(Some(e)) => format!("break {}", compact_expr(&e.node)),
+        Stmt::Continue => "continue".to_string(),
+        Stmt::For { var, iter, body } => {
+            let bs: Vec<String> = body.iter().map(|s| compact_stmt(&s.node)).collect();
+            format!(
+                "for {} in {}: {{{}}}",
+                compact_pattern(var),
+                compact_expr(&iter.node),
+                bs.join("; ")
+            )
+        }
+        Stmt::While {
+            cond,
+            expected_iters,
+            body,
+        } => {
+            let bs: Vec<String> = body.iter().map(|s| compact_stmt(&s.node)).collect();
+            match expected_iters {
+                Some(n) => format!(
+                    "while {} [iters={}]: {{{}}}",
+                    compact_expr(&cond.node),
+                    compact_expr(&n.node),
+                    bs.join("; ")
+                ),
+                None => format!("while {}: {{{}}}", compact_expr(&cond.node), bs.join("; ")),
+            }
+        }
+        Stmt::Loop { body } => {
+            let bs: Vec<String> = body.iter().map(|s| compact_stmt(&s.node)).collect();
+            format!("loop: {{{}}}", bs.join("; "))
+        }
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            let ts: Vec<String> = then_branch.iter().map(|s| compact_stmt(&s.node)).collect();
+            match else_branch {
+                Some(eb) => {
+                    let es: Vec<String> = eb.iter().map(|s| compact_stmt(&s.node)).collect();
+                    format!(
+                        "if {}: {{{}}} else: {{{}}}",
+                        compact_expr(&cond.node),
+                        ts.join("; "),
+                        es.join("; ")
+                    )
+                }
+                None => format!("if {}: {{{}}}", compact_expr(&cond.node), ts.join("; ")),
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            let parts: Vec<String> = arms
+                .iter()
+                .map(|(p, b)| {
+                    let bs: Vec<String> = b.iter().map(|s| compact_stmt(&s.node)).collect();
+                    format!("{} => {{{}}}", compact_pattern(p), bs.join("; "))
+                })
+                .collect();
+            format!(
+                "match {}: {{{}}}",
+                compact_expr(&scrutinee.node),
+                parts.join(", ")
+            )
+        }
+        Stmt::StepRound { round } => format!("step_round({})", compact_expr(&round.node)),
+        Stmt::Time {
+            expr,
+            iters,
+            device,
+        } => format!(
+            "time({}, iters={}, device={})",
+            compact_expr(&expr.node),
+            iters
+                .as_ref()
+                .map(|e| compact_expr(&e.node))
+                .unwrap_or_else(|| "default".to_string()),
+            device.as_deref().unwrap_or("default")
+        ),
+        Stmt::BigO { target, vary } => {
+            let vs: Vec<String> = vary
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", compact_expr(&v.node)))
+                .collect();
+            format!("big_o({}, vary=({}))", compact_expr(&target.node), vs.join(", "))
+        }
+        Stmt::Plot { args } => {
+            let ps: Vec<String> = args.iter().map(compact_call_arg).collect();
+            format!("plot({})", ps.join(", "))
+        }
+        Stmt::Expr(e) => compact_expr(&e.node),
+    }
+}
+
 fn compact_expr(expr: &Expr) -> String {
     match expr {
-        Expr::Ident(s) | Expr::Str(s) => s.clone(),
         Expr::Int(i) => i.to_string(),
-        Expr::Float(f) => format!("{f}"),
-        Expr::Bool(b) => b.to_string(),
-        Expr::Field { base, field } => format!("{}.{field}", compact_expr(&base.node)),
-        Expr::Call { callee, args, .. } => {
-            let arg_str: Vec<String> = args.iter().map(|a| compact_expr(&a.value.node)).collect();
-            format!("{}({})", compact_expr(&callee.node), arg_str.join(", "))
+        Expr::BigInt(raw) => raw.clone(),
+        Expr::Float(f) => {
+            if *f == 0.0 {
+                "0".to_string()
+            } else {
+                format!("{f}")
+            }
         }
+        Expr::Bool(b) => b.to_string(),
+        Expr::Str(s) => format!("{s:?}"),
+        Expr::Bits { raw, width } => match width {
+            Some(w) => format!("bits({w}, {raw:?})"),
+            None => format!("bits({raw:?})"),
+        },
+        Expr::HexBytes(bytes) => {
+            let mut s = String::with_capacity(5 + bytes.len() * 2);
+            s.push_str("hex\"");
+            for b in bytes {
+                s.push_str(&format!("{b:02x}"));
+            }
+            s.push('"');
+            s
+        }
+        Expr::Ident(s) => s.clone(),
+        Expr::Unary { op, expr } => {
+            if matches!(op, UnaryOp::Inv) {
+                format!("({}){}", compact_expr(&expr.node), compact_unary_op(*op))
+            } else {
+                format!("({}{})", compact_unary_op(*op), compact_expr(&expr.node))
+            }
+        }
+        Expr::Binary { op, lhs, rhs } => format!(
+            "({} {} {})",
+            compact_expr(&lhs.node),
+            compact_bin_op(*op),
+            compact_expr(&rhs.node)
+        ),
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            let arg_str: Vec<String> = args.iter().map(compact_call_arg).collect();
+            if using.is_empty() {
+                format!("{}({})", compact_expr(&callee.node), arg_str.join(", "))
+            } else {
+                let u: Vec<String> = using
+                    .iter()
+                    .map(|(k, v)| format!("{k}={}", compact_expr(&v.node)))
+                    .collect();
+                format!(
+                    "{}[{}]({})",
+                    compact_expr(&callee.node),
+                    u.join(", "),
+                    arg_str.join(", ")
+                )
+            }
+        }
+        Expr::Field { base, field } => format!("{}.{field}", compact_expr(&base.node)),
+        Expr::Index { base, index } => {
+            format!("{}[{}]", compact_expr(&base.node), compact_expr(&index.node))
+        }
+        Expr::Slice { base, start, end } => format!(
+            "{}[{}:{}]",
+            compact_expr(&base.node),
+            start
+                .as_ref()
+                .map(|e| compact_expr(&e.node))
+                .unwrap_or_default(),
+            end.as_ref()
+                .map(|e| compact_expr(&e.node))
+                .unwrap_or_default()
+        ),
+        Expr::Range {
+            start,
+            end,
+            inclusive,
+        } => format!(
+            "{}{}{}",
+            compact_expr(&start.node),
+            if *inclusive { "..=" } else { ".." },
+            compact_expr(&end.node)
+        ),
         Expr::Tuple(items) => {
             let parts: Vec<String> = items.iter().map(|e| compact_expr(&e.node)).collect();
             format!("({})", parts.join(", "))
         }
-        other => format!("{other:?}"),
+        Expr::List(items) => {
+            let parts: Vec<String> = items.iter().map(|e| compact_expr(&e.node)).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Expr::Set(items) => {
+            let mut parts: Vec<String> = items.iter().map(|e| compact_expr(&e.node)).collect();
+            parts.sort();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Expr::Map(entries) => {
+            let mut parts: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| format!("{}: {}", compact_expr(&k.node), compact_expr(&v.node)))
+                .collect();
+            parts.sort();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Expr::ListComp {
+            elem,
+            var,
+            iter,
+            filter,
+        } => match filter {
+            Some(f) => format!(
+                "[{} for {} in {} if {}]",
+                compact_expr(&elem.node),
+                compact_pattern(var),
+                compact_expr(&iter.node),
+                compact_expr(&f.node)
+            ),
+            None => format!(
+                "[{} for {} in {}]",
+                compact_expr(&elem.node),
+                compact_pattern(var),
+                compact_expr(&iter.node)
+            ),
+        },
+        Expr::SetComp {
+            elem,
+            var,
+            iter,
+            filter,
+        } => match filter {
+            Some(f) => format!(
+                "{{{} for {} in {} if {}}}",
+                compact_expr(&elem.node),
+                compact_pattern(var),
+                compact_expr(&iter.node),
+                compact_expr(&f.node)
+            ),
+            None => format!(
+                "{{{} for {} in {}}}",
+                compact_expr(&elem.node),
+                compact_pattern(var),
+                compact_expr(&iter.node)
+            ),
+        },
+        Expr::Lambda { params, body } => {
+            let ps: Vec<String> = params.iter().map(compact_param).collect();
+            let b = match body {
+                LambdaBody::Expr(e) => compact_expr(&e.node),
+                LambdaBody::Block(stmts) => {
+                    let ss: Vec<String> = stmts.iter().map(|s| compact_stmt(&s.node)).collect();
+                    format!("{{{}}}", ss.join("; "))
+                }
+            };
+            format!("(|{}| {b})", ps.join(", "))
+        }
+        Expr::InlineSample(e) => format!("(<-$ {})", compact_expr(&e.node)),
+        Expr::Card(e) => format!("|{}|", compact_expr(&e.node)),
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => format!(
+            "(if {} then {} else {})",
+            compact_expr(&cond.node),
+            compact_expr(&then_expr.node),
+            compact_expr(&else_expr.node)
+        ),
+        Expr::Prob(e) => format!("Pr[{}]", compact_expr(&e.node)),
+        Expr::Realizes { proto, func } => {
+            format!(
+                "{} realizes {}",
+                compact_expr(&proto.node),
+                compact_expr(&func.node)
+            )
+        }
+        Expr::Indiff {
+            construction,
+            ideal,
+            simulator,
+        } => match simulator {
+            Some(sim) => format!(
+                "indiff({}, {}, sim={})",
+                compact_expr(&construction.node),
+                compact_expr(&ideal.node),
+                compact_expr(&sim.node)
+            ),
+            None => format!(
+                "indiff({}, {})",
+                compact_expr(&construction.node),
+                compact_expr(&ideal.node)
+            ),
+        },
     }
 }
 

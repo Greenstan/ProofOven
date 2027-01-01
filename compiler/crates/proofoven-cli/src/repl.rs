@@ -1,4 +1,6 @@
-use crate::common::{build_eval_options, emit_io_error, read_source_file};
+use crate::common::{
+    apply_discovered_io_sandbox, build_eval_options, emit_io_error, read_source_file,
+};
 use crate::render::{
     render_attack_report_card, render_bigo_table, render_card, render_logo_banner,
     render_party_views, RenderConfig,
@@ -105,13 +107,14 @@ pub fn cmd_repl(
     device: &str,
     cfg: &RenderConfig,
 ) -> i32 {
-    let opts = match build_eval_options(seed, device, &[]) {
+    let mut opts = match build_eval_options(seed, device, &[]) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error("repl", &e, cfg);
             return 1;
         }
     };
+    apply_discovered_io_sandbox(&mut opts, files.first().map(PathBuf::as_path));
     let mut session = Session::new(opts.clone());
     let mut history: Vec<String> = Vec::new();
 

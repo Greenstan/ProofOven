@@ -4,7 +4,9 @@ use crate::sarif::{build_sarif_parse_errors, build_sarif_single_error};
 use proofoven_eval::EvalOptions;
 use proofoven_ir::{lower_and_check, DiagnosticEnvelope, Effect, OvenVerdict, Severity, TypedIr};
 use proofoven_prover::SecurityMetric;
-use proofoven_syntax::{Level, ParseError, SourceFile};
+use proofoven_syntax::{
+    BinOp, Expr, Level, ParseError, Pattern, SourceFile, Spanned, Stmt, TopDecl, UnaryOp,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -213,6 +215,379 @@ pub fn build_eval_options_fixed(
     build_eval_options_inner(seed, device, using, false)
 }
 
+/// Absolutize a directory entry against `manifest_dir` (or current working directory).
+fn absolutize_sandbox_dir(d: &str, manifest_dir: Option<&Path>) -> String {
+    let resolved = resolve_dir_against_manifest(d, manifest_dir);
+    let abs = if resolved.is_absolute() {
+        resolved
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(resolved)
+    } else {
+        resolved
+    };
+    abs.display().to_string()
+}
+
+/// Discover the nearest `ProofOven.kitchen` for `file` (walking `file`'s ancestors first,
+/// then falling back to `cwd` ancestors).
+pub fn discover_kitchen_for_path(file: Option<&Path>) -> Option<(ResolvedConfig, PathBuf)> {
+    if let Some(p) = file {
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else if let Ok(cwd) = std::env::current_dir() {
+            cwd.join(p)
+        } else {
+            p.to_path_buf()
+        };
+        let start = if abs.is_dir() {
+            Some(abs)
+        } else {
+            abs.parent().map(Path::to_path_buf)
+        };
+        if let Some(mut cur) = start {
+            loop {
+                let candidate = cur.join("ProofOven.kitchen");
+                if candidate.is_file() {
+                    if let Ok(Some(loaded)) =
+                        crate::kitchen::discover_kitchen(Some(&candidate), None)
+                    {
+                        return Some((loaded.resolved, loaded.dir));
+                    }
+                    break;
+                }
+                if !cur.pop() {
+                    break;
+                }
+            }
+        }
+    }
+    crate::kitchen::discover_kitchen(None, None)
+        .ok()
+        .flatten()
+        .map(|k| (k.resolved, k.dir))
+}
+
+/// Apply manifest `allow_io_dirs` (or a default script-dir / cwd `["."]` sandbox)
+/// and `base_dir` uniformly across evaluator entrypoints.
+///
+/// Guarantees `opts.allow_io_dirs` is never left empty so `proofoven-eval`'s
+/// filesystem sandbox fails closed even when no `ProofOven.kitchen` is present.
+pub fn apply_io_sandbox(
+    opts: &mut EvalOptions,
+    file: Option<&Path>,
+    resolved: &ResolvedConfig,
+    manifest_dir: Option<&Path>,
+) {
+    let dir_for_base = file.map(|p| {
+        p.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_else(|| ".".to_string())
+    });
+    if opts.base_dir.is_none() || file.is_some() {
+        opts.base_dir = dir_for_base;
+    }
+
+    if !resolved.allow_io_dirs.is_empty() {
+        opts.allow_io_dirs = resolved
+            .allow_io_dirs
+            .iter()
+            .map(|d| absolutize_sandbox_dir(d, manifest_dir))
+            .collect();
+    } else if manifest_dir.is_none()
+        && let Some((file_resolved, file_manifest_dir)) = discover_kitchen_for_path(file)
+        && !file_resolved.allow_io_dirs.is_empty()
+    {
+        opts.allow_io_dirs = file_resolved
+            .allow_io_dirs
+            .iter()
+            .map(|d| absolutize_sandbox_dir(d, Some(&file_manifest_dir)))
+            .collect();
+    } else {
+        let default_dir = file
+            .and_then(|p| p.parent())
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| {
+                if parent.is_absolute() {
+                    parent.to_path_buf()
+                } else if let Ok(cwd) = std::env::current_dir() {
+                    cwd.join(parent)
+                } else {
+                    parent.to_path_buf()
+                }
+            })
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        opts.allow_io_dirs = vec![default_dir.display().to_string()];
+    }
+}
+
+/// Discover manifest configuration for `file` (or `cwd`) and apply the unified
+/// IO sandbox + `max_steps`/`search_dirs` defaults. Used by entrypoints (`eval`,
+/// `repl`, `kernel`) that do not receive a pre-loaded `ResolvedConfig`.
+pub fn apply_discovered_io_sandbox(opts: &mut EvalOptions, file: Option<&Path>) {
+    if let Some((resolved, manifest_dir)) = discover_kitchen_for_path(file) {
+        opts.max_steps = resolved.max_steps;
+        opts.search_dirs = resolved
+            .src_dirs
+            .iter()
+            .map(|d| absolutize_sandbox_dir(d, Some(&manifest_dir)))
+            .collect();
+        apply_io_sandbox(opts, file, &resolved, Some(&manifest_dir));
+    } else {
+        let default_resolved = ResolvedConfig::default();
+        apply_io_sandbox(opts, file, &default_resolved, None);
+    }
+}
+
+/// Maximum allowed sample size bound in `big_o(..., vary = (n: lo..hi))` / `bench`.
+pub const MAX_BENCH_VARY_BOUND: i128 = 65_536;
+
+enum ConstInt {
+    Val(i128),
+    Overflow(String),
+    Unknown,
+}
+
+fn eval_const_i128(expr: &Expr, env: &BTreeMap<String, i128>) -> ConstInt {
+    match expr {
+        Expr::Int(n) => ConstInt::Val(*n),
+        Expr::BigInt(raw) => ConstInt::Overflow(raw.clone()),
+        Expr::Ident(name) => match env.get(name) {
+            Some(v) => ConstInt::Val(*v),
+            None => ConstInt::Unknown,
+        },
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => match eval_const_i128(&expr.node, env) {
+            ConstInt::Val(v) => match v.checked_neg() {
+                Some(n) => ConstInt::Val(n),
+                None => ConstInt::Overflow(format!("-{v}")),
+            },
+            other => other,
+        },
+        Expr::Binary { op, lhs, rhs } => {
+            let l = match eval_const_i128(&lhs.node, env) {
+                ConstInt::Val(v) => v,
+                other => return other,
+            };
+            let r = match eval_const_i128(&rhs.node, env) {
+                ConstInt::Val(v) => v,
+                other => return other,
+            };
+            let res = match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div if r != 0 => l.checked_div(r),
+                BinOp::Mod if r != 0 => l.checked_rem(r),
+                BinOp::Pow if r >= 0 => {
+                    if let Ok(exp) = u32::try_from(r) {
+                        l.checked_pow(exp)
+                    } else {
+                        None
+                    }
+                }
+                _ => return ConstInt::Unknown,
+            };
+            match res {
+                Some(v) => ConstInt::Val(v),
+                None => ConstInt::Overflow(format!("{l} {op:?} {r}")),
+            }
+        }
+        _ => ConstInt::Unknown,
+    }
+}
+
+fn validate_vary_bound(
+    bench_name: &str,
+    var_name: &str,
+    label: &str,
+    val: ConstInt,
+) -> Result<Option<i128>, String> {
+    match val {
+        ConstInt::Overflow(raw) => Err(format!(
+            "invalid vary range in bench `{bench_name}` for `{var_name}`: {label} bound `{raw}` exceeds maximum allowed value ({MAX_BENCH_VARY_BOUND})"
+        )),
+        ConstInt::Val(v) => {
+            if v < 0 {
+                return Err(format!(
+                    "invalid vary range in bench `{bench_name}` for `{var_name}`: {label} bound ({v}) must be non-negative"
+                ));
+            }
+            if v > MAX_BENCH_VARY_BOUND {
+                return Err(format!(
+                    "invalid vary range in bench `{bench_name}` for `{var_name}`: {label} bound ({v}) exceeds maximum allowed value ({MAX_BENCH_VARY_BOUND})"
+                ));
+            }
+            Ok(Some(v))
+        }
+        ConstInt::Unknown => Ok(None),
+    }
+}
+
+fn validate_single_vary(
+    bench_name: &str,
+    var_name: &str,
+    range_expr: &Spanned<Expr>,
+    env: &BTreeMap<String, i128>,
+) -> Result<(), String> {
+    match &range_expr.node {
+        Expr::Range { start, end, .. } => {
+            let lo = validate_vary_bound(
+                bench_name,
+                var_name,
+                "start",
+                eval_const_i128(&start.node, env),
+            )?;
+            let hi = validate_vary_bound(
+                bench_name,
+                var_name,
+                "end",
+                eval_const_i128(&end.node, env),
+            )?;
+            if let (Some(lo), Some(hi)) = (lo, hi)
+                && lo > hi
+            {
+                return Err(format!(
+                    "invalid vary range in bench `{bench_name}` for `{var_name}`: min ({lo}) > max ({hi})"
+                ));
+            }
+            Ok(())
+        }
+        Expr::List(items) => {
+            if items.is_empty() {
+                return Err(format!(
+                    "invalid vary list in bench `{bench_name}` for `{var_name}`: list cannot be empty"
+                ));
+            }
+            for item in items {
+                match eval_const_i128(&item.node, env) {
+                    val @ (ConstInt::Val(_) | ConstInt::Overflow(_)) => {
+                        let _ = validate_vary_bound(bench_name, var_name, "element", val)?;
+                    }
+                    ConstInt::Unknown => {}
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_stmts_vary(
+    bench_name: &str,
+    stmts: &[Spanned<Stmt>],
+    env: &mut BTreeMap<String, i128>,
+) -> Result<(), String> {
+    for st in stmts {
+        match &st.node {
+            Stmt::BigO { vary, .. } => {
+                for (var_name, range_expr) in vary {
+                    validate_single_vary(bench_name, var_name, range_expr, env)?;
+                }
+            }
+            Stmt::Assign {
+                pattern: Pattern::Ident(name),
+                value,
+                ..
+            } => {
+                if let ConstInt::Val(v) = eval_const_i128(&value.node, env) {
+                    env.insert(name.clone(), v);
+                } else {
+                    env.remove(name);
+                }
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                let mut then_env = env.clone();
+                validate_stmts_vary(bench_name, then_branch, &mut then_env)?;
+                if let Some(eb) = else_branch {
+                    let mut else_env = env.clone();
+                    validate_stmts_vary(bench_name, eb, &mut else_env)?;
+                }
+            }
+            Stmt::For { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::Loop { body } => {
+                let mut inner_env = env.clone();
+                validate_stmts_vary(bench_name, body, &mut inner_env)?;
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, body) in arms {
+                    let mut arm_env = env.clone();
+                    validate_stmts_vary(bench_name, body, &mut arm_env)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn collect_const_ints(items: &[Spanned<TopDecl>], env: &mut BTreeMap<String, i128>) {
+    for item in items {
+        match &item.node {
+            TopDecl::Const { name, value, .. } => {
+                if let ConstInt::Val(v) = eval_const_i128(&value.node, env) {
+                    env.insert(name.clone(), v);
+                }
+            }
+            TopDecl::Stmt(Stmt::Assign {
+                pattern: Pattern::Ident(name),
+                value,
+                ..
+            }) => {
+                if let ConstInt::Val(v) = eval_const_i128(&value.node, env) {
+                    env.insert(name.clone(), v);
+                }
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                let mut inner = env.clone();
+                collect_const_ints(body, &mut inner);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn validate_decls_vary(items: &[Spanned<TopDecl>], base_env: &BTreeMap<String, i128>) -> Result<(), String> {
+    for item in items {
+        match &item.node {
+            TopDecl::Bench { name, body, .. } => {
+                let bench_name = name.as_deref().unwrap_or("<bench>");
+                let mut env = base_env.clone();
+                validate_stmts_vary(bench_name, body, &mut env)?;
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. }
+            | TopDecl::Impl { body, .. } => {
+                let mut inner = base_env.clone();
+                collect_const_ints(body, &mut inner);
+                validate_decls_vary(body, &inner)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Validate `big_o(..., vary = ...)` bounds across all `bench` blocks in `ast`,
+/// rejecting reversed ranges (`min > max`), negative bounds, empty lists, and
+/// oversized bounds before handing the AST to `proofoven_eval::run_benches`.
+pub fn validate_bench_vary_ranges(ast: &SourceFile) -> Result<(), String> {
+    let mut base_env = BTreeMap::new();
+    collect_const_ints(&ast.items, &mut base_env);
+    validate_decls_vary(&ast.items, &base_env)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn apply_eval_overrides(
     opts: &mut EvalOptions,
@@ -226,33 +601,12 @@ pub fn apply_eval_overrides(
     redact_secrets: bool,
 ) -> Result<(), String> {
     opts.max_steps = resolved.max_steps;
-    opts.base_dir = file.map(|p| {
-        p.parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map(|parent| parent.display().to_string())
-            .unwrap_or_else(|| ".".to_string())
-    });
-    let absolutize_dir = |d: &str| {
-        let resolved = resolve_dir_against_manifest(d, manifest_dir);
-        let abs = if resolved.is_absolute() {
-            resolved
-        } else if let Ok(cwd) = std::env::current_dir() {
-            cwd.join(resolved)
-        } else {
-            resolved
-        };
-        abs.display().to_string()
-    };
     opts.search_dirs = resolved
         .src_dirs
         .iter()
-        .map(|d| absolutize_dir(d))
+        .map(|d| absolutize_sandbox_dir(d, manifest_dir))
         .collect();
-    opts.allow_io_dirs = resolved
-        .allow_io_dirs
-        .iter()
-        .map(|d| absolutize_dir(d))
-        .collect();
+    apply_io_sandbox(opts, file, resolved, manifest_dir);
     opts.scenario_filter = scenario_filter.map(str::to_string);
     opts.input_overrides = parse_input_overrides(input_overrides)?;
     opts.gen_override = gen_override.map(str::to_string);

@@ -443,6 +443,24 @@ impl fmt::Display for Value {
                 write!(f, "}}")
             }
             Value::Map(m) => {
+                if matches!(m.get("__type"), Some(Value::Str(t)) if t == "Range") {
+                    let start = m.get("start").and_then(|v| v.as_i128().ok()).unwrap_or(0);
+                    let end = m.get("end").and_then(|v| v.as_i128().ok()).unwrap_or(0);
+                    let inc = m
+                        .get("inclusive")
+                        .and_then(|v| v.as_bool().ok())
+                        .unwrap_or(false);
+                    let rev = m
+                        .get("reversed")
+                        .and_then(|v| v.as_bool().ok())
+                        .unwrap_or(false);
+                    let sep = if inc { "..=" } else { ".." };
+                    if rev {
+                        return write!(f, "reversed({start}{sep}{end})");
+                    } else {
+                        return write!(f, "{start}{sep}{end}");
+                    }
+                }
                 if matches!(m.get("__stat"), Some(Value::Str(t)) if t == "StatisticalEstimate") {
                     let num = |k: &str| {
                         m.get(k)

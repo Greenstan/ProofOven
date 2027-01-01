@@ -108,7 +108,9 @@ fn test_02_boomerang_bct_milp_aes_spn_and_speck() {
     assert_eq!(aes_b.max_bct, 6, "AES boomerang uniformity must be 6");
     assert!((aes_b.switch_prob - 6.0 / 256.0).abs() < 1e-12);
     assert_eq!(aes_b.quartet_hits, 6, "exact 6/256 AES S-box BCT quartets");
-    assert!(aes_b.verified);
+    // DS:EXT-GW5-78: single S-box BCT quartet does NOT verify full multi-round AES boomerang.
+    assert!(!aes_b.verified);
+    assert!(aes_b.witness_quartet.is_none());
     assert!(aes_b.total_boomerang_weight > 0.0);
     eprintln!("{}", aes_b.summary);
 
@@ -289,7 +291,8 @@ fn test_04_division_property_integral_aes_present_ascon_and_lrat() {
     assert_eq!(aes3.balanced_outputs.len(), 16, "AES-3r must certify all 16 output bytes balanced");
     assert_eq!(aes3.concrete_multiset_size, 256);
     assert!(aes3.concrete_xor_sum_zero, "REAL 3-round AES XOR-sum over 256 plaintexts must be 0");
-    assert!(aes3.lrat_verified);
+    // DS:EXT-GW5-74: no fake round-index tautology LRAT proof claimed.
+    assert!(!aes3.lrat_verified);
     assert!(aes3.verified);
     eprintln!("{}", aes3.summary);
 
@@ -299,9 +302,9 @@ fn test_04_division_property_integral_aes_present_ascon_and_lrat() {
     })
     .expect("AES 4-round division property beyond bound");
     assert!(!aes4.integral_distinguisher_found);
-    assert!(aes4.certified_beyond_bound);
+    assert!(!aes4.certified_beyond_bound);
     assert!(!aes4.concrete_xor_sum_zero, "4-round AES breaks 1-active-byte balancedness");
-    assert!(aes4.lrat_verified);
+    assert!(!aes4.lrat_verified);
     assert!(aes4.verified);
     eprintln!("{}", aes4.summary);
 
@@ -322,7 +325,7 @@ fn test_04_division_property_integral_aes_present_ascon_and_lrat() {
         p4.concrete_xor_sum_zero,
         "REAL 4-round PRESENT-64 XOR-sum over 16 plaintexts must be 0"
     );
-    assert!(p4.lrat_verified);
+    assert!(!p4.lrat_verified);
     assert!(p4.verified);
     eprintln!("{}", p4.summary);
 
@@ -332,9 +335,9 @@ fn test_04_division_property_integral_aes_present_ascon_and_lrat() {
     })
     .expect("PRESENT 5-round division property");
     assert!(!p5.integral_distinguisher_found);
-    assert!(p5.certified_beyond_bound);
+    assert!(!p5.certified_beyond_bound);
     assert!(!p5.concrete_xor_sum_zero, "5-round PRESENT-64 breaks 1-nibble balancedness");
-    assert!(p5.lrat_verified);
+    assert!(!p5.lrat_verified);
     assert!(p5.verified);
     eprintln!("{}", p5.summary);
 
@@ -354,7 +357,7 @@ fn test_04_division_property_integral_aes_present_ascon_and_lrat() {
         a3.concrete_xor_sum_zero,
         "REAL 3-round Ascon-320 XOR-sum over 32 states must be 0"
     );
-    assert!(a3.lrat_verified);
+    assert!(!a3.lrat_verified);
     assert!(a3.verified);
     eprintln!("{}", a3.summary);
 
@@ -364,9 +367,9 @@ fn test_04_division_property_integral_aes_present_ascon_and_lrat() {
     })
     .expect("Ascon 4-round division property");
     assert!(!a4.integral_distinguisher_found);
-    assert!(a4.certified_beyond_bound);
+    assert!(!a4.certified_beyond_bound);
     assert!(!a4.concrete_xor_sum_zero, "4-round Ascon-320 breaks 1-column balancedness");
-    assert!(a4.lrat_verified);
+    assert!(!a4.lrat_verified);
     assert!(a4.verified);
     eprintln!("{}", a4.summary);
 

@@ -607,11 +607,19 @@ impl TargetAuditReport {
         })
     }
 
+    pub fn has_skipped(&self) -> bool {
+        self.checks
+            .iter()
+            .any(|c| matches!(c.status, CheckStatus::Skipped { .. }))
+    }
+
     pub fn verdict(&self) -> OvenVerdict {
         if self.has_broken() {
             OvenVerdict::Burnt
         } else if self.has_policy_warning() {
             OvenVerdict::BurntWeak
+        } else if self.has_skipped() {
+            OvenVerdict::Underbaked
         } else {
             OvenVerdict::Baked
         }
@@ -747,6 +755,51 @@ fn iroot_exact_big(val: &BigInt, e: u32) -> Option<BigInt> {
         } else {
             hi = mid - 1;
         }
+    }
+    None
+}
+
+fn is_small_prime_u32(n: u32) -> bool {
+    if n < 2 {
+        return false;
+    }
+    if n == 2 || n == 3 {
+        return true;
+    }
+    if n % 2 == 0 || n % 3 == 0 {
+        return false;
+    }
+    let mut i = 5u32;
+    while i.saturating_mul(i) <= n {
+        if n % i == 0 || n % (i + 2) == 0 {
+            return false;
+        }
+        i += 6;
+    }
+    true
+}
+
+/// Detect whether `n = a^k` for any integer `a >= 2` and exponent `k >= 2`.
+/// Checking only prime exponents `k <= n.bits()` is necessary and sufficient.
+fn find_perfect_power(n: &BigInt) -> Option<(BigInt, u32)> {
+    if *n < BigInt::from(4u32) {
+        return None;
+    }
+    if let Some(root) = isqrt_big(n)
+        && root > BigInt::one()
+    {
+        return Some((root, 2));
+    }
+    let max_k = n.bits() as u32;
+    let mut k = 3u32;
+    while k <= max_k {
+        if is_small_prime_u32(k)
+            && let Some(root) = iroot_exact_big(n, k)
+            && root > BigInt::one()
+        {
+            return Some((root, k));
+        }
+        k += 2;
     }
     None
 }
@@ -1620,6 +1673,27 @@ fn rsa_crt_checks(
         witnesses.push(w);
         return false;
     }
+    if let Some((base, exp)) = find_perfect_power(&t.n) {
+        let reason = format!(
+            "RSA modulus n ({}-bit) is a perfect power (base^{exp}); factorization is trivial via integer {exp}-th root",
+            t.n.bits()
+        );
+        let w = build_witness(
+            "BRK-RSA-INVALID",
+            "KeyValidation",
+            &name,
+            &reason,
+            format!("base=0x{:x}, exp={exp}", base),
+            vec![
+                format!("exact integer k-th root check found base^{exp} == n"),
+                "rejected perfect-power RSA modulus before ranking or acceptance".to_string(),
+            ],
+            rsa_repair(),
+        );
+        checks.push(CheckResult::broken("RSA structural sanity", "BRK-RSA-INVALID", &reason));
+        witnesses.push(w);
+        return false;
+    }
     let n_bits = t.n.bits();
     let policy_ok = n_bits >= policy.min_rsa_bits as u64;
     if policy_ok {
@@ -1755,41 +1829,17 @@ fn rsa_crt_checks(
                 }
             }
             if let Some(dp) = &t.dp {
-                if dp.is_negative() {
-                    issues.push("dp < 0".to_string());
-                } else if !issues.iter().any(|s| s.contains("dp != d")) {
-                    for msg in [2u64, 3, 5, 7, 11, 13, 17] {
-                        let m = mod_norm(&BigInt::from(msg), p0);
-                        if m.is_zero() {
-                            continue;
-                        }
-                        let c = m.modpow(&t.e, p0);
-                        if c.modpow(dp, p0) != m {
-                            issues.push(format!(
-                                "dp decryption probe failed modulo p for m={msg}"
-                            ));
-                            break;
-                        }
-                    }
+                if dp <= &BigInt::zero() {
+                    issues.push("dp <= 0".to_string());
+                } else if p0_1 > BigInt::one() && !mod_norm(&(&t.e * dp), &p0_1).is_one() {
+                    issues.push("e*dp == 1 mod (p-1) failed".to_string());
                 }
             }
             if let Some(dq) = &t.dq {
-                if dq.is_negative() {
-                    issues.push("dq < 0".to_string());
-                } else if !issues.iter().any(|s| s.contains("dq != d")) {
-                    for msg in [2u64, 3, 5, 7, 11, 13, 17] {
-                        let m = mod_norm(&BigInt::from(msg), p1);
-                        if m.is_zero() {
-                            continue;
-                        }
-                        let c = m.modpow(&t.e, p1);
-                        if c.modpow(dq, p1) != m {
-                            issues.push(format!(
-                                "dq decryption probe failed modulo q for m={msg}"
-                            ));
-                            break;
-                        }
-                    }
+                if dq <= &BigInt::zero() {
+                    issues.push("dq <= 0".to_string());
+                } else if p1_1 > BigInt::one() && !mod_norm(&(&t.e * dq), &p1_1).is_one() {
+                    issues.push("e*dq == 1 mod (q-1) failed".to_string());
                 }
             }
             if issues.is_empty() && first_two_prime {
@@ -1967,41 +2017,17 @@ fn rsa_crt_checks(
                         }
                     }
                     if let Some(dp) = &t.dp {
-                        if dp.is_negative() {
-                            issues.push("dp < 0".to_string());
-                        } else if !issues.iter().any(|s| s.contains("dp != d")) {
-                            for msg in [2u64, 3, 5, 7, 11, 13, 17] {
-                                let m = mod_norm(&BigInt::from(msg), &p);
-                                if m.is_zero() {
-                                    continue;
-                                }
-                                let c = m.modpow(&t.e, &p);
-                                if c.modpow(dp, &p) != m {
-                                    issues.push(format!(
-                                        "dp decryption probe failed modulo p for m={msg}"
-                                    ));
-                                    break;
-                                }
-                            }
+                        if dp <= &BigInt::zero() {
+                            issues.push("dp <= 0".to_string());
+                        } else if p1 > BigInt::one() && !mod_norm(&(&t.e * dp), &p1).is_one() {
+                            issues.push("e*dp == 1 mod (p-1) failed".to_string());
                         }
                     }
                     if let Some(dq) = &t.dq {
-                        if dq.is_negative() {
-                            issues.push("dq < 0".to_string());
-                        } else if !issues.iter().any(|s| s.contains("dq != d")) {
-                            for msg in [2u64, 3, 5, 7, 11, 13, 17] {
-                                let m = mod_norm(&BigInt::from(msg), &q);
-                                if m.is_zero() {
-                                    continue;
-                                }
-                                let c = m.modpow(&t.e, &q);
-                                if c.modpow(dq, &q) != m {
-                                    issues.push(format!(
-                                        "dq decryption probe failed modulo q for m={msg}"
-                                    ));
-                                    break;
-                                }
-                            }
+                        if dq <= &BigInt::zero() {
+                            issues.push("dq <= 0".to_string());
+                        } else if q1 > BigInt::one() && !mod_norm(&(&t.e * dq), &q1).is_one() {
+                            issues.push("e*dq == 1 mod (q-1) failed".to_string());
                         }
                     }
                     if issues.is_empty() && p_prime && q_prime {
@@ -2872,11 +2898,15 @@ fn rsa_crt_checks(
     // p+1, Pollard rho, SQUFOF-style Fermat continuation, and ECM.
     let factoring_cap_bits = 256u64;
     if t.n.bits() > factoring_cap_bits {
-        bounds.push(format!(
-            "RSA Pollard p-1/p+1/rho/ECM factoring skipped: modulus {} bits exceeds deterministic cap {} bits",
+        let reason = format!(
+            "modulus {} bits exceeds deterministic cap {} bits",
             t.n.bits(),
             factoring_cap_bits
+        );
+        bounds.push(format!(
+            "RSA Pollard p-1/p+1/rho/ECM factoring skipped: {reason}"
         ));
+        checks.push(CheckResult::skipped("RSA Pollard/ECM factoring", reason));
     } else if witnesses.is_empty() {
         let attempt_factor = |attack_code: &str,
                                   check_name: &str,
@@ -4033,27 +4063,23 @@ fn audit_rsa_moduli(t: &RsaModuliTarget, budget: &mut AttackBudget) -> TargetAud
                         .map(|(j, _)| j);
                     let summary = if let Some(j) = dup_idx {
                         format!(
-                            "Duplicate RSA modulus detected at indices {i} and {j} in `{target_name}`"
+                            "Duplicate RSA modulus detected at indices {i} and {j} in `{target_name}` (not a factoring/key-recovery break: gcd(n_i, n_j) == n_i)"
                         )
                     } else {
                         format!(
-                            "RSA modulus {i} in `{target_name}` divides another supplied modulus"
+                            "RSA modulus {i} in `{target_name}` divides another supplied modulus (not a nontrivial factor: 1 < g < n required)"
                         )
                     };
-                    let w = build_witness(
-                        "BRK-RSA-GCD",
-                        "KeyRecovery",
-                        &target_name,
+                    checks.push(CheckResult::warning(
+                        "RSA batch-GCD",
+                        "W_KEY_RSA_DUPLICATE",
                         &summary,
-                        format!("shared_n=0x{:x}", ni),
-                        vec![
-                            "remainder-tree batch-GCD detected gcd(n_i, product of other moduli) == n_i".to_string(),
-                            "confirmed duplicate/dividing modulus across supplied batch".to_string(),
-                        ],
-                        rsa_repair(),
-                    );
-                    checks.push(CheckResult::broken("RSA batch-GCD", "BRK-RSA-GCD", &summary));
-                    witnesses.push(w);
+                    ));
+                    diagnostics.push(warning_diagnostic(
+                        "W_KEY_RSA_DUPLICATE",
+                        &summary,
+                        &rsa_repair(),
+                    ));
                 }
             }
         }
@@ -4223,6 +4249,37 @@ fn audit_dlog(
 
         let h = mod_norm(&t.h, &t.p);
         let p_is_prime = is_probable_prime(&t.p);
+        if !p_is_prime {
+            let msg = format!(
+                "DLP modulus p ({p_bits}-bit) failed deterministic Miller-Rabin probable-prime check (composite modulus is invalid for prime-field DLP)"
+            );
+            checks.push(CheckResult::warning(
+                "DLP input validation",
+                "W_KEY_DLOG_INVALID",
+                &msg,
+            ));
+            diagnostics.push(warning_diagnostic(
+                "W_KEY_DLOG_INVALID",
+                &msg,
+                &["Use an odd prime modulus p with a large prime-order subgroup".to_string()],
+            ));
+        } else if let Some(o) = &t.order {
+            if *o <= BigInt::one() || !((&t.p - BigInt::one()) % o).is_zero() || !g.modpow(o, &t.p).is_one() {
+                let msg = format!(
+                    "DLP explicit order is inconsistent with prime modulus p (require order > 1, order | p-1, and g^order == 1 mod p)"
+                );
+                checks.push(CheckResult::warning(
+                    "DLP input validation",
+                    "W_KEY_DLOG_INVALID",
+                    &msg,
+                ));
+                diagnostics.push(warning_diagnostic(
+                    "W_KEY_DLOG_INVALID",
+                    &msg,
+                    &["Supply a valid subgroup order dividing p - 1 with g^order == 1 (mod p)".to_string()],
+                ));
+            }
+        }
         let mut recovered: Option<BigInt> = None;
         let mut budget_limited = false;
 
@@ -4739,6 +4796,33 @@ fn audit_hnp(
             horizon: horizon_for(searched, bounds, unmodeled, false),
         };
     }
+    if !is_probable_prime(&t.curve_order_q) {
+        let msg = format!(
+            "ECDSA/Schnorr curve_order_q ({}-bit) is composite (failed deterministic Miller-Rabin probable-prime check)",
+            t.curve_order_q.bits()
+        );
+        checks.push(CheckResult::warning(
+            "ECDSA/Schnorr curve order validation",
+            "W_KEY_EC_INVALID",
+            &msg,
+        ));
+        diagnostics.push(warning_diagnostic(
+            "W_KEY_EC_INVALID",
+            &msg,
+            &[format!(
+                "Use a standardized prime-order curve with prime order >= {} bits (e.g. P-256/P-384)",
+                policy.min_ec_order_bits
+            )],
+        ));
+        return TargetAuditReport {
+            target_name,
+            target_kind: "ecdsa_hnp".to_string(),
+            checks,
+            witnesses,
+            diagnostics,
+            horizon: horizon_for(searched, bounds, unmodeled, false),
+        };
+    }
     let q_bits = t.curve_order_q.bits();
     bounds.push(format!("curve order bits = {q_bits}, samples = {}", t.samples.len()));
     if q_bits < policy.min_ec_order_bits as u64 {
@@ -4802,16 +4886,7 @@ fn audit_hnp(
         }
     }
 
-    if t.samples.len() > policy.max_hnp_samples {
-        checks.push(CheckResult::skipped(
-            "ECDSA/Schnorr HNP",
-            format!(
-                "sample count {} exceeds policy max {}",
-                t.samples.len(),
-                policy.max_hnp_samples
-            ),
-        ));
-    } else if t.samples.len() < 2 {
+    if t.samples.len() < 2 {
         checks.push(CheckResult::skipped(
             "ECDSA/Schnorr HNP",
             "need at least 2 samples",
@@ -4820,17 +4895,18 @@ fn audit_hnp(
         let mut recovered: Option<(BigInt, bool)> = None;
         let mut budget_limited = false;
 
-        // 1) Nonce reuse works even without any leaked-bit specification:
-        //    two signatures sharing r reveal k/s directly. Test both same-sign
-        //    ECDSA (k2 = k1) and BIP-62/RFC-6979 low-S negated reuse (k2 = q - k1),
-        //    plus group-verified Schnorr (s = k ± z*d mod q).
+        // 1) Nonce reuse is O(m log m) via grouping by r and works regardless of
+        //    max_hnp_samples or leaked-bit hints (never let a lattice cap hide an
+        //    exact nonce-reuse break). Only emit verified KeyRecovery when confirmed
+        //    by the curve equation ((k*G).x mod q == r) or public_key (d*G == pk).
         let mut reuse_group_verified = false;
-        let pair_count = t
-            .samples
-            .len()
-            .saturating_mul(t.samples.len().saturating_sub(1))
-            / 2;
-        if budget.charge((pair_count as u64).max(1)) {
+        let mut unverified_reuse = false;
+        let mut r_buckets: BTreeMap<&BigInt, Vec<usize>> = BTreeMap::new();
+        for (idx, smp) in t.samples.iter().enumerate() {
+            r_buckets.entry(&smp.r).or_default().push(idx);
+        }
+        let reuse_cost = (t.samples.len() as u64).max(1);
+        if budget.charge(reuse_cost) {
             searched.push(
                 "ECDSA/Schnorr nonce reuse (repeated r, incl. low-S k2 = q - k1 and Schnorr ±k)".to_string(),
             );
@@ -4856,79 +4932,93 @@ fn audit_hnp(
                     &["Ensure every signature sample satisfies 0 < r < q and 0 < s < q".to_string()],
                 ));
             }
-            'reuse: for i in 0..t.samples.len() {
-                for j in (i + 1)..t.samples.len() {
-                    let a = &t.samples[i];
-                    let b = &t.samples[j];
-                    if a.r != b.r {
-                        continue;
-                    }
-                    let Some(r_inv) = mod_inv(&a.r, q) else {
-                        continue;
-                    };
-                    // (a) ECDSA same-sign: k = (z1 - z2) / (s1 - s2) mod q
-                    // (b) ECDSA low-S negated: k = (z1 - z2) / (s1 + s2) mod q
-                    let dz = mod_norm(&(&a.z - &b.z), q);
-                    if is_well_formed_ecdsa_sample(a, q) && is_well_formed_ecdsa_sample(b, q) {
-                        let sign_variants = [
-                            mod_norm(&(&a.s - &b.s), q),
-                            mod_norm(&(&a.s + &b.s), q),
+            'reuse: for indices in r_buckets.values() {
+                if indices.len() < 2 {
+                    continue;
+                }
+                for p1 in 0..indices.len() {
+                    let i = indices[p1];
+                    for &j in &indices[(p1 + 1)..] {
+                        let a = &t.samples[i];
+                        let b = &t.samples[j];
+                        let Some(r_inv) = mod_inv(&a.r, q) else {
+                            continue;
+                        };
+                        let dz = mod_norm(&(&a.z - &b.z), q);
+                        if is_well_formed_ecdsa_sample(a, q) && is_well_formed_ecdsa_sample(b, q) {
+                            let sign_variants = [
+                                mod_norm(&(&a.s - &b.s), q),
+                                mod_norm(&(&a.s + &b.s), q),
+                            ];
+                            for ds in sign_variants {
+                                if ds.is_zero() {
+                                    continue;
+                                }
+                                if let Some(inv_ds) = mod_inv(&ds, q) {
+                                    let k_candidate = mod_norm(&(&dz * inv_ds), q);
+                                    let d_candidate =
+                                        mod_norm(&((&a.s * &k_candidate - &a.z) * &r_inv), q);
+                                    if let Some(group_ok) =
+                                        verify_ecdsa_nonce_reuse_candidate(t, i, j, &d_candidate)
+                                    {
+                                        if group_ok {
+                                            reuse_group_verified = true;
+                                            recovered = Some((d_candidate, true));
+                                            break 'reuse;
+                                        } else {
+                                            unverified_reuse = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // (c) Schnorr nonce reuse: s = ±k ± z*d mod q (incl. BIP-340 even-Y
+                        //     negated nonce s1 = k + z1*d, s2 = -k + z2*d). Strictly requires
+                        //     public_key or known-curve (k*G).x == r verification.
+                        let schnorr_variants = [
+                            (mod_norm(&(&a.s - &b.s), q), mod_norm(&(&a.z - &b.z), q)),
+                            (mod_norm(&(&a.s + &b.s), q), mod_norm(&(&a.z + &b.z), q)),
                         ];
-                        for ds in sign_variants {
-                            if ds.is_zero() {
+                        for (ds_schnorr, dz_schnorr) in schnorr_variants {
+                            if dz_schnorr.is_zero() {
                                 continue;
                             }
-                            if let Some(inv_ds) = mod_inv(&ds, q) {
-                                let k_candidate = mod_norm(&(&dz * inv_ds), q);
-                                let d_candidate =
-                                    mod_norm(&((&a.s * &k_candidate - &a.z) * &r_inv), q);
-                                if let Some(group_ok) =
-                                    verify_ecdsa_nonce_reuse_candidate(t, i, j, &d_candidate)
-                                {
-                                    // On unknown toy curves without public_key, avoid trying the
-                                    // low-S formula blind (only same-sign can be accepted without
-                                    // group verification; known curves P256/P384/secp256k1 and
-                                    // public_key always verify strictly).
-                                    if group_ok || ds == mod_norm(&(&a.s - &b.s), q) {
-                                        reuse_group_verified = group_ok;
-                                        recovered = Some((d_candidate, true));
+                            if let Some(inv_dz) = mod_inv(&dz_schnorr, q) {
+                                for negate_challenge in [false, true] {
+                                    let d_cand = if negate_challenge {
+                                        mod_norm(&(-&ds_schnorr * &inv_dz), q)
+                                    } else {
+                                        mod_norm(&(&ds_schnorr * &inv_dz), q)
+                                    };
+                                    if verify_schnorr_nonce_reuse_candidate(
+                                        t,
+                                        &d_cand,
+                                        negate_challenge,
+                                    ) {
+                                        reuse_group_verified = true;
+                                        recovered = Some((d_cand, true));
                                         break 'reuse;
                                     }
                                 }
                             }
                         }
                     }
-                    // (c) Schnorr nonce reuse: s = ±k ± z*d mod q (incl. BIP-340 even-Y
-                    //     negated nonce s1 = k + z1*d, s2 = -k + z2*d). Strictly requires
-                    //     public_key or known-curve (k*G).x == r verification.
-                    let schnorr_variants = [
-                        (mod_norm(&(&a.s - &b.s), q), mod_norm(&(&a.z - &b.z), q)),
-                        (mod_norm(&(&a.s + &b.s), q), mod_norm(&(&a.z + &b.z), q)),
-                    ];
-                    for (ds_schnorr, dz_schnorr) in schnorr_variants {
-                        if dz_schnorr.is_zero() {
-                            continue;
-                        }
-                        if let Some(inv_dz) = mod_inv(&dz_schnorr, q) {
-                            for negate_challenge in [false, true] {
-                                let d_cand = if negate_challenge {
-                                    mod_norm(&(-&ds_schnorr * &inv_dz), q)
-                                } else {
-                                    mod_norm(&(&ds_schnorr * &inv_dz), q)
-                                };
-                                if verify_schnorr_nonce_reuse_candidate(
-                                    t,
-                                    &d_cand,
-                                    negate_challenge,
-                                ) {
-                                    reuse_group_verified = true;
-                                    recovered = Some((d_cand, true));
-                                    break 'reuse;
-                                }
-                            }
-                        }
-                    }
                 }
+            }
+            if recovered.is_none() && unverified_reuse {
+                let msg = "repeated r detected, but cannot verify curve equation ((k*G).x mod q == r) or public key (d*G == pk) on unknown curve without public_key; refusing unverified KeyRecovery";
+                checks.push(CheckResult::warning(
+                    "ECDSA/Schnorr nonce reuse",
+                    "W_KEY_EC_UNVERIFIED",
+                    msg,
+                ));
+                diagnostics.push(warning_diagnostic(
+                    "W_KEY_EC_UNVERIFIED",
+                    msg,
+                    &[
+                        "Supply public_key or use a known curve order (P-256, P-384, secp256k1) so nonce reuse can be cryptographically verified".to_string(),
+                    ],
+                ));
             }
         } else {
             budget_limited = true;
@@ -4937,9 +5027,21 @@ fn audit_hnp(
             );
         }
 
-        // 2) HNP lattice attack when a leak width is supplied.
+        // 2) HNP lattice attack when a leak width is supplied (gated by max_hnp_samples).
         let effective_bkz = t.bkz_block_size.map(|b| b.clamp(2, 20));
-        if recovered.is_none() && budget_limited {
+        if recovered.is_none() && t.samples.len() > policy.max_hnp_samples {
+            checks.push(CheckResult::skipped(
+                "ECDSA/Schnorr HNP",
+                format!(
+                    "sample count {} exceeds policy max {}",
+                    t.samples.len(),
+                    policy.max_hnp_samples
+                ),
+            ));
+            unmodeled.push(
+                "BKZ block sizes above the pure-Rust cap (20) or more samples than policy max".to_string(),
+            );
+        } else if recovered.is_none() && budget_limited {
             checks.push(CheckResult::skipped(
                 "ECDSA/Schnorr HNP",
                 "attack budget exhausted before HNP lattice",
@@ -4959,6 +5061,20 @@ fn audit_hnp(
                     checks.push(CheckResult::skipped(
                         "ECDSA/Schnorr HNP",
                         format!("invalid leak width {leaked_bits} for {q_bits}-bit order"),
+                    ));
+                }
+                Some((_, leaked_bits))
+                    if t.public_key.is_none()
+                        && t.samples.len().saturating_mul(leaked_bits) < q_bits as usize =>
+                {
+                    checks.push(CheckResult::skipped(
+                        "ECDSA/Schnorr HNP",
+                        format!(
+                            "HNP instance is underdetermined without public_key ({} samples * {} leaked bits < {}-bit curve order); cannot uniquely verify recovered secret",
+                            t.samples.len(),
+                            leaked_bits,
+                            q_bits
+                        ),
                     ));
                 }
                 Some((leak_mode, leaked_bits)) => {
@@ -5228,6 +5344,26 @@ fn audit_lwe(
                 "W_KEY_LWE_INVALID",
                 &msg,
                 &["Specify a non-negative error_bound".to_string()],
+            ));
+            return TargetAuditReport {
+                target_name,
+                target_kind: "small_lwe".to_string(),
+                checks,
+                witnesses,
+                diagnostics,
+                horizon: horizon_for(searched, bounds, unmodeled, false),
+            };
+        }
+        if &error_bound * BigInt::from(2u32) + BigInt::one() >= t.q {
+            let msg = format!(
+                "LWE error_bound ({}) covers the entire modulus q ({}): 2*error_bound + 1 >= q, so every secret trivially satisfies the bound (vacuous target)",
+                error_bound, t.q
+            );
+            checks.push(CheckResult::warning("Small-LWE lattice", "W_KEY_LWE_INVALID", &msg));
+            diagnostics.push(warning_diagnostic(
+                "W_KEY_LWE_INVALID",
+                &msg,
+                &["Specify an error_bound strictly smaller than floor((q - 1) / 2)".to_string()],
             ));
             return TargetAuditReport {
                 target_name,
@@ -5655,6 +5791,7 @@ fn audit_targets_inner(
         })
         .collect();
     let mut batch_witnesses: Vec<(usize, AttackWitness, CheckResult)> = Vec::new();
+    let mut batch_warnings: Vec<(usize, CheckResult, DiagnosticEnvelope)> = Vec::new();
     let mut batch_gcd_ran = false;
     let mut batch_gcd_skipped_budget = false;
     if rsa_indices.len() >= 2 {
@@ -5696,26 +5833,19 @@ fn audit_targets_inner(
                     } else if &p == n && *n > BigInt::one() {
                         let name = targets[*idx].target_name(&format!("target[{idx}]"));
                         let summary = format!(
-                            "Duplicate or dividing RSA modulus detected across targets for `{name}`"
+                            "Duplicate or dividing RSA modulus detected across targets for `{name}` (not a factoring/key-recovery break: gcd(n_i, n_j) == n_i)"
                         );
-                        let w = build_witness(
-                            "BRK-RSA-GCD",
-                            "KeyRecovery",
-                            &name,
-                            &summary,
-                            format!("shared_n=0x{:x}", n),
-                            vec![
-                                "computed remainder-tree batch-GCD against other supplied targets".to_string(),
-                                "confirmed duplicate/dividing modulus across targets".to_string(),
-                            ],
-                            rsa_repair(),
-                        );
-                        let check = CheckResult::broken(
+                        let check = CheckResult::warning(
                             "RSA cross-target batch-GCD",
-                            "BRK-RSA-GCD",
+                            "W_KEY_RSA_DUPLICATE",
                             &summary,
                         );
-                        batch_witnesses.push((*idx, w, check));
+                        let diag = warning_diagnostic(
+                            "W_KEY_RSA_DUPLICATE",
+                            &summary,
+                            &rsa_repair(),
+                        );
+                        batch_warnings.push((*idx, check, diag));
                     }
                 }
             }
@@ -5750,6 +5880,15 @@ fn audit_targets_inner(
                 rep.checks.push(check.clone());
                 rep.horizon.verdict_label = ATTACK_FOUND_VERDICT_LABEL.to_string();
             }
+        }
+        for (idx, check, diag) in &batch_warnings {
+            if *idx == i {
+                rep.checks.push(check.clone());
+                rep.diagnostics.push(diag.clone());
+            }
+        }
+        if !rep.has_broken() && rep.has_skipped() {
+            rep.horizon.verdict_label = "INCONCLUSIVE (CHECKS SKIPPED)".to_string();
         }
         target_reports.push(rep);
     }
@@ -5786,14 +5925,20 @@ fn audit_targets_inner(
     }
     let has_witness = !witnesses.is_empty();
     let has_warning = diagnostics.iter().any(|d| d.verdict_impact == OvenVerdict::BurntWeak);
+    let has_skipped = target_reports.iter().any(TargetAuditReport::has_skipped);
     let verdict = if has_witness {
         OvenVerdict::Burnt
     } else if has_warning {
         OvenVerdict::BurntWeak
+    } else if has_skipped {
+        OvenVerdict::Underbaked
     } else {
         OvenVerdict::Baked
     };
-    let horizon = horizon_for(searched, bounds, unmodeled, has_witness);
+    let mut horizon = horizon_for(searched, bounds, unmodeled, has_witness);
+    if !has_witness && has_skipped {
+        horizon.verdict_label = "INCONCLUSIVE (CHECKS SKIPPED)".to_string();
+    }
     ConcreteAuditReport {
         verdict,
         targets: target_reports,
@@ -5811,21 +5956,33 @@ fn audit_targets_inner(
 fn candidate_strength_bits(target: &ConcreteTarget) -> Option<u32> {
     match target {
         ConcreteTarget::RsaKey(t)
-            if t.n > BigInt::one() && t.e > BigInt::one() && !is_probable_prime(&t.n) =>
+            if t.n > BigInt::one()
+                && t.e > BigInt::one()
+                && !is_probable_prime(&t.n)
+                && find_perfect_power(&t.n).is_none() =>
         {
             Some(t.n.bits() as u32)
         }
         ConcreteTarget::DiscreteLog(t)
             if t.p > BigInt::one()
                 && t.p.is_odd()
+                && is_probable_prime(&t.p)
                 && {
                     let g = mod_norm(&t.g, &t.p);
-                    !g.is_zero() && g.gcd(&t.p).is_one()
+                    !g.is_zero()
+                        && g.gcd(&t.p).is_one()
+                        && t.order.as_ref().is_none_or(|o| {
+                            *o > BigInt::one()
+                                && ((&t.p - BigInt::one()) % o).is_zero()
+                                && g.modpow(o, &t.p).is_one()
+                        })
                 } =>
         {
             Some(t.p.bits() as u32)
         }
-        ConcreteTarget::EcdsaHnp(t) if t.curve_order_q > BigInt::one() => {
+        ConcreteTarget::EcdsaHnp(t)
+            if t.curve_order_q > BigInt::one() && is_probable_prime(&t.curve_order_q) =>
+        {
             Some(t.curve_order_q.bits() as u32)
         }
         _ => None,

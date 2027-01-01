@@ -1,9 +1,145 @@
+use num_bigint::BigInt;
 use proofoven_syntax::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::DiagnosticEnvelope;
 use crate::lower::{callee_base_name, collect_all_top_decls, format_expr};
 use crate::types::{BigOEstimate, TypedIr};
+
+/// Maximum allowed span (`end - start`) for a static `big_o(..., vary = (n: start..end))` range.
+pub const MAX_VARY_SPAN: i128 = 10_000;
+
+/// Validate constant bounds on a `big_o(..., vary = (n: start..end))` range.
+///
+/// Rejects reversed ranges (`start > end`) and spans exceeding [`MAX_VARY_SPAN`]
+/// (including large `BigInt` literals and oversized exponentiations like `2^1000000`).
+pub fn validate_bigo_vary_range(
+    vname: &str,
+    start: &Expr,
+    end: &Expr,
+    inclusive: bool,
+) -> Option<String> {
+    let s = match eval_const_bigint(start) {
+        ConstBigInt::Value(v) => v,
+        ConstBigInt::Overflow => {
+            return Some(format!(
+                "big_o `vary` entry `{vname}` range `{}`..`{}` exceeds the maximum allowed span of {MAX_VARY_SPAN}",
+                format_expr(start),
+                format_expr(end),
+            ));
+        }
+        ConstBigInt::Dynamic => return None,
+    };
+    let e = match eval_const_bigint(end) {
+        ConstBigInt::Value(v) => v,
+        ConstBigInt::Overflow => {
+            return Some(format!(
+                "big_o `vary` entry `{vname}` range `{}`..`{}` exceeds the maximum allowed span of {MAX_VARY_SPAN}",
+                format_expr(start),
+                format_expr(end),
+            ));
+        }
+        ConstBigInt::Dynamic => return None,
+    };
+    if s > e {
+        let sep = if inclusive { "..=" } else { ".." };
+        return Some(format!(
+            "big_o `vary` entry `{vname}` has reversed range `{s}{sep}{e}` (start must be <= end)"
+        ));
+    }
+    let extra = if inclusive {
+        BigInt::from(1)
+    } else {
+        BigInt::from(0)
+    };
+    let span = &e - &s + extra;
+    if span > BigInt::from(MAX_VARY_SPAN) {
+        let sep = if inclusive { "..=" } else { ".." };
+        return Some(format!(
+            "big_o `vary` entry `{vname}` range `{s}{sep}{e}` spans {span} values, exceeding the maximum allowed span of {MAX_VARY_SPAN}"
+        ));
+    }
+    None
+}
+
+enum ConstBigInt {
+    Value(BigInt),
+    Overflow,
+    Dynamic,
+}
+
+fn eval_const_bigint(expr: &Expr) -> ConstBigInt {
+    const MAX_CONST_POW_EXP: u32 = 128;
+    const MAX_CONST_POW_BITS: u64 = 256;
+
+    match expr {
+        Expr::Int(n) => ConstBigInt::Value(BigInt::from(*n)),
+        Expr::BigInt(raw) => match parse_bigint_literal(raw) {
+            Some(v) => ConstBigInt::Value(v),
+            None => ConstBigInt::Dynamic,
+        },
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => match eval_const_bigint(&inner.node) {
+            ConstBigInt::Value(v) => ConstBigInt::Value(-v),
+            other => other,
+        },
+        Expr::Binary { op, lhs, rhs } => {
+            let l = match eval_const_bigint(&lhs.node) {
+                ConstBigInt::Value(v) => v,
+                other => return other,
+            };
+            let r = match eval_const_bigint(&rhs.node) {
+                ConstBigInt::Value(v) => v,
+                other => return other,
+            };
+            match op {
+                BinOp::Add => ConstBigInt::Value(l + r),
+                BinOp::Sub => ConstBigInt::Value(l - r),
+                BinOp::Mul => ConstBigInt::Value(l * r),
+                BinOp::Div if r != BigInt::from(0) => ConstBigInt::Value(l / r),
+                BinOp::Mod if r != BigInt::from(0) => ConstBigInt::Value(l % r),
+                BinOp::Pow => {
+                    if r > BigInt::from(MAX_CONST_POW_EXP) {
+                        return ConstBigInt::Overflow;
+                    }
+                    let Ok(exp) = u32::try_from(&r) else {
+                        return ConstBigInt::Dynamic;
+                    };
+                    if l.bits() > 1 && l.bits().saturating_mul(exp as u64) > MAX_CONST_POW_BITS {
+                        return ConstBigInt::Overflow;
+                    }
+                    ConstBigInt::Value(l.pow(exp))
+                }
+                _ => ConstBigInt::Dynamic,
+            }
+        }
+        _ => ConstBigInt::Dynamic,
+    }
+}
+
+fn parse_bigint_literal(raw: &str) -> Option<BigInt> {
+    let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        BigInt::parse_bytes(hex.as_bytes(), 16)
+    } else if let Some(bin) = cleaned
+        .strip_prefix("0b")
+        .or_else(|| cleaned.strip_prefix("0B"))
+    {
+        BigInt::parse_bytes(bin.as_bytes(), 2)
+    } else if let Some(oct) = cleaned
+        .strip_prefix("0o")
+        .or_else(|| cleaned.strip_prefix("0O"))
+    {
+        BigInt::parse_bytes(oct.as_bytes(), 8)
+    } else {
+        BigInt::parse_bytes(cleaned.as_bytes(), 10)
+    }
+}
 
 /// Analyze static Big-O / Theta time, round, query, and space complexity for every `Fn` and `Protocol`.
 pub fn analyze_bigo(ir: &TypedIr) -> Vec<BigOEstimate> {

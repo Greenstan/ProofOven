@@ -1262,6 +1262,145 @@ fn try_extract_tar(bytes: &[u8], dest_dir: &Path) -> Result<Vec<String>, String>
     Ok(extracted)
 }
 
+/// Check whether an extracted archive entry corresponds to one of `spec`'s expected binaries.
+fn is_matching_pack_binary(spec: &PackSpec, rel_path: &str) -> bool {
+    let Some(file_name) = Path::new(rel_path).file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    spec.binaries.iter().any(|bin| {
+        file_name == *bin
+            || file_name
+                .strip_prefix(bin)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
+/// Validate that a mirror-extracted archive actually contains expected pack entries.
+fn validate_extracted_pack(spec: &PackSpec, extracted_files: &[String]) -> Result<(), String> {
+    if extracted_files.is_empty() {
+        return Err(format!(
+            "archive for `{}` is not a valid ustar tar pack or contains no files",
+            spec.name
+        ));
+    }
+    let has_expected_binary = extracted_files
+        .iter()
+        .any(|rel| is_matching_pack_binary(spec, rel));
+    if !has_expected_binary {
+        return Err(format!(
+            "archive for `{}` does not contain any expected pack binary ({})",
+            spec.name,
+            spec.binaries.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// Copy validated files from a staging extraction directory into the final install dir.
+fn copy_extracted_files(
+    src_root: &Path,
+    dest_root: &Path,
+    files: &[String],
+) -> Result<(), String> {
+    fs::create_dir_all(dest_root)
+        .map_err(|e| format!("failed to create pack install dir `{}`: {e}", dest_root.display()))?;
+    for rel in files {
+        let src = src_root.join(rel);
+        let dst = dest_root.join(rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create dir `{}`: {e}", parent.display()))?;
+        }
+        fs::copy(&src, &dst).map_err(|e| {
+            format!(
+                "failed to install `{}` into `{}`: {e}",
+                src.display(),
+                dst.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn read_pack_receipt(install_dir: &Path) -> Option<serde_json::Value> {
+    let receipt_path = install_dir.join("pack.receipt.json");
+    let raw = fs::read_to_string(receipt_path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Re-probe a Tier 2 pack while preserving verified mirror provenance metadata
+/// (`sha256`, `payload`, `install_dir`, `blake3`, and honest mirror status).
+fn refresh_pack_with_mirror_metadata(
+    spec: &PackSpec,
+    prev: Option<&LockedPack>,
+    kitchen_dir: &Path,
+) -> LockedPack {
+    let mut refreshed = probe_pack(spec);
+    let pack_short = spec.name.strip_prefix("@pack/").unwrap_or(spec.name);
+    let default_install_dir = kitchen_dir.join(".proofoven/pantry/packs").join(pack_short);
+    let receipt = read_pack_receipt(&default_install_dir);
+
+    let prev_sha = prev.and_then(|p| p.detected.get("sha256")).cloned();
+    let prev_payload = prev.and_then(|p| p.detected.get("payload")).cloned();
+    let prev_install_dir = prev.and_then(|p| p.detected.get("install_dir")).cloned();
+
+    let receipt_sha = receipt
+        .as_ref()
+        .and_then(|r| r.get("sha256"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let receipt_payload = receipt
+        .as_ref()
+        .and_then(|r| r.get("payload_file"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let receipt_blake3 = receipt
+        .as_ref()
+        .and_then(|r| r.get("blake3"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let sha256 = prev_sha.or(receipt_sha);
+    let payload = prev_payload.or(receipt_payload);
+    let has_mirror = sha256.is_some() || prev_install_dir.is_some() || receipt.is_some();
+
+    if has_mirror {
+        if let Some(sha) = sha256 {
+            refreshed.detected.insert("sha256".to_string(), sha);
+        }
+        if let Some(pf) = payload {
+            refreshed.detected.insert("payload".to_string(), pf);
+        }
+        let install_rel = prev_install_dir.unwrap_or_else(|| {
+            normalize_rel_path(&default_install_dir, kitchen_dir)
+        });
+        let install_abs = kitchen_dir.join(&install_rel);
+        refreshed
+            .detected
+            .insert("install_dir".to_string(), install_rel);
+
+        if let Some(b3) = receipt_blake3.or_else(|| prev.map(|p| p.blake3.clone())) {
+            refreshed.blake3 = b3;
+        }
+
+        // Only report "available" when a live pack binary was detected on PATH;
+        // otherwise keep "installed-mirror" if the verified mirror dir is intact.
+        let has_live_binary = spec
+            .binaries
+            .iter()
+            .any(|b| refreshed.detected.contains_key(*b));
+        refreshed.status = if has_live_binary {
+            "available".to_string()
+        } else if install_abs.is_dir() && install_abs.join("pack.receipt.json").is_file() {
+            "installed-mirror".to_string()
+        } else {
+            "missing-binary".to_string()
+        };
+    }
+
+    refreshed
+}
+
 struct MirrorInstallResult {
     sha256: String,
     blake3: String,
@@ -1384,42 +1523,98 @@ fn cmd_install(
             }
 
             let actual_blake3 = blake3::hash(&payload_bytes).to_hex().to_string();
-            let install_dir = kitchen.dir.join(".proofoven/pantry/packs").join(pack_short);
-            if let Err(e) = fs::create_dir_all(&install_dir) {
+            let staged_extract_dir = staging_dir.join("extracted");
+            if let Err(e) = fs::create_dir_all(&staged_extract_dir) {
                 let _ = fs::remove_dir_all(&staging_dir);
                 emit_io_error(
                     target,
-                    &format!("failed to create pack install dir `{}`: {e}", install_dir.display()),
+                    &format!(
+                        "failed to create staging extract dir `{}`: {e}",
+                        staged_extract_dir.display()
+                    ),
                     cfg,
                 );
                 return 1;
             }
 
-            let extracted_files = match try_extract_tar(&payload_bytes, &install_dir) {
-                Ok(files) if !files.is_empty() => files,
-                Ok(_) => {
-                    let dest_file = install_dir.join(&located.payload_filename);
-                    if let Err(e) = fs::write(&dest_file, &payload_bytes) {
+            let extracted_files = match try_extract_tar(&payload_bytes, &staged_extract_dir) {
+                Ok(files) => match validate_extracted_pack(spec, &files) {
+                    Ok(()) => files,
+                    Err(reason) => {
                         let _ = fs::remove_dir_all(&staging_dir);
-                        emit_io_error(
-                            target,
-                            &format!("failed to write installed payload `{}`: {e}", dest_file.display()),
-                            cfg,
+                        let _ = fs::remove_dir(&staging_root);
+                        let msg = format!(
+                            "E_PANTRY_INVALID_ARCHIVE: mirror payload validation failed for `{target}` ({}): {reason}; rolled back staging files without modifying ProofOven.kitchen or proofoven.lock",
+                            located.payload_filename
                         );
+                        if cfg.is_json() {
+                            cfg.print_json(&serde_json::json!({
+                                "ok": false,
+                                "code": "E_PANTRY_INVALID_ARCHIVE",
+                                "target": target,
+                                "mirror": mirror_raw,
+                                "file": located.payload_filename,
+                                "rolled_back": true,
+                                "error": msg,
+                            }));
+                        } else {
+                            emit_io_error(target, &msg, cfg);
+                        }
                         return 1;
                     }
-                    vec![located.payload_filename.clone()]
-                }
+                },
                 Err(e) => {
                     let _ = fs::remove_dir_all(&staging_dir);
-                    emit_io_error(target, &format!("failed to extract pack archive: {e}"), cfg);
+                    let _ = fs::remove_dir(&staging_root);
+                    let msg = format!(
+                        "E_PANTRY_INVALID_ARCHIVE: failed to extract pack archive `{}` for `{target}`: {e}; rolled back staging files without modifying ProofOven.kitchen or proofoven.lock",
+                        located.payload_filename
+                    );
+                    if cfg.is_json() {
+                        cfg.print_json(&serde_json::json!({
+                            "ok": false,
+                            "code": "E_PANTRY_INVALID_ARCHIVE",
+                            "target": target,
+                            "mirror": mirror_raw,
+                            "file": located.payload_filename,
+                            "rolled_back": true,
+                            "error": msg,
+                        }));
+                    } else {
+                        emit_io_error(target, &msg, cfg);
+                    }
                     return 1;
                 }
+            };
+
+            let packs_root = kitchen.dir.join(".proofoven/pantry/packs");
+            let install_dir = packs_root.join(pack_short);
+            let tmp_install_dir = packs_root.join(format!(".tmp-{pack_short}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&tmp_install_dir);
+            if let Err(e) =
+                copy_extracted_files(&staged_extract_dir, &tmp_install_dir, &extracted_files)
+            {
+                let _ = fs::remove_dir_all(&tmp_install_dir);
+                let _ = fs::remove_dir_all(&staging_dir);
+                let _ = fs::remove_dir(&staging_root);
+                emit_io_error(target, &e, cfg);
+                return 1;
+            }
+
+            let has_live_binary = spec
+                .binaries
+                .iter()
+                .any(|b| probed.detected.contains_key(*b));
+            let pack_status = if has_live_binary {
+                "available".to_string()
+            } else {
+                "installed-mirror".to_string()
             };
 
             let receipt = serde_json::json!({
                 "pack": target,
                 "version": spec.version,
+                "status": pack_status,
                 "sha256": actual_sha256,
                 "blake3": actual_blake3,
                 "payload_file": located.payload_filename,
@@ -1427,14 +1622,58 @@ fn cmd_install(
                 "mirror": mirror_raw,
             });
             if let Ok(receipt_str) = serde_json::to_string_pretty(&receipt) {
-                let _ = fs::write(install_dir.join("pack.receipt.json"), receipt_str);
+                if let Err(e) = fs::write(tmp_install_dir.join("pack.receipt.json"), receipt_str) {
+                    let _ = fs::remove_dir_all(&tmp_install_dir);
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    let _ = fs::remove_dir(&staging_root);
+                    emit_io_error(
+                        target,
+                        &format!("failed to write pack receipt: {e}"),
+                        cfg,
+                    );
+                    return 1;
+                }
+            }
+
+            let backup_dir = packs_root.join(format!(".bak-{pack_short}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&backup_dir);
+            let had_existing = install_dir.exists();
+            if had_existing {
+                if let Err(e) = fs::rename(&install_dir, &backup_dir) {
+                    let _ = fs::remove_dir_all(&tmp_install_dir);
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    let _ = fs::remove_dir(&staging_root);
+                    emit_io_error(
+                        target,
+                        &format!("failed to move existing pack aside: {e}"),
+                        cfg,
+                    );
+                    return 1;
+                }
+            }
+            if let Err(e) = fs::rename(&tmp_install_dir, &install_dir) {
+                if had_existing {
+                    let _ = fs::rename(&backup_dir, &install_dir);
+                }
+                let _ = fs::remove_dir_all(&tmp_install_dir);
+                let _ = fs::remove_dir_all(&staging_dir);
+                let _ = fs::remove_dir(&staging_root);
+                emit_io_error(
+                    target,
+                    &format!("failed to finalize atomic pack install: {e}"),
+                    cfg,
+                );
+                return 1;
+            }
+            if had_existing {
+                let _ = fs::remove_dir_all(&backup_dir);
             }
 
             // Clean up staging directory after successful install.
             let _ = fs::remove_dir_all(&staging_dir);
             let _ = fs::remove_dir(&staging_root);
 
-            probed.status = "available".to_string();
+            probed.status = pack_status;
             probed.blake3 = actual_blake3.clone();
             probed
                 .detected
@@ -2166,10 +2405,11 @@ fn cmd_update(
             continue;
         }
         if let Some(spec) = find_pack_spec(pack_name) {
-            let probed = probe_pack(spec);
+            let probed = refresh_pack_with_mirror_metadata(spec, prev, &kitchen.dir);
             let old_b3 = prev.map(|p| p.blake3.clone());
             let changed = old_b3.as_deref() != Some(probed.blake3.as_str())
-                || prev.map(|p| p.status.as_str()) != Some(probed.status.as_str());
+                || prev.map(|p| p.status.as_str()) != Some(probed.status.as_str())
+                || prev.map(|p| p.version.as_str()) != Some(probed.version.as_str());
             updated_items.push(UpdateItem {
                 name: pack_name.clone(),
                 kind: "pack".to_string(),

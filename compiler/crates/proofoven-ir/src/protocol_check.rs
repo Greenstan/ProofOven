@@ -346,6 +346,25 @@ fn check_oracle_model(
     }
 }
 
+/// Returns `true` when `expr` is a declaration/path reference (`Foo`, `M.Foo`,
+/// `Foo(args)`, or `M.Foo(args)`), rejecting literals and compound expressions.
+pub fn is_valid_decl_ref_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_) => true,
+        Expr::Field { base, .. } => is_valid_decl_ref_path(&base.node),
+        Expr::Call { callee, .. } => is_valid_decl_ref_path(&callee.node),
+        _ => false,
+    }
+}
+
+fn is_valid_decl_ref_path(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_) => true,
+        Expr::Field { base, .. } => is_valid_decl_ref_path(&base.node),
+        _ => false,
+    }
+}
+
 pub fn check_protocol_header_clauses(
     decls: &[&Spanned<TopDecl>],
     diags: &mut Vec<DiagnosticEnvelope>,
@@ -357,6 +376,7 @@ pub fn check_protocol_header_clauses(
             TopDecl::Protocol {
                 name,
                 parties,
+                realizes,
                 requires,
                 assuming,
                 oracles,
@@ -364,6 +384,26 @@ pub fn check_protocol_header_clauses(
                 body,
                 ..
             } => {
+                // Kimi:RT-5-9: reject literal / non-path `realizes` targets at check time.
+                if let Some(r) = realizes {
+                    if !is_valid_decl_ref_expr(&r.node) {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                r.span,
+                                format!(
+                                    "protocol '{name}' `realizes` clause must name a functionality identifier or path, got `{}`",
+                                    format_expr(&r.node)
+                                ),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError)
+                            .with_repair(
+                                "Write `realizes <FunctionalityName>` referencing a declared `functionality` in scope.",
+                            ),
+                        );
+                    }
+                }
                 // PRO-19 / REM-03: `channels` protocol clauses are not implemented.
                 for ch in channels {
                     diags.push(
@@ -499,6 +539,45 @@ pub fn check_protocol_header_clauses(
                             .with_repair(format!(
                                 "List each party once in functionality '{name}' (remove the duplicate '{p}')."
                             )),
+                        );
+                    }
+                }
+            }
+            TopDecl::Reduction {
+                name,
+                assumption: Some(assump),
+                ..
+            } => {
+                // Kimi:RT-5-8: reject literal `reduction for 123:` and validate assumption
+                // names regardless of whether the reduction has a flat body or method body.
+                if !is_valid_decl_ref_expr(&assump.node) {
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_TYPE_MISMATCH",
+                            OvenVerdict::Raw,
+                            assump.span,
+                            format!(
+                                "reduction '{name}' `for` clause must name an assumption identifier or path, got `{}`",
+                                format_expr(&assump.node)
+                            ),
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(
+                            "Write `reduction ... for <Assumption>:` referencing a declared `assumption` or `std.assump.*` entry.",
+                        ),
+                    );
+                } else {
+                    let mut atoms = Vec::new();
+                    assumption_atoms(&assump.node, &mut atoms);
+                    for atom in atoms {
+                        check_assumption_like(
+                            "reduction",
+                            "assumes",
+                            name,
+                            atom,
+                            assump.span,
+                            &idx,
+                            diags,
                         );
                     }
                 }

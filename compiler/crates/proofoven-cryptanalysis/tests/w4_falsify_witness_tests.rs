@@ -701,7 +701,7 @@ level L1
 fn evil_byte(k: Byte, m: Byte) -> Byte:
   if k == 0:
     return 0
-  return ((m * 3 + 7) xor k) & 0xFF
+  return (((m * 3 + 7) & 0xFF) xor k) & 0xFF
 "#;
     let rep_evil = run_src(evil_byte);
     assert_eq!(rep_evil.verdict, OvenVerdict::Burnt, "evil_byte must burn");
@@ -725,7 +725,7 @@ fn evil_sbox_8bit(k: Bits(8), m: Bits(8)) -> Bits(8):
     return m
   if m == 1:
     return k
-  return ((m * 5 + 11) xor k) & 0xFF
+  return (((m * 5 + 11) & 0xFF) xor k) & 0xFF
 "#;
     let rep_sbox = run_src(evil_sbox);
     assert_eq!(rep_sbox.verdict, OvenVerdict::Burnt, "evil_sbox_8bit must burn");

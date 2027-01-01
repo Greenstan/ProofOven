@@ -1,4 +1,6 @@
-use crate::common::{build_eval_options, emit_io_error, read_source_file};
+use crate::common::{
+    apply_discovered_io_sandbox, build_eval_options, emit_io_error, read_source_file,
+};
 use crate::render::{make_table, render_card, RenderConfig};
 use comfy_table::{Cell, Color};
 use proofoven_eval::{Session, Value};
@@ -470,13 +472,14 @@ fn extract_completion_prefix(code: &str, cursor_pos: Option<usize>) -> (usize, u
 }
 
 fn cmd_stdio_kernel(seed: Option<&str>, device: &str, cfg: &RenderConfig) -> i32 {
-    let opts = match build_eval_options(seed, device, &[]) {
+    let mut opts = match build_eval_options(seed, device, &[]) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error("kernel", &e, cfg);
             return 1;
         }
     };
+    apply_discovered_io_sandbox(&mut opts, None);
     let mut session = Session::new(opts.clone());
     let mut execution_count = 0usize;
 
@@ -678,13 +681,7 @@ pub fn cmd_kernel(
             return 1;
         }
     };
-    opts.base_dir = nb_path.parent().map(|p| {
-        if p.as_os_str().is_empty() {
-            ".".to_string()
-        } else {
-            p.display().to_string()
-        }
-    });
+    apply_discovered_io_sandbox(&mut opts, Some(nb_path));
 
     let segments = parse_literate_markdown(&source);
     let mut session = Session::new(opts);

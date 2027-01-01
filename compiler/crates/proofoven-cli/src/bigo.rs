@@ -1,5 +1,6 @@
 use crate::common::{
     apply_eval_overrides, build_eval_options, emit_io_error, parse_and_lower_file, short_digest,
+    validate_bench_vary_ranges,
 };
 use crate::kitchen::ResolvedConfig;
 use crate::render::{render_bench_table, render_bigo_table, render_card, RenderConfig};
@@ -48,6 +49,10 @@ pub fn cmd_bigo(
             false,
             false,
         ) {
+            emit_io_error(&loaded.path, &e, cfg);
+            return 1;
+        }
+        if let Err(e) = validate_bench_vary_ranges(&loaded.ast) {
             emit_io_error(&loaded.path, &e, cfg);
             return 1;
         }

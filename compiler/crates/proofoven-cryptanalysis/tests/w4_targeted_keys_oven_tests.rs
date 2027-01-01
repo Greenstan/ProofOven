@@ -413,7 +413,7 @@ fn r3_trg_02_batch_gcd_triangle_duplicates_poison_and_coprime() {
         3
     );
 
-    // Duplicates [n, n] are detected.
+    // Duplicates [n, n] emit W_KEY_RSA_DUPLICATE warning (DS:EXT-GW5-125: gcd(n, n) == n is not a factor).
     let dup_n = bi("1000003") * bi("1000033");
     let dup_rep = audit_one(ConcreteTarget::RsaModuli(RsaModuliTarget {
         label: Some("dups".to_string()),
@@ -425,7 +425,15 @@ fn r3_trg_02_batch_gcd_triangle_duplicates_poison_and_coprime() {
             .iter()
             .filter(|w| w.attack_id == "BRK-RSA-GCD")
             .count(),
-        2
+        0
+    );
+    assert!(
+        dup_rep.targets[0]
+            .checks
+            .iter()
+            .any(|c| matches!(&c.status, proofoven_cryptanalysis::targeted::CheckStatus::Warning { code } if code == "W_KEY_RSA_DUPLICATE")),
+        "expected W_KEY_RSA_DUPLICATE for identical RSA moduli: {:?}",
+        dup_rep.targets[0].checks
     );
 
     // Poisoned batch containing `1` still breaks shared-prime moduli and warns.

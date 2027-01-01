@@ -1,5 +1,6 @@
 use crate::common::{
-    apply_eval_overrides, build_eval_options, dedup_diagnostics, emit_io_error, parse_file_only,
+    apply_discovered_io_sandbox, apply_eval_overrides, build_eval_options, dedup_diagnostics,
+    emit_io_error, parse_file_only, validate_bench_vary_ranges,
 };
 use crate::kitchen::ResolvedConfig;
 use crate::render::{
@@ -427,13 +428,14 @@ pub fn cmd_eval(
 
     let loaded_ast = loaded_file.map(|(_, _, ast)| ast);
 
-    let opts = match build_eval_options(seed, device, using) {
+    let mut opts = match build_eval_options(seed, device, using) {
         Ok(o) => o,
         Err(e) => {
             emit_io_error("<eval>", &e, cfg);
             return 1;
         }
     };
+    apply_discovered_io_sandbox(&mut opts, file_opt.as_deref());
 
     let report = match eval_expr(loaded_ast.as_ref(), &expr, opts) {
         Ok(r) => r,
@@ -1508,6 +1510,10 @@ pub fn cmd_bench(
         false,
         false,
     ) {
+        emit_io_error(&display, &e, cfg);
+        return 1;
+    }
+    if let Err(e) = validate_bench_vary_ranges(&ast) {
         emit_io_error(&display, &e, cfg);
         return 1;
     }

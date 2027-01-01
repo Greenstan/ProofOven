@@ -394,6 +394,18 @@ impl LazyIter {
         }
     }
 
+    pub(crate) fn range_count(&self) -> Option<u128> {
+        match self {
+            LazyIter::Range {
+                start,
+                end,
+                inclusive,
+                ..
+            } => Some(dist::range_len(*start, *end, *inclusive)),
+            LazyIter::Items(_) => None,
+        }
+    }
+
     pub(crate) fn next_value(&mut self) -> Option<Value> {
         match self {
             LazyIter::Items(it) => it.next(),
@@ -3528,8 +3540,22 @@ impl EvalSession {
     #[allow(dead_code)]
     fn eval_iterable(&mut self, expr: &Spanned<Expr>) -> Result<Vec<Value>, ControlFlow> {
         let mut it = self.eval_iterable_lazy(expr)?;
+        if let Some(len) = it.range_count() {
+            if len > dist::MAX_RANGE_MATERIALIZE as u128 {
+                return Err(ControlFlow::Error(format!(
+                    "range length {len} exceeds materialization limit ({})",
+                    dist::MAX_RANGE_MATERIALIZE
+                )));
+            }
+        }
         let mut out = Vec::new();
         while let Some(v) = it.next_value() {
+            if out.len() >= dist::MAX_RANGE_MATERIALIZE {
+                return Err(ControlFlow::Error(format!(
+                    "range length exceeds materialization limit ({})",
+                    dist::MAX_RANGE_MATERIALIZE
+                )));
+            }
             out.push(v);
         }
         Ok(out)
@@ -3898,7 +3924,9 @@ impl EvalSession {
         let bv = self.eval_expr_cf(base)?;
         let iv = self.eval_expr_cf(index)?;
         if stdlib::is_domain(&bv) {
-            let len = iv.as_i128().map_err(ControlFlow::Error)? as usize;
+            let len_raw = iv.as_i128().map_err(ControlFlow::Error)?;
+            let len = dist::checked_domain_len(len_raw, "ArrayDomain")
+                .map_err(ControlFlow::Error)?;
             return Ok(make_array_domain(bv, len));
         }
         self.eval_index(&bv, &iv)
@@ -3974,6 +4002,16 @@ impl EvalSession {
     #[inline(never)]
     fn eval_expr_comp(&mut self, elem: &Spanned<Expr>, var: &Pattern, iter: &Spanned<Expr>, filter: Option<&Spanned<Expr>>, is_set: bool) -> Result<Value, ControlFlow> {
         let mut it = self.eval_iterable_lazy(iter)?;
+        if filter.is_none() {
+            if let Some(len) = it.range_count() {
+                if len > dist::MAX_RANGE_MATERIALIZE as u128 {
+                    return Err(ControlFlow::Error(format!(
+                        "range length {len} exceeds materialization limit ({})",
+                        dist::MAX_RANGE_MATERIALIZE
+                    )));
+                }
+            }
+        }
         let mut out = Vec::new();
         while let Some(item) = it.next_value() {
             self.tick()?;
@@ -3984,6 +4022,13 @@ impl EvalSession {
                 None => true,
             };
             if keep {
+                if out.len() >= dist::MAX_RANGE_MATERIALIZE {
+                    self.pop_scope();
+                    return Err(ControlFlow::Error(format!(
+                        "range/list materialization exceeded limit ({})",
+                        dist::MAX_RANGE_MATERIALIZE
+                    )));
+                }
                 let val = self.eval_expr_cf(elem)?;
                 out.push(val);
             }
@@ -6040,10 +6085,18 @@ impl EvalSession {
                 Some(idx_expr) => {
                     let iv = s.eval_expr(idx_expr)?;
                     if dist::is_range_value(&iv) {
+                        let (start, end, inc, _rev) = dist::range_bounds(&iv)?;
+                        let count = dist::range_len(start, end, inc);
+                        if count > dist::MAX_RANGE_MATERIALIZE as u128 {
+                            return Err(format!(
+                                "range length {count} exceeds materialization limit ({})",
+                                dist::MAX_RANGE_MATERIALIZE
+                            ));
+                        }
                         let mut it = s
                             .eval_iterable_lazy(idx_expr)
                             .map_err(|e| e.into_error_string())?;
-                        let mut out = Vec::new();
+                        let mut out = Vec::with_capacity(count as usize);
                         while let Some(v) = it.next_value() {
                             s.tick().map_err(|e| e.into_error_string())?;
                             out.push(v);

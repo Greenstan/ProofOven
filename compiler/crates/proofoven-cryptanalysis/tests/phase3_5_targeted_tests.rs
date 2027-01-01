@@ -198,10 +198,20 @@ fn ecdsa_nonce_reuse_without_leak_hint() {
         public_key: None,
         bkz_block_size: None,
     })]);
+    // DS:EXT-GW5-158: unknown toy curve order with no `public_key` cannot verify recovered key,
+    // so it must emit W_KEY_EC_UNVERIFIED rather than fabricating a verified BRK-ECDSA-HNP witness.
     assert!(
-        rep.witnesses.iter().any(|w| w.attack_id == "BRK-ECDSA-HNP"),
+        rep.targets[0]
+            .checks
+            .iter()
+            .any(|c| matches!(&c.status, CheckStatus::Warning { code } if code == "W_KEY_EC_UNVERIFIED")),
         "checks={:?}",
         rep.targets[0].checks
+    );
+    assert!(
+        !rep.witnesses.iter().any(|w| w.attack_id == "BRK-ECDSA-HNP"),
+        "unknown curve without public_key must not emit verified BRK-ECDSA-HNP: {:?}",
+        rep.witnesses
     );
 }
 

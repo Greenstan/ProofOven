@@ -9,6 +9,54 @@ use rand::Rng;
 use rand::RngCore;
 use std::collections::BTreeMap;
 
+/// Maximum number of elements allowed when eagerly materializing a `Range` or domain collection.
+pub const MAX_RANGE_MATERIALIZE: usize = 1_000_000;
+
+/// Maximum concrete bit width allowed for sampling `Bits(N)` / `Bytes(N)` (128 KiB).
+pub const MAX_CONCRETE_BITS: usize = 1_048_576;
+
+/// Validate a `Bits(width)` width and return `(width_usize, nbytes)` without overflow/wraparound.
+pub fn checked_bits_width(width: i128) -> Result<(usize, usize), String> {
+    if width < 0 || width > MAX_CONCRETE_BITS as i128 {
+        return Err(format!(
+            "Bits(n) width out of range: {width} (must be in 0..={MAX_CONCRETE_BITS})"
+        ));
+    }
+    let bits = usize::try_from(width)
+        .map_err(|_| format!("Bits(n) width out of range: {width}"))?;
+    let nbytes = bits
+        .checked_add(7)
+        .ok_or_else(|| format!("Bits(n) width overflow: {width}"))?
+        / 8;
+    Ok((bits, nbytes))
+}
+
+/// Validate a domain collection length (`ArrayDomain` / `SetDomain`).
+pub fn checked_domain_len(len: i128, label: &str) -> Result<usize, String> {
+    if len < 0 || len > MAX_RANGE_MATERIALIZE as i128 {
+        return Err(format!(
+            "{label} length out of range: {len} (must be in 0..={MAX_RANGE_MATERIALIZE})"
+        ));
+    }
+    usize::try_from(len).map_err(|_| format!("{label} length out of range: {len}"))
+}
+
+/// Exact element count of a range `(start, end, inclusive)` using overflow-safe arithmetic.
+/// Returns `0` for empty/reversed-bounds ranges (e.g. `5..2`, `5..=2`).
+pub fn range_len(start: i128, end: i128, inclusive: bool) -> u128 {
+    if inclusive {
+        if end < start {
+            return 0;
+        }
+        (end as u128).wrapping_sub(start as u128).saturating_add(1)
+    } else {
+        if end <= start {
+            return 0;
+        }
+        (end as u128).wrapping_sub(start as u128)
+    }
+}
+
 /// Sample a value from a domain, range, distribution call, or curve scalar descriptor.
 pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Value, String> {
     match spec {
@@ -19,13 +67,18 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                     let start = m.get("start").ok_or("range missing start")?.as_i128()?;
                     let end = m.get("end").ok_or("range missing end")?.as_i128()?;
                     let inc = m.get("inclusive").and_then(|v| v.as_bool().ok()).unwrap_or(false);
-                    let hi = if inc { end + 1 } else { end };
-                    if hi <= start {
-                        return Err(format!("cannot sample from empty range {start}..{hi}"));
+                    let span = range_len(start, end, inc);
+                    if span == 0 {
+                        let sep = if inc { "..=" } else { ".." };
+                        return Err(format!("cannot sample from empty range {start}{sep}{end}"));
                     }
-                    let span = (hi - start) as u128;
-                    let r = sample_u128_below(span, session) as i128;
-                    Ok(Value::Int(start + r))
+                    if inc && start == i128::MIN && end == i128::MAX {
+                        let hi = session.rng.next_u64() as u128;
+                        let lo = session.rng.next_u64() as u128;
+                        return Ok(Value::Int(((hi << 64) | lo) as i128));
+                    }
+                    let r = sample_u128_below(span, session);
+                    Ok(Value::Int((start as u128).wrapping_add(r) as i128))
                 }
                 "Domain" => {
                     let kind = m.get("kind").and_then(|v| v.as_str().ok()).unwrap_or("");
@@ -53,8 +106,11 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                     ));
                 }
                 "BitsDomain" => {
-                    let bits = m.get("width").and_then(|v| v.as_i128().ok()).unwrap_or(64) as usize;
-                    let nbytes = (bits + 7) / 8;
+                    let width = m
+                        .get("width")
+                        .ok_or("BitsDomain missing width")?
+                        .as_i128()?;
+                    let (bits, nbytes) = checked_bits_width(width)?;
                     let mut buf = vec![0u8; nbytes];
                     session.rng.fill_bytes(&mut buf);
                     let rem = bits % 8;
@@ -69,7 +125,8 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                 }
                 "ArrayDomain" => {
                     let elem = m.get("elem").ok_or("ArrayDomain missing elem")?.clone();
-                    let len = m.get("len").and_then(|v| v.as_i128().ok()).unwrap_or(0) as usize;
+                    let len_raw = m.get("len").and_then(|v| v.as_i128().ok()).unwrap_or(0);
+                    let len = checked_domain_len(len_raw, "ArrayDomain")?;
                     // Byte[n] produces Bytes(n) directly (matching Hex(...) and AES)
                     if let Value::Map(em) = &elem {
                         if matches!(em.get("kind"), Some(Value::Str(k)) if k == "Byte") {
@@ -86,10 +143,15 @@ pub fn sample_from_value(spec: &Value, session: &mut EvalSession) -> Result<Valu
                 }
                 "SetDomain" => {
                     let elem = m.get("elem").ok_or("SetDomain missing elem")?.clone();
-                    let k = m.get("count").and_then(|v| v.as_i128().ok()).unwrap_or(4) as usize;
+                    let k_raw = m.get("count").and_then(|v| v.as_i128().ok()).unwrap_or(4);
+                    let k = checked_domain_len(k_raw, "SetDomain")?;
+                    let max_attempts = k
+                        .checked_mul(16)
+                        .and_then(|v| v.checked_add(32))
+                        .ok_or("SetDomain attempt budget overflow")?;
                     let mut out = Vec::with_capacity(k);
                     let mut attempts = 0usize;
-                    while out.len() < k && attempts < k * 16 + 32 {
+                    while out.len() < k && attempts < max_attempts {
                         attempts += 1;
                         let candidate = sample_from_value(&elem, session)?;
                         if !out.iter().any(|x| crate::stdlib::values_equal(x, &candidate)) {
@@ -275,25 +337,37 @@ pub fn range_bounds(v: &Value) -> Result<(i128, i128, bool, bool), String> {
 
 pub fn range_to_vec(v: &Value) -> Result<Vec<Value>, String> {
     let (start, end, inc, rev) = range_bounds(v)?;
+    let count = range_len(start, end, inc);
+    if count > MAX_RANGE_MATERIALIZE as u128 {
+        return Err(format!(
+            "range length {count} exceeds materialization limit ({MAX_RANGE_MATERIALIZE})"
+        ));
+    }
+    let count_usize = count as usize;
+    let mut out = Vec::with_capacity(count_usize);
+    if count_usize == 0 {
+        return Ok(out);
+    }
     if !rev {
-        return if inc {
-            Ok((start..=end).map(Value::Int).collect())
-        } else {
-            Ok((start..end).map(Value::Int).collect())
-        };
-    }
-    let nonempty = if inc { start <= end } else { start < end };
-    if !nonempty {
-        return Ok(Vec::new());
-    }
-    let mut first = if inc { end } else { end - 1 };
-    let mut out = Vec::new();
-    loop {
-        out.push(Value::Int(first));
-        if first == start {
-            break;
+        let mut cur = start;
+        for _ in 0..count_usize {
+            out.push(Value::Int(cur));
+            if let Some(next) = cur.checked_add(1) {
+                cur = next;
+            } else {
+                break;
+            }
         }
-        first -= 1;
+    } else {
+        let mut cur = if inc { end } else { end - 1 };
+        for _ in 0..count_usize {
+            out.push(Value::Int(cur));
+            if let Some(prev) = cur.checked_sub(1) {
+                cur = prev;
+            } else {
+                break;
+            }
+        }
     }
     Ok(out)
 }

@@ -3011,6 +3011,8 @@ fn run_single_bench(base: &EvalSession, bd: &BenchDef) -> Result<Vec<BenchOutcom
     Ok(outcomes)
 }
 
+const MAX_BIGO_SIZE: usize = 100_000;
+
 fn run_bigo_sweep(
     s: &mut EvalSession,
     bench_name: &str,
@@ -3032,26 +3034,93 @@ fn run_bigo_sweep(
         });
     };
     let range_val = s.eval_expr(range_expr)?;
-    let (lo, hi) = if dist::is_range_value(&range_val) {
-        if let Value::Map(m) = &range_val {
-            let start = m.get("start").and_then(|v| v.as_i128().ok()).unwrap_or(1);
-            let end = m.get("end").and_then(|v| v.as_i128().ok()).unwrap_or(16);
-            (start.max(1) as usize, end.max(2) as usize)
+    let (sizes, spec_desc) = if dist::is_range_value(&range_val) {
+        let (start, end, inc, rev) = dist::range_bounds(&range_val)?;
+        let sep = if inc { "..=" } else { ".." };
+        let eff_end = if inc {
+            end
         } else {
-            (1, 16)
+            end.checked_sub(1)
+                .ok_or_else(|| format!("bigo: invalid vary range bound {end}"))?
+        };
+        if eff_end < start {
+            return Err(format!(
+                "bigo: vary range `{var_name}: {start}{sep}{end}` is empty or reversed (start must be <= end)"
+            ));
         }
+        if start < 0 {
+            return Err(format!(
+                "bigo: vary range `{var_name}` must have non-negative start, got {start}"
+            ));
+        }
+        let lo = usize::try_from(start.max(1))
+            .map_err(|_| format!("bigo: vary range start {start} is too large"))?;
+        let hi_raw = eff_end.max(start.max(1));
+        let hi = usize::try_from(hi_raw).map_err(|_| {
+            format!("bigo: vary range `{var_name}` upper bound {end} exceeds maximum ({MAX_BIGO_SIZE})")
+        })?;
+        if hi > MAX_BIGO_SIZE {
+            return Err(format!(
+                "bigo: vary range `{var_name}` upper bound {hi} exceeds maximum ({MAX_BIGO_SIZE})"
+            ));
+        }
+        let mut pts = Vec::new();
+        if lo == hi {
+            pts.push(lo);
+        } else {
+            for k in 0..6usize {
+                let frac = (k as f64) / 5.0;
+                let sz = ((lo as f64) * ((hi as f64 / lo as f64).powf(frac))).round() as usize;
+                let sz = sz.clamp(lo, hi);
+                if pts.last().copied() != Some(sz) {
+                    pts.push(sz);
+                }
+            }
+        }
+        if rev {
+            pts.reverse();
+        }
+        (pts, format!("{start}{sep}{end}"))
+    } else if let Value::List(xs) = &range_val {
+        if xs.is_empty() {
+            return Err(format!("bigo: vary list `{var_name}` cannot be empty"));
+        }
+        if xs.len() > MAX_BIGO_SIZE {
+            return Err(format!(
+                "bigo: vary list `{var_name}` length {} exceeds maximum ({MAX_BIGO_SIZE})",
+                xs.len()
+            ));
+        }
+        let mut pts = Vec::with_capacity(xs.len());
+        for item in xs {
+            let n = item.as_i128().map_err(|_| {
+                format!(
+                    "bigo: vary list `{var_name}` must contain only integers, got {}",
+                    item.type_name()
+                )
+            })?;
+            if n < 0 {
+                return Err(format!(
+                    "bigo: vary list `{var_name}` values must be non-negative, got {n}"
+                ));
+            }
+            let sz = usize::try_from(n).map_err(|_| {
+                format!("bigo: vary value {n} exceeds maximum ({MAX_BIGO_SIZE})")
+            })?;
+            if sz > MAX_BIGO_SIZE {
+                return Err(format!(
+                    "bigo: vary value {sz} exceeds maximum ({MAX_BIGO_SIZE})"
+                ));
+            }
+            pts.push(sz);
+        }
+        (pts.clone(), format!("{pts:?}"))
     } else {
-        (1, 16)
+        return Err(format!(
+            "bigo: vary `{var_name}` must be an integer range or list, got {}",
+            range_val.type_name()
+        ));
     };
-    let mut sizes = Vec::new();
-    for k in 0..6usize {
-        let frac = (k as f64) / 5.0;
-        let sz = ((lo as f64) * ((hi as f64 / lo as f64).powf(frac))).round() as usize;
-        let sz = sz.clamp(lo, hi);
-        if sizes.last().copied() != Some(sz) {
-            sizes.push(sz);
-        }
-    }
     let mut points: Vec<(f64, f64)> = Vec::new();
     for sz in &sizes {
         let ops = measure_target_ops(s, &target_name, var_name, *sz)?;
@@ -3059,7 +3128,7 @@ fn run_bigo_sweep(
     }
     let bigo = fit_bigo(&points);
     let summary = format!(
-        "{target_name} varying {var_name} in {lo}..{hi}: {bigo} (samples: {})",
+        "{target_name} varying {var_name} in {spec_desc}: {bigo} (samples: {})",
         points
             .iter()
             .map(|(n, o)| format!("n={n:.0}:{o:.0}ops"))
@@ -3082,6 +3151,11 @@ fn measure_target_ops(
     var: &str,
     size: usize,
 ) -> Result<u64, String> {
+    if size > MAX_BIGO_SIZE {
+        return Err(format!(
+            "bigo: probe size {size} exceeds maximum ({MAX_BIGO_SIZE})"
+        ));
+    }
     let mut trial = s.fork_with_seed(s.opts.seed);
     trial.reset_step_budget();
     let before = trial.op_count;

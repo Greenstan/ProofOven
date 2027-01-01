@@ -1877,6 +1877,7 @@ fn call_builtin_impl(
                 .first()
                 .ok_or("Bits(n) expects 1 argument")?
                 .as_i128()?;
+            let _ = dist::checked_bits_width(bits)?;
             let mut m = BTreeMap::new();
             m.insert("__type".to_string(), Value::Str("BitsDomain".to_string()));
             m.insert("width".to_string(), Value::Int(bits));
@@ -1887,21 +1888,29 @@ fn call_builtin_impl(
                 .first()
                 .ok_or("Bytes(n) expects 1 argument")?
                 .as_i128()?;
-            if nbytes < 0 || nbytes > 1_048_576 {
-                return Err(format!("Bytes(n) length out of range: {nbytes}"));
+            let max_bytes = (dist::MAX_CONCRETE_BITS / 8) as i128;
+            if nbytes < 0 || nbytes > max_bytes {
+                return Err(format!(
+                    "Bytes(n) length out of range: {nbytes} (must be in 0..={max_bytes})"
+                ));
             }
+            let width = nbytes
+                .checked_mul(8)
+                .ok_or_else(|| format!("Bytes(n) width overflow: {nbytes}"))?;
+            let _ = dist::checked_bits_width(width)?;
             let mut m = BTreeMap::new();
             m.insert("__type".to_string(), Value::Str("BitsDomain".to_string()));
-            m.insert("width".to_string(), Value::Int(nbytes * 8));
+            m.insert("width".to_string(), Value::Int(width));
             Ok(Value::Map(m))
         }
         "SetType" => {
             let elem = pos_args.first().cloned().unwrap_or(make_domain("Elem", None));
-            let k = pos_args.get(1).and_then(|v| v.as_i128().ok()).unwrap_or(4);
+            let k_raw = pos_args.get(1).and_then(|v| v.as_i128().ok()).unwrap_or(4);
+            let k = dist::checked_domain_len(k_raw, "SetType")?;
             let mut m = BTreeMap::new();
             m.insert("__type".to_string(), Value::Str("SetDomain".to_string()));
             m.insert("elem".to_string(), elem);
-            m.insert("count".to_string(), Value::Int(k));
+            m.insert("count".to_string(), Value::Int(k as i128));
             Ok(Value::Map(m))
         }
         "abort" => {

@@ -178,7 +178,7 @@ pub fn check_types(ir: &TypedIr) -> Vec<DiagnosticEnvelope> {
 
     // 12. Refine target symbol and threshold sanity validation
     //     (E_REFINE_UNKNOWN_TARGET, E_REFINE_INVALID_THRESHOLD)
-    check_refine_targets_and_thresholds(&all_decls, &mut diags);
+    check_refine_targets_and_thresholds(&ir.ast.items, &all_decls, &mut diags);
 
     // 12b. Proof-DSL validation: deprecated tactic aliases (W_DEPRECATED_ATTR)
     //      and `case ... using Sim` simulator resolution (E_NAME_UNDEFINED).
@@ -5601,6 +5601,26 @@ fn check_proof_aliases_and_simulators(
                 }
                 ProofItem::HopChain { hops, .. } => {
                     for step in hops {
+                        let valid_target =
+                            crate::protocol_check::is_valid_decl_ref_expr(&step.target.node)
+                                || matches!(&step.target.node, Expr::Index { .. });
+                        if !valid_target {
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_TYPE_MISMATCH",
+                                    OvenVerdict::Raw,
+                                    step.target.span,
+                                    format!(
+                                        "hop arrow `~>` target must be a game identifier or expression, got `{}`",
+                                        format_expr(&step.target.node)
+                                    ),
+                                )
+                                .with_cause(BurnCause::SyntaxOrTypeError)
+                                .with_repair(
+                                    "Specify a declared game identifier or parameterized game call after `~>` (e.g. `G0 ~> G1 by eq`).",
+                                ),
+                            );
+                        }
                         check_strategy(&step.strategy, step.target.span, simulators, diags);
                     }
                 }
@@ -5622,13 +5642,14 @@ fn check_proof_aliases_and_simulators(
 }
 
 fn check_refine_targets_and_thresholds(
-    decls: &[&Spanned<TopDecl>],
+    items: &[Spanned<TopDecl>],
+    all_decls: &[&Spanned<TopDecl>],
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
     let mut known_targets: BTreeSet<String> = BTreeSet::new();
     let mut default_n: Option<i64> = None;
 
-    for decl in decls {
+    for decl in all_decls {
         match &decl.node {
             TopDecl::Theorem { name, .. }
             | TopDecl::Lemma { name, .. }
@@ -5668,9 +5689,25 @@ fn check_refine_targets_and_thresholds(
         }
     }
 
+    check_refine_targets_in_scope(items, &known_targets, default_n, diags);
+}
+
+fn check_refine_targets_in_scope(
+    items: &[Spanned<TopDecl>],
+    known_targets: &BTreeSet<String>,
+    default_n: Option<i64>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // Kimi:RT-5-13: duplicate-refine tracking is scoped per module/block so distinct
+    // module-local theorems `M1.t` and `M2.t` can each have `refine t:`.
     let mut seen_refine_targets: BTreeMap<String, Span> = BTreeMap::new();
-    for decl in decls {
+    for decl in items {
         match &decl.node {
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. } => {
+                check_refine_targets_in_scope(body, known_targets, default_n, diags);
+            }
             TopDecl::Refine { target, body } => {
                 if let Some(prev_span) = seen_refine_targets.get(target) {
                     let mut d = DiagnosticEnvelope::error(
@@ -6375,35 +6412,182 @@ fn check_cross_party_stmts(
 // ---------------------------------------------------------------------------
 
 struct RecursiveCallSite {
+    callee_idx: usize,
     span: Span,
     resolved_args: Vec<(Option<String>, Expr)>,
+    nonneg_vars: BTreeSet<String>,
+    nonneg_diffs: BTreeSet<(String, String)>,
+}
+
+#[derive(Clone, Default)]
+struct NonnegCtx {
+    vars: BTreeSet<String>,
+    diffs: BTreeSet<(String, String)>,
+}
+
+impl NonnegCtx {
+    fn invalidate(&mut self, name: &str) {
+        self.vars.remove(name);
+        self.diffs.retain(|(a, b)| a != name && b != name);
+    }
+
+    fn record_ge(&mut self, hi: &Expr, lo: &Expr, strict: bool) {
+        if let Expr::Ident(x) = hi {
+            if let Some(k) = eval_const_i128(lo) {
+                if (strict && k >= -1) || (!strict && k >= 0) {
+                    self.vars.insert(x.clone());
+                }
+            } else if let Expr::Ident(y) = lo {
+                self.diffs.insert((x.clone(), y.clone()));
+            }
+        }
+    }
+
+    fn extract_cond(&mut self, cond: &Expr, negated: bool) {
+        match cond {
+            Expr::Unary {
+                op: UnaryOp::Not,
+                expr,
+            } => self.extract_cond(&expr.node, !negated),
+            Expr::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if !negated => {
+                self.extract_cond(&lhs.node, false);
+                self.extract_cond(&rhs.node, false);
+            }
+            Expr::Binary {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+            } if negated => {
+                self.extract_cond(&lhs.node, true);
+                self.extract_cond(&rhs.node, true);
+            }
+            Expr::Binary { op, lhs, rhs } => match (op, negated) {
+                (BinOp::Ge, false) | (BinOp::Lt, true) => self.record_ge(&lhs.node, &rhs.node, false),
+                (BinOp::Gt, false) | (BinOp::Le, true) => self.record_ge(&lhs.node, &rhs.node, true),
+                (BinOp::Le, false) | (BinOp::Gt, true) => self.record_ge(&rhs.node, &lhs.node, false),
+                (BinOp::Lt, false) | (BinOp::Ge, true) => self.record_ge(&rhs.node, &lhs.node, true),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+struct DecFnDeclRef<'a> {
+    name: &'a str,
+    params: &'a [Param],
+    decreases: Option<&'a Spanned<Expr>>,
+    body: &'a [Spanned<Stmt>],
+    span: Span,
 }
 
 fn check_decreases_measures(
     ir: &TypedIr,
-    decls: &[&Spanned<TopDecl>],
+    all_decls: &[&Spanned<TopDecl>],
     diags: &mut Vec<DiagnosticEnvelope>,
 ) {
-    for decl in decls {
-        let TopDecl::Fn {
-            name,
-            params,
-            decreases,
-            body,
-            ..
-        } = &decl.node
-        else {
-            continue;
-        };
+    let aliases = TypeAliasTable::from_decls(all_decls);
+    check_decreases_in_scope(ir.level, &ir.ast.items, &aliases, diags);
+}
 
-        let param_names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-        let param_set: BTreeSet<&str> = param_names.iter().copied().collect();
+fn check_decreases_in_scope(
+    level: Level,
+    items: &[Spanned<TopDecl>],
+    aliases: &TypeAliasTable,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    // Recurse into nested scopes so SCCs stay scoped per module/scheme/algebra/reduction.
+    let mut scope_fns: Vec<DecFnDeclRef<'_>> = Vec::new();
+    for item in items {
+        match &item.node {
+            TopDecl::Fn {
+                name,
+                params,
+                decreases,
+                body,
+                ..
+            } => {
+                scope_fns.push(DecFnDeclRef {
+                    name: name.as_str(),
+                    params,
+                    decreases: decreases.as_ref(),
+                    body,
+                    span: item.span,
+                });
+            }
+            TopDecl::Module { body, .. }
+            | TopDecl::Scheme { body, .. }
+            | TopDecl::Algebra { body, .. } => {
+                check_decreases_in_scope(level, body, aliases, diags);
+            }
+            TopDecl::Reduction { methods, .. } if !methods.is_empty() => {
+                check_decreases_in_scope(level, methods, aliases, diags);
+            }
+            _ => {}
+        }
+    }
 
+    if scope_fns.is_empty() {
+        return;
+    }
+
+    let mut fn_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+    for (idx, f) in scope_fns.iter().enumerate() {
+        fn_idx_by_name.entry(f.name).or_insert(idx);
+    }
+
+    let mut all_calls: Vec<Vec<RecursiveCallSite>> = Vec::with_capacity(scope_fns.len());
+    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(scope_fns.len());
+    for f in &scope_fns {
         let mut local_defs: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut nonneg_ctx = NonnegCtx::default();
         let mut calls: Vec<RecursiveCallSite> = Vec::new();
-        collect_direct_recursive_calls(name, body, &mut local_defs, &mut calls);
+        collect_scope_calls(
+            &fn_idx_by_name,
+            f.body,
+            &mut local_defs,
+            &mut nonneg_ctx,
+            &mut calls,
+        );
+        let mut targets: BTreeSet<usize> = BTreeSet::new();
+        for c in &calls {
+            targets.insert(c.callee_idx);
+        }
+        adj.push(targets.into_iter().collect());
+        all_calls.push(calls);
+    }
 
-        match decreases {
+    // DS:EXT-GW5-184: compute call-graph SCCs so mutually recursive functions at L3
+    // also require a valid decreasing measure.
+    let sccs = compute_call_sccs(&adj);
+    let mut scc_of: Vec<usize> = vec![0; scope_fns.len()];
+    for (scc_id, members) in sccs.iter().enumerate() {
+        for &m in members {
+            scc_of[m] = scc_id;
+        }
+    }
+
+    for (u, f) in scope_fns.iter().enumerate() {
+        let param_names: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+        let param_set: BTreeSet<&str> = param_names.iter().copied().collect();
+        let param_map: BTreeMap<&str, &Param> =
+            f.params.iter().map(|p| (p.name.as_str(), p)).collect();
+
+        let scc_members = &sccs[scc_of[u]];
+        let has_self_edge = adj[u].contains(&u);
+        let is_recursive = scc_members.len() > 1 || has_self_edge;
+        let is_mutual = scc_members.len() > 1;
+        let scc_set: BTreeSet<usize> = scc_members.iter().copied().collect();
+        let cycle_calls: Vec<&RecursiveCallSite> = all_calls[u]
+            .iter()
+            .filter(|c| scc_set.contains(&c.callee_idx))
+            .collect();
+
+        match f.decreases {
             Some(measure_expr) => {
                 // 1. Validate that every free variable identifier in `decreases` is a declared parameter.
                 let mut measure_vars = BTreeSet::new();
@@ -6427,22 +6611,24 @@ fn check_decreases_measures(
                             OvenVerdict::Underbaked,
                             measure_expr.span,
                             format!(
-                                "function '{name}' declares `decreases {}` referencing undeclared identifier(s) [{}] (parameters: [{valid_params}])",
+                                "function '{}' declares `decreases {}` referencing undeclared identifier(s) [{}] (parameters: [{valid_params}])",
+                                f.name,
                                 format_expr(&measure_expr.node),
                                 unknown_vars.join(", ")
                             ),
                         )
                         .with_cause(BurnCause::CapabilityGap)
                         .with_repair(format!(
-                            "Specify a `decreases` measure using only parameter(s) of '{name}' ({valid_params})."
+                            "Specify a `decreases` measure using only parameter(s) of '{}' ({valid_params}).",
+                            f.name
                         )),
                     );
                     continue;
                 }
 
-                // 2. If the function is directly recursive, every recursive call must strictly decrease
-                //    the declared measure.
-                if !calls.is_empty() {
+                // 2. If the function is in a recursive SCC, every cycle call must strictly decrease
+                //    the declared measure, and signed `Int` measures must be proven non-negative.
+                if is_recursive && !cycle_calls.is_empty() {
                     if measure_vars.is_empty() {
                         diags.push(
                             DiagnosticEnvelope::error(
@@ -6450,65 +6636,417 @@ fn check_decreases_measures(
                                 OvenVerdict::Underbaked,
                                 measure_expr.span,
                                 format!(
-                                    "recursive function '{name}' declares constant `decreases {}` which cannot strictly decrease on recursive calls",
+                                    "recursive function '{}' declares constant `decreases {}` which cannot strictly decrease on recursive calls",
+                                    f.name,
                                     format_expr(&measure_expr.node)
                                 ),
                             )
                             .with_cause(BurnCause::CapabilityGap)
                             .with_repair(format!(
-                                "Specify a parameter-dependent `decreases` measure for '{name}'."
+                                "Specify a parameter-dependent `decreases` measure for '{}'.",
+                                f.name
                             )),
                         );
                         continue;
                     }
 
-                    for call in &calls {
-                        if !measure_strictly_decreases(
-                            &measure_expr.node,
-                            &param_names,
-                            &call.resolved_args,
-                        ) {
+                    let uses_signed_int =
+                        measure_uses_signed_int(&measure_expr.node, &param_map, aliases);
+                    for call in &cycle_calls {
+                        // DS:EXT-GW5-146: reject signed `Int` decreases measures unless statically
+                        // proven non-negative at the recursive call site.
+                        if uses_signed_int
+                            && !measure_proven_nonneg(
+                                &measure_expr.node,
+                                &param_map,
+                                aliases,
+                                &call.nonneg_vars,
+                                &call.nonneg_diffs,
+                            )
+                        {
                             diags.push(
                                 DiagnosticEnvelope::error(
                                     "E_LEAN_TERMINATION_UNPROVED",
                                     OvenVerdict::Underbaked,
                                     call.span,
                                     format!(
-                                        "recursive call to '{name}' does not strictly decrease declared measure `decreases {}`",
+                                        "function '{}' declares signed `Int` termination measure `decreases {}` which is not proven non-negative at recursive call",
+                                        f.name,
                                         format_expr(&measure_expr.node)
                                     ),
                                 )
                                 .with_cause(BurnCause::CapabilityGap)
                                 .with_repair(format!(
-                                    "Pass a strictly smaller argument for `{}` on every recursive call to '{name}' (e.g. `n - 1`, `n / 2`, `a % b`, or `xs[1..]`).",
+                                    "Type the measure parameter(s) as `Nat`/`UInt` or guard the recursive call with a non-negative base case (e.g. `if {} <= 0: return ...`).",
                                     format_expr(&measure_expr.node)
                                 )),
                             );
+                            continue;
+                        }
+
+                        if call.callee_idx == u {
+                            if !measure_strictly_decreases(
+                                &measure_expr.node,
+                                &param_names,
+                                &call.resolved_args,
+                            ) {
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_LEAN_TERMINATION_UNPROVED",
+                                        OvenVerdict::Underbaked,
+                                        call.span,
+                                        format!(
+                                            "recursive call to '{}' does not strictly decrease declared measure `decreases {}`",
+                                            f.name,
+                                            format_expr(&measure_expr.node)
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::CapabilityGap)
+                                    .with_repair(format!(
+                                        "Pass a strictly smaller argument for `{}` on every recursive call to '{}' (e.g. `n - 1`, `n / 2`, `a % b`, or `xs[1..]`).",
+                                        format_expr(&measure_expr.node),
+                                        f.name
+                                    )),
+                                );
+                            }
+                        } else {
+                            let callee = &scope_fns[call.callee_idx];
+                            if let Some(callee_measure) = callee.decreases {
+                                let callee_params: Vec<&str> =
+                                    callee.params.iter().map(|p| p.name.as_str()).collect();
+                                if !mutual_measure_strictly_decreases(
+                                    &measure_expr.node,
+                                    &callee_measure.node,
+                                    &callee_params,
+                                    &call.resolved_args,
+                                ) {
+                                    diags.push(
+                                        DiagnosticEnvelope::error(
+                                            "E_LEAN_TERMINATION_UNPROVED",
+                                            OvenVerdict::Underbaked,
+                                            call.span,
+                                            format!(
+                                                "mutually recursive call from '{}' to '{}' does not strictly decrease declared measure `decreases {}`",
+                                                f.name,
+                                                callee.name,
+                                                format_expr(&measure_expr.node)
+                                            ),
+                                        )
+                                        .with_cause(BurnCause::CapabilityGap)
+                                        .with_repair(format!(
+                                            "Pass arguments to '{}' so its `decreases {}` measure is strictly smaller than '{}'s `decreases {}`.",
+                                            callee.name,
+                                            format_expr(&callee_measure.node),
+                                            f.name,
+                                            format_expr(&measure_expr.node)
+                                        )),
+                                    );
+                                }
+                            }
                         }
                     }
                 }
             }
             None => {
-                // At L3, directly recursive functions require an explicit `decreases` measure.
-                if ir.level == Level::L3 && !calls.is_empty() {
+                // At L3, directly and mutually recursive functions require an explicit `decreases` measure.
+                if level == Level::L3 && is_recursive {
                     let hint_param = param_names.first().copied().unwrap_or("n");
+                    let message = if is_mutual {
+                        let cycle_names: Vec<&str> =
+                            scc_members.iter().map(|&i| scope_fns[i].name).collect();
+                        format!(
+                            "mutually recursive function '{}' (cycle: [{}]) lacks a `decreases` termination measure required at level L3",
+                            f.name,
+                            cycle_names.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "directly recursive function '{}' lacks a `decreases` termination measure required at level L3",
+                            f.name
+                        )
+                    };
                     diags.push(
                         DiagnosticEnvelope::error(
                             "E_LEAN_TERMINATION_UNPROVED",
                             OvenVerdict::Underbaked,
-                            decl.span,
-                            format!(
-                                "directly recursive function '{name}' lacks a `decreases` termination measure required at level L3"
-                            ),
+                            f.span,
+                            message,
                         )
                         .with_cause(BurnCause::CapabilityGap)
                         .with_repair(format!(
-                            "Add a `decreases` measure to '{name}' (e.g. `fn {name}(...) decreases {hint_param}:`) whose measure strictly decreases on every recursive call."
+                            "Add a `decreases` measure to '{}' (e.g. `fn {}(...) decreases {hint_param}:`) whose measure strictly decreases on every recursive call.",
+                            f.name, f.name
                         )),
                     );
                 }
             }
         }
+    }
+}
+
+fn compute_call_sccs(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    struct Tarjan<'a> {
+        adj: &'a [Vec<usize>],
+        index: usize,
+        indices: Vec<Option<usize>>,
+        lowlink: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        sccs: Vec<Vec<usize>>,
+    }
+    impl<'a> Tarjan<'a> {
+        fn strongconnect(&mut self, v: usize) {
+            self.indices[v] = Some(self.index);
+            self.lowlink[v] = self.index;
+            self.index += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+
+            for &w in &self.adj[v] {
+                if self.indices[w].is_none() {
+                    self.strongconnect(w);
+                    self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
+                } else if self.on_stack[w] {
+                    if let Some(w_idx) = self.indices[w] {
+                        self.lowlink[v] = self.lowlink[v].min(w_idx);
+                    }
+                }
+            }
+
+            if Some(self.lowlink[v]) == self.indices[v] {
+                let mut scc = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    scc.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                scc.sort();
+                self.sccs.push(scc);
+            }
+        }
+    }
+
+    let n = adj.len();
+    let mut state = Tarjan {
+        adj,
+        index: 0,
+        indices: vec![None; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for v in 0..n {
+        if state.indices[v].is_none() {
+            state.strongconnect(v);
+        }
+    }
+    state.sccs
+}
+
+fn param_is_unsigned_type(param: &Param, aliases: &TypeAliasTable) -> bool {
+    let Some(ty) = &param.ty else {
+        return false;
+    };
+    match canonicalize_type(ty, aliases) {
+        CanonType::Nat | CanonType::Byte | CanonType::Bits(_) | CanonType::Word(_) => true,
+        CanonType::Named(name) => {
+            let last = name.rsplit('.').next().unwrap_or(name.as_str());
+            matches!(
+                last,
+                "Nat" | "UInt" | "U8" | "U16" | "U32" | "U64" | "U128" | "USize" | "Usize"
+            )
+        }
+        _ => false,
+    }
+}
+
+fn param_is_signed_int_type(param: &Param, aliases: &TypeAliasTable) -> bool {
+    let Some(ty) = &param.ty else {
+        return false;
+    };
+    match canonicalize_type(ty, aliases) {
+        CanonType::Int => true,
+        CanonType::Named(name) => {
+            let last = name.rsplit('.').next().unwrap_or(name.as_str());
+            matches!(last, "Int" | "I8" | "I16" | "I32" | "I64" | "I128")
+        }
+        _ => false,
+    }
+}
+
+fn measure_uses_signed_int(
+    expr: &Expr,
+    param_map: &BTreeMap<&str, &Param>,
+    aliases: &TypeAliasTable,
+) -> bool {
+    match expr {
+        Expr::Ident(name) => param_map
+            .get(name.as_str())
+            .is_some_and(|p| param_is_signed_int_type(p, aliases)),
+        Expr::Call { callee, args, .. } => {
+            if matches!(
+                callee_base_name(&callee.node),
+                Some("len" | "size" | "card" | "abs" | "bit_len" | "bitlen" | "popcount")
+            ) {
+                false
+            } else {
+                args.iter()
+                    .any(|a| measure_uses_signed_int(&a.value.node, param_map, aliases))
+            }
+        }
+        Expr::Card(_) => false,
+        Expr::Field { field, .. } if matches!(field.as_str(), "len" | "length" | "size") => false,
+        Expr::Binary { lhs, rhs, .. } => {
+            measure_uses_signed_int(&lhs.node, param_map, aliases)
+                || measure_uses_signed_int(&rhs.node, param_map, aliases)
+        }
+        Expr::Tuple(xs) => xs
+            .iter()
+            .any(|x| measure_uses_signed_int(&x.node, param_map, aliases)),
+        Expr::Unary { expr: inner, .. } => {
+            measure_uses_signed_int(&inner.node, param_map, aliases)
+        }
+        _ => false,
+    }
+}
+
+fn measure_proven_nonneg(
+    expr: &Expr,
+    param_map: &BTreeMap<&str, &Param>,
+    aliases: &TypeAliasTable,
+    nonneg_vars: &BTreeSet<String>,
+    nonneg_diffs: &BTreeSet<(String, String)>,
+) -> bool {
+    match expr {
+        Expr::Int(n) => *n >= 0,
+        Expr::BigInt(raw) => !raw.trim().starts_with('-'),
+        Expr::Ident(name) => {
+            nonneg_vars.contains(name)
+                || param_map
+                    .get(name.as_str())
+                    .is_some_and(|p| param_is_unsigned_type(p, aliases))
+        }
+        Expr::Card(_) => true,
+        Expr::Field { field, .. } if matches!(field.as_str(), "len" | "length" | "size") => true,
+        Expr::Call { callee, .. }
+            if matches!(
+                callee_base_name(&callee.node),
+                Some("len" | "size" | "card" | "abs" | "bit_len" | "bitlen" | "popcount")
+            ) =>
+        {
+            true
+        }
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            measure_proven_nonneg(&lhs.node, param_map, aliases, nonneg_vars, nonneg_diffs)
+                && measure_proven_nonneg(&rhs.node, param_map, aliases, nonneg_vars, nonneg_diffs)
+        }
+        Expr::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            if let (Expr::Ident(a), Expr::Ident(b)) = (&lhs.node, &rhs.node) {
+                if nonneg_diffs.contains(&(a.clone(), b.clone())) {
+                    return true;
+                }
+            }
+            measure_proven_nonneg(&lhs.node, param_map, aliases, nonneg_vars, nonneg_diffs)
+                && eval_const_i128(&rhs.node).is_some_and(|k| k <= 0)
+        }
+        Expr::Tuple(xs) => xs
+            .iter()
+            .all(|x| measure_proven_nonneg(&x.node, param_map, aliases, nonneg_vars, nonneg_diffs)),
+        _ => false,
+    }
+}
+
+fn stmt_always_exits(stmts: &[Spanned<Stmt>]) -> bool {
+    let Some(last) = stmts.last() else {
+        return false;
+    };
+    match &last.node {
+        Stmt::Return(_) | Stmt::Abort(_) | Stmt::Break(_) | Stmt::Continue => true,
+        Stmt::If {
+            then_branch,
+            else_branch: Some(eb),
+            ..
+        } => stmt_always_exits(then_branch) && stmt_always_exits(eb),
+        _ => false,
+    }
+}
+
+fn mutual_measure_strictly_decreases(
+    caller_measure: &Expr,
+    callee_measure: &Expr,
+    callee_params: &[&str],
+    call_args: &[(Option<String>, Expr)],
+) -> bool {
+    let mut subst = BTreeMap::new();
+    for p in callee_params {
+        if let Some(arg) = call_arg_for_param(p, callee_params, call_args) {
+            subst.insert((*p).to_string(), arg.clone());
+        }
+    }
+    let instantiated = substitute_locals(callee_measure, &subst, 4);
+    expr_strictly_smaller_than_measure(&instantiated, caller_measure)
+}
+
+fn expr_strictly_smaller_than_measure(inst: &Expr, caller_measure: &Expr) -> bool {
+    match caller_measure {
+        Expr::Ident(u_var) => expr_strictly_smaller_than_var(inst, u_var),
+        Expr::Call { callee, args, .. }
+            if matches!(
+                callee_base_name(&callee.node),
+                Some("len" | "size" | "card" | "bit_len" | "bitlen")
+            ) && args.len() == 1 =>
+        {
+            if let (
+                Expr::Ident(u_var),
+                Expr::Call {
+                    callee: c2,
+                    args: a2,
+                    ..
+                },
+            ) = (&args[0].value.node, inst)
+            {
+                callee_base_name(&c2.node) == callee_base_name(&callee.node)
+                    && a2.len() == 1
+                    && expr_strictly_smaller_collection(&a2[0].value.node, u_var)
+            } else {
+                false
+            }
+        }
+        Expr::Card(inner) => match (&inner.node, inst) {
+            (Expr::Ident(u_var), Expr::Card(inner2)) => {
+                expr_strictly_smaller_collection(&inner2.node, u_var)
+            }
+            _ => false,
+        },
+        Expr::Tuple(u_elems) => {
+            let Expr::Tuple(v_elems) = inst else {
+                return false;
+            };
+            if u_elems.len() != v_elems.len() {
+                return false;
+            }
+            for (u_e, v_e) in u_elems.iter().zip(v_elems.iter()) {
+                if expr_strictly_smaller_than_measure(&v_e.node, &u_e.node) {
+                    return true;
+                }
+                if v_e.node != u_e.node {
+                    return false;
+                }
+            }
+            false
+        }
+        _ => false,
     }
 }
 
@@ -6576,135 +7114,287 @@ fn collect_measure_var_idents(expr: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_direct_recursive_calls(
-    fn_name: &str,
+fn collect_scope_calls(
+    fn_idx_by_name: &BTreeMap<&str, usize>,
     stmts: &[Spanned<Stmt>],
     local_defs: &mut BTreeMap<String, Expr>,
+    nonneg: &mut NonnegCtx,
     out: &mut Vec<RecursiveCallSite>,
 ) {
     for stmt in stmts {
         match &stmt.node {
             Stmt::Assign { pattern, value, .. } => {
-                collect_direct_recursive_calls_expr(
-                    fn_name,
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
                     &value.node,
                     value.span,
                     local_defs,
+                    nonneg,
                     out,
                 );
                 let resolved_val = substitute_locals(&value.node, local_defs, 4);
                 match pattern {
                     Pattern::Ident(var) => {
                         local_defs.insert(var.clone(), resolved_val);
+                        nonneg.invalidate(var);
                     }
                     other => {
                         let mut bound = Vec::new();
                         collect_pattern_idents(other, &mut bound);
                         for b in bound {
                             local_defs.remove(&b);
+                            nonneg.invalidate(&b);
                         }
                     }
                 }
             }
             Stmt::Sample { pattern, dist } => {
-                collect_direct_recursive_calls_expr(fn_name, &dist.node, dist.span, local_defs, out);
-                let mut bound = Vec::new();
-                collect_pattern_idents(pattern, &mut bound);
-                for b in bound {
-                    local_defs.remove(&b);
-                }
-            }
-            Stmt::Recv { pattern, source, .. } => {
-                collect_direct_recursive_calls_expr(
-                    fn_name,
-                    &source.node,
-                    source.span,
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &dist.node,
+                    dist.span,
                     local_defs,
+                    nonneg,
                     out,
                 );
                 let mut bound = Vec::new();
                 collect_pattern_idents(pattern, &mut bound);
                 for b in bound {
                     local_defs.remove(&b);
+                    nonneg.invalidate(&b);
+                }
+            }
+            Stmt::Recv {
+                pattern, source, ..
+            } => {
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &source.node,
+                    source.span,
+                    local_defs,
+                    nonneg,
+                    out,
+                );
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for b in bound {
+                    local_defs.remove(&b);
+                    nonneg.invalidate(&b);
                 }
             }
             Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
-                collect_direct_recursive_calls_expr(fn_name, &cond.node, cond.span, local_defs, out);
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &cond.node,
+                    cond.span,
+                    local_defs,
+                    nonneg,
+                    out,
+                );
+                nonneg.extract_cond(&cond.node, false);
             }
             Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
-                collect_direct_recursive_calls_expr(fn_name, &e.node, e.span, local_defs, out);
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &e.node,
+                    e.span,
+                    local_defs,
+                    nonneg,
+                    out,
+                );
             }
             Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
-                collect_direct_recursive_calls_expr(fn_name, &msg.node, msg.span, local_defs, out);
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &msg.node,
+                    msg.span,
+                    local_defs,
+                    nonneg,
+                    out,
+                );
             }
             Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
-                collect_direct_recursive_calls_expr(fn_name, &e.node, e.span, local_defs, out);
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &e.node,
+                    e.span,
+                    local_defs,
+                    nonneg,
+                    out,
+                );
             }
             Stmt::Print(xs) | Stmt::Log(xs) => {
                 for x in xs {
-                    collect_direct_recursive_calls_expr(fn_name, &x.node, x.span, local_defs, out);
+                    collect_scope_calls_expr(
+                        fn_idx_by_name,
+                        &x.node,
+                        x.span,
+                        local_defs,
+                        nonneg,
+                        out,
+                    );
                 }
             }
             Stmt::For { var, iter, body } => {
-                collect_direct_recursive_calls_expr(fn_name, &iter.node, iter.span, local_defs, out);
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &iter.node,
+                    iter.span,
+                    local_defs,
+                    nonneg,
+                    out,
+                );
                 let mut loop_defs = local_defs.clone();
+                let mut loop_nonneg = nonneg.clone();
                 let mut bound = Vec::new();
                 collect_pattern_idents(var, &mut bound);
                 for b in bound {
                     loop_defs.remove(&b);
+                    loop_nonneg.invalidate(&b);
                 }
                 invalidate_mutated_locals(body, &mut loop_defs);
-                collect_direct_recursive_calls(fn_name, body, &mut loop_defs, out);
+                invalidate_mutated_nonneg(body, &mut loop_nonneg);
+                collect_scope_calls(fn_idx_by_name, body, &mut loop_defs, &mut loop_nonneg, out);
                 invalidate_mutated_locals(body, local_defs);
+                invalidate_mutated_nonneg(body, nonneg);
             }
             Stmt::While { cond, body, .. } => {
                 invalidate_mutated_locals(body, local_defs);
-                collect_direct_recursive_calls_expr(fn_name, &cond.node, cond.span, local_defs, out);
+                invalidate_mutated_nonneg(body, nonneg);
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &cond.node,
+                    cond.span,
+                    local_defs,
+                    nonneg,
+                    out,
+                );
                 let mut loop_defs = local_defs.clone();
-                collect_direct_recursive_calls(fn_name, body, &mut loop_defs, out);
+                let mut loop_nonneg = nonneg.clone();
+                loop_nonneg.extract_cond(&cond.node, false);
+                collect_scope_calls(fn_idx_by_name, body, &mut loop_defs, &mut loop_nonneg, out);
                 invalidate_mutated_locals(body, local_defs);
+                invalidate_mutated_nonneg(body, nonneg);
             }
             Stmt::Loop { body } => {
                 invalidate_mutated_locals(body, local_defs);
+                invalidate_mutated_nonneg(body, nonneg);
                 let mut loop_defs = local_defs.clone();
-                collect_direct_recursive_calls(fn_name, body, &mut loop_defs, out);
+                let mut loop_nonneg = nonneg.clone();
+                collect_scope_calls(fn_idx_by_name, body, &mut loop_defs, &mut loop_nonneg, out);
                 invalidate_mutated_locals(body, local_defs);
+                invalidate_mutated_nonneg(body, nonneg);
             }
             Stmt::If {
                 cond,
                 then_branch,
                 else_branch,
             } => {
-                collect_direct_recursive_calls_expr(fn_name, &cond.node, cond.span, local_defs, out);
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
+                    &cond.node,
+                    cond.span,
+                    local_defs,
+                    nonneg,
+                    out,
+                );
                 let mut then_defs = local_defs.clone();
-                collect_direct_recursive_calls(fn_name, then_branch, &mut then_defs, out);
+                let mut then_nonneg = nonneg.clone();
+                then_nonneg.extract_cond(&cond.node, false);
+                collect_scope_calls(
+                    fn_idx_by_name,
+                    then_branch,
+                    &mut then_defs,
+                    &mut then_nonneg,
+                    out,
+                );
+                let then_exits = stmt_always_exits(then_branch);
                 if let Some(eb) = else_branch {
                     let mut else_defs = local_defs.clone();
-                    collect_direct_recursive_calls(fn_name, eb, &mut else_defs, out);
+                    let mut else_nonneg = nonneg.clone();
+                    else_nonneg.extract_cond(&cond.node, true);
+                    collect_scope_calls(fn_idx_by_name, eb, &mut else_defs, &mut else_nonneg, out);
+                    let else_exits = stmt_always_exits(eb);
                     local_defs.retain(|k, v| {
                         then_defs.get(k) == Some(v) && else_defs.get(k) == Some(v)
                     });
+                    if then_exits && !else_exits {
+                        *nonneg = else_nonneg;
+                    } else if else_exits && !then_exits {
+                        *nonneg = then_nonneg;
+                    } else {
+                        invalidate_mutated_nonneg(then_branch, nonneg);
+                        invalidate_mutated_nonneg(eb, nonneg);
+                    }
+                } else if then_exits {
+                    nonneg.extract_cond(&cond.node, true);
                 } else {
                     invalidate_mutated_locals(then_branch, local_defs);
+                    invalidate_mutated_nonneg(then_branch, nonneg);
                 }
             }
             Stmt::Match { scrutinee, arms } => {
-                collect_direct_recursive_calls_expr(
-                    fn_name,
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
                     &scrutinee.node,
                     scrutinee.span,
                     local_defs,
+                    nonneg,
                     out,
                 );
                 for (pat, arm_body) in arms {
                     let mut arm_defs = local_defs.clone();
+                    let mut arm_nonneg = nonneg.clone();
                     let mut bound = Vec::new();
                     collect_pattern_idents(pat, &mut bound);
                     for b in bound {
                         arm_defs.remove(&b);
+                        arm_nonneg.invalidate(&b);
                     }
-                    collect_direct_recursive_calls(fn_name, arm_body, &mut arm_defs, out);
+                    collect_scope_calls(
+                        fn_idx_by_name,
+                        arm_body,
+                        &mut arm_defs,
+                        &mut arm_nonneg,
+                        out,
+                    );
                     invalidate_mutated_locals(arm_body, local_defs);
+                    invalidate_mutated_nonneg(arm_body, nonneg);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn invalidate_mutated_nonneg(stmts: &[Spanned<Stmt>], nonneg: &mut NonnegCtx) {
+    for s in stmts {
+        match &s.node {
+            Stmt::Assign { pattern, .. }
+            | Stmt::Sample { pattern, .. }
+            | Stmt::Recv { pattern, .. } => {
+                let mut bound = Vec::new();
+                collect_pattern_idents(pattern, &mut bound);
+                for b in bound {
+                    nonneg.invalidate(&b);
+                }
+            }
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                invalidate_mutated_nonneg(body, nonneg);
+            }
+            Stmt::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                invalidate_mutated_nonneg(then_branch, nonneg);
+                if let Some(eb) = else_branch {
+                    invalidate_mutated_nonneg(eb, nonneg);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for (_, b) in arms {
+                    invalidate_mutated_nonneg(b, nonneg);
                 }
             }
             _ => {}
@@ -6747,79 +7437,132 @@ fn invalidate_mutated_locals(stmts: &[Spanned<Stmt>], defs: &mut BTreeMap<String
     }
 }
 
-fn collect_direct_recursive_calls_expr(
-    fn_name: &str,
+fn collect_scope_calls_expr(
+    fn_idx_by_name: &BTreeMap<&str, usize>,
     expr: &Expr,
     span: Span,
     local_defs: &BTreeMap<String, Expr>,
+    nonneg: &NonnegCtx,
     out: &mut Vec<RecursiveCallSite>,
 ) {
     match expr {
-        Expr::Call { callee, using, args } => {
-            if matches!(&callee.node, Expr::Ident(c) if c == fn_name) {
-                let resolved_args = args
-                    .iter()
-                    .map(|a| {
-                        (
-                            a.name.clone(),
-                            substitute_locals(&a.value.node, local_defs, 4),
-                        )
-                    })
-                    .collect();
-                out.push(RecursiveCallSite {
-                    span,
-                    resolved_args,
-                });
+        Expr::Call {
+            callee,
+            using,
+            args,
+        } => {
+            if let Expr::Ident(c) = &callee.node {
+                if let Some(&callee_idx) = fn_idx_by_name.get(c.as_str()) {
+                    let resolved_args = args
+                        .iter()
+                        .map(|a| {
+                            (
+                                a.name.clone(),
+                                substitute_locals(&a.value.node, local_defs, 4),
+                            )
+                        })
+                        .collect();
+                    out.push(RecursiveCallSite {
+                        callee_idx,
+                        span,
+                        resolved_args,
+                        nonneg_vars: nonneg.vars.clone(),
+                        nonneg_diffs: nonneg.diffs.clone(),
+                    });
+                }
             }
-            collect_direct_recursive_calls_expr(fn_name, &callee.node, callee.span, local_defs, out);
+            collect_scope_calls_expr(
+                fn_idx_by_name,
+                &callee.node,
+                callee.span,
+                local_defs,
+                nonneg,
+                out,
+            );
             for (_, e) in using {
-                collect_direct_recursive_calls_expr(fn_name, &e.node, e.span, local_defs, out);
+                collect_scope_calls_expr(fn_idx_by_name, &e.node, e.span, local_defs, nonneg, out);
             }
             for a in args {
-                collect_direct_recursive_calls_expr(
-                    fn_name,
+                collect_scope_calls_expr(
+                    fn_idx_by_name,
                     &a.value.node,
                     a.value.span,
                     local_defs,
+                    nonneg,
                     out,
                 );
             }
         }
         Expr::Binary { lhs, rhs, .. } => {
-            collect_direct_recursive_calls_expr(fn_name, &lhs.node, lhs.span, local_defs, out);
-            collect_direct_recursive_calls_expr(fn_name, &rhs.node, rhs.span, local_defs, out);
+            collect_scope_calls_expr(fn_idx_by_name, &lhs.node, lhs.span, local_defs, nonneg, out);
+            collect_scope_calls_expr(fn_idx_by_name, &rhs.node, rhs.span, local_defs, nonneg, out);
         }
         Expr::Unary { expr: inner, .. }
         | Expr::InlineSample(inner)
         | Expr::Card(inner)
         | Expr::Prob(inner) => {
-            collect_direct_recursive_calls_expr(fn_name, &inner.node, inner.span, local_defs, out);
+            collect_scope_calls_expr(
+                fn_idx_by_name,
+                &inner.node,
+                inner.span,
+                local_defs,
+                nonneg,
+                out,
+            );
         }
         Expr::Field { base, .. } => {
-            collect_direct_recursive_calls_expr(fn_name, &base.node, base.span, local_defs, out);
+            collect_scope_calls_expr(
+                fn_idx_by_name,
+                &base.node,
+                base.span,
+                local_defs,
+                nonneg,
+                out,
+            );
         }
         Expr::Index { base, index } => {
-            collect_direct_recursive_calls_expr(fn_name, &base.node, base.span, local_defs, out);
-            collect_direct_recursive_calls_expr(fn_name, &index.node, index.span, local_defs, out);
+            collect_scope_calls_expr(
+                fn_idx_by_name,
+                &base.node,
+                base.span,
+                local_defs,
+                nonneg,
+                out,
+            );
+            collect_scope_calls_expr(
+                fn_idx_by_name,
+                &index.node,
+                index.span,
+                local_defs,
+                nonneg,
+                out,
+            );
         }
         Expr::Slice { base, start, end } => {
-            collect_direct_recursive_calls_expr(fn_name, &base.node, base.span, local_defs, out);
+            collect_scope_calls_expr(
+                fn_idx_by_name,
+                &base.node,
+                base.span,
+                local_defs,
+                nonneg,
+                out,
+            );
             if let Some(s) = start {
-                collect_direct_recursive_calls_expr(fn_name, &s.node, s.span, local_defs, out);
+                collect_scope_calls_expr(fn_idx_by_name, &s.node, s.span, local_defs, nonneg, out);
             }
             if let Some(e) = end {
-                collect_direct_recursive_calls_expr(fn_name, &e.node, e.span, local_defs, out);
+                collect_scope_calls_expr(fn_idx_by_name, &e.node, e.span, local_defs, nonneg, out);
             }
         }
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
             for x in xs {
-                collect_direct_recursive_calls_expr(fn_name, &x.node, x.span, local_defs, out);
+                collect_scope_calls_expr(fn_idx_by_name, &x.node, x.span, local_defs, nonneg, out);
             }
         }
         Expr::Map(pairs) => {
             for (k, v) in pairs {
-                collect_direct_recursive_calls_expr(fn_name, &k.node, k.span, local_defs, out);
-                collect_direct_recursive_calls_expr(fn_name, &v.node, v.span, local_defs, out);
+                collect_scope_calls_expr(fn_idx_by_name, &k.node, k.span, local_defs, nonneg, out);
+                collect_scope_calls_expr(fn_idx_by_name, &v.node, v.span, local_defs, nonneg, out);
             }
         }
         Expr::IfExpr {
@@ -6827,39 +7570,61 @@ fn collect_direct_recursive_calls_expr(
             then_expr,
             else_expr,
         } => {
-            collect_direct_recursive_calls_expr(fn_name, &cond.node, cond.span, local_defs, out);
-            collect_direct_recursive_calls_expr(
-                fn_name,
+            collect_scope_calls_expr(
+                fn_idx_by_name,
+                &cond.node,
+                cond.span,
+                local_defs,
+                nonneg,
+                out,
+            );
+            let mut then_nonneg = nonneg.clone();
+            then_nonneg.extract_cond(&cond.node, false);
+            collect_scope_calls_expr(
+                fn_idx_by_name,
                 &then_expr.node,
                 then_expr.span,
                 local_defs,
+                &then_nonneg,
                 out,
             );
-            collect_direct_recursive_calls_expr(
-                fn_name,
+            let mut else_nonneg = nonneg.clone();
+            else_nonneg.extract_cond(&cond.node, true);
+            collect_scope_calls_expr(
+                fn_idx_by_name,
                 &else_expr.node,
                 else_expr.span,
                 local_defs,
+                &else_nonneg,
                 out,
             );
         }
         Expr::Lambda { params, body } => {
             let mut inner_defs = local_defs.clone();
+            let mut inner_nonneg = nonneg.clone();
             for p in params {
                 inner_defs.remove(&p.name);
+                inner_nonneg.invalidate(&p.name);
             }
             match body {
                 LambdaBody::Expr(e) => {
-                    collect_direct_recursive_calls_expr(
-                        fn_name,
+                    collect_scope_calls_expr(
+                        fn_idx_by_name,
                         &e.node,
                         e.span,
                         &inner_defs,
+                        &inner_nonneg,
                         out,
                     );
                 }
                 LambdaBody::Block(stmts) => {
-                    collect_direct_recursive_calls(fn_name, stmts, &mut inner_defs, out);
+                    collect_scope_calls(
+                        fn_idx_by_name,
+                        stmts,
+                        &mut inner_defs,
+                        &mut inner_nonneg,
+                        out,
+                    );
                 }
             }
         }
@@ -8954,10 +9719,16 @@ fn check_output_expr_names(
 ) {
     match expr {
         Expr::Call { callee, using, args } => {
-            let is_ctor_tag = matches!(
+            let is_upper_ident = matches!(
                 &callee.node,
                 Expr::Ident(name) if name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
             );
+            let is_declared_upper = matches!(
+                &callee.node,
+                Expr::Ident(name)
+                    if is_upper_ident && PRELUDE_BUILTINS.contains(&name.as_str())
+            );
+            let is_ctor_tag = is_upper_ident && !is_declared_upper;
             if !is_ctor_tag {
                 check_names_in_expr(&callee.node, callee.span, globals, locals, diags);
             }
@@ -8975,7 +9746,11 @@ fn check_output_expr_names(
                         diags,
                     );
                 }
-            } else if !allow_implicit_call_args {
+            } else if !allow_implicit_call_args || matches!(&callee.node, Expr::Ident(_)) {
+                // Kimi:RT-5-7: always name-check arguments of declared/direct calls in `output`
+                // (including uppercase builtins like `SHA256`), while preserving implicit party-key
+                // tolerance for protocol method calls nested inside symbolic constructors (e.g.
+                // `output RoundCard(r, enc.combine_dlog_small(sk_l, d_r, m_max))`).
                 for a in args {
                     check_names_in_expr(&a.value.node, a.value.span, globals, locals, diags);
                 }
@@ -9115,6 +9890,21 @@ fn check_protocol_names(
                 }
                 Stmt::Output(e) => {
                     check_output_expr_names(&e.node, e.span, globals, proto_locals, true, diags);
+                }
+                Stmt::Expr(e) if matches!(&e.node, Expr::Ident(s) if s == "realizes") => {
+                    // Kimi:RT-5-9: reject misplaced `realizes ...` inside protocol bodies.
+                    diags.push(
+                        DiagnosticEnvelope::error(
+                            "E_SYN_UNEXPECTED_TOKEN",
+                            OvenVerdict::Raw,
+                            ps.span,
+                            "`realizes` requires a functionality name and belongs in the protocol header",
+                        )
+                        .with_cause(BurnCause::SyntaxOrTypeError)
+                        .with_repair(
+                            "Move `realizes <FunctionalityName>` into the `protocol` header before `:`.",
+                        ),
+                    );
                 }
                 _ => {}
             },
@@ -10882,10 +11672,329 @@ fn check_types_in_scope(
                     check_types_in_scope(methods, aliases, &sigs, &red_env, diags);
                 }
             }
+            TopDecl::Protocol {
+                params,
+                parties,
+                oracles,
+                cohorts,
+                body,
+                ..
+            } => {
+                // DS:EXT-GW5-151: statically typecheck protocol bodies (rounds, party blocks,
+                // handlers, samples, and binary operators like `na xor "a"`).
+                let mut proto_env = scope_env.clone();
+                for p in params {
+                    let p_ty = p
+                        .ty
+                        .as_ref()
+                        .map(|t| canonicalize_type(t, aliases))
+                        .unwrap_or(CanonType::Any);
+                    if let Some(def) = &p.default {
+                        let def_ty = check_and_infer_expr(
+                            &def.node, def.span, &proto_env, aliases, &sigs, diags,
+                        );
+                        if p.ty.is_some() {
+                            check_value_against_expected(
+                                &def.node,
+                                def.span,
+                                &def_ty,
+                                &p_ty,
+                                &format!("default value for parameter '{}'", p.name),
+                                diags,
+                            );
+                        }
+                    }
+                    proto_env.insert(p.name.clone(), p_ty);
+                }
+                for p in parties {
+                    proto_env.entry(p.clone()).or_insert(CanonType::Any);
+                }
+                for (oname, _) in oracles {
+                    proto_env.entry(oname.clone()).or_insert(CanonType::Any);
+                }
+                for c in cohorts {
+                    proto_env.entry(c.node.name.clone()).or_insert(CanonType::Any);
+                }
+                let mut party_envs: BTreeMap<String, BTreeMap<String, CanonType>> = BTreeMap::new();
+                check_proto_types(
+                    body,
+                    &mut proto_env,
+                    &mut party_envs,
+                    aliases,
+                    &sigs,
+                    diags,
+                );
+            }
+            TopDecl::Functionality {
+                params,
+                parties,
+                state,
+                cohorts,
+                body,
+                ..
+            } => {
+                let mut func_env = scope_env.clone();
+                for p in params {
+                    let p_ty = p
+                        .ty
+                        .as_ref()
+                        .map(|t| canonicalize_type(t, aliases))
+                        .unwrap_or(CanonType::Any);
+                    if let Some(def) = &p.default {
+                        let def_ty = check_and_infer_expr(
+                            &def.node, def.span, &func_env, aliases, &sigs, diags,
+                        );
+                        if p.ty.is_some() {
+                            check_value_against_expected(
+                                &def.node,
+                                def.span,
+                                &def_ty,
+                                &p_ty,
+                                &format!("default value for parameter '{}'", p.name),
+                                diags,
+                            );
+                        }
+                    }
+                    func_env.insert(p.name.clone(), p_ty);
+                }
+                for p in parties {
+                    func_env.entry(p.clone()).or_insert(CanonType::Any);
+                }
+                for c in cohorts {
+                    func_env.entry(c.node.name.clone()).or_insert(CanonType::Any);
+                }
+                for (sname, expr) in state {
+                    let ty = check_and_infer_expr(
+                        &expr.node, expr.span, &func_env, aliases, &sigs, diags,
+                    );
+                    func_env.insert(sname.clone(), ty);
+                }
+                let mut party_envs: BTreeMap<String, BTreeMap<String, CanonType>> = BTreeMap::new();
+                check_proto_types(
+                    body,
+                    &mut func_env,
+                    &mut party_envs,
+                    aliases,
+                    &sigs,
+                    diags,
+                );
+            }
+            TopDecl::Game {
+                params,
+                patches,
+                body,
+                ..
+            } => {
+                let mut game_env = scope_env.clone();
+                for p in params {
+                    let p_ty = p
+                        .ty
+                        .as_ref()
+                        .map(|t| canonicalize_type(t, aliases))
+                        .unwrap_or(CanonType::Any);
+                    if let Some(def) = &p.default {
+                        let def_ty = check_and_infer_expr(
+                            &def.node, def.span, &game_env, aliases, &sigs, diags,
+                        );
+                        if p.ty.is_some() {
+                            check_value_against_expected(
+                                &def.node,
+                                def.span,
+                                &def_ty,
+                                &p_ty,
+                                &format!("default value for parameter '{}'", p.name),
+                                diags,
+                            );
+                        }
+                    }
+                    game_env.insert(p.name.clone(), p_ty);
+                }
+                for p in patches {
+                    match &p.node {
+                        GamePatch::Replace {
+                            target,
+                            replacement,
+                        } => {
+                            let _ = check_and_infer_expr(
+                                &target.node,
+                                target.span,
+                                &game_env,
+                                aliases,
+                                &sigs,
+                                diags,
+                            );
+                            let _ = check_and_infer_expr(
+                                &replacement.node,
+                                replacement.span,
+                                &game_env,
+                                aliases,
+                                &sigs,
+                                diags,
+                            );
+                        }
+                        GamePatch::OnHandler {
+                            args, guard, body, ..
+                        } => {
+                            let mut h_env = game_env.clone();
+                            let mut h_names = BTreeSet::new();
+                            for a in args {
+                                collect_handler_arg_bindings(&a.node, &mut h_names);
+                            }
+                            for name in h_names {
+                                h_env.insert(name, CanonType::Any);
+                            }
+                            if let Some(g) = guard {
+                                let g_ty = check_and_infer_expr(
+                                    &g.node, g.span, &h_env, aliases, &sigs, diags,
+                                );
+                                if g_ty.is_concrete_non_bool() {
+                                    diags.push(
+                                        DiagnosticEnvelope::error(
+                                            "E_TYPE_MISMATCH",
+                                            OvenVerdict::Raw,
+                                            g.span,
+                                            format!("handler guard must be `Bool`, got `{g_ty}`"),
+                                        )
+                                        .with_cause(BurnCause::SyntaxOrTypeError),
+                                    );
+                                }
+                            }
+                            check_stmts_types(body, &mut h_env, aliases, &sigs, None, None, diags);
+                        }
+                        GamePatch::Stmt(s) => {
+                            check_stmt_types(
+                                s,
+                                p.span,
+                                &mut game_env,
+                                aliases,
+                                &sigs,
+                                None,
+                                None,
+                                diags,
+                            );
+                        }
+                    }
+                }
+                check_stmts_types(body, &mut game_env, aliases, &sigs, None, None, diags);
+            }
+            TopDecl::Simulator { body, .. } => {
+                let mut sim_env = scope_env.clone();
+                check_stmts_types(body, &mut sim_env, aliases, &sigs, None, None, diags);
+            }
             TopDecl::Impl { .. } => {
                 // D1: do not typecheck `impl` bodies.
             }
             _ => {}
+        }
+    }
+}
+
+fn check_proto_types(
+    body: &[Spanned<ProtoStmt>],
+    proto_env: &mut BTreeMap<String, CanonType>,
+    party_envs: &mut BTreeMap<String, BTreeMap<String, CanonType>>,
+    aliases: &TypeAliasTable,
+    sigs: &BTreeMap<String, FnSig>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    for ps in body {
+        match &ps.node {
+            ProtoStmt::State(fields) => {
+                for (sname, expr) in fields {
+                    let ty = check_and_infer_expr(
+                        &expr.node, expr.span, proto_env, aliases, sigs, diags,
+                    );
+                    proto_env.insert(sname.clone(), ty);
+                }
+            }
+            ProtoStmt::ManualRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                check_proto_types(body, proto_env, party_envs, aliases, sigs, diags);
+            }
+            ProtoStmt::LoopRound { var, range, body } => {
+                let _ = check_and_infer_expr(
+                    &range.node,
+                    range.span,
+                    proto_env,
+                    aliases,
+                    sigs,
+                    diags,
+                );
+                let prev = proto_env.insert(var.clone(), CanonType::Int);
+                check_proto_types(body, proto_env, party_envs, aliases, sigs, diags);
+                match prev {
+                    Some(t) => {
+                        proto_env.insert(var.clone(), t);
+                    }
+                    None => {
+                        proto_env.remove(var);
+                    }
+                }
+            }
+            ProtoStmt::PartyBlock { party, body } => {
+                let mut penv = proto_env.clone();
+                if let Some(existing) = party_envs.get(party) {
+                    for (k, v) in existing {
+                        penv.insert(k.clone(), v.clone());
+                    }
+                }
+                check_stmts_types(body, &mut penv, aliases, sigs, None, None, diags);
+                let entry = party_envs.entry(party.clone()).or_default();
+                for (k, v) in penv {
+                    if proto_env.get(&k) != Some(&v) {
+                        entry.insert(k, v);
+                    }
+                }
+            }
+            ProtoStmt::OnHandler {
+                args, guard, body, ..
+            } => {
+                let mut h_env = proto_env.clone();
+                let mut h_names = BTreeSet::new();
+                for a in args {
+                    collect_handler_arg_bindings(&a.node, &mut h_names);
+                }
+                for name in h_names {
+                    h_env.insert(name, CanonType::Any);
+                }
+                if let Some(g) = guard {
+                    let g_ty =
+                        check_and_infer_expr(&g.node, g.span, &h_env, aliases, sigs, diags);
+                    if g_ty.is_concrete_non_bool() {
+                        diags.push(
+                            DiagnosticEnvelope::error(
+                                "E_TYPE_MISMATCH",
+                                OvenVerdict::Raw,
+                                g.span,
+                                format!("handler guard must be `Bool`, got `{g_ty}`"),
+                            )
+                            .with_cause(BurnCause::SyntaxOrTypeError),
+                        );
+                    }
+                }
+                check_stmts_types(body, &mut h_env, aliases, sigs, None, None, diags);
+            }
+            ProtoStmt::SendArrow { from, to, msg } => {
+                let mut s_env = proto_env.clone();
+                if let Some(existing) = party_envs.get(from) {
+                    for (k, v) in existing {
+                        s_env.insert(k.clone(), v.clone());
+                    }
+                }
+                let msg_ty =
+                    check_and_infer_expr(&msg.node, msg.span, &s_env, aliases, sigs, diags);
+                if let Expr::Ident(v) = &msg.node {
+                    if !proto_env.contains_key(v) {
+                        party_envs
+                            .entry(to.clone())
+                            .or_default()
+                            .entry(v.clone())
+                            .or_insert(msg_ty);
+                    }
+                }
+            }
+            ProtoStmt::Stmt(st) => {
+                check_stmt_types(st, ps.span, proto_env, aliases, sigs, None, None, diags);
+            }
         }
     }
 }
@@ -11238,7 +12347,11 @@ fn check_stmt_types(
                 let vty =
                     check_and_infer_expr(&vexpr.node, vexpr.span, env, aliases, sigs, diags);
                 match &vexpr.node {
-                    Expr::Range { start, end, .. } => {
+                    Expr::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
                         let st =
                             check_and_infer_expr(&start.node, start.span, env, aliases, sigs, diags);
                         let et =
@@ -11258,6 +12371,26 @@ fn check_stmt_types(
                                 .with_cause(BurnCause::SyntaxOrTypeError)
                                 .with_repair("Write an integer range such as `vary = (n: 1..16)`."),
                             );
+                        } else if let Some(msg) = crate::bigo::validate_bigo_vary_range(
+                            vname,
+                            &start.node,
+                            &end.node,
+                            *inclusive,
+                        ) {
+                            // Kimi:RT-4-17 & Q3.8:EXT-GW5-18/19: reject reversed or huge ranges.
+                            diags.push(
+                                DiagnosticEnvelope::error(
+                                    "E_TYPE_MISMATCH",
+                                    OvenVerdict::Raw,
+                                    vexpr.span,
+                                    msg,
+                                )
+                                .with_cause(BurnCause::SyntaxOrTypeError)
+                                .with_repair(format!(
+                                    "Use a non-reversed integer range with span <= {}, e.g. `vary = ({vname}: 1..16)`.",
+                                    crate::bigo::MAX_VARY_SPAN
+                                )),
+                            );
                         }
                     }
                     _ if !matches!(vty, CanonType::Array(_, _) | CanonType::Any) => {
@@ -11274,7 +12407,29 @@ fn check_stmt_types(
                             .with_repair("Write an integer range such as `vary = (n: 1..16)`."),
                         );
                     }
-                    _ => {}
+                    _ => {
+                        if let CanonType::Array(elem, _) = &vty {
+                            if !matches!(
+                                elem.as_ref(),
+                                CanonType::Int | CanonType::Nat | CanonType::Any
+                            ) {
+                                diags.push(
+                                    DiagnosticEnvelope::error(
+                                        "E_TYPE_MISMATCH",
+                                        OvenVerdict::Raw,
+                                        vexpr.span,
+                                        format!(
+                                            "big_o `vary` entry `{vname}` list elements must be `Int`, got `{elem}`"
+                                        ),
+                                    )
+                                    .with_cause(BurnCause::SyntaxOrTypeError)
+                                    .with_repair(
+                                        "Use an integer list such as `vary = (n: [1, 4, 16])` or range `1..16`.",
+                                    ),
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -13912,6 +15067,37 @@ fn is_builtin_algebra_name(name: &str) -> bool {
     ) || crate::assumptions::lookup_curve_name(name).is_some()
 }
 
+fn check_algebra_bound_known(
+    algebra_name: &str,
+    full: &str,
+    span: Span,
+    scope: &BTreeSet<String>,
+    diags: &mut Vec<DiagnosticEnvelope>,
+) {
+    let parts: Vec<&str> = full.split('.').collect();
+    let last = parts.last().copied().unwrap_or("");
+    let first = parts.first().copied().unwrap_or("");
+    let known = is_builtin_algebra_name(full)
+        || (parts.len() == 1 && (is_builtin_algebra_name(last) || scope.contains(last)))
+        || (parts.len() == 2 && first == "Curve" && is_builtin_algebra_name(last))
+        || (parts.len() > 1 && first != "Curve" && scope.contains(first))
+        || scope.contains(full);
+    if !known {
+        diags.push(
+            DiagnosticEnvelope::error(
+                "E_NAME_UNDEFINED",
+                OvenVerdict::Raw,
+                span,
+                format!("algebra '{algebra_name}' references unknown curve or algebra '{full}'"),
+            )
+            .with_cause(BurnCause::SyntaxOrTypeError)
+            .with_repair(format!(
+                "Use a catalogued curve/group (e.g. `Ristretto255`, `Curve.P256`, `BLS12-381`) or declare '{full}' in scope."
+            )),
+        );
+    }
+}
+
 fn check_type_expr_known(
     ty: &TypeExpr,
     span: Span,
@@ -14090,6 +15276,7 @@ fn check_decl_well_formedness_in_scope(
             TopDecl::Algebra {
                 name,
                 params,
+                bounds,
                 alias,
                 body,
                 ..
@@ -14102,28 +15289,14 @@ fn check_decl_well_formedness_in_scope(
                 if level != Level::L0 {
                     if let Some(TypeExpr::Named { path, .. }) = alias {
                         let full = path.join(".");
-                        let last = path.last().map(String::as_str).unwrap_or("");
-                        let first = path.first().map(String::as_str).unwrap_or("");
-                        let known = is_builtin_algebra_name(&full)
-                            || is_builtin_algebra_name(last)
-                            || child_scope.contains(&full)
-                            || (path.len() == 1 && child_scope.contains(last))
-                            || (path.len() > 1 && child_scope.contains(first));
-                        if !known {
-                            diags.push(
-                                DiagnosticEnvelope::error(
-                                    "E_NAME_UNDEFINED",
-                                    OvenVerdict::Raw,
-                                    item.span,
-                                    format!(
-                                        "algebra '{name}' references unknown curve or algebra '{full}'"
-                                    ),
-                                )
-                                .with_cause(BurnCause::SyntaxOrTypeError)
-                                .with_repair(format!(
-                                    "Use a catalogued curve/group (e.g. `Ristretto255`, `Curve.P256`, `BLS12-381`) or declare '{full}' in scope."
-                                )),
-                            );
+                        check_algebra_bound_known(name, &full, item.span, &child_scope, diags);
+                    }
+                    // Kimi:RT-4-19: validate colon bounds (`algebra G : UnknownCurveXYZ`)
+                    // with the same check as `=` aliases instead of ignoring them.
+                    for bound in bounds {
+                        let head = bound.split(['(', '[']).next().unwrap_or(bound).trim();
+                        if !head.is_empty() {
+                            check_algebra_bound_known(name, head, item.span, &child_scope, diags);
                         }
                     }
                 }

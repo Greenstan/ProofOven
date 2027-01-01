@@ -63,9 +63,24 @@ pub trait AttackStrategy: Send + Sync {
     }
 }
 
+/// Reserved built-in strategy IDs that user `.oven` plugins may never overwrite or disable.
+const BUILTIN_STRATEGY_IDS: &[&str] = &[
+    "under_constrained_zk",
+    "concurrent_ros",
+    "wide_trail_aes",
+    "protocol_falsifier",
+];
+
+fn is_builtin_strategy_id(id: &str) -> bool {
+    BUILTIN_STRATEGY_IDS
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(id.trim()))
+}
+
 /// Registry managing built-in and dynamically loaded `.oven` attack/detector strategies.
 pub struct DetectorRegistry {
     strategies: Vec<Box<dyn AttackStrategy>>,
+    builtin_ids: BTreeSet<String>,
 }
 
 impl Default for DetectorRegistry {
@@ -79,17 +94,23 @@ impl DetectorRegistry {
     pub fn new() -> Self {
         Self {
             strategies: Vec::new(),
+            builtin_ids: BTreeSet::new(),
         }
+    }
+
+    fn register_builtin(&mut self, strategy: Box<dyn AttackStrategy>) {
+        self.builtin_ids.insert(strategy.id().to_ascii_lowercase());
+        self.register_strategy(strategy);
     }
 
     /// Create a `DetectorRegistry` pre-populated with built-in strategies:
     /// `under_constrained_zk`, `concurrent_ros`, `wide_trail_aes`, and `protocol_falsifier`.
     pub fn with_builtins() -> Self {
         let mut reg = Self::new();
-        reg.register_strategy(Box::new(UnderConstrainedZkStrategy));
-        reg.register_strategy(Box::new(ConcurrentRosStrategy));
-        reg.register_strategy(Box::new(WideTrailAesStrategy));
-        reg.register_strategy(Box::new(ProtocolFalsifierStrategy));
+        reg.register_builtin(Box::new(UnderConstrainedZkStrategy));
+        reg.register_builtin(Box::new(ConcurrentRosStrategy));
+        reg.register_builtin(Box::new(WideTrailAesStrategy));
+        reg.register_builtin(Box::new(ProtocolFalsifierStrategy));
         reg
     }
 
@@ -173,8 +194,20 @@ impl DetectorRegistry {
                     ..
                 } => match compile_oven_plugin_checked(name, ir_layer, body, decl.span, false) {
                     Ok(plugin) => {
-                        self.register_strategy(Box::new(plugin));
-                        loaded += 1;
+                        if self.builtin_ids.contains(&plugin.id().to_ascii_lowercase())
+                            || is_builtin_strategy_id(plugin.id())
+                        {
+                            diags.push(schema_error(
+                                decl.span,
+                                format!(
+                                    "detector `{name}` cannot override built-in strategy id `{}`",
+                                    plugin.id()
+                                ),
+                            ));
+                        } else {
+                            self.register_strategy(Box::new(plugin));
+                            loaded += 1;
+                        }
                     }
                     Err(errs) => diags.extend(errs),
                 },
@@ -185,8 +218,20 @@ impl DetectorRegistry {
                     ..
                 } => match compile_oven_plugin_checked(name, ir_layer, body, decl.span, true) {
                     Ok(plugin) => {
-                        self.register_strategy(Box::new(plugin));
-                        loaded += 1;
+                        if self.builtin_ids.contains(&plugin.id().to_ascii_lowercase())
+                            || is_builtin_strategy_id(plugin.id())
+                        {
+                            diags.push(schema_error(
+                                decl.span,
+                                format!(
+                                    "attack_model `{name}` cannot override built-in strategy id `{}`",
+                                    plugin.id()
+                                ),
+                            ));
+                        } else {
+                            self.register_strategy(Box::new(plugin));
+                            loaded += 1;
+                        }
                     }
                     Err(errs) => diags.extend(errs),
                 },
@@ -568,7 +613,7 @@ impl AttackStrategy for ProtocolFalsifierStrategy {
 enum DeclarativeRule {
     RequireVerify,
     RequireReplayGuard,
-    MinSecParam(i128),
+    MinSecParam { min: i128, strict: bool },
     ForbidPatterns(Vec<String>),
     ForbidAdmit,
 }
@@ -834,7 +879,9 @@ fn compile_oven_plugin_checked(
                         )),
                     },
                     "min_secparam" => match value.node {
-                        Expr::Int(n) if n >= 0 => rules.push(DeclarativeRule::MinSecParam(n)),
+                        Expr::Int(n) if n >= 0 => {
+                            rules.push(DeclarativeRule::MinSecParam { min: n, strict: false })
+                        }
                         _ => errors.push(schema_error(
                             stmt.span,
                             format!(
@@ -895,6 +942,15 @@ fn compile_oven_plugin_checked(
         }
     }
 
+    if is_builtin_strategy_id(&id) {
+        errors.push(schema_error(
+            decl_span,
+            format!(
+                "{kind_label} `{name}` cannot override built-in strategy id `{id}`"
+            ),
+        ));
+    }
+
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -943,15 +999,16 @@ fn parse_declarative_cond(
 ) -> bool {
     match expr {
         Expr::Binary {
-            op: BinOp::Ge | BinOp::Gt,
+            op,
             lhs,
             rhs,
-        } => {
+        } if matches!(op, BinOp::Ge | BinOp::Gt) => {
             if let (Expr::Ident(id), Expr::Int(n)) = (&lhs.node, &rhs.node)
                 && (id.eq_ignore_ascii_case("secparam") || id.eq_ignore_ascii_case("lambda"))
                 && *n >= 0
             {
-                rules.push(DeclarativeRule::MinSecParam(*n));
+                let strict = matches!(op, BinOp::Gt);
+                rules.push(DeclarativeRule::MinSecParam { min: *n, strict });
                 return true;
             }
             false
@@ -1065,7 +1122,7 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                         }
                     }
                 }
-                DeclarativeRule::MinSecParam(min_bits) => {
+                DeclarativeRule::MinSecParam { min: min_bits, strict } => {
                     for decl in &decls {
                         if let TopDecl::SecParam {
                             name,
@@ -1073,7 +1130,18 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                         } = &decl.node
                         {
                             if let Expr::Int(val) = def.node {
-                                if val < *min_bits {
+                                let violated = if *strict {
+                                    val <= *min_bits
+                                } else {
+                                    val < *min_bits
+                                };
+                                if violated {
+                                    let cmp_op = if *strict { "<=" } else { "<" };
+                                    let req_desc = if *strict {
+                                        format!("strictly above {min_bits} bits")
+                                    } else {
+                                        format!("at least {min_bits} bits")
+                                    };
                                     findings.push(PluginFinding {
                                         strategy_id: self.id.clone(),
                                         pillar: self.pillar.clone(),
@@ -1082,13 +1150,22 @@ impl AttackStrategy for OvenDeclarativeStrategy {
                                         target: name.clone(),
                                         message: self.custom_message.clone().unwrap_or_else(|| {
                                             format!(
-                                                "Plugin `{}`: secparam `{name}` = {val} is below minimum {min_bits} bits.",
+                                                "Plugin `{}`: secparam `{name}` = {val} must be {req_desc}.",
                                                 self.id
                                             )
                                         }),
-                                        witness: Some(format!("secparam {name} = {val} < {min_bits}")),
+                                        witness: Some(format!(
+                                            "secparam {name} = {val} {cmp_op} {min_bits}"
+                                        )),
                                         repair_hint: self.repair_hint.clone().or_else(|| {
-                                            Some(format!("Increase `{name}` to at least {min_bits} bits."))
+                                            let target_bits = if *strict {
+                                                min_bits.saturating_add(1)
+                                            } else {
+                                                *min_bits
+                                            };
+                                            Some(format!(
+                                                "Increase `{name}` to at least {target_bits} bits."
+                                            ))
                                         }),
                                         reexecuted_verified: false,
                                     });

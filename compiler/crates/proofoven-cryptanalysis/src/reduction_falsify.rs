@@ -3,7 +3,7 @@ use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use proofoven_ir::{BurnCause, OvenVerdict, TypedIr};
 use proofoven_syntax::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::proto_falsify::format_expr_compact;
 use crate::witness::{make_witness_diagnostic, AccessModel, AttackGoal, AttackWitness};
@@ -138,6 +138,12 @@ impl BigRat {
         let lhs = &self.num * BigInt::from(other.den.clone());
         let rhs = &other.num * BigInt::from(self.den.clone());
         lhs > rhs
+    }
+
+    fn cmp_rat(&self, other: &Self) -> std::cmp::Ordering {
+        let lhs = &self.num * BigInt::from(other.den.clone());
+        let rhs = &other.num * BigInt::from(self.den.clone());
+        lhs.cmp(&rhs)
     }
 
     fn pow_u32(&self, exp: u32) -> Option<Self> {
@@ -298,8 +304,9 @@ pub fn falsify_finite_bound(
     for i in 0..len {
         let (pn, pd) = dist_real.get(i).copied().unwrap_or((0, 1));
         let (qn, qd) = dist_ideal.get(i).copied().unwrap_or((0, 1));
-        real_rats.push((format!("{i}"), BigRat::from_u64_pair(pn, pd)?));
-        ideal_rats.push((format!("{i}"), BigRat::from_u64_pair(qn, qd)?));
+        let label = format!("{i}");
+        real_rats.push((label.clone(), label.clone(), BigRat::from_u64_pair(pn, pd)?));
+        ideal_rats.push((label.clone(), label, BigRat::from_u64_pair(qn, qd)?));
     }
     falsify_finite_dist_named(
         "RED-FINITE-TVD",
@@ -316,18 +323,21 @@ fn falsify_finite_dist_named(
     target_name: &str,
     span: Span,
     claimed: &BigRat,
-    dist_real: &[(String, BigRat)],
-    dist_ideal: &[(String, BigRat)],
+    dist_real: &[(String, String, BigRat)],
+    dist_ideal: &[(String, String, BigRat)],
 ) -> Option<AttackWitness> {
     let mut map_r: BTreeMap<&str, BigRat> = BTreeMap::new();
     let mut map_i: BTreeMap<&str, BigRat> = BTreeMap::new();
-    for (k, v) in dist_real {
+    let mut labels: BTreeMap<&str, &str> = BTreeMap::new();
+    for (k, lbl, v) in dist_real {
         let entry = map_r.entry(k.as_str()).or_insert_with(BigRat::zero);
         *entry = entry.add(v);
+        labels.entry(k.as_str()).or_insert(lbl.as_str());
     }
-    for (k, v) in dist_ideal {
+    for (k, lbl, v) in dist_ideal {
         let entry = map_i.entry(k.as_str()).or_insert_with(BigRat::zero);
         *entry = entry.add(v);
+        labels.entry(k.as_str()).or_insert(lbl.as_str());
     }
     let mut keys: Vec<&str> = map_r.keys().chain(map_i.keys()).copied().collect();
     keys.sort_unstable();
@@ -352,7 +362,7 @@ fn falsify_finite_dist_named(
         let p = map_r.get(k).cloned().unwrap_or_else(BigRat::zero);
         let q = map_i.get(k).cloned().unwrap_or_else(BigRat::zero);
         if p.gt(&q) {
-            accept_set.push((*k).to_string());
+            accept_set.push(labels.get(k).copied().unwrap_or(*k).to_string());
             pr_real_t = pr_real_t.add(&p);
             pr_ideal_t = pr_ideal_t.add(&q);
         }
@@ -752,7 +762,196 @@ impl SymRat {
     }
 }
 
-fn eval_sym(expr: &Expr) -> SymEval {
+const MAX_SYM_DEPTH: usize = 32;
+
+struct SymEnv<'a> {
+    consts: &'a BTreeMap<String, &'a Expr>,
+    prefix: &'a [String],
+}
+
+impl<'a> SymEnv<'a> {
+    fn lookup_const(&self, name: &str) -> Option<(String, &'a Expr)> {
+        for depth in (1..=self.prefix.len()).rev() {
+            let qual = format!("{}.{name}", self.prefix[..depth].join("."));
+            if let Some(expr) = self.consts.get(&qual) {
+                return Some((qual, *expr));
+            }
+        }
+        self.consts.get(name).map(|expr| (name.to_string(), *expr))
+    }
+}
+
+fn eval_sym_bool_env(
+    expr: &Expr,
+    env: &SymEnv<'_>,
+    visiting: &mut BTreeSet<String>,
+    depth: usize,
+) -> Option<bool> {
+    if depth > MAX_SYM_DEPTH {
+        return None;
+    }
+    match expr {
+        Expr::Bool(b) => Some(*b),
+        Expr::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } => Some(!eval_sym_bool_env(&inner.node, env, visiting, depth + 1)?),
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_sym_bool_env(&lhs.node, env, visiting, depth + 1);
+            if l == Some(false) {
+                return Some(false);
+            }
+            let r = eval_sym_bool_env(&rhs.node, env, visiting, depth + 1);
+            match (l, r) {
+                (Some(true), Some(true)) => Some(true),
+                (_, Some(false)) => Some(false),
+                _ => None,
+            }
+        }
+        Expr::Binary {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+        } => {
+            let l = eval_sym_bool_env(&lhs.node, env, visiting, depth + 1);
+            if l == Some(true) {
+                return Some(true);
+            }
+            let r = eval_sym_bool_env(&rhs.node, env, visiting, depth + 1);
+            match (l, r) {
+                (Some(false), Some(false)) => Some(false),
+                (_, Some(true)) => Some(true),
+                _ => None,
+            }
+        }
+        Expr::Binary { op, lhs, rhs }
+            if matches!(
+                op,
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            ) =>
+        {
+            let SymEval::Val(l) = eval_sym_env(&lhs.node, env, visiting, depth + 1) else {
+                return None;
+            };
+            let SymEval::Val(r) = eval_sym_env(&rhs.node, env, visiting, depth + 1) else {
+                return None;
+            };
+            match (l.as_const(), r.as_const()) {
+                (Some(lc), Some(rc)) => {
+                    let ord = lc.cmp_rat(&rc);
+                    Some(match op {
+                        BinOp::Eq => ord.is_eq(),
+                        BinOp::Ne => ord.is_ne(),
+                        BinOp::Lt => ord.is_lt(),
+                        BinOp::Le => ord.is_le(),
+                        BinOp::Gt => ord.is_gt(),
+                        BinOp::Ge => ord.is_ge(),
+                        _ => unreachable!(),
+                    })
+                }
+                _ if matches!(op, BinOp::Eq) && l == r => Some(true),
+                _ => None,
+            }
+        }
+        Expr::Ident(s) => {
+            let (qual, val_expr) = env.lookup_const(s)?;
+            if !visiting.insert(qual.clone()) {
+                return None;
+            }
+            let res = eval_sym_bool_env(val_expr, env, visiting, depth + 1);
+            visiting.remove(&qual);
+            res
+        }
+        _ => None,
+    }
+}
+
+fn sym_pow_expand(base: &SymRat, exp: &SymRat) -> SymEval {
+    // Handle exact non-negative integer exponents first.
+    if let Some(rc) = exp.as_const() {
+        if rc.den.is_one() && !rc.num.is_negative() {
+            if let Some(e) = rc.num.to_u32() {
+                if let Some(lc) = base.as_const() {
+                    return match lc.pow_u32(e) {
+                        Some(p) => SymEval::Val(SymRat::from_const(p)),
+                        None => SymEval::Unknown,
+                    };
+                }
+                if e == 0 {
+                    return SymEval::Val(SymRat::from_const(BigRat::one()));
+                }
+                if e <= 16 && base.num.len() <= 8 && base.den.len() <= 8 {
+                    let mut acc = SymRat::from_const(BigRat::one());
+                    for _ in 0..e {
+                        match acc.mul(base) {
+                            Some(next) => acc = next,
+                            None => return SymEval::Unknown,
+                        }
+                    }
+                    return SymEval::Val(acc);
+                }
+            }
+        }
+    }
+    // Zero base: 0^c = 0 for positive constant c; fail closed for symbolic/non-positive exponents.
+    if base.as_const().is_some_and(|c| c.is_zero()) {
+        return match exp.as_const() {
+            Some(rc) if rc.is_pos() => SymEval::Val(SymRat::zero()),
+            _ => SymEval::Unknown,
+        };
+    }
+    // Apply exponent-addition law: b^(e1 + e2 + ...) == prod_i b^(e_i) for polynomial exponents.
+    if exp.den == sym_one() && !exp.num.is_empty() && exp.num.len() <= 16 {
+        let base_str = format_sym_rat_compact(base);
+        let mut acc = SymRat::from_const(BigRat::one());
+        for (fk, coeff) in &exp.num {
+            let factor = if fk.is_empty() && coeff.den.is_one() && !coeff.num.is_negative() {
+                let Some(e) = coeff.num.to_u32() else {
+                    return SymEval::Unknown;
+                };
+                if e > 16 || base.num.len() > 8 || base.den.len() > 8 {
+                    return SymEval::Unknown;
+                }
+                let mut p = SymRat::from_const(BigRat::one());
+                for _ in 0..e {
+                    match p.mul(base) {
+                        Some(next) => p = next,
+                        None => return SymEval::Unknown,
+                    }
+                }
+                p
+            } else {
+                let mut single = BTreeMap::new();
+                single.insert(fk.clone(), coeff.clone());
+                SymRat::from_atom(format!("__pow({base_str},{})", format_sym_compact(&single)))
+            };
+            match acc.mul(&factor) {
+                Some(next) => acc = next,
+                None => return SymEval::Unknown,
+            }
+        }
+        return SymEval::Val(acc);
+    }
+    SymEval::Val(SymRat::from_atom(format!(
+        "__pow({},{})",
+        format_sym_rat_compact(base),
+        format_sym_rat_compact(exp)
+    )))
+}
+
+fn eval_sym_env(
+    expr: &Expr,
+    env: &SymEnv<'_>,
+    visiting: &mut BTreeSet<String>,
+    depth: usize,
+) -> SymEval {
+    if depth > MAX_SYM_DEPTH {
+        return SymEval::Unknown;
+    }
     match expr {
         Expr::Int(n) => SymEval::Val(SymRat::from_const(BigRat::from_bigint(BigInt::from(*n)))),
         Expr::BigInt(raw) => match parse_bigint_literal(raw) {
@@ -766,7 +965,7 @@ fn eval_sym(expr: &Expr) -> SymEval {
         Expr::Unary {
             op: UnaryOp::Neg,
             expr: inner,
-        } => match eval_sym(&inner.node) {
+        } => match eval_sym_env(&inner.node, env, visiting, depth + 1) {
             SymEval::Val(sr) => SymEval::Val(sr.neg()),
             err => err,
         },
@@ -775,11 +974,11 @@ fn eval_sym(expr: &Expr) -> SymEval {
             lhs,
             rhs,
         } => {
-            let l = match eval_sym(&lhs.node) {
+            let l = match eval_sym_env(&lhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
-            let r = match eval_sym(&rhs.node) {
+            let r = match eval_sym_env(&rhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
@@ -790,11 +989,11 @@ fn eval_sym(expr: &Expr) -> SymEval {
             lhs,
             rhs,
         } => {
-            let l = match eval_sym(&lhs.node) {
+            let l = match eval_sym_env(&lhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
-            let r = match eval_sym(&rhs.node) {
+            let r = match eval_sym_env(&rhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
@@ -805,11 +1004,11 @@ fn eval_sym(expr: &Expr) -> SymEval {
             lhs,
             rhs,
         } => {
-            let l = match eval_sym(&lhs.node) {
+            let l = match eval_sym_env(&lhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
-            let r = match eval_sym(&rhs.node) {
+            let r = match eval_sym_env(&rhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
@@ -820,11 +1019,11 @@ fn eval_sym(expr: &Expr) -> SymEval {
             lhs,
             rhs,
         } => {
-            let l = match eval_sym(&lhs.node) {
+            let l = match eval_sym_env(&lhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
-            let r = match eval_sym(&rhs.node) {
+            let r = match eval_sym_env(&rhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
@@ -835,47 +1034,52 @@ fn eval_sym(expr: &Expr) -> SymEval {
             lhs,
             rhs,
         } => {
-            let l = match eval_sym(&lhs.node) {
+            let l = match eval_sym_env(&lhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
-            let r = match eval_sym(&rhs.node) {
+            let r = match eval_sym_env(&rhs.node, env, visiting, depth + 1) {
                 SymEval::Val(v) => v,
                 err => return err,
             };
-            if let Some(rc) = r.as_const() {
-                if rc.den.is_one() && !rc.num.is_negative() {
-                    if let Some(exp) = rc.num.to_u32() {
-                        if let Some(lc) = l.as_const() {
-                            return match lc.pow_u32(exp) {
-                                Some(p) => SymEval::Val(SymRat::from_const(p)),
-                                None => SymEval::Unknown,
-                            };
-                        }
-                        if exp == 0 {
-                            return SymEval::Val(SymRat::from_const(BigRat::one()));
-                        }
-                        if exp <= 8 && l.num.len() <= 8 && l.den.len() <= 8 {
-                            let mut acc = SymRat::from_const(BigRat::one());
-                            for _ in 0..exp {
-                                match acc.mul(&l) {
-                                    Some(next) => acc = next,
-                                    None => return SymEval::Unknown,
-                                }
-                            }
-                            return SymEval::Val(acc);
-                        }
-                    }
+            sym_pow_expand(&l, &r)
+        }
+        Expr::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => match eval_sym_bool_env(&cond.node, env, visiting, depth + 1) {
+            Some(true) => eval_sym_env(&then_expr.node, env, visiting, depth + 1),
+            Some(false) => eval_sym_env(&else_expr.node, env, visiting, depth + 1),
+            None => {
+                let SymEval::Val(t) = eval_sym_env(&then_expr.node, env, visiting, depth + 1)
+                else {
+                    return SymEval::Unknown;
+                };
+                let SymEval::Val(e) = eval_sym_env(&else_expr.node, env, visiting, depth + 1)
+                else {
+                    return SymEval::Unknown;
+                };
+                if t == e {
+                    SymEval::Val(t)
+                } else {
+                    SymEval::Unknown
                 }
             }
-            SymEval::Val(SymRat::from_atom(format!(
-                "({})^({})",
-                format_sym_rat_compact(&l),
-                format_sym_rat_compact(&r)
-            )))
+        },
+        Expr::Ident(s) => {
+            if let Some((qual, val_expr)) = env.lookup_const(s) {
+                if visiting.insert(qual.clone()) {
+                    let res = eval_sym_env(val_expr, env, visiting, depth + 1);
+                    visiting.remove(&qual);
+                    return res;
+                }
+            }
+            SymEval::Val(SymRat::from_atom(s.clone()))
         }
-        Expr::Ident(s) => SymEval::Val(SymRat::from_atom(s.clone())),
-        other => SymEval::Val(SymRat::from_atom(format_expr_compact(other))),
+        other @ Expr::Call { .. } => SymEval::Val(SymRat::from_atom(format_expr_compact(other))),
+        // Fail closed on unmodeled expressions so we never emit a false verified BURNT.
+        _ => SymEval::Unknown,
     }
 }
 
@@ -918,8 +1122,9 @@ fn format_sym_compact(e: &SymPoly) -> String {
     parts.join("+")
 }
 
-fn eval_exact_rat(expr: &Expr) -> Option<BigRat> {
-    match eval_sym(expr) {
+fn eval_exact_rat_env(expr: &Expr, env: &SymEnv<'_>) -> Option<BigRat> {
+    let mut visiting = BTreeSet::new();
+    match eval_sym_env(expr, env, &mut visiting, 0) {
         SymEval::Val(sr) => sr.as_const(),
         SymEval::DivByZero | SymEval::Unknown => None,
     }
@@ -933,6 +1138,7 @@ fn eval_exact_rat(expr: &Expr) -> Option<BigRat> {
 enum GameVal {
     Bool(bool),
     Int(BigInt),
+    ModInt { val: BigInt, modulus: BigInt },
     Str(String),
     Tuple(Vec<GameVal>),
     List(Vec<GameVal>),
@@ -940,11 +1146,40 @@ enum GameVal {
 }
 
 impl GameVal {
+    fn mod_int(val: BigInt, modulus: BigInt) -> Option<Self> {
+        if modulus <= BigInt::zero() {
+            return None;
+        }
+        let norm = val.mod_floor(&modulus);
+        Some(GameVal::ModInt { val: norm, modulus })
+    }
+
+    /// Injective tagged length-prefixed encoding so distinct values (including
+    /// strings containing quotes, commas, or parens inside tuples) never collide.
+    fn canonical_key(&self) -> String {
+        match self {
+            GameVal::Bool(b) => if *b { "B1" } else { "B0" }.to_string(),
+            GameVal::Int(n) => format!("I{n};"),
+            GameVal::ModInt { val, modulus } => format!("M{modulus}:{val};"),
+            GameVal::Str(s) => format!("S{}:{s};", s.len()),
+            GameVal::Tuple(xs) => {
+                let inner: String = xs.iter().map(GameVal::canonical_key).collect();
+                format!("T{}({inner})", xs.len())
+            }
+            GameVal::List(xs) => {
+                let inner: String = xs.iter().map(GameVal::canonical_key).collect();
+                format!("L{}[{inner}]", xs.len())
+            }
+            GameVal::Unit => "U".to_string(),
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             GameVal::Bool(b) => b.to_string(),
             GameVal::Int(n) => n.to_string(),
-            GameVal::Str(s) => format!("\"{s}\""),
+            GameVal::ModInt { val, .. } => val.to_string(),
+            GameVal::Str(s) => format!("{s:?}"),
             GameVal::Tuple(xs) => {
                 let inner: Vec<String> = xs.iter().map(GameVal::label).collect();
                 format!("({})", inner.join(", "))
@@ -1013,6 +1248,47 @@ fn collect_games<'a>(
     }
 }
 
+fn collect_consts<'a>(
+    decls: &'a [Spanned<TopDecl>],
+    prefix: &[String],
+    out: &mut BTreeMap<String, &'a Expr>,
+) {
+    for d in decls {
+        match &d.node {
+            TopDecl::Module { name, body, .. }
+            | TopDecl::Algebra { name, body, .. }
+            | TopDecl::Scheme { name, body, .. } => {
+                let mut next = prefix.to_vec();
+                next.push(name.clone());
+                collect_consts(body, &next, out);
+            }
+            TopDecl::Impl { body, .. } => {
+                collect_consts(body, prefix, out);
+            }
+            TopDecl::Const { name, value, .. } => {
+                let qual = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", prefix.join("."))
+                };
+                out.insert(qual, &value.node);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn dedup_game_vals(vals: Vec<GameVal>) -> Vec<GameVal> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(vals.len());
+    for v in vals {
+        if seen.insert(v.canonical_key()) {
+            out.push(v);
+        }
+    }
+    out
+}
+
 fn eval_game_domain(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<Vec<GameVal>> {
     match expr {
         Expr::Ident(s) if s == "Bool" => Some(vec![GameVal::Bool(false), GameVal::Bool(true)]),
@@ -1023,7 +1299,10 @@ fn eval_game_domain(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<Vec<
                 if n == 0 || n > MAX_SINGLE_SAMPLE {
                     return None;
                 }
-                return Some((0..n).map(|i| GameVal::Int(BigInt::from(i))).collect());
+                let modulus = BigInt::from(n);
+                return (0..n)
+                    .map(|i| GameVal::mod_int(BigInt::from(i), modulus.clone()))
+                    .collect();
             }
             None
         }
@@ -1052,7 +1331,10 @@ fn eval_game_domain(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<Vec<
                     if n == 0 || n > MAX_SINGLE_SAMPLE {
                         return None;
                     }
-                    Some((0..n).map(|i| GameVal::Int(BigInt::from(i))).collect())
+                    let modulus = BigInt::from(n);
+                    (0..n)
+                        .map(|i| GameVal::mod_int(BigInt::from(i), modulus.clone()))
+                        .collect()
                 }
                 "uniform" => match arg {
                     Expr::Range {
@@ -1074,7 +1356,17 @@ fn eval_game_domain(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<Vec<
                         }
                         Some((lo_i..stop).map(|i| GameVal::Int(BigInt::from(i))).collect())
                     }
-                    Expr::Set(xs) | Expr::List(xs) => {
+                    Expr::Set(xs) => {
+                        if xs.is_empty() || xs.len() > MAX_SINGLE_SAMPLE {
+                            return None;
+                        }
+                        let vals = xs
+                            .iter()
+                            .map(|e| eval_game_expr(&e.node, env))
+                            .collect::<Option<Vec<_>>>()?;
+                        Some(dedup_game_vals(vals))
+                    }
+                    Expr::List(xs) => {
                         if xs.is_empty() || xs.len() > MAX_SINGLE_SAMPLE {
                             return None;
                         }
@@ -1085,7 +1377,17 @@ fn eval_game_domain(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<Vec<
                 _ => None,
             }
         }
-        Expr::Set(xs) | Expr::List(xs) => {
+        Expr::Set(xs) => {
+            if xs.is_empty() || xs.len() > MAX_SINGLE_SAMPLE {
+                return None;
+            }
+            let vals = xs
+                .iter()
+                .map(|e| eval_game_expr(&e.node, env))
+                .collect::<Option<Vec<_>>>()?;
+            Some(dedup_game_vals(vals))
+        }
+        Expr::List(xs) => {
             if xs.is_empty() || xs.len() > MAX_SINGLE_SAMPLE {
                 return None;
             }
@@ -1113,6 +1415,9 @@ fn eval_game_expr(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<GameVa
             let v = eval_game_expr(&inner.node, env)?;
             match (op, v) {
                 (UnaryOp::Neg, GameVal::Int(n)) => Some(GameVal::Int(-n)),
+                (UnaryOp::Neg, GameVal::ModInt { val, modulus }) => {
+                    GameVal::mod_int(-val, modulus)
+                }
                 (UnaryOp::Not, GameVal::Bool(b)) => Some(GameVal::Bool(!b)),
                 _ => None,
             }
@@ -1122,9 +1427,64 @@ fn eval_game_expr(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<GameVa
             let r = eval_game_expr(&rhs.node, env)?;
             match (op, l, r) {
                 (BinOp::Add, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a + b)),
+                (
+                    BinOp::Add,
+                    GameVal::ModInt {
+                        val: a,
+                        modulus: m1,
+                    },
+                    GameVal::ModInt {
+                        val: b,
+                        modulus: m2,
+                    },
+                ) if m1 == m2 => GameVal::mod_int(a + b, m1),
+                (BinOp::Add, GameVal::ModInt { val: a, modulus }, GameVal::Int(b))
+                | (BinOp::Add, GameVal::Int(b), GameVal::ModInt { val: a, modulus }) => {
+                    GameVal::mod_int(a + b, modulus)
+                }
                 (BinOp::Sub, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a - b)),
+                (
+                    BinOp::Sub,
+                    GameVal::ModInt {
+                        val: a,
+                        modulus: m1,
+                    },
+                    GameVal::ModInt {
+                        val: b,
+                        modulus: m2,
+                    },
+                ) if m1 == m2 => GameVal::mod_int(a - b, m1),
+                (BinOp::Sub, GameVal::ModInt { val: a, modulus }, GameVal::Int(b)) => {
+                    GameVal::mod_int(a - b, modulus)
+                }
+                (BinOp::Sub, GameVal::Int(a), GameVal::ModInt { val: b, modulus }) => {
+                    GameVal::mod_int(a - b, modulus)
+                }
                 (BinOp::Mul, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a * b)),
+                (
+                    BinOp::Mul,
+                    GameVal::ModInt {
+                        val: a,
+                        modulus: m1,
+                    },
+                    GameVal::ModInt {
+                        val: b,
+                        modulus: m2,
+                    },
+                ) if m1 == m2 => GameVal::mod_int(a * b, m1),
+                (BinOp::Mul, GameVal::ModInt { val: a, modulus }, GameVal::Int(b))
+                | (BinOp::Mul, GameVal::Int(b), GameVal::ModInt { val: a, modulus }) => {
+                    GameVal::mod_int(a * b, modulus)
+                }
+                (BinOp::Pow, GameVal::ModInt { val: a, modulus }, GameVal::Int(e))
+                    if !e.is_negative() =>
+                {
+                    GameVal::mod_int(a.modpow(&e, &modulus), modulus)
+                }
                 (BinOp::Mod, GameVal::Int(a), GameVal::Int(b)) if !b.is_zero() => {
+                    Some(GameVal::Int(a.mod_floor(&b)))
+                }
+                (BinOp::Mod, GameVal::ModInt { val: a, .. }, GameVal::Int(b)) if !b.is_zero() => {
                     Some(GameVal::Int(a.mod_floor(&b)))
                 }
                 (BinOp::Xor, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Int(a ^ b)),
@@ -1137,6 +1497,50 @@ fn eval_game_expr(expr: &Expr, env: &BTreeMap<String, GameVal>) -> Option<GameVa
                 (BinOp::Le, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Bool(a <= b)),
                 (BinOp::Gt, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Bool(a > b)),
                 (BinOp::Ge, GameVal::Int(a), GameVal::Int(b)) => Some(GameVal::Bool(a >= b)),
+                (
+                    BinOp::Lt,
+                    GameVal::ModInt {
+                        val: a,
+                        modulus: m1,
+                    },
+                    GameVal::ModInt {
+                        val: b,
+                        modulus: m2,
+                    },
+                ) if m1 == m2 => Some(GameVal::Bool(a < b)),
+                (
+                    BinOp::Le,
+                    GameVal::ModInt {
+                        val: a,
+                        modulus: m1,
+                    },
+                    GameVal::ModInt {
+                        val: b,
+                        modulus: m2,
+                    },
+                ) if m1 == m2 => Some(GameVal::Bool(a <= b)),
+                (
+                    BinOp::Gt,
+                    GameVal::ModInt {
+                        val: a,
+                        modulus: m1,
+                    },
+                    GameVal::ModInt {
+                        val: b,
+                        modulus: m2,
+                    },
+                ) if m1 == m2 => Some(GameVal::Bool(a > b)),
+                (
+                    BinOp::Ge,
+                    GameVal::ModInt {
+                        val: a,
+                        modulus: m1,
+                    },
+                    GameVal::ModInt {
+                        val: b,
+                        modulus: m2,
+                    },
+                ) if m1 == m2 => Some(GameVal::Bool(a >= b)),
                 (BinOp::And, GameVal::Bool(a), GameVal::Bool(b)) => Some(GameVal::Bool(a && b)),
                 (BinOp::Or, GameVal::Bool(a), GameVal::Bool(b)) => Some(GameVal::Bool(a || b)),
                 _ => None,
@@ -1335,7 +1739,7 @@ pub struct ReductionFalsifyReport {
 }
 
 enum GameDistOutcome {
-    Evaluated(Vec<(String, BigRat)>),
+    Evaluated(Vec<(String, String, BigRat)>),
     SkippedParameterized(Vec<String>),
     SkippedPatched,
     SkippedUnmodeled,
@@ -1374,7 +1778,11 @@ fn eval_finite_game_dist_status(game: &FiniteGameDef<'_>) -> GameDistOutcome {
     if total != BigRat::one() {
         return GameDistOutcome::SkippedUnmodeled;
     }
-    GameDistOutcome::Evaluated(out.into_iter().map(|(k, v)| (k.label(), v)).collect())
+    GameDistOutcome::Evaluated(
+        out.into_iter()
+            .map(|(k, v)| (k.canonical_key(), k.label(), v))
+            .collect(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1393,6 +1801,8 @@ pub fn falsify_reductions_with_status(ir: &TypedIr) -> ReductionFalsifyReport {
     let mut skipped_games = Vec::new();
     let mut games = BTreeMap::new();
     collect_games(&ir.ast.items, &[], &mut games);
+    let mut consts = BTreeMap::new();
+    collect_consts(&ir.ast.items, &[], &mut consts);
 
     let mut decls = Vec::new();
     collect_top_decls_scoped(&ir.ast.items, &[], &mut decls);
@@ -1418,6 +1828,7 @@ pub fn falsify_reductions_with_status(ir: &TypedIr) -> ReductionFalsifyReport {
                     decl.span,
                     &prefix,
                     &games,
+                    &consts,
                     &mut witnesses,
                     &mut skipped_games,
                 );
@@ -1462,18 +1873,16 @@ fn lookup_game<'a>(
     prefix: &[String],
     name: &str,
 ) -> Option<&'a FiniteGameDef<'a>> {
-    if let Some(g) = games.get(name) {
-        return Some(g);
-    }
     for depth in (1..=prefix.len()).rev() {
         let qual = format!("{}.{name}", prefix[..depth].join("."));
         if let Some(g) = games.get(&qual) {
             return Some(g);
         }
     }
-    None
+    games.get(name)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspect_theorem(
     name: &str,
     headers: &TheoremHeaders,
@@ -1481,11 +1890,13 @@ fn inspect_theorem(
     span: Span,
     prefix: &[String],
     games: &BTreeMap<String, FiniteGameDef<'_>>,
+    consts: &BTreeMap<String, &Expr>,
     witnesses: &mut Vec<AttackWitness>,
     skipped_games: &mut Vec<SkippedFiniteGameCheck>,
 ) {
+    let sym_env = SymEnv { consts, prefix };
     let bound_expr = headers.bound.as_ref().map(|b| &b.node);
-    let bound_rat = bound_expr.and_then(eval_exact_rat);
+    let bound_rat = bound_expr.and_then(|e| eval_exact_rat_env(e, &sym_env));
     let bound_is_negl = bound_expr.is_some_and(is_negl_expr);
     let bound_is_zero = bound_rat.as_ref().is_some_and(BigRat::is_zero);
 
@@ -1495,8 +1906,8 @@ fn inspect_theorem(
 
     // 1. Explicit CheckBound concrete rational violations (e.g., `check_bound 1/4 <= 0`).
     for (lhs, rhs, cb_span) in check_bounds {
-        if let Some(lhs_r) = eval_exact_rat(lhs) {
-            let rhs_opt = eval_exact_rat(rhs).or_else(|| {
+        if let Some(lhs_r) = eval_exact_rat_env(lhs, &sym_env) {
+            let rhs_opt = eval_exact_rat_env(rhs, &sym_env).or_else(|| {
                 if is_negl_expr(rhs) && lhs_r.is_pos() {
                     Some(BigRat::zero())
                 } else {
@@ -1600,7 +2011,7 @@ fn inspect_theorem(
             let Some(loss_expr) = &hop.loss else {
                 continue;
             };
-            if let Some(lr) = eval_exact_rat(&loss_expr.node) {
+            if let Some(lr) = eval_exact_rat_env(&loss_expr.node, &sym_env) {
                 if lr.is_pos() {
                     if !saw_positive_rat {
                         first_loss_span = loss_expr.span.merge(span);
@@ -1632,9 +2043,12 @@ fn inspect_theorem(
             } else if bound_is_zero {
                 // Non-zero symbolic loss (e.g., Adv(DDH(G)), q_H / (q_H + 1)) contradicts claimed
                 // `bound: 0`. Identically-zero rational differences (e.g., `q_H - q_H`,
-                // `(2*q_H)/(2*q_H+2) - q_H/(q_H+1)`) cancel above. Division by zero or unmodeled
-                // expressions fail closed without fabricating a verified falsification.
-                let SymEval::Val(sr) = eval_sym(&loss_expr.node) else {
+                // `(2*q_H)/(2*q_H+2) - q_H/(q_H+1)`, `q^(a+b) - q^a * q^b`) cancel above.
+                // Division by zero, `0^sym`, non-constant `if`, or unmodeled expressions fail
+                // closed without fabricating a verified falsification.
+                let mut visiting = BTreeSet::new();
+                let SymEval::Val(sr) = eval_sym_env(&loss_expr.node, &sym_env, &mut visiting, 0)
+                else {
                     continue;
                 };
                 if sr.num.is_empty() {
@@ -1821,9 +2235,9 @@ fn collect_proof_details<'a>(
 
 fn is_negl_expr(expr: &Expr) -> bool {
     match expr {
-        Expr::Ident(s) => s.to_lowercase().contains("negl"),
+        Expr::Ident(s) => s == "negl",
         Expr::Call { callee, .. } => {
-            matches!(&callee.node, Expr::Ident(s) if s.to_lowercase().contains("negl"))
+            matches!(&callee.node, Expr::Ident(s) if s == "negl")
         }
         _ => false,
     }

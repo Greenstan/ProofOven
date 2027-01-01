@@ -687,15 +687,14 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_hex_escape(&mut self, count: usize) -> Option<char> {
-        if self.pos + count > self.bytes.len() {
+        let end = self.pos.checked_add(count)?;
+        let raw_bytes = self.bytes.get(self.pos..end)?;
+        if !raw_bytes.iter().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
-        let slice = &self.src[self.pos..self.pos + count];
-        if !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
+        let slice = std::str::from_utf8(raw_bytes).ok()?;
         let val = u32::from_str_radix(slice, 16).ok()?;
-        self.pos += count;
+        self.pos = end;
         self.col += count;
         char::from_u32(val)
     }

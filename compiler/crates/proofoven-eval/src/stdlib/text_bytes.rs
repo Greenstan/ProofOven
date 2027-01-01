@@ -61,6 +61,41 @@ fn resolve_path_for_sandbox(path: &Path) -> PathBuf {
     normalize_lexical(&base)
 }
 
+const MAX_BYTES_LEN: usize = 1_048_576;
+const MAX_BIT_SLICE_WIDTH: usize = 65_536;
+const MAX_BITS_LIST: usize = 1_048_576;
+const MAX_PAD_BLOCK_SIZE: usize = 65_535;
+
+fn checked_byte_len(v: &Value, op: &str) -> Result<usize, String> {
+    let len_raw = v.as_i128()?;
+    if len_raw <= 0 {
+        return Err(format!(
+            "{op}: byte length must be a positive integer, got {len_raw}"
+        ));
+    }
+    let len = usize::try_from(len_raw)
+        .map_err(|_| format!("{op}: byte length {len_raw} is too large"))?;
+    if len > MAX_BYTES_LEN {
+        return Err(format!(
+            "{op}: byte length {len} exceeds maximum ({MAX_BYTES_LEN})"
+        ));
+    }
+    Ok(len)
+}
+
+fn checked_pad_block_size(v: &Value) -> Result<usize, String> {
+    let blk_raw = v.as_i128()?;
+    if blk_raw <= 0 {
+        return Err("pad_10star block size must be > 0".to_string());
+    }
+    if blk_raw > MAX_PAD_BLOCK_SIZE as i128 {
+        return Err(format!(
+            "pad_10star block size must be in 1..={MAX_PAD_BLOCK_SIZE}, got {blk_raw}"
+        ));
+    }
+    usize::try_from(blk_raw).map_err(|_| format!("pad_10star block size out of range: {blk_raw}"))
+}
+
 fn resolve_and_check_io_path(
     op_name: &str,
     raw_path: &str,
@@ -77,28 +112,39 @@ fn resolve_and_check_io_path(
     } else {
         p.to_path_buf()
     };
-    if !opts.allow_io_dirs.is_empty() {
-        let resolved_candidate = resolve_path_for_sandbox(&candidate);
-        let allowed = opts.allow_io_dirs.iter().any(|dir_str| {
-            let d = Path::new(dir_str);
-            let dir_path = if d.is_absolute() {
-                d.to_path_buf()
-            } else if let Some(base) = &opts.base_dir {
-                Path::new(base).join(d)
-            } else {
-                d.to_path_buf()
-            };
-            let resolved_dir = resolve_path_for_sandbox(&dir_path);
-            resolved_candidate.starts_with(&resolved_dir)
-        });
-        if !allowed {
+    let resolved_candidate = resolve_path_for_sandbox(&candidate);
+    if opts.allow_io_dirs.is_empty() {
+        let default_root = opts
+            .base_dir
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or_else(|| Path::new("."));
+        let resolved_root = resolve_path_for_sandbox(default_root);
+        if !resolved_candidate.starts_with(&resolved_root) {
             return Err(format!(
-                "sandbox error: path '{raw_path}' is outside allow_io_dirs"
+                "sandbox error: path '{raw_path}' is outside default sandbox root (configure allow_io_dirs to permit external paths)"
             ));
         }
         return Ok(resolved_candidate);
     }
-    Ok(candidate)
+    let allowed = opts.allow_io_dirs.iter().any(|dir_str| {
+        let d = Path::new(dir_str);
+        let dir_path = if d.is_absolute() {
+            d.to_path_buf()
+        } else if let Some(base) = &opts.base_dir {
+            Path::new(base).join(d)
+        } else {
+            d.to_path_buf()
+        };
+        let resolved_dir = resolve_path_for_sandbox(&dir_path);
+        resolved_candidate.starts_with(&resolved_dir)
+    });
+    if !allowed {
+        return Err(format!(
+            "sandbox error: path '{raw_path}' is outside allow_io_dirs"
+        ));
+    }
+    Ok(resolved_candidate)
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -315,7 +361,7 @@ pub fn call(
             let start_u = usize::try_from(start).map_err(|_| "bit slice start out of range".to_string())?;
             match &pos_args[0] {
                 Value::Bytes(bs) => {
-                    let total_bits = bs.len() * 8;
+                    let total_bits = bs.len().checked_mul(8).ok_or("bit slice base too large")?;
                     let end = start_u.checked_add(width_u).ok_or("bit slice range overflow")?;
                     if end > total_bits {
                         return Err(format!(
@@ -330,10 +376,17 @@ pub fn call(
                         let eb = sb + width_u / 8;
                         return Ok(Value::Bytes(bs[sb..eb].to_vec()));
                     }
-                    let all = BigInt::from_bytes_be(Sign::Plus, bs);
-                    let shift = total_bits - end;
+                    if width_u > MAX_BIT_SLICE_WIDTH {
+                        return Err(format!(
+                            "bit slice width {width_u} exceeds maximum ({MAX_BIT_SLICE_WIDTH})"
+                        ));
+                    }
+                    let sb = start_u / 8;
+                    let eb = end.div_ceil(8);
+                    let window = BigInt::from_bytes_be(Sign::Plus, &bs[sb..eb]);
+                    let shift = eb * 8 - end;
                     let mask = (BigInt::from(1u8) << width_u) - 1u8;
-                    let seg = (all >> shift) & mask;
+                    let seg = (window >> shift) & mask;
                     Ok(bigint_to_value(seg))
                 }
                 Value::Byte(b) => {
@@ -344,14 +397,30 @@ pub fn call(
                             "bit slice [{start} : {width}] out of bounds for 8-bit value"
                         ));
                     }
-                    let mask = (BigInt::from(1u8) << width_u) - 1u8;
-                    let seg = (BigInt::from(*b) >> (total - end)) & mask;
-                    Ok(bigint_to_value(seg))
+                    if width_u == 0 {
+                        return Ok(Value::Int(0));
+                    }
+                    let mask = (1u16 << width_u) - 1;
+                    let seg = ((*b as u16) >> (total - end)) & mask;
+                    Ok(Value::Int(seg as i128))
                 }
                 Value::Int(_) | Value::BigInt(_) => {
                     let val = value_to_bigint(&pos_args[0])?;
                     if width_u == 0 {
                         return Ok(Value::Int(0));
+                    }
+                    if width_u > MAX_BIT_SLICE_WIDTH {
+                        return Err(format!(
+                            "bit slice width {width_u} exceeds maximum ({MAX_BIT_SLICE_WIDTH})"
+                        ));
+                    }
+                    if val.sign() != Sign::Minus && (start_u as u64) >= val.bits() {
+                        return Ok(Value::Int(0));
+                    }
+                    if start_u > MAX_BIT_SLICE_WIDTH {
+                        return Err(format!(
+                            "bit slice start {start_u} exceeds maximum ({MAX_BIT_SLICE_WIDTH})"
+                        ));
                     }
                     let mask = (BigInt::from(1u8) << width_u) - 1u8;
                     let seg = (val >> start_u) & mask;
@@ -365,21 +434,16 @@ pub fn call(
         })(),
         "to_bytes_be" => (|| {
             let x = value_to_bigint(pos_args.first().ok_or("to_bytes_be expects (x, len)")?)?;
-            let len_raw = pos_args.get(1).ok_or("to_bytes_be expects len")?.as_i128()?;
-            if len_raw <= 0 {
-                return Err(format!(
-                    "to_bytes_be: byte length must be a positive integer, got {len_raw}"
-                ));
-            }
-            let len = usize::try_from(len_raw)
-                .map_err(|_| format!("to_bytes_be: byte length {len_raw} is too large"))?;
+            let len = checked_byte_len(
+                pos_args.get(1).ok_or("to_bytes_be expects len")?,
+                "to_bytes_be",
+            )?;
             if x.sign() == Sign::Minus {
                 return Err(format!(
                     "to_bytes_be: value must be non-negative, got {x}"
                 ));
             }
-            let (_, raw) = x.to_bytes_be();
-            if raw.len() > len {
+            if x.bits().div_ceil(8) > len as u64 {
                 return Err(format!(
                     "to_bytes_be: value {x} does not fit in {len} byte(s)"
                 ));
@@ -388,21 +452,16 @@ pub fn call(
         })(),
         "to_bytes_le" => (|| {
             let x = value_to_bigint(pos_args.first().ok_or("to_bytes_le expects (x, len)")?)?;
-            let len_raw = pos_args.get(1).ok_or("to_bytes_le expects len")?.as_i128()?;
-            if len_raw <= 0 {
-                return Err(format!(
-                    "to_bytes_le: byte length must be a positive integer, got {len_raw}"
-                ));
-            }
-            let len = usize::try_from(len_raw)
-                .map_err(|_| format!("to_bytes_le: byte length {len_raw} is too large"))?;
+            let len = checked_byte_len(
+                pos_args.get(1).ok_or("to_bytes_le expects len")?,
+                "to_bytes_le",
+            )?;
             if x.sign() == Sign::Minus {
                 return Err(format!(
                     "to_bytes_le: value must be non-negative, got {x}"
                 ));
             }
-            let (_, raw) = x.to_bytes_le();
-            if raw.len() > len {
+            if x.bits().div_ceil(8) > len as u64 {
                 return Err(format!(
                     "to_bytes_le: value {x} does not fit in {len} byte(s)"
                 ));
@@ -419,7 +478,16 @@ pub fn call(
         })(),
         "to_bits" => (|| {
             let bs = pos_args.first().ok_or("to_bits expects bytes")?.as_bytes()?;
-            let mut bits = Vec::with_capacity(bs.len() * 8);
+            let total_bits = bs
+                .len()
+                .checked_mul(8)
+                .ok_or("to_bits: input too large")?;
+            if total_bits > MAX_BITS_LIST {
+                return Err(format!(
+                    "to_bits: bit length {total_bits} exceeds maximum ({MAX_BITS_LIST})"
+                ));
+            }
+            let mut bits = Vec::with_capacity(total_bits);
             for b in bs {
                 for i in (0..8).rev() {
                     bits.push(Value::Int(((b >> i) & 1) as i128));
@@ -498,15 +566,21 @@ pub fn call(
         })(),
         "pad_10star" => (|| {
             let mut bs = pos_args.first().ok_or("pad_10star expects (bs, blk)")?.as_bytes()?;
-            let blk_raw = pos_args.get(1).ok_or("pad_10star expects block size")?.as_i128()?;
-            if blk_raw <= 0 {
-                return Err("pad_10star block size must be > 0".to_string());
-            }
-            let blk = blk_raw as usize;
+            let blk = checked_pad_block_size(
+                pos_args.get(1).ok_or("pad_10star expects block size")?,
+            )?;
+            let with_marker = bs
+                .len()
+                .checked_add(1)
+                .ok_or("pad_10star: input too large")?;
+            let rem = with_marker % blk;
+            let zeros = if rem == 0 { 0 } else { blk - rem };
+            let _ = with_marker
+                .checked_add(zeros)
+                .ok_or("pad_10star: padded output too large")?;
+            bs.reserve(1 + zeros);
             bs.push(0x80);
-            while bs.len() % blk != 0 {
-                bs.push(0x00);
-            }
+            bs.extend(std::iter::repeat_n(0x00, zeros));
             Ok(Value::Bytes(bs))
         })(),
         "transcript_encode" => (|| {

@@ -133,7 +133,7 @@ pub enum Op {
     MakeMap(u32),
     MakeRange { inclusive: bool },
     ListNewCap { slot: u32, cap: u32 },
-    ListNewRangeCap { slot: u32, iter_slot: u16 },
+    ListNewRangeCap { slot: u32, iter_slot: u16, check_cap: bool },
     ListPush { slot: u32 },
     IndexGet,
     IndexLocalGet { slot: u32 },
@@ -2059,6 +2059,7 @@ impl<'a> Compiler<'a> {
             self.emit(Op::ListNewRangeCap {
                 slot: acc_slot,
                 iter_slot,
+                check_cap: filter.is_none(),
             });
         } else {
             self.compile_expr(iter)?;
@@ -3402,8 +3403,12 @@ fn exec_vm_inner(
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
                     (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a ^ *b)),
                     (VmVal::Byte(a), VmVal::Byte(b)) => Some(VmVal::Byte(*a ^ *b)),
-                    (VmVal::Byte(a), VmVal::Int(b)) => Some(VmVal::Byte(*a ^ ((*b & 0xFF) as u8))),
-                    (VmVal::Int(a), VmVal::Byte(b)) => Some(VmVal::Byte(((*a & 0xFF) as u8) ^ *b)),
+                    (VmVal::Byte(a), VmVal::Int(b)) if (0..=255).contains(b) => {
+                        Some(VmVal::Byte(*a ^ (*b as u8)))
+                    }
+                    (VmVal::Int(a), VmVal::Byte(b)) if (0..=255).contains(a) => {
+                        Some(VmVal::Byte((*a as u8) ^ *b))
+                    }
                     (VmVal::Bool(a), VmVal::Bool(b)) => Some(VmVal::Bool(*a ^ *b)),
                     _ => None,
                 };
@@ -3425,8 +3430,12 @@ fn exec_vm_inner(
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
                     (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a & *b)),
                     (VmVal::Byte(a), VmVal::Byte(b)) => Some(VmVal::Byte(*a & *b)),
-                    (VmVal::Byte(a), VmVal::Int(b)) => Some(VmVal::Byte(*a & ((*b & 0xFF) as u8))),
-                    (VmVal::Int(a), VmVal::Byte(b)) => Some(VmVal::Byte(((*a & 0xFF) as u8) & *b)),
+                    (VmVal::Byte(a), VmVal::Int(b)) if (0..=255).contains(b) => {
+                        Some(VmVal::Byte(*a & (*b as u8)))
+                    }
+                    (VmVal::Int(a), VmVal::Byte(b)) if (0..=255).contains(a) => {
+                        Some(VmVal::Byte((*a as u8) & *b))
+                    }
                     _ => None,
                 };
                 if let Some(r) = fast {
@@ -3447,8 +3456,12 @@ fn exec_vm_inner(
                 let fast = match (&stack[len - 2], &stack[len - 1]) {
                     (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a | *b)),
                     (VmVal::Byte(a), VmVal::Byte(b)) => Some(VmVal::Byte(*a | *b)),
-                    (VmVal::Byte(a), VmVal::Int(b)) => Some(VmVal::Byte(*a | ((*b & 0xFF) as u8))),
-                    (VmVal::Int(a), VmVal::Byte(b)) => Some(VmVal::Byte(((*a & 0xFF) as u8) | *b)),
+                    (VmVal::Byte(a), VmVal::Int(b)) if (0..=255).contains(b) => {
+                        Some(VmVal::Byte(*a | (*b as u8)))
+                    }
+                    (VmVal::Int(a), VmVal::Byte(b)) if (0..=255).contains(a) => {
+                        Some(VmVal::Byte((*a as u8) | *b))
+                    }
                     _ => None,
                 };
                 if let Some(r) = fast {
@@ -3569,7 +3582,7 @@ fn exec_vm_inner(
                 };
                 match top {
                     VmVal::Int(a) => *a &= *imm,
-                    VmVal::Byte(a) => *a &= (*imm & 0xFF) as u8,
+                    VmVal::Byte(a) if (0..=255).contains(imm) => *a &= *imm as u8,
                     _ => {
                         let lv = stack.pop().unwrap();
                         bin_op_fallback!(lv, VmVal::Int(*imm), eval_bin_bitand);
@@ -3583,7 +3596,7 @@ fn exec_vm_inner(
                 };
                 match top {
                     VmVal::Int(a) => *a ^= *imm,
-                    VmVal::Byte(a) => *a ^= (*imm & 0xFF) as u8,
+                    VmVal::Byte(a) if (0..=255).contains(imm) => *a ^= *imm as u8,
                     _ => {
                         let lv = stack.pop().unwrap();
                         bin_op_fallback!(lv, VmVal::Int(*imm), eval_bin_xor);
@@ -3597,7 +3610,7 @@ fn exec_vm_inner(
                 };
                 match top {
                     VmVal::Int(a) => *a |= *imm,
-                    VmVal::Byte(a) => *a |= (*imm & 0xFF) as u8,
+                    VmVal::Byte(a) if (0..=255).contains(imm) => *a |= *imm as u8,
                     _ => {
                         let lv = stack.pop().unwrap();
                         bin_op_fallback!(lv, VmVal::Int(*imm), eval_bin_bitor);
@@ -3735,7 +3748,9 @@ fn exec_vm_inner(
             Op::LoadLocalBitAndImm { slot, imm } => {
                 match &locals[local_base + *slot as usize] {
                     VmVal::Int(a) => stack.push(VmVal::Int(*a & *imm)),
-                    VmVal::Byte(a) => stack.push(VmVal::Byte(*a & ((*imm & 0xFF) as u8))),
+                    VmVal::Byte(a) if (0..=255).contains(imm) => {
+                        stack.push(VmVal::Byte(*a & (*imm as u8)))
+                    }
                     other => {
                         let lv = other.clone();
                         bin_op_fallback!(lv, VmVal::Int(*imm), eval_bin_bitand);
@@ -3749,8 +3764,12 @@ fn exec_vm_inner(
                 let fast = match (&locals[di], &locals[si]) {
                     (VmVal::Int(a), VmVal::Int(b)) => Some(VmVal::Int(*a ^ *b)),
                     (VmVal::Byte(a), VmVal::Byte(b)) => Some(VmVal::Byte(*a ^ *b)),
-                    (VmVal::Byte(a), VmVal::Int(b)) => Some(VmVal::Byte(*a ^ ((*b & 0xFF) as u8))),
-                    (VmVal::Int(a), VmVal::Byte(b)) => Some(VmVal::Byte(((*a & 0xFF) as u8) ^ *b)),
+                    (VmVal::Byte(a), VmVal::Int(b)) if (0..=255).contains(b) => {
+                        Some(VmVal::Byte(*a ^ (*b as u8)))
+                    }
+                    (VmVal::Int(a), VmVal::Byte(b)) if (0..=255).contains(a) => {
+                        Some(VmVal::Byte((*a as u8) ^ *b))
+                    }
                     (VmVal::Bool(a), VmVal::Bool(b)) => Some(VmVal::Bool(*a ^ *b)),
                     _ => None,
                 };
@@ -3770,7 +3789,7 @@ fn exec_vm_inner(
                 let idx = local_base + *slot as usize;
                 match &mut locals[idx] {
                     VmVal::Int(a) => *a ^= *imm,
-                    VmVal::Byte(a) => *a ^= (*imm & 0xFF) as u8,
+                    VmVal::Byte(a) if (0..=255).contains(imm) => *a ^= *imm as u8,
                     other => {
                         let lv = other.clone().into_value();
                         match eval_bin_xor(&lv, &Value::Int(*imm as i128)) {
@@ -3801,7 +3820,7 @@ fn exec_vm_inner(
             Op::JumpIfLocalBitZero { slot, target, mask } => {
                 let is_zero = match &locals[local_base + *slot as usize] {
                     VmVal::Int(a) => (*a & *mask) == 0,
-                    VmVal::Byte(a) => (*a & ((*mask & 0xFF) as u8)) == 0,
+                    VmVal::Byte(a) if (0..=255).contains(mask) => (*a & (*mask as u8)) == 0,
                     other => {
                         let lv = other.clone().into_value();
                         match eval_bin_bitand(&lv, &Value::Int(*mask as i128)) {
@@ -4404,46 +4423,46 @@ fn exec_vm_inner(
                     VmVal::Shared(Arc::new(Value::List(Vec::with_capacity(*cap as usize))));
                 pc = next_pc;
             }
-            Op::ListNewRangeCap { slot, iter_slot } => {
-                let cap = match &iters[iter_base + *iter_slot as usize] {
+            Op::ListNewRangeCap {
+                slot,
+                iter_slot,
+                check_cap,
+            } => {
+                let count = match &iters[iter_base + *iter_slot as usize] {
                     IterState::RangeI64 { cur, end } => {
-                        ((*end as i128) - (*cur as i128)).max(0).min(1_048_576) as usize
+                        dist::range_len(*cur as i128, *end as i128, false)
                     }
                     IterState::RangeI128 {
                         cur,
                         end,
                         inclusive,
                         ..
+                    } => dist::range_len(*cur, *end, *inclusive),
+                    IterState::RangeValue {
+                        cur,
+                        start,
+                        end,
+                        inclusive,
+                        reversed,
+                        done,
                     } => {
-                        let span = end.saturating_sub(*cur);
-                        let count = if *inclusive {
-                            span.saturating_add(1)
+                        if *done {
+                            0
+                        } else if *reversed {
+                            dist::range_len(*start, *cur, true)
                         } else {
-                            span
-                        };
-                        count.max(0).min(1_048_576) as usize
-                    }
-                    IterState::RangeValue { cur, start, end, inclusive, reversed, .. } => {
-                        if *reversed {
-                            if *inclusive {
-                                cur.saturating_sub(*start).saturating_add(1)
-                            } else {
-                                cur.saturating_sub(*start).saturating_add(1)
-                            }
-                            .max(0)
-                            .min(1_048_576) as usize
-                        } else {
-                            let span = end.saturating_sub(*cur);
-                            let count = if *inclusive {
-                                span.saturating_add(1)
-                            } else {
-                                span
-                            };
-                            count.max(0).min(1_048_576) as usize
+                            dist::range_len(*cur, *end, *inclusive)
                         }
                     }
                     _ => 0,
                 };
+                if *check_cap && count > dist::MAX_RANGE_MATERIALIZE as u128 {
+                    bail_err!(format!(
+                        "range length {count} exceeds materialization limit ({})",
+                        dist::MAX_RANGE_MATERIALIZE
+                    ));
+                }
+                let cap = count.min(dist::MAX_RANGE_MATERIALIZE as u128) as usize;
                 locals[local_base + *slot as usize] =
                     VmVal::Shared(Arc::new(Value::List(Vec::with_capacity(cap))));
                 pc = next_pc;
@@ -4452,7 +4471,15 @@ fn exec_vm_inner(
                 let val = pop_stack!().into_value();
                 match &mut locals[local_base + *slot as usize] {
                     VmVal::Shared(arc) => match Arc::make_mut(arc) {
-                        Value::List(xs) => xs.push(val),
+                        Value::List(xs) => {
+                            if xs.len() >= dist::MAX_RANGE_MATERIALIZE {
+                                bail_err!(format!(
+                                    "range/list materialization exceeded limit ({})",
+                                    dist::MAX_RANGE_MATERIALIZE
+                                ));
+                            }
+                            xs.push(val);
+                        }
                         _ => bail_err!("ListPush target is not a List".to_string()),
                     },
                     _ => bail_err!("ListPush target is not a List".to_string()),
@@ -4464,11 +4491,13 @@ fn exec_vm_inner(
                 let bv = pop_stack!();
                 let res = with_value_ref(&bv, |base| {
                     if stdlib::is_domain(base) {
-                        iv.as_i128().map(|len| {
-                            VmVal::Shared(Arc::new(stdlib::make_array_domain(
-                                base.clone(),
-                                len as usize,
-                            )))
+                        iv.as_i128().and_then(|len_raw| {
+                            dist::checked_domain_len(len_raw, "ArrayDomain").map(|len| {
+                                VmVal::Shared(Arc::new(stdlib::make_array_domain(
+                                    base.clone(),
+                                    len,
+                                )))
+                            })
                         })
                     } else if matches!(base, Value::Map(_)) {
                         with_value_ref(&iv, |ival| val_from_index(base, 0, Some(ival)))
@@ -4497,11 +4526,13 @@ fn exec_vm_inner(
                     VmVal::Shared(arc) => {
                         let container = arc.as_ref();
                         if stdlib::is_domain(container) {
-                            iv.as_i128().map(|len| {
-                                VmVal::Shared(Arc::new(stdlib::make_array_domain(
-                                    container.clone(),
-                                    len as usize,
-                                )))
+                            iv.as_i128().and_then(|len_raw| {
+                                dist::checked_domain_len(len_raw, "ArrayDomain").map(|len| {
+                                    VmVal::Shared(Arc::new(stdlib::make_array_domain(
+                                        container.clone(),
+                                        len,
+                                    )))
+                                })
                             })
                         } else if matches!(container, Value::Map(_)) {
                             let ival = iv.into_value();

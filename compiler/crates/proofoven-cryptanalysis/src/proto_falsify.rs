@@ -259,6 +259,8 @@ pub fn falsify_protocols_with_options(
         &mut seen_fns,
     );
 
+    let key_param_slots = build_key_param_slots(&fn_candidates);
+
     for decl in decls {
         match &decl.node {
             TopDecl::Protocol { name, params, requires, body, .. } => {
@@ -274,7 +276,7 @@ pub fn falsify_protocols_with_options(
                     Some(ir),
                     attack_seed,
                 );
-                detect_nonce_reuse_in_proto(name, body, decl.span, &mut out);
+                detect_nonce_reuse_in_proto(name, body, decl.span, &key_param_slots, &mut out);
             }
             TopDecl::Scenario { name, inputs, .. } => {
                 detect_nonce_reuse_in_scenario(name, inputs, decl.span, &mut out);
@@ -297,6 +299,7 @@ pub fn falsify_protocols_with_options(
                     decl.span,
                     Some(ir),
                     attack_seed,
+                    &key_param_slots,
                     &mut out,
                 );
             }
@@ -311,6 +314,12 @@ pub fn falsify_protocols_with_options(
             attack_opts,
             &mut out.witnesses,
             &mut out.extra_diagnostics,
+        );
+        probe_scheme_security_games_eval(
+            ir,
+            &fn_candidates,
+            attack_opts,
+            &mut out.witnesses,
         );
     }
 
@@ -1388,22 +1397,43 @@ fn expand_dependency_idents(
     out
 }
 
-fn is_verification_shaped(stmts: &[(Span, &Stmt)]) -> bool {
+/// Return `true` only when the function/protocol body is structurally a verifier
+/// for the candidate response equation (response is an input parameter, or a
+/// `verify`/`assert`/comparison return checks that response equation). Unrelated
+/// `assert(true)` or `verify(...)` statements must NEVER disable Weak Fiat-Shamir.
+fn is_verifier_for_response(
+    stmts: &[(Span, &Stmt)],
+    params: &[Param],
+    resp_lhs: &str,
+    challenge_name: &str,
+    secret_name: &str,
+) -> bool {
+    if params.iter().any(|p| p.name == resp_lhs) {
+        return true;
+    }
+    let expr_checks_response = |e: &Expr| -> bool {
+        let mut ids = BTreeSet::new();
+        collect_expr_idents(e, &mut ids);
+        ids.contains(resp_lhs) && (ids.contains(challenge_name) || ids.contains(secret_name))
+    };
     for (_, s) in stmts {
         match s {
-            Stmt::Return(Some(e)) => match &e.node {
-                Expr::Bool(_) => return true,
-                Expr::Binary { op, .. }
-                    if matches!(
+            Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. }
+                if expr_checks_response(&cond.node) =>
+            {
+                return true;
+            }
+            Stmt::Return(Some(e)) => {
+                if let Expr::Binary { op, .. } = &e.node
+                    && matches!(
                         op,
                         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-                    ) =>
+                    )
+                    && expr_checks_response(&e.node)
                 {
-                    return true
+                    return true;
                 }
-                _ => {}
-            },
-            Stmt::Verify { .. } | Stmt::Assert { .. } => return true,
+            }
             _ => {}
         }
     }
@@ -1418,9 +1448,6 @@ fn find_weak_fs_findings(
     ir: Option<&TypedIr>,
     seed: u64,
 ) -> Vec<AttackWitness> {
-    if is_verification_shaped(stmts) {
-        return Vec::new();
-    }
     let mut assigns = Vec::new();
     collect_assignments(stmts, &mut assigns);
     let deps = assignment_dependencies(&assigns);
@@ -1444,6 +1471,9 @@ fn find_weak_fs_findings(
             };
             x
         };
+        if is_verifier_for_response(stmts, params, resp_lhs, &challenge_name, &secret_name) {
+            continue;
+        }
         let mut raw_hash_idents = BTreeSet::new();
         for a in hash_args {
             collect_expr_idents(&a.value.node, &mut raw_hash_idents);
@@ -1792,14 +1822,16 @@ fn expr_modulus(expr: &Expr) -> Option<u128> {
 
 fn parse_linear_form(
     expr: &Expr,
-    modulus: u128,
-    coeffs: &mut BTreeMap<String, u128>,
+    modulus: &BigInt,
+    coeffs: &mut BTreeMap<String, BigInt>,
 ) -> Option<()> {
+    use num_integer::Integer;
+    use num_traits::Zero;
     match expr {
         Expr::Int(n) if *n >= 0 => Some(()),
         Expr::Ident(s) => {
-            *coeffs.entry(s.clone()).or_insert(0) =
-                (coeffs.get(s).copied().unwrap_or(0) + 1) % modulus;
+            let cur = coeffs.entry(s.clone()).or_insert_with(BigInt::zero);
+            *cur = (&*cur + BigInt::from(1u32)).mod_floor(modulus);
             Some(())
         }
         Expr::Binary { op, lhs, rhs } => match op {
@@ -1813,32 +1845,32 @@ fn parse_linear_form(
                 let mut sub = BTreeMap::new();
                 parse_linear_form(&rhs.node, modulus, &mut sub)?;
                 for (k, v) in sub {
-                    let cur = coeffs.get(&k).copied().unwrap_or(0);
-                    coeffs.insert(k, (cur + modulus - v % modulus) % modulus);
+                    let cur = coeffs.entry(k).or_insert_with(BigInt::zero);
+                    *cur = (&*cur - v).mod_floor(modulus);
                 }
                 Some(())
             }
-            BinOp::Mul => {
-                match (&lhs.node, &rhs.node) {
-                    (Expr::Int(c), _) if *c >= 0 => {
-                        let mut sub = BTreeMap::new();
-                        parse_linear_form(&rhs.node, modulus, &mut sub)?;
-                        for (k, v) in sub {
-                            coeffs.insert(k, (v * (*c as u128)) % modulus);
-                        }
-                        Some(())
+            BinOp::Mul => match (&lhs.node, &rhs.node) {
+                (Expr::Int(c), _) if *c >= 0 => {
+                    let cb = BigInt::from(*c);
+                    let mut sub = BTreeMap::new();
+                    parse_linear_form(&rhs.node, modulus, &mut sub)?;
+                    for (k, v) in sub {
+                        coeffs.insert(k, (v * &cb).mod_floor(modulus));
                     }
-                    (_, Expr::Int(c)) if *c >= 0 => {
-                        let mut sub = BTreeMap::new();
-                        parse_linear_form(&lhs.node, modulus, &mut sub)?;
-                        for (k, v) in sub {
-                            coeffs.insert(k, (v * (*c as u128)) % modulus);
-                        }
-                        Some(())
-                    }
-                    _ => None,
+                    Some(())
                 }
-            }
+                (_, Expr::Int(c)) if *c >= 0 => {
+                    let cb = BigInt::from(*c);
+                    let mut sub = BTreeMap::new();
+                    parse_linear_form(&lhs.node, modulus, &mut sub)?;
+                    for (k, v) in sub {
+                        coeffs.insert(k, (v * &cb).mod_floor(modulus));
+                    }
+                    Some(())
+                }
+                _ => None,
+            },
             _ => None,
         },
         _ => None,
@@ -1854,11 +1886,17 @@ fn nonce_algebra_key_recovery(
     modulus: u128,
     seed: u64,
 ) -> Option<String> {
+    use num_integer::Integer;
+    use num_traits::Zero;
+    let modulus_bi = BigInt::from(modulus);
+    if modulus_bi <= BigInt::from(1u32) {
+        return None;
+    }
     // Extract linear equations out = sum c_i * x_i (mod m) for each response use.
     let mut equations = Vec::new();
     for (sp, _lhs, rhs) in uses {
         let mut coeffs = BTreeMap::new();
-        parse_linear_form(rhs, modulus, &mut coeffs)?;
+        parse_linear_form(rhs, &modulus_bi, &mut coeffs)?;
         equations.push((*sp, coeffs));
     }
     if equations.len() < 2 {
@@ -1876,9 +1914,9 @@ fn nonce_algebra_key_recovery(
     }
     let mut secret_var = None;
     for cand in &shared {
-        let vals: BTreeSet<u128> = equations
+        let vals: BTreeSet<&BigInt> = equations
             .iter()
-            .filter_map(|(_, c)| c.get(cand).copied())
+            .filter_map(|(_, c)| c.get(cand))
             .collect();
         if vals.len() >= 2 {
             secret_var = Some(cand.clone());
@@ -1886,19 +1924,21 @@ fn nonce_algebra_key_recovery(
         }
     }
     let secret_var = secret_var?;
-    let a0 = *equations[0].1.get(nonce)?;
-    let s0 = *equations[0].1.get(&secret_var)?;
-    let a1 = *equations[1].1.get(nonce)?;
-    let s1 = *equations[1].1.get(&secret_var)?;
-    if (a0 + modulus - a1) % modulus != 0 {
+    let a0 = equations[0].1.get(nonce)?;
+    let s0 = equations[0].1.get(&secret_var)?;
+    let a1 = equations[1].1.get(nonce)?;
+    let s1 = equations[1].1.get(&secret_var)?;
+    if (a0 - a1).mod_floor(&modulus_bi) != BigInt::zero() {
         return None;
     }
-    let denom = (s0 + modulus - s1) % modulus;
-    let denom_inv = mod_inv(denom as u64, modulus as u64)? as u128;
+    let denom = (s0 - s1).mod_floor(&modulus_bi);
+    let denom_inv = mod_inv_bigint(&denom, &modulus_bi)?;
     // Evaluate the user function with one random secret value to obtain actual
     // observed outputs, then run the elimination solver on those outputs.
     let mut rng = ProbeRng::new(seed ^ 0x0000_5EED_CAFE);
-    let secret_input = 1 + (rng.next() as u128 % (modulus - 1));
+    let max_secret = (modulus - 1).min((i128::MAX as u128) - 1).max(1);
+    let secret_input = 1 + (rng.next() as u128 % max_secret);
+    let secret_bi = BigInt::from(secret_input);
     let mut session = build_eval_session(&ir.ast, seed);
     if !session.has_callable(fn_name) {
         return None;
@@ -1923,11 +1963,11 @@ fn nonce_algebra_key_recovery(
     if vals.len() < 2 {
         return None;
     }
-    let y0 = vals[0] % modulus;
-    let y1 = vals[1] % modulus;
-    let diff = (y0 + modulus - y1) % modulus;
-    let recovered = (diff * denom_inv) % modulus;
-    if recovered != secret_input {
+    let y0 = BigInt::from(vals[0]).mod_floor(&modulus_bi);
+    let y1 = BigInt::from(vals[1]).mod_floor(&modulus_bi);
+    let diff = (&y0 - &y1).mod_floor(&modulus_bi);
+    let recovered = (&diff * &denom_inv).mod_floor(&modulus_bi);
+    if recovered != secret_bi {
         return None;
     }
     Some(format!(
@@ -1942,6 +1982,7 @@ fn detect_nonce_reuse_in_fn(
     fallback_span: Span,
     ir: Option<&TypedIr>,
     seed: u64,
+    key_param_slots: &BTreeMap<String, Option<usize>>,
     out: &mut ProtoFalsifyResult,
 ) {
     // 1. Loop-hoisted sampled values reused inside a loop (structural, any name).
@@ -1957,7 +1998,7 @@ fn detect_nonce_reuse_in_fn(
                 }
                 for (n, sp) in &loop_sampled_outside {
                     if used.contains(n) && !resampled.contains(n) {
-                        if loop_var_only_in_reusable_key_slots(n, lb) {
+                        if loop_var_only_in_reusable_key_slots(n, lb, key_param_slots) {
                             continue;
                         }
                         let summary = format!(
@@ -2125,10 +2166,61 @@ fn detect_nonce_reuse_in_fn(
     }
 }
 
-fn loop_var_only_in_reusable_key_slots(var_name: &str, stmts: &[Spanned<Stmt>]) -> bool {
+fn is_key_param_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "key" | "k" | "sk" | "ikm" | "k_enc" | "k_mac"
+    )
+}
+
+fn is_nonce_param_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "nonce" | "iv" | "n" | "salt"
+    )
+}
+
+/// Derive reusable-key argument indices from declared scheme `@roles` and
+/// function parameter names rather than guessing positional slot 0.
+fn build_key_param_slots(candidates: &[CandidateFn<'_>]) -> BTreeMap<String, Option<usize>> {
+    let mut slots: BTreeMap<String, Option<usize>> = BTreeMap::new();
+    let mut bare_conflicts: BTreeSet<String> = BTreeSet::new();
+    for cand in candidates {
+        let key_idx = cand
+            .scheme
+            .as_ref()
+            .and_then(|sc| sc.roles_key.as_deref())
+            .and_then(|rk| cand.params.iter().position(|p| p.name == rk))
+            .or_else(|| {
+                cand.params
+                    .iter()
+                    .position(|p| is_key_param_name(&p.name) && !is_nonce_param_name(&p.name))
+            });
+        let qual_lc = cand.dispatch_name.to_ascii_lowercase();
+        slots.insert(qual_lc, key_idx);
+        let bare_lc = cand.name.to_ascii_lowercase();
+        if let Some(existing) = slots.get(&bare_lc) {
+            if *existing != key_idx {
+                bare_conflicts.insert(bare_lc);
+            }
+        } else {
+            slots.insert(bare_lc, key_idx);
+        }
+    }
+    for name in bare_conflicts {
+        slots.remove(&name);
+    }
+    slots
+}
+
+fn loop_var_only_in_reusable_key_slots(
+    var_name: &str,
+    stmts: &[Spanned<Stmt>],
+    key_param_slots: &BTreeMap<String, Option<usize>>,
+) -> bool {
     let mut usage = LoopVarUsage::default();
     for s in stmts {
-        classify_var_usage_in_stmt(var_name, &s.node, &mut usage);
+        classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, &mut usage);
     }
     usage.used_in_reusable_key_slot && !usage.used_in_other_slot
 }
@@ -2136,10 +2228,11 @@ fn loop_var_only_in_reusable_key_slots(var_name: &str, stmts: &[Spanned<Stmt>]) 
 fn proto_loop_var_only_in_reusable_key_slots(
     var_name: &str,
     stmts: &[Spanned<ProtoStmt>],
+    key_param_slots: &BTreeMap<String, Option<usize>>,
 ) -> bool {
     let mut usage = LoopVarUsage::default();
     for s in stmts {
-        classify_var_usage_in_proto_stmt(var_name, &s.node, &mut usage);
+        classify_var_usage_in_proto_stmt(var_name, &s.node, key_param_slots, &mut usage);
     }
     usage.used_in_reusable_key_slot && !usage.used_in_other_slot
 }
@@ -2204,20 +2297,15 @@ fn reusable_key_arg_index(callee_lc: &str, arg_count: usize) -> Option<usize> {
     {
         return (arg_count >= 2).then_some(0);
     }
-    if callee_lc.ends_with(".encrypt") || callee_lc.ends_with(".decrypt") {
-        return (arg_count >= 2).then_some(0);
-    }
-    if (callee_lc == "encrypt" || callee_lc == "decrypt" || callee_lc == "senc" || callee_lc == "sdec")
-        && arg_count >= 3
-    {
-        return Some(0);
-    }
+    // Never guess slot 0 for arbitrary user-defined `encrypt`/`decrypt`/`senc`/`sdec`
+    // schemes; their key slot must come from named arguments or schema/param metadata.
     None
 }
 
 fn classify_var_usage_in_proto_stmt(
     var_name: &str,
     stmt: &ProtoStmt,
+    key_param_slots: &BTreeMap<String, Option<usize>>,
     usage: &mut LoopVarUsage,
 ) {
     match stmt {
@@ -2225,25 +2313,32 @@ fn classify_var_usage_in_proto_stmt(
         | ProtoStmt::LoopRound { body, .. }
         | ProtoStmt::Phase { body, .. } => {
             for s in body {
-                classify_var_usage_in_proto_stmt(var_name, &s.node, usage);
+                classify_var_usage_in_proto_stmt(var_name, &s.node, key_param_slots, usage);
             }
         }
         ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
             for s in body {
-                classify_var_usage_in_stmt(var_name, &s.node, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
             }
         }
-        ProtoStmt::SendArrow { msg, .. } => classify_var_usage_in_expr(var_name, &msg.node, usage),
-        ProtoStmt::Stmt(s) => classify_var_usage_in_stmt(var_name, s, usage),
+        ProtoStmt::SendArrow { msg, .. } => {
+            classify_var_usage_in_expr(var_name, &msg.node, key_param_slots, usage);
+        }
+        ProtoStmt::Stmt(s) => classify_var_usage_in_stmt(var_name, s, key_param_slots, usage),
         ProtoStmt::State(binds) => {
             for (_, e) in binds {
-                classify_var_usage_in_expr(var_name, &e.node, usage);
+                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
             }
         }
     }
 }
 
-fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUsage) {
+fn classify_var_usage_in_stmt(
+    var_name: &str,
+    stmt: &Stmt,
+    key_param_slots: &BTreeMap<String, Option<usize>>,
+    usage: &mut LoopVarUsage,
+) {
     match stmt {
         Stmt::Assign { pattern, value, .. } => {
             let mut ps = Vec::new();
@@ -2251,7 +2346,7 @@ fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUs
             if ps.iter().any(|p| p == var_name) {
                 usage.used_in_other_slot = true;
             }
-            classify_var_usage_in_expr(var_name, &value.node, usage);
+            classify_var_usage_in_expr(var_name, &value.node, key_param_slots, usage);
         }
         Stmt::Sample { pattern, dist } => {
             let mut ps = Vec::new();
@@ -2259,7 +2354,7 @@ fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUs
             if ps.iter().any(|p| p == var_name) {
                 usage.used_in_other_slot = true;
             }
-            classify_var_usage_in_expr(var_name, &dist.node, usage);
+            classify_var_usage_in_expr(var_name, &dist.node, key_param_slots, usage);
         }
         Stmt::Recv {
             pattern, source, ..
@@ -2269,23 +2364,23 @@ fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUs
             if ps.iter().any(|p| p == var_name) {
                 usage.used_in_other_slot = true;
             }
-            classify_var_usage_in_expr(var_name, &source.node, usage);
+            classify_var_usage_in_expr(var_name, &source.node, key_param_slots, usage);
         }
         Stmt::Verify { cond, .. } | Stmt::Assert { cond, .. } => {
-            classify_var_usage_in_expr(var_name, &cond.node, usage);
+            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, usage);
         }
         Stmt::Output(e) | Stmt::Yield(e) | Stmt::Expr(e) => {
-            classify_var_usage_in_expr(var_name, &e.node, usage);
+            classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
         }
         Stmt::Deliver { msg, .. } | Stmt::Send { msg, .. } => {
-            classify_var_usage_in_expr(var_name, &msg.node, usage);
+            classify_var_usage_in_expr(var_name, &msg.node, key_param_slots, usage);
         }
         Stmt::Return(Some(e)) | Stmt::Break(Some(e)) => {
-            classify_var_usage_in_expr(var_name, &e.node, usage);
+            classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
         }
         Stmt::Leak(args) => {
             for a in args {
-                classify_var_usage_in_expr(var_name, &a.value.node, usage);
+                classify_var_usage_in_expr(var_name, &a.value.node, key_param_slots, usage);
             }
         }
         Stmt::For { var, iter, body } => {
@@ -2294,9 +2389,9 @@ fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUs
             if ps.iter().any(|p| p == var_name) {
                 usage.used_in_other_slot = true;
             }
-            classify_var_usage_in_expr(var_name, &iter.node, usage);
+            classify_var_usage_in_expr(var_name, &iter.node, key_param_slots, usage);
             for s in body {
-                classify_var_usage_in_stmt(var_name, &s.node, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
             }
         }
         Stmt::While {
@@ -2304,17 +2399,17 @@ fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUs
             expected_iters,
             body,
         } => {
-            classify_var_usage_in_expr(var_name, &cond.node, usage);
+            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, usage);
             if let Some(ei) = expected_iters {
-                classify_var_usage_in_expr(var_name, &ei.node, usage);
+                classify_var_usage_in_expr(var_name, &ei.node, key_param_slots, usage);
             }
             for s in body {
-                classify_var_usage_in_stmt(var_name, &s.node, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
             }
         }
         Stmt::Loop { body } => {
             for s in body {
-                classify_var_usage_in_stmt(var_name, &s.node, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
             }
         }
         Stmt::If {
@@ -2322,21 +2417,21 @@ fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUs
             then_branch,
             else_branch,
         } => {
-            classify_var_usage_in_expr(var_name, &cond.node, usage);
+            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, usage);
             for s in then_branch {
-                classify_var_usage_in_stmt(var_name, &s.node, usage);
+                classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
             }
             if let Some(eb) = else_branch {
                 for s in eb {
-                    classify_var_usage_in_stmt(var_name, &s.node, usage);
+                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
                 }
             }
         }
         Stmt::Match { scrutinee, arms } => {
-            classify_var_usage_in_expr(var_name, &scrutinee.node, usage);
+            classify_var_usage_in_expr(var_name, &scrutinee.node, key_param_slots, usage);
             for (_, body) in arms {
                 for s in body {
-                    classify_var_usage_in_stmt(var_name, &s.node, usage);
+                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
                 }
             }
         }
@@ -2344,7 +2439,12 @@ fn classify_var_usage_in_stmt(var_name: &str, stmt: &Stmt, usage: &mut LoopVarUs
     }
 }
 
-fn classify_var_usage_in_expr(var_name: &str, expr: &Expr, usage: &mut LoopVarUsage) {
+fn classify_var_usage_in_expr(
+    var_name: &str,
+    expr: &Expr,
+    key_param_slots: &BTreeMap<String, Option<usize>>,
+    usage: &mut LoopVarUsage,
+) {
     match expr {
         Expr::Ident(id) => {
             if id == var_name {
@@ -2356,34 +2456,37 @@ fn classify_var_usage_in_expr(var_name: &str, expr: &Expr, usage: &mut LoopVarUs
             using,
             args,
         } => {
-            classify_var_usage_in_expr(var_name, &callee.node, usage);
+            classify_var_usage_in_expr(var_name, &callee.node, key_param_slots, usage);
             for (_, e) in using {
-                classify_var_usage_in_expr(var_name, &e.node, usage);
+                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
             }
             let callee_lc = call_callee_path_lc(&callee.node);
-            let key_idx = reusable_key_arg_index(&callee_lc, args.len());
+            let key_idx = if let Some(schema_slot) = key_param_slots.get(&callee_lc) {
+                *schema_slot
+            } else if let Some(bare) = callee_lc.rsplit('.').next()
+                && let Some(schema_slot) = key_param_slots.get(bare)
+            {
+                *schema_slot
+            } else {
+                reusable_key_arg_index(&callee_lc, args.len())
+            };
+            let is_non_reusable_otp = callee_lc.contains("otp")
+                || callee_lc.contains("onetime")
+                || callee_lc.contains("xor");
             let has_any_named_key = key_idx.is_some()
-                && args.iter().any(|a| {
-                    a.name.as_deref().is_some_and(|n| {
-                        matches!(n.to_lowercase().as_str(), "key" | "k" | "sk" | "ikm")
-                    })
-                });
+                && args
+                    .iter()
+                    .any(|a| a.name.as_deref().is_some_and(is_key_param_name));
             for (idx, a) in args.iter().enumerate() {
-                let is_named_key = a
-                    .name
-                    .as_deref()
-                    .is_some_and(|n| matches!(n.to_lowercase().as_str(), "key" | "k" | "sk" | "ikm"));
-                let is_named_nonce = a
-                    .name
-                    .as_deref()
-                    .is_some_and(|n| matches!(n.to_lowercase().as_str(), "nonce" | "iv" | "n"));
-                let is_key_slot = key_idx.is_some_and(|ki| {
-                    if has_any_named_key {
-                        is_named_key
-                    } else {
-                        ki == idx && !is_named_nonce
-                    }
-                });
+                let is_named_key = a.name.as_deref().is_some_and(is_key_param_name);
+                let is_named_nonce = a.name.as_deref().is_some_and(is_nonce_param_name);
+                let is_key_slot = if is_non_reusable_otp || is_named_nonce {
+                    false
+                } else if has_any_named_key {
+                    is_named_key
+                } else {
+                    key_idx == Some(idx)
+                };
                 if is_key_slot {
                     if let Expr::Ident(id) = &a.value.node {
                         if id == var_name {
@@ -2392,43 +2495,45 @@ fn classify_var_usage_in_expr(var_name: &str, expr: &Expr, usage: &mut LoopVarUs
                         }
                     }
                 }
-                classify_var_usage_in_expr(var_name, &a.value.node, usage);
+                classify_var_usage_in_expr(var_name, &a.value.node, key_param_slots, usage);
             }
         }
         Expr::Binary { lhs, rhs, .. } => {
-            classify_var_usage_in_expr(var_name, &lhs.node, usage);
-            classify_var_usage_in_expr(var_name, &rhs.node, usage);
+            classify_var_usage_in_expr(var_name, &lhs.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &rhs.node, key_param_slots, usage);
         }
         Expr::Unary { expr, .. } | Expr::InlineSample(expr) | Expr::Card(expr) | Expr::Prob(expr) => {
-            classify_var_usage_in_expr(var_name, &expr.node, usage);
+            classify_var_usage_in_expr(var_name, &expr.node, key_param_slots, usage);
         }
-        Expr::Field { base, .. } => classify_var_usage_in_expr(var_name, &base.node, usage),
+        Expr::Field { base, .. } => {
+            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, usage);
+        }
         Expr::Index { base, index } => {
-            classify_var_usage_in_expr(var_name, &base.node, usage);
-            classify_var_usage_in_expr(var_name, &index.node, usage);
+            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &index.node, key_param_slots, usage);
         }
         Expr::Slice { base, start, end } => {
-            classify_var_usage_in_expr(var_name, &base.node, usage);
+            classify_var_usage_in_expr(var_name, &base.node, key_param_slots, usage);
             if let Some(s) = start {
-                classify_var_usage_in_expr(var_name, &s.node, usage);
+                classify_var_usage_in_expr(var_name, &s.node, key_param_slots, usage);
             }
             if let Some(e) = end {
-                classify_var_usage_in_expr(var_name, &e.node, usage);
+                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
             }
         }
         Expr::Range { start, end, .. } => {
-            classify_var_usage_in_expr(var_name, &start.node, usage);
-            classify_var_usage_in_expr(var_name, &end.node, usage);
+            classify_var_usage_in_expr(var_name, &start.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &end.node, key_param_slots, usage);
         }
         Expr::Tuple(xs) | Expr::List(xs) | Expr::Set(xs) => {
             for x in xs {
-                classify_var_usage_in_expr(var_name, &x.node, usage);
+                classify_var_usage_in_expr(var_name, &x.node, key_param_slots, usage);
             }
         }
         Expr::Map(entries) => {
             for (k, v) in entries {
-                classify_var_usage_in_expr(var_name, &k.node, usage);
-                classify_var_usage_in_expr(var_name, &v.node, usage);
+                classify_var_usage_in_expr(var_name, &k.node, key_param_slots, usage);
+                classify_var_usage_in_expr(var_name, &v.node, key_param_slots, usage);
             }
         }
         Expr::IfExpr {
@@ -2436,9 +2541,9 @@ fn classify_var_usage_in_expr(var_name: &str, expr: &Expr, usage: &mut LoopVarUs
             then_expr,
             else_expr,
         } => {
-            classify_var_usage_in_expr(var_name, &cond.node, usage);
-            classify_var_usage_in_expr(var_name, &then_expr.node, usage);
-            classify_var_usage_in_expr(var_name, &else_expr.node, usage);
+            classify_var_usage_in_expr(var_name, &cond.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &then_expr.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &else_expr.node, key_param_slots, usage);
         }
         Expr::ListComp {
             elem, iter, filter, ..
@@ -2446,19 +2551,19 @@ fn classify_var_usage_in_expr(var_name: &str, expr: &Expr, usage: &mut LoopVarUs
         | Expr::SetComp {
             elem, iter, filter, ..
         } => {
-            classify_var_usage_in_expr(var_name, &elem.node, usage);
-            classify_var_usage_in_expr(var_name, &iter.node, usage);
+            classify_var_usage_in_expr(var_name, &elem.node, key_param_slots, usage);
+            classify_var_usage_in_expr(var_name, &iter.node, key_param_slots, usage);
             if let Some(f) = filter {
-                classify_var_usage_in_expr(var_name, &f.node, usage);
+                classify_var_usage_in_expr(var_name, &f.node, key_param_slots, usage);
             }
         }
         Expr::Lambda { body, .. } => match body {
             proofoven_syntax::LambdaBody::Expr(e) => {
-                classify_var_usage_in_expr(var_name, &e.node, usage);
+                classify_var_usage_in_expr(var_name, &e.node, key_param_slots, usage);
             }
             proofoven_syntax::LambdaBody::Block(stmts) => {
                 for s in stmts {
-                    classify_var_usage_in_stmt(var_name, &s.node, usage);
+                    classify_var_usage_in_stmt(var_name, &s.node, key_param_slots, usage);
                 }
             }
         },
@@ -2539,6 +2644,7 @@ enum NonceUseKind {
 
 #[derive(Clone)]
 struct VarNonceEvent {
+    party: Option<String>,
     var: String,
     round: Option<u64>,
     span: Span,
@@ -2548,6 +2654,7 @@ struct VarNonceEvent {
 fn record_nonce_events_stmt(
     stmt: &Stmt,
     span: Span,
+    party: Option<&str>,
     round: Option<u64>,
     sampled: &mut BTreeMap<String, Option<u64>>,
     out: &mut Vec<VarNonceEvent>,
@@ -2598,6 +2705,7 @@ fn record_nonce_events_stmt(
                 if let Some(kind) = kind {
                     let _ = def_round;
                     out.push(VarNonceEvent {
+                        party: party.map(str::to_string),
                         var,
                         round,
                         span,
@@ -2612,17 +2720,17 @@ fn record_nonce_events_stmt(
             ..
         } => {
             for s in then_branch {
-                record_nonce_events_stmt(&s.node, s.span, round, sampled, out);
+                record_nonce_events_stmt(&s.node, s.span, party, round, sampled, out);
             }
             if let Some(eb) = else_branch {
                 for s in eb {
-                    record_nonce_events_stmt(&s.node, s.span, round, sampled, out);
+                    record_nonce_events_stmt(&s.node, s.span, party, round, sampled, out);
                 }
             }
         }
         Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
             for s in body {
-                record_nonce_events_stmt(&s.node, s.span, round, sampled, out);
+                record_nonce_events_stmt(&s.node, s.span, party, round, sampled, out);
             }
         }
         _ => {}
@@ -2631,26 +2739,54 @@ fn record_nonce_events_stmt(
 
 fn collect_var_events(
     body: &[Spanned<ProtoStmt>],
+    current_party: Option<&str>,
     current_round: Option<u64>,
-    sampled: &mut BTreeMap<String, Option<u64>>,
+    sampled_by_party: &mut BTreeMap<Option<String>, BTreeMap<String, Option<u64>>>,
     out: &mut Vec<VarNonceEvent>,
 ) {
     for item in body {
         match &item.node {
             ProtoStmt::ManualRound { round_num, body } => {
-                collect_var_events(body, Some(*round_num), sampled, out);
+                collect_var_events(body, current_party, Some(*round_num), sampled_by_party, out);
             }
-            ProtoStmt::LoopRound { body, .. }
-            | ProtoStmt::Phase { body, .. } => {
-                collect_var_events(body, current_round, sampled, out);
+            ProtoStmt::LoopRound { body, .. } | ProtoStmt::Phase { body, .. } => {
+                collect_var_events(body, current_party, current_round, sampled_by_party, out);
             }
-            ProtoStmt::PartyBlock { body, .. } | ProtoStmt::OnHandler { body, .. } => {
+            ProtoStmt::PartyBlock { party, body } => {
+                let sampled = sampled_by_party
+                    .entry(Some(party.clone()))
+                    .or_default();
                 for s in body {
-                    record_nonce_events_stmt(&s.node, s.span, current_round, sampled, out);
+                    record_nonce_events_stmt(
+                        &s.node,
+                        s.span,
+                        Some(party.as_str()),
+                        current_round,
+                        sampled,
+                        out,
+                    );
+                }
+            }
+            ProtoStmt::OnHandler { body, .. } => {
+                let sampled = sampled_by_party
+                    .entry(current_party.map(str::to_string))
+                    .or_default();
+                for s in body {
+                    record_nonce_events_stmt(
+                        &s.node,
+                        s.span,
+                        current_party,
+                        current_round,
+                        sampled,
+                        out,
+                    );
                 }
             }
             ProtoStmt::Stmt(s) => {
-                record_nonce_events_stmt(s, item.span, current_round, sampled, out);
+                let sampled = sampled_by_party
+                    .entry(current_party.map(str::to_string))
+                    .or_default();
+                record_nonce_events_stmt(s, item.span, current_party, current_round, sampled, out);
             }
             _ => {}
         }
@@ -2661,11 +2797,13 @@ fn detect_nonce_reuse_in_proto(
     proto_name: &str,
     body: &[Spanned<ProtoStmt>],
     fallback_span: Span,
+    key_param_slots: &BTreeMap<String, Option<usize>>,
     out: &mut ProtoFalsifyResult,
 ) {
     let mut var_events: Vec<VarNonceEvent> = Vec::new();
-    let mut sampled: BTreeMap<String, Option<u64>> = BTreeMap::new();
-    collect_var_events(body, None, &mut sampled, &mut var_events);
+    let mut sampled_by_party: BTreeMap<Option<String>, BTreeMap<String, Option<u64>>> =
+        BTreeMap::new();
+    collect_var_events(body, None, None, &mut sampled_by_party, &mut var_events);
 
     // Protocol-level sampled values used inside loop rounds (hoisted).
     let mut outer_samples: BTreeMap<String, Span> = BTreeMap::new();
@@ -2677,7 +2815,7 @@ fn detect_nonce_reuse_in_proto(
             collect_proto_idents_and_samples(lb, &mut used, &mut resampled_names);
             for (n, sp) in &outer_samples {
                 if used.contains(n) && !resampled_names.contains(n) {
-                    if proto_loop_var_only_in_reusable_key_slots(n, lb) {
+                    if proto_loop_var_only_in_reusable_key_slots(n, lb, key_param_slots) {
                         continue;
                     }
                     let summary = format!(
@@ -2700,11 +2838,14 @@ fn detect_nonce_reuse_in_proto(
         }
     }
 
-    let mut by_var: BTreeMap<String, Vec<VarNonceEvent>> = BTreeMap::new();
+    let mut by_var: BTreeMap<(Option<String>, String), Vec<VarNonceEvent>> = BTreeMap::new();
     for ev in var_events {
-        by_var.entry(ev.var.clone()).or_default().push(ev);
+        by_var
+            .entry((ev.party.clone(), ev.var.clone()))
+            .or_default()
+            .push(ev);
     }
-    for (var, evs) in by_var {
+    for ((party, var), evs) in by_var {
         let distinct_commit: BTreeSet<usize> = evs
             .iter()
             .filter(|e| e.kind == NonceUseKind::Commitment)
@@ -2723,8 +2864,12 @@ fn detect_nonce_reuse_in_proto(
             .iter()
             .filter_map(|e| e.round.map(|r| format!("round {r}")))
             .collect();
+        let party_note = party
+            .as_deref()
+            .map(|p| format!(" (party `{p}`)"))
+            .unwrap_or_default();
         let summary = format!(
-            "Sampled value `{var}` in protocol `{proto_name}` is reused across multiple operations/rounds ({} commitment use(s), {} response use(s)).",
+            "Sampled value `{var}`{party_note} in protocol `{proto_name}` is reused across multiple operations/rounds ({} commitment use(s), {} response use(s)).",
             distinct_commit.len(),
             distinct_resp.len()
         );
@@ -7889,6 +8034,616 @@ fn key_reuse_relations(
     out
 }
 
+fn value_to_raw_bytes(v: &Value) -> Option<Vec<u8>> {
+    match v {
+        Value::Bytes(bs) if !bs.is_empty() => Some(bs.clone()),
+        Value::Int(n) if *n >= 0 => Some((*n as u64).to_be_bytes().to_vec()),
+        _ => None,
+    }
+}
+
+fn xor_bytes(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+    if a.len() != b.len() {
+        return None;
+    }
+    Some(a.iter().zip(b.iter()).map(|(x, y)| x ^ y).collect())
+}
+
+fn is_aad_param_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "aad" | "ad" | "associated_data" | "assoc_data"
+    )
+}
+
+fn is_pt_param_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "pt" | "plaintext" | "msg" | "m" | "data" | "message"
+    )
+}
+
+fn is_ct_param_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "ct" | "ciphertext" | "c" | "c_dem"
+    )
+}
+
+fn is_tag_param_name(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "tag" | "t" | "mac")
+}
+
+/// Active, evaluator-backed security game probes (`Opus:RT-4-5`):
+/// 1. Degenerate KEM `keygen()` returning `pk == sk`.
+/// 2. Cross-call SymEnc/CTR nonce reuse (`c1 xor c2 == m1 xor m2` across two encrypt calls).
+/// 3. Cross-call signature nonce reuse (`r1 == r2` across distinct messages under one key).
+/// 4. AEAD/DEM ignoring associated data (`open(..., tampered_aad) == pt`).
+fn probe_scheme_security_games_eval(
+    ir: &TypedIr,
+    candidates: &[CandidateFn<'_>],
+    attack_opts: crate::AttackOptions,
+    witnesses: &mut Vec<AttackWitness>,
+) {
+    let mut rng = ProbeRng::new(attack_opts.seed ^ 0x4741_4D45_5255_4E31);
+    let mut session = build_eval_session(&ir.ast, attack_opts.seed);
+
+    let mut by_owner: BTreeMap<String, Vec<&CandidateFn<'_>>> = BTreeMap::new();
+    for cand in candidates {
+        let owner = cand
+            .dispatch_name
+            .rsplit_once('.')
+            .map(|(p, _)| p.to_string())
+            .unwrap_or_default();
+        by_owner.entry(owner).or_default().push(cand);
+    }
+
+    for (owner, members) in &by_owner {
+        if let Some(w) = probe_kem_pk_eq_sk(&mut session, owner, members) {
+            if !witnesses
+                .iter()
+                .any(|x| x.attack_id == w.attack_id && x.target_name == w.target_name)
+            {
+                witnesses.push(w);
+            }
+        }
+        if let Some(w) = probe_aead_ignore_aad(&mut session, owner, members, &mut rng) {
+            if !witnesses
+                .iter()
+                .any(|x| x.attack_id == w.attack_id && x.target_name == w.target_name)
+            {
+                witnesses.push(w);
+            }
+        }
+    }
+
+    for cand in candidates {
+        if !session.has_callable(&cand.dispatch_name) {
+            continue;
+        }
+        let role = cand.method_role();
+        let name_lc = cand.name.to_ascii_lowercase();
+        let is_enc = role == Some("encrypt") || matches!(name_lc.as_str(), "encrypt" | "enc");
+        if is_enc
+            && cand.params.len() == 2
+            && !witnesses
+                .iter()
+                .any(|w| w.attack_id == "BRK-25" && w.target_name == cand.dispatch_name)
+        {
+            if let Some(w) = probe_cross_call_encrypt_nonce_reuse(&mut session, cand, &mut rng) {
+                witnesses.push(w);
+            }
+        }
+        let is_sign = role == Some("sign") || name_lc == "sign" || name_lc.starts_with("sign_");
+        if is_sign
+            && cand.params.len() >= 2
+            && !witnesses.iter().any(|w| {
+                w.attack_id == "BRK-SIG-NONCE-REUSE" && w.target_name == cand.dispatch_name
+            })
+        {
+            if let Some(w) = probe_cross_call_sign_nonce_reuse(&mut session, cand, &mut rng) {
+                witnesses.push(w);
+            }
+        }
+    }
+}
+
+fn probe_kem_pk_eq_sk(
+    session: &mut EvalSession,
+    owner: &str,
+    members: &[&CandidateFn<'_>],
+) -> Option<AttackWitness> {
+    let keygen = members.iter().copied().find(|c| {
+        c.params.is_empty()
+            && (c.method_role() == Some("keygen") || matches!(c.name, "keygen" | "gen"))
+    })?;
+    let is_kem_like = keygen
+        .scheme
+        .as_ref()
+        .is_some_and(|s| s.kind == Some(SchemeKind::KEM))
+        || (members.iter().any(|c| matches!(c.name, "encaps" | "encap"))
+            && members.iter().any(|c| matches!(c.name, "decaps" | "decap")));
+    if !is_kem_like || !session.has_callable(&keygen.dispatch_name) {
+        return None;
+    }
+    for _ in 0..2 {
+        let out = call_fn_bounded(session, &keygen.dispatch_name, Vec::new()).ok()?;
+        let Value::Tuple(xs) = out else {
+            return None;
+        };
+        if xs.len() < 2 {
+            return None;
+        }
+        if matches!(xs[0], Value::Unit) || xs[0] != xs[1] {
+            return None;
+        }
+    }
+    let target = if owner.is_empty() {
+        keygen.dispatch_name.clone()
+    } else {
+        owner.to_string()
+    };
+    let summary = format!(
+        "KEM keygen `{}` outputs identical public and secret keys (`pk == sk`) on repeated executions, exposing the secret key directly (IND-CPA/KeyRecovery advantage 1.0).",
+        keygen.dispatch_name
+    );
+    let repairs = vec![
+        "Generate a distinct public key from the secret key via a one-way trapdoor/group map (never return `(sk, sk)`).".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "BRK-KEM-PK-EQ-SK",
+        OvenVerdict::Burnt,
+        keygen.span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        "BRK-KEM-PK-EQ-SK",
+        &repairs,
+    );
+    Some(AttackWitness {
+        attack_id: "BRK-KEM-PK-EQ-SK".to_string(),
+        attack_class: "KeyRecovery".to_string(),
+        target_name: target,
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            format!("Invoked `{}` twice with no arguments", keygen.dispatch_name),
+            "Verified returned tuple satisfies `pk == sk` on both independent executions".to_string(),
+            "Any adversary holding `pk` immediately recovers `sk = pk` -> VERIFIED!".to_string(),
+        ],
+        recovered_secret: Some("sk == pk".to_string()),
+        observed_advantage: Some(1.0),
+        claimed_bound: Some(0.0),
+        goal: Some(AttackGoal::KeyRecovery),
+        access_model: Some(AccessModel::CiphertextOnly),
+        queries: Some(2),
+        data_bytes: None,
+        repair_recipe: repairs,
+        diagnostic: diag,
+    })
+}
+
+fn probe_cross_call_encrypt_nonce_reuse(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    rng: &mut ProbeRng,
+) -> Option<AttackWitness> {
+    let p0 = &cand.params[0].name;
+    let p1 = &cand.params[1].name;
+    let orderings: Vec<(usize, usize)> = if is_key_param_name(p0) || is_pt_param_name(p1) {
+        vec![(1, 0)]
+    } else if is_key_param_name(p1) || is_pt_param_name(p0) {
+        vec![(0, 1)]
+    } else {
+        vec![(0, 1), (1, 0)]
+    };
+
+    for (pt_idx, key_idx) in orderings {
+        let pt_canon = &cand.param_canons[pt_idx];
+        let key_canon = &cand.param_canons[key_idx];
+        if !matches!(
+            pt_canon,
+            CanonType::Bytes | CanonType::Bits(_) | CanonType::Any
+        ) {
+            continue;
+        }
+        let mut verified = true;
+        let mut last_len = 0usize;
+        for _ in 0..2 {
+            let key_val = cand
+                .scheme
+                .as_ref()
+                .and_then(|sc| sc.keygen_dispatch.as_deref())
+                .filter(|kg| session.has_callable(kg))
+                .and_then(|kg| call_fn_bounded(session, kg, Vec::new()).ok())
+                .or_else(|| sample_probe_value(key_canon, rng.next(), Some(16)));
+            let Some(k) = key_val else {
+                verified = false;
+                break;
+            };
+            let len_hint = match pt_canon {
+                CanonType::Bits(Some(w)) => Some((*w as usize).div_ceil(8).max(1)),
+                _ => Some(16),
+            };
+            let (Some(m1), Some(m2)) = (
+                sample_probe_value(pt_canon, rng.next(), len_hint),
+                sample_probe_value(pt_canon, rng.next(), len_hint),
+            ) else {
+                verified = false;
+                break;
+            };
+            let (Some(m1b), Some(m2b)) = (value_to_raw_bytes(&m1), value_to_raw_bytes(&m2)) else {
+                verified = false;
+                break;
+            };
+            if m1b.len() < 4 || m1b == m2b {
+                verified = false;
+                break;
+            }
+            let mut args1 = vec![Value::Unit; 2];
+            args1[pt_idx] = m1;
+            args1[key_idx] = k.clone();
+            let mut args2 = vec![Value::Unit; 2];
+            args2[pt_idx] = m2;
+            args2[key_idx] = k;
+            let (Ok(c1), Ok(c2)) = (
+                call_fn_bounded(session, &cand.dispatch_name, args1),
+                call_fn_bounded(session, &cand.dispatch_name, args2),
+            ) else {
+                verified = false;
+                break;
+            };
+            let (Some(c1b), Some(c2b)) = (value_to_raw_bytes(&c1), value_to_raw_bytes(&c2)) else {
+                verified = false;
+                break;
+            };
+            if c1b.len() != m1b.len() || c2b.len() != m2b.len() {
+                verified = false;
+                break;
+            }
+            // Reject trivial identity encryption (handled by probe_identity_cipher_eval).
+            if c1b == m1b && c2b == m2b {
+                verified = false;
+                break;
+            }
+            let (Some(dx_m), Some(dx_c)) = (xor_bytes(&m1b, &m2b), xor_bytes(&c1b, &c2b)) else {
+                verified = false;
+                break;
+            };
+            if dx_m != dx_c {
+                verified = false;
+                break;
+            }
+            last_len = m1b.len();
+        }
+        if verified {
+            let summary = format!(
+                "Cross-call nonce/keystream reuse in `{}`: two encrypt calls under the same key satisfy `(c1 xor c2) == (m1 xor m2)` across 2 independent trials (IND-CPA advantage 1.0).",
+                cand.dispatch_name
+            );
+            let repairs = vec![
+                "Sample a fresh CSPRNG nonce/IV on every encrypt call and return `(iv, ct)` (or use a unique counter state).".to_string(),
+            ];
+            let diag = make_witness_diagnostic(
+                "BRK-25",
+                OvenVerdict::Burnt,
+                cand.span,
+                summary.clone(),
+                BurnCause::AttackWitness,
+                "BRK-25",
+                &repairs,
+            );
+            return Some(AttackWitness {
+                attack_id: "BRK-25".to_string(),
+                attack_class: "Distinguisher".to_string(),
+                target_name: cand.dispatch_name.clone(),
+                summary,
+                reexecuted_verified: true,
+                trace_steps: vec![
+                    format!(
+                        "Executed `{}` twice under the same key on distinct {last_len}-byte plaintexts",
+                        cand.dispatch_name
+                    ),
+                    "Observed `(c1 xor c2) == (m1 xor m2)` on 2 independent random (key, m1, m2) trials".to_string(),
+                    "Identical keystream reused across calls -> VERIFIED IND-CPA break!".to_string(),
+                ],
+                recovered_secret: None,
+                observed_advantage: Some(1.0),
+                claimed_bound: Some(0.0),
+                goal: Some(AttackGoal::Distinguisher),
+                access_model: Some(AccessModel::ChosenPlaintext),
+                queries: Some(4),
+                data_bytes: Some((last_len * 4) as u64),
+                repair_recipe: repairs,
+                diagnostic: diag,
+            });
+        }
+    }
+    None
+}
+
+fn probe_cross_call_sign_nonce_reuse(
+    session: &mut EvalSession,
+    cand: &CandidateFn<'_>,
+    rng: &mut ProbeRng,
+) -> Option<AttackWitness> {
+    let nparams = cand.params.len();
+    let sk_idx = cand
+        .params
+        .iter()
+        .position(|p| is_key_param_name(&p.name))
+        .unwrap_or(0);
+    let msg_idx = cand
+        .params
+        .iter()
+        .position(|p| is_pt_param_name(&p.name))
+        .or_else(|| (0..nparams).find(|&i| i != sk_idx))?;
+    if sk_idx == msg_idx {
+        return None;
+    }
+
+    let q_val: u64 = 97;
+    let g_val: u64 = 5;
+    let p_val: u64 = 199;
+    let has_q_param = cand.params.iter().any(|p| p.name.eq_ignore_ascii_case("q"));
+    let sk1 = 2 + (rng.next() % 90);
+    let sk2 = if sk1 < 50 { sk1 + 17 } else { sk1 - 17 };
+    let mut build_args = |sk: u64, msg: u64| -> Option<Vec<Value>> {
+        let mut args = Vec::with_capacity(nparams);
+        for (i, p) in cand.params.iter().enumerate() {
+            let v = if i == sk_idx {
+                Value::Int(sk as i128)
+            } else if i == msg_idx {
+                Value::Int(msg as i128)
+            } else {
+                match p.name.to_ascii_lowercase().as_str() {
+                    "q" => Value::Int(q_val as i128),
+                    "g" => Value::Int(g_val as i128),
+                    "p" => Value::Int(p_val as i128),
+                    _ => sample_probe_value(&cand.param_canons[i], rng.next(), Some(8))?,
+                }
+            };
+            args.push(v);
+        }
+        Some(args)
+    };
+    let mut recovered_note = None;
+
+    let mut pair_outputs = Vec::new();
+    for (m1, m2) in [(10u64, 11u64), (23u64, 29u64)] {
+        let (Some(a1), Some(a2)) = (build_args(sk1, m1), build_args(sk1, m2)) else {
+            return None;
+        };
+        let (Ok(Value::Tuple(t1)), Ok(Value::Tuple(t2))) = (
+            call_fn_bounded(session, &cand.dispatch_name, a1),
+            call_fn_bounded(session, &cand.dispatch_name, a2),
+        ) else {
+            return None;
+        };
+        if t1.len() < 2 || t2.len() < 2 {
+            return None;
+        }
+        let (r1, s1) = (&t1[0], &t1[1]);
+        let (r2, s2) = (&t2[0], &t2[1]);
+        if r1 != r2 || s1 == s2 {
+            return None;
+        }
+        if has_q_param
+            && recovered_note.is_none()
+            && let (Some(sv1), Some(sv2)) = (value_to_scalar_u128(s1), value_to_scalar_u128(s2))
+        {
+            use num_integer::Integer;
+            let q_bi = BigInt::from(q_val);
+            let dm = BigInt::from(m2 - m1);
+            if let Some(dm_inv) = mod_inv_bigint(&dm, &q_bi) {
+                let ds = (BigInt::from(sv2) - BigInt::from(sv1)).mod_floor(&q_bi);
+                let sk_rec = (ds * dm_inv).mod_floor(&q_bi);
+                if sk_rec == BigInt::from(sk1) {
+                    recovered_note = Some(format!("sk={sk_rec} (mod {q_val})"));
+                }
+            }
+        }
+        pair_outputs.push((format!("{r1:?}"), format!("{s1:?}"), format!("{s2:?}")));
+    }
+
+    // Confirm signature depends on sk (avoid flagging degenerate non-signing helpers).
+    let (Some(a_sk1), Some(a_sk2)) = (build_args(sk1, 10), build_args(sk2, 10)) else {
+        return None;
+    };
+    let (Ok(Value::Tuple(o1)), Ok(Value::Tuple(o2))) = (
+        call_fn_bounded(session, &cand.dispatch_name, a_sk1),
+        call_fn_bounded(session, &cand.dispatch_name, a_sk2),
+    ) else {
+        return None;
+    };
+    if o1.len() < 2 || o2.len() < 2 || o1[1] == o2[1] {
+        return None;
+    }
+
+    let summary = format!(
+        "Cross-call signing nonce reuse in `{}`: distinct messages under the same key produce identical commitment `r` with differing response `s` across two independent message pairs (EUF-CMA/KeyRecovery advantage 1.0).",
+        cand.dispatch_name
+    );
+    let repairs = vec![
+        "Sample a fresh CSPRNG nonce per signature, or derive it deterministically from both `sk` and `msg` (RFC 6979 / EdDSA).".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "BRK-SIG-NONCE-REUSE",
+        OvenVerdict::Burnt,
+        cand.span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        "BRK-SIG-NONCE-REUSE",
+        &repairs,
+    );
+    Some(AttackWitness {
+        attack_id: "BRK-SIG-NONCE-REUSE".to_string(),
+        attack_class: "KeyRecovery".to_string(),
+        target_name: cand.dispatch_name.clone(),
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            format!(
+                "Called `{}` on message pairs (10, 11) and (23, 29) under sk={sk1}",
+                cand.dispatch_name
+            ),
+            format!(
+                "Repeated commitment r across distinct messages: pair1={:?}, pair2={:?}",
+                pair_outputs[0], pair_outputs[1]
+            ),
+            "Verified signature response depends on secret key -> VERIFIED nonce reuse!".to_string(),
+        ],
+        recovered_secret: recovered_note,
+        observed_advantage: Some(1.0),
+        claimed_bound: Some(0.0),
+        goal: Some(AttackGoal::KeyRecovery),
+        access_model: Some(AccessModel::ActiveProtocol),
+        queries: Some(6),
+        data_bytes: None,
+        repair_recipe: repairs,
+        diagnostic: diag,
+    })
+}
+
+fn probe_aead_ignore_aad(
+    session: &mut EvalSession,
+    owner: &str,
+    members: &[&CandidateFn<'_>],
+    rng: &mut ProbeRng,
+) -> Option<AttackWitness> {
+    let seal = members.iter().copied().find(|c| {
+        matches!(
+            c.name.to_ascii_lowercase().as_str(),
+            "seal" | "encrypt" | "aead_encrypt" | "enc"
+        ) && c.params.iter().any(|p| is_aad_param_name(&p.name))
+    })?;
+    let open = members.iter().copied().find(|c| {
+        matches!(
+            c.name.to_ascii_lowercase().as_str(),
+            "open" | "decrypt" | "aead_decrypt" | "dec"
+        ) && c.params.iter().any(|p| is_aad_param_name(&p.name))
+    })?;
+    if !session.has_callable(&seal.dispatch_name) || !session.has_callable(&open.dispatch_name) {
+        return None;
+    }
+
+    for _ in 0..2 {
+        let mut env_vals: BTreeMap<String, Value> = BTreeMap::new();
+        let mut seal_args = Vec::with_capacity(seal.params.len());
+        let mut pt_val: Option<Value> = None;
+        for (i, p) in seal.params.iter().enumerate() {
+            let v = if is_aad_param_name(&p.name) {
+                Value::Bytes(rng.bytes(16))
+            } else if is_pt_param_name(&p.name) {
+                let pv = match &seal.param_canons[i] {
+                    CanonType::Bytes | CanonType::Bits(None) | CanonType::Any => {
+                        Value::Bytes(rng.bytes(32))
+                    }
+                    other => sample_probe_value(other, rng.next(), Some(32))?,
+                };
+                pt_val = Some(pv.clone());
+                pv
+            } else {
+                sample_probe_value(&seal.param_canons[i], rng.next(), Some(16))?
+            };
+            env_vals.insert(p.name.to_ascii_lowercase(), v.clone());
+            seal_args.push(v);
+        }
+        let Some(pt) = pt_val else {
+            return None;
+        };
+        let sealed = call_fn_bounded(session, &seal.dispatch_name, seal_args).ok()?;
+        let (ct, tag_opt) = match sealed {
+            Value::Tuple(mut xs) if xs.len() == 2 => {
+                let tag = xs.pop()?;
+                let ct = xs.pop()?;
+                (ct, Some(tag))
+            }
+            other => (other, None),
+        };
+        let honest_aad = seal
+            .params
+            .iter()
+            .find(|p| is_aad_param_name(&p.name))
+            .and_then(|p| env_vals.get(&p.name.to_ascii_lowercase()))?;
+        let mut aad_tampered = Value::Bytes(rng.bytes(16));
+        while &aad_tampered == honest_aad {
+            aad_tampered = Value::Bytes(rng.bytes(16));
+        }
+        let build_open_args = |aad_val: &Value| -> Option<Vec<Value>> {
+            let mut args = Vec::with_capacity(open.params.len());
+            for p in open.params {
+                let plc = p.name.to_ascii_lowercase();
+                let v = if is_aad_param_name(&plc) {
+                    aad_val.clone()
+                } else if is_ct_param_name(&plc) {
+                    ct.clone()
+                } else if is_tag_param_name(&plc) {
+                    tag_opt.clone()?
+                } else if let Some(prev) = env_vals.get(&plc) {
+                    prev.clone()
+                } else {
+                    return None;
+                };
+                args.push(v);
+            }
+            Some(args)
+        };
+        let honest_args = build_open_args(honest_aad)?;
+        let honest_out = call_fn_bounded(session, &open.dispatch_name, honest_args).ok()?;
+        if honest_out != pt {
+            return None;
+        }
+        let tampered_args = build_open_args(&aad_tampered)?;
+        let tampered_out = call_fn_bounded(session, &open.dispatch_name, tampered_args).ok()?;
+        if tampered_out != pt {
+            return None;
+        }
+    }
+
+    let target = if owner.is_empty() {
+        open.dispatch_name.clone()
+    } else {
+        owner.to_string()
+    };
+    let summary = format!(
+        "AEAD/DEM `{target}` accepts tampered associated data (AAD): `{}` returns the original plaintext after modifying `aad` on 2 independent trials (INT-CTXT / AEAD forgery advantage 1.0).",
+        open.dispatch_name
+    );
+    let repairs = vec![
+        "Include the associated data `aad` (with unambiguous length/domain separation) in the MAC/authentication tag computation in both `seal` and `open`.".to_string(),
+    ];
+    let diag = make_witness_diagnostic(
+        "BRK-AEAD-IGNORE-AAD",
+        OvenVerdict::Burnt,
+        open.span,
+        summary.clone(),
+        BurnCause::AttackWitness,
+        "BRK-AEAD-IGNORE-AAD",
+        &repairs,
+    );
+    Some(AttackWitness {
+        attack_id: "BRK-AEAD-IGNORE-AAD".to_string(),
+        attack_class: "Forgery".to_string(),
+        target_name: target,
+        summary,
+        reexecuted_verified: true,
+        trace_steps: vec![
+            format!("Sealed honest plaintext with `{}` and verified honest roundtrip in `{}`", seal.dispatch_name, open.dispatch_name),
+            format!("Substituted distinct 16-byte `aad` and called `{}`", open.dispatch_name),
+            "Tampered AAD was accepted and decrypted to the original plaintext on 2 independent trials -> VERIFIED!".to_string(),
+        ],
+        recovered_secret: None,
+        observed_advantage: Some(1.0),
+        claimed_bound: Some(0.0),
+        goal: Some(AttackGoal::Forgery),
+        access_model: Some(AccessModel::ChosenCiphertext),
+        queries: Some(6),
+        data_bytes: Some(128),
+        repair_recipe: repairs,
+        diagnostic: diag,
+    })
+}
+
 fn probe_key_reuse_eval(
     ir: &TypedIr,
     candidates: &[CandidateFn<'_>],
@@ -9049,27 +9804,18 @@ fn probe_key_reuse_game(
 // Arithmetic & AST Helpers
 // ---------------------------------------------------------------------------
 
-fn mod_inv(a: u64, modulus: u64) -> Option<u64> {
-    let mut t = 0i128;
-    let mut new_t = 1i128;
-    let mut r = modulus as i128;
-    let mut new_r = (a % modulus) as i128;
-    while new_r != 0 {
-        let q = r / new_r;
-        let tmp_t = t - q * new_t;
-        t = new_t;
-        new_t = tmp_t;
-        let tmp_r = r - q * new_r;
-        r = new_r;
-        new_r = tmp_r;
-    }
-    if r != 1 {
+fn mod_inv_bigint(a: &BigInt, modulus: &BigInt) -> Option<BigInt> {
+    use num_integer::Integer;
+    use num_traits::{One, Zero};
+    if *modulus <= BigInt::zero() {
         return None;
     }
-    if t < 0 {
-        t += modulus as i128;
+    let a_norm = a.mod_floor(modulus);
+    let eg = a_norm.extended_gcd(modulus);
+    if !eg.gcd.is_one() {
+        return None;
     }
-    Some(t as u64)
+    Some(eg.x.mod_floor(modulus))
 }
 
 fn expr_calls_verify(expr: &Expr) -> bool {

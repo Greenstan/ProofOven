@@ -1,6 +1,8 @@
 use crate::ast::*;
 use crate::lexer::{tokenize, Token, TokenKind};
 
+const MAX_PARSE_DEPTH: usize = 256;
+
 pub fn parse(source: &str) -> Result<SourceFile, Vec<ParseError>> {
     let tokens = tokenize(source)?;
     let mut parser = Parser::new(tokens, source);
@@ -21,7 +23,7 @@ pub fn parse_expr(source: &str) -> Result<Spanned<Expr>, Vec<ParseError>> {
     parser.skip_layout();
     let expr = parser.parse_expr();
     parser.skip_layout();
-    if !parser.is_eof() {
+    if !parser.is_eof() && !parser.nesting_limit_hit {
         let tok = parser.peek().clone();
         parser.error_at(
             tok.span,
@@ -45,6 +47,9 @@ struct Parser<'a> {
     stop_before_by: bool,
     stop_before_comp_close: Option<TokenKind>,
     in_braced_block: bool,
+    in_proto_block: bool,
+    depth: usize,
+    nesting_limit_hit: bool,
     pending_cohorts: Vec<Spanned<CohortDecl>>,
 }
 
@@ -59,8 +64,36 @@ impl<'a> Parser<'a> {
             stop_before_by: false,
             stop_before_comp_close: None,
             in_braced_block: false,
+            in_proto_block: false,
+            depth: 0,
+            nesting_limit_hit: false,
             pending_cohorts: Vec::new(),
         }
+    }
+
+    fn enter_nesting(&mut self, span: Span, what: &str) -> bool {
+        if self.nesting_limit_hit {
+            return false;
+        }
+        if self.depth >= MAX_PARSE_DEPTH {
+            self.nesting_limit_hit = true;
+            self.error_code_at(
+                "E_SYN_NESTING_LIMIT",
+                span,
+                format!("maximum nesting depth ({MAX_PARSE_DEPTH}) exceeded while parsing {what}"),
+                Some(
+                    "Simplify or flatten deeply nested expressions, types, patterns, or blocks."
+                        .to_string(),
+                ),
+            );
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    fn leave_nesting(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     // ------------------------------------------------------------------
@@ -314,6 +347,9 @@ impl<'a> Parser<'a> {
         message: String,
         hint: Option<String>,
     ) {
+        if self.nesting_limit_hit && code != "E_SYN_NESTING_LIMIT" {
+            return;
+        }
         self.errors.push(ParseError {
             code: code.to_string(),
             message,
@@ -356,7 +392,7 @@ impl<'a> Parser<'a> {
     fn parse_source_file(&mut self) -> Vec<Spanned<TopDecl>> {
         let mut items = Vec::new();
         self.skip_newlines();
-        while !self.is_eof() {
+        while !self.is_eof() && !self.nesting_limit_hit {
             if matches!(self.peek().kind, TokenKind::Dedent) {
                 self.advance();
                 continue;
@@ -2581,9 +2617,10 @@ impl<'a> Parser<'a> {
                 p.advance();
                 p.parse_party_ident_list(parties);
             } else if p.check_kw("state") && matches!(p.peek_at(1).kind, TokenKind::Colon) {
+                let state_start = p.peek().span;
                 p.advance();
                 p.advance();
-                state.extend(p.parse_field_init_list());
+                state.extend(p.parse_non_empty_state_block(state_start));
             } else if p.check_kw("leakage") && matches!(p.peek_at(1).kind, TokenKind::Colon) {
                 p.advance();
                 p.advance();
@@ -2773,7 +2810,14 @@ impl<'a> Parser<'a> {
             self.eat(&TokenKind::Dedent);
         }
 
-        let body = self.parse_protocol_body(&mut threat, &mut parties, &mut seen_clauses);
+        let body = self.parse_protocol_body(
+            &mut threat,
+            &mut parties,
+            &mut realizes,
+            &mut requires,
+            &mut assuming,
+            &mut seen_clauses,
+        );
         let cohorts = std::mem::replace(&mut self.pending_cohorts, prev_cohorts);
         Some(Spanned::new(
             TopDecl::Protocol {
@@ -2832,37 +2876,48 @@ impl<'a> Parser<'a> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn parse_protocol_body(
         &mut self,
         threat: &mut Option<String>,
         parties: &mut Vec<String>,
+        realizes: &mut Option<Spanned<Expr>>,
+        requires: &mut Vec<Spanned<Expr>>,
+        assuming: &mut Vec<Spanned<Expr>>,
         seen_clauses: &mut std::collections::BTreeSet<String>,
     ) -> Vec<Spanned<ProtoStmt>> {
         let mut items = Vec::new();
         if self.eat(&TokenKind::LBrace).is_some() {
-            let prev = self.in_braced_block;
+            let prev_braced = self.in_braced_block;
+            let prev_proto = self.in_proto_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            self.in_proto_block = true;
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
-                if self.try_parse_inline_parties(parties, seen_clauses) {
-                    while self.eat(&TokenKind::Semicolon).is_some() {}
-                    continue;
-                }
-                if self.try_parse_inline_threat(threat, seen_clauses) {
-                    while self.eat(&TokenKind::Semicolon).is_some() {}
+                let errs_before = self.errors.len();
+                if self.try_parse_inline_proto_clause(
+                    threat,
+                    parties,
+                    realizes,
+                    requires,
+                    assuming,
+                    seen_clauses,
+                ) {
+                    self.require_stmt_terminator(errs_before);
                     continue;
                 }
                 if let Some(ps) = self.parse_proto_stmt() {
                     items.push(ps);
+                    self.require_stmt_terminator(errs_before);
                 } else {
                     self.eat_stmt_end();
                 }
-                while self.eat(&TokenKind::Semicolon).is_some() {}
                 if self.pos == before && !self.check(&TokenKind::RBrace) {
                     self.advance();
                 }
             }
-            self.in_braced_block = prev;
+            self.in_braced_block = prev_braced;
+            self.in_proto_block = prev_proto;
             self.expect(TokenKind::RBrace, "'}'");
             return items;
         }
@@ -2870,22 +2925,30 @@ impl<'a> Parser<'a> {
         if self.expect(TokenKind::Colon, "':' or '{'").is_none() {
             return items;
         }
+        let prev_proto = self.in_proto_block;
+        self.in_proto_block = true;
         if self.eat(&TokenKind::Newline).is_some() {
             if self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     let before = self.pos;
-                    if self.try_parse_inline_parties(parties, seen_clauses) {
-                        self.eat_stmt_end();
-                        continue;
-                    }
-                    if self.try_parse_inline_threat(threat, seen_clauses) {
-                        self.eat_stmt_end();
+                    let errs_before = self.errors.len();
+                    if self.try_parse_inline_proto_clause(
+                        threat,
+                        parties,
+                        realizes,
+                        requires,
+                        assuming,
+                        seen_clauses,
+                    ) {
+                        self.require_stmt_terminator(errs_before);
                         continue;
                     }
                     if let Some(ps) = self.parse_proto_stmt() {
                         items.push(ps);
+                        self.require_stmt_terminator(errs_before);
+                    } else {
+                        self.eat_stmt_end();
                     }
-                    self.eat_stmt_end();
                     if self.pos == before && !self.check(&TokenKind::Dedent) {
                         self.advance();
                     }
@@ -2893,16 +2956,18 @@ impl<'a> Parser<'a> {
                 self.eat(&TokenKind::Dedent);
             }
         } else {
-            while !self.at_line_end() {
+            while !self.at_line_end() && !self.nesting_limit_hit {
                 let before = self.pos;
-                if self.try_parse_inline_parties(parties, seen_clauses) {
-                    if self.eat(&TokenKind::Semicolon).is_none() {
-                        break;
-                    }
-                    continue;
-                }
-                if self.try_parse_inline_threat(threat, seen_clauses) {
-                    if self.eat(&TokenKind::Semicolon).is_none() {
+                let errs_before = self.errors.len();
+                if self.try_parse_inline_proto_clause(
+                    threat,
+                    parties,
+                    realizes,
+                    requires,
+                    assuming,
+                    seen_clauses,
+                ) {
+                    if !self.finish_inline_stmt(errs_before, false) {
                         break;
                     }
                     continue;
@@ -2910,7 +2975,7 @@ impl<'a> Parser<'a> {
                 if let Some(ps) = self.parse_proto_stmt() {
                     items.push(ps);
                 }
-                if self.eat(&TokenKind::Semicolon).is_none() {
+                if !self.finish_inline_stmt(errs_before, false) {
                     break;
                 }
                 if self.pos == before {
@@ -2918,7 +2983,109 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        self.in_proto_block = prev_proto;
         items
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_parse_inline_proto_clause(
+        &mut self,
+        threat: &mut Option<String>,
+        parties: &mut Vec<String>,
+        realizes: &mut Option<Spanned<Expr>>,
+        requires: &mut Vec<Spanned<Expr>>,
+        assuming: &mut Vec<Spanned<Expr>>,
+        seen_clauses: &mut std::collections::BTreeSet<String>,
+    ) -> bool {
+        if self.try_parse_inline_parties(parties, seen_clauses) {
+            return true;
+        }
+        if self.try_parse_inline_threat(threat, seen_clauses) {
+            return true;
+        }
+        if self.check_kw("threat")
+            && !matches!(
+                self.peek_at(1).kind,
+                TokenKind::Colon | TokenKind::Eq | TokenKind::LParen | TokenKind::Dot | TokenKind::LBracket | TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
+            )
+        {
+            let clause_span = self.peek().span;
+            self.advance(); // 'threat'
+            if !seen_clauses.insert("threat".to_string()) {
+                self.error_at(
+                    clause_span,
+                    "duplicate `threat` clause in protocol".to_string(),
+                    Some("Declare `threat` at most once per protocol.".to_string()),
+                );
+            }
+            *threat = Some(self.consume_threat_text());
+            return true;
+        }
+        if self.check_kw("realizes")
+            && !matches!(
+                self.peek_at(1).kind,
+                TokenKind::Colon | TokenKind::Eq | TokenKind::LParen | TokenKind::Dot | TokenKind::LBracket | TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
+            )
+        {
+            let clause_span = self.peek().span;
+            self.advance(); // 'realizes'
+            if !seen_clauses.insert("realizes".to_string()) {
+                self.error_at(
+                    clause_span,
+                    "duplicate `realizes` clause in protocol".to_string(),
+                    Some("Declare `realizes` at most once per protocol.".to_string()),
+                );
+            }
+            *realizes = Some(self.parse_expr());
+            return true;
+        }
+        if self.check_kw("requires")
+            && !matches!(
+                self.peek_at(1).kind,
+                TokenKind::Colon | TokenKind::Eq | TokenKind::LParen | TokenKind::Dot | TokenKind::LBracket | TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
+            )
+        {
+            let clause_span = self.peek().span;
+            self.advance(); // 'requires'
+            if !seen_clauses.insert("requires".to_string()) {
+                self.error_at(
+                    clause_span,
+                    "duplicate `requires` clause in protocol".to_string(),
+                    Some("Combine comma-separated items in a single `requires` clause.".to_string()),
+                );
+            }
+            loop {
+                requires.push(self.parse_expr());
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            return true;
+        }
+        if self.check_kw("assuming")
+            && !matches!(
+                self.peek_at(1).kind,
+                TokenKind::Colon | TokenKind::Eq | TokenKind::LParen | TokenKind::Dot | TokenKind::LBracket | TokenKind::Newline | TokenKind::Semicolon | TokenKind::Dedent | TokenKind::RBrace | TokenKind::Eof
+            )
+        {
+            let clause_span = self.peek().span;
+            self.advance(); // 'assuming'
+            if !seen_clauses.insert("assuming".to_string()) {
+                self.error_at(
+                    clause_span,
+                    "duplicate `assuming` clause in protocol".to_string(),
+                    Some("Combine comma-separated items in a single `assuming` clause.".to_string()),
+                );
+            }
+            loop {
+                assuming.push(self.parse_expr());
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            return true;
+        }
+        false
     }
 
     fn try_parse_inline_parties(
@@ -2982,7 +3149,7 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace).is_some() {
             let prev = self.in_braced_block;
             self.in_braced_block = true;
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 let before = self.pos;
                 let errs_before = self.errors.len();
                 if let Some(ps) = self.parse_proto_stmt() {
@@ -3005,7 +3172,7 @@ impl<'a> Parser<'a> {
         }
         if self.eat(&TokenKind::Newline).is_some() {
             if self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     let before = self.pos;
                     let errs_before = self.errors.len();
                     if let Some(ps) = self.parse_proto_stmt() {
@@ -3021,7 +3188,7 @@ impl<'a> Parser<'a> {
                 self.eat(&TokenKind::Dedent);
             }
         } else {
-            while !self.at_line_end() {
+            while !self.at_line_end() && !self.nesting_limit_hit {
                 let before = self.pos;
                 let errs_before = self.errors.len();
                 if let Some(ps) = self.parse_proto_stmt() {
@@ -3039,11 +3206,21 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_proto_stmt(&mut self) -> Option<Spanned<ProtoStmt>> {
+        let span = self.peek().span;
+        if !self.enter_nesting(span, "protocol statement") {
+            return None;
+        }
+        let res = self.parse_proto_stmt_inner();
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_proto_stmt_inner(&mut self) -> Option<Spanned<ProtoStmt>> {
         let start = self.peek().span;
         if self.check_kw("state") && matches!(self.peek_at(1).kind, TokenKind::Colon) {
             self.advance();
             self.advance();
-            let inits = self.parse_field_init_list();
+            let inits = self.parse_non_empty_state_block(start);
             return Some(Spanned::new(
                 ProtoStmt::State(inits),
                 start.merge(self.prev_span()),
@@ -3087,31 +3264,147 @@ impl<'a> Parser<'a> {
                     start.merge(self.prev_span()),
                 ));
             }
-        }
-        if self.check_kw("phase")
-            && (matches!(self.peek_at(1).kind, TokenKind::Str(_))
-                || (self.is_ident_at(1)
-                    && matches!(self.peek_at(2).kind, TokenKind::Colon | TokenKind::LBrace)))
-        {
-            self.advance();
-            let name = match self.advance().kind {
-                TokenKind::Str(s) => s,
-                TokenKind::Ident(s) => s,
-                _ => unreachable!(),
-            };
-            let errs_before = self.errors.len();
-            let body = self.parse_proto_block();
-            if body.is_empty() && self.errors.len() == errs_before {
+            if matches!(
+                self.peek_at(1).kind,
+                TokenKind::Colon | TokenKind::LBrace
+            ) {
+                let kw_tok = self.advance();
                 self.error_at(
-                    start.merge(self.prev_span()),
-                    format!("protocol `phase {name}` body cannot be empty"),
-                    Some(format!("Add at least one round, party block, or message inside `phase {name}:`.")),
+                    kw_tok.span,
+                    "protocol `round` requires a round number or `<var> in <range>`".to_string(),
+                    Some("Write `round 1:` or `round r in 1..=n:`.".to_string()),
                 );
+                let _ = self.parse_proto_block();
+                return None;
             }
-            return Some(Spanned::new(
-                ProtoStmt::Phase { name, body },
-                start.merge(self.prev_span()),
-            ));
+            if self.is_ident_at(1) {
+                self.advance(); // 'round'
+                let bad_tok = self.peek().clone();
+                self.error_at(
+                    bad_tok.span,
+                    format!(
+                        "expected integer round number or `<var> in <range>` after `round`, found {}",
+                        bad_tok.kind.describe()
+                    ),
+                    Some("Write `round 1:` or `round r in 1..=n:`.".to_string()),
+                );
+                while !self.is_eof()
+                    && !matches!(
+                        self.peek().kind,
+                        TokenKind::Colon
+                            | TokenKind::LBrace
+                            | TokenKind::Newline
+                            | TokenKind::Semicolon
+                            | TokenKind::Dedent
+                            | TokenKind::RBrace
+                    )
+                {
+                    self.advance();
+                }
+                if matches!(self.peek().kind, TokenKind::Colon | TokenKind::LBrace) {
+                    let _ = self.parse_proto_block();
+                }
+                return None;
+            }
+        }
+        if self.check_kw("phase") {
+            if matches!(self.peek_at(1).kind, TokenKind::Str(_)) {
+                self.advance(); // 'phase'
+                let name_tok = self.advance();
+                let name = match name_tok.kind {
+                    TokenKind::Str(s) => s,
+                    _ => unreachable!(),
+                };
+                if name.trim().is_empty() {
+                    self.error_at(
+                        name_tok.span,
+                        "protocol `phase` name cannot be empty".to_string(),
+                        Some("Provide a non-empty phase name (e.g. `phase \"init\":` or `phase init:`).".to_string()),
+                    );
+                }
+                let errs_before = self.errors.len();
+                let body = self.parse_proto_block();
+                if body.is_empty() && self.errors.len() == errs_before {
+                    self.error_at(
+                        start.merge(self.prev_span()),
+                        format!("protocol `phase {name}` body cannot be empty"),
+                        Some(format!("Add at least one round, party block, or message inside `phase {name}:`.")),
+                    );
+                }
+                return Some(Spanned::new(
+                    ProtoStmt::Phase { name, body },
+                    start.merge(self.prev_span()),
+                ));
+            }
+            if self.is_ident_at(1)
+                && matches!(self.peek_at(2).kind, TokenKind::Colon | TokenKind::LBrace)
+            {
+                self.advance(); // 'phase'
+                let name = match self.advance().kind {
+                    TokenKind::Ident(s) => s,
+                    _ => unreachable!(),
+                };
+                let errs_before = self.errors.len();
+                let body = self.parse_proto_block();
+                if body.is_empty() && self.errors.len() == errs_before {
+                    self.error_at(
+                        start.merge(self.prev_span()),
+                        format!("protocol `phase {name}` body cannot be empty"),
+                        Some(format!("Add at least one round, party block, or message inside `phase {name}:`.")),
+                    );
+                }
+                return Some(Spanned::new(
+                    ProtoStmt::Phase { name, body },
+                    start.merge(self.prev_span()),
+                ));
+            }
+            if matches!(self.peek_at(1).kind, TokenKind::Colon | TokenKind::LBrace) {
+                let kw_tok = self.advance();
+                self.error_at(
+                    kw_tok.span,
+                    "protocol `phase` requires a name before ':'".to_string(),
+                    Some("Write `phase <name>:` or `phase \"<name>\":`.".to_string()),
+                );
+                let _ = self.parse_proto_block();
+                return None;
+            }
+            if self.is_ident_at(1) {
+                self.advance(); // 'phase'
+                let bad_name = self.advance();
+                let found = self.peek().clone();
+                self.error_at(
+                    found.span,
+                    format!(
+                        "expected ':' or '{{' after protocol `phase` name '{}', found {}",
+                        self.slice_tokens_text(bad_name.span.start, bad_name.span.end),
+                        found.kind.describe()
+                    ),
+                    Some("Write `phase <name>:` followed by rounds or party blocks.".to_string()),
+                );
+                self.sync_to_next_stmt();
+                return None;
+            }
+            if matches!(
+                self.peek_at(1).kind,
+                TokenKind::Int { .. }
+                    | TokenKind::Float { .. }
+                    | TokenKind::HexBytes(_)
+                    | TokenKind::True
+                    | TokenKind::False
+            ) {
+                self.advance(); // 'phase'
+                let bad_tok = self.peek().clone();
+                self.error_at(
+                    bad_tok.span,
+                    format!(
+                        "expected phase name (identifier or string literal), found {}",
+                        bad_tok.kind.describe()
+                    ),
+                    Some("Write `phase <name>:` or `phase \"<name>\":`.".to_string()),
+                );
+                self.sync_to_next_stmt();
+                return None;
+            }
         }
         if self.check_kw("realizes")
             && matches!(
@@ -3129,6 +3422,18 @@ impl<'a> Parser<'a> {
                 "`realizes` requires a functionality name and belongs in the protocol header".to_string(),
                 Some("Write `protocol P realizes <Functionality>:` in the protocol header.".to_string()),
             );
+            return None;
+        }
+        if self.check_kw("party")
+            && matches!(self.peek_at(1).kind, TokenKind::Colon | TokenKind::LBrace)
+        {
+            let kw_tok = self.advance();
+            self.error_at(
+                kw_tok.span,
+                "protocol `party` block requires a party name before ':'".to_string(),
+                Some("Write `party <Name>:` or `<Name>:` for a party block.".to_string()),
+            );
+            let _ = self.parse_stmt_block();
             return None;
         }
         if self.check_kw("party") && self.is_ident_at(1) {
@@ -3534,6 +3839,22 @@ impl<'a> Parser<'a> {
             || (self.is_ident_at(0) && matches!(self.peek_at(1).kind, TokenKind::LParen))
     }
 
+    fn parse_non_empty_state_block(&mut self, start: Span) -> Vec<(String, Spanned<Expr>)> {
+        let errs_before = self.errors.len();
+        let inits = self.parse_field_init_list();
+        if inits.is_empty() && self.errors.len() == errs_before {
+            self.error_at(
+                start.merge(self.prev_span()),
+                "`state:` block cannot be empty".to_string(),
+                Some(
+                    "Declare at least one state field initialization (e.g. `state: x = 0`)."
+                        .to_string(),
+                ),
+            );
+        }
+        inits
+    }
+
     fn parse_field_init_list(&mut self) -> Vec<(String, Spanned<Expr>)> {
         let mut out = Vec::new();
         if self.eat(&TokenKind::Newline).is_some() {
@@ -3594,9 +3915,10 @@ impl<'a> Parser<'a> {
                     private_params.extend(p.parse_unparen_param_list());
                 }
             } else if p.check_kw("state") && matches!(p.peek_at(1).kind, TokenKind::Colon) {
+                let state_start = p.peek().span;
                 p.advance();
                 p.advance();
-                state.extend(p.parse_field_init_list());
+                state.extend(p.parse_non_empty_state_block(state_start));
             } else if p.check_kw("require")
                 && matches!(p.peek_at(1).kind, TokenKind::Colon | TokenKind::LBrace)
             {
@@ -5987,6 +6309,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type(&mut self) -> TypeExpr {
+        let span = self.peek().span;
+        if !self.enter_nesting(span, "type") {
+            return TypeExpr::Named {
+                path: vec!["_".to_string()],
+                args: Vec::new(),
+            };
+        }
+        let res = self.parse_type_inner();
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_type_inner(&mut self) -> TypeExpr {
         let base = if self.eat(&TokenKind::LParen).is_some() {
             let mut tys = Vec::new();
             while !self.check(&TokenKind::RParen) && !self.is_eof() {
@@ -6217,7 +6552,7 @@ impl<'a> Parser<'a> {
         }
         if self.eat(&TokenKind::Newline).is_some() {
             if self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     let before = self.pos;
                     let errs_before = self.errors.len();
                     if let Some(s) = self.parse_stmt() {
@@ -6233,7 +6568,7 @@ impl<'a> Parser<'a> {
                 self.eat(&TokenKind::Dedent);
             }
         } else {
-            while !self.at_line_end() && !self.check(&TokenKind::Else) {
+            while !self.at_line_end() && !self.check(&TokenKind::Else) && !self.nesting_limit_hit {
                 let before = self.pos;
                 let errs_before = self.errors.len();
                 if let Some(s) = self.parse_stmt() {
@@ -6255,7 +6590,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::LBrace, "'{'");
         let prev = self.in_braced_block;
         self.in_braced_block = true;
-        while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+        while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
             let before = self.pos;
             let errs_before = self.errors.len();
             if let Some(s) = self.parse_stmt() {
@@ -6299,10 +6634,7 @@ impl<'a> Parser<'a> {
                     matches!(self.peek_at(1).kind, TokenKind::LParen)
                 }
                 "step" => self.check_kw_at(1, "round"),
-                "output" | "yield" => {
-                    self.starts_expr_after_kw()
-                        || matches!(self.peek_at(1).kind, TokenKind::LParen)
-                }
+                "output" | "yield" => self.starts_expr_after_output_kw(),
                 "let" => {
                     self.check_kw_at(1, "mut")
                         || matches!(
@@ -6369,7 +6701,45 @@ impl<'a> Parser<'a> {
         )
     }
 
+    fn starts_unary_after_kw(&self) -> bool {
+        let op = self.peek_at(1);
+        let arg = self.peek_at(2);
+        matches!(op.kind, TokenKind::Minus)
+            && op.span.end == arg.span.start
+            && matches!(
+                arg.kind,
+                TokenKind::Int { .. }
+                    | TokenKind::Float { .. }
+                    | TokenKind::Ident(_)
+                    | TokenKind::LParen
+                    | TokenKind::Minus
+            )
+    }
+
+    fn starts_expr_after_output_kw(&self) -> bool {
+        self.starts_expr_after_kw()
+            || matches!(self.peek_at(1).kind, TokenKind::LParen)
+            || self.starts_unary_after_kw()
+            || (matches!(self.peek_at(1).kind, TokenKind::LBracket)
+                && self.peek_at(1).span.start > self.peek().span.end)
+            || (self.in_proto_block
+                && matches!(
+                    self.peek_at(1).kind,
+                    TokenKind::Minus | TokenKind::Tilde | TokenKind::Bang | TokenKind::Not
+                ))
+    }
+
     fn parse_stmt(&mut self) -> Option<Spanned<Stmt>> {
+        let span = self.peek().span;
+        if !self.enter_nesting(span, "statement") {
+            return None;
+        }
+        let res = self.parse_stmt_inner();
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_stmt_inner(&mut self) -> Option<Spanned<Stmt>> {
         let start = self.peek().span;
         match self.peek().kind.clone() {
             TokenKind::If => return Some(self.parse_if_stmt(start)),
@@ -6553,10 +6923,25 @@ impl<'a> Parser<'a> {
                         start.merge(self.prev_span()),
                     ));
                 }
-                "output"
-                    if self.starts_expr_after_kw()
-                        || matches!(self.peek_at(1).kind, TokenKind::LParen) =>
+                "leak"
+                    if matches!(
+                        self.peek_at(1).kind,
+                        TokenKind::Newline
+                            | TokenKind::Semicolon
+                            | TokenKind::Dedent
+                            | TokenKind::RBrace
+                            | TokenKind::Eof
+                    ) =>
                 {
+                    let kw_tok = self.advance();
+                    self.error_at(
+                        kw_tok.span,
+                        "`leak` statement requires at least one argument".to_string(),
+                        Some("Write `leak(<expr>, ...)` (e.g. `leak(msg_len = |m|)`).".to_string()),
+                    );
+                    return None;
+                }
+                "output" if self.starts_expr_after_output_kw() => {
                     self.advance();
                     let val = self.parse_expr();
                     return Some(Spanned::new(
@@ -6582,10 +6967,7 @@ impl<'a> Parser<'a> {
                     );
                     return None;
                 }
-                "yield"
-                    if self.starts_expr_after_kw()
-                        || matches!(self.peek_at(1).kind, TokenKind::LParen) =>
-                {
+                "yield" if self.starts_expr_after_output_kw() => {
                     self.advance();
                     let val = self.parse_expr();
                     return Some(Spanned::new(
@@ -6970,7 +7352,7 @@ impl<'a> Parser<'a> {
         };
 
         if self.eat(&TokenKind::LBrace).is_some() {
-            while !self.check(&TokenKind::RBrace) && !self.is_eof() {
+            while !self.check(&TokenKind::RBrace) && !self.is_eof() && !self.nesting_limit_hit {
                 arms.push(parse_arm(self));
                 if self.eat(&TokenKind::Comma).is_none() {
                     self.eat(&TokenKind::Semicolon);
@@ -6979,7 +7361,7 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::RBrace, "'}'");
         } else if self.expect(TokenKind::Colon, "':' or '{'").is_some() {
             if self.eat(&TokenKind::Newline).is_some() && self.eat(&TokenKind::Indent).is_some() {
-                while !self.check(&TokenKind::Dedent) && !self.is_eof() {
+                while !self.check(&TokenKind::Dedent) && !self.is_eof() && !self.nesting_limit_hit {
                     arms.push(parse_arm(self));
                     self.eat(&TokenKind::Comma);
                     self.eat_stmt_end();
@@ -7092,11 +7474,33 @@ impl<'a> Parser<'a> {
     // ------------------------------------------------------------------
 
     fn parse_pattern(&mut self) -> Pattern {
+        let span = self.peek().span;
+        if !self.enter_nesting(span, "pattern") {
+            return Pattern::Wildcard;
+        }
+        let res = self.parse_pattern_inner();
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_pattern_args(&mut self) -> Vec<Pattern> {
+        let mut args = Vec::new();
+        while !self.check(&TokenKind::RParen) && !self.is_eof() && !self.nesting_limit_hit {
+            args.push(self.parse_pattern());
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        self.expect(TokenKind::RParen, "')'");
+        args
+    }
+
+    fn parse_pattern_inner(&mut self) -> Pattern {
         match self.peek().kind.clone() {
             TokenKind::LParen => {
                 self.advance();
                 let mut pats = Vec::new();
-                while !self.check(&TokenKind::RParen) && !self.is_eof() {
+                while !self.check(&TokenKind::RParen) && !self.is_eof() && !self.nesting_limit_hit {
                     pats.push(self.parse_pattern());
                     if self.eat(&TokenKind::Comma).is_none() {
                         break;
@@ -7110,25 +7514,41 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::Ident(name) => {
-                let sp = self.advance().span;
+                let _ = self.advance().span;
                 if name == "_" {
                     Pattern::Wildcard
-                } else if self.eat(&TokenKind::LParen).is_some() {
-                    let mut args = Vec::new();
-                    while !self.check(&TokenKind::RParen) && !self.is_eof() {
-                        args.push(self.parse_pattern());
-                        if self.eat(&TokenKind::Comma).is_none() {
+                } else if self.check(&TokenKind::Dot) {
+                    let mut parts = vec![name];
+                    while self.eat(&TokenKind::Dot).is_some() {
+                        if let Some(seg) = self.eat_field_name() {
+                            parts.push(seg.node);
+                        } else {
+                            let tok = self.peek().clone();
+                            self.error_at(
+                                tok.span,
+                                format!(
+                                    "expected field or variant name after '.', found {}",
+                                    tok.kind.describe()
+                                ),
+                                None,
+                            );
                             break;
                         }
                     }
-                    self.expect(TokenKind::RParen, "')'");
+                    if self.eat(&TokenKind::LParen).is_some() {
+                        let args = self.parse_pattern_args();
+                        Pattern::Constructor {
+                            name: parts.join("."),
+                            args,
+                        }
+                    } else {
+                        let field = parts.pop().unwrap_or_default();
+                        let base = parts.join(".");
+                        Pattern::Field { base, field }
+                    }
+                } else if self.eat(&TokenKind::LParen).is_some() {
+                    let args = self.parse_pattern_args();
                     Pattern::Constructor { name, args }
-                } else if self.eat(&TokenKind::Dot).is_some() {
-                    let field = self
-                        .eat_field_name()
-                        .map(|s| s.node)
-                        .unwrap_or_default();
-                    Pattern::Field { base: name, field }
                 } else if self.eat(&TokenKind::LBracket).is_some() {
                     let index = self.parse_expr();
                     self.expect(TokenKind::RBracket, "']'");
@@ -7137,7 +7557,6 @@ impl<'a> Parser<'a> {
                         index: Box::new(index),
                     }
                 } else {
-                    let _ = sp;
                     Pattern::Ident(name)
                 }
             }
@@ -7172,9 +7591,22 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Spanned<Expr> {
+        let span = self.peek().span;
+        if !self.enter_nesting(span, "expression") {
+            return Spanned::new(Expr::Ident("<error>".to_string()), span);
+        }
+        let res = self.parse_expr_bp_inner(min_bp);
+        self.leave_nesting();
+        res
+    }
+
+    fn parse_expr_bp_inner(&mut self, min_bp: u8) -> Spanned<Expr> {
         let mut lhs = self.parse_prefix();
 
         loop {
+            if self.nesting_limit_hit {
+                break;
+            }
             // Avoid merging separate statements across lines inside `{ ... }` braced blocks
             // when the next token begins a new line.
             if self.in_braced_block && self.peek().span.line > lhs.span.line {
@@ -7643,6 +8075,9 @@ impl<'a> Parser<'a> {
 
         // Postfix chain: calls, indexing, slicing, field access.
         loop {
+            if self.nesting_limit_hit {
+                break;
+            }
             if self.in_braced_block && self.peek().span.line > expr.span.line {
                 break;
             }

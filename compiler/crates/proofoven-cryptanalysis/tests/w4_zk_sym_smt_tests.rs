@@ -556,7 +556,8 @@ fn impossible_diff_feistel_rounds_and_division_multibyte_honesty() {
     })
     .expect("AES 3r 2 active bytes");
     assert_eq!(aes3_2b.concrete_multiset_size, 0);
-    assert!(aes3_2b.verified);
+    // DS:EXT-GW5-74: verified is only true when exhaustive concrete XOR-sum execution actually ran.
+    assert!(!aes3_2b.verified);
 
     // AES division with active_bytes=4 supports 4-round integral distinguisher.
     let aes4_4b = search_division_property(DivisionCipher::Aes {
@@ -625,23 +626,15 @@ mod smt_mock_tests {
 
     #[test]
     fn smt_error_line_double_verdict_and_stderr_return_unknown() {
+        // Kimi:RT-6-13: error lines, ambiguous verdicts, and stderr diagnostics fail closed with Err.
         let err_line = MockBin::new("printf 'sat\\n(error \"parse error\")\\n'\nexit 0");
-        assert!(matches!(
-            run_z3_smt2_with_binary(&err_line.path, "(check-sat)\n", Duration::from_secs(2)),
-            Ok(SmtOutcome::Unknown(_))
-        ));
+        assert!(run_z3_smt2_with_binary(&err_line.path, "(check-sat)\n", Duration::from_secs(2)).is_err());
 
         let double_status = MockBin::new("printf 'sat\\nunsat\\n'\nexit 0");
-        assert!(matches!(
-            run_z3_smt2_with_binary(&double_status.path, "(check-sat)\n", Duration::from_secs(2)),
-            Ok(SmtOutcome::Unknown(_))
-        ));
+        assert!(run_z3_smt2_with_binary(&double_status.path, "(check-sat)\n", Duration::from_secs(2)).is_err());
 
         let stderr_diag = MockBin::new("echo unsat\necho 'WARNING: incomplete' >&2\nexit 0");
-        assert!(matches!(
-            run_z3_smt2_with_binary(&stderr_diag.path, "(check-sat)\n", Duration::from_secs(2)),
-            Ok(SmtOutcome::Unknown(_))
-        ));
+        assert!(run_z3_smt2_with_binary(&stderr_diag.path, "(check-sat)\n", Duration::from_secs(2)).is_err());
     }
 
     #[test]
@@ -1121,8 +1114,9 @@ fn w4_rt_bug21_toyspn16_boomerang_counts_all_rounds_and_aes_division_honesty() {
 
 #[test]
 fn rt_w14_09_10_17_and_sec5_7_zk_and_ros_hardening() {
-    // RT-W14-09: constant string tag `"msg"` in 3+ arg hash must NOT silence E_PROTO_CONCURRENT_ROS;
-    // dynamic session variable `sid` MUST still clear it.
+    // RT-W14-09 + DS:EXT-GW5-202: constant string tag `"msg"` in 3+ arg hash AND linearly
+    // blinded challenge `H(sid, ...) + b` must NOT silence E_PROTO_CONCURRENT_ROS;
+    // an unblinded challenge `c = H(sid, R, pk, msg)` with a genuinely sampled `sid` MUST clear it.
     let ros_src = r#"
 @max_concurrency(64)
 protocol BlindSchnorrStrTag(g: Field, sk: Field, pk: Field, msg: Field):
@@ -1143,7 +1137,7 @@ protocol BlindSchnorrStrTag(g: Field, sk: Field, pk: Field, msg: Field):
     Signer -> User: s
 
 @max_concurrency(64)
-protocol BlindSchnorrWithSid(g: Field, sk: Field, pk: Field, msg: Field, sid: Field):
+protocol BlindSchnorrWithSid(g: Field, sk: Field, pk: Field, msg: Field, tag: Field):
   parties: [Signer, User]
   round 1:
     Signer:
@@ -1152,8 +1146,27 @@ protocol BlindSchnorrWithSid(g: Field, sk: Field, pk: Field, msg: Field, sid: Fi
     Signer -> User: R
   round 2:
     User:
+      sid <-$ Z_q
       b <-$ Z_q
       c = H(sid, R, pk, msg) + b
+    User -> Signer: c
+  round 3:
+    Signer:
+      s = r + c * sk
+    Signer -> User: s
+
+@max_concurrency(64)
+protocol SessionBoundSchnorr(g: Field, sk: Field, pk: Field, msg: Field):
+  parties: [Signer, User]
+  round 1:
+    Signer:
+      r <-$ Z_q
+      R = g ^ r
+    Signer -> User: R
+  round 2:
+    User:
+      sid <-$ Z_q
+      c = H(sid, R, pk, msg)
     User -> Signer: c
   round 3:
     Signer:
@@ -1169,8 +1182,14 @@ protocol BlindSchnorrWithSid(g: Field, sk: Field, pk: Field, msg: Field, sid: Fi
         "constant string tag must not silence E_PROTO_CONCURRENT_ROS: {ros_findings:?}"
     );
     assert!(
-        !ros_findings.iter().any(|f| f.target == "BlindSchnorrWithSid"),
-        "dynamic sid binding must remain clean: {ros_findings:?}"
+        ros_findings
+            .iter()
+            .any(|f| f.code == "E_PROTO_CONCURRENT_ROS" && f.target == "BlindSchnorrWithSid"),
+        "linearly blinded `H(sid, ...) + b` remains ROS-vulnerable (DS:EXT-GW5-202): {ros_findings:?}"
+    );
+    assert!(
+        !ros_findings.iter().any(|f| f.target == "SessionBoundSchnorr"),
+        "unblinded genuinely sampled per-session sid binding must remain clean: {ros_findings:?}"
     );
 
     // RT-W14-10: unconstrained public variable bound `w < limit` must NOT silence W_ZK_MISSING_RANGE_CHECK;

@@ -1289,7 +1289,15 @@ pub fn value_len(v: &Value) -> Result<usize, String> {
         Value::Bytes(bs) => Ok(bs.len()),
         Value::Matrix { rows, .. } => Ok(*rows),
         Value::Str(s) => Ok(s.chars().count()),
-        Value::Map(m) => Ok(m.keys().filter(|k| !k.starts_with("__")).count()),
+        Value::Map(m) => {
+            if dist::is_range_value(v) {
+                let (start, end, inc, _rev) = dist::range_bounds(v)?;
+                let count = dist::range_len(start, end, inc);
+                return usize::try_from(count)
+                    .map_err(|_| format!("range length {count} exceeds platform usize::MAX"));
+            }
+            Ok(m.keys().filter(|k| !k.starts_with("__")).count())
+        }
         other => Err(format!("len() unsupported for {}", other.type_name())),
     }
 }
@@ -1924,23 +1932,24 @@ pub fn call(
             Ok(acc)
         })(),
         "range" => (|| {
-            let max_len: i128 = if session.opts.max_steps > 0 {
-                (session.opts.max_steps as i128).min(1_000_000)
+            let max_len: u128 = if session.opts.max_steps > 0 {
+                (session.opts.max_steps as u128).min(dist::MAX_RANGE_MATERIALIZE as u128)
             } else {
-                1_000_000
+                dist::MAX_RANGE_MATERIALIZE as u128
             };
             match pos_args.len() {
                 1 => {
                     let end = pos_args[0].as_i128()?;
-                    if end > max_len {
-                        return Err(format!("range length {end} exceeds limit ({max_len})"));
+                    let count = dist::range_len(0, end, false);
+                    if count > max_len {
+                        return Err(format!("range length {count} exceeds limit ({max_len})"));
                     }
                     Ok(Value::List((0..end).map(Value::Int).collect()))
                 }
                 2 => {
                     let start = pos_args[0].as_i128()?;
                     let end = pos_args[1].as_i128()?;
-                    let count = end.saturating_sub(start);
+                    let count = dist::range_len(start, end, false);
                     if count > max_len {
                         return Err(format!("range length {count} exceeds limit ({max_len})"));
                     }
@@ -1957,19 +1966,25 @@ pub fn call(
                     let mut cur = start;
                     if step > 0 {
                         while cur < end {
-                            if (out.len() as i128) >= max_len {
+                            if (out.len() as u128) >= max_len {
                                 return Err(format!("range length exceeds limit ({max_len})"));
                             }
                             out.push(Value::Int(cur));
-                            cur += step;
+                            match cur.checked_add(step) {
+                                Some(next) => cur = next,
+                                None => break,
+                            }
                         }
                     } else {
                         while cur > end {
-                            if (out.len() as i128) >= max_len {
+                            if (out.len() as u128) >= max_len {
                                 return Err(format!("range length exceeds limit ({max_len})"));
                             }
                             out.push(Value::Int(cur));
-                            cur += step;
+                            match cur.checked_add(step) {
+                                Some(next) => cur = next,
+                                None => break,
+                            }
                         }
                     }
                     Ok(Value::List(out))
